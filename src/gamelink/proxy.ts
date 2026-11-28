@@ -141,18 +141,37 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let box: ServerWebSocket<BoxData> | null = null;
   const inFlightMaxAgeMs = opts.inFlightMaxAgeMs ?? 120_000;
   const inFlight = new Map<string, number>();   // action key -> time sent
+  const anonInFlight: number[] = [];            // FIFO timestamps for actions without a string/number actionId
   const idleWaiters = new Set<() => void>();
-  let anonActions = 0;
-  const countInFlight = () => {
+  const hasActionId = (id: unknown): id is string | number => typeof id === 'string' || typeof id === 'number';
+  const pruneInFlight = () => {
     const oldest = now() - inFlightMaxAgeMs;
     for (const [k, at] of inFlight) if (at < oldest) inFlight.delete(k);
-    return inFlight.size;
+    while (anonInFlight.length > 0 && anonInFlight[0]! < oldest) anonInFlight.shift();
+  };
+  const countInFlight = () => {
+    pruneInFlight();
+    return inFlight.size + anonInFlight.length;
+  };
+  const clearInFlight = () => {
+    inFlight.clear();
+    anonInFlight.length = 0;
   };
   const notifyIdle = () => {
     if (countInFlight() > 0) return;
     for (const w of [...idleWaiters]) w();
   };
-  const actionKey = (id: unknown) => (typeof id === 'string' || typeof id === 'number' ? `id:${id}` : `anon:${anonActions++}`);
+  const trackAction = (id: unknown) => {
+    if (inFlight.size + anonInFlight.length >= 256) pruneInFlight();
+    if (hasActionId(id)) inFlight.set(`id:${id}`, now());
+    else anonInFlight.push(now());
+  };
+  const completeAction = (id: unknown): boolean => {
+    if (hasActionId(id)) return inFlight.delete(`id:${id}`);
+    if (anonInFlight.length === 0) return false;
+    anonInFlight.shift();
+    return true;
+  };
 
   let droppingState = false;
   const sendToBox = (text: string, droppable = false) => {
@@ -188,7 +207,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     clearUpstreamTimer();
     lastError = reason;
     // No result comes for an action that was sent on this socket.
-    inFlight.clear();
+    clearInFlight();
     notifyIdle();
     log(reason);
     try { ws.close(); } catch { /* already closed */ }
@@ -239,7 +258,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           // The gateway also answers a refused action with sdk_error and its actionId
           // (gateway.ts: "Bot not connected"). That action is no longer in flight.
           const id = msg.actionId;
-          if ((typeof id === 'string' || typeof id === 'number') && inFlight.delete(actionKey(id))) notifyIdle();
+          if (hasActionId(id) && completeAction(id)) notifyIdle();
           if (typeof msg.error === 'string' && msg.error.includes(PREEMPT_TEXT)) {
             sendToBox(JSON.stringify({ ...msg, error: PREEMPT_RELAY_TEXT }));
           } else sendToBox(text);
@@ -247,7 +266,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         return;
       }
       if (!RELAYED_TYPES.has(msg.type as string)) return;
-      if (msg.type === 'sdk_action_result' && inFlight.delete(actionKey(msg.actionId))) notifyIdle();
+      if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
       if (msg.type === 'sdk_state' && opts.onState) {
         try { opts.onState(msg.state, now()); } catch { /* a failing tap must not stop the relay */ }
       }
@@ -289,7 +308,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     }
     const verdict = opts.policy.check(msg.action, { jobActive, nowMs: now() });
     if (verdict.allow) {
-      inFlight.set(actionKey(msg.actionId), now());
+      trackAction(msg.actionId);
       upstream.send(JSON.stringify(rebuildAction(msg)));
       return;
     }
@@ -357,7 +376,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         upstream = null;
         upstreamReady = false;
         clearUpstreamTimer();
-        inFlight.clear();
+        clearInFlight();
         notifyIdle();
         try { ws.close(); } catch { /* already closed */ }
       }
@@ -372,7 +391,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       upstream = null;
       upstreamReady = false;
       ws?.close();
-      inFlight.clear();
+      clearInFlight();
       notifyIdle();
       // Not awaited: on Bun 1.3.14 (Windows) the promise never settles after the server closed a
       // WebSocket itself. The listener and all connections close synchronously.

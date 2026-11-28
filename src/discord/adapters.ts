@@ -20,6 +20,7 @@ import type { ReactionInput } from './queue-votes';
 import type { CardChannel, CardMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
+const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 function silentFlags(silent: boolean | undefined) {
   return silent ? { flags: MessageFlags.SuppressNotifications as const } : {};
@@ -27,7 +28,7 @@ function silentFlags(silent: boolean | undefined) {
 
 function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBuilder[] {
   const list = pngs.filter((p): p is Uint8Array => p !== undefined);
-  return list.map((p, i) => new AttachmentBuilder(Buffer.from(p), { name: i === 0 ? `${base}.png` : `${base}-${i + 1}.png` }));
+  return list.map((p, i) => new AttachmentBuilder(asBuffer(p), { name: i === 0 ? `${base}.png` : `${base}-${i + 1}.png` }));
 }
 
 function cardPayload(msg: CardMessage) {
@@ -41,7 +42,7 @@ function cardPayload(msg: CardMessage) {
             .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
     ),
   );
-  const files = msg.frame ? [new AttachmentBuilder(Buffer.from(msg.frame), { name: 'frame.png' })] : [];
+  const files = msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
   return { content: msg.content, components: [row], files, allowedMentions: NO_PINGS };
 }
 

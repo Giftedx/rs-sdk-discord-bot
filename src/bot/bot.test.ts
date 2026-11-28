@@ -111,6 +111,17 @@ describe('GUILDS_FILE', () => {
     expect(() => loadBotConfig(env, '/r', () => '{not json')).toThrow(/JSON list/);
     expect(() => loadBotConfig(env, '/r', () => { throw new Error('ENOENT'); })).toThrow(/cannot be read/);
   });
+  test('accepts per-guild boxUser without global BOX_USER when every guild has one', () => {
+    const { BOX_USER: _, ...noGlobalBox } = env;
+    const perGuild = [
+      { ...entries[0], boxUser: 'rsbox1' },
+      { ...entries[1], boxUser: 'rsbox2' },
+    ];
+    const c = load(perGuild, noGlobalBox);
+    expect(c.boxUser).toBeNull();
+    expect(c.guilds.map(g => g.boxUser)).toEqual(['rsbox1', 'rsbox2']);
+    expect(() => load(entries, noGlobalBox)).toThrow(/BOX_USER must be set/);
+  });
 });
 
 describe('MILESTONE_LEVELS', () => {

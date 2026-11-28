@@ -137,3 +137,63 @@ describe('cardHeight', () => {
     expect(cardHeight(Number.NaN, 400)).toBe(400);
   });
 });
+
+describe('card tab timeout recovery', () => {
+  function fakeBrowser(screenshotImpl: (pageIndex: number) => Promise<Uint8Array>) {
+    let created = 0;
+    const closedPages: number[] = [];
+    const browser = {
+      async newPage() {
+        const idx = ++created;
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async evaluate() {
+            evalCount++;
+            if (evalCount === 1) return true; // typeof window.renderCard === 'function'
+            return 120; // loadSkillIcons / renderCard height
+          },
+          screenshot: () => screenshotImpl(idx),
+          async close() { closedPages.push(idx); },
+        };
+      },
+    } as unknown as Browser;
+    return { browser, getCreated: () => created, closedPages };
+  }
+
+  const sheets = { staticons: 'data:image/png;base64,AA==', staticons2: 'data:image/png;base64,AA==' };
+
+  test('recovers on a fresh page after a hung screenshot', async () => {
+    const { browser, getCreated, closedPages } = fakeBrowser(idx =>
+      idx === 1 ? new Promise<Uint8Array>(() => {}) : Promise.resolve(new Uint8Array(ONE_PIXEL_PNG)),
+    );
+    const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    expect(closedPages).toEqual([1]);
+    expect(getCreated()).toBe(2);
+    const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(png[0]).toBe(0x89);
+    await ct.close();
+    expect(closedPages).toEqual([1, 2]);
+  });
+
+  test('queued draws get their own full timeout window', async () => {
+    const { browser } = fakeBrowser(async () => {
+      await Bun.sleep(30);
+      return new Uint8Array(ONE_PIXEL_PNG);
+    });
+    const ct = await openCardTab(browser, { drawTimeoutMs: 50, skillSheets: sheets });
+    const [a, b] = await Promise.all([
+      ct.draw('level_up', SAMPLE_CARDS.level_up),
+      ct.draw('level_up', SAMPLE_CARDS.level_up),
+    ]);
+    expect(a[0]).toBe(0x89);
+    expect(b[0]).toBe(0x89);
+    await ct.close();
+  });
+});

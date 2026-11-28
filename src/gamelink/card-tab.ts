@@ -38,32 +38,40 @@ export function cardHeight(content: unknown, max: number): number {
   return Math.max(CARD_MIN_HEIGHT, Math.min(max, h));
 }
 
+class CardDrawTimeoutError extends Error {}
+
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
   const drawTimeoutMs = opts.drawTimeoutMs ?? 10_000;
-  const page: Page = await browser.newPage();
+  const sheets = opts.skillSheets ?? loadSkillSheets();
   let closed = false;
-  try {
-    await page.setJavaScriptEnabled(true);
-    await page.setRequestInterception(true);
-    page.on('request', (req: HTTPRequest) => {
-      if (req.isInterceptResolutionHandled()) return;
-      if (allowCardRequest(req.url())) void req.continue();
-      else void req.abort('blockedbyclient');
-    });
-    await page.goto('about:blank');
-    await page.setContent(CARD_PAGE_HTML, { waitUntil: 'load' });
-    const ready = await page.evaluate(() => typeof (window as unknown as { renderCard?: unknown }).renderCard === 'function');
-    if (!ready) throw new Error('card page script did not load');
-    const sheets = opts.skillSheets ?? loadSkillSheets();
-    await page.evaluate(
-      (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
-      sheets as Record<string, string>, SKILL_CELLS as unknown as Record<string, unknown>, SKILL_CELL, SKILL_SHEET_COLUMNS,
-    );
-  } catch (err) {
-    await page.close().catch(() => {});
-    throw err;
+
+  async function initPage(): Promise<Page> {
+    const p: Page = await browser.newPage();
+    try {
+      await p.setJavaScriptEnabled(true);
+      await p.setRequestInterception(true);
+      p.on('request', (req: HTTPRequest) => {
+        if (req.isInterceptResolutionHandled()) return;
+        if (allowCardRequest(req.url())) void req.continue();
+        else void req.abort('blockedbyclient');
+      });
+      await p.goto('about:blank');
+      await p.setContent(CARD_PAGE_HTML, { waitUntil: 'load' });
+      const ready = await p.evaluate(() => typeof (window as unknown as { renderCard?: unknown }).renderCard === 'function');
+      if (!ready) throw new Error('card page script did not load');
+      await p.evaluate(
+        (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
+        sheets as Record<string, string>, SKILL_CELLS as unknown as Record<string, unknown>, SKILL_CELL, SKILL_SHEET_COLUMNS,
+      );
+      return p;
+    } catch (err) {
+      await p.close().catch(() => {});
+      throw err;
+    }
   }
+
+  let page: Page | null = await initPage();
 
   // One page draws one card at a time.
   let chain: Promise<unknown> = Promise.resolve();
@@ -72,13 +80,14 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     if (closed) throw new Error('card tab is closed');
     if (!isCardKind(kind)) throw new CardDataError(`unknown card kind: ${String(kind)}`);
     const data = validateCardData(kind, raw);
+    const activePage = page ?? (page = await initPage());
     const iconMap = await icons.getMany(cardIconIds(kind, data));
     const { width, height: maxHeight } = CARD_SIZES[kind];
-    await page.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
+    await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
     const view = frame && kind === 'instruction_receipt'
       ? `data:image/png;base64,${Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64')}`
       : null;
-    const content = await page.evaluate(
+    const content = await activePage.evaluate(
       (k, d, i, v) => (window as unknown as { renderCard(k: string, d: unknown, i: unknown, v: string | null): Promise<number> }).renderCard(k, d, i, v),
       kind,
       data as unknown as Record<string, unknown>,
@@ -87,29 +96,45 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     );
     // The picture is as high as the card content, between the minimum and the largest height.
     const height = cardHeight(content, maxHeight);
-    const png = await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
+    const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
     return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
   }
 
   function withTimeout<T>(p: Promise<T>): Promise<T> {
+    p.catch(() => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
     const t = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`card draw timed out after ${drawTimeoutMs} ms`)), drawTimeoutMs);
+      timer = setTimeout(() => reject(new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`)), drawTimeoutMs);
     });
     return Promise.race([p, t]).finally(() => clearTimeout(timer));
   }
 
   return {
     draw(kind, data, frame) {
-      // The next draw waits for this one to end on the page, even after its timeout.
-      const run = chain.then(() => drawNow(kind, data, frame));
+      // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
+      // timeout the stuck page is discarded and replaced so later draws cannot wedge.
+      const run = chain.then(async () => {
+        try {
+          return await withTimeout(drawNow(kind, data, frame));
+        } catch (err) {
+          if (err instanceof CardDrawTimeoutError && !closed) {
+            const stuck = page;
+            page = null;
+            void stuck?.close().catch(() => {});
+            try { page = await withTimeout(initPage()); } catch { /* next draw will retry initPage */ }
+          }
+          throw err;
+        }
+      });
       chain = run.catch(() => {});
-      return withTimeout(run);
+      return run;
     },
     async close() {
       if (closed) return;
       closed = true;
-      await page.close().catch(() => {});
+      const p = page;
+      page = null;
+      await p?.close().catch(() => {});
     },
   };
 }

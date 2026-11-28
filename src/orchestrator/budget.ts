@@ -137,12 +137,12 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   const globalSpent = () => { const p = period(); return db.spendBetween(p.start, p.end); };
   const ownSpent = () => { const p = period(); return between(p.start, p.end); };
   return {
-    add(model: string, usage: UsageLike): number {
+    add(model: string, usage: UsageLike, override?: Partial<SpendContext>): number {
       const usd = costUsd(model, usage);
       const c = context();
       db.recordSpend({
-        guild: c.guild ?? guild,
-        instructionId: c.instructionId,
+        guild: override?.guild !== undefined ? override.guild : (c.guild ?? guild),
+        instructionId: override?.instructionId !== undefined ? override.instructionId : c.instructionId,
         model,
         inputTokens: usage.input_tokens,
         outputTokens: usage.output_tokens,

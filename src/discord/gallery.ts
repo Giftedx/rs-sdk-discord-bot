@@ -34,7 +34,7 @@ export function isGalleryEvent(e: GameEvent, levels: readonly number[] = MILESTO
 export class Gallery {
   // One promise for the thread, so that events at the same moment find or make one thread.
   private thread: Promise<LogThread> | null = null;
-  private sent: number[] = [];
+  private sent: { at: number }[] = [];
 
   constructor(private readonly o: GalleryOptions) {}
 
@@ -43,16 +43,21 @@ export class Gallery {
     const levels = this.o.milestoneLevels && this.o.milestoneLevels.length > 0 ? this.o.milestoneLevels : MILESTONE_LEVELS;
     if (!isGalleryEvent(e, levels)) return false;
     const now = this.o.timers.now();
-    this.sent = this.sent.filter((t) => t > now - HOUR);
+    this.sent = this.sent.filter((s) => s.at > now - HOUR);
     const max = this.o.maxPerHour ?? GALLERY_MAX_PER_HOUR;
     if (this.sent.length >= max) {
       this.o.log(`gallery: hourly cap of ${max} reached, picture dropped`);
       return false;
     }
+    const slot = { at: now };
+    this.sent.push(slot);
     try {
       const png = (await this.o.frame().catch(() => null)) ?? (await this.o.portrait?.().catch(() => null)) ?? null;
-      if (!png) return false;
-      this.sent.push(now);
+      if (!png) {
+        const i = this.sent.indexOf(slot);
+        if (i >= 0) this.sent.splice(i, 1);
+        return false;
+      }
       const name = this.o.name ?? GALLERY_THREAD_NAME;
       this.thread ??= this.o.host.findThread(name).then(t => t ?? this.o.host.createThread(name));
       const thread = await this.thread;

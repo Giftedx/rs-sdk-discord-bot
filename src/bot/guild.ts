@@ -106,12 +106,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       },
     },
     boxUser: g.boxUser, ...(g.boxUser ? { bunPath: cfg.boxBunPath } : {}),
-    ...(sh.cgroup ? {
-      onSpawn: (pid: number) => {
-        const r = sh.cgroup!.addProcess(pid);
-        if (!r.ok) log(`job not moved into the job cgroup: ${r.reason}`);
-      },
-    } : {}),
+    ...(sh.cgroup ? { cgroupProcsPath: join(sh.cgroup.path, 'cgroup.procs') } : {}),
   });
   const store = createStore(g.dataDir);
   const added = seedStore(store, join(sh.root, 'seed'), fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
@@ -398,6 +393,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   // One call to the small model. It counts in the spend like every other call.
   // Each user can make the small model sort at most 10 messages a minute.
   const classifyLimit = createRateLimit(10, 60_000);
+  const SMALL_TIMEOUT_MS = 30_000;
 
   async function small(prompt: string, maxTokens = 2_000): Promise<string> {
     const r = await sh.anthropic.messages.create({
@@ -405,8 +401,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       max_tokens: maxTokens,
       output_config: { effort: 'low' },
       messages: [{ role: 'user', content: prompt }],
-    });
-    budget.add(r.model ?? cfg.smallModel, r.usage);
+    }, { signal: AbortSignal.timeout(SMALL_TIMEOUT_MS) });
+    budget.add(r.model ?? cfg.smallModel, r.usage, { instructionId: null });
     if (r.stop_reason === 'refusal') return '';
     return r.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('\n').trim();
   }
@@ -608,13 +604,20 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         if (direct) await reply('I am not ready in this channel. The server log has the reason.');
         return;
       }
-      if (budget.overCap()) {
-        if (direct) await reply('My monthly spend cap is reached, so I cannot take new requests until it resets.');
-        return;
-      }
       // The role check comes before any model call, so a member without the role costs nothing.
       if (!allowed(message.member)) {
         if (direct) await reply('You do not have the role that can talk to me.');
+        return;
+      }
+      if (budget.overCap()) {
+        // A direct plain stop still ends a running job even when the cap is reached (no AI call).
+        if (direct && isPlainStop(text)) {
+          if (!current?.agent) { await reply('I am not doing anything right now.'); return; }
+          current.abort.abort('user');
+          await reply('Okay, I am stopping what I was doing.');
+          return;
+        }
+        if (direct) await reply('My monthly spend cap is reached, so I cannot take new requests until it resets.');
         return;
       }
       if (!classifyLimit(message.author.id)) return;

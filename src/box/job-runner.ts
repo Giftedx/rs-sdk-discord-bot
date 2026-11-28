@@ -30,6 +30,7 @@ export interface JobRunnerOptions {
   sudoPath?: string;          // default /usr/bin/sudo
   pkillPath?: string;         // default /usr/bin/pkill
   protections?: boolean;      // default true: run src/box/protections.ts inside each job
+  cgroupProcsPath?: string;   // path to jobs/cgroup.procs; enters cgroup before execing sudo
   onSpawn?(pid: number): void; // called right after the spawn, for example to move the child into a cgroup
   maxJobMs?: number;          // the longest job; default DEFAULT_MAX_JOB_MS, at most MAX_JOB_MS
 }
@@ -37,15 +38,25 @@ export interface JobRunnerOptions {
 export const BOX_ENV_NAMES = ['BOT_USERNAME', 'PASSWORD', 'GATEWAY_URL', 'SHOW_CHAT', 'AUTO_LAUNCH_BROWSER', 'TELEMETRY', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH'];
 
 // The command of a job child. With a box user, sudo keeps only the listed variables.
-export function jobCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath'>, file: string): string[] {
-  if (!opts.boxUser) return [opts.bunPath ?? process.execPath, '--smol', '--no-env-file', file];
-  return [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, `--preserve-env=${BOX_ENV_NAMES.join(',')}`, '--',
-    opts.bunPath ?? '/usr/local/bin/bun', '--smol', '--no-env-file', file];
+// When cgroupProcsPath is set, a shell owned by the bot writes its own PID to cgroup.procs
+// before execing sudo/bun: cgroup v2 unprivileged delegation forbids moving a root/boxUser PID
+// after spawn, whereas cgroup membership is inherited across exec and sudo.
+export function jobCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'>, file: string): string[] {
+  const base = !opts.boxUser
+    ? [opts.bunPath ?? process.execPath, '--smol', '--no-env-file', file]
+    : [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, `--preserve-env=${BOX_ENV_NAMES.join(',')}`, '--',
+      opts.bunPath ?? '/usr/local/bin/bun', '--smol', '--no-env-file', file];
+  if (!opts.cgroupProcsPath) return base;
+  return [
+    '/bin/sh', '-c',
+    'cg="$1"; shift; echo $$ > "$cg" 2>/dev/null || echo "[job-runner] warning: cannot enter job cgroup $cg" >&2; exec "$@"',
+    'rs-job-cg', opts.cgroupProcsPath, ...base,
+  ];
 }
 
-export function boxKillCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'sudoPath' | 'pkillPath'>): string[] | null {
+export function boxKillCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'sudoPath' | 'pkillPath'>, signal: 'TERM' | 'KILL' = 'KILL'): string[] | null {
   if (!opts.boxUser) return null;
-  return [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, '--', opts.pkillPath ?? '/usr/bin/pkill', '-KILL', '-u', opts.boxUser];
+  return [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, '--', opts.pkillPath ?? '/usr/bin/pkill', `-${signal}`, '-u', opts.boxUser];
 }
 
 export interface JobResult {
@@ -162,8 +173,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
   // The box user reads the job files; it cannot write them.
   if (opts.boxUser) chmodSync(opts.scratchDir, 0o755);
 
-  const killBox = async () => {
-    const cmd = boxKillCommand(opts);
+  const signalBox = async (signal: 'TERM' | 'KILL') => {
+    const cmd = boxKillCommand(opts, signal);
     if (!cmd) return;
     const p = Bun.spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
     await p.exited;
@@ -189,13 +200,19 @@ export function createJobRunner(opts: JobRunnerOptions) {
         const child = Bun.spawn(jobCommand(opts, file), {
           cwd: opts.rootDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
         });
-        try { opts.onSpawn?.(child.pid); } catch { /* a failed move only loses the limits */ }
+        if (!opts.cgroupProcsPath) {
+          try { opts.onSpawn?.(child.pid); } catch { /* a failed move only loses the limits */ }
+        }
         let killTimer: ReturnType<typeof setTimeout> | undefined;
         const stopChild = (graceMs = KILL_GRACE_MS) => {
-          child.kill('SIGTERM');
+          try { child.kill('SIGTERM'); } catch { /* EPERM on setuid sudo */ }
+          if (opts.boxUser) void signalBox('TERM').catch(() => {});
           clearTimeout(killTimer);
           // A rejection in a timer is unhandled, and main.ts stops the bot on one.
-          killTimer = setTimeout(() => { child.kill('SIGKILL'); killBox().catch(() => { /* the await after child.exited tries again */ }); }, graceMs);
+          killTimer = setTimeout(() => {
+            try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
+            void signalBox('KILL').catch(() => { /* the await after child.exited tries again */ });
+          }, graceMs);
         };
         // runScript has its own timeout; this one is the backstop, with room to print the state.
         const deadline = setTimeout(() => { timedOut = true; stopChild(); }, limit + 15_000);
@@ -208,7 +225,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         clearTimeout(killTimer);
         signal?.removeEventListener('abort', onAbort);
         // Kill what the job left behind, so that its pipes close and no code of it stays.
-        await killBox();
+        await signalBox('KILL');
         let pipeTimer: ReturnType<typeof setTimeout> | undefined;
         const pipeWait = new Promise<{ text: string; dropped: number }>(r => { pipeTimer = setTimeout(() => r({ text: '', dropped: 0 }), 5_000); });
         const [out, err] = await Promise.all([Promise.race([outText, pipeWait]), Promise.race([errText, pipeWait])]);

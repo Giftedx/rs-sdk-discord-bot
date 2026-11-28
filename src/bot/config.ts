@@ -186,7 +186,7 @@ export function parseGuildsFile(
   }
   if (!Array.isArray(raw) || raw.length === 0) throw new ConfigError('GUILDS_FILE must hold a list of at least one guild');
   if (raw.length > 20) throw new ConfigError('GUILDS_FILE can hold at most 20 guilds');
-  const basePort = int(env, 'PROXY_PORT', 7790, 1, 65535 - raw.length);
+  const basePort = int(env, 'PROXY_PORT', 7790, 1, 65535 - (raw.length - 1));
   const seen = { name: new Set<string>(), channelId: new Set<string>(), account: new Set<string>(), dataSubdir: new Set<string>() };
   return raw.map((entry: unknown, i): GuildConfig => {
     const at = `GUILDS_FILE entry ${i + 1}`;
@@ -244,10 +244,6 @@ export function loadBotConfig(
   if (escalationModel !== null && !/^[a-z0-9.-]+$/.test(escalationModel)) throw new ConfigError('ESCALATION_MODEL must be a model ID');
   const dataRaw = env.DATA_DIR || 'data';
   const dataDir = isAbsolute(dataRaw) ? dataRaw : resolve(rootDir, dataRaw);
-  // Fail closed: without a box user, AI-written code can read the secrets of the bot.
-  if (!env.BOX_USER && env.BOT_ALLOW_UNSANDBOXED !== '1') {
-    throw new ConfigError('BOX_USER must be set (docs/running-the-bot.md, "The box user"). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
-  }
   const boxUser = parseBoxUser(env.BOX_USER);
   let gamelink: GamelinkClientConfig | null = null;
   if (env.GAMELINK_SOCKET) {
@@ -267,6 +263,10 @@ export function loadBotConfig(
     const role = access('DISCORD_ALLOWED_ROLE_ID', env.DISCORD_ALLOWED_ROLE_ID, env.DISCORD_ALLOW_EVERYONE === '1');
     // The single-guild form keeps the data layout of earlier versions: DATA_DIR itself.
     guilds = [{ name: 'main', channelId, allowedRoleId: role, game, dataDir, boxUser }];
+  }
+  // Fail closed: without a box user for every guild, AI-written code can read the secrets of the bot.
+  if (env.BOT_ALLOW_UNSANDBOXED !== '1' && guilds.some(g => !g.boxUser)) {
+    throw new ConfigError('BOX_USER must be set (docs/running-the-bot.md, "The box user"). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
   }
   // In split mode the bot never keeps a game password, even when the environment has one.
   if (gamelink) guilds = guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, password: '' } } }));

@@ -95,4 +95,21 @@ describe('Gallery', () => {
     expect(await g.onEvent({ kind: 'death' })).toBe(false);
     expect(logs[0]).toContain('Missing Access');
   });
+
+  test('enforces the hourly cap when events arrive concurrently', async () => {
+    const host = new Host();
+    const g = new Gallery({
+      host,
+      secrets: [],
+      timers: new FakeTimers(0),
+      log: () => {},
+      frame: async () => {
+        await Promise.resolve();
+        return PNG;
+      },
+    });
+    const results = await Promise.all(Array.from({ length: 10 }, () => g.onEvent({ kind: 'death' })));
+    expect(results.filter(Boolean)).toHaveLength(6);
+    expect(host.sent).toHaveLength(6);
+  });
 });

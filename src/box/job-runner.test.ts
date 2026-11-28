@@ -47,6 +47,19 @@ describe('job runner helpers', () => {
     expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
     expect(boxKillCommand({})).toBeNull();
     expect(boxKillCommand({ boxUser: 'rsbox' })).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox', '--', '/usr/bin/pkill', '-KILL', '-u', 'rsbox']);
+    expect(boxKillCommand({ boxUser: 'rsbox' }, 'TERM')).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox', '--', '/usr/bin/pkill', '-TERM', '-u', 'rsbox']);
+  });
+
+  test('jobCommand with cgroupProcsPath enters the cgroup before execing sudo', () => {
+    const cgPath = '/sys/fs/cgroup/system.slice/rs-discord-bot.service/jobs/cgroup.procs';
+    const cmd = jobCommand({ boxUser: 'rsbox', cgroupProcsPath: cgPath }, '/j.ts');
+    expect(cmd.slice(0, 5)).toEqual([
+      '/bin/sh', '-c',
+      'cg="$1"; shift; echo $$ > "$cg" 2>/dev/null || echo "[job-runner] warning: cannot enter job cgroup $cg" >&2; exec "$@"',
+      'rs-job-cg', cgPath,
+    ]);
+    expect(cmd.slice(5, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox']);
+    expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
   });
 
   test('redactAll and tail', () => {

@@ -579,3 +579,17 @@ test('an action with no result stops counting after inFlightMaxAgeMs', async () 
   t = 1_001;
   expect(proxy.actionsInFlight()).toBe(0);
 });
+
+test('tracks and clears anonymous actions without an actionId', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify({ type: 'sdk_action', username: 'abc123', action: { type: 'walkTo', x: 1, z: 2 } }));
+  await waitFor(() => gw.received.length >= 2);
+  await Bun.sleep(20);
+  expect(proxy.actionsInFlight()).toBe(1);
+  const idle = proxy.waitIdle(5_000);
+  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
+  expect(await idle).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+});

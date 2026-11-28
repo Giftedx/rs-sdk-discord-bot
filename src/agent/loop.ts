@@ -374,7 +374,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
             const png = await deps.frame();
             if (!png) { content = 'No picture is available now.'; isError = true; break; }
             lastFrame = png;
-            content = [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png).toString('base64') } }];
+            content = [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString('base64') } }];
             break;
           }
           case 'set_timer': {

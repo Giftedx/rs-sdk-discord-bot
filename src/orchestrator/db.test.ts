@@ -63,6 +63,10 @@ describe('orchestrator db', () => {
     const file = tmpFile();
     const a = openDb(file);
     expect(a.schemaVersion()).toBe(SCHEMA_VERSION);
+    const indexes = (a.raw.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
+    for (const idx of ['snapshots_guild_time', 'events_guild_time', 'events_guild_id', 'spend_guild_time']) {
+      expect(indexes).toContain(idx);
+    }
     a.enqueueInstruction('g1', 'alice', 'chop trees');
     a.close();
     const b = openDb(file);

@@ -107,4 +107,12 @@ describe('budget', () => {
     expect(b.status()).toMatchObject({ blocked: 'month_cap', routineOnly: true });
     expect(b.status().reason).toContain('monthly spend cap');
   });
+
+  test('add() supports overriding instructionId without clearing guild', () => {
+    const db = openDb(':memory:');
+    const b = createBudget(db, 30, { guild: 'g1', context: () => ({ guild: 'g1', instructionId: 42 }) });
+    b.add('claude-haiku-5-5', usage, { instructionId: null });
+    const row = db.raw.query('SELECT guild, instruction_id FROM spend LIMIT 1').get() as { guild: string | null; instruction_id: number | null };
+    expect(row).toEqual({ guild: 'g1', instruction_id: null });
+  });
 });

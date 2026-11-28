@@ -117,6 +117,11 @@ const MIGRATIONS: string[] = [
   // recoverAfterRestart() stops a row at MAX_RESTARTS, so a request that crashes the bot does not
   // run again and again. requeueAfterShutdown() keeps a clean stop out of the count.
   `ALTER TABLE instructions ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;`,
+  // Per-guild query indexes for multi-guild deployments under a 1 MB SQLite page cache.
+  `CREATE INDEX snapshots_guild_time ON snapshots (guild, time, id);
+   CREATE INDEX events_guild_time ON events (guild, time, id);
+   CREATE INDEX events_guild_id ON events (guild, id);
+   CREATE INDEX spend_guild_time ON spend (guild, time);`,
 ];
 
 const MAX_RESTARTS = 3;
