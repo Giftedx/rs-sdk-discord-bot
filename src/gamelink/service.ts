@@ -174,7 +174,10 @@ async function route(link: GameLink, req: Request, log: (line: string) => void):
       if (!isCardKind(body?.kind)) return json({ error: 'unknown card kind' }, 400);
       let frame: Uint8Array | null = null;
       if (body.frame !== undefined) {
-        frame = typeof body.frame === 'string' ? new Uint8Array(Buffer.from(body.frame, 'base64')) : null;
+        if (typeof body.frame === 'string') {
+          const decoded = Buffer.from(body.frame, 'base64');
+          frame = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+        }
         if (!frame || !isCardFrame(frame)) return json({ error: 'frame must be a base64 PNG of at most ' + CARD_FRAME_MAX_BYTES + ' bytes' }, 400);
       }
       try {

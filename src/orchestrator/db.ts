@@ -146,7 +146,7 @@ const parseJson = (s: unknown): unknown => {
 
 export function openDb(path: string, now: () => number = Date.now) {
   const db = new Database(path, { create: true, strict: true });
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
   migrate(db);
 
   return {

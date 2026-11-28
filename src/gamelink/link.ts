@@ -182,7 +182,8 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
   try {
     tab = await openGameTab({ browser: pb.browser, botPageUrl: g.game.botPageUrl, account: g.game.account.name, password: g.game.account.password, fps: g.game.fps, deferLogin: true });
     // The source checks that the tab is still in the game after each capture.
-    frames = createFrameStore({ source: tab, log });
+    // Only latest() is served to Discord cards; keeping 3 frames avoids pinning 12 PNGs per guild in RAM.
+    frames = createFrameStore({ source: tab, keep: 3, log });
     const store = frames;
     const t = tab;
     newSupervisor = (startDelayMs: number) => createSupervisor({

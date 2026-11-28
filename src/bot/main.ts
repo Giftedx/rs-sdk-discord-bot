@@ -173,6 +173,7 @@ ticker = setInterval(() => {
     if (n > 0) log(`pruned ${n} old snapshot(s)`);
     const e = db.pruneEvents(Date.now() - EVENT_KEEP_MS);
     if (e > 0) log(`pruned ${e} old event(s)`);
+    Bun.gc(false);
   }
 }, TICK_MS);
 
