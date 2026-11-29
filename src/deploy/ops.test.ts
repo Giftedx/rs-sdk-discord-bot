@@ -27,6 +27,8 @@ test('the split-mode bot unit sets the box limits and keeps the old lines', () =
   for (const want of [
     ...BOX_LIMITS,
     'Type=notify',
+    'TimeoutStartSec=180',
+    'NotifyAccess=all',
     'WatchdogSec=60',
     'After=network-online.target rs-gamelink.service rsbox-egress.service',
     'Requires=rsbox-egress.service',
@@ -89,6 +91,8 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(gamelink).not.toContain('set -ea');
   for (const want of [
     'Type=notify',
+    'TimeoutStartSec=120',
+    'NotifyAccess=all',
     'WatchdogSec=60',
     'After=network-online.target rsgame-egress.service',
     'Requires=rsgame-egress.service',
@@ -113,12 +117,19 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   const egressLines = lines(read('../../deploy/systemd/rsbox-egress.service'));
   expect(egressLines.find((x) => x.startsWith('Before='))).toContain('rs-discord-bot-single.service');
   expect(egressLines.some((x) => x.startsWith('ExecStop='))).toBe(false);
-  expect(egressLines).toContain('PartOf=ufw.service');
+  expect(egressLines.some((x) => x.startsWith('PartOf='))).toBe(false);
+  expect(egressLines).toContain('After=local-fs.target ufw.service');
+  expect(egressLines).toContain('RemainAfterExit=yes');
+  expect(egressLines).toContain('ExecReload=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}');
   expect(egressLines).toContain('OnFailure=rs-alert@%n.service');
 
   const egressWatchLines = lines(read('../../deploy/systemd/rsbox-egress-watch.service'));
   expect(egressWatchLines).toContain('Type=oneshot');
-  expect(egressWatchLines).toContain('ExecStart=/usr/bin/systemctl try-restart rsbox-egress.service');
+  const egressWatchExec = egressWatchLines.find((x) => x.startsWith('ExecStart='));
+  expect(egressWatchExec).toBe(
+    "ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet rsbox-egress.service && /usr/bin/systemctl reload rsbox-egress.service || true'",
+  );
+  expect(egressWatchExec).not.toMatch(/\b(try-)?restart\b/);
   const egressWatchTimerLines = lines(read('../../deploy/systemd/rsbox-egress-watch.timer'));
   expect(egressWatchTimerLines).toContain('[Timer]');
 

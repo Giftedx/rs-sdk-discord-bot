@@ -584,11 +584,17 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
     writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
     writeFileSync(p('repo/deploy/systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
+    writeFileSync(p('repo/deploy/systemd/rsbox-egress.service'), '[Unit]\nDescription=box egress\n');
+    writeFileSync(p('repo/deploy/systemd/rsbox-egress-watch.timer'), '[Timer]\nOnUnitActiveSec=5min\n');
+    writeFileSync(p('repo/deploy/systemd/rsgame-egress.service'), '[Unit]\nDescription=game egress\n');
     writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
     writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
     writeFileSync(p('systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
+    writeFileSync(p('systemd/rsbox-egress.service'), '[Unit]\nDescription=box egress\n');
+    writeFileSync(p('systemd/rsbox-egress-watch.timer'), '[Timer]\nOnUnitActiveSec=5min\n');
+    writeFileSync(p('systemd/rsgame-egress.service'), '[Unit]\nDescription=game egress\n');
     writeFileSync(p('apparmor'), 'profile {}\n');
     stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
 
@@ -601,6 +607,9 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
 
     const ok = run([script('server-deploy-check.sh')], env());
     expect(ok.code).toBe(0);
+    expect(ok.out).toContain('ok     unit:rsbox-egress.service');
+    expect(ok.out).toContain('ok     unit:rsbox-egress-watch.timer');
+    expect(ok.out).toContain('ok     unit:rsgame-egress.service');
     expect(ok.out).toContain('deploy check passed');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-stale\n');
@@ -609,6 +618,12 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     expect(drifted.out).toContain('DRIFT rs-server-firewall');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
+    writeFileSync(p('systemd/rsbox-egress.service'), '[Unit]\nDescription=stale\n');
+    const unitDrifted = run([script('server-deploy-check.sh')], env());
+    expect(unitDrifted.code).toBe(1);
+    expect(unitDrifted.out).toContain('DRIFT unit:rsbox-egress.service');
+
+    writeFileSync(p('systemd/rsbox-egress.service'), '[Unit]\nDescription=box egress\n');
     const verifyFail = run([script('server-deploy-check.sh')], env({ VERIFY_FAIL: '1' }));
     expect(verifyFail.code).toBe(1);
     expect(verifyFail.out).toContain('DRIFT systemd-analyze verify failed');

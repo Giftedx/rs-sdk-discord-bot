@@ -22,6 +22,9 @@ StartLimitBurst=3
 
 [Service]
 Type=notify
+# Exceeds gamelinkRetry's 120 s deadline before READY=1.
+TimeoutStartSec=180
+NotifyAccess=all
 WatchdogSec=60
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot

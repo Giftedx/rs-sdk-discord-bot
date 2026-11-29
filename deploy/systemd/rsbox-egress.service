@@ -7,16 +7,16 @@
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/running-the-bot.md, "Deploy scripts", shows
 # how to install the copy. Install it again after each change to the script.
-# After=ufw.service + PartOf=ufw.service: at boot and whenever ufw restarts, ufw adds its
-# OUTPUT jumps first, and this unit then inserts its jump above them. rsbox-egress-watch.timer
-# also re-asserts the jump periodically in case `ufw reload` ran without restarting ufw.service.
+# After=ufw.service: at boot, ufw adds its OUTPUT jumps first, and this unit then inserts
+# its jump above them. ExecReload= re-applies the rule without restarting units that
+# Requires=rsbox-egress.service (rsbox-egress-watch.timer calls systemctl reload; an optional
+# ufw.service drop-in can also run ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service).
 [Unit]
 Description=Egress rules of the box users of the bot
 Wants=network-pre.target
 Before=network-pre.target rs-discord-bot.service rs-discord-bot-single.service
 DefaultDependencies=no
 After=local-fs.target ufw.service
-PartOf=ufw.service
 OnFailure=rs-alert@%n.service
 
 [Service]
@@ -27,6 +27,7 @@ RemainAfterExit=yes
 Environment=BOX_USERS=rsbox
 Environment=PROXY_PORTS=7790
 ExecStart=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}
+ExecReload=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}
 
 [Install]
 WantedBy=multi-user.target

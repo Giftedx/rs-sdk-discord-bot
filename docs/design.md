@@ -99,7 +99,7 @@ Each fact below comes from the rs-sdk source at commit `3506b20`. Where a file i
 - An authenticated call for an unknown account name creates that account.
 - The client and the engine refuse a password longer than 20 characters (`server/webclient/src/client/Client.ts`, "Password must be 1-20 characters.").
 - The client draws on a 2D canvas with the ID `canvas`, 765 by 503 pixels. The game view is 512 by 334 at (4,4). The game tab checks the ID and the size of the canvas of the page that it loaded (`selfCheck`).
-- The bot page stores the password in `localStorage`, and has a function that posts a screenshot to the game host (`server/engine/view/bot.ejs`).
+- The bot page has a function that posts a screenshot to the game host (`server/engine/view/bot.ejs`); `game-tab.ts` logs in through `gameClient.autoLogin()` rather than the interactive forms, so it does not write the password to `localStorage`.
 - The client has a 10-minute idle logout. The server ignores it while `NODE_DEBUG` is on (see [measurements.md](measurements.md)).
 - `ingame` is true before the map is loaded. The map is ready at `sceneState === 2` (`Client.ts`, lines 4331, 4355 and 7778).
 - The rs-sdk README says that the demo world has no guarantee of uptime or of saved progress.

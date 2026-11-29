@@ -17,6 +17,8 @@ StartLimitBurst=3
 
 [Service]
 Type=notify
+TimeoutStartSec=120
+NotifyAccess=all
 WatchdogSec=60
 User=rsgame
 # The primary group is the shared group rsgate, so /run/rs-gamelink and the socket get the group

@@ -46,7 +46,7 @@ compare_sha "rs-server-backup" "$SBIN_DIR/rs-server-backup" "$APP_DIR/scripts/se
 compare_sha "apparmor" "$APPARMOR_FILE" "$APP_DIR/deploy/apparmor/rsbot-chrome-for-testing"
 
 declare -a verify_units=()
-for installed in "$SYSTEMD_DIR"/rs-*.service "$SYSTEMD_DIR"/rs-*.timer; do
+for installed in "$SYSTEMD_DIR"/rs*.service "$SYSTEMD_DIR"/rs*.timer; do
   [ -e "$installed" ] || continue
   [ -f "$installed" ] || continue
   name="${installed##*/}"
@@ -57,7 +57,7 @@ for installed in "$SYSTEMD_DIR"/rs-*.service "$SYSTEMD_DIR"/rs-*.timer; do
 done
 
 if [ "${#verify_units[@]}" -eq 0 ]; then
-  fail_msg "units: no rs-*.service files installed in $SYSTEMD_DIR"
+  fail_msg "units: no rs*.service files installed in $SYSTEMD_DIR"
 elif command -v "$SYSTEMD_ANALYZE" >/dev/null 2>&1; then
   if "$SYSTEMD_ANALYZE" verify "${verify_units[@]}"; then
     say "ok     systemd-analyze verify (${#verify_units[@]} units)"

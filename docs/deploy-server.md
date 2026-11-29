@@ -236,4 +236,4 @@ This is general advice for a server on the internet. The bootstrap does none of 
 - Install security updates.
 - Do not give other people a login on your server. See "Residual risk".
 - After a killed run on a host without `/dev/shm`, remove directories named `rs-chrome-*` in `$TMPDIR`. Normally the bot and operational scripts keep Chrome profiles in `/dev/shm` tmpfs.
-- See [running-the-bot.md](running-the-bot.md) for `rsbox-egress-watch.timer` and `PartOf=ufw.service`, which automatically re-assert box egress rules after `ufw` reloads or restarts.
+- See [running-the-bot.md](running-the-bot.md) for `rsbox-egress-watch.timer` and reload-based recovery (`ExecReload=` on `rsbox-egress.service`, plus an optional `ufw.service` drop-in), which re-assert box egress rules after `ufw` reloads or restarts without restarting bot units that `Requires=rsbox-egress.service`.
