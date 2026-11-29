@@ -65,7 +65,7 @@ export function detectOwnCgroup(opts: CgroupOptions = {}): CgroupResult<string> 
   const rel = line.slice(3).trim();
   if (!rel.startsWith('/') || rel.split('/').includes('..')) return no(`An unexpected cgroup path: ${rel}`);
   // A process in the root cgroup has no delegated subtree.
-  if (rel === '/') return no('The bot runs in the root cgroup: no delegated subtree.');
+  if (rel === '/' || rel === '/main') return no('The bot runs in the root cgroup: no delegated subtree.');
   // After prepareJobCgroup, the bot itself is in <own>/main.
   const own = rel.endsWith('/main') ? rel.slice(0, -'/main'.length) : rel;
   const path = join(root, own);
@@ -161,11 +161,20 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
     },
     killAll() {
       if (existsSync(join(path, 'cgroup.kill'))) return write('cgroup.kill', '1');
-      for (const pid of self.pids()) {
-        try {
-          kill(pid);
-        } catch {
-          // The process stopped already.
+      const attempted = new Set<number>();
+      for (let pass = 0; pass < 5; pass++) {
+        const next = self.pids().filter(pid => !attempted.has(pid));
+        if (next.length === 0) break;
+        for (const pid of next) {
+          attempted.add(pid);
+          try {
+            kill(pid);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | undefined)?.code;
+            const msg = err instanceof Error ? err.message : String(err);
+            if (code === 'ESRCH' || msg === 'ESRCH') continue;
+            return { ok: false, reason: `kill(${pid}) failed: ${msg}` };
+          }
         }
       }
       return { ok: true };

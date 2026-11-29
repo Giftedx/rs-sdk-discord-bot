@@ -36,13 +36,13 @@ export function compactState(s: BotWorldState): CompactState | null {
   if (!s.inGame || !s.player) return null;
   const skills: CompactState['skills'] = {};
   // baseLevel is the real level; level can be boosted or drained.
-  for (const k of s.skills) if (isRealSkill(k.name)) skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  for (const k of s.skills ?? []) if (isRealSkill(k.name)) skills[k.name] = { level: k.baseLevel, xp: k.experience };
   const inventory: Record<string, number> = {};
-  for (const it of s.inventory) inventory[it.name] = (inventory[it.name] ?? 0) + it.count;
+  for (const it of s.inventory ?? []) inventory[it.name] = (inventory[it.name] ?? 0) + it.count;
   const equipment: Record<string, number> = {};
   for (const it of s.equipment ?? []) equipment[it.name] = (equipment[it.name] ?? 0) + it.count;
   const p = s.player;
-  const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, plane: p.level, skills, inventory, inCombat: p.combat.inCombat, equipment };
+  const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, plane: p.level, skills, inventory, inCombat: !!p.combat?.inCombat, equipment };
   if (p.lastDeathTick !== undefined) out.deathTick = p.lastDeathTick;
   return out;
 }
@@ -62,8 +62,10 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
     const before = prev.skills[name];
     if (before && k.level > before.level) out.push({ kind: 'level_up', skill: name, from: before.level, level: k.level });
   }
-  // A missing skill list in either snapshot gives a false total, so check that both have skills.
-  if (Object.keys(prev.skills).length > 0 && Object.keys(next.skills).length > 0) {
+  // A missing or mismatched skill list in either snapshot gives a false total, so require equal skill count.
+  const prevSkillCount = Object.keys(prev.skills).length;
+  const nextSkillCount = Object.keys(next.skills).length;
+  if (prevSkillCount > 0 && prevSkillCount === nextSkillCount) {
     const a = totalLevel(prev);
     const b = totalLevel(next);
     if (Math.floor(b / TOTAL_LEVEL_STEP) > Math.floor(a / TOTAL_LEVEL_STEP)) {

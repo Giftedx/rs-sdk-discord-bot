@@ -391,4 +391,41 @@ describe('screenshot pruning', () => {
     expect(serialized).toContain('"data":"Ag=="');
     expect(serialized).toContain('"data":"Aw=="');
   });
+
+  test('stops on max_tokens with zero tools as error, stops queued tools on abort, and refuses new job past deadline', async () => {
+    const { d: dMax } = deps([reply([{ type: 'text', text: 'partial...' }], 'max_tokens')]);
+    const rMax = await runInstruction(dMax, 'x', 'alice', new AbortController().signal);
+    expect(rMax.stopReason).toBe('error');
+
+    const ac = new AbortController();
+    let jobs = 0;
+    const { d: dAbort } = deps([
+      reply([
+        { type: 'tool_use', id: 't1', name: 'save_script', input: { name: 'a', description: 'a', code: 'return 1;' } },
+        { type: 'tool_use', id: 't2', name: 'run_code', input: { code: 'x' } },
+      ]),
+    ], {
+      onProgress: () => ac.abort('user'),
+      runJob: async () => { jobs++; return { exitCode: 0, output: '', timedOut: false, aborted: false, durationMs: 1 }; },
+    });
+    const rAbort = await runInstruction(dAbort, 'x', 'alice', ac.signal);
+    expect(rAbort.stopReason).toBe('aborted');
+    expect(jobs).toBe(0);
+
+    let t = 0;
+    let deadlineJobs = 0;
+    const { d: dTime } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'notes_read', input: {} }, { type: 'tool_use', id: 't2', name: 'run_code', input: { code: 'x' } }]),
+      reply([{ type: 'tool_use', id: 't3', name: 'finish', input: { summary: 'done' } }]),
+    ], {
+      maxInstructionMs: 1_000,
+      now: () => { t += 600; return t; },
+      runJob: async () => { deadlineJobs++; return { exitCode: 0, output: '', timedOut: false, aborted: false, durationMs: 1 }; },
+    });
+    const rTime = await runInstruction(dTime, 'x', 'alice', new AbortController().signal);
+    expect(rTime.stopReason).toBe('time_cap');
+    expect(deadlineJobs).toBe(0);
+
+    expect(jobWentWell({ exitCode: 0, output: 'Player said Error fixed!', timedOut: false, aborted: false, durationMs: 1 })).toBe(true);
+  });
 });

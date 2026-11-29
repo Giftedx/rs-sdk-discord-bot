@@ -115,4 +115,17 @@ describe('budget', () => {
     const row = db.raw.query('SELECT guild, instruction_id FROM spend LIMIT 1').get() as { guild: string | null; instruction_id: number | null };
     expect(row).toEqual({ guild: 'g1', instruction_id: null });
   });
+
+  test('status() and overCap() read one consistent clock timestamp per call', () => {
+    let calls = 0;
+    const db = openDb(':memory:');
+    const b = createBudget(db, 30, {
+      guild: 'g1',
+      now: () => new Date(++calls === 1 ? '2026-11-30T23:59:59Z' : '2026-12-01T00:00:00Z'),
+    });
+    b.status();
+    expect(calls).toBe(1);
+    b.overCap();
+    expect(calls).toBe(2);
+  });
 });

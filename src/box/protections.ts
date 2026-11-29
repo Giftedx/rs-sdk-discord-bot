@@ -43,8 +43,14 @@ export const FOOD_HEAL: Record<string, number> = {
   anchovies: 1, shrimps: 3, 'cooked chicken': 3, 'cooked meat': 3, 'cooked rabbit': 5, bread: 5,
   sardine: 4, herring: 5, mackerel: 6, trout: 7, cod: 7, pike: 8, salmon: 9, tuna: 10,
   lobster: 12, bass: 13, swordfish: 14, monkfish: 16, shark: 20, 'sea turtle': 21, 'manta ray': 22,
-  cake: 4, '2/3 cake': 4, 'slice of cake': 4, 'chocolate cake': 5, 'meat pie': 6, 'half a meat pie': 6,
-  'plain pizza': 7, '1/2 plain pizza': 7, 'meat pizza': 8, '1/2 meat pizza': 8, potato: 1, onion: 1, cabbage: 1,
+  cake: 4, '2/3 cake': 4, 'slice of cake': 4, 'chocolate cake': 5, '2/3 chocolate cake': 5, 'chocolate slice': 5,
+  'redberry pie': 5, 'half a redberry pie': 5, 'meat pie': 6, 'half a meat pie': 6,
+  'apple pie': 7, 'half an apple pie': 7, 'plain pizza': 7, '1/2 plain pizza': 7,
+  'meat pizza': 8, '1/2 meat pizza': 8, 'anchovy pizza': 9, '1/2 anchovy pizza': 9,
+  'pineapple pizza': 11, '1/2 pineapple pizza': 11, stew: 11, curry: 19, 'jug of wine': 11,
+  kebab: 4, 'ugthanki kebab': 19, 'baked potato': 4, 'potato with butter': 14,
+  'potato with cheese': 16, 'egg potato': 16, 'mushroom potato': 20, 'tuna potato': 22,
+  'cooked karambwan': 18, 'plain omelette': 3, potato: 1, onion: 1, cabbage: 1,
 };
 
 const canEat = (item: InventoryItem) => item.optionsWithIndex.some(o => /^eat$/i.test(o.text));
@@ -54,7 +60,8 @@ export function bestFood(items: InventoryItem[]): InventoryItem | null {
   let bestHeal = -1;
   for (const item of items) {
     if (!canEat(item)) continue;
-    const heal = FOOD_HEAL[item.name.toLowerCase()] ?? 1;
+    const key = item.name.toLowerCase();
+    const heal = Object.hasOwn(FOOD_HEAL, key) ? FOOD_HEAL[key]! : 1;
     if (heal > bestHeal) { best = item; bestHeal = heal; }
   }
   return best;
@@ -111,7 +118,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
         const r = await bot.eatFood(food);
         if (r.success) eats++;
         log(`[protections] HP ${player.hp}/${player.maxHp}: ate ${food.name} (${r.success ? `+${r.hpGained}` : r.message})`);
-        return;
+        if (r.success || pct > fleeAt) return;
       }
       if (pct > fleeAt) return;
       if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
@@ -120,7 +127,11 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
       if (!attacker && !player.combat?.inCombat) return;
       lastFleeAt = now();
       const to = fleeTarget(player, attacker, fleeTiles);
-      await sdk.sendWalk(to.x, to.z, true);
+      const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
+      if (walkRes && typeof walkRes === 'object' && 'success' in walkRes && !walkRes.success) {
+        log(`[protections] HP ${player.hp}/${player.maxHp}: flee failed (${walkRes.message ?? 'walk rejected'})`);
+        return;
+      }
       flees++;
       log(`[protections] HP ${player.hp}/${player.maxHp}: ran from ${attacker?.name ?? 'combat'} to (${to.x}, ${to.z})`);
     } catch (err) {

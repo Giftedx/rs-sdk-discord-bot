@@ -30,6 +30,10 @@ export const diaryStamp = (d: Date) =>
 
 const readText = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
+export function formatScriptDescription(description: string): string {
+  return description.replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+}
+
 export function createStore(dataDir: string, now: () => Date = () => new Date()) {
   const scriptsDir = join(dataDir, 'scripts');
   const notesFile = join(dataDir, 'notes.md');
@@ -51,13 +55,17 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
 
   return {
     listScripts(): { name: string; description: string; knownGoodAt?: number }[] {
-      return readdirSync(scriptsDir).filter(f => f.endsWith('.ts')).sort().map(f => {
-        const text = readFileSync(join(scriptsDir, f), 'utf8');
-        const first = text.split('\n', 1)[0] ?? '';
-        const name = basename(f, '.ts');
-        const at = readMeta(name).knownGoodAt;
-        return { name, description: first.startsWith('//') ? first.slice(2).trim() : '', ...(typeof at === 'number' ? { knownGoodAt: at } : {}) };
-      });
+      return readdirSync(scriptsDir, { withFileTypes: true })
+        .filter(e => e.isFile() && e.name.endsWith('.ts'))
+        .map(e => e.name)
+        .sort()
+        .map(f => {
+          const text = readFileSync(join(scriptsDir, f), 'utf8');
+          const first = text.split('\n', 1)[0] ?? '';
+          const name = basename(f, '.ts');
+          const at = readMeta(name).knownGoodAt;
+          return { name, description: first.startsWith('//') ? first.slice(2).trim() : '', ...(typeof at === 'number' ? { knownGoodAt: at } : {}) };
+        });
     },
     /** Records the end of a run of a saved script: a good run marks it known good, a failure clears the mark. */
     markScriptRun(name: string, ok: boolean): void {
@@ -72,7 +80,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     },
     saveScript(name: string, description: string, body: string): void {
       if (body.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
-      const line = description.replace(/[\r\n]+/g, ' ').slice(0, 200);
+      const line = formatScriptDescription(description);
       writeFileSync(scriptPath(name), `// ${line}\n${body}`);
       // New code has no good run yet.
       rmSync(metaPath(name), { force: true });
@@ -255,8 +263,8 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
     search(query: string, limit = 3): KnowledgeChunk[] {
       let terms = queryTerms(query).map(stem);
       // A category word ("shops in port sarim") picks the folder and is not a title word.
-      const dirs = new Set(terms.flatMap(t => CATEGORY[t] ?? []));
-      if (dirs.size > 0 && terms.some(t => !CATEGORY[t])) terms = terms.filter(t => !CATEGORY[t]);
+      const dirs = new Set(terms.flatMap(t => (Object.hasOwn(CATEGORY, t) ? CATEGORY[t]! : [])));
+      if (dirs.size > 0 && terms.some(t => !Object.hasOwn(CATEGORY, t))) terms = terms.filter(t => !Object.hasOwn(CATEGORY, t));
       else dirs.clear();
       if (terms.length === 0) return [];
       const bodyHits = new Map<number, number>();

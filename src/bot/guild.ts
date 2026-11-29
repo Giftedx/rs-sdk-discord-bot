@@ -253,7 +253,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     maxJobMin: cfg.maxJobMin,
     wakeContext,
     onProgress,
-    setTimer: (minutes, note) => { db.addTimer(g.name, Date.now() + minutes * 60_000, note); log(`timer set for ${minutes} min`); },
+    setTimer: (minutes, note) => {
+      if (db.listTimers(g.name).length >= 10) throw new Error('at most 10 pending timers per guild');
+      db.addTimer(g.name, Date.now() + minutes * 60_000, note);
+      log(`timer set for ${minutes} min`);
+    },
     post: text => { advLog?.add(text); },
     setGoal: text => { goal = text; void card?.update(); },
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
@@ -587,6 +591,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         guild: g.name, now, state: ws,
         instructionRunning: current?.agent === true,
         jobRunning: runner.isRunning(),
+        jobId: runner.currentJobId(),
         hasWaiting: db.countWaiting(g.name) > 0,
         dueTimers: db.dueTimers(g.name, now).map(t => ({ id: t.id, note: t.note })),
         budgetOk: budget.status().canWake,

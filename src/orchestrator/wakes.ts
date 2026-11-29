@@ -3,6 +3,7 @@
 // A job end needs no rule here: the agent loop already waits for the job.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { REVIEW_TEXT, type WakeKind } from '../agent/loop';
+import { isRealSkill } from '../events/diff';
 
 export interface CompactState {
   hp: number;
@@ -34,7 +35,7 @@ export function compactState(s: BotWorldState | null | undefined): CompactState 
   if (!s || !s.inGame || !s.player) return null;
   const p = s.player;
   const skills: CompactState['skills'] = {};
-  for (const k of s.skills ?? []) skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  for (const k of s.skills ?? []) if (isRealSkill(k.name)) skills[k.name] = { level: k.baseLevel, xp: k.experience };
   const inventory: CompactState['inventory'] = {};
   for (const i of s.inventory ?? []) inventory[i.name] = (inventory[i.name] ?? 0) + i.count;
   const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, level: p.level, inCombat: !!p.combat?.inCombat, skills, inventory, slots: (s.inventory ?? []).length };
@@ -103,6 +104,8 @@ export interface WakeInput {
   instructionRunning: boolean;
   /** A job runs in the box now. */
   jobRunning: boolean;
+  /** Optional monotonic ID of the active job, so back-to-back jobs reset the watchdog. */
+  jobId?: number | null;
   /** At least one instruction waits in the queue. */
   hasWaiting: boolean;
   /** The timers of this guild that are due, oldest first. */
@@ -128,6 +131,7 @@ interface GuildState {
   lastCombatAt: number | null;
   lastDeathAt: number | null;
   jobWasRunning: boolean;
+  lastJobId: number | null;
   progress: string | null;
   progressAt: number;
   wakes: number[];
@@ -146,7 +150,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
   const get = (guild: string, now: number): GuildState => {
     let g = guilds.get(guild);
     if (!g) {
-      g = { prev: null, lowHpArmed: true, lastCombatAt: null, lastDeathAt: null, jobWasRunning: false, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
+      g = { prev: null, lowHpArmed: true, lastCombatAt: null, lastDeathAt: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
       guilds.set(guild, g);
     }
     return g;
@@ -200,7 +204,9 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       // Watchdog: a job that changes no progress measure for watchdogMs is stopped.
       if (input.jobRunning) {
         const key = state ? progressKey(state) : null;
-        if (!g.jobWasRunning || (key !== null && key !== g.progress)) {
+        const jobChanged = !g.jobWasRunning
+          || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
+        if (jobChanged || (key !== null && key !== g.progress)) {
           g.progress = key;
           g.progressAt = now;
         } else if (now - g.progressAt >= o.watchdogMs) {
@@ -211,6 +217,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
         }
       }
       g.jobWasRunning = input.jobRunning;
+      g.lastJobId = input.jobRunning ? (input.jobId ?? null) : null;
 
       const fired = state ? triggers(g, state, now) : [];
       if (state) g.prev = state;
@@ -243,10 +250,10 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       if (state && g.fullArmed && !input.jobRunning && (state.slots ?? 0) >= INVENTORY_SLOTS
         && (g.lastFullAt === null || now - g.lastFullAt >= o.fullInventoryCooldownMs)) {
         g.lastFullAt = now;
-        g.fullArmed = false;
         if (!canRateWake(g, now)) {
           actions.push({ type: 'event', event: 'wake_skipped', text: `No wake for "inventory_full": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.` });
         } else {
+          g.fullArmed = false;
           g.wakes.push(now);
           actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: FULL_INVENTORY_TEXT, trigger: 'inventory_full' });
           return actions;

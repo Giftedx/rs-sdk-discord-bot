@@ -103,4 +103,21 @@ describe('protections', () => {
     await p.tick();
     expect(logs).toEqual(['[protections] error (shown once): boom']);
   });
+
+  test('falls through to flee when eating fails at or below flee HP, and ignores Object.prototype keys in FOOD_HEAL', async () => {
+    const walks: [number, number][] = [];
+    const sdk = {
+      getState: () => ({ player: { ...player(2, 10), combat: { inCombat: true, targetIndex: -1, targetType: null, lastDamageTick: 0 } }, inventory: [item(0, 'constructor')], nearbyNpcs: [] }),
+      getInventory: () => [item(0, 'constructor')],
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: 'busy' }) }, sdk, {
+      setTimer: () => 1, clearTimer: () => {}, log: () => {},
+    });
+    await p.tick();
+    expect(walks.length).toBe(1);
+    expect(p.status().flees).toBe(1);
+  });
 });

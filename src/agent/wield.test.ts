@@ -86,6 +86,20 @@ describe('wield rules', () => {
     expect(pages.every(p => p.text.length <= 1_450)).toBe(true);
   });
 
+  test('keeps distinct non-poisoned weapons that share a display name while dropping poisoned variants', () => {
+    const w = (name: string, category: string, params: Record<string, string>, wearpos = 'righthand') => ({ name, wearpos, category, params, file: '/s/x.obj' });
+    const objs = new Map([
+      ['black_dagger', w('Black dagger', 'weapon_stab', { stabattack: '10' })],
+      ['black_dagger_p', w('Black dagger(p)', 'weapon_stab', { stabattack: '10' })],
+      ['deathdagger', w('Black dagger', 'weapon_stab', { stabattack: '11' })],
+    ]);
+    const pages = weaponCatalogPages(objs, new Map());
+    const black = pages.find(p => p.source === 'knowledge/weapons-black-melee.md')!.text;
+    expect(black).toContain('Black dagger (black dagger)');
+    expect(black).toContain('Black dagger (deathdagger)');
+    expect(black).not.toContain('(p)');
+  });
+
   const sdk = join(import.meta.dir, '..', '..', 'vendor', 'rs-sdk');
   test.skipIf(!existsSync(join(sdk, 'server', 'content', 'scripts', 'levelrequire')))('the real server: every check is read', () => {
     const { rules, unknown } = readWieldRules(sdk);

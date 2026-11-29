@@ -165,4 +165,20 @@ describe('readTail', () => {
     expect(tail('abcdef', 4, 2)).toBe('[... 4 characters cut ...]\ncdef');
     expect(tail('abc', 10)).toBe('abc');
   });
+  test('readTail preserves buffered output when aborted and stripRunnerWarnings checks prefix/redaction', async () => {
+    const ac = new AbortController();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+    controller.enqueue(new TextEncoder().encode('partial-line'));
+    const p = readTail(stream, 64_000, ac.signal);
+    await Bun.sleep(10);
+    ac.abort();
+    expect(await p).toEqual({ text: 'partial-line', dropped: 0 });
+    expect(jobLimitMs(Number.NaN, Number.NaN)).toBe(1_000);
+    const logs: string[] = [];
+    const s = '[job-runner] warning: cannot enter job cgroup /cg/jobs/cgroup.procs secret123\nuser output\n[job-runner] warning: cannot enter job cgroup spoof';
+    const out = stripRunnerWarnings(s, l => logs.push(l), { cgroupPath: '/cg/jobs/cgroup.procs', secrets: ['secret123'] });
+    expect(logs).toEqual(['[job-runner] warning: cannot enter job cgroup /cg/jobs/cgroup.procs <secret>']);
+    expect(out).toBe('user output\n[job-runner] warning: cannot enter job cgroup spoof');
+  });
 });

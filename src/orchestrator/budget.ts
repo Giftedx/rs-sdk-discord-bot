@@ -130,9 +130,9 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   const context = opts.context ?? (() => ({ guild, instructionId: null }));
   const share = guild === null ? monthlyCapUsd : monthlyCapUsd / Math.max(1, Math.round(opts.guildCount ?? 1));
   const between = (from: number, to: number): number => db.spendBetween(from, to, guild);
-  const period = () => periodBounds(now(), opts.resetDay);
-  const globalSpent = () => { const p = period(); return db.spendBetween(p.start, p.end); };
-  const ownSpent = () => { const p = period(); return between(p.start, p.end); };
+  const period = (at: Date) => periodBounds(at, opts.resetDay);
+  const globalSpent = (at: Date) => { const p = period(at); return db.spendBetween(p.start, p.end); };
+  const ownSpent = (at: Date) => { const p = period(at); return between(p.start, p.end); };
   return {
     add(model: string, usage: UsageLike, override?: Partial<SpendContext>): number {
       const usd = costUsd(model, usage);
@@ -150,20 +150,20 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
       });
       return usd;
     },
-    spentUsd(): number { return ownSpent(); },
+    spentUsd(): number { return ownSpent(now()); },
     capUsd: share,
-    overCap(): boolean { return ownSpent() >= share || globalSpent() >= monthlyCapUsd; },
+    overCap(): boolean { const at = now(); return ownSpent(at) >= share || globalSpent(at) >= monthlyCapUsd; },
     status(): BudgetStatus {
       const at = now();
       const d = dayBounds(at);
       return budgetStatus({
         monthlyCapUsd: share,
-        periodSpentUsd: ownSpent(),
+        periodSpentUsd: ownSpent(at),
         todaySpentUsd: between(d.start, d.end),
         at,
         resetDay: opts.resetDay,
         guild,
-        global: { capUsd: monthlyCapUsd, spentUsd: globalSpent() },
+        global: { capUsd: monthlyCapUsd, spentUsd: globalSpent(at) },
       });
     },
   };

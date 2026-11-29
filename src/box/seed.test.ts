@@ -69,4 +69,16 @@ describe('seed updates', () => {
     expect(seedStore(store, join(root, 'seed'), record)).toEqual([]);
     expect(store.readScript('walk')).toContain('return 9;');
   });
+  test('ignores non-object hash file and does not confuse prototype keys or long descriptions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'seedobj-'));
+    mkdirSync(join(root, 'seed'));
+    const longDesc = 'D'.repeat(250);
+    writeFileSync(join(root, 'seed', 'walk.ts'), `// ${longDesc}\nreturn 1;\n`);
+    const store = createStore(join(root, 'data'));
+    writeFileSync(join(root, 'data', 'seed-hashes.json'), '[]');
+    const record = fileSeedRecord(join(root, 'data', 'seed-hashes.json'));
+    expect(record.get('toString')).toBeUndefined();
+    expect(seedStore(store, join(root, 'seed'), record)).toEqual(['walk']);
+    expect(seedStore(store, join(root, 'seed'), record)).toEqual([]);
+  });
 });

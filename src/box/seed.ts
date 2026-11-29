@@ -2,7 +2,7 @@
 // is "// description", the rest is the body of an async function with bot and sdk).
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { SCRIPT_NAME } from '../agent/store';
+import { formatScriptDescription, SCRIPT_NAME } from '../agent/store';
 
 export interface SeedStore {
   listScripts(): { name: string }[];
@@ -51,7 +51,7 @@ export function seedStore(store: SeedStore & { readScript?(name: string): string
     const stored = hashOf(store.readScript(seed.name));
     const last = record.get(seed.name);
     if (last === undefined || last !== stored) continue;   // unknown or changed by someone: keep it
-    const next = `// ${seed.description}\n${seed.body}`;
+    const next = `// ${formatScriptDescription(seed.description)}\n${seed.body}`;
     if (hashOf(next) !== stored) write(seed);
   }
   return changed;
@@ -60,9 +60,17 @@ export function seedStore(store: SeedStore & { readScript?(name: string): string
 // A SeedRecord in one JSON file.
 export function fileSeedRecord(path: string): SeedRecord {
   let data: Record<string, string> = {};
-  try { data = JSON.parse(readFileSync(path, 'utf8')); } catch { /* first run */ }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      data = Object.create(null) as Record<string, string>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string') data[k] = v;
+      }
+    }
+  } catch { /* first run */ }
   return {
-    get: name => data[name],
+    get: name => (Object.hasOwn(data, name) ? data[name] : undefined),
     set(name, hash) { data[name] = hash; writeFileSync(path, JSON.stringify(data, null, 1)); },
   };
 }
