@@ -2,7 +2,8 @@
 // across poller.ts, router.ts, and executor.ts without changing the external startGuild() interface.
 import type Anthropic from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
-import type { KnowledgeChunk, KnowledgePack, Store } from '../agent/store';
+import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
+import type { Store } from '../agent/store';
 import type { JobRunner } from '../box/job-runner';
 import type { AdventureLog } from '../discord/adventure-log';
 import type { Gallery } from '../discord/gallery';
@@ -14,8 +15,9 @@ import type { Budget, BudgetStatus } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import type { WakeScheduler } from '../orchestrator/wakes';
 import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { BotConfig, GuildConfig } from './config';
+import type { BotConfig } from './config';
 import type { CardRequest, createItemIdBook, jobSignal, Receipt } from './helpers';
 import type { InfoKind, InfoState } from './info-cards';
 
