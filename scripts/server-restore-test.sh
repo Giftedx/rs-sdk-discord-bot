@@ -47,7 +47,7 @@ if [ -n "$verbose" ] && grep -qEv '^[-d]' <<<"$verbose"; then
 fi
 
 umask 077
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")"
+tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")" && pwd -P)"
 dbtmp=""
 trap 'rm -rf "$tmp" ${dbtmp:+"$dbtmp"}' EXIT
 tar -xzf "$archive" -C "$tmp" --no-same-owner --no-same-permissions
@@ -80,14 +80,14 @@ const q = (s) => Object.values(db.query(s).get())[0];
 console.log(q("PRAGMA integrity_check"));
 console.log(q("SELECT count(*) FROM sqlite_master WHERE type = '"'"'table'"'"'"));'
     if [ "${EUID:-1}" -eq 0 ]; then
-      dbtmp="$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")"
+      dbtmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")" && pwd -P)"
       cp "$db" "$dbtmp/check.sqlite"
       printf '%s\n' "$js" > "$dbtmp/check.mjs"
       chown -R nobody:nogroup "$dbtmp" 2>/dev/null || chown -R nobody "$dbtmp"
-      out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null "$dbtmp/check.mjs" "$dbtmp/check.sqlite" ) 2>&1 || true )"
+      out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null ./check.mjs ./check.sqlite ) 2>&1 || true )"
     else
       printf '%s\n' "$js" > "$tmp/check.mjs"
-      out="$( ( cd "$tmp" && "$BUN" --no-env-file --config=/dev/null "$tmp/check.mjs" "$db" ) 2>&1 || true )"
+      out="$( ( cd "$tmp" && "$BUN" --no-env-file --config=/dev/null ./check.mjs "./$DB_REL" ) 2>&1 || true )"
     fi
     check="$(sed -n 1p <<<"$out")"
     tables="$(sed -n 2p <<<"$out")"
