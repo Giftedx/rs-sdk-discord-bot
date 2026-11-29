@@ -374,3 +374,69 @@ test.skipIf(!bash)('restore test refuses an archive that contains a FIFO', () =>
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
   });
 }, 30_000);
+
+test.skipIf(!bash)('server-backup quotes sqlite3 .backup destination when TMPDIR contains whitespace', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data'));
+    mkdirSync(p('bk'));
+    mkdirSync(p('tmp with space'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    const db = new Database(join(dir, 'app', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE t (a INTEGER)');
+    db.run('INSERT INTO t (a) VALUES (42)');
+    db.close();
+
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+    stub(p, 'chown', 'exit 0');
+    stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+    // Emulate sqlite3 dot-command argument parsing for .backup: unquoted whitespace fails,
+    // while double-quoted paths unescape \\ and \".
+    stub(p, 'sqlite3', [
+      'src=""',
+      'cmd=""',
+      'while [ "$#" -gt 0 ]; do',
+      '  case "$1" in',
+      '    -cmd) shift 2 ;;',
+      '    -*) shift ;;',
+      '    *) if [ -z "$src" ]; then src="$1"; else cmd="$1"; fi; shift ;;',
+      '  esac',
+      'done',
+      'bs="\\\\"',
+      'dq=\'"\'',
+      'case "$cmd" in',
+      '  ".backup $dq"*"$dq")',
+      '    raw=${cmd#".backup $dq"}',
+      '    raw=${raw%"$dq"}',
+      '    dst=${raw//"$bs$dq"/"$dq"}',
+      '    dst=${dst//"$bs$bs"/"$bs"}',
+      '    ;;',
+      '  ".backup "*)',
+      '    raw=${cmd#".backup "}',
+      '    case "$raw" in *[[:space:]]*) echo "Error: unknown database $raw" >&2; exit 1 ;; esac',
+      '    dst="$raw"',
+      '    ;;',
+      '  *) exit 1 ;;',
+      'esac',
+      'printf "%s\\n" "$dst" >>"$SQLITE_LOG"',
+      'cp "$src" "$dst"',
+    ].join('\n'));
+
+    const r = run([script('server-backup.sh')], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('app'),
+      BACKUP_DIR: p('bk'),
+      TMPDIR: p('tmp with space'),
+      GAMELINK_ETC: p('no-gamelink-etc'),
+      SQLITE_LOG: p('sqlite.log'),
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('database data/bot.sqlite: sqlite3 .backup');
+    expect(r.out).not.toContain('failed; data/bot.sqlite is a plain copy');
+    const dst = readFileSync(p('sqlite.log'), 'utf8').trim();
+    expect(dst).toContain('/tmp with space/');
+    expect(dst).toMatch(/\/1\.db$/);
+  });
+}, 30_000);

@@ -102,7 +102,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | Variable | Default | Allowed values | Meaning |
 |---|---|---|---|
 | `RS_ACCOUNT` | none, required | `^[a-z0-9]{1,12}$` | The account name. |
-| `RS_PASSWORD` | none, required | 1 to 20 characters | The game password. |
+| `RS_PASSWORD` | none, required | 1 to 20 characters (A-Za-z0-9) | The game password. |
 | `RS_SERVER_HOST` | `rs-sdk.maxbittker.com` | a host name | The game server. The default is the demo world. The configuration refuses the host name `rs-sdk-demo.fly.dev`. |
 | `RS_GATEWAY_URL` | `wss://<RS_SERVER_HOST>/gateway` | a WebSocket URL | The rs-sdk gateway. The proxy sends the password there. |
 | `RS_BOT_PAGE_URL` | `https://<RS_SERVER_HOST>/bot` | a URL | The bot page. The game tab sends the password there. |
