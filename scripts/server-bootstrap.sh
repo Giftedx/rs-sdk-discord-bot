@@ -141,7 +141,7 @@ prepare() {
 
 install_app() {
   local branch=${1:?usage: install <branch>}
-  if ! ( [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$branch" != -* ]] && [[ "$branch" != *..* ]] ); then
+  if ! { [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$branch" != -* ]] && [[ "$branch" != *..* ]]; }; then
     echo "invalid branch name: '$branch'" >&2
     exit 1
   fi

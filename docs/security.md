@@ -166,7 +166,7 @@ Bootstrap (`scripts/server-bootstrap.sh`), milestone 7:
 Continuous integration:
 
 - Job `check` of the CI workflow skips the tests that launch Chromium. Job `browser-tests` runs them, after it disables the AppArmor restriction of the runner. So CI tests the game tab under a kernel setting that a server does not have. The tests on your server (step 5 of [deploy-server.md](deploy-server.md)) cover the server setting.
-- The workflow pins its two actions by commit SHA, with the tag in a comment. A new release of an action needs a manual update of the SHA.
+- The workflow pins its two actions by commit SHA, with the tag in a comment. `.github/dependabot.yml` checks for new releases of those actions weekly.
 
 ## Design goals that are not built
 

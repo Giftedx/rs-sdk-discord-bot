@@ -37,6 +37,20 @@ A thumbs-up on a waiting request moves it up the queue. "Stop that" ends the cur
 
 The bot runs 24 hours a day on one small server. [docs/design.md](docs/design.md) has the full design.
 
+```mermaid
+flowchart LR
+  Discord["Discord channel"] <--> Bot["orchestrator (rsbot): Discord token, API key"]
+  Bot -->|"boot token + code"| Box["box (rsbox): AI code"]
+  subgraph Gamelink["gamelink (rsgame): game password"]
+    Proxy["proxy (action policy)"]
+    GameTab["game tab (Chromium)"]
+  end
+  Box -->|"boot token + actions"| Proxy
+  Bot <-->|"Unix socket"| Proxy
+  Proxy <-->|"WebSocket"| Game["rs-sdk game server"]
+  GameTab <-->|"HTTPS / WebSocket"| Game
+```
+
 The game is the RuneScape-style server of [rs-sdk](https://github.com/MaxBittker/rs-sdk), a research kit for game bots. Channel Plays is independent. It has no link to rs-sdk, its maintainer, or Jagex Ltd.
 
 ## Try it
@@ -93,7 +107,7 @@ This project does not claim to be secure. Do not run it on a machine that holds 
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Run `bunx tsc --noEmit` and `bun test` before a pull request. Never commit a secret, edit `vendor/`, or add game art.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Run `bunx tsc --noEmit` and `bun test` before a pull request. If you edit a shell script, also run `shellcheck scripts/*.sh`. Never commit a secret, edit `vendor/`, or add game art.
 
 ## Licence
 

@@ -90,10 +90,12 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `src/testing/` | A fake gateway, a fixture page and the test preload. |
 | `scripts/` | The local stack, the proxy proof, the idle test, the measurement tool, the server bootstrap and the other server scripts. |
 | `seed/` | The seed scripts that each guild gets at the start. |
+| `knowledge/` | Read-only game reference pages that the AI can search. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, gamelink, the firewalls, the backup, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. |
 | `docs/` | The guides and the design. |
+| `docs/assets/` | Original SVG illustrations and the repository social preview. |
 
 ## Configuration
 
@@ -184,6 +186,8 @@ Scripts that you run:
 | `scripts/idle-test.ts` | Tests if an idle account stays logged in, and times a re-login. | Linux (WSL2 included) | `local` or `demo`, `idle` or `relogin`, `--quick` | JSON lines, a console log |
 | `scripts/server-bootstrap.sh` | Prepares an Ubuntu server. See [deploy-server.md](deploy-server.md). | Ubuntu 26.04 | a phase | Progress lines |
 | `scripts/ai-check.ts` | One real call chain to the Anthropic API through the agent loop, with a fake game. It costs a few cents. `AI_CHECK_FULL=1` sends the real SDK reference and prints the cache tokens (about $0.08). | any | none. Load `secrets/bot.env` in a subshell first. | Lines on stdout |
+| `scripts/ask-check.ts` | Runs channel lines through the real message sorter and quick-answer prompt with the small model. | any | optional `[lines.json]` | Sort and answer lines on stdout |
+| `scripts/backup-pull.ps1` | Copies the newest server backup to a Windows machine over SSH (PowerShell 7). | Windows | `-Server`, `-KeyPath`, `-Destination`, optional `-Keep` | Backup `.tar.gz` in `-Destination` |
 | `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. | Linux | none. Run as the bot user with `BOX_USER=<user>`. | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |
 | `scripts/seed-check.ts` | Runs each seed script on the local stack as a job, with a short limit. | Linux (WSL2 included), local stack only | none. Optional: `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR`. | One JSON line per script and a summary line, `seed-check-<name>.txt` |

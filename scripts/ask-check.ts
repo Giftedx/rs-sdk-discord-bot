@@ -28,15 +28,15 @@ const STATE = process.env.ASK_STATE ? readFileSync(process.env.ASK_STATE, 'utf8'
 const STATUS = ['**Now:** nothing', '**Queue:** empty', '**Timers:** none', '**Spend:** $3.40 of $150.00 this period', '```', STATE, '```'].join('\n');
 
 const DEFAULT_LINES = [
-  { author: 'thepanj', text: 'Also OSRS has sword and long swords now' },
-  { author: 'hagggis', text: 'lemme finish this last change and update it with the wiki fixes' },
-  { author: 'hagggis', text: 'check which axe you can use' },
-  { author: 'hagggis', text: 'whats the best axe you can use at your current level' },
-  { author: 'hagggis', text: 'do you have access to the wiki knowledge?' },
-  { author: 'hagggis', text: 'what can you tell me about woodcutting axes' },
-  { author: 'hagggis', text: 'what defence level do you need for rune armour?' },
-  { author: 'hagggis', text: 'whats the best melee weapon for stab' },
-  { author: 'thepanj', text: 'no shared on that weapon, noob x' },
+  { author: 'sam', text: 'Also OSRS has sword and long swords now' },
+  { author: 'mia', text: 'lemme finish this last change and update it with the wiki fixes' },
+  { author: 'mia', text: 'check which axe you can use' },
+  { author: 'mia', text: 'whats the best axe you can use at your current level' },
+  { author: 'mia', text: 'do you have access to the wiki knowledge?' },
+  { author: 'mia', text: 'what can you tell me about woodcutting axes' },
+  { author: 'mia', text: 'what defence level do you need for rune armour?' },
+  { author: 'mia', text: 'whats the best melee weapon for stab' },
+  { author: 'sam', text: 'no shared on that weapon, noob x' },
 ];
 
 const lines: { author: string; text: string }[] = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8')) : DEFAULT_LINES;

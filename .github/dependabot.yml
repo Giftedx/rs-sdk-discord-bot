@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # Check SHA-pinned GitHub Actions weekly. npm updates stay manual because
+  # src/deploy/bootstrap.test.ts checks that scripts/server-bootstrap.sh matches
+  # puppeteer's pinned Chrome revision.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

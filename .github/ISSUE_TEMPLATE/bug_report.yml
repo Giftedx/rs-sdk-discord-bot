@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a bug in the bot, gamelink, scripts, or documentation.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you submit:
+        - Never include a password, token, API key, or server address.
+        - Never attach game screenshots, sprites, or recordings (`CONTRIBUTING.md`).
+        - Report security vulnerabilities in private on the **Security** tab (`SECURITY.md`).
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: One-sentence description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, inputs, or actions that trigger the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Expected and actual behaviour
+      description: What you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS or WSL2 distro, Bun version, split mode or single process, and local stack or own server.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log lines or test output. Redact all secrets and URLs with query parameters.
+      render: text
+    validations:
+      required: false

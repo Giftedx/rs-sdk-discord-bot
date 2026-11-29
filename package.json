@@ -3,13 +3,23 @@
   "description": "A Discord bot that lets a channel play one shared rs-sdk game account together, in plain words, through an AI agent.",
   "license": "MIT",
   "private": true,
+  "homepage": "https://github.com/Giftedx/rs-sdk-discord-bot#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Giftedx/rs-sdk-discord-bot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Giftedx/rs-sdk-discord-bot/issues"
+  },
   "type": "module",
   "scripts": {
     "test": "bun test src",
     "typecheck": "tsc --noEmit",
+    "check": "bun run typecheck && bun test",
     "stack:start": "bash scripts/dev-stack.sh start",
     "stack:stop": "bash scripts/dev-stack.sh stop",
-    "bot": "bun --no-env-file src/bot/main.ts"
+    "bot": "bun --no-env-file src/bot/main.ts",
+    "gamelink": "bun --no-env-file src/gamelink/main.ts"
   },
   "devDependencies": {
     "@types/bun": "~1.4.5",

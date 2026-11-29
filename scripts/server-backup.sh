@@ -115,7 +115,7 @@ if [ -d "$stage/data" ]; then
     # failure the plain copy of cp -R above stays, with its -wal and -shm files.
     if command -v sqlite3 >/dev/null; then
       how="sqlite3 .backup"
-      bs='\'
+      bs="\\"
       dq='"'
       out_arg=${out//"$bs"/"$bs$bs"}
       out_arg=${out_arg//"$dq"/"$bs$dq"}
