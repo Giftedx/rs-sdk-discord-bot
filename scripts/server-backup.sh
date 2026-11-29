@@ -90,6 +90,7 @@ fi
 
 umask 077
 mkdir -p "$BACKUP_DIR"
+BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd -P)"
 chmod 700 "$BACKUP_DIR"
 exec 9>"$BACKUP_DIR/.lock"
 flock -n 9 || die "another backup is already running"
@@ -163,7 +164,7 @@ fi
 if [ -d "$stage/data" ]; then
   owner="$(stat -c %U "$data_dir")"
   [ -n "$owner" ] && [ "$owner" != root ] || die "$data_dir owner '$owner' is not allowed"
-  work="$(mktemp -d)"
+  work="$(cd "$(mktemp -d)" && pwd -P)"
   chown "$owner" "$work"
   as_owner() { runuser -u "$owner" -- "$@"; }
   BUN_BIN="${BUN:-/usr/local/bin/bun}"

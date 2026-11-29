@@ -1293,8 +1293,8 @@ describe('job runner hardening (C6, C12, E2)', () => {
       socketPath: sockShared,
       tmpBaseDir: join(root, 'boxd-f006-tmp'),
       allowedRoot: root,
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       pkillSleepMs: 2,
       spawn: (() => ({
         pid: 4444,

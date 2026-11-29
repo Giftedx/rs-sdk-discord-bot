@@ -187,17 +187,23 @@ function sendLine(socket: Socket, msg: BoxdResponse): void {
   }
 }
 
-export function isUnderRoot(target: string, root: string, platform = process.platform): boolean {
+export function isUnderRoot(
+  target: string,
+  root: string,
+  platform = process.platform,
+  realpathFn: (path: string) => string = realpathSync,
+): boolean {
   let r: string;
   let t: string;
   try {
-    r = realpathSync(resolve(root));
-    t = realpathSync(resolve(target));
+    r = realpathFn(resolve(root));
+    t = realpathFn(resolve(target));
   } catch {
     return false;
   }
-  const cmpRoot = platform === 'win32' ? r.toLowerCase() : r;
-  const cmpTarget = platform === 'win32' ? t.toLowerCase() : t;
+  const norm = (p: string) => (platform === 'win32' ? p.replaceAll('/', '\\').toLowerCase() : p);
+  const cmpRoot = norm(r);
+  const cmpTarget = norm(t);
   const sep = platform === 'win32' ? '\\' : '/';
   const prefix = cmpRoot.endsWith('/') || cmpRoot.endsWith('\\') ? cmpRoot : `${cmpRoot}${sep}`;
   return cmpTarget === cmpRoot || cmpTarget.startsWith(prefix);

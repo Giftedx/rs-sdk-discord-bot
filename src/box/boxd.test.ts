@@ -636,7 +636,7 @@ describe('rs-boxd', () => {
         await srvCase.stop();
       }
     }
-    expect(isUnderRoot(insideJob.toLowerCase(), insideDir.toUpperCase(), 'win32')).toBe(true);
+    expect(isUnderRoot(insideJob.toLowerCase(), insideDir.toUpperCase(), 'win32', p => p)).toBe(true);
 
     // F-028: activeJobs > 0 && opts.boxUser rejects concurrent run requests.
     const sockConcurrent = join(dir, 'boxd-conc.sock');
@@ -648,8 +648,8 @@ describe('rs-boxd', () => {
       tmpBaseDir: join(dir, 'tmp-conc'),
       allowedRoot: insideDir,
       boxUser: 'rsbox',
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       spawn: (() => {
         firstStarted();
         return {
@@ -690,8 +690,8 @@ describe('rs-boxd', () => {
       socketPath: sockPerm,
       tmpBaseDir: join(dir, 'tmp-perm'),
       allowedRoot: dir,
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       pkillSleepMs: 2,
       spawn: (() => {
         permSpawns++;
@@ -854,8 +854,8 @@ describe('rs-boxd', () => {
       tmpBaseDir: join(dir, 'tmp-fail'),
       allowedRoot: dir,
       boxUser: 'rsbox',
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       cgroup: parentFail,
       spawn: (() => {
         if (events.length === 0) {
