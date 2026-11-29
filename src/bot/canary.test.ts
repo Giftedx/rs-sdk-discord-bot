@@ -134,7 +134,7 @@ function makeCanaryHarness(opts: {
     tabReason: () => tabReasonVal,
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
     latestFrame: () => (framesList.length > 0 ? { at: Date.now(), png: framesList.at(-1)! } : null),
-    frames: () => [...framesList],
+    bufferedFrames: () => [...framesList],
     frame: async () => framesList.at(-1) ?? null,
     portrait: async () => PNG_1,
     framesActive: () => framesOn,

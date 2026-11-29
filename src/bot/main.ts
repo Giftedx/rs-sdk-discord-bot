@@ -42,19 +42,6 @@ const HISTORY_LINES = 8;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const errDetail = (err: unknown) => (err instanceof Error ? err.stack ?? err.message : String(err));
 
-export interface GamelinkHealthSnapshot {
-  uptimeMs?: number;
-  authFailures?: number;
-  browser?: { connected: boolean | null; pid: number | null; processCount: number | null; pssMb: number | null };
-  shm?: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
-  guilds?: Record<string, {
-    tab?: string;
-    proxyConnected?: boolean;
-    cardErrors?: number;
-    proxyAuthFailures?: number;
-  }>;
-}
-
 export const SLASH_COMMANDS = [
   new SlashCommandBuilder().setName('status').setDescription('Show current bot status and game state'),
   new SlashCommandBuilder()
@@ -81,7 +68,6 @@ export interface BotMainDeps {
   prepareCgroup?: typeof prepareJobCgroup;
   connectGameLink?: typeof connectGameLink;
   openLocalGameLink?: typeof openLocalGameLink;
-  fetchHealth?: (socketPath: string, token: string) => Promise<GamelinkHealthSnapshot | null>;
   createAnthropic?: () => Anthropic;
   createKnowledgePack?: typeof createKnowledgePack;
   readApiReference?: (rootDir: string) => string;
@@ -111,23 +97,6 @@ export interface BotMainHandle {
   guilds: readonly Guild[];
   client: () => Client;
   isShuttingDown: () => boolean;
-}
-
-async function defaultFetchHealth(socketPath: string, token: string): Promise<GamelinkHealthSnapshot | null> {
-  try {
-    const res = await fetch('http://gamelink/health', {
-      unix: socketPath,
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5_000),
-    } as RequestInit);
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      return null;
-    }
-    return (await res.json()) as GamelinkHealthSnapshot;
-  } catch {
-    return null;
-  }
 }
 
 export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
@@ -230,7 +199,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const guilds: Guild[] = [];
   const guildByName = new Map<string, Guild>();
   const byChannel = new Map<string, Guild>();
-  const gamelinkSockets: string[] = [];
+  const gamelinkLinks: { socketPath: string; link: GameLink }[] = [];
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
@@ -528,8 +497,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           list.push({ name: g.name, account: g.game.account.name });
           bySocket.set(sock, list);
         }
-        gamelinkSockets.push(...bySocket.keys());
-        log(`game parts in the gamelink process at ${gamelinkSockets.join(', ')}`);
+        log(`game parts in the gamelink process at ${[...bySocket.keys()].join(', ')}`);
 
         const connectSocket = (socketPath: string, socketGuilds: { name: string; account: string }[]) =>
           retryUntil(() => connectFn({
@@ -550,10 +518,16 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         if (bySocket.size === 1) {
           const [socketPath, socketGuilds] = [...bySocket.entries()][0]!;
           link = await connectSocket(socketPath, socketGuilds);
+          gamelinkLinks.push({ socketPath, link });
         } else {
-          const links = await Promise.all([...bySocket.entries()].map(([sock, list]) => connectSocket(sock, list)));
+          const entries = [...bySocket.entries()];
+          const links = await Promise.all(entries.map(([sock, list]) => connectSocket(sock, list)));
           const mergedGuilds = new Map<string, GuildLink>();
-          for (const sub of links) for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
+          for (let i = 0; i < entries.length; i++) {
+            const sub = links[i]!;
+            gamelinkLinks.push({ socketPath: entries[i]![0], link: sub });
+            for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
+          }
           link = {
             guilds: mergedGuilds,
             async close() { await Promise.all(links.map(l => l.close())); },
@@ -703,12 +677,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   };
 
   const pollHealth = async () => {
-    if (healthPollInFlight || lifecycle.isShuttingDown() || gamelinkSockets.length === 0) return;
+    if (healthPollInFlight || lifecycle.isShuttingDown() || gamelinkLinks.length === 0) return;
     healthPollInFlight = true;
     try {
-      const fetchFn = deps.fetchHealth ?? defaultFetchHealth;
-      for (const sock of gamelinkSockets) {
-        const h = await fetchFn(sock, gamelinkToken);
+      for (const { socketPath: sock, link: subLink } of gamelinkLinks) {
+        const h = await subLink.health?.();
         if (!h || lifecycle.isShuttingDown()) continue;
         if (h.browser?.connected === false) {
           void sendNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
@@ -793,7 +766,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         alertSentAt.delete(`disconnect:${g.name}`);
       }
     }
-    if (gamelinkSockets.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
+    if (gamelinkLinks.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
       lastHealthPollAt = now;
       void pollHealth();
     }

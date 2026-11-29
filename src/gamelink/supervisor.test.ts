@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { backoffFactor, classifyLoginMessage, createSupervisor, nextFirstLoginAt } from './supervisor';
+import { backoffFactor, classifyLoginMessage, createSupervisor, nextFirstLoginAt, reloginDelayMs } from './supervisor';
 
 function fakeTab(states: boolean[]) {
   const calls = { keepAlive: 0, reload: 0 };
@@ -212,5 +212,17 @@ describe('supervisor', () => {
     for (let i = 0; i < 4; i++) await s.check();
     expect(n).toBe(2);
     expect(s.reason()).toBeNull();
+  });
+
+  test('reloginDelayMs is always above 10 s, from 20 s to 30 s, and varies', () => {
+    for (const r of [0, 0.25, 0.5, 0.999999, 1, -1, 2]) {
+      const d = reloginDelayMs(() => r);
+      expect(d).toBeGreaterThan(10_000);
+      expect(d).toBeGreaterThanOrEqual(20_000);
+      expect(d).toBeLessThanOrEqual(30_000);
+    }
+    const values = new Set(Array.from({ length: 50 }, () => reloginDelayMs()));
+    expect(values.size).toBeGreaterThan(1);
+    expect(reloginDelayMs(() => 0)).not.toBe(reloginDelayMs(() => 0.5));
   });
 });

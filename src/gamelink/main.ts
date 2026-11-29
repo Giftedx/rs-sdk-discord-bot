@@ -10,7 +10,7 @@ import { loadGameConfig, type GameConfig } from '../shared/game-config';
 import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import type { ProfiledBrowser } from './browser-profile';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink, type LocalLinkOptions } from './link';
-import { sdNotify, startWatchdog, type WatchdogHandle } from './sd-notify';
+import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle, type ServiceOptions } from './service';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');

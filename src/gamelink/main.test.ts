@@ -8,7 +8,7 @@ import { loadGameConfig, type GameConfig } from '../shared/game-config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { LocalGameLink } from './link';
 import { runGamelinkMain } from './main';
-import { sdNotify, startWatchdog } from './sd-notify';
+import { sdNotify, startWatchdog } from '../shared/sd-notify';
 
 const tempDirs: string[] = [];
 afterEach(() => {

@@ -18,8 +18,7 @@ import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { StatusCard, XP_RATE_WINDOW_MS, type CardButton, type SkillSample } from '../discord/status-card';
 import { realTimers } from '../discord/types';
 import { eventText, type GameEvent } from '../events/diff';
-import type { GameLink } from '../gamelink/link';
-import { WAIT_IDLE_CAP_MS } from '../gamelink/proxy';
+import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeScheduler } from '../orchestrator/wakes';
@@ -189,7 +188,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   });
 
   function collectStripFrames(skipLatest = false): Uint8Array[] {
-    const fromLink = (link as { frames?: () => Uint8Array[] }).frames?.();
+    const fromLink = link.bufferedFrames?.();
     if (Array.isArray(fromLink) && fromLink.length > 0) {
       return (skipLatest ? fromLink.slice(0, -1) : fromLink).slice(-3);
     }

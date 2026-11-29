@@ -7,7 +7,14 @@
 // (status login_refused); "RuneScape has been updated!" reloads the page at once, one time.
 // With the idle guard on, it resets the idle timer of the client on each check, so that a
 // waiting account is not logged out after 10 minutes.
-import { reloginDelayMs } from './relogin';
+export const RELOGIN_BASE_MS = 20_000;
+export const RELOGIN_JITTER_MS = 10_000;
+
+/** Wait before a new login after a game session ended (>10 s, jittered). */
+export function reloginDelayMs(random: () => number = Math.random): number {
+  const r = Math.min(Math.max(random(), 0), 1);
+  return RELOGIN_BASE_MS + Math.floor(r * RELOGIN_JITTER_MS);
+}
 
 export interface SupervisedTab {
   inGame(): Promise<boolean>;

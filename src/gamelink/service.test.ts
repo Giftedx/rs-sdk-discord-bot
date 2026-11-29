@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadBotConfig, loadGameConfig } from '../bot/config';
+import { loadGameConfig } from '../shared/game-config';
 import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/templates';
 import { connectGameLink } from './client';
 import { readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
@@ -398,16 +398,6 @@ describe('split-mode configuration', () => {
     expect(c.socketPath).toBe('/run/rs-gamelink/gamelink.sock');
     expect(() => loadGameConfig(game, '/r')).toThrow(/GAMELINK_TOKEN_FILE/);
     expect(() => loadGameConfig({ ...game, RS_PASSWORD: '', GAMELINK_TOKEN_FILE: '/t' }, '/r')).toThrow(/RS_PASSWORD/);
-  });
-
-  test('the bot in split mode needs no game password and keeps none', () => {
-    const bot = { RS_ACCOUNT: 'abc', RS_SERVER_HOST: 'game.example.org', DISCORD_TOKEN: 'tok', DISCORD_CHANNEL_ID: '123456789012345678', BOX_USER: 'rsbox', DISCORD_ALLOW_EVERYONE: '1' };
-    expect(() => loadBotConfig(bot, '/r')).toThrow(/RS_PASSWORD/);
-    const split = { ...bot, GAMELINK_SOCKET: '/run/rs-gamelink/gamelink.sock', GAMELINK_TOKEN_FILE: '/t' };
-    expect(loadBotConfig(split, '/r').gamelink).toEqual({ socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/t' });
-    expect(loadBotConfig({ ...split, RS_PASSWORD: 'pw' }, '/r').game.account.password).toBe('');
-    expect(() => loadBotConfig({ ...bot, GAMELINK_SOCKET: '/s' }, '/r')).toThrow(/GAMELINK_TOKEN_FILE/);
-    expect(loadBotConfig({ ...bot, RS_PASSWORD: 'pw' }, '/r').gamelink).toBeNull();
   });
 
   test('readTokenFile refuses a short token and never shows it', () => {
