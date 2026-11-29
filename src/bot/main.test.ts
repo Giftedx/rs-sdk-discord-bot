@@ -3,7 +3,7 @@ import { Events, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { LocalGameLink, LocalGuildLink } from '../gamelink/link';
 import type { Guild } from './guild';
 import { runBot, type BotMainDeps } from './main';
@@ -558,5 +558,18 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await runBot(ctxFail.deps);
     expect(ctxFail.exits).toEqual([1]);
     expect(ctxFail.logs.some(l => l.includes('attach failed: boom attach'))).toBe(true);
+  });
+
+  test('CLI entrypoint executes runBot when invoked directly', async () => {
+    const proc = Bun.spawn([process.execPath, '--no-env-file', 'src/bot/main.ts'], {
+      cwd: resolve(import.meta.dir, '..', '..'),
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', USERPROFILE: process.env.USERPROFILE ?? '' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const code = await proc.exited;
+    const err = await new Response(proc.stderr).text();
+    expect(code).toBe(2);
+    expect(err).toContain('DISCORD_TOKEN');
   });
 });

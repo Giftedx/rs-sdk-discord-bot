@@ -786,3 +786,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     isShuttingDown: lifecycle.isShuttingDown,
   };
 }
+
+if (import.meta.main) {
+  void runBot();
+}
