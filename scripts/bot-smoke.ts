@@ -47,6 +47,30 @@ let proxy: ProxyHandle | null = null;
 let db: ReturnType<typeof openDb> | null = null;
 let frames: ReturnType<typeof createFrameStore> | null = null;
 let exitCode = 1;
+let cleanupPromise: Promise<void> | null = null;
+const shutdownAc = new AbortController();
+
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    frames?.stop();
+    try { db?.close(); } catch { /* already closed */ }
+    sup?.stop();
+    await proxy?.stop().catch(() => {});
+    await cards?.close().catch(() => {});
+    await tab?.close().catch(() => {});
+    await pb?.close().catch(() => {});
+    rmSync(dataDir, { recursive: true, force: true });
+  })();
+  return cleanupPromise;
+}
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    log(`${sig}: stopping`);
+    shutdownAc.abort('shutdown');
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 const CHOP = `await bot.skipTutorial();
 const tree = sdk.findNearbyLoc(/^tree$/i);
@@ -118,7 +142,7 @@ try {
     spend: budget,
     maxTurns: 10, maxInstructionUsd: 1, onProgress: line => log(`progress: ${line}`),
   };
-  const result = await runInstruction(deps, 'chop a tree', 'smoke', new AbortController().signal);
+  const result = await runInstruction(deps, 'chop a tree', 'smoke', shutdownAc.signal);
   writeFileSync(join(RAW, 'bot-smoke-tool-results.json'), JSON.stringify(toolResults, null, 2));
   if (result.lastFrame) writeFileSync(join(RAW, 'bot-smoke.png'), result.lastFrame);
 
@@ -143,9 +167,9 @@ try {
   checks.supervisorInGame = s.status() === 'in_game';
 
   // Inside a job the flag is on: an action is allowed.
-  const allowed = await runner.run('const r = await sdk.sendWalk(3222, 3218); return JSON.stringify(r);', 30_000);
+  const allowed = await runner.run('const r = await sdk.sendWalk(3222, 3218); return JSON.stringify(r);', 30_000, shutdownAc.signal);
   checks.flagRestoredAfterJob = flags.at(-1) === false;
-  checks.walkInsideJobAllowed = !/blocked by policy/.test(allowed.output);
+  checks.walkInsideJobAllowed = allowed.exitCode === 0 && !/blocked by policy/.test(allowed.output);
   log(`walk job output tail: ${allowed.output.slice(-300).replace(/\n/g, ' | ')}`);
 
   // Between jobs the flag is off: a direct action while no job runs must get "blocked by policy".
@@ -173,9 +197,9 @@ try {
   if (process.env.BOX_USER) {
     const secretFile = join(dataDir, 'secret-probe.txt');
     writeFileSync(secretFile, 'probe-secret-value', { mode: 0o600 });
-    const probe = await runner.run(`const f = await Bun.file(${JSON.stringify(secretFile)}).text().catch(e => 'DENIED ' + e.code); return f;`, 30_000);
+    const probe = await runner.run(`const f = await Bun.file(${JSON.stringify(secretFile)}).text().catch(e => 'DENIED ' + e.code); return f;`, 30_000, shutdownAc.signal);
     checks.boxCannotReadBotFile = /DENIED/.test(probe.output) && !probe.output.includes('probe-secret-value');
-    const env = await runner.run(`return require('node:fs').readFileSync('/proc/${process.pid}/environ', 'utf8').length > 0 ? 'READ' : 'EMPTY';`, 30_000).catch(() => null);
+    const env = await runner.run(`return require('node:fs').readFileSync('/proc/${process.pid}/environ', 'utf8').length > 0 ? 'READ' : 'EMPTY';`, 30_000, shutdownAc.signal).catch(() => null);
     checks.boxCannotReadParentEnv = env !== null && /EACCES|permission denied/i.test(env.output);
   }
 
@@ -187,13 +211,6 @@ try {
   log(`failed: ${err instanceof Error ? err.message : String(err)}`);
   console.log(JSON.stringify({ checks, error: true }));
 } finally {
-  frames?.stop();
-  try { db?.close(); } catch { /* already closed */ }
-  sup?.stop();
-  await proxy?.stop().catch(() => {});
-  await cards?.close().catch(() => {});
-  await tab?.close().catch(() => {});
-  await pb?.close().catch(() => {});
-  rmSync(dataDir, { recursive: true, force: true });
+  await cleanup();
 }
 process.exit(exitCode);

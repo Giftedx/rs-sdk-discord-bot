@@ -51,7 +51,10 @@ const account = config.account.name;
 const password = config.account.password;
 // No boot token in this script; redact the password and the account name.
 const redactPassword = makeRedact('\u0000no-boot-token\u0000', password);
-const redact = (text: string) => redactPassword(text).split(account).join('<account>');
+const redact = (text: string) => {
+  const out = redactPassword(text);
+  return account.length >= 4 ? out.split(account).join('<account>') : out;
+};
 function redactJsonStrings(value: unknown): unknown {
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map(redactJsonStrings);

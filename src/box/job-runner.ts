@@ -34,6 +34,7 @@ export interface JobRunnerOptions {
   onSpawn?(pid: number): void; // called right after the spawn, for example to move the child into a cgroup
   maxJobMs?: number;          // the longest job; default DEFAULT_MAX_JOB_MS, at most MAX_JOB_MS
   log?: (line: string) => void; // server log for internal runner warnings
+  spawn?: typeof Bun.spawn;   // injectable for tests
 }
 
 export const BOX_ENV_NAMES = ['BOT_USERNAME', 'PASSWORD', 'GATEWAY_URL', 'SHOW_CHAT', 'AUTO_LAUNCH_BROWSER', 'TELEMETRY', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH'];
@@ -50,7 +51,7 @@ export function jobCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 
   if (!opts.cgroupProcsPath) return base;
   return [
     '/bin/sh', '-c',
-    'cg="$1"; shift; echo $$ > "$cg" || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
+    'cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
     'rs-job-cg', opts.cgroupProcsPath, ...base,
   ];
 }
@@ -225,16 +226,23 @@ export function createJobRunner(opts: JobRunnerOptions) {
   // The box user reads the job files; it cannot write them.
   if (opts.boxUser) chmodSync(opts.scratchDir, 0o755);
 
+  const spawn = opts.spawn ?? Bun.spawn;
   const logErr = opts.log ?? console.error;
-  const signalBox = async (signal: 'TERM' | 'KILL'): Promise<number | null> => {
+  let killChain: Promise<unknown> = Promise.resolve();
+  const runSignalBox = async (signal: 'TERM' | 'KILL'): Promise<number | null> => {
     const cmd = boxKillCommand(opts, signal);
     if (!cmd) return null;
-    const p = Bun.spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+    const p = spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
     const code = await p.exited;
     if (code !== 0 && code !== 1) {
       logErr(`[job-runner] warning: box pkill -${signal} exited with code ${code}`);
     }
     return code;
+  };
+  const signalBox = (signal: 'TERM' | 'KILL'): Promise<number | null> => {
+    const next = killChain.then(() => runSignalBox(signal), () => runSignalBox(signal));
+    killChain = next.catch(() => {});
+    return next;
   };
 
   return {
@@ -285,7 +293,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         if (signal?.aborted) {
           return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
         }
-        const child = Bun.spawn(jobCommand(opts, file), {
+        const child = spawn(jobCommand(opts, file), {
           cwd: opts.rootDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
         });
         if (!opts.cgroupProcsPath) {
@@ -293,6 +301,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         }
         let killAt = Infinity;
         let exited = false;
+        let killSweepsPromise: Promise<void> = Promise.resolve();
         let markStuck!: () => void;
         const stuckPromise = new Promise<'stuck'>(r => { markStuck = () => r('stuck'); });
         const sleepOrExit = (ms: number) => new Promise<void>(resolve => {
@@ -322,7 +331,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
             killAt = targetKillAt;
             clearTimeout(killTimer);
             // A rejection in a timer is unhandled, and main.ts stops the bot on one.
-            killTimer = setTimeout(() => { void runKillSweeps(); }, graceMs);
+            killTimer = setTimeout(() => { killSweepsPromise = runKillSweeps(); }, graceMs);
           }
         };
         // runScript has its own timeout; this one is the backstop, with room to print the state.
@@ -341,6 +350,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         clearTimeout(deadline);
         clearTimeout(killTimer);
         await clearJobFlag();
+        await killSweepsPromise.catch(() => {});
         // Kill what the job left behind, so that its pipes close and no code of it stays.
         if (opts.boxUser) {
           for (let i = 0; i < 5; i++) {

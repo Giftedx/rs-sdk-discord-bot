@@ -200,3 +200,41 @@ test('setLimits applies remaining limits when memory.swap.max fails, and killAll
   expect(kr.ok).toBe(false);
   if (!kr.ok) expect(kr.reason).toContain('99');
 });
+
+test('prepareJobCgroup falls back to required controllers when enabling cpu fails', () => {
+  const own = fakeTree('memory pids cpu', '');
+  const writes: string[] = [];
+  const writeFile = (path: string, data: string) => {
+    if (path.endsWith('cgroup.subtree_control')) {
+      writes.push(data);
+      if (data.includes('+cpu')) throw Object.assign(new Error('EOPNOTSUPP'), { code: 'EOPNOTSUPP' });
+    }
+    writeFileSync(path, data);
+  };
+  const r = prepareJobCgroup({ root, selfCgroupFile, writeFile });
+  if (!r.ok) throw new Error(r.reason);
+  expect(writes).toEqual(['+memory +pids +cpu', '+memory +pids']);
+  expect(r.value.controllers).toEqual(['memory', 'pids']);
+  expect(readFileSync(join(own, 'cgroup.subtree_control'), 'utf8')).toBe('+memory +pids');
+  expect(r.value.setLimits({ memoryBytes: 1024, pids: 64 })).toEqual({ ok: true });
+  expect(r.value.setLimits({ cpu: { quotaUs: 50_000, periodUs: 100_000 } }).ok).toBe(false);
+
+  // When memory and pids are already enabled and only +cpu fails, no rewrite is needed.
+  writeFileSync(join(own, 'cgroup.subtree_control'), 'memory pids');
+  const writes2: string[] = [];
+  const r2 = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    writeFile: (path, data) => {
+      if (path.endsWith('cgroup.subtree_control')) {
+        writes2.push(data);
+        if (data.includes('+cpu')) throw new Error('EOPNOTSUPP');
+      }
+      writeFileSync(path, data);
+    },
+  });
+  if (!r2.ok) throw new Error(r2.reason);
+  expect(writes2).toEqual(['+cpu']);
+  expect(r2.value.controllers).toEqual(['memory', 'pids']);
+  expect(readFileSync(join(own, 'cgroup.subtree_control'), 'utf8')).toBe('memory pids');
+});

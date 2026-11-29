@@ -14,7 +14,7 @@ import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-t
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
 import { createSupervisor, type Supervisor } from '../src/gamelink/supervisor';
-import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helpers';
+import { RAW, ROOT, loadModeConfig, newBootToken, sleep, waitUntil } from './run-helpers';
 
 const log = (line: string) => console.error(`[seed-check] ${line}`);
 const config = loadModeConfig('local');
@@ -44,6 +44,31 @@ let tab: GameTab | null = null;
 let sup: Supervisor | null = null;
 let proxy: ProxyHandle | null = null;
 let exitCode = 1;
+let cleanupPromise: Promise<void> | null = null;
+const shutdownAc = new AbortController();
+
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    sup?.stop();
+    await proxy?.stop().catch(() => {});
+    await tab?.close().catch(() => {});
+    if (browser) {
+      const proc = browser.process();
+      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
+      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    }
+    rmSync(dataDir, { recursive: true, force: true });
+  })();
+  return cleanupPromise;
+}
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    log(`${sig}: stopping`);
+    shutdownAc.abort('shutdown');
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 try {
   const seeds = readSeeds(process.env.SEED_DIR || join(ROOT, 'seed'))
@@ -73,7 +98,7 @@ try {
   for (const seed of seeds) {
     const body = seed.body.replace(/const MAX_MS = [^;]+;/, `const MAX_MS = ${seedMs};`);
     // A walk inside a script can last up to 2 minutes after MAX_MS runs out.
-    const r = await runner.run(body, seedMs + 150_000);
+    const r = await runner.run(body, seedMs + 150_000, shutdownAc.signal);
     const line = { script: seed.name, exitCode: r.exitCode, timedOut: r.timedOut, seconds: Math.round(r.durationMs / 1000), result: resultLine(r.output) };
     writeFileSync(join(RAW, `seed-check-${seed.name}.txt`), r.output);
     if (r.exitCode !== 0 || r.timedOut || r.output.includes('── Error ──')) {
@@ -88,10 +113,6 @@ try {
 } catch (err) {
   log(`failed: ${err instanceof Error ? err.message : String(err)}`);
 } finally {
-  sup?.stop();
-  await proxy?.stop().catch(() => {});
-  await tab?.close().catch(() => {});
-  await browser?.close().catch(() => {});
-  rmSync(dataDir, { recursive: true, force: true });
+  await cleanup();
 }
 process.exit(exitCode);
