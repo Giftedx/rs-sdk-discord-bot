@@ -18,13 +18,19 @@ import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
-import type { CardRequest, createItemIdBook, jobSignal, Receipt } from './helpers';
 import type { InfoKind, InfoState } from './info-cards';
+import type { CardRequest, createItemIdBook, Receipt } from './receipt';
+
+export interface JobSignal {
+  signal: AbortSignal;
+  abort(reason: string): void;
+  reason(): string | null;
+}
 
 export interface RunningInstruction {
   row: InstructionRow;
   abort: AbortController;
-  job: ReturnType<typeof jobSignal> | null;
+  job: JobSignal | null;
   agent: boolean;
   framesStopped: boolean;
   requeuedByShutdown: boolean;
@@ -80,5 +86,6 @@ export interface GuildContext {
   prevEvents(): EventState | null;
   rememberSeen(s: InfoState): void;
   infoCard(kind: InfoKind): { req: CardRequest; facts: string } | null;
-  runNext(budgetSnap?: BudgetStatus): void;
+  runTick(): void;
+  runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

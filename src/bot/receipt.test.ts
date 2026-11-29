@@ -1,45 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { validateCardData } from '../cards/schema';
-import { gamelinkWaitReason } from '../gamelink/client';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import {
-  buildReceipt, cardFor, cardLastEvent, cardView, createAdmission, createChannelHistoryBuffer,
-  createItemIdBook, endedOf, jobSignal, MAX_INSTRUCTION_CHARS, mentionsBot, receiptChanges,
-  receiptEvent, scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
-} from './helpers';
-import { capCodePoints, hasVisible, sliceCodePoints } from './text';
+  buildReceipt, cardFor, cardLastEvent, cardView, createItemIdBook,
+  endedOf, receiptChanges, receiptEvent, tabLine,
+} from './receipt';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
-
-describe('text utilities', () => {
-  test('hasVisible rejects format-only and whitespace strings', () => {
-    expect(hasVisible('')).toBe(false);
-    expect(hasVisible(' \u200b\u200f ')).toBe(false);
-    expect(hasVisible('Bronze axe')).toBe(true);
-  });
-
-  test('sliceCodePoints and capCodePoints preserve surrogate pairs', () => {
-    expect(sliceCodePoints('a😀b', 2)).toBe('a😀');
-    expect(sliceCodePoints('abc', 0)).toBe('');
-    expect(capCodePoints('a😀bc', 3)).toBe('a😀…');
-    expect(capCodePoints('abc', 3)).toBe('abc');
-  });
-});
-
-describe('createAdmission', () => {
-  test('checks text, cooldown, queue length, and per-user waiting limit', () => {
-    let t = 0;
-    const admit = createAdmission({ max: 5, userCooldownMs: 1_000, now: () => t, maxPerUser: 2 });
-    expect(admit('u', '  ', 0)).toEqual({ ok: false, reason: 'empty' });
-    expect(admit('u', 'x'.repeat(MAX_INSTRUCTION_CHARS + 1), 0)).toEqual({ ok: false, reason: 'too_long' });
-    expect(admit('u', ' chop ', 0, 0)).toEqual({ ok: true, text: 'chop' });
-    expect(admit('u', 'again', 0, 1)).toEqual({ ok: false, reason: 'cooldown' });
-    t = 2_000;
-    expect(admit('u', 'again', 5, 1)).toEqual({ ok: false, reason: 'full' });
-    expect(admit('u', 'again', 2, 2)).toEqual({ ok: false, reason: 'user_limit' });
-    expect(admit('v', 'fish', 2, 0)).toEqual({ ok: true, text: 'fish' });
-  });
-});
 
 describe('cardView', () => {
   const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };
@@ -93,44 +60,6 @@ describe('receiptChanges', () => {
     const eqBefore = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
     const eqAfter = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
     expect(receiptChanges(eqBefore, eqAfter).inventory).toEqual([]);
-  });
-});
-
-describe('scriptFromProgress', () => {
-  test('reads the saved script name, null for new code, undefined for other lines', () => {
-    expect(scriptFromProgress('Running saved script `chop-trees`.')).toBe('chop-trees');
-    expect(scriptFromProgress('Running new code.')).toBeNull();
-    expect(scriptFromProgress('Looking at the game.')).toBeUndefined();
-  });
-});
-
-describe('wakeContextText', () => {
-  test('one short block with goal, queue, tab, timers, and state', () => {
-    expect(wakeContextText({ goal: null, queue: ['mine copper', 'bank'], tab: 'in_game', hp: { hp: 5, maxHp: 10 }, position: { x: 1, z: 2, plane: 0 }, inventoryUsed: 4, routineOnly: true }))
-      .toBe('Goal: none set. Queue: 2 waiting, next: mine copper. Game tab: in_game. HP 5/10. Position 1, 2, level 0. Inventory 4/28. The budget is low: do only routine work, keep it short.');
-    expect(wakeContextText({ goal: 'level 20', queue: [], tab: 'reloading', hp: null, position: null, inventoryUsed: null, routineOnly: false }))
-      .toBe('Goal: level 20. Queue: empty. Game tab: reloading. No fresh game state.');
-    expect(wakeContextText({
-      goal: 'cook', queue: [], timers: [{ id: 7, due: Date.UTC(2026, 10, 27, 14, 30), note: 'check fish' }],
-      tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false,
-    })).toContain('Timers: #7 at 14:30 UTC (check fish).');
-    const reviewCtx = wakeContextText({
-      goal: 'cook', queue: ['secret queue instruction'], timers: [{ id: 7, due: Date.UTC(2026, 10, 27, 14, 30), note: 'check fish' }],
-      tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false, includeQueue: false,
-    });
-    expect(reviewCtx).not.toContain('Queue:');
-    expect(reviewCtx).not.toContain('secret queue instruction');
-    expect(reviewCtx).toContain('Timers: #7 at 14:30 UTC (check fish).');
-  });
-});
-
-describe('takeRevisionFlag', () => {
-  test('reads the first line and removes the file; null without a file', () => {
-    const removed: string[] = [];
-    const fs = { read: () => '2026-11-27T10:00Z aaa bbb\n', remove: (p: string) => { removed.push(p); } };
-    expect(takeRevisionFlag('/x/revision-changed', fs)).toBe('2026-11-27T10:00Z aaa bbb');
-    expect(removed).toEqual(['/x/revision-changed']);
-    expect(takeRevisionFlag('/x/none', { read: () => { throw new Error('ENOENT'); }, remove: () => {} })).toBeNull();
   });
 });
 
@@ -237,47 +166,6 @@ describe('cardFor', () => {
   });
 });
 
-describe('jobSignal', () => {
-  test('the orchestrator stops the job, not the instruction', () => {
-    const instr = new AbortController();
-    const js = jobSignal(instr.signal);
-    js.abort('no progress');
-    expect(js.signal.aborted).toBe(true);
-    expect(js.reason()).toBe('no progress');
-    expect(instr.signal.aborted).toBe(false);
-  });
-  test('the instruction signal stops the job with no reason', () => {
-    const instr = new AbortController();
-    const js = jobSignal(instr.signal);
-    instr.abort();
-    expect(js.signal.aborted).toBe(true);
-    expect(js.reason()).toBeNull();
-  });
-  test('the job signal carries the abort reason of the instruction, also when it was aborted before', () => {
-    const instr = new AbortController();
-    const js = jobSignal(instr.signal);
-    instr.abort('shutdown');
-    expect(js.signal.reason).toBe('shutdown');
-    const done = new AbortController();
-    done.abort('shutdown');
-    expect(jobSignal(done.signal).signal.reason).toBe('shutdown');
-  });
-});
-
-describe('mentions', () => {
-  test('a mention of the bot user or of the role of the bot counts', () => {
-    expect(mentionsBot(['1'], [], '1', null)).toBe(true);
-    expect(mentionsBot([], ['9'], '1', '9')).toBe(true);
-    expect(mentionsBot([], ['8'], '1', '9')).toBe(false);
-    expect(mentionsBot(['2'], ['9'], '1', null)).toBe(false);
-  });
-  test('stripMentions removes user and role mentions', () => {
-    expect(stripMentions('<@&123> help')).toBe('help');
-    expect(stripMentions('<@!12> <@34> chop trees')).toBe('chop trees');
-    expect(stripMentions('<@!12> tell <@99> stop', ['12', '55'])).toBe('tell <@99> stop');
-  });
-});
-
 describe('cardLastEvent', () => {
   test('skips item gains, shortens a finished request, cuts long text at a word', () => {
     expect(cardLastEvent([{ type: 'item_gain', text: 'Got 1 x Logs.' }, { type: 'level_up', text: 'Woodcutting level 62 (was 61).' }])).toBe('Woodcutting level 62 (was 61).');
@@ -288,27 +176,13 @@ describe('cardLastEvent', () => {
     expect(long.endsWith('…')).toBe(true);
     expect(cardLastEvent([{ type: 'item_gain', text: 'x' }])).toBeNull();
   });
-});
 
-describe('secrets and cuts', () => {
-  test('cardLastEvent hides a secret and 3-char account names before it cuts the text', () => {
+  test('hides secrets and 3-char account names before cutting text', () => {
     const secret = 'hunter2secretvalue';
     const text = `${'word '.repeat(16)}${secret} and more words after it`;
     const out = cardLastEvent([{ type: 'death', text }], [secret])!;
     expect(out).not.toContain('hunter2');
     expect(cardLastEvent([{ type: 'death', text: 'abc died' }], [], 90, ['abc'])).toBe('my character died');
-  });
-
-  test('sanitizeDiscordText redacts secrets longest-first before account names and hides embedded names', () => {
-    const apiKey = 'sk-ant-api03-SUPERSECRETKEY';
-    const out = sanitizeDiscordText(`key=${apiKey} short=pass long=pass1234 bot=ant other=mybot_2`, [apiKey, 'pass', 'pass1234'], ['ant', 'mybot'], 'my character', 2_000, true);
-    expect(out).not.toContain('SUPERSECRETKEY');
-    expect(out).not.toContain('pass1234');
-    expect(out).not.toContain('1234');
-    expect(out).toContain('key=<secret>');
-    expect(out).toContain('bot=my character');
-    expect(out).not.toContain('mybot_2');
-    expect(sanitizeForDiscord('abcdefghij', [], 5)).toBe('abcde');
   });
 
   test('receiptEvent cleans secrets and account names before slicing across cut boundaries', () => {
@@ -329,21 +203,6 @@ describe('secrets and cuts', () => {
   });
 });
 
-describe('gamelinkWaitReason', () => {
-  const sock = '/run/rs-gamelink/gamelink.sock';
-  test('names a missing socket in place of the URL hint of Bun', () => {
-    const err = Object.assign(new Error('Was there a typo in the url or port?'), { code: 'FailedToOpenSocket' });
-    expect(gamelinkWaitReason(err, sock)).toBe(`no socket at ${sock} yet`);
-  });
-  test('names a socket with no listener', () => {
-    expect(gamelinkWaitReason(Object.assign(new Error('x'), { code: 'ConnectionRefused' }), sock)).toBe(`nothing listens on ${sock} yet`);
-  });
-  test('keeps the message of other errors', () => {
-    expect(gamelinkWaitReason(new Error('HTTP 503'), sock)).toBe('HTTP 503');
-    expect(gamelinkWaitReason('odd', sock)).toBe('odd');
-  });
-});
-
 describe('createItemIdBook', () => {
   test('keeps the newest id per name and drops the oldest name past the limit', () => {
     const book = createItemIdBook(2);
@@ -355,31 +214,5 @@ describe('createItemIdBook', () => {
     expect(book.size()).toBe(2);
     book.learn([{ id: 4, name: 'b' }]);
     expect(book.get('b')).toBe(4);
-  });
-});
-
-describe('createChannelHistoryBuffer', () => {
-  test('seeds once, updates edits, removes deleted lines, and filters bots and unauthorized members', () => {
-    const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
-    expect(buf.isSeeded('c1')).toBe(false);
-    buf.seed('c1', [
-      { id: '1', author: 'unauth', isBot: false, otherBot: false, member: { ok: false }, text: 'ignore me' },
-      { id: '2', author: 'otherbot', isBot: false, otherBot: true, member: { ok: true }, text: 'bot spam' },
-      { id: '3', author: 'alice', isBot: false, otherBot: false, member: { ok: true }, text: 'hi' },
-      { id: '4', author: 'rsbot', isBot: true, otherBot: false, member: { ok: false }, text: 'hello' },
-    ]);
-    expect(buf.isSeeded('c1')).toBe(true);
-    buf.push('c1', { id: '5', author: 'bob', isBot: false, otherBot: false, member: { ok: true }, text: 'cur' });
-    buf.update('c1', '4', 'hello edited');
-    expect(buf.getBefore('c1', '5', m => m.ok)).toEqual([
-      { author: 'alice', isBot: false, text: 'hi' },
-      { author: 'rsbot', isBot: true, text: 'hello edited' },
-    ]);
-
-    const buf2 = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
-    buf2.push('c1', { id: '1', author: 'a', isBot: false, otherBot: false, member: { ok: true }, text: 'one' });
-    buf2.push('c1', { id: '2', author: 'b', isBot: false, otherBot: false, member: { ok: true }, text: 'two' });
-    buf2.remove('c1', '1');
-    expect(buf2.getBefore('c1', '9', m => m.ok)).toEqual([{ author: 'b', isBot: false, text: 'two' }]);
   });
 });

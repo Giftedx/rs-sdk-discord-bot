@@ -10,23 +10,67 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
+import { hasVisible, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
-import { ADMIT_TEXT, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, type CardRequest } from './helpers';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type InfoState, type ShopSeen, type TradeSeen,
 } from './info-cards';
-import { hasVisible, sliceCodePoints } from './text';
+import type { CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
 const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
 const CONFIRM_TTL_MS = 60_000;
+const MAX_PENDING_CONFIRMS = 256;
 const DESTRUCTIVE_RE = /\b(?:drop|destroy|high\s*alch|low\s*alch|alch|sell\s+all|empty|clear|wilderness|wildy|stake|reset|delete)\b/i;
+
+/** The longest instruction text that the queue takes. */
+export const MAX_INSTRUCTION_CHARS = 1_000;
+export const DEFAULT_MAX_QUEUED_PER_USER = 2;
+
+export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_limit' };
+
+/** Checks a new instruction against length, cooldown, queue cap, and per-user queue limit. */
+export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number; maxPerUser?: number }) {
+  const now = opts.now ?? Date.now;
+  const maxTracked = opts.maxTrackedUsers ?? 4_096;
+  const maxPerUser = opts.maxPerUser ?? DEFAULT_MAX_QUEUED_PER_USER;
+  const lastByUser = new Map<string, number>();
+  return (userId: string, text: string, waiting: number, userWaiting = 0): AdmitResult => {
+    const t = text.trim();
+    if (t === '') return { ok: false, reason: 'empty' };
+    if (t.length > MAX_INSTRUCTION_CHARS) return { ok: false, reason: 'too_long' };
+    const ts = now();
+    const last = lastByUser.get(userId);
+    if (last !== undefined && ts - last < opts.userCooldownMs) return { ok: false, reason: 'cooldown' };
+    if (waiting >= opts.max) return { ok: false, reason: 'full' };
+    if (userWaiting >= maxPerUser) return { ok: false, reason: 'user_limit' };
+    // Prune expired cooldown entries once the map grows so unique callers cannot accumulate forever.
+    if (lastByUser.size >= 256) {
+      const cutoff = ts - opts.userCooldownMs;
+      for (const [k, at] of lastByUser) {
+        if (at <= cutoff) lastByUser.delete(k);
+      }
+    }
+    lastByUser.delete(userId);
+    lastByUser.set(userId, ts);
+    while (lastByUser.size > maxTracked) lastByUser.delete(lastByUser.keys().next().value as string);
+    return { ok: true, text: t };
+  };
+}
+
+export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], string> = {
+  full: 'The queue is full. Try again later.',
+  cooldown: 'Wait a little before your next instruction.',
+  empty: 'Give me an instruction.',
+  too_long: 'That instruction is too long.',
+  user_limit: 'You already have enough requests waiting in the queue.',
+};
 
 export const SKILLS_BTN_ID = 'skills';
 export const INVENTORY_BTN_ID = 'inventory';
@@ -254,7 +298,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ...(threadParts.length > 0 ? [`**Threads:** ${threadParts.join(' · ')}`] : []),
       ...(scriptLine ? [`**Scripts:** ${clean(scriptLine)}`] : []),
       ...(healthLine ? [`**Health:** ${clean(healthLine)}`] : []),
-      `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all servers $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
+      `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
       '```', safeGameState, '```',
     ].join('\n');
   }
@@ -309,6 +353,14 @@ export function createGuildRouter(ctx: GuildContext) {
     return id;
   }
 
+  function applyPaused(paused: boolean, reason?: string): string {
+    db.setPaused(guildCfg.name, paused);
+    if (!paused) ctx.runNext();
+    void ctx.card?.update();
+    if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
+    return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
+  }
+
   function createDestructiveConfirm(req: {
     userId: string;
     author: string;
@@ -320,6 +372,11 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     const now = Date.now();
     for (const [k, v] of pendingConfirms) if (v.expiresAt <= now) pendingConfirms.delete(k);
+    while (pendingConfirms.size >= MAX_PENDING_CONFIRMS) {
+      const oldest = pendingConfirms.keys().next().value;
+      if (oldest === undefined) break;
+      pendingConfirms.delete(oldest);
+    }
     const token = `${++confirmSeq}`;
     pendingConfirms.set(token, {
       userId: req.userId,
@@ -429,11 +486,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (direct && isOperator) {
       const pCmd = isPauseCommand(text);
       if (pCmd) {
-        const nextPaused = pCmd === 'pause';
-        db.setPaused(guildCfg.name, nextPaused);
-        if (!nextPaused) ctx.runNext();
-        void ctx.card?.update();
-        await reply(nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.');
+        await reply(applyPaused(pCmd === 'pause', 'command'));
         return;
       }
     }
@@ -635,14 +688,8 @@ export function createGuildRouter(ctx: GuildContext) {
         await interaction.reply({ content: 'You do not have permission to pause or resume the bot.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      const nextPaused = !db.isPaused(guildCfg.name);
-      db.setPaused(guildCfg.name, nextPaused);
-      if (!nextPaused) ctx.runNext();
-      void ctx.card?.update();
-      await interaction.reply({
-        content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
-        flags: MessageFlags.Ephemeral,
-      }).catch(() => {});
+      const msg = applyPaused(!db.isPaused(guildCfg.name), 'button');
+      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
 
@@ -693,26 +740,32 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       pendingConfirms.delete(token);
+      const clearConfirmButtons = async (content: string) => {
+        if (typeof interaction.update === 'function') {
+          await interaction.update({ content, components: [] }).catch(() =>
+            interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
+        } else {
+          await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
+        }
+      };
       if (!isConfirm) {
-        await interaction.update?.({ content: 'Request cancelled.', components: [] }).catch(() =>
-          interaction.reply({ content: 'Request cancelled.', flags: MessageFlags.Ephemeral }).catch(() => {}));
+        await clearConfirmButtons('Request cancelled.');
         return;
       }
       if (budget.overCap()) {
-        await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        await clearConfirmButtons('My monthly spend cap is reached, so I cannot take new requests until it resets.');
         return;
       }
       if (db.countWaiting(guildCfg.name) >= cfg.queueMax) {
-        await interaction.reply({ content: ADMIT_TEXT.full, flags: MessageFlags.Ephemeral }).catch(() => {});
+        await clearConfirmButtons(ADMIT_TEXT.full);
         return;
       }
       if (db.countWaitingByUser(guildCfg.name, pending.userId) >= DEFAULT_MAX_QUEUED_PER_USER) {
-        await interaction.reply({ content: ADMIT_TEXT.user_limit, flags: MessageFlags.Ephemeral }).catch(() => {});
+        await clearConfirmButtons(ADMIT_TEXT.user_limit);
         return;
       }
       enqueueAndRun(pending.author, pending.text, pending.userId, pending.messageId);
-      await interaction.update?.({ content: clean(`Confirmed and queued: ${pending.text}`), components: [] }).catch(() =>
-        interaction.reply({ content: clean(`Confirmed and queued: ${pending.text}`), flags: MessageFlags.Ephemeral }).catch(() => {}));
+      await clearConfirmButtons(clean(`Confirmed and queued: ${pending.text}`));
     }
   }
 
@@ -740,14 +793,8 @@ export function createGuildRouter(ctx: GuildContext) {
           return;
         }
         const optPaused = interaction.options?.getBoolean?.('paused') ?? null;
-        const nextPaused = optPaused !== null ? optPaused : !db.isPaused(guildCfg.name);
-        db.setPaused(guildCfg.name, nextPaused);
-        if (!nextPaused) ctx.runNext();
-        void ctx.card?.update();
-        await interaction.reply({
-          content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
-          flags: MessageFlags.Ephemeral,
-        }).catch(() => {});
+        const msg = applyPaused(optPaused !== null ? optPaused : !db.isPaused(guildCfg.name), 'slash');
+        await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       case 'queue': {
@@ -819,9 +866,7 @@ export function createGuildRouter(ctx: GuildContext) {
     onButton,
     onCommand,
     setPaused(paused: boolean): void {
-      db.setPaused(guildCfg.name, paused);
-      if (!paused) ctx.runNext();
-      void ctx.card?.update();
+      applyPaused(paused);
     },
     isPaused: (): boolean => db.isPaused(guildCfg.name),
   };

@@ -1,7 +1,7 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
 import type { SkillSample } from '../cards/schema';
 import { errText } from '../shared/runtime';
-import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { capCodePoints, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import type { Handle, Logger, Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
@@ -126,9 +126,7 @@ export function renderCard(
     if (!s) return s ?? null;
     const clean = sanitizeDiscordText(s, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
     const flat = clean.replace(/\s+/g, ' ').replace(/[*`]/g, '').trim();
-    if (!flat) return '';
-    const cps = Array.from(flat.toWellFormed());
-    return cps.length > n ? `${cps.slice(0, Math.max(0, n - 1)).join('')}…` : cps.join('');
+    return flat ? capCodePoints(flat, n) : '';
   };
   const updatedRel = tsRel(v.updatedAt);
   const lines = [`**Status** ${CARD_MARKER}${updatedRel ? ` · ${updatedRel}` : ''}`];

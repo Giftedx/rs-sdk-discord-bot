@@ -4,10 +4,13 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { gamelinkWaitReason } from '../gamelink/client';
 import type { GamelinkHealthSnapshot, LocalGameLink, LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import type { Guild } from './guild';
-import { runBot, type BotMainDeps } from './main';
+import {
+  createChannelHistoryBuffer, mentionsBot, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
+} from './main';
 
 const dirs: string[] = [];
 const makeTmp = () => {
@@ -815,5 +818,204 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(logLine).not.toContain('<account>unt>');
     expect(logLine!.toLowerCase().replaceAll('<account>', '')).not.toContain('acco');
     await handle.shutdown(0);
+  });
+
+  test('F-006: runBot shares one LockoutCoordinator per boxUser and per boxdSocket across guilds', async () => {
+    const seenCoords: { name: string; coord: unknown }[] = [];
+    const baseDeps = makeDeps().deps;
+    const mkGuilds = (boxdSocket: string | null) => {
+      const cfg = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+      const gBase = cfg.guilds[0]!;
+      return {
+        ...cfg,
+        boxdSocket,
+        guilds: [
+          { ...gBase, name: 'g1', channelId: '111111111111111111', boxUser: 'rsbox1', dataDir: join(cfg.dataDir, 'g1') },
+          { ...gBase, name: 'g2', channelId: '222222222222222222', boxUser: 'rsbox1', dataDir: join(cfg.dataDir, 'g2') },
+          { ...gBase, name: 'g3', channelId: '333333333333333333', boxUser: 'rsbox2', dataDir: join(cfg.dataDir, 'g3') },
+        ],
+      };
+    };
+    const mkLink = () => ({
+      guilds: new Map(['g1', 'g2', 'g3'].map(name => [name, {
+        name, account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+        startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+      }])),
+      close: async () => {},
+    });
+
+    const ctx1 = makeDeps({
+      loadConfig: () => mkGuilds(null),
+      openLocalGameLink: async () => mkLink() as never,
+      startGuild: async (sh, g) => {
+        seenCoords.push({ name: g.name, coord: (sh as { lockoutFor?: (x: typeof g) => unknown }).lockoutFor?.(g) });
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+        } as never;
+      },
+    });
+    const h1 = await runBot(ctx1.deps);
+    expect(seenCoords).toHaveLength(3);
+    expect(seenCoords[0]!.coord).toBeDefined();
+    expect(seenCoords[0]!.coord).toBe(seenCoords[1]!.coord);
+    expect(seenCoords[0]!.coord).not.toBe(seenCoords[2]!.coord);
+    await h1.shutdown(0);
+
+    seenCoords.length = 0;
+    const ctx2 = makeDeps({
+      loadConfig: () => mkGuilds('/run/rs-boxd/boxd.sock'),
+      openLocalGameLink: async () => mkLink() as never,
+      startGuild: async (sh, g) => {
+        seenCoords.push({ name: g.name, coord: (sh as { lockoutFor?: (x: typeof g) => unknown }).lockoutFor?.(g) });
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+        } as never;
+      },
+    });
+    const h2 = await runBot(ctx2.deps);
+    expect(seenCoords).toHaveLength(3);
+    expect(seenCoords[0]!.coord).toBeDefined();
+    expect(seenCoords[0]!.coord).toBe(seenCoords[1]!.coord);
+    expect(seenCoords[0]!.coord).toBe(seenCoords[2]!.coord);
+    await h2.shutdown(0);
+  });
+
+  test('mentionsBot and stripMentions match bot user/role mentions and strip mentions cleanly', () => {
+    expect(mentionsBot(['1'], [], '1', null)).toBe(true);
+    expect(mentionsBot([], ['9'], '1', '9')).toBe(true);
+    expect(mentionsBot([], ['8'], '1', '9')).toBe(false);
+    expect(mentionsBot(['2'], ['9'], '1', null)).toBe(false);
+    expect(stripMentions('<@&123> help')).toBe('help');
+    expect(stripMentions('<@!12> <@34> chop trees')).toBe('chop trees');
+    expect(stripMentions('<@!12> tell <@99> stop', ['12', '55'])).toBe('tell <@99> stop');
+  });
+
+  test('takeRevisionFlag reads the first line and removes the file; null without a file', () => {
+    const removed: string[] = [];
+    const fs = { read: () => '2026-11-27T10:00Z aaa bbb\n', remove: (p: string) => { removed.push(p); } };
+    expect(takeRevisionFlag('/x/revision-changed', fs)).toBe('2026-11-27T10:00Z aaa bbb');
+    expect(removed).toEqual(['/x/revision-changed']);
+    expect(takeRevisionFlag('/x/none', { read: () => { throw new Error('ENOENT'); }, remove: () => {} })).toBeNull();
+  });
+
+  test('createChannelHistoryBuffer seeds once, updates edits, removes deleted lines, and filters bots and unauthorized members', () => {
+    const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
+    expect(buf.isSeeded('c1')).toBe(false);
+    buf.seed('c1', [
+      { id: '1', author: 'unauth', isBot: false, otherBot: false, member: { ok: false }, text: 'ignore me' },
+      { id: '2', author: 'otherbot', isBot: false, otherBot: true, member: { ok: true }, text: 'bot spam' },
+      { id: '3', author: 'alice', isBot: false, otherBot: false, member: { ok: true }, text: 'hi' },
+      { id: '4', author: 'rsbot', isBot: true, otherBot: false, member: { ok: false }, text: 'hello' },
+    ]);
+    expect(buf.isSeeded('c1')).toBe(true);
+    buf.push('c1', { id: '5', author: 'bob', isBot: false, otherBot: false, member: { ok: true }, text: 'cur' });
+    buf.update('c1', '4', 'hello edited');
+    expect(buf.getBefore('c1', '5', m => m.ok)).toEqual([
+      { author: 'alice', isBot: false, text: 'hi' },
+      { author: 'rsbot', isBot: true, text: 'hello edited' },
+    ]);
+
+    const buf2 = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
+    buf2.push('c1', { id: '1', author: 'a', isBot: false, otherBot: false, member: { ok: true }, text: 'one' });
+    buf2.push('c1', { id: '2', author: 'b', isBot: false, otherBot: false, member: { ok: true }, text: 'two' });
+    buf2.remove('c1', '1');
+    expect(buf2.getBefore('c1', '9', m => m.ok)).toEqual([{ author: 'b', isBot: false, text: 'two' }]);
+  });
+
+  test('gamelinkWaitReason translates socket error codes cleanly', () => {
+    const sock = '/run/rs-gamelink/gamelink.sock';
+    const err = Object.assign(new Error('Was there a typo in the url or port?'), { code: 'FailedToOpenSocket' });
+    expect(gamelinkWaitReason(err, sock)).toBe(`no socket at ${sock} yet`);
+    expect(gamelinkWaitReason(Object.assign(new Error('x'), { code: 'ConnectionRefused' }), sock)).toBe(`nothing listens on ${sock} yet`);
+    expect(gamelinkWaitReason(new Error('HTTP 503'), sock)).toBe('HTTP 503');
+    expect(gamelinkWaitReason('odd', sock)).toBe('odd');
+  });
+
+  test('F-027 + F-028: multi-socket split startup closes opened links on partial failure', async () => {
+    let closedSock1 = false;
+    const baseDeps = makeDeps().deps;
+    const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+    const gBase = cfgBase.guilds[0]!;
+    const ctx = makeDeps({
+      readTokenFile: () => 'gl-token-1234',
+      loadConfig: () => ({
+        ...cfgBase,
+        gamelink: { socketPath: '/run/gl-1.sock', tokenFile: '/etc/gl/token' },
+        guilds: [
+          { ...gBase, name: 'g1', channelId: '111111111111111111', gamelinkSocket: '/run/gl-1.sock', dataDir: join(cfgBase.dataDir, 'g1') },
+          { ...gBase, name: 'g2', channelId: '222222222222222222', gamelinkSocket: '/run/gl-2.sock', dataDir: join(cfgBase.dataDir, 'g2') },
+        ],
+      }),
+      gamelinkRetry: { deadlineMs: 1, delayMs: 1 },
+      connectGameLink: async opts => {
+        if (opts.socketPath === '/run/gl-2.sock') throw new Error('socket 2 failed');
+        return {
+          guilds: new Map([['g1', {
+            name: 'g1', account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+            proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+            latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+            startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+            waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          }]]),
+          close: async () => { closedSock1 = true; },
+        };
+      },
+    });
+    await runBot(ctx.deps);
+    expect(closedSock1).toBe(true);
+    expect(ctx.exits).toEqual([1]);
+    expect(ctx.logs.some(l => l.includes('start failed: socket 2 failed'))).toBe(true);
+  });
+
+  test('F-028: MessageUpdate edits historyBuffer and non-4014 discord.login error fails without retrying', async () => {
+    const histories: unknown[][] = [];
+    const ctx = makeDeps({
+      onGuildMsg: async (_t, _d, loadHistory) => {
+        histories.push(await loadHistory());
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const client = ctx.clients[0]!;
+    const ch = {
+      id: '123456789012345678',
+      messages: { fetch: async () => new Map() },
+    };
+    const mkMsg = (id: string, content: string) => ({
+      id,
+      channelId: '123456789012345678',
+      channel: ch,
+      author: { id: 'u1', username: 'alice', bot: false },
+      member: { displayName: 'Alice', roles: ['role-ok'] },
+      attachments: new Map(),
+      guild: { members: { me: { roles: { botRole: null } } } },
+      mentions: { users: new Map(), roles: new Map(), repliedUser: null },
+      reference: null,
+      content,
+      reply: async () => {},
+    });
+
+    client.emit(Events.MessageCreate, mkMsg('1', 'chop oak'));
+    client.emit(Events.MessageUpdate, mkMsg('1', 'chop oak'), mkMsg('1', 'chop willow'));
+    client.emit(Events.MessageCreate, mkMsg('2', 'then bank'));
+    await new Promise(r => setTimeout(r, 15));
+    expect(histories.at(-1)).toEqual([{ author: 'Alice', isBot: false, text: 'chop willow' }]);
+    await handle.shutdown(0);
+
+    const ctxFail = makeDeps({
+      loginFn: async () => { throw new Error('Used invalid token'); },
+    });
+    await runBot(ctxFail.deps);
+    expect(ctxFail.clients).toHaveLength(1);
+    expect(ctxFail.exits).toEqual([1]);
+    expect(ctxFail.logs.some(l => l.includes('start failed: Used invalid token'))).toBe(true);
   });
 });

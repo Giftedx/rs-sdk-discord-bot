@@ -48,9 +48,9 @@ export function createGuildPoller(ctx: GuildContext) {
       }
       const json = JSON.stringify(value);
       if (json === lastSeenJson[key]) continue;
-      lastSeenJson[key] = json;
       try {
         db.setSeen(guildName, key, value);
+        lastSeenJson[key] = json;
       } catch (err) {
         log(`${key} not saved: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -146,7 +146,7 @@ export function createGuildPoller(ctx: GuildContext) {
           pendingDeathFrame = null;
           ctx.emit(e, false, undefined, df);
           if (ctx.current) {
-            ctx.pushAlert(`Player died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
+            ctx.pushAlert(`Account died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
           }
         } else {
           ctx.emit(e);
@@ -155,21 +155,26 @@ export function createGuildPoller(ctx: GuildContext) {
       prevEvents = cs;
     }
 
-    // Share one budget.status() snapshot across wakes.tick and runNext(); skip lastWakeAt when review is off.
+    // Share one budget.status() and paused snapshot across wakes.tick and runNext();
+    // skip non-urgent queue/timer/review queries when a wake cannot start.
     const bStatus = budget.status();
     const paused = db.isPaused(guildName);
+    const jobRunning = runner.isRunning();
+    const canNonUrgent = ctx.current === null && !paused && bStatus.canWake;
+    const hasWaiting = canNonUrgent ? db.countWaiting(guildName) > 0 : false;
+    const checkTimersAndReview = canNonUrgent && !hasWaiting && !jobRunning;
     const actions = wakes.tick({
       guild: guildName,
       now,
       state: cs,
       instructionRunning: ctx.current !== null,
-      jobRunning: runner.isRunning(),
+      jobRunning,
       jobId: runner.currentJobId(),
-      hasWaiting: db.countWaiting(guildName) > 0,
-      dueTimers: db.dueTimers(guildName, now).map(t => ({ id: t.id, note: t.note })),
+      hasWaiting,
+      dueTimers: checkTimersAndReview ? db.dueTimers(guildName, now).map(t => ({ id: t.id, note: t.note })) : [],
       budgetOk: bStatus.canWake,
       paused,
-      lastReviewAt: cfg.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
+      lastReviewAt: checkTimersAndReview && cfg.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
       wrappingUp: ctx.current?.framesStopped === true,
     });
     for (const a of actions) {
@@ -200,7 +205,7 @@ export function createGuildPoller(ctx: GuildContext) {
     const wantFrames = ctx.current !== null && inGame && !ctx.current.framesStopped;
     if (wantFrames && !link.framesActive()) link.startFrames();
     if (!wantFrames && link.framesActive()) link.stopFrames();
-    ctx.runNext(bStatus);
+    ctx.runNext(bStatus, paused);
   }
 
   return {

@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
+import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import { reactionInput } from '../discord/adapters';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
@@ -19,13 +20,13 @@ import {
   createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle, retryUntil,
 } from '../shared/concurrency';
 import { errText } from '../shared/runtime';
+import type { GuildConfig } from '../shared/game-config';
 import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
-import { shouldFastSkipAmbient } from './addressee';
+import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { loadBotConfig, type BotConfig } from './config';
 import { startGuild, type Guild } from './guild';
-import { createChannelHistoryBuffer, mentionsBot, stripMentions, takeRevisionFlag } from './helpers';
 import { isCancelEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
@@ -41,6 +42,103 @@ const SHUTDOWN_CAP_MS = 28_000;
 const HISTORY_LINES = 8;
 
 const errDetail = (err: unknown) => (err instanceof Error ? err.stack ?? err.message : String(err));
+
+/** Reads and removes the flag file of the revision check. Null when there is no flag. */
+export function takeRevisionFlag(path: string, fs: { read(p: string): string; remove(p: string): void }): string | null {
+  let text: string;
+  try { text = fs.read(path); } catch { return null; }
+  try { fs.remove(path); } catch { /* the next tick tries again; the line is the same */ }
+  return text.trim().split('\n')[0]!.slice(0, 300);
+}
+
+/** True when the message mentions the bot user or the bot's managed role. */
+export function mentionsBot(userIds: Iterable<string>, roleIds: Iterable<string>, botId: string, botRoleId: string | null): boolean {
+  for (const id of userIds) if (id === botId) return true;
+  if (botRoleId !== null) for (const id of roleIds) if (id === botRoleId) return true;
+  return false;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Strips mentions of the bot (or all mentions when no botIds are given). */
+export function stripMentions(content: string, botIds?: readonly (string | null | undefined)[]): string {
+  if (!botIds) return content.replace(/<@[!&]?\d+>/g, '').trim();
+  const ids = botIds.filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id));
+  if (ids.length === 0) return content.trim();
+  const re = new RegExp(`<@[!&]?(?:${ids.map(escapeRe).join('|')})>`, 'g');
+  return content.replace(re, '').trim();
+}
+
+export interface BufferedChannelMessage<TMember = unknown> {
+  id: string;
+  author: string;
+  isBot: boolean;
+  otherBot: boolean;
+  member: TMember;
+  text: string;
+}
+
+/**
+ * Per-channel in-memory ring buffer for recent Discord lines.
+ * Seeded once from Discord REST on first miss so normal messages require no messages.fetch().
+ */
+export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxRetained = 24) {
+  const channels = new Map<string, { seeded: boolean; lines: BufferedChannelMessage<TMember>[] }>();
+  const ensure = (channelId: string) => {
+    let entry = channels.get(channelId);
+    if (!entry) {
+      entry = { seeded: false, lines: [] };
+      channels.set(channelId, entry);
+    }
+    return entry;
+  };
+  const trim = (lines: BufferedChannelMessage<TMember>[]) => {
+    if (lines.length > maxRetained) lines.splice(0, lines.length - maxRetained);
+  };
+  return {
+    isSeeded: (channelId: string) => channels.get(channelId)?.seeded === true,
+    push(channelId: string, msg: BufferedChannelMessage<TMember>): void {
+      const entry = ensure(channelId);
+      const idx = entry.lines.findIndex(m => m.id === msg.id);
+      if (idx >= 0) entry.lines[idx] = msg;
+      else entry.lines.push(msg);
+      trim(entry.lines);
+    },
+    update(channelId: string, id: string, text: string): void {
+      const entry = channels.get(channelId);
+      if (!entry) return;
+      const found = entry.lines.find(m => m.id === id);
+      if (found) found.text = text;
+    },
+    remove(channelId: string, id: string): void {
+      const entry = channels.get(channelId);
+      if (!entry) return;
+      const idx = entry.lines.findIndex(m => m.id === id);
+      if (idx >= 0) entry.lines.splice(idx, 1);
+    },
+    seed(channelId: string, initialOldestFirst: BufferedChannelMessage<TMember>[]): void {
+      const entry = ensure(channelId);
+      const byId = new Map<string, BufferedChannelMessage<TMember>>();
+      for (const m of initialOldestFirst) byId.set(m.id, m);
+      for (const m of entry.lines) byId.set(m.id, m);
+      entry.lines = [...byId.values()];
+      trim(entry.lines);
+      entry.seeded = true;
+    },
+    getBefore(channelId: string, beforeId: string, allowedMember: (m: TMember) => boolean): ChannelLine[] {
+      const entry = channels.get(channelId);
+      if (!entry) return [];
+      const out: ChannelLine[] = [];
+      for (const m of entry.lines) {
+        if (m.id === beforeId) break;
+        if (m.otherBot) continue;
+        if (!m.isBot && !allowedMember(m.member)) continue;
+        out.push({ author: m.author, isBot: m.isBot, text: m.text });
+      }
+      return out.slice(-limit);
+    },
+  };
+}
 
 export const SLASH_COMMANDS = [
   new SlashCommandBuilder().setName('status').setDescription('Show current bot status and game state'),
@@ -521,18 +619,28 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           gamelinkLinks.push({ socketPath, link });
         } else {
           const entries = [...bySocket.entries()];
-          const links = await Promise.all(entries.map(([sock, list]) => connectSocket(sock, list)));
-          const mergedGuilds = new Map<string, GuildLink>();
-          for (let i = 0; i < entries.length; i++) {
-            const sub = links[i]!;
-            gamelinkLinks.push({ socketPath: entries[i]![0], link: sub });
-            for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
+          const opened: GameLink[] = [];
+          try {
+            const links = await Promise.all(entries.map(async ([sock, list]) => {
+              const sub = await connectSocket(sock, list);
+              opened.push(sub);
+              return sub;
+            }));
+            const mergedGuilds = new Map<string, GuildLink>();
+            for (let i = 0; i < entries.length; i++) {
+              const sub = links[i]!;
+              gamelinkLinks.push({ socketPath: entries[i]![0], link: sub });
+              for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
+            }
+            link = {
+              guilds: mergedGuilds,
+              async close() { await Promise.all(links.map(l => l.close())); },
+              async forceClose() { await Promise.all(links.map(l => l.forceClose?.())); },
+            };
+          } catch (err) {
+            await Promise.allSettled(opened.map(l => l.close()));
+            throw err;
           }
-          link = {
-            guilds: mergedGuilds,
-            async close() { await Promise.all(links.map(l => l.close())); },
-            async forceClose() { await Promise.all(links.map(l => l.forceClose?.())); },
-          };
         }
       } else {
         const openLocal = deps.openLocalGameLink ?? openLocalGameLink;
@@ -559,6 +667,20 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const apiReference = deps.readApiReference
         ? deps.readApiReference(root)
         : readFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
+      const lockouts = new Map<string, LockoutCoordinator>();
+      const lockoutFor = (g: GuildConfig): LockoutCoordinator => {
+        const key = cfg.boxdSocket
+          ? `boxd:${cfg.boxdSocket}`
+          : g.boxUser
+            ? `box:${g.boxUser}`
+            : `guild:${g.name}`;
+        let coord = lockouts.get(key);
+        if (!coord) {
+          coord = createLockoutCoordinator();
+          lockouts.set(key, coord);
+        }
+        return coord;
+      };
       const shared = {
         cfg,
         root,
@@ -573,6 +695,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         log,
         wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
         withLock: createKeyedLock(),
+        lockoutFor,
         cardSemaphore: createSemaphore(4),
         getHealthSummary: (guildName: string) => healthSummaryByGuild.get(guildName) ?? null,
       };

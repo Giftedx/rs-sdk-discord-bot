@@ -1,5 +1,6 @@
 // Queue votes without commands: a thumbs-up on a waiting request moves it up one place,
 // at most once per member per request.
+import { createRateLimit } from '../shared/concurrency';
 import { errText } from '../shared/runtime';
 import type { Logger } from './types';
 
@@ -59,17 +60,15 @@ const DEFAULT_RATE_MAX_KEYS = 500;
 
 export class QueueVotes {
   private votes = new Map<number, Set<string>>();
-  private userHits = new Map<string, number[]>();
-  private readonly now: () => number;
-  private readonly rateMax: number;
-  private readonly rateWindowMs: number;
-  private readonly rateMaxKeys: number;
+  private readonly allowReaction: (userId: string) => boolean;
 
   constructor(private readonly o: QueueVotesOptions) {
-    this.now = o.now ?? Date.now;
-    this.rateMax = o.rateLimitMax ?? DEFAULT_RATE_MAX;
-    this.rateWindowMs = o.rateLimitWindowMs ?? DEFAULT_RATE_WINDOW_MS;
-    this.rateMaxKeys = Math.max(1, o.rateLimitMaxKeys ?? DEFAULT_RATE_MAX_KEYS);
+    const rateMax = o.rateLimitMax ?? DEFAULT_RATE_MAX;
+    const rateWindowMs = o.rateLimitWindowMs ?? DEFAULT_RATE_WINDOW_MS;
+    const rateMaxKeys = Math.max(1, o.rateLimitMaxKeys ?? DEFAULT_RATE_MAX_KEYS);
+    this.allowReaction = rateMax <= 0 || rateWindowMs <= 0
+      ? () => true
+      : createRateLimit(rateMax, rateWindowMs, o.now ?? Date.now, rateMaxKeys);
   }
 
   /** Returns true when the request moved up. */
@@ -123,30 +122,6 @@ export class QueueVotes {
    */
   onReactionRemove(_r: ReactionInput): boolean {
     return false;
-  }
-
-  private allowReaction(userId: string): boolean {
-    if (this.rateMax <= 0 || this.rateWindowMs <= 0) return true;
-    const now = this.now();
-    const cutoff = now - this.rateWindowMs;
-    const prev = this.userHits.get(userId);
-    const recent = prev ? prev.filter((t) => t > cutoff) : [];
-    if (prev !== undefined) this.userHits.delete(userId);
-    if (recent.length >= this.rateMax) {
-      this.userHits.set(userId, recent);
-      return false;
-    }
-    recent.push(now);
-    this.userHits.set(userId, recent);
-    if (this.userHits.size > this.rateMaxKeys) {
-      for (const [k, ts] of this.userHits) {
-        if (ts.every((t) => t <= cutoff)) this.userHits.delete(k);
-      }
-      while (this.userHits.size > this.rateMaxKeys) {
-        this.userHits.delete(this.userHits.keys().next().value!);
-      }
-    }
-    return true;
   }
 
   private forgetGone(order: number[]): void {

@@ -10,7 +10,7 @@ import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
 import { fileSeedRecord, seedStore } from '../agent/seed';
 import { createStore } from '../agent/store';
 import type { JobCgroup, JobLimits } from '../box/cgroup';
-import { createJobRunner } from '../box/job-runner';
+import { createJobRunner, createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import type { SkillSample, XpChartCard } from '../cards/schema';
 import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
@@ -26,18 +26,17 @@ import type { CompactState as WakeState, WakeScheduler } from '../orchestrator/w
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { bounded, errText } from '../shared/runtime';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { capCodePoints, sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
-import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './helpers';
 import { createGuildPoller } from './poller';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
 } from './router';
-import { capCodePoints } from './text';
 
 export interface Shared {
   cfg: BotConfig;
@@ -53,6 +52,8 @@ export interface Shared {
   log(line: string): void;
   wakes: WakeScheduler;
   withLock: ReturnType<typeof createKeyedLock>;
+  lockoutFor?: (g: GuildConfig) => LockoutCoordinator;
+  lockout?: LockoutCoordinator;
   cardSemaphore?: ReturnType<typeof createSemaphore>;
   getHealthSummary?: (guildName: string) => string | null;
   stopWaitMs?: number;
@@ -105,6 +106,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     : undefined;
 
   const attachAbort = new AbortController();
+  const lockout = sh.lockoutFor?.(g) ?? sh.lockout ?? createLockoutCoordinator();
   const runner = createJobRunner({
     rootDir: sh.root,
     scratchDir: join(g.dataDir, 'jobs'),
@@ -126,6 +128,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     ...(cfg.boxdSocket ? { boxdSocket: cfg.boxdSocket } : {}),
     ...(g.boxUser ? { bunPath: cfg.boxBunPath } : {}),
     ...(guildCgroup ? { cgroup: guildCgroup, jobLimits } : {}),
+    lockout,
     log,
   });
 
@@ -235,12 +238,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     prevEvents: () => null,
     rememberSeen: () => {},
     infoCard: () => null,
+    runTick: () => {},
     runNext: () => {},
   };
 
   const poller = createGuildPoller(ctx);
   ctx.prevEvents = poller.prevEvents;
   ctx.rememberSeen = poller.rememberSeen;
+  ctx.runTick = poller.tick;
 
   const router = createGuildRouter(ctx);
   ctx.infoCard = router.infoCard;
@@ -338,10 +343,24 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
       // Resolve thread links best-effort for StatusCard thread buttons/ephemeral links.
       try {
+        type ThreadCandidate = { id: string; name: string; parentId: string | null; locked?: boolean | null; url?: string };
+        type ThreadCollection = { find?(fn: (t: ThreadCandidate) => boolean): ThreadCandidate | undefined; values?(): Iterable<ThreadCandidate> };
+        const findIn = (col: ThreadCollection | undefined, name: string): ThreadCandidate | undefined => {
+          if (!col) return undefined;
+          const match = (t: ThreadCandidate) => t.name === name && t.parentId === ch.id && !t.locked;
+          if (typeof col.values === 'function') return [...col.values()].find(match);
+          if (typeof col.find === 'function') return col.find(match);
+          return undefined;
+        };
         const active = await ch.threads?.fetchActive?.();
-        const threads = active ? [...active.threads.values()] : [];
-        const logT = threads.find(t => t.name === cfg.logThreadName && t.parentId === ch.id && !t.locked);
-        const galT = threads.find(t => t.name === cfg.galleryThreadName && t.parentId === ch.id && !t.locked);
+        let logT = findIn(active?.threads as unknown as ThreadCollection | undefined, cfg.logThreadName);
+        let galT = findIn(active?.threads as unknown as ThreadCollection | undefined, cfg.galleryThreadName);
+        if ((!logT || !galT) && ch.threads?.fetchArchived) {
+          const archived = await ch.threads.fetchArchived({ limit: 10 });
+          const archCol = archived?.threads as unknown as ThreadCollection | undefined;
+          logT ??= findIn(archCol, cfg.logThreadName);
+          galT ??= findIn(archCol, cfg.galleryThreadName);
+        }
         const urlOf = (t: { id: string; url?: string }) => t.url ?? (ch.guildId ? `https://discord.com/channels/${ch.guildId}/${t.id}` : null);
         if (logT) ctx.logThreadInfo = { id: logT.id, url: urlOf(logT) };
         if (galT) ctx.galleryThreadInfo = { id: galT.id, url: urlOf(galT) };

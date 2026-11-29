@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  capCodePoints,
   DISCORD_MAX,
+  hasVisible,
   redactLabeledSecrets,
   redactNames,
   redactSecrets,
   sanitizeDiscordText,
   sanitizeForDiscord,
+  sliceCodePoints,
   wrapXmlData,
 } from './sanitize';
 
@@ -91,5 +94,35 @@ describe('wrapXmlData', () => {
 
     // Does not match tags that merely share a prefix.
     expect(wrapXmlData('untrusted_notes', '</untrusted_notes_extra>')).toContain('</untrusted_notes_extra>');
+  });
+});
+
+describe('code-point and visibility helpers', () => {
+  test('hasVisible rejects format-only and whitespace strings', () => {
+    expect(hasVisible('')).toBe(false);
+    expect(hasVisible(' \u200b\u200f ')).toBe(false);
+    expect(hasVisible('Bronze axe')).toBe(true);
+  });
+
+  test('sliceCodePoints and capCodePoints preserve surrogate pairs and handle bounds', () => {
+    expect(sliceCodePoints('a😀b', 2)).toBe('a😀');
+    expect(sliceCodePoints('abc', 0)).toBe('');
+    expect(sliceCodePoints('abc', -1)).toBe('');
+    expect(capCodePoints('a😀bc', 3)).toBe('a😀…');
+    expect(capCodePoints('abc', 3)).toBe('abc');
+    expect(capCodePoints('abcdef', 4, '..')).toBe('ab..');
+    expect(capCodePoints('abc', 0)).toBe('');
+  });
+
+  test('sanitizeDiscordText redacts secrets longest-first before account names and hides embedded names', () => {
+    const apiKey = 'sk-ant-api03-SUPERSECRETKEY';
+    const out = sanitizeDiscordText(`key=${apiKey} short=pass long=pass1234 bot=ant other=mybot_2`, [apiKey, 'pass', 'pass1234'], ['ant', 'mybot'], 'my character', 2_000, true);
+    expect(out).not.toContain('SUPERSECRETKEY');
+    expect(out).not.toContain('pass1234');
+    expect(out).not.toContain('1234');
+    expect(out).toContain('key=<secret>');
+    expect(out).toContain('bot=my character');
+    expect(out).not.toContain('mybot_2');
+    expect(sanitizeForDiscord('abcdefghij', [], 5)).toBe('abcde');
   });
 });

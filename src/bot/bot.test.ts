@@ -45,6 +45,7 @@ describe('loadBotConfig', () => {
   test('fails closed without a box user', () => {
     const { BOX_USER: _, ...noBox } = base;
     expect(() => loadBotConfig(noBox, '/r')).toThrow(/BOX_USER must be set/);
+    expect(() => loadBotConfig(noBox, '/r')).toThrow(/docs\/deploy-server\.md#the-box-user/);
     expect(loadBotConfig({ ...noBox, BOT_ALLOW_UNSANDBOXED: '1' }, '/r').boxUser).toBeNull();
     expect(() => loadBotConfig({ ...base, BOX_USER: 'Bad User' }, '/r')).toThrow(/BOX_USER must be a Unix user name/);
   });

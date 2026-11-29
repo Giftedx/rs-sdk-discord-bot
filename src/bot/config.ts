@@ -142,7 +142,7 @@ export function loadBotConfig(
   }
   // Fail closed: without a box user for every guild, AI-written code can read the secrets of the bot.
   if (env.BOT_ALLOW_UNSANDBOXED !== '1' && guilds.some(g => !g.boxUser)) {
-    throw new ConfigError('BOX_USER must be set (docs/running-the-bot.md, "The box user"). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
+    throw new ConfigError('BOX_USER must be set (docs/deploy-server.md#the-box-user). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
   }
   // In split mode the bot never keeps a game password, even when the environment has one.
   if (gamelink) guilds = guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, password: '' } } }));

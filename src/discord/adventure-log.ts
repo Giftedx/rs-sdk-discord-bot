@@ -2,7 +2,7 @@
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
-import { DISCORD_MAX, redactSecrets, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, redactSecrets, sanitizeDiscordText, sliceCodePoints, type SecretSource } from '../shared/sanitize';
 import { cardIsGone } from './status-card';
 import type { Handle, Logger, Timers } from './types';
 
@@ -68,13 +68,6 @@ const isHttp400 = (err: unknown): boolean => {
   return e.status === 400 || e.httpStatus === 400;
 };
 
-const clampDiscord = (s: string, max = DISCORD_MAX): string => {
-  const wf = s.toWellFormed();
-  if (wf.length <= max) return wf;
-  const cps = Array.from(wf);
-  return cps.length <= max ? wf : `${cps.slice(0, Math.max(0, max - 1)).join('')}…`;
-};
-
 function list(items: { name: string; count: number }[]): string {
   return items.map((i) => `${i.count} x ${i.name}`).join(', ');
 }
@@ -98,7 +91,7 @@ export function logLine(e: GameEvent, requester?: string): string {
       return `I got ${list(e.items)}.`;
     case 'instruction_done': {
       const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
-      const who = whoRaw ? Array.from(whoRaw).slice(0, NAME_MAX).join('') : undefined;
+      const who = whoRaw ? sliceCodePoints(whoRaw, NAME_MAX) : undefined;
       return `I finished a request${who ? ` for ${who}` : ''} (${e.outcome}): ${e.instruction}`;
     }
   }
@@ -174,8 +167,7 @@ export class AdventureLog {
     const cleanText = sanitizeDiscordText(line, this.o.secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
     const flat = cleanText.toWellFormed().replace(/\s*\n\s*/g, ' ').trim();
     if (!flat) return;
-    const cps = Array.from(flat);
-    const clean = cps.length > LINE_MAX ? `${cps.slice(0, LINE_MAX - 1).join('')}…` : flat;
+    const clean = capCodePoints(flat, LINE_MAX);
     this.queue.push(clean);
     if (this.queue.length > this.maxQueue) {
       this.dropped += this.queue.length - this.maxQueue;
@@ -235,7 +227,7 @@ export class AdventureLog {
         size += l.length + (batch.length + head.length > 0 ? 1 : 0);
         batch.push(l);
       }
-      const text = clampDiscord(redactSecrets([...head, ...batch].join('\n'), this.o.secrets), DISCORD_MAX);
+      const text = capCodePoints(redactSecrets([...head, ...batch].join('\n'), this.o.secrets), DISCORD_MAX);
       try {
         const hadThread = this.thread !== null;
         this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));

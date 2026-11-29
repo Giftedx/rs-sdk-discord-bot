@@ -5,7 +5,7 @@ import { FakeTimers } from '../discord/fake-timers';
 import { MainPosts, MAX_IN_MEMORY_EVENTS } from '../discord/posts';
 import { createRateLimit } from '../shared/concurrency';
 import { DISCORD_CACHE_LIMITS, DISCORD_SWEEPERS, discordClientOptions } from './client-options';
-import { createAdmission } from './helpers';
+import { createAdmission } from './router';
 
 describe('discordClientOptions', () => {
   test('enables bounded caches, sweepers, and expected intents/partials', () => {

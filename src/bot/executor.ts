@@ -14,14 +14,13 @@ import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import { WAKE_KINDS, type WakeKind } from '../orchestrator/wakes';
 import type { GuildConfig } from '../shared/game-config';
 import { asBuffer, errText } from '../shared/runtime';
+import { capCodePoints } from '../shared/sanitize';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { GuildContext, RunningInstruction } from './guild-context';
-import {
-  buildReceipt, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
-  scriptFromProgress, tabLine, wakeContextText,
-} from './helpers';
+import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind, type InfoState } from './info-cards';
-import { capCodePoints } from './text';
+import {
+  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine,
+} from './receipt';
 
 export type { RunningInstruction };
 
@@ -36,14 +35,56 @@ export const STOP_BTN_PREFIX = 'stop_current:';
 const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
   capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
-const totalSkillXp = (s: BotWorldState | null): number => {
-  if (!s?.skills) return 0;
+const totalSkillXp = (s: BotWorldState | null): number | null => {
+  if (!s?.skills || s.skills.length === 0) return null;
   let sum = 0;
   for (const k of s.skills) {
     if (typeof k.experience === 'number' && Number.isFinite(k.experience) && k.experience > 0) sum += k.experience;
   }
   return sum;
 };
+
+/** Each job gets its own controller, so the orchestrator can stop the job and not the instruction. */
+export function jobSignal(instruction: AbortSignal): JobSignal {
+  const ctl = new AbortController();
+  let why: string | null = null;
+  // The job signal carries the reason of the instruction abort, so the runner sees a 'shutdown'.
+  const onAbort = () => ctl.abort(instruction.reason);
+  if (instruction.aborted) onAbort(); else instruction.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: ctl.signal,
+    abort(reason: string) { if (!ctl.signal.aborted) { why = reason; ctl.abort(); } },
+    reason: () => why,
+  };
+}
+
+/** The short context that goes before each wake of the AI. */
+export function wakeContextText(v: {
+  goal: string | null;
+  queue: string[];
+  tab: string;
+  hp: { hp: number; maxHp: number } | null;
+  position: { x: number; z: number; plane: number } | null;
+  inventoryUsed: number | null;
+  routineOnly: boolean;
+  timers?: { id: number; due: number; note: string }[];
+  includeQueue?: boolean;
+}): string {
+  return [
+    `Goal: ${v.goal ?? 'none set'}.`,
+    ...(v.includeQueue !== false
+      ? [`Queue: ${v.queue.length === 0 ? 'empty' : `${v.queue.length} waiting, next: ${v.queue[0]!.slice(0, 200)}`}.`]
+      : []),
+    ...(v.timers && v.timers.length > 0
+      ? [`Timers: ${v.timers.slice(0, 5).map(t => `#${t.id} at ${new Date(t.due).toISOString().slice(11, 16)} UTC (${t.note.replace(/\s+/g, ' ').slice(0, 60)})`).join('; ')}.`]
+      : []),
+    `Game tab: ${v.tab}.`,
+    v.hp ? `HP ${v.hp.hp}/${v.hp.maxHp}.` : 'No fresh game state.',
+    ...(v.position ? [`Position ${v.position.x}, ${v.position.z}, level ${v.position.plane}.`] : []),
+    ...(v.inventoryUsed !== null ? [`Inventory ${v.inventoryUsed}/28.`] : []),
+    ...(v.routineOnly ? ['The budget is low: do only routine work, keep it short.'] : []),
+  ].join(' ');
+}
 
 export function createGuildExecutor(ctx: GuildContext) {
   const { cfg, guildCfg, db, budget, runner, link, clean, log } = ctx;
@@ -89,7 +130,6 @@ export function createGuildExecutor(ctx: GuildContext) {
   const makeDeps = (
     onProgress: (line: string) => void,
     m: { model: string; escalationModel: string | null },
-    scriptTracker: { active: string | null; startMs: number; startXp: number },
   ): AgentDeps => ({
     model: m.model,
     effort: cfg.effort,
@@ -109,9 +149,10 @@ export function createGuildExecutor(ctx: GuildContext) {
     runJob: async (code, timeoutMs, signal, options) => {
       const js = jobSignal(signal);
       if (ctx.current) ctx.current.job = js;
-      const scriptName = scriptTracker.active;
-      const startMs = scriptTracker.startMs || Date.now();
-      const startXp = scriptTracker.startXp;
+      const scriptName = options?.scriptName ?? null;
+      ctx.script = scriptName;
+      const startMs = Date.now();
+      const startXp = scriptName ? totalSkillXp(ctx.freshState()) : null;
       let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
       try {
         const lockKey = cfg.boxdSocket
@@ -131,11 +172,12 @@ export function createGuildExecutor(ctx: GuildContext) {
         return result;
       } finally {
         if (ctx.current) ctx.current.job = null;
+        ctx.script = null;
         if (scriptName) {
-          scriptTracker.active = null;
           const ok = !result.aborted && !result.timedOut && result.exitCode === 0;
           const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
-          const xpGained = Math.max(0, totalSkillXp(ctx.freshState()) - startXp);
+          const endXp = totalSkillXp(ctx.freshState());
+          const xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
           try {
             db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
           } catch { /* ignore telemetry errors */ }
@@ -174,10 +216,11 @@ export function createGuildExecutor(ctx: GuildContext) {
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
   });
 
-  function runNext(budgetSnap?: BudgetStatus): void {
+  function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
-    if (ctx.stopping || ctx.current || !ch || db.isPaused(guildCfg.name) || overCap) return;
+    const isPaused = paused ?? db.isPaused(guildCfg.name);
+    if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
     const row = db.nextWaiting(guildCfg.name);
     if (!row || !db.startInstruction(row.id)) return;
     const p: Promise<void> = runOne(row, ch)
@@ -261,26 +304,14 @@ export function createGuildExecutor(ctx: GuildContext) {
       if (link.tabStatus() === 'in_game') link.startFrames();
       void ctx.card?.instructionStarted();
 
-      const scriptTracker = { active: null as string | null, startMs: 0, startXp: 0 };
       const onProgress = (line: string) => {
         lines.push(line);
         ctx.step = line;
         scheduleEdit();
-        const sc = scriptFromProgress(line);
-        if (sc !== undefined) {
-          ctx.script = sc;
-          if (typeof sc === 'string') {
-            scriptTracker.active = sc;
-            scriptTracker.startMs = Date.now();
-            scriptTracker.startXp = totalSkillXp(ctx.freshState());
-          } else {
-            scriptTracker.active = null;
-          }
-        }
       };
       backstop = setTimeout(() => { log(`instruction ${row.id} passed its time limit: stopped`); abort.abort('time_cap'); }, cfg.maxInstructionMs + TIME_CAP_GRACE_MS);
 
-      const result: InstructionResult = await runInstruction(makeDeps(onProgress, models, scriptTracker), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
+      const result: InstructionResult = await runInstruction(makeDeps(onProgress, models), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
         .catch(err => ({ summary: `Error: ${errText(err)}`, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null }));
 
       cur.agent = false;
@@ -389,6 +420,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       ctx.step = null;
       if (!ctx.stopping) {
         void ctx.card?.instructionEnded();
+        try { ctx.runTick(); } catch (err) { log(`tick after instruction failed: ${errText(err)}`); }
         runNext();
       }
     }
@@ -402,10 +434,14 @@ export function createGuildExecutor(ctx: GuildContext) {
     const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), ctx.stopWaitMs ?? STOP_WAIT_MS); })]);
     clearTimeout(t);
     if (!ended) {
-      log('the instruction did not end in time; it runs again after the restart');
-      if (ctx.current?.agent && !ctx.current.requeuedByShutdown) {
-        ctx.current.requeuedByShutdown = true;
-        try { db.requeueAfterShutdown(ctx.current.row.id); } catch { /* recovery requeues it */ }
+      if (ctx.current?.agent) {
+        log('the instruction did not end in time; it runs again after the restart');
+        if (!ctx.current.requeuedByShutdown) {
+          ctx.current.requeuedByShutdown = true;
+          try { db.requeueAfterShutdown(ctx.current.row.id); } catch { /* recovery requeues it */ }
+        }
+      } else {
+        log('the instruction wrap-up did not end in time; its result was already saved');
       }
     }
   }
