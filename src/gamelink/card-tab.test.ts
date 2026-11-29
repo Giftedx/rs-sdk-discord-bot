@@ -397,4 +397,40 @@ describe('card tab timeout recovery', () => {
     expect(next[0]).toBe(0x89);
     await ct.close();
   });
+
+  test('concurrent close() calls both await page.close() completion and close the page once', async () => {
+    let pageCloseCalls = 0;
+    let releasePageClose!: () => void;
+    const pageCloseGate = new Promise<void>(r => { releasePageClose = r; });
+    const browser = {
+      async newPage() {
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          screenshot: async () => new Uint8Array(ONE_PIXEL_PNG),
+          async close() {
+            pageCloseCalls++;
+            await pageCloseGate;
+          },
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { drawTimeoutMs: 5_000, skillSheets: sheets });
+    const settled: string[] = [];
+    const c1 = ct.close().then(() => { settled.push('c1'); });
+    const c2 = ct.close().then(() => { settled.push('c2'); });
+    await Bun.sleep(20);
+    expect(settled).toEqual([]);
+    expect(pageCloseCalls).toBe(1);
+    releasePageClose();
+    await Promise.all([c1, c2]);
+    expect(settled.sort()).toEqual(['c1', 'c2']);
+    expect(pageCloseCalls).toBe(1);
+  });
 });

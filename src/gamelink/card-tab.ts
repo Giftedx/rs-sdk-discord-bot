@@ -47,6 +47,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   const drawTimeoutMs = opts.drawTimeoutMs ?? 10_000;
   const sheets = opts.skillSheets ?? loadSkillSheets();
   let closed = false;
+  let closing: Promise<void> | null = null;
 
   function withTimeout<T>(p: Promise<T>): Promise<T> {
     p.catch(() => {});
@@ -198,12 +199,13 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       chain = run.catch(() => {});
       return run;
     },
-    async close() {
-      if (closed) return;
+    close() {
+      if (closing) return closing;
       closed = true;
       const p = page;
       page = null;
-      await p?.close().catch(() => {});
+      closing = p ? p.close().catch(() => {}) : Promise.resolve();
+      return closing;
     },
   };
 }

@@ -206,7 +206,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       throw last;
     },
     async drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | null) {
-      return bytesOf(await post('card', { kind, data, ...(frame ? { frame: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') } : {}) }));
+      return bytesOf(await post('card', { kind, data, ...(frame ? { frame: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') } : {}) }, 45_000));
     },
     async logout() {
       const r = await (await post('logout', {}, 45_000)).json() as { ok?: unknown };

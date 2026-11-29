@@ -165,4 +165,120 @@ describe('openLocalGameLink', () => {
     expect(browserClosed).toBe(true);
     expect(logs).toContain('[main] logout did not finish');
   });
+
+  test('concurrent link.close() calls both await teardown completion and run closeAll once', async () => {
+    let browserCloses = 0;
+    let proxyStops = 0;
+    let tabCloses = 0;
+    let releaseBrowserClose!: () => void;
+    const browserCloseGate = new Promise<void>(r => { releaseBrowserClose = r; });
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {
+        browserCloses++;
+        await browserCloseGate;
+      },
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => { tabCloses++; },
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => { proxyStops++; },
+        } satisfies ProxyHandle),
+      },
+    });
+    const settled: string[] = [];
+    const c1 = link.close().then(() => { settled.push('c1'); });
+    const c2 = link.close().then(() => { settled.push('c2'); });
+    await Bun.sleep(20);
+    expect(settled).toEqual([]);
+    releaseBrowserClose();
+    await Promise.all([c1, c2]);
+    expect(settled.sort()).toEqual(['c1', 'c2']);
+    expect(browserCloses).toBe(1);
+    expect(proxyStops).toBe(1);
+    expect(tabCloses).toBe(1);
+  });
+
+  test('concurrent LocalGuildLink.close() calls both await teardown completion and stop parts once', async () => {
+    let proxyStops = 0;
+    let tabCloses = 0;
+    let releaseTabClose!: () => void;
+    const tabCloseGate = new Promise<void>(r => { releaseTabClose = r; });
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {
+            tabCloses++;
+            await tabCloseGate;
+          },
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => { proxyStops++; },
+        } satisfies ProxyHandle),
+      },
+    });
+    const guild = link.guilds.get('main')!;
+    const settled: string[] = [];
+    const g1 = guild.close().then(() => { settled.push('g1'); });
+    const g2 = guild.close().then(() => { settled.push('g2'); });
+    await Bun.sleep(20);
+    expect(settled).toEqual([]);
+    releaseTabClose();
+    await Promise.all([g1, g2]);
+    expect(settled.sort()).toEqual(['g1', 'g2']);
+    expect(tabCloses).toBe(1);
+    expect(proxyStops).toBe(1);
+    await link.close();
+  });
 });

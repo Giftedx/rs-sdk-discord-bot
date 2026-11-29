@@ -361,6 +361,30 @@ describe('gamelink client timeouts and abort', () => {
     }
   });
 
+  test('drawCard() uses a 45_000 ms timeout override instead of requestTimeoutMs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gamelink-client-card-'));
+    const sock = join(dir, 'gl.sock');
+    const { g } = fakeGuild();
+    const slowCard: GuildLink = {
+      ...g,
+      drawCard: async () => {
+        await Bun.sleep(60);
+        return PNG;
+      },
+    };
+    const service = serveGameLink({ link: { guilds: new Map([['main', slowCard]]), close: async () => {} }, socketPath: sock, token: TOKEN });
+    let client: GameLink | undefined;
+    try {
+      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 25, pollMs: 5_000 });
+      const png = await client.guilds.get('main')!.drawCard('death', {} as never);
+      expect([...png!]).toEqual([...PNG]);
+    } finally {
+      await client?.close();
+      await service.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('close() aborts an in-flight poll() without waiting for server timeout', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gamelink-client-abort-'));
     const sock = join(dir, 'gl.sock');
