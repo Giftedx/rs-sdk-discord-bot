@@ -139,13 +139,22 @@ describe('cardHeight', () => {
 });
 
 describe('card tab timeout recovery', () => {
+  function stubCardEvaluate(renderHeight = 120) {
+    return async (fn: (...args: unknown[]) => unknown) => {
+      const src = fn.toString();
+      if (src.includes('typeof')) return true;
+      if (src.includes('loadSkillIcons')) return 19;
+      if (src.includes('renderCard')) return renderHeight;
+      throw new Error(`unexpected evaluate fn: ${src}`);
+    };
+  }
+
   function fakeBrowser(screenshotImpl: (pageIndex: number) => Promise<Uint8Array>) {
     let created = 0;
     const closedPages: number[] = [];
     const browser = {
       async newPage() {
         const idx = ++created;
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -153,11 +162,7 @@ describe('card tab timeout recovery', () => {
           async goto() {},
           async setContent() {},
           async setViewport() {},
-          async evaluate() {
-            evalCount++;
-            if (evalCount === 1) return true; // typeof window.renderCard === 'function'
-            return 120; // loadSkillIcons / renderCard height
-          },
+          evaluate: stubCardEvaluate(),
           screenshot: () => screenshotImpl(idx),
           async close() { closedPages.push(idx); },
         };
@@ -205,7 +210,6 @@ describe('card tab timeout recovery', () => {
     const browser = {
       async newPage() {
         const idx = ++created;
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -213,7 +217,7 @@ describe('card tab timeout recovery', () => {
           async goto() {},
           async setContent() { if (idx === 2) await recoveryGate; },
           async setViewport() {},
-          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          evaluate: stubCardEvaluate(),
           screenshot: () => new Promise<Uint8Array>(() => {}),
           async close() { closedPages.push(idx); },
         };
@@ -241,7 +245,6 @@ describe('card tab timeout recovery', () => {
     const browser = {
       async newPage() {
         const idx = ++created;
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -255,7 +258,7 @@ describe('card tab timeout recovery', () => {
             if (idx === 3) await staleInitGate;
           },
           async setViewport() {},
-          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          evaluate: stubCardEvaluate(),
           screenshot: () => idx === 1
             ? new Promise<Uint8Array>(() => {})
             : Promise.resolve(new Uint8Array(ONE_PIXEL_PNG)),
@@ -286,7 +289,6 @@ describe('card tab timeout recovery', () => {
     const browser = {
       async newPage() {
         const idx = ++created;
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -295,11 +297,7 @@ describe('card tab timeout recovery', () => {
           async goto() {},
           async setContent() {},
           async setViewport() {},
-          async evaluate() {
-            evalCount++;
-            if (evalCount === 1) return true;
-            return 120;
-          },
+          evaluate: stubCardEvaluate(),
           screenshot: async () => {
             if (idx === 1) throw new Error('Target crashed');
             return new Uint8Array(ONE_PIXEL_PNG);
@@ -404,7 +402,6 @@ describe('card tab timeout recovery', () => {
     const pageCloseGate = new Promise<void>(r => { releasePageClose = r; });
     const browser = {
       async newPage() {
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -412,7 +409,7 @@ describe('card tab timeout recovery', () => {
           async goto() {},
           async setContent() {},
           async setViewport() {},
-          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          evaluate: stubCardEvaluate(),
           screenshot: async () => new Uint8Array(ONE_PIXEL_PNG),
           async close() {
             pageCloseCalls++;
@@ -460,7 +457,6 @@ describe('card tab timeout recovery', () => {
     const viewports: { width: number; height: number }[] = [];
     const browser = {
       async newPage() {
-        let evalCount = 0;
         return {
           async setJavaScriptEnabled() {},
           async setRequestInterception() {},
@@ -468,7 +464,7 @@ describe('card tab timeout recovery', () => {
           async goto() {},
           async setContent() {},
           async setViewport(v: { width: number; height: number }) { viewports.push({ width: v.width, height: v.height }); },
-          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          evaluate: stubCardEvaluate(),
           screenshot: async () => new Uint8Array(ONE_PIXEL_PNG),
           async close() {},
         };

@@ -222,9 +222,14 @@ export const CARD_FRAME_MAX_BYTES = 700_000;
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
+/** True for a PNG byte buffer (starts with the 8-byte PNG signature). */
+export function isPng(b: Uint8Array): boolean {
+  return b.length >= PNG_SIGNATURE.length && PNG_SIGNATURE.every((v, i) => b[i] === v);
+}
+
 /** True for a PNG of at most CARD_FRAME_MAX_BYTES. */
 export function isCardFrame(b: Uint8Array): boolean {
-  return b.length >= 8 && b.length <= CARD_FRAME_MAX_BYTES && PNG_SIGNATURE.every((v, i) => b[i] === v);
+  return b.length <= CARD_FRAME_MAX_BYTES && isPng(b);
 }
 
 export class CardDataError extends Error {}

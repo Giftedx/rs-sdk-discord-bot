@@ -701,4 +701,135 @@ describe('openLocalGameLink', () => {
     expect(g.bufferedFrames?.()).toEqual([new Uint8Array([1])]);
     await link.close();
   });
+
+  test('frame() across logout() does not cache pre-logout onDemandFrame', async () => {
+    let frameCalls = 0;
+    let releaseFirstFrame!: (png: Uint8Array) => void;
+    const stalePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    const freshPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]);
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: () => {
+            frameCalls++;
+            if (frameCalls === 1) return new Promise<Uint8Array>(r => { releaseFirstFrame = r; });
+            return Promise.resolve(freshPng);
+          },
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+
+    const pending = g.frame();
+    for (let i = 0; i < 40 && frameCalls < 1; i++) await Bun.sleep(5);
+    expect(frameCalls).toBe(1);
+
+    await g.logout();
+    releaseFirstFrame(stalePng);
+    expect(await pending).toBeNull();
+
+    // Even after relogging back in_game, a new frame() must capture freshPng instead of returning stalePng.
+    await g.relog(0);
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+    expect(await g.frame()).toEqual(freshPng);
+    expect(frameCalls).toBe(2);
+
+    await link.close();
+  });
+
+  test('multi-guild startup failure closes already-started guilds, card tab, and browser', async () => {
+    const closed: string[] = [];
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { closed.push('browser'); },
+      onGone: () => {},
+    };
+    let tabIdx = 0;
+    let proxyIdx = 0;
+    await expect(openLocalGameLink({
+      guilds: [
+        { name: 'alpha', game: dummyConfig(7790) },
+        { name: 'beta', game: dummyConfig(7791) },
+      ],
+      idleGuard: false,
+      cards: true,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openCardTab: async () => ({
+          draw: async () => new Uint8Array(),
+          close: async () => { closed.push('cards'); },
+        }),
+        openGameTab: async () => {
+          const name = ++tabIdx === 1 ? 'alpha' : 'beta';
+          return {
+            selfCheck: async () => {},
+            inGame: async () => false,
+            loginMessage: async () => null,
+            frame: async () => new Uint8Array(),
+            keepAlive: async () => {},
+            reload: async () => {},
+            logout: async () => true,
+            close: async () => { closed.push(`tab:${name}`); },
+          };
+        },
+        startProxy: async () => {
+          if (++proxyIdx === 2) throw new Error('port in use');
+          return {
+            port: 7790,
+            setJobActive: () => {},
+            upstreamConnected: () => true,
+            status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+            reconnect: () => {},
+            actionsInFlight: () => 0,
+            waitIdle: async () => true,
+            stop: async () => { closed.push('proxy:alpha'); },
+          };
+        },
+      },
+    })).rejects.toThrow(/port in use/);
+
+    expect(closed).toContain('tab:beta');
+    expect(closed).toContain('proxy:alpha');
+    expect(closed).toContain('tab:alpha');
+    expect(closed).toContain('cards');
+    expect(closed).toContain('browser');
+  });
 });

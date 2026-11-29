@@ -1,7 +1,8 @@
 // Seed scripts: saved scripts that ship with the bot (seed/*.ts, store format: the first line
 // is "// description", the rest is the body of an async function with bot and sdk).
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { writeAtomic } from '../shared/runtime';
 import { formatScriptDescription, SCRIPT_NAME } from './store';
 
 export interface SeedStore {
@@ -75,14 +76,7 @@ export function fileSeedRecord(path: string): SeedRecord {
     get: name => (Object.hasOwn(data, name) ? data[name] : undefined),
     set(name, hash) {
       data[name] = hash;
-      const tmp = `${path}.tmp`;
-      try {
-        writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
-        renameSync(tmp, path);
-      } catch (err) {
-        rmSync(tmp, { force: true });
-        throw err;
-      }
+      writeAtomic(path, JSON.stringify(data, null, 1));
     },
   };
 }

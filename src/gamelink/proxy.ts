@@ -116,10 +116,14 @@ export function rebuildAction(
 
 export const defaultReconnectDelayMs = (random: () => number = Math.random) => 11_000 + Math.floor(random() * 5_001);
 
-const tokenDigest = (s: string) => createHash('sha256').update(s).digest();
+export const sha256Digest = (s: string): Buffer => createHash('sha256').update(s).digest();
+
+export function tokenDigestEquals(given: string, expectedDigest: Buffer): boolean {
+  return timingSafeEqual(sha256Digest(given), expectedDigest);
+}
 
 function tokenEquals(given: string, expected: string): boolean {
-  return timingSafeEqual(tokenDigest(given), tokenDigest(expected));
+  return tokenDigestEquals(given, sha256Digest(expected));
 }
 
 /** Sends to the box. A droppable message (state) is dropped while the box has more than
@@ -686,7 +690,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     actionsInFlight: countInFlight,
     waitIdle(timeoutMs) {
       if (countInFlight() === 0) return Promise.resolve(true);
-      const ms = Math.min(Math.max(0, timeoutMs), WAIT_IDLE_CAP_MS);
+      const ms = Math.min(Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : 0), WAIT_IDLE_CAP_MS);
       return new Promise<boolean>(resolve => {
         let timer: unknown = null;
         const done = (idle: boolean) => {

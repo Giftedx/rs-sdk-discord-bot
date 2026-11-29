@@ -3,7 +3,7 @@
 // Each sheet has cells of 25 x 25 pixels, 6 to a row; magenta (#ff00ff) is transparent.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isPng } from './icons';
+import { isPng } from './schema';
 
 export const SKILL_SPRITE_DIR = join(import.meta.dir, '../../vendor/rs-sdk/server/content/sprites');
 export const SKILL_CELL = 25;

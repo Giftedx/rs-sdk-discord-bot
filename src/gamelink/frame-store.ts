@@ -1,3 +1,4 @@
+import { errText } from '../shared/runtime';
 import { TabNotReadyError, type FrameMode } from './game-tab';
 
 const isTransientRigError = (err: unknown) =>
@@ -95,7 +96,7 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       try { opts.onFrame?.(stored); } catch { /* a failing listener must not stop the frame store */ }
       return true;
     } catch (err) {
-      log(`frame store: capture skipped: ${err instanceof Error ? err.message : String(err)}`);
+      log(`frame store: capture skipped: ${errText(err)}`);
       return false;
     } finally {
       busy = false;
@@ -125,7 +126,7 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       if (rig) return rig;
       const check = opts.source.selfCheck;
       rig = !check ? Promise.resolve(true) : check.call(opts.source).then(() => true, (err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = errText(err);
         if (isTransientRigError(err)) {
           rig = null;
           log(`frame store: rig check skipped: ${msg}`);

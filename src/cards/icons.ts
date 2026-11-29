@@ -1,6 +1,9 @@
 // Item icons come at run time from the sprite route of the rs-sdk engine web server
 // (GET /sprite/item/{id}.png, the same origin that serves the webclient). They stay in memory
 // only: the repo holds no game art.
+import { asBuffer } from '../shared/runtime';
+import { isPng } from './schema';
+export { isPng };
 
 export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: RequestRedirect }) => Promise<{
   ok: boolean;
@@ -65,12 +68,6 @@ export interface IconCacheOptions {
   // A failed id is not asked for again until this time passes.
   retryAfterMs?: number;
   now?: () => number;
-}
-
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
-export function isPng(b: Uint8Array): boolean {
-  return b.length > PNG_MAGIC.length && PNG_MAGIC.every((v, i) => b[i] === v);
 }
 
 export function iconOrigin(iconHost: string): string {
@@ -222,7 +219,7 @@ export class IconCache {
       const bytes = res.body ? await readLimited(res.body, this.maxBytes, ctrl.signal) : new Uint8Array(await res.arrayBuffer());
       if (timedOut && !poisonOnAbort) return null;
       if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);
-      const url = `data:image/png;base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')}`;
+      const url = `data:image/png;base64,${asBuffer(bytes).toString('base64')}`;
       this.failedAt.delete(id);
       this.hits.set(id, url);
       while (this.hits.size > this.maxEntries) this.hits.delete(this.hits.keys().next().value!);

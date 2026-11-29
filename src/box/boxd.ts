@@ -1,7 +1,7 @@
 // Socket-activated box job launcher daemon (`rs-boxd`).
 // Runs as root (or a test runner) and spawns jobs directly as BOX_USER without sudo,
 // isolating per-job cgroups, BOX_USER-owned TMPDIRs, and ulimit -f without touching /run/dbus.
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -12,6 +12,7 @@ import {
   SHUTDOWN_GRACE_MS,
   superviseChild,
   type BoxProcessAdapter,
+  type BoxReapResult,
 } from './supervise';
 
 export const DEFAULT_BOXD_SOCKET = '/run/rs-boxd/boxd.sock';
@@ -186,11 +187,20 @@ function sendLine(socket: Socket, msg: BoxdResponse): void {
   }
 }
 
-function isUnderRoot(target: string, root: string): boolean {
-  const r = resolve(root);
-  const t = resolve(target);
-  const prefix = r.endsWith('/') || r.endsWith('\\') ? r : `${r}${process.platform === 'win32' ? '\\' : '/'}`;
-  return t === r || t.startsWith(prefix);
+export function isUnderRoot(target: string, root: string, platform = process.platform): boolean {
+  let r: string;
+  let t: string;
+  try {
+    r = realpathSync(resolve(root));
+    t = realpathSync(resolve(target));
+  } catch {
+    return false;
+  }
+  const cmpRoot = platform === 'win32' ? r.toLowerCase() : r;
+  const cmpTarget = platform === 'win32' ? t.toLowerCase() : t;
+  const sep = platform === 'win32' ? '\\' : '/';
+  const prefix = cmpRoot.endsWith('/') || cmpRoot.endsWith('\\') ? cmpRoot : `${cmpRoot}${sep}`;
+  return cmpTarget === cmpRoot || cmpTarget.startsWith(prefix);
 }
 
 export function createBoxdServer(opts: BoxdServerOptions = {}) {
@@ -220,6 +230,35 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
   let jobSeq = 0;
   let server: Server | null = null;
   let activeJobs = 0;
+  let lockoutReason: string | null = null;
+  let lockoutPermanent = false;
+  let stuckCgroup: JobCgroup | null = null;
+
+  const reapBoxUid = (): BoxReapResult => {
+    let pk: ReturnType<typeof Bun.spawnSync>;
+    try {
+      pk = spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], {
+        stdin: 'ignore',
+        stdout: 'ignore',
+        stderr: 'pipe',
+      });
+    } catch (pkErr) {
+      const msg = pkErr instanceof Error ? pkErr.message : String(pkErr);
+      log(`[rs-boxd] critical: pkill -KILL -u ${uid} spawn failed: ${msg}`);
+      return { status: 'critical', error: msg };
+    }
+    const pkStderr = pk.stderr
+      ? (typeof pk.stderr === 'string' ? pk.stderr : Buffer.from(pk.stderr).toString('utf8')).trim()
+      : '';
+    if (pk.exitCode === 1 && pkStderr === '') {
+      return { status: 'clean' };
+    }
+    if (pk.exitCode === 0) {
+      return { status: 'matched' };
+    }
+    log(`[rs-boxd] critical: pkill -KILL -u ${uid} failed (exit ${pk.exitCode})${pkStderr ? `: ${pkStderr}` : ''}`);
+    return { status: 'critical', error: pkStderr || `exit ${pk.exitCode}` };
+  };
 
   const uidAdapter: BoxProcessAdapter | undefined =
     uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)
@@ -233,33 +272,31 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
               });
             } catch { /* ignore */ }
           },
-          reapSweep() {
-            let pk: ReturnType<typeof Bun.spawnSync>;
-            try {
-              pk = spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], {
-                stdin: 'ignore',
-                stdout: 'ignore',
-                stderr: 'pipe',
-              });
-            } catch (pkErr) {
-              const msg = pkErr instanceof Error ? pkErr.message : String(pkErr);
-              log(`[rs-boxd] critical: pkill -KILL -u ${uid} spawn failed: ${msg}`);
-              return { status: 'critical', error: msg };
-            }
-            const pkStderr = pk.stderr
-              ? (typeof pk.stderr === 'string' ? pk.stderr : Buffer.from(pk.stderr).toString('utf8')).trim()
-              : '';
-            if (pk.exitCode === 1 && pkStderr === '') {
-              return { status: 'clean' };
-            }
-            if (pk.exitCode === 0) {
-              return { status: 'matched' };
-            }
-            log(`[rs-boxd] critical: pkill -KILL -u ${uid} failed (exit ${pk.exitCode})${pkStderr ? `: ${pkStderr}` : ''}`);
-            return { status: 'critical', error: pkStderr || `exit ${pk.exitCode}` };
-          },
+          reapSweep: reapBoxUid,
         }
       : undefined;
+
+  const tryClearLockout = (): boolean => {
+    if (lockoutReason === null) return true;
+    if (lockoutPermanent || !stuckCgroup) return false;
+    const k = stuckCgroup.killAll();
+    if (!k.ok || stuckCgroup.pids().length > 0) return false;
+    if (uidAdapter) {
+      const reap = reapBoxUid();
+      if (reap.status !== 'clean') {
+        if (reap.status === 'critical') {
+          lockoutPermanent = true;
+          lockoutReason = reap.error ?? lockoutReason;
+        }
+        return false;
+      }
+    }
+    const rm = stuckCgroup.remove();
+    if (!rm.ok) log(`[rs-boxd] warning: failed to remove recovered job cgroup: ${rm.reason}`);
+    stuckCgroup = null;
+    lockoutReason = null;
+    return true;
+  };
 
   const handleRun = async (req: BoxdRunRequest, socket: Socket, abortState: { aborted: boolean; reason?: string; onAbort?: (reason?: string) => void }) => {
     if (!req.file || typeof req.file !== 'string' || req.file.includes('\0') || !isAbsolute(req.file)) {
@@ -366,13 +403,46 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         if (!added.ok) {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
           closeChildStdin(child);
+          const childExited = await Promise.race([
+            Promise.resolve(child.exited).then(() => true, () => true),
+            new Promise<boolean>(r => setTimeout(() => r(false), killGraceMs)),
+          ]);
           const kr = subCgroup.killAll();
-          if (!kr.ok || subCgroup.pids().length > 0) {
+          const cgroupStuck = !kr.ok || subCgroup.pids().length > 0;
+          if (cgroupStuck) {
             keepStuckCgroup = true;
+          }
+          let reapFailed = false;
+          let reapError: string | undefined;
+          if (uidAdapter) {
+            for (let i = 0; i < 5; i++) {
+              const reap = await uidAdapter.reapSweep();
+              if (reap.status === 'clean') {
+                reapFailed = false;
+                break;
+              }
+              reapFailed = true;
+              reapError = reap.error ?? 'box pkill -KILL matched surviving processes';
+              if (reap.status === 'critical') break;
+              if (i < 4 && pkillSleepMs > 0) {
+                await new Promise<void>(r => setTimeout(r, pkillSleepMs));
+              }
+            }
+          }
+          const lockedOut = !childExited || cgroupStuck || reapFailed;
+          if (lockedOut) {
+            lockoutReason = reapError ?? (!childExited
+              ? 'Job child did not exit after SIGKILL on cgroup admission failure'
+              : `Failed to clean up job cgroup after admission failure: ${!kr.ok ? kr.reason : 'processes remain'}`);
+            lockoutPermanent = !childExited || reapFailed || !cgroupStuck;
+            if (!lockoutPermanent) {
+              stuckCgroup = subCgroup;
+            }
           }
           sendLine(socket, {
             type: 'error',
             message: `Cannot admit job to cgroup (fail-closed): ${added.reason}`,
+            ...(lockedOut ? { lockout: true } : {}),
           });
           return;
         }
@@ -400,9 +470,14 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         });
         keepStuckCgroup = res.lockout.keepSubCgroup;
         if (res.lockout.lockedOut) {
+          lockoutReason = res.lockout.reason ?? 'Job processes remained alive after SIGKILL sweeps and reap check';
+          lockoutPermanent = res.lockout.permanent;
+          if (!res.lockout.permanent && subCgroup && res.lockout.keepSubCgroup) {
+            stuckCgroup = subCgroup;
+          }
           sendLine(socket, {
             type: 'error',
-            message: 'Job processes remained alive after SIGKILL sweeps and reap check',
+            message: lockoutReason,
             lockout: true,
           });
           return;
@@ -503,6 +578,14 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
                   sendLine(socket, { type: 'error', message: 'Duplicate run request on connection' });
                 } else if (activeJobs > 0 && opts.boxUser) {
                   sendLine(socket, { type: 'error', message: 'A job is already active for box user' });
+                  socket.end();
+                  return;
+                } else if (!tryClearLockout()) {
+                  sendLine(socket, {
+                    type: 'error',
+                    message: `rs-boxd is locked out (fail-closed): ${lockoutReason}`,
+                    lockout: true,
+                  });
                   socket.end();
                   return;
                 } else {

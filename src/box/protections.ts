@@ -261,9 +261,14 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
       let lastFailMsg = 'walk rejected';
       for (const to of candidates) {
         if (!enabled) return;
-        const startX = player.worldX;
-        const startZ = player.worldZ;
-        const startTick = state?.tick;
+        const before = sdk.getState();
+        if (!before?.player || before.player.isDead) {
+          resetFleeState();
+          return;
+        }
+        const startX = before.player.worldX;
+        const startZ = before.player.worldZ;
+        const startTick = before.tick;
         const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
         if (!enabled) return;
         let after = sdk.getState();

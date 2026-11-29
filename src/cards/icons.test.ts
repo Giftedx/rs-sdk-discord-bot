@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { type FetchLike, IconCache, iconOrigin, isPng, itemIconUrl } from './icons';
+import { type FetchLike, IconCache, iconOrigin, itemIconUrl } from './icons';
+import { isPng } from './schema';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 

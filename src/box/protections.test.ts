@@ -438,4 +438,37 @@ describe('protections', () => {
     expect(pDisc.fleeing).toBe(false);
     expect(pDisc.signal.aborted).toBe(false);
   });
+
+  test('F-008: recaptures player position before each flee candidate so prior partial movement does not mask zero movement', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+    const st = { tick: 10, player: player(2, 10) };
+    const attempts: [number, number][] = [];
+    const sdk = {
+      getState: () => ({ tick: st.tick, player: { ...st.player } }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async (x: number, z: number) => {
+        attempts.push([x, z]);
+        if (attempts.length === 1) {
+          // Candidate 1 moves 1 tile then fails.
+          st.player.worldX += 1;
+          return { success: false, message: 'blocked partway' };
+        }
+        // Candidate 2+ succeed at RPC level, but produce zero movement across waitForTicks(2).
+        return { success: true };
+      },
+      waitForTicks: async () => {
+        st.tick += 2;
+      },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, {
+      log: () => {}, setTimer: () => 1, clearTimer: () => {},
+    });
+
+    await p.tick();
+    // Candidate 2 produced zero movement across waitForTicks(2), so protections must continue through all 5 candidates and record 0 flees.
+    expect(attempts.length).toBe(5);
+    expect(p.status().flees).toBe(0);
+  });
 });

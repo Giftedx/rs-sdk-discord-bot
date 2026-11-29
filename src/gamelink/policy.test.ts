@@ -37,7 +37,7 @@ test('drops a say message that starts with ::', () => {
 test('limits chat to 6 messages per minute across say and privateMessage', () => {
   const p = createActionPolicy();
   for (let i = 0; i < 6; i++) expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: i * 1000 }).allow).toBe(true);
-  expect(p.check({ type: 'privateMessage', message: 'hi' }, { jobActive: true, nowMs: 7000 })).toEqual({ allow: false, reason: 'chat_rate' });
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'hi' }, { jobActive: true, nowMs: 7000 })).toEqual({ allow: false, reason: 'chat_rate' });
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 61_000 }).allow).toBe(true);
 });
 test('drops a malformed action', () => {
@@ -196,5 +196,17 @@ test('validates amount, count dialog, tab, prayer, walkTo coords, slots, spellCo
   expect(p.check({ type: 'searchGE', query: 'a'.repeat(48) }, on).allow).toBe(true);
   for (const bad of [undefined, 123, null, 'a'.repeat(49)]) {
     expect(p.check({ type: 'searchGE', query: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'useItemOnLoc', locId: 100, itemSlot: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useItemOnNpc', itemSlot: 27 }, on).allow).toBe(true);
+  for (const bad of [-1, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'useItemOnLoc', locId: 100, itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnNpc', itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'hello' }, on).allow).toBe(true);
+  for (const badTarget of [undefined, 123, null, {}]) {
+    expect(p.check({ type: 'privateMessage', targetName: badTarget, message: 'hello' }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 });

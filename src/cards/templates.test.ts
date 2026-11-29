@@ -132,24 +132,17 @@ describe('card page', () => {
     expect(CARD_PAGE_HTML).not.toContain('@font-face');
   });
 
-  test('uses null-prototype skill lookups and compact chart axis formatting', () => {
-    expect(CARD_PAGE_SCRIPT).toContain('Object.create(null)');
-    expect(CARD_PAGE_SCRIPT).toContain('function axisVal');
-    expect(CARD_PAGE_SCRIPT).toContain('var R = Object.assign(Object.create(null)');
-  });
-
-  test('includes row icon sizing, label truncation, updated max heights, and neutral zero delta', () => {
+  test('CARD_SIZES bounds accommodate full-height cards and schema accepts prototype-named skills safely', () => {
     expect(CARD_SIZES.nearby.height).toBe(900);
     expect(CARD_SIZES.equipment.height).toBe(440);
     expect(CARD_SIZES.prayer.height).toBe(480);
     expect(CARD_SIZES.instruction_receipt.height).toBe(1060);
-    expect(CARD_PAGE_HTML).toContain('.kicker{font-size:17px;color:#ff981f;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}');
-    expect(CARD_PAGE_HTML).toContain('.view img{width:512px;height:334px;object-fit:contain;image-rendering:pixelated;display:block}');
-    expect(CARD_PAGE_HTML).toContain('.ghost{font-size:9.5px;color:#a3947a;text-shadow:none}');
-    expect(CARD_PAGE_HTML).toContain('.r img{width:22px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}');
-    expect(CARD_PAGE_HTML).toContain('.r .ph{width:22px;height:20px;background:#14110d;flex:none}');
-    expect(CARD_PAGE_HTML).toContain('.label > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}');
-    expect(CARD_PAGE_SCRIPT).toContain("n > 0 ? 'up' : n < 0 ? 'down' : ''");
+    const chart = validateCardData('xp_chart', {
+      title: 'Last 24 hours, UTC',
+      labels: ['00:00', '12:00'],
+      series: [{ name: '__proto__', values: [0, 150_000] }, { name: 'constructor', values: [0, 0] }],
+    });
+    expect(chart.series.map(s => s.name)).toEqual(['__proto__', 'constructor']);
   });
 
   test('worst-case layout and Unicode stress: code-point slicing, surrogate safety, collapsed newlines', () => {

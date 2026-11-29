@@ -64,7 +64,6 @@ export interface GuildLink {
   startFrames(): void;
   stopFrames(): void;
   setJobActive(active: boolean): Promise<{ bootToken: string } | void>;
-  rotateBootToken?(): string;
   // Actions sent to the game whose result has not come yet.
   actionsInFlight(): number;
   // True when no action is in flight within timeoutMs (capped at 30 s). For the end of a job.
@@ -387,10 +386,13 @@ async function startLocalGuild(
     if (!store.active && onDemandFrame && now() - onDemandFrame.at < FRAME_FRESH_MS) return onDemandFrame.png;
     if (currentTabStatus() !== 'in_game') return f?.png ?? null;
     if (frameInFlight) return frameInFlight;
+    const myEpoch = epoch;
     frameInFlight = (async () => {
       try {
         const png = await gameTab.frame('view');
-        if (await gameTab.inGame().catch(() => false)) {
+        if (epoch !== myEpoch || closing) return f?.png ?? null;
+        const stillInGame = await gameTab.inGame().catch(() => false);
+        if (epoch === myEpoch && !closing && stillInGame) {
           onDemandFrame = { at: now(), png };
           emitEvent('frame');
           return png;
@@ -457,11 +459,6 @@ async function startLocalGuild(
       if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
       emitEvent('status');
       return { bootToken: currentBootToken };
-    },
-    rotateBootToken() {
-      currentBootToken = prx.rotateBootToken ? prx.rotateBootToken() : randomBytes(24).toString('base64url');
-      emitEvent('status');
-      return currentBootToken;
     },
     actionsInFlight: () => prx.actionsInFlight(),
     waitIdle: timeoutMs => prx.waitIdle(timeoutMs),

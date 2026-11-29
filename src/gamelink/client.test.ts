@@ -558,4 +558,166 @@ describe('gamelink client', () => {
     statusCode = 200;
     expect(await client.health?.()).toBeNull();
   });
+
+  test('close() aborts an in-flight setJobActive(false) retry immediately', async () => {
+    const sock = makeSock();
+    let failJob = false;
+    let jobCallsAfterFail = 0;
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/job')) {
+          if (failJob) {
+            jobCallsAfterFail++;
+            return new Response('unavailable', { status: 503 });
+          }
+          return Response.json({ ok: true, bootToken: 'bt' });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000, sse: false,
+    });
+    const g = client.guilds.get('main')!;
+    failJob = true;
+    const jobP = g.setJobActive(false);
+    // Wait until attempt 1 failed and retry sleep is underway.
+    for (let i = 0; i < 40 && jobCallsAfterFail < 1; i++) await Bun.sleep(5);
+    expect(jobCallsAfterFail).toBe(1);
+
+    const t0 = Date.now();
+    await Promise.all([client.close(), jobP]);
+    expect(Date.now() - t0).toBeLessThan(350);
+    // Only attempt 1 + close()'s own cleanup POST /job (no extra 1s retries).
+    expect(jobCallsAfterFail).toBeLessThanOrEqual(2);
+  });
+
+  test('waitIdle(NaN) clamps timeout to 0 and returns false without throwing', async () => {
+    const sock = makeSock();
+    const idleBodies: Array<{ timeoutMs: unknown }> = [];
+    const logs: string[] = [];
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 1,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/idle')) {
+          idleBodies.push(await req.json() as { timeoutMs: unknown });
+          return Response.json({ idle: false });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000, sse: false, log: l => logs.push(l),
+    });
+    const g = client.guilds.get('main')!;
+    expect(await g.waitIdle(Number.NaN)).toBe(false);
+    expect(idleBodies).toEqual([{ timeoutMs: 0 }]);
+    expect(logs.some(l => l.includes('idle wait failed'))).toBe(false);
+    await client.close();
+  });
+
+  test('SSE loop terminates cleanly without retrying on 401, 404, and 405', async () => {
+    for (const status of [401, 404, 405] as const) {
+      const sock = makeSock();
+      let sseAttempts = 0;
+      const srv = Bun.serve({
+        unix: sock,
+        fetch(req) {
+          const path = new URL(req.url).pathname;
+          if (path === '/events') {
+            sseAttempts++;
+            return new Response('stop', { status });
+          }
+          if (path.endsWith('/status')) {
+            return Response.json({
+              account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+              tab: 'in_game', tabReason: null, actionsInFlight: 0,
+              proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+              inGame: true, framesActive: false, frameAt: null, stateAt: null,
+            });
+          }
+          return Response.json({ ok: true });
+        },
+      });
+      servers.push(srv);
+
+      const client = await connectGameLink({
+        socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+        pollMs: 60_000, sseBackoffMs: 10,
+      });
+      await Bun.sleep(60);
+      expect(sseAttempts).toBe(1);
+      await client.close();
+    }
+  });
+
+  test('multi-guild connectGameLink rolls back already-connected guilds when a later guild fails', async () => {
+    const sock = makeSock();
+    const guildACalls: string[] = [];
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.startsWith('/guilds/a/')) guildACalls.push(`${req.method} ${path}`);
+        if (path === '/guilds/a/status') {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path === '/guilds/b/status') {
+          return Response.json({
+            account: 'wrong-account', serverHost: 'h1', proxyPort: 7791, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    await expect(connectGameLink({
+      socketPath: sock,
+      token: TOKEN,
+      guilds: [{ name: 'a', account: 'abc' }, { name: 'b', account: 'def' }],
+      pollMs: 25,
+      sse: false,
+    })).rejects.toThrow(/another account/);
+
+    // connectGuild('a') ran job=false at connect, and rollback close() ran job=false + frames/stop and cleared its poll timer.
+    expect(guildACalls.filter(c => c === 'POST /guilds/a/job')).toHaveLength(2);
+    expect(guildACalls).toContain('POST /guilds/a/frames/stop');
+    const callsAtRollback = guildACalls.length;
+    await Bun.sleep(60);
+    expect(guildACalls.length).toBe(callsAtRollback);
+  });
 });

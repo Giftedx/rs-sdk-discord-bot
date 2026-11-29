@@ -626,4 +626,41 @@ describe('seed script behavior fixes', () => {
     // Non-Draynor routes remain unchanged.
     expect(helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3268, z: 3228 })).toEqual([{ x: 3268, z: 3228 }]);
   });
+
+  test('F-009: smelt-and-smith skips inert decoy Furnace and selects the Smelt Furnace', async () => {
+    const smithInv: { slot: number; id: number; name: string }[] = [
+      { slot: 0, id: 1, name: 'Copper ore' },
+      { slot: 1, id: 2, name: 'Tin ore' },
+    ];
+    const usedLocs: unknown[] = [];
+    const locs = [
+      { name: 'Furnace', x: 3225, z: 3255, distance: 1, optionsWithIndex: [] as { text: string; opIndex: number }[] },
+      { name: 'Furnace', x: 3227, z: 3255, distance: 3, optionsWithIndex: [{ text: 'Smelt', opIndex: 1 }] },
+    ];
+    const smithRes = await runSeed('smelt-and-smith', {
+      walkTo: async () => ({ success: true }),
+      dismissBlockingUI: async () => {},
+      useItemOnLoc: async (_item: unknown, loc: unknown) => {
+        usedLocs.push(loc);
+        smithInv.splice(0, 2, { slot: 0, id: 4, name: 'Bronze bar' });
+        return { success: true };
+      },
+      openBank: async () => ({ success: false }),
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => smithInv,
+      findInventoryItem: (re: RegExp) => smithInv.find(i => re.test(i.name)) ?? null,
+      findNearbyLoc: (pattern: string | RegExp, options?: { withOption?: string | RegExp }) => {
+        const re = typeof pattern === 'string' ? new RegExp(pattern, 'i') : pattern;
+        const optRe = options?.withOption
+          ? (typeof options.withOption === 'string' ? new RegExp(options.withOption, 'i') : options.withOption)
+          : null;
+        return locs.find(l => re.test(l.name) && (!optRe || l.optionsWithIndex.some(o => optRe.test(o.text)))) ?? null;
+      },
+      waitForCondition: async () => true,
+    });
+    expect(usedLocs).toHaveLength(1);
+    expect((usedLocs[0] as { x: number }).x).toBe(3227);
+    expect(smithRes).toContain('smelted 1 bronze bars');
+  });
 });

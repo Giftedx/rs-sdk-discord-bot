@@ -5,11 +5,13 @@
 import { createHash } from 'node:crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { JobResult } from '../box/job-runner';
-import { type WakeKind } from '../orchestrator/wakes';
 import { wrapXmlData } from '../shared/sanitize';
 import { readKnowledgeSection, searchKnowledge, type KnowledgeChunk, type KnowledgePack } from './knowledge';
 import type { SpendTracker } from './spend';
 import { type Store } from './store';
+
+/** Why this run started. Timer and trigger wakes have no human author. */
+export type WakeKind = 'instruction' | 'timer' | 'trigger' | 'trigger_urgent' | 'review';
 
 type Params = Anthropic.Beta.MessageCreateParamsNonStreaming;
 type MessageParam = Anthropic.Beta.BetaMessageParam;
@@ -26,7 +28,7 @@ export interface AgentDeps {
   model: string;
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   callModel(params: Params, signal: AbortSignal): Promise<Message>;
-  runJob(code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown }): Promise<AgentJobResult>;
+  runJob(code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown; scriptName?: string }): Promise<AgentJobResult>;
   store: Store;
   knowledge: KnowledgeChunk[] | KnowledgePack;
   apiReference: string;
@@ -216,6 +218,9 @@ function findLastMatchIndex(haystack: string, re: RegExp): number {
   return last;
 }
 
+const TIMER_ENTRY_RE = '#\\d+\\s+at\\s+\\d{2}:\\d{2}\\s+UTC\\s+\\((?:[^()\\n]|\\([^()\\n]*\\)){0,60}\\)';
+const TIMERS_TRAILER_RE = new RegExp(`^Timers:\\s*${TIMER_ENTRY_RE}(?:\\s*;\\s*${TIMER_ENTRY_RE})*\\.$`, 'i');
+
 /** Strips waiting Discord queue entries from wakeContext during review wakes while preserving Timers and later sections. */
 function omitQueueFromContext(text: string): string {
   const qMatch = /(?:^|\s)Queue:/i.exec(text);
@@ -237,9 +242,12 @@ function omitQueueFromContext(text: string): string {
     }
   }
 
-  const beforeAnchor = anchorIdx >= 0 ? rest.slice(0, anchorIdx) : rest;
-  let timersIdx = findLastMatchIndex(beforeAnchor, /(?:^|\s)Timers:\s*#\d+\s+at\s+\d{2}:\d{2}\s+UTC\b/gi);
-  if (timersIdx < 0) timersIdx = findLastMatchIndex(beforeAnchor, /\nTimers:/gi);
+  const beforeAnchor = (anchorIdx >= 0 ? rest.slice(0, anchorIdx) : rest).trimEnd();
+  let timersIdx = -1;
+  for (const m of beforeAnchor.matchAll(/(?:^|\.\s+)(Timers:\s*#\d+\s+at\s+\d{2}:\d{2}\s+UTC\s+\()/gi)) {
+    const start = (m.index ?? 0) + (m[0].length - m[1]!.length);
+    if (TIMERS_TRAILER_RE.test(beforeAnchor.slice(start))) timersIdx = start;
+  }
 
   const tailStart = timersIdx >= 0 ? timersIdx : anchorIdx;
   const suffix = tailStart >= 0 ? rest.slice(tailStart).trim() : '';
@@ -811,12 +819,13 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 
 function hashFailure(name: string, input: Record<string, unknown>, detail: string): string {
+  const normalized = detail.replace(/\n── State ──[\s\S]*$/, '');
   return createHash('sha256')
     .update(name)
     .update('\0')
     .update(JSON.stringify(input))
     .update('\0')
-    .update(detail.slice(0, 500))
+    .update(normalized.slice(0, 500))
     .digest('hex')
     .slice(0, 16);
 }
@@ -877,6 +886,8 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
     if (turns >= deps.maxTurns) return done(`This instruction used its ${deps.maxTurns} turns. I stopped.`, 'turn_cap');
     turns++;
+    const finalWrapUpTurn = deps.maxTurns > 1 && turns >= deps.maxTurns;
+    const turnTools = finalWrapUpTurn ? tools.filter(t => FINAL_TURN_TOOLS.has(t.name)) : tools;
 
     let response!: Message;
     let callErr: unknown = null;
@@ -886,7 +897,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
           model,
           max_tokens: 16_000,
           system: systemBlocks,
-          tools,
+          tools: turnTools,
           messages,
           output_config: { effort: deps.effort },
           cache_control: { type: 'ephemeral' },
@@ -956,7 +967,6 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     let finished: string | null = null;
     let stuckHint: string | null = null;
     let autoStopped: string | null = null;
-    const finalWrapUpTurn = deps.maxTurns > 1 && turns >= deps.maxTurns;
     // At max_tokens the last tool call can be cut off: its input is not complete.
     const cutOff = response.stop_reason === 'max_tokens' ? uses.at(-1) : undefined;
     for (const use of uses) {
@@ -993,7 +1003,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
             }
             const body = deps.store.readScript(name);
             deps.onProgress(`Running saved script \`${name}\`.`);
-            const runOpts = input.args !== undefined ? { args: input.args } : undefined;
+            const runOpts = input.args !== undefined ? { args: input.args, scriptName: name } : { scriptName: name };
             const r = await deps.runJob(body, jobTimeout(input.timeout_s), signal, runOpts);
             if (jobWentWell(r)) deps.store.markScriptRun(name, true);
             else if (jobFailed(r)) {

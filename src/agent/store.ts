@@ -1,8 +1,10 @@
 // Files that the AI keeps between restarts: saved scripts, notes, the diary and the
 // personality.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { validateJobCode, type PreflightResult } from '../box/preflight';
+import { writeAtomic } from '../shared/runtime';
+import { queryTerms, stem } from './knowledge';
 
 export const SCRIPT_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const MAX_SCRIPT_CHARS = 40_000;
@@ -48,28 +50,8 @@ function readFirstLine(file: string): string {
   }
 }
 
-function writeAtomic(file: string, data: string): void {
-  const tmp = `${file}.tmp.${process.pid}`;
-  try {
-    writeFileSync(tmp, data, { mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
-    throw err;
-  }
-}
-
 export function formatScriptDescription(description: string): string {
   return description.replace(/[\r\n\u2028\u2029]+/g, ' ').trim().slice(0, 200).toWellFormed();
-}
-
-const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me', 'my', 'the', 'and', 'for', 'how', 'who', 'what', 'where', 'which', 'can', 'get', 'buy', 'sell', 'sells', 'find', 'with', 'from', 'are', 'any', 'does', 'near', 'best', 'its', 'you', 'there']);
-const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
-  : t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
-function queryTerms(query: string): string[] {
-  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 1);
-  const kept = words.filter(t => !STOP_WORDS.has(t));
-  return [...new Set(kept.length ? kept : words)];
 }
 
 export interface StoreOptions {

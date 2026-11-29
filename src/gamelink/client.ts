@@ -2,6 +2,7 @@
 // know which side runs the game parts. Status and state are polled and kept in a cache, so the
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
+import { asBuffer, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
 import type { ProxyStatus } from './proxy';
@@ -33,7 +34,7 @@ export function gamelinkWaitReason(err: unknown, socketPath: string): string {
   const code = (err as { code?: unknown } | null)?.code;
   if (code === 'FailedToOpenSocket' || code === 'ENOENT') return `no socket at ${socketPath} yet`;
   if (code === 'ConnectionRefused' || code === 'ECONNREFUSED') return `nothing listens on ${socketPath} yet`;
-  return err instanceof Error ? err.message : String(err);
+  return errText(err);
 }
 
 function requester(opts: ClientOptions) {
@@ -203,7 +204,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     // From the cache: a stale status counts as idle, since no answer of gamelink can come.
     actionsInFlight: () => (stale() ? 0 : status.actionsInFlight ?? 0),
     async waitIdle(timeoutMs) {
-      const ms = Math.min(Math.max(0, timeoutMs), WAIT_IDLE_CAP_MS);
+      const ms = Math.min(Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : 0), WAIT_IDLE_CAP_MS);
       try {
         const r = await (await req('POST', `${base}/idle`, { timeoutMs: ms }, ms + 5_000)).json() as { idle?: unknown };
         return r.idle === true;
@@ -262,13 +263,15 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     // The job flag must turn off after a job. Try three times, 1 s apart; then the error goes to
     // the caller.
     async setJobActive(active) {
+      if (closed) return;
       jobOpsInFlight++;
       try {
         let last: unknown;
         for (let i = 0; i < (active ? 1 : 3); i++) {
-          if (i > 0) await new Promise(r => setTimeout(r, 1_000));
+          if (i > 0) await sleepAbortable(1_000, closeCtrl.signal);
+          if (closed) return;
           try {
-            const res = await (await post('job', { active })).json().catch(() => null) as { bootToken?: unknown } | null;
+            const res = await (await post('job', { active }, undefined, closeCtrl.signal)).json().catch(() => null) as { bootToken?: unknown } | null;
             if (typeof res?.bootToken === 'string' && res.bootToken.length > 0) {
               bootTokenSetAt = Date.now();
               status = { ...status, bootToken: res.bootToken };
@@ -276,6 +279,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
             }
             return;
           } catch (err) {
+            if (closed) return;
             last = err;
           }
         }
@@ -288,7 +292,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       const encodedFrame = frame === 'latest'
         ? 'latest'
         : frame
-          ? Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64')
+          ? asBuffer(frame).toString('base64')
           : undefined;
       return bytesOf(await post('card', { kind, data, ...(encodedFrame !== undefined ? { frame: encodedFrame } : {}) }, 45_000));
     },

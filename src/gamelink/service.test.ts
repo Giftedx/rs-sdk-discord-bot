@@ -385,6 +385,104 @@ describe('gamelink socket', () => {
       rmSync(dir2, { recursive: true, force: true });
     }
   });
+
+  test('GET /events enforces MAX_SSE_CLIENTS with HTTP 429 and frees slots on client abort', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-sse-cap-'));
+    const sock2 = join(dir2, 'gl.sock');
+    const svc2 = serveGameLink({
+      link: { guilds: new Map([['main', g]]), subscribe: () => () => {}, close: async () => {} },
+      socketPath: sock2,
+      token: TOKEN,
+      sseKeepaliveMs: 60_000,
+    });
+    const controllers: AbortController[] = [];
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    try {
+      for (let i = 0; i < 16; i++) {
+        const ac = new AbortController();
+        controllers.push(ac);
+        const res = await fetch('http://gamelink/events', {
+          unix: sock2,
+          headers: { authorization: `Bearer ${TOKEN}` },
+          signal: ac.signal,
+        } as RequestInit);
+        expect(res.status).toBe(200);
+        const reader = res.body!.getReader();
+        readers.push(reader);
+        await reader.read(); // ensure stream start() registered client
+      }
+
+      const overflow = await fetch('http://gamelink/events', {
+        unix: sock2,
+        headers: { authorization: `Bearer ${TOKEN}` },
+      } as RequestInit);
+      expect(overflow.status).toBe(429);
+      expect(await overflow.json()).toEqual({ error: 'too many event streams' });
+
+      // Closing one stream frees a slot for a new subscriber.
+      await readers[0]!.cancel().catch(() => {});
+      controllers[0]!.abort();
+      let reopenedStatus = 429;
+      const acNew = new AbortController();
+      controllers.push(acNew);
+      for (let i = 0; i < 40; i++) {
+        const res = await fetch('http://gamelink/events', {
+          unix: sock2,
+          headers: { authorization: `Bearer ${TOKEN}` },
+          signal: acNew.signal,
+        } as RequestInit);
+        reopenedStatus = res.status;
+        if (reopenedStatus === 200) {
+          await res.body?.cancel().catch(() => {});
+          break;
+        }
+        await Bun.sleep(10);
+      }
+      expect(reopenedStatus).toBe(200);
+    } finally {
+      for (const r of readers) await r.cancel().catch(() => {});
+      for (const ac of controllers) ac.abort();
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  test('POST /card returns HTTP 500, logs error, and increments cardErrors when drawCard throws', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-card-500-'));
+    const sock2 = join(dir2, 'gl.sock');
+    const logs: string[] = [];
+    const failingCardGuild: GuildLink = {
+      ...g,
+      drawCard: async () => { throw new Error('renderer crashed'); },
+    };
+    const svc2 = serveGameLink({
+      link: { guilds: new Map([['main', failingCardGuild]]), close: async () => {} },
+      socketPath: sock2,
+      token: TOKEN,
+      log: line => logs.push(line),
+    });
+    try {
+      const res = await fetch('http://gamelink/guilds/main/card', {
+        unix: sock2,
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'death', data: {} }),
+      } as RequestInit);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'card not drawn' });
+      expect(logs).toContain('[main] card not drawn: renderer crashed');
+
+      const healthRes = await fetch('http://gamelink/health', {
+        unix: sock2,
+        headers: { authorization: `Bearer ${TOKEN}` },
+      } as RequestInit);
+      const body = await healthRes.json() as { guilds: Record<string, { cardErrors: number }> };
+      expect(body.guilds.main!.cardErrors).toBe(1);
+    } finally {
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('split-mode configuration', () => {

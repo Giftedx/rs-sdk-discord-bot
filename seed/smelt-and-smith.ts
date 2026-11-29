@@ -22,7 +22,7 @@ if (count(/^copper ore$/i) > 0 && count(/^tin ore$/i) > 0) {
       if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; smelted ${smelted} bars`;
       const copper = sdk.findInventoryItem(/^copper ore$/i);
       const tin = sdk.findInventoryItem(/^tin ore$/i);
-      const furnace = sdk.findNearbyLoc(/furnace/i);
+      const furnace = sdk.findNearbyLoc(/furnace/i, { withOption: /smelt/i });
       if (!copper || !tin || !furnace) break;
       const beforeBars = count(/^bronze bar$/i);
       const r = await bot.useItemOnLoc(copper, furnace);
