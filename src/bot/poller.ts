@@ -28,6 +28,8 @@ export function createGuildPoller(ctx: GuildContext) {
   let lastSnapshotAt = 0;
   let lastTab: string | null = null;
   let lastBufferedFrameAt = -1;
+  let lastBufferedFramePng: Uint8Array | null = null;
+  let lastInstructionId: number | null = null;
   let pendingDeathFrame: Promise<Uint8Array | null> | null = null;
 
   /**
@@ -97,12 +99,20 @@ export function createGuildPoller(ctx: GuildContext) {
     // Wait until attach() sets the channel so early events and wakes are never dropped silently.
     if (ctx.channel === null) return;
 
-    const latest = link.latestFrame();
-    if (latest && latest.at !== lastBufferedFrameAt) {
-      lastBufferedFrameAt = latest.at;
-      if (!ctx.recentFrames.some(f => f.at === latest.at)) {
-        ctx.recentFrames.push({ at: latest.at, png: latest.png });
-        if (ctx.recentFrames.length > 3) ctx.recentFrames.splice(0, ctx.recentFrames.length - 3);
+    const curId = ctx.current?.row.id ?? null;
+    if (curId !== null && curId !== lastInstructionId) {
+      ctx.recentFrames.length = 0;
+      lastInstructionId = curId;
+    }
+    if (ctx.current !== null || link.framesActive()) {
+      const latest = link.latestFrame();
+      if (latest && (latest.at !== lastBufferedFrameAt || latest.png !== lastBufferedFramePng)) {
+        lastBufferedFrameAt = latest.at;
+        lastBufferedFramePng = latest.png;
+        if (!ctx.recentFrames.some(f => f.at === latest.at && f.png === latest.png)) {
+          ctx.recentFrames.push({ at: latest.at, png: latest.png });
+          if (ctx.recentFrames.length > 3) ctx.recentFrames.splice(0, ctx.recentFrames.length - 3);
+        }
       }
     }
 
@@ -205,6 +215,13 @@ export function createGuildPoller(ctx: GuildContext) {
     const wantFrames = ctx.current !== null && inGame && !ctx.current.framesStopped;
     if (wantFrames && !link.framesActive()) link.startFrames();
     if (!wantFrames && link.framesActive()) link.stopFrames();
+    if (ctx.current === null && !link.framesActive()) {
+      ctx.recentFrames.length = 0;
+      const stale = link.latestFrame();
+      lastBufferedFrameAt = stale?.at ?? -1;
+      lastBufferedFramePng = stale?.png ?? null;
+      lastInstructionId = null;
+    }
     ctx.runNext(bStatus, paused);
   }
 

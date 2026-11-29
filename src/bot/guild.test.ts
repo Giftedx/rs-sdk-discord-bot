@@ -2368,13 +2368,13 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       await guild.onCommand(mkQueueCmd(`u-${i}`, `drop item ${i}`));
       tokens.push(cmdReplies.at(-1)!.components![0]!.components[0]!.data.custom_id!);
     }
-    const updates: { content?: string; components?: unknown[] }[] = [];
+    const updates: { content?: string; components?: unknown[]; allowedMentions?: unknown }[] = [];
     const replies: { content: string }[] = [];
     const mkBtn = (customId: string, uid: string) => ({
       customId,
       member: { roles: [] },
       user: { id: uid },
-      update: async (p: { content?: string; components?: unknown[] }) => { updates.push(p); },
+      update: async (p: { content?: string; components?: unknown[]; allowedMentions?: unknown }) => { updates.push(p); },
       reply: async (p: { content: string }) => { replies.push(p); },
     }) as unknown as ButtonInteraction;
 
@@ -2388,7 +2388,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     // Cancel clears buttons via update(..., components: []).
     await guild.onButton(mkBtn(tokens[256]!.replace(CONFIRM_INST_PREFIX, CANCEL_INST_PREFIX), 'u-256'));
-    expect(updates.at(-1)).toEqual({ content: 'Request cancelled.', components: [] });
+    expect(updates.at(-1)).toEqual({ content: 'Request cancelled.', components: [], allowedMentions: { parse: [] } });
 
     // Confirm failing on overCap clears buttons via update(..., components: []).
     db.recordSpend({
@@ -2579,6 +2579,165 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const deadline = Date.now() + 2_000;
     while (alertsSeen.length === 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, 15));
     expect(alertsSeen.some(s => s.includes('Account died') && !s.includes('Player died'))).toBe(true);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-008: idle death after a prior instruction attaches 0 stale frames, and level_up milestone attaches at most 2 extraFrames', async () => {
+    const f1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    const f2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2]);
+    const f3 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 3]);
+    const deathPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+    const livePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
+    let curLatest: { at: number; png: Uint8Array } | null = null;
+    let betaStartedResolve!: () => void;
+    const betaStarted = new Promise<void>(r => { betaStartedResolve = r; });
+    let releaseJob!: () => void;
+    let betaCalls = 0;
+
+    // 1. Split mode: prior instruction buffers frames into ctx.recentFrames, finishes, then idle death occurs.
+    const fSplit = makeFixture({
+      gamelinkSocket: '/run/rs-gamelink/gamelink.sock',
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+      latestFrame: () => curLatest,
+      frame: async () => deathPng,
+      betaCreate: async () => {
+        if (++betaCalls === 1) {
+          betaStartedResolve();
+          await new Promise<void>(r => { releaseJob = r; });
+        }
+        return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+      },
+    });
+    const gSplit = await startGuild(fSplit.sh, fSplit.gCfg);
+    await gSplit.attach(fSplit.discord, () => {});
+    fSplit.db.enqueueInstruction(fSplit.gCfg.name, 'alice', 'chop logs', 'instruction', { userId: 'u1' });
+    gSplit.tick();
+    await betaStarted;
+
+    curLatest = { at: 1001, png: f1 };
+    gSplit.tick();
+    curLatest = { at: 1002, png: f2 };
+    gSplit.tick();
+    curLatest = { at: 1003, png: f3 };
+    gSplit.tick();
+
+    // Finish instruction -> poller clears ctx.recentFrames and remembers stale frame.
+    releaseJob();
+    await new Promise(r => setTimeout(r, 25));
+
+    // Idle death while link.latestFrame() still returns stale f3 -> attaches 0 stale extraFrames.
+    gSplit.setPaused(true);
+    fSplit.setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 0, maxHp: 10 } } });
+    gSplit.tick();
+    fSplit.setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10, worldX: 3222, worldZ: 3218 } } });
+    gSplit.tick();
+    await new Promise(r => setTimeout(r, 20));
+
+    expect(fSplit.gallerySent).toHaveLength(1);
+    expect((fSplit.gallerySent[0]!.files as { attachment: Uint8Array }[]).map(f => f.attachment)).toEqual([deathPng]);
+    await gSplit.stop();
+    fSplit.db.close();
+
+    // 2. Level_up milestone attaches at most 2 extraFrames (3 total) in both single-process (bufferedFrames) and split mode.
+    const fSingle = makeFixture({
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+      bufferedFrames: () => [f1, f2, f3],
+      frame: async () => livePng,
+    });
+    const gSingle = await startGuild(fSingle.sh, fSingle.gCfg);
+    await gSingle.attach(fSingle.discord, () => {});
+    gSingle.tick();
+    fSingle.setState({
+      at: Date.now(),
+      state: { ...SAMPLE_STATE, skills: [{ name: 'Attack', level: 10, baseLevel: 10, experience: 1154 }] },
+    });
+    gSingle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(fSingle.gallerySent).toHaveLength(1);
+    expect((fSingle.gallerySent[0]!.files as { attachment: Uint8Array }[]).map(f => f.attachment)).toEqual([livePng, f2, f3]);
+    await gSingle.stop();
+    fSingle.db.close();
+  });
+
+  test('F-017 + F-019: confirmDestructive cancel does not burn cooldown, broadens regex, adds allowedMentions, and truncates /queue safely', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      confirmDestructive: true,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+
+    const msgReplies: { content?: string; components?: { components: { data: { custom_id?: string } }[] }[]; allowedMentions?: unknown }[] = [];
+    const mkMsg = (id: string, userId = 'u1') => ({
+      id,
+      channel: {},
+      author: { id: userId, username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: typeof msgReplies[number]) => { msgReplies.push(p); },
+    }) as unknown as Parameters<typeof guild.onMessage>[0];
+
+    // Broadened regex triggers confirm for discard and sell my gear.
+    await guild.onMessage(mkMsg('m1'), 'discard bronze axe', true, async () => [], 'bot');
+    expect(msgReplies.at(-1)?.content).toContain('Confirm potentially destructive request');
+    const cancelId1 = msgReplies.at(-1)!.components![0]!.components[1]!.data.custom_id!;
+
+    const updates: { content?: string; components?: unknown[]; allowedMentions?: unknown }[] = [];
+    const btnReplies: { content?: string; allowedMentions?: unknown }[] = [];
+    await guild.onButton({
+      customId: cancelId1,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      update: async (p: typeof updates[number]) => { updates.push(p); },
+      reply: async (p: typeof btnReplies[number]) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(updates.at(-1)).toEqual({ content: 'Request cancelled.', components: [], allowedMentions: { parse: [] } });
+
+    // User is NOT on cooldown after clicking Cancel -> /queue with "sell my gear" immediately prompts!
+    const cmdReplies: { content?: string; components?: { components: { data: { custom_id?: string } }[] }[]; allowedMentions?: unknown }[] = [];
+    const mkQueueCmd = (instruction: string | null, uid = 'u1') => ({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: uid, username: 'alice' },
+      options: { getString: () => instruction },
+      reply: async (p: typeof cmdReplies[number]) => { cmdReplies.push(p); },
+    }) as unknown as ChatInputCommandInteraction;
+
+    await guild.onCommand(mkQueueCmd('sell my gear'));
+    expect(cmdReplies.at(-1)?.content).toContain('Confirm potentially destructive request');
+    expect(cmdReplies.at(-1)?.allowedMentions).toEqual({ parse: [] });
+    const confirmId = cmdReplies.at(-1)!.components![0]!.components[0]!.data.custom_id!;
+
+    // Confirm via fallback reply (no interaction.update) sets allowedMentions and commits cooldown.
+    await guild.onButton({
+      customId: confirmId,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: typeof btnReplies[number]) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(btnReplies.at(-1)?.content).toContain('Confirmed and queued: sell my gear');
+    expect(btnReplies.at(-1)?.allowedMentions).toEqual({ parse: [] });
+
+    // Now user IS on cooldown -> next /queue fails with cooldown message.
+    await guild.onCommand(mkQueueCmd('chop trees'));
+    expect(cmdReplies.at(-1)?.content).toBe(ADMIT_TEXT.cooldown);
+
+    // Surrogate-pair-safe truncation in /queue listing when entries contain astral emoji across 1800 boundary.
+    for (let i = 0; i < 4; i++) {
+      db.enqueueInstruction(gCfg.name, 'bob', `${'🔥'.repeat(300)}_${i}`, 'instruction', { userId: `u-emoji-${i}` });
+    }
+    await guild.onCommand(mkQueueCmd(null));
+    const listReply = cmdReplies.at(-1)!;
+    expect(listReply.content!.isWellFormed()).toBe(true);
+    expect(listReply.allowedMentions).toEqual({ parse: [] });
 
     await guild.stop();
     db.close();

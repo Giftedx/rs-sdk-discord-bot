@@ -24,6 +24,7 @@ export interface ClientOptions {
   onEvent?: (guild: string, kind: string) => void;
   signal?: AbortSignal;
   log?: (line: string) => void;
+  monotonicNow?: () => number;
 }
 
 export class GameLinkError extends Error {}
@@ -85,25 +86,27 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
   const pollMs = opts.pollMs ?? 2_000;
   const staleMs = opts.staleMs ?? 10_000;
   const closeTimeoutMs = opts.closeTimeoutMs ?? 3_000;
+  const monotonicNow = opts.monotonicNow ?? (() => performance.now());
 
   const first = await (await req('GET', `${base}/status`, undefined, undefined, signal)).json() as StatusBody;
   if (first.account !== account) throw new GameLinkError(`gamelink serves another account for guild ${name}`);
   // A bot that crashed during a job left the flag on in gamelink. No job runs at connect.
   const initJob = await (await req('POST', `${base}/job`, { active: false }, undefined, signal)).json().catch(() => null) as { bootToken?: unknown } | null;
-  let bootTokenSetAt = 0;
+  let pollSeq = 0;
+  let bootTokenSetSeq = 0;
   if (typeof initJob?.bootToken === 'string' && initJob.bootToken.length > 0) {
     first.bootToken = initJob.bootToken;
-    bootTokenSetAt = Date.now();
+    bootTokenSetSeq = pollSeq;
   }
   let status = first;
-  let statusAt = Date.now();
+  let statusAt = monotonicNow();
   let state: { state: unknown; at: number } | null = null;
   let lastStateAt: number | null | undefined = undefined;
   let stored: StoredFrame | null = null;
   // The local intent of the last start or stop call. The polled status replaces it once a status
   // newer than the call arrived, so a restart of gamelink (frames off) shows as off.
   let framesWanted = first.framesActive;
-  let framesSetAt = 0;
+  let framesSetSeq = 0;
   let frameOpsInFlight = 0;
   let jobOpsInFlight = 0;
   let failing = false;
@@ -119,12 +122,12 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     pollCtrl = ctrl;
     const reqSignal = externalSignal ? AbortSignal.any([ctrl.signal, externalSignal]) : ctrl.signal;
     try {
-      const asked = Date.now();
+      const seq = ++pollSeq;
       const nextStatus = await (await req('GET', `${base}/status`, undefined, undefined, reqSignal)).json() as StatusBody;
-      statusAt = Date.now();
-      const keepBootToken = asked <= bootTokenSetAt || jobOpsInFlight > 0;
+      statusAt = monotonicNow();
+      const keepBootToken = seq <= bootTokenSetSeq || jobOpsInFlight > 0;
       status = keepBootToken ? { ...nextStatus, bootToken: status.bootToken } : nextStatus;
-      if (asked > framesSetAt && frameOpsInFlight === 0) framesWanted = status.framesActive;
+      if (seq > framesSetSeq && frameOpsInFlight === 0) framesWanted = status.framesActive;
       if (status.stateAt === null) {
         state = null;
         lastStateAt = null;
@@ -188,7 +191,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
   };
   const timer = setInterval(() => void triggerPoll(), pollMs);
 
-  const stale = () => Date.now() - statusAt > staleMs;
+  const stale = () => monotonicNow() - statusAt > staleMs;
   const post = (path: string, body?: unknown, timeoutOverrideMs?: number, reqSig?: AbortSignal) =>
     req('POST', `${base}/${path}`, body ?? {}, timeoutOverrideMs, reqSig);
 
@@ -237,27 +240,27 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     startFrames() {
       if (closed) return;
       framesWanted = true;
-      framesSetAt = Date.now();
+      framesSetSeq = pollSeq;
       frameOpsInFlight++;
       frameOps = frameOps.then(async () => {
         if (closed) return;
         await post('frames/start', {}, undefined, closeCtrl.signal).then(discard).catch(err => {
           if (!closed) log(`frames start failed: ${errText(err)}`);
         });
-        framesSetAt = Date.now();
+        framesSetSeq = pollSeq;
       }).finally(() => { frameOpsInFlight--; });
     },
     stopFrames() {
       if (closed) return;
       framesWanted = false;
-      framesSetAt = Date.now();
+      framesSetSeq = pollSeq;
       frameOpsInFlight++;
       frameOps = frameOps.then(async () => {
         if (closed) return;
         await post('frames/stop', {}, undefined, closeCtrl.signal).then(discard).catch(err => {
           if (!closed) log(`frames stop failed: ${errText(err)}`);
         });
-        framesSetAt = Date.now();
+        framesSetSeq = pollSeq;
       }).finally(() => { frameOpsInFlight--; });
     },
     // The job flag must turn off after a job. Try three times, 1 s apart; then the error goes to
@@ -273,7 +276,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
           try {
             const res = await (await post('job', { active }, undefined, closeCtrl.signal)).json().catch(() => null) as { bootToken?: unknown } | null;
             if (typeof res?.bootToken === 'string' && res.bootToken.length > 0) {
-              bootTokenSetAt = Date.now();
+              bootTokenSetSeq = pollSeq;
               status = { ...status, bootToken: res.bootToken };
               return { bootToken: res.bootToken };
             }

@@ -16,7 +16,7 @@ For 24/7 Ubuntu hosting with `systemd`, `BOX_USER`, and split-mode isolation, se
 1. In the Discord Developer Portal, create a new application.
 2. On the **Bot** page, reset the token and copy it. This value is `DISCORD_TOKEN`. Keep it secret.
 3. On the **Bot** page, enable **Message Content Intent** and save. If you skip this step, the bot answers only messages that mention it and logs a notice at start.
-4. On the **OAuth2** page, create an invite URL with the `bot` scope. Grant these permissions: View Channels, Send Messages, Read Message History, Add Reactions, Attach Files, Manage Messages, Create Public Threads, and Send Messages in Threads. The bot also requests the Guild Message Reactions intent. That intent requires no portal setting.
+4. On the **OAuth2** page, create an invite URL with the `bot` and `applications.commands` scopes. Grant these permissions: View Channels, Send Messages, Read Message History, Add Reactions, Attach Files, Manage Messages, Create Public Threads, and Send Messages in Threads. The bot also requests the Guild Message Reactions intent. That intent requires no portal setting.
 5. Open the invite URL and add the bot to your Discord server.
 6. In Discord, enable Developer Mode. Right-click the target channel and copy its ID. This value is `DISCORD_CHANNEL_ID`.
 
@@ -66,19 +66,19 @@ The last line of stdout is JSON. Every value under `checks` must be `true`.
 Channel members interact with the bot in plain words, with slash commands, with reactions, and with status-card buttons.
 
 - **Requests.** Talk to the bot in plain words, or run `/queue`. With `DISCORD_READ_ALL=1`, no `@mention` is needed. A small model reads each channel message and checks if it addresses the bot. Unrelated chat between people receives no reply.
-- **Queueing and votes.** Requests enter a queue capped at `QUEUE_MAX` total and `DEFAULT_MAX_QUEUED_PER_USER = 2` per user. The bot reacts with a check mark when the queue is empty, or an hourglass when it waits. If `DISCORD_CONFIRM_DESTRUCTIVE=1` in open channels (when `DISCORD_ALLOWED_ROLE_ID` / `allowedRoleId` is unset), requests with destructive verbs (both plain-word messages and `/queue`) ask for button confirmation first. Adding a `👍` reaction on a waiting request moves it up one place (`queue_votes` persists votes). Each allowed member counts once per request.
+- **Queueing and votes.** Requests enter a queue capped at `QUEUE_MAX` waiting items total (5 by default) and 2 per user. The bot reacts with `✅` when idle, `⏳` when another instruction is running, or `⏸️` when the guild is paused. In open channels with `DISCORD_CONFIRM_DESTRUCTIVE=1` and no allowed role set, requests with destructive verbs (both plain-word messages and `/queue`) ask for button confirmation first. Adding a `👍` reaction on a waiting request moves it up one place, persisted across restarts. Each allowed member counts once per request.
 - **Questions and stopping.** A question such as "what are you doing?" receives a short reply at once. Write "stop that", run `/stop`, or click **Stop** on the **Working on** message to kill the active job.
 - **Cancelling queued items.** Requesters can cancel their own waiting row with `/cancel`, **Cancel** inside **Status**, or `❌`/`✖️`.
 - **Operator controls.** Members with `DISCORD_OPERATOR_ROLE_ID`, `operatorRoleId`, `ManageGuild`, or `Administrator` can cancel any waiting row. They can also pause or resume the guild with `pause`, `resume`, `/pause`, or the **Pause**/**Resume** button.
 
-For each instruction, the bot posts a **Working on** message with a **Stop** button (removed when finished) and edits it with progress. When the instruction finishes, the message shows the summary, the cost, a drawn receipt card, and a game frame.
+For each instruction, the bot posts a **Working on** message with a **Stop** button (removed when finished) and edits it with progress. When the instruction finishes, the message attaches a drawn `receipt.png` card that embeds the summary, cost, and game frame when the frame is 700 KB or smaller. If the frame exceeds 700 KB, drawn cards are off, or receipt rendering falls back, the bot attaches `frame.png` separately and includes the summary and cost in the message text.
 
 ### Output channels and status card
 
-- **Status card.** One pinned message per guild shows the persisted goal (`guild_state.goal`), the current step, HP, queue length, spend, and a recent frame. While an instruction runs, the bot edits it every 15 seconds. It includes 9 buttons across two rows (cap `MAX_CARD_BUTTONS = 10`): Row 1 has **Status**, **Skills**, **Inventory**, **Equipment**, and **Bank**. Row 2 has **GE**, **Nearby**, **Adventure Log ↗**, and **Gallery ↗**. Clicking **Status** opens an ephemeral drawn status card plus the active instruction, goal, queue, up to 10 pending timers, spend, game state, and operator controls.
+- **Status card.** One pinned message per guild shows the persisted goal, the current step, HP, queue length, spend, and a recent frame. While an instruction runs, the bot edits it every 15 seconds. It starts with 7 buttons across two rows and expands to 9 (capped at 10) once the threads exist. Row 1 holds **Status**, **Skills**, **Inventory**, **Equipment**, and **Bank**. Row 2 holds **GE** and **Nearby**, plus **Adventure Log ↗** and **Gallery ↗** when active. Clicking **Status** opens an ephemeral drawn status card plus the active instruction, goal, queue, up to 10 pending timers, spend, game state, and operator controls.
 - **Adventure log.** The `DISCORD_LOG_THREAD` thread posts first-person lines ("I reached Attack 20.", "I finished a request for Sam ...") for level-ups, item gains, deaths, receipts, wakes, and `post` tool calls. Item gains within 60 seconds batch into one line, and consecutive lines within 2 minutes append to the previous message.
-- **Gallery.** The `DISCORD_GALLERY_THREAD` thread posts a close portrait or game frame for each death (attaching up to 3 buffered frames as a strip) and each skill milestone (`MILESTONE_LEVELS`), up to 6 posts per hour.
-- **Main-channel posts.** Level milestones (merged within 60 seconds), deaths, and the daily recap post to the main channel with a drawn card (`src/cards/` renders 15 card kinds in a 2004 stone-panel style). `DISCORD_POSTS_PER_HOUR` caps milestone and death posts (`0` disables them). The daily recap at `DISCORD_RECAP_HOUR_UTC` is exempt from that hourly cap (`exemptCap = true`) and includes a 24-hour XP chart.
+- **Gallery.** The `DISCORD_GALLERY_THREAD` thread posts a close portrait or game frame for each death and each skill milestone (`MILESTONE_LEVELS`), attaching up to 2 extra buffered frames (up to 3 frames total as a strip), capped at 6 posts per hour.
+- **Main-channel posts.** Level milestones (merged within 60 seconds), deaths, and the daily recap post to the main channel with a drawn card (`src/cards/` renders 15 card kinds in a 2004 stone-panel style). `DISCORD_POSTS_PER_HOUR` caps milestone and death posts (`0` disables them). The daily recap at `DISCORD_RECAP_HOUR_UTC` is exempt from that hourly cap and includes a 24-hour XP chart.
 
 ### Autonomous wakes and protections
 
@@ -123,7 +123,7 @@ For each instruction, the bot posts a **Working on** message with a **Stop** but
 | `WATCHDOG_MINUTES` | | `5` | Minutes without XP, position, or inventory change before stopping a job (1 to 120). |
 | `DATA_DIR` | | `data` | Directory for `bot.sqlite` (retention: 7d snapshots, 14d events, 90d instructions and spend) and per-guild scripts, notes, and job files. |
 | `GAMELINK_IDLE_GUARD` | | `1` | `0` disables the 10-minute idle logout reset. |
-| `QUEUE_MAX` | | `5` | Waiting queue cap per guild (1 to 50; `DEFAULT_MAX_QUEUED_PER_USER = 2` per user). |
+| `QUEUE_MAX` | | `5` | Waiting queue cap per guild (1 to 50; 2 waiting per user by default). |
 | `USER_COOLDOWN_S` | | `30` | Seconds between instructions from one user (0 to 3600). |
 | `BOX_USER` | yes, or next row | | Unix user for job isolation (`sudo` or `rs-boxd`). |
 | `BOXD_SOCKET` | | unset | Unix socket path for `rs-boxd` (for example `/run/rs-boxd/boxd.sock`). |

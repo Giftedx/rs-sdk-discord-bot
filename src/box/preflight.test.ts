@@ -100,4 +100,11 @@ describe('preflightJobCode & validateJobCode', () => {
     const topLevelUnawaited = preflightJobCode('await bot.chopTree();\nbot.walkTo(3222, 3218);');
     expect(topLevelUnawaited.warnings).toEqual(['bot.walkTo() returns a Promise and appears unawaited.']);
   });
+
+  test('F-007: scopes infinite-loop exit check to each loop header/body', () => {
+    expect(preflightJobCode('const timeout = 1; while (true) {}').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { await bot.chopTree(); } return;').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { break; } while (true) {}').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { if (Date.now() > deadline) break; }').errors).toEqual([]);
+  });
 });

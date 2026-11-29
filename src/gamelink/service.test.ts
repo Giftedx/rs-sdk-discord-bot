@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect as netConnect } from 'node:net';
 import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/schema';
 import { loadGameConfig } from '../shared/game-config';
 import { connectGameLink } from './client';
 import { readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
-import { LockError, SERVICE_IDLE_TIMEOUT_S, acquireLock, defaultLockDeps, lockPathFor, serveGameLink, type LockDeps, type ServiceHandle } from './service';
+import { LockError, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, serveGameLink, type LockDeps, type ServiceHandle } from './service';
 
 const TOKEN = 'a'.repeat(40);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -446,6 +447,149 @@ describe('gamelink socket', () => {
       rmSync(dir2, { recursive: true, force: true });
     }
   });
+
+  test('F-013: createSseClient drops state events under backpressure, keeps status events, and closes after >32 drops or enqueue error', () => {
+    const enqueued: string[] = [];
+    let desiredSize: number | null = 1;
+    let cleaned = 0;
+    let closed = false;
+    const decoder = new TextDecoder();
+    const client = createSseClient({
+      get desiredSize() { return desiredSize; },
+      enqueue(chunk) { enqueued.push(decoder.decode(chunk)); },
+      close() { closed = true; },
+    }, () => { cleaned++; });
+
+    client.push({ type: 'state', guild: 'main', at: 1 });
+    expect(enqueued).toHaveLength(1);
+
+    // Backpressure begins: state events are dropped, status events are kept.
+    desiredSize = 0;
+    for (let i = 0; i < MAX_SSE_BACKPRESSURE_DROPS; i++) {
+      client.push({ type: 'state', guild: 'main', at: 100 + i });
+    }
+    expect(enqueued).toHaveLength(1);
+    client.push({ type: 'status', guild: 'main', at: 200 });
+    expect(enqueued).toHaveLength(2);
+    expect(enqueued[1]).toContain('"type":"status"');
+    expect(closed).toBe(false);
+
+    // Draining resets drop count so subsequent backpressure gets a fresh window.
+    desiredSize = 1;
+    client.push({ type: 'state', guild: 'main', at: 300 });
+    expect(enqueued).toHaveLength(3);
+
+    desiredSize = 0;
+    for (let i = 0; i < MAX_SSE_BACKPRESSURE_DROPS; i++) {
+      client.push({ type: 'state', guild: 'main', at: 400 + i });
+    }
+    expect(closed).toBe(false);
+    // The 33rd consecutive drop (>32) closes and cleans up the client.
+    client.push({ type: 'state', guild: 'main', at: 999 });
+    expect(closed).toBe(true);
+    expect(cleaned).toBe(1);
+
+    // Enqueue throw also closes cleanly.
+    let cleaned2 = 0;
+    let closed2 = false;
+    const failing = createSseClient({
+      desiredSize: 1,
+      enqueue() { throw new Error('stream closed'); },
+      close() { closed2 = true; },
+    }, () => { cleaned2++; });
+    failing.push({ type: 'status', guild: 'main', at: 1 });
+    expect(closed2).toBe(true);
+    expect(cleaned2).toBe(1);
+  });
+
+  test('F-013: stalled/unconsumed SSE Unix socket drops state events and closes cleanly to free client slot', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-sse-bp-'));
+    const sock2 = join(dir2, 'gl.sock');
+    let emitEvent!: (ev: { type: 'status' | 'state' | 'frame'; guild: string; at: number }) => void;
+    const svc2 = serveGameLink({
+      link: {
+        guilds: new Map([['main', g]]),
+        subscribe: cb => { emitEvent = cb; return () => {}; },
+        close: async () => {},
+      },
+      socketPath: sock2,
+      token: TOKEN,
+      sseKeepaliveMs: 60_000,
+    });
+    const sockets: ReturnType<typeof netConnect>[] = [];
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    const controllers: AbortController[] = [];
+    try {
+      // Connect 1 stalled raw socket that pauses reading right after headers + ': connected'.
+      const stalledSock = netConnect(sock2);
+      sockets.push(stalledSock);
+      await new Promise<void>((res, rej) => {
+        stalledSock.once('connect', () => {
+          stalledSock.write(`GET /events HTTP/1.1\r\nHost: gamelink\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`);
+          res();
+        });
+        stalledSock.once('error', rej);
+      });
+      await new Promise<void>(res => {
+        let buf = '';
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes(': connected')) {
+            stalledSock.off('data', onData);
+            stalledSock.pause();
+            res();
+          }
+        };
+        stalledSock.on('data', onData);
+      });
+
+      // Fill remaining 15 SSE client slots so a 17th gets 429 until the stalled client is evicted.
+      for (let i = 0; i < MAX_SSE_CLIENTS - 1; i++) {
+        const ac = new AbortController();
+        controllers.push(ac);
+        const res = await fetch('http://gamelink/events', {
+          unix: sock2,
+          headers: { authorization: `Bearer ${TOKEN}` },
+          signal: ac.signal,
+        } as RequestInit);
+        expect(res.status).toBe(200);
+        const reader = res.body!.getReader();
+        readers.push(reader);
+        await reader.read();
+      }
+      const fullRes = await fetch('http://gamelink/events', {
+        unix: sock2,
+        headers: { authorization: `Bearer ${TOKEN}` },
+      } as RequestInit);
+      expect(fullRes.status).toBe(429);
+
+      // Flood state events with a long guild name while stalledSock is paused; once socket buffer
+      // backs up and >32 state events drop, the stalled client closes and frees its slot.
+      const bigGuild = 'g'.repeat(32);
+      let freed = false;
+      for (let batch = 0; batch < 100 && !freed; batch++) {
+        for (let k = 0; k < 200; k++) {
+          emitEvent({ type: 'state', guild: bigGuild, at: batch * 200 + k });
+        }
+        await Bun.sleep(5);
+        const probe = await fetch('http://gamelink/events', {
+          unix: sock2,
+          headers: { authorization: `Bearer ${TOKEN}` },
+        } as RequestInit);
+        if (probe.status === 200) {
+          freed = true;
+          await probe.body?.cancel().catch(() => {});
+        }
+      }
+      expect(freed).toBe(true);
+    } finally {
+      for (const s of sockets) s.destroy();
+      for (const r of readers) await r.cancel().catch(() => {});
+      for (const ac of controllers) ac.abort();
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  }, 10_000);
 
   test('POST /card returns HTTP 500, logs error, and increments cardErrors when drawCard throws', async () => {
     const dir2 = mkdtempSync(join(tmpdir(), 'gl-card-500-'));

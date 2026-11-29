@@ -707,6 +707,11 @@ test.skipIf(!bash)('server-bootstrap create-account-env validates name, writes 2
     const second = run([script('server-bootstrap.sh'), 'create-account-env', 'bot1', p('account.env')], env);
     expect(second.code).toBe(1);
     expect(second.out).toContain('refusing to overwrite');
+
+    expect(run(['-c', `ln -s nonexistent-target "${p('dangling.env')}"`], {}).code).toBe(0);
+    const dangling = run([script('server-bootstrap.sh'), 'create-account-env', 'bot2', p('dangling.env')], env);
+    expect(dangling.code).toBe(1);
+    expect(dangling.out).toContain('refusing to overwrite');
   });
 }, 30_000);
 
@@ -881,8 +886,14 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     expect(withBoxd.out).toContain('ok     dropin:rs-discord-bot.service.d/boxd.conf');
     expect(withBoxd.out).toContain('ok     dropin:ufw.service.d/rs-egress.conf');
     const verified = readFileSync(p('verify.log'), 'utf8');
+    expect(verified.split('\n')).toContain('--man=no');
     expect(verified).toContain(p('systemd/rs-boxd.socket'));
     expect(verified).toContain(p('systemd/rs-boxd.service'));
+    expect(verified).toContain(p('systemd/rsbox-egress-watch.timer'));
+    expect(verified).toContain(p('systemd/rsgame-egress.timer'));
+    expect(verified).toContain(p('systemd/rs-backup.timer'));
+    expect(verified).toContain(p('systemd/rs-revision-check.timer'));
+    expect(verified).toContain(p('systemd/rs-restore-test.timer'));
 
     // Drifted rs-boxd.socket and drifted optional drop-in fail.
     writeFileSync(p('systemd/rs-boxd.socket'), '[Socket]\nListenStream=/tmp/wrong.sock\n');

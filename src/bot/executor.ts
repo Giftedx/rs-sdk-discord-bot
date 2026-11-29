@@ -160,15 +160,26 @@ export function createGuildExecutor(ctx: GuildContext) {
           : guildCfg.boxUser
             ? `box:${guildCfg.boxUser}`
             : `guild:${guildCfg.name}`;
-        result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
-          if (js.signal.aborted) {
+        let entered = false;
+        try {
+          result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
+            entered = true;
+            if (js.signal.aborted) {
+              const why = js.reason();
+              return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
+            }
+            const r = await runner.run(code, timeoutMs, js.signal, options);
             const why = js.reason();
-            return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
+            return why ? { ...r, stopReason: why } : r;
+          }, js.signal);
+        } catch (err) {
+          if (!entered && js.signal.aborted) {
+            const why = js.reason();
+            result = { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
+          } else {
+            throw err;
           }
-          const r = await runner.run(code, timeoutMs, js.signal, options);
-          const why = js.reason();
-          return why ? { ...r, stopReason: why } : r;
-        }, js.signal);
+        }
         return result;
       } finally {
         if (ctx.current) ctx.current.job = null;

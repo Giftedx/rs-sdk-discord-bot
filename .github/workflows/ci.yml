@@ -92,7 +92,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -Repository PSGallery
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser -Repository PSGallery
           }
           Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit
 

@@ -65,7 +65,7 @@ export type BoxdResponse =
       aborted: boolean;
       durationMs: number;
     }
-  | { type: 'error'; message: string; lockout?: boolean };
+  | { type: 'error'; message: string; lockout?: boolean; permanent?: boolean };
 
 export interface BoxdServerOptions {
   socketPath?: string;
@@ -340,8 +340,20 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         subCgroup = created.value;
         const limits = req.limits ?? opts.defaultLimits;
         if (limits) {
-          const lim = subCgroup.setLimits(limits);
-          if (!lim.ok) log(`[rs-boxd] warning: cgroup setLimits failed: ${lim.reason}`);
+          if (limits.memoryBytes !== undefined || limits.pids !== undefined) {
+            const reqLim = subCgroup.setLimits({
+              ...(limits.memoryBytes !== undefined ? { memoryBytes: limits.memoryBytes } : {}),
+              ...(limits.pids !== undefined ? { pids: limits.pids } : {}),
+            });
+            if (!reqLim.ok) {
+              sendLine(socket, { type: 'error', message: `Cannot set per-job cgroup limits (fail-closed): ${reqLim.reason}` });
+              return;
+            }
+          }
+          if (limits.cpu !== undefined) {
+            const cpuLim = subCgroup.setLimits({ cpu: limits.cpu });
+            if (!cpuLim.ok) log(`[rs-boxd] warning: cgroup cpu setLimits failed: ${cpuLim.reason}`);
+          }
         }
       }
 
@@ -442,7 +454,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           sendLine(socket, {
             type: 'error',
             message: `Cannot admit job to cgroup (fail-closed): ${added.reason}`,
-            ...(lockedOut ? { lockout: true } : {}),
+            ...(lockedOut ? { lockout: true, permanent: lockoutPermanent } : {}),
           });
           return;
         }
@@ -479,6 +491,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             type: 'error',
             message: lockoutReason,
             lockout: true,
+            permanent: res.lockout.permanent,
           });
           return;
         }
@@ -585,6 +598,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
                     type: 'error',
                     message: `rs-boxd is locked out (fail-closed): ${lockoutReason}`,
                     lockout: true,
+                    permanent: lockoutPermanent,
                   });
                   socket.end();
                   return;
@@ -726,8 +740,12 @@ export async function runBoxdJob(
             finish(msg);
             return;
           } else if (msg.type === 'error') {
-            const err = new Error(typeof msg.message === 'string' ? msg.message : 'Unknown error from rs-boxd') as Error & { lockout?: boolean };
+            const err = new Error(typeof msg.message === 'string' ? msg.message : 'Unknown error from rs-boxd') as Error & {
+              lockout?: boolean;
+              permanent?: boolean;
+            };
             err.lockout = typeof msg.lockout === 'boolean' ? msg.lockout : undefined;
+            err.permanent = typeof msg.permanent === 'boolean' ? msg.permanent : undefined;
             fail(err);
             return;
           } else {

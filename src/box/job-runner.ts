@@ -106,7 +106,8 @@ export function createLockoutCoordinator(): LockoutCoordinator {
     },
     tryClear() {
       if (state.lockoutReason === null) return true;
-      if (!state.lockoutPermanent && state.stuckCgroup) {
+      if (state.lockoutPermanent) return false;
+      if (state.stuckCgroup) {
         const k = state.stuckCgroup.killAll();
         if (k.ok && state.stuckCgroup.pids().length === 0) {
           state.stuckCgroup.remove();
@@ -114,8 +115,12 @@ export function createLockoutCoordinator(): LockoutCoordinator {
           state.lockoutReason = null;
           return true;
         }
+        return false;
       }
-      return false;
+      // Recoverable remote lockout (e.g. rs-boxd stuckCgroup): clear the client-side flag so the
+      // next run can probe rs-boxd, which still enforces tryClearLockout() on the server side.
+      state.lockoutReason = null;
+      return true;
     },
   };
 }
@@ -498,7 +503,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
 
     async run(body: string, timeoutMs: number, signal?: AbortSignal, runOpts: RunJobOptions = {}): Promise<JobResult> {
       if (running) throw new Error('a job is already running');
-      if (!lockout.tryClear()) {
+      const isRemoteRecoverable = Boolean(boxdSocket && lockout.isLockedOut() && !lockout.isPermanent() && !lockout.stuckCgroup());
+      if (!isRemoteRecoverable && !lockout.tryClear()) {
         throw new Error(`Job runner is locked out (fail-closed): ${lockout.lockoutReason()}`);
       }
       if (signal?.aborted) {
@@ -620,9 +626,13 @@ export function createJobRunner(opts: JobRunnerOptions) {
             await clearJobFlag();
             await waitProxyIdle();
             if ((err as { lockout?: boolean })?.lockout) {
-              lockout.lock(err instanceof Error ? err.message : String(err), { permanent: true });
+              const permanent = (err as { permanent?: boolean }).permanent !== false;
+              lockout.lock(err instanceof Error ? err.message : String(err), { permanent });
             }
             throw err;
+          }
+          if (!lockout.isPermanent() && !lockout.stuckCgroup()) {
+            lockout.tryClear();
           }
           await clearJobFlag();
           await waitProxyIdle();
@@ -639,8 +649,20 @@ export function createJobRunner(opts: JobRunnerOptions) {
           }
           subCgroup = created.value;
           if (opts.jobLimits) {
-            const limRes = subCgroup.setLimits(opts.jobLimits);
-            if (!limRes.ok) logErr(`[job-runner] warning: cgroup setLimits failed: ${limRes.reason}`);
+            if (opts.jobLimits.memoryBytes !== undefined || opts.jobLimits.pids !== undefined) {
+              const reqLim = subCgroup.setLimits({
+                ...(opts.jobLimits.memoryBytes !== undefined ? { memoryBytes: opts.jobLimits.memoryBytes } : {}),
+                ...(opts.jobLimits.pids !== undefined ? { pids: opts.jobLimits.pids } : {}),
+              });
+              if (!reqLim.ok) {
+                logErr(`[job-runner] error: cannot set per-job cgroup limits: ${reqLim.reason}`);
+                throw new Error(`Cannot set per-job cgroup limits (fail-closed): ${reqLim.reason}`);
+              }
+            }
+            if (opts.jobLimits.cpu !== undefined) {
+              const cpuLim = subCgroup.setLimits({ cpu: opts.jobLimits.cpu });
+              if (!cpuLim.ok) logErr(`[job-runner] warning: cgroup cpu setLimits failed: ${cpuLim.reason}`);
+            }
           }
         }
         const effectiveCgroupProcsPath = subCgroup ? join(subCgroup.path, 'cgroup.procs') : opts.cgroupProcsPath;

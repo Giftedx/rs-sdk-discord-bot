@@ -161,7 +161,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   function collectStripFrames(skipLatest = false): Uint8Array[] {
     const fromLink = link.bufferedFrames?.();
     if (Array.isArray(fromLink) && fromLink.length > 0) {
-      return (skipLatest ? fromLink.slice(0, -1) : fromLink).slice(-3);
+      return (skipLatest ? fromLink.slice(0, -1) : fromLink).slice(-2);
     }
     const list = skipLatest ? ctx.recentFrames.slice(0, -1) : ctx.recentFrames;
     return list.slice(-2).map(f => f.png);

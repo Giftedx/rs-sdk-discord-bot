@@ -254,7 +254,8 @@ interface RouteContext {
   auditLog: (key: string, format: (suppressed: number) => string) => void;
 }
 
-const MAX_SSE_CLIENTS = 16;
+export const MAX_SSE_CLIENTS = 16;
+export const MAX_SSE_BACKPRESSURE_DROPS = 32;
 const textEncoder = new TextEncoder();
 const SSE_CONNECTED_BYTES = textEncoder.encode(': connected\n\n');
 const SSE_KEEPALIVE_BYTES = textEncoder.encode(': keepalive\n\n');
@@ -272,49 +273,83 @@ function broadcastSse(ctx: RouteContext, ev: GameLinkEvent): void {
   for (const client of [...ctx.sseClients]) client.push(ev);
 }
 
+export interface SseController {
+  readonly desiredSize: number | null;
+  enqueue(chunk: Uint8Array): void;
+  close(): void;
+}
+
+export function createSseClient(
+  controller: SseController,
+  onCleanup: () => void,
+): SseClient {
+  let closed = false;
+  let backpressureDrops = 0;
+  let backpressureControl = 0;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    onCleanup();
+    try { controller.close(); } catch { /* already closed */ }
+  };
+  return {
+    push(ev) {
+      if (closed) return;
+      if ((controller.desiredSize ?? 1) <= 0) {
+        if (ev.type === 'state') {
+          backpressureDrops++;
+          if (backpressureDrops > MAX_SSE_BACKPRESSURE_DROPS) close();
+          return;
+        }
+        backpressureControl++;
+        if (backpressureControl > MAX_SSE_BACKPRESSURE_DROPS) {
+          close();
+          return;
+        }
+      } else {
+        backpressureDrops = 0;
+        backpressureControl = 0;
+      }
+      try {
+        controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+      } catch {
+        close();
+      }
+    },
+    close,
+  };
+}
+
 function openSseStream(ctx: RouteContext, req: Request): Response {
   if (ctx.sseClients.size >= MAX_SSE_CLIENTS) return json({ error: 'too many event streams' }, 429);
   let client: SseClient | null = null;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      let closed = false;
       let timer: ReturnType<typeof setInterval> | null = null;
       const cleanup = () => {
-        if (closed) return;
-        closed = true;
         if (timer) { clearInterval(timer); timer = null; }
         if (client) ctx.sseClients.delete(client);
-        req.signal?.removeEventListener('abort', cleanup);
-        try { controller.close(); } catch { /* already closed */ }
+        req.signal?.removeEventListener('abort', onAbort);
       };
-      client = {
-        push(ev) {
-          if (closed) return;
-          try {
-            controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
-          } catch {
-            cleanup();
-          }
-        },
-        close: cleanup,
-      };
+      const onAbort = () => client?.close();
+      client = createSseClient(controller, cleanup);
       ctx.sseClients.add(client);
       try {
         controller.enqueue(SSE_CONNECTED_BYTES);
       } catch {
-        cleanup();
+        client.close();
         return;
       }
       timer = setInterval(() => {
-        if (closed) return;
+        if ((controller.desiredSize ?? 1) <= 0) return;
         try {
           controller.enqueue(SSE_KEEPALIVE_BYTES);
         } catch {
-          cleanup();
+          client?.close();
         }
       }, ctx.sseKeepaliveMs);
       timer.unref?.();
-      req.signal?.addEventListener('abort', cleanup, { once: true });
+      req.signal?.addEventListener('abort', onAbort, { once: true });
     },
     cancel() {
       client?.close();

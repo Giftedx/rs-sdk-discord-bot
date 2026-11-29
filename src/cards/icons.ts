@@ -7,10 +7,40 @@ export { isPng };
 
 export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: RequestRedirect }) => Promise<{
   ok: boolean;
+  status?: number;
   headers: { get(name: string): string | null };
   body?: ReadableStream<Uint8Array> | null;
   arrayBuffer(): Promise<ArrayBuffer>;
 }>;
+
+interface LoadResult {
+  url: string | null;
+  serverDown: boolean;
+}
+
+async function readArrayBufferWithSignal(
+  res: { arrayBuffer(): Promise<ArrayBuffer> },
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  if (signal?.aborted) throw signal.reason ?? new Error('aborted');
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error('aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+  abortPromise?.catch(() => {});
+  try {
+    const ab = await (abortPromise ? Promise.race([res.arrayBuffer(), abortPromise]) : res.arrayBuffer());
+    if (signal?.aborted) throw signal.reason ?? new Error('aborted');
+    if (ab.byteLength > maxBytes) return null;
+    return new Uint8Array(ab);
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array | null> {
   if (signal?.aborted) throw signal.reason ?? new Error('aborted');
@@ -92,7 +122,7 @@ export class IconCache {
   private readonly now: () => number;
   private readonly hits = new Map<number, string>();
   private readonly failedAt = new Map<number, number>();
-  private readonly inflight = new Map<number, Promise<string | null>>();
+  private readonly inflight = new Map<number, Promise<LoadResult>>();
 
   constructor(opts: IconCacheOptions = {}) {
     this.origin = opts.iconHost ? iconOrigin(opts.iconHost) : null;
@@ -111,20 +141,20 @@ export class IconCache {
 
   // A data: URL of the PNG, or null when there is no icon host or the fetch failed.
   async get(id: number): Promise<string | null> {
-    return this.getWithBudget(id, this.timeoutMs, true);
+    return (await this.getWithBudget(id, this.timeoutMs, true)).url;
   }
 
-  private async getWithBudget(id: number, maxWaitMs: number, poisonOnAbort: boolean): Promise<string | null> {
-    if (!this.origin) return null;
+  private async getWithBudget(id: number, maxWaitMs: number, poisonOnAbort: boolean): Promise<LoadResult> {
+    if (!this.origin) return { url: null, serverDown: false };
     const hit = this.hits.get(id);
     if (hit !== undefined) {
       // Refresh the order of the Map, so the oldest entry is the least recently used.
       this.hits.delete(id);
       this.hits.set(id, hit);
-      return hit;
+      return { url: hit, serverDown: false };
     }
     const failed = this.failedAt.get(id);
-    if (failed !== undefined && this.now() - failed < this.retryAfterMs) return null;
+    if (failed !== undefined && this.now() - failed < this.retryAfterMs) return { url: null, serverDown: false };
     let p = this.inflight.get(id);
     if (!p) {
       const effectiveTimeout = Math.max(1, Math.min(this.timeoutMs, maxWaitMs));
@@ -137,8 +167,8 @@ export class IconCache {
     try {
       return await Promise.race([
         p,
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), Math.max(1, maxWaitMs));
+        new Promise<LoadResult>((resolve) => {
+          timer = setTimeout(() => resolve({ url: null, serverDown: true }), Math.max(1, maxWaitMs));
         }),
       ]);
     } finally {
@@ -176,21 +206,21 @@ export class IconCache {
       const wave = toFetch.slice(i, i + CONCURRENCY);
       const poisonOnAbort = remaining >= this.timeoutMs;
       const results = await Promise.all(wave.map((id) => this.getWithBudget(id, remaining, poisonOnAbort)));
-      let okCount = 0;
+      let allServerDown = wave.length >= CONCURRENCY;
       for (let j = 0; j < wave.length; j++) {
-        const v = results[j];
-        if (v) {
-          out[String(wave[j]!)] = v;
-          okCount++;
+        const r = results[j]!;
+        if (r.url) {
+          out[String(wave[j]!)] = r.url;
         }
+        if (!r.serverDown) allServerDown = false;
       }
-      // Short-circuit remaining waves if a full wave of uncached fetches produced zero icons.
-      if (wave.length >= CONCURRENCY && okCount === 0) break;
+      // Short-circuit remaining waves only when every fetch in a full wave failed due to transport/5xx/timeout.
+      if (allServerDown) break;
     }
     return out;
   }
 
-  private async load(id: number, timeoutMs: number, poisonOnAbort: boolean): Promise<string | null> {
+  private async load(id: number, timeoutMs: number, poisonOnAbort: boolean): Promise<LoadResult> {
     const ctrl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -201,32 +231,35 @@ export class IconCache {
       const res = await this.fetchFn(itemIconUrl(this.origin!, id), { signal: ctrl.signal, redirect: 'error' });
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
-        return this.fail(id);
+        this.fail(id);
+        return { url: null, serverDown: res.status !== undefined && res.status >= 500 };
       }
       const type = (res.headers.get('content-type') ?? '').trim().toLowerCase();
       if (!type.startsWith('image/png')) {
         await res.body?.cancel().catch(() => {});
-        return this.fail(id);
+        return { url: this.fail(id), serverDown: false };
       }
       const len = res.headers.get('content-length');
       if (len !== null) {
         const n = Number(len);
         if (Number.isFinite(n) && n > this.maxBytes) {
           await res.body?.cancel().catch(() => {});
-          return this.fail(id);
+          return { url: this.fail(id), serverDown: false };
         }
       }
-      const bytes = res.body ? await readLimited(res.body, this.maxBytes, ctrl.signal) : new Uint8Array(await res.arrayBuffer());
-      if (timedOut && !poisonOnAbort) return null;
-      if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);
+      const bytes = res.body
+        ? await readLimited(res.body, this.maxBytes, ctrl.signal)
+        : await readArrayBufferWithSignal(res, this.maxBytes, ctrl.signal);
+      if (timedOut && !poisonOnAbort) return { url: null, serverDown: true };
+      if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return { url: this.fail(id), serverDown: false };
       const url = `data:image/png;base64,${asBuffer(bytes).toString('base64')}`;
       this.failedAt.delete(id);
       this.hits.set(id, url);
       while (this.hits.size > this.maxEntries) this.hits.delete(this.hits.keys().next().value!);
-      return url;
+      return { url, serverDown: false };
     } catch {
-      if (timedOut && !poisonOnAbort) return null;
-      return this.fail(id);
+      if (timedOut && !poisonOnAbort) return { url: null, serverDown: true };
+      return { url: this.fail(id), serverDown: true };
     } finally {
       clearTimeout(timer);
     }

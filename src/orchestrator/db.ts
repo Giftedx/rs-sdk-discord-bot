@@ -1,6 +1,23 @@
 // The orchestrator database: one SQLite file with the instruction queue, the spend record,
 // the events, the state snapshots and the timers that the AI sets.
+import { chmodSync } from 'node:fs';
 import { Database } from 'bun:sqlite';
+
+/** Restricts SQLite database, WAL, and SHM files to owner read/write (0o600) on POSIX platforms. */
+export function chmodDbFiles(
+  dbPath: string,
+  deps: { platform?: NodeJS.Platform; chmod?: (path: string, mode: number) => void } = {},
+): void {
+  if ((deps.platform ?? process.platform) === 'win32' || dbPath === ':memory:' || dbPath === '') return;
+  const chmod = deps.chmod ?? chmodSync;
+  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    try {
+      chmod(p, 0o600);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
+}
 
 export type InstructionStatus = 'waiting' | 'running' | 'done' | 'stopped';
 
@@ -224,6 +241,7 @@ export function openDb(path: string, now: () => number = Date.now) {
   }
   db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
   migrate(db);
+  chmodDbFiles(path);
 
   let spendVer = 0;
   const pausedCache = new Map<string, boolean>();
@@ -237,6 +255,7 @@ export function openDb(path: string, now: () => number = Date.now) {
       const mode = (db.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number } | null)?.auto_vacuum;
       if (mode === 2) db.exec('PRAGMA incremental_vacuum(512);');
       db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
+      chmodDbFiles(path);
     },
 
     // Queue.

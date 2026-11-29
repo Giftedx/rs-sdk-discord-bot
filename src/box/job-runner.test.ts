@@ -1337,4 +1337,171 @@ describe('job runner hardening (C6, C12, E2)', () => {
       await srvShared.stop();
     }
   });
+
+  test('F-002: recoverable rs-boxd lockout (permanent: false) recovers on subsequent runner.run() once rs-boxd clears', async () => {
+    const root = fakeRootWithHelpers();
+    const { createBoxdServer } = await import('./boxd');
+    const sockRec = join(root, 'boxd-f002.sock');
+    let stuckAlive = true;
+    let stuckRemoved = false;
+    let subSeq = 0;
+    let spawns = 0;
+    const makeSub = (id: number) => ({
+      path: join(root, 'cg-f002', `sub-${id}`),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => (id === 1 && stuckAlive ? [66666] : []),
+      killAll: () => (id === 1 && stuckAlive ? { ok: false as const, reason: 'still alive' } : { ok: true as const }),
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => { if (id === 1) stuckRemoved = true; return { ok: true as const }; },
+    });
+    const parentCg = {
+      path: join(root, 'cg-f002'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => ({ ok: true as const, value: makeSub(++subSeq) }),
+      remove: () => ({ ok: true as const }),
+    };
+
+    const srv = createBoxdServer({
+      socketPath: sockRec,
+      tmpBaseDir: join(root, 'boxd-f002-tmp'),
+      allowedRoot: root,
+      cgroup: parentCg,
+      spawn: (() => {
+        spawns++;
+        return {
+          pid: 66666,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    try {
+      const coord = createLockoutCoordinator();
+      const runnerA = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f002-a'),
+        account: 'abc',
+        bootToken: 'boot-1234',
+        secrets: [],
+        boxdSocket: sockRec,
+        lockout: coord,
+        proxy: { port: 1, setJobActive: () => {} },
+      });
+      const runnerB = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f002-b'),
+        account: 'def',
+        bootToken: 'boot-5678',
+        secrets: [],
+        boxdSocket: sockRec,
+        lockout: coord,
+        proxy: { port: 2, setJobActive: () => {} },
+      });
+
+      await expect(runnerA.run('return 1;', 5_000)).rejects.toThrow(/remain|alive|lock/i);
+      expect(runnerA.isLockedOut()).toBe(true);
+      expect(runnerB.isLockedOut()).toBe(true);
+      expect(coord.isPermanent()).toBe(false);
+      expect(spawns).toBe(1);
+
+      // While stuck process is still alive on rs-boxd, runnerB stays rejected and locked out.
+      await expect(runnerB.run('return 2;', 5_000)).rejects.toThrow(/locked out/i);
+      expect(runnerB.isLockedOut()).toBe(true);
+      expect(spawns).toBe(1);
+
+      // Once rs-boxd's stuck cgroup clears, the next runner.run() succeeds and clears client lockout.
+      stuckAlive = false;
+      const res = await runnerB.run('return 3;', 5_000);
+      expect(res.exitCode).toBe(0);
+      expect(stuckRemoved).toBe(true);
+      expect(spawns).toBe(2);
+      expect(runnerA.isLockedOut()).toBe(false);
+      expect(runnerB.isLockedOut()).toBe(false);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test('F-003: fails closed on required cgroup setLimits failure without spawning while allowing cpu limit failure', async () => {
+    const root = fakeRootWithHelpers();
+    let failRequired = true;
+    let removedCount = 0;
+    let spawns = 0;
+    let activeCalls = 0;
+    const logs: string[] = [];
+    const subCg = {
+      path: join(root, 'cg-f003', 'job-1'),
+      controllers: ['memory', 'pids'],
+      setLimits: (lim: { memoryBytes?: unknown; pids?: unknown; cpu?: unknown }) => {
+        if (lim.memoryBytes !== undefined || lim.pids !== undefined) {
+          return failRequired ? { ok: false as const, reason: 'pids.max EACCES' } : { ok: true as const };
+        }
+        if (lim.cpu !== undefined) {
+          return { ok: false as const, reason: 'cpu controller unavailable' };
+        }
+        return { ok: true as const };
+      },
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => { removedCount++; return { ok: true as const }; },
+    };
+    const parentCg = {
+      path: join(root, 'cg-f003'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => { mkdirSync(subCg.path, { recursive: true }); return { ok: true as const, value: subCg }; },
+      remove: () => ({ ok: true as const }),
+    };
+
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f003'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      cgroup: parentCg,
+      jobLimits: { memoryBytes: 512 * 1024 * 1024, pids: 64, cpu: { quotaUs: 50_000, periodUs: 100_000 } },
+      proxy: { port: 1, setJobActive: active => { if (active) activeCalls++; } },
+      log: line => logs.push(line),
+      spawn: (() => {
+        spawns++;
+        return {
+          pid: 2222,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    await expect(runner.run('return 1;', 5_000)).rejects.toThrow(/Cannot set per-job cgroup limits \(fail-closed\): pids\.max EACCES/);
+    expect(spawns).toBe(0);
+    expect(activeCalls).toBe(0);
+    expect(removedCount).toBe(1);
+
+    failRequired = false;
+    const res = await runner.run('return 2;', 5_000);
+    expect(res.exitCode).toBe(0);
+    expect(spawns).toBe(1);
+    expect(activeCalls).toBe(1);
+    expect(logs.some(l => l.includes('cgroup cpu setLimits failed'))).toBe(true);
+  });
 });

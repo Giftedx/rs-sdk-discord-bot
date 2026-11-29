@@ -176,6 +176,7 @@ try {
   writeFileSync(join(RAW, `proof-${mode}.json`), `${line}\n`);
   if (results.gateway === 0) log('FAILED the child got no sdk_action_result from the gateway');
   exitCode = childExitCode === 0 && tapFrames > 0 && results.gateway > 0 ? 0 : 1;
+  await tab.logout().catch(() => false);
 } catch (error) {
   log(`failed: ${redact(error instanceof Error ? error.message : String(error))}`);
   exitCode = 1;

@@ -122,9 +122,11 @@ fi
 
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ -z "$last" ]; then
+  mkdir -p "$(dirname "$STATE_FILE")"
   log "first check of $shown: sha256 $hash"
   echo "$now $hash" >>"$STATE_FILE"
 elif [ "$hash" != "$last" ]; then
+  mkdir -p "$(dirname "$STATE_FILE")" "$(dirname "$FLAG_FILE")" "$(dirname "$RESTART_FILE")"
   log "REVISION CHANGED: $shown sha256 $last -> $hash"
   echo "$now $hash" >>"$STATE_FILE"
   echo "$now $last $hash" >"$FLAG_FILE"

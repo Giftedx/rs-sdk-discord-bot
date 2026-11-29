@@ -10,7 +10,7 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import { hasVisible, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, hasVisible, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { STOP_BTN_PREFIX } from './executor';
@@ -27,7 +27,7 @@ const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 256;
-const DESTRUCTIVE_RE = /\b(?:drop|destroy|high\s*alch|low\s*alch|alch|sell\s+all|empty|clear|wilderness|wildy|stake|reset|delete)\b/i;
+const DESTRUCTIVE_RE = /\b(?:drop|discard|throw\s+away|give\s+away|destroy|high\s*alch|low\s*alch|alch|sell\s+(?:my|all|everything|gear|items)|empty|clear|wilderness|wildy|stake|reset|delete)\b/i;
 
 /** The longest instruction text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
@@ -35,13 +35,20 @@ export const DEFAULT_MAX_QUEUED_PER_USER = 2;
 
 export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_limit' };
 
+export interface AdmissionCheck {
+  (userId: string, text: string, waiting: number, userWaiting?: number, opts?: { commit?: boolean }): AdmitResult;
+  check(userId: string, text: string, waiting: number, userWaiting?: number): AdmitResult;
+  commit(userId: string): void;
+}
+
 /** Checks a new instruction against length, cooldown, queue cap, and per-user queue limit. */
-export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number; maxPerUser?: number }) {
+export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number; maxPerUser?: number }): AdmissionCheck {
   const now = opts.now ?? Date.now;
   const maxTracked = opts.maxTrackedUsers ?? 4_096;
   const maxPerUser = opts.maxPerUser ?? DEFAULT_MAX_QUEUED_PER_USER;
   const lastByUser = new Map<string, number>();
-  return (userId: string, text: string, waiting: number, userWaiting = 0): AdmitResult => {
+
+  function check(userId: string, text: string, waiting: number, userWaiting = 0): AdmitResult {
     const t = text.trim();
     if (t === '') return { ok: false, reason: 'empty' };
     if (t.length > MAX_INSTRUCTION_CHARS) return { ok: false, reason: 'too_long' };
@@ -50,6 +57,11 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
     if (last !== undefined && ts - last < opts.userCooldownMs) return { ok: false, reason: 'cooldown' };
     if (waiting >= opts.max) return { ok: false, reason: 'full' };
     if (userWaiting >= maxPerUser) return { ok: false, reason: 'user_limit' };
+    return { ok: true, text: t };
+  }
+
+  function commit(userId: string): void {
+    const ts = now();
     // Prune expired cooldown entries once the map grows so unique callers cannot accumulate forever.
     if (lastByUser.size >= 256) {
       const cutoff = ts - opts.userCooldownMs;
@@ -60,8 +72,16 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
     lastByUser.delete(userId);
     lastByUser.set(userId, ts);
     while (lastByUser.size > maxTracked) lastByUser.delete(lastByUser.keys().next().value as string);
-    return { ok: true, text: t };
-  };
+  }
+
+  const fn = ((userId: string, text: string, waiting: number, userWaiting = 0, callOpts?: { commit?: boolean }): AdmitResult => {
+    const res = check(userId, text, waiting, userWaiting);
+    if (res.ok && callOpts?.commit !== false) commit(userId);
+    return res;
+  }) as AdmissionCheck;
+  fn.check = check;
+  fn.commit = commit;
+  return fn;
 }
 
 export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], string> = {
@@ -269,7 +289,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const paused = db.isPaused(guildCfg.name);
     const current = ctx.current;
     const goal = ctx.getGoal();
-    const capLine = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+    const capLine = (s: string, n: number) => capCodePoints(s, n);
     const nowText = capLine(clean(current ? current.row.text : 'nothing'), 180);
     const goalText = goal ? ` (goal: ${capLine(clean(goal), 120)})` : '';
     const pausedText = paused ? ' [PAUSED]' : '';
@@ -346,6 +366,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
+    admit.commit(userId);
     const id = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
     if (messageId) db.setMessageId(id, messageId);
     void ctx.card?.update();
@@ -441,7 +462,7 @@ export function createGuildRouter(ctx: GuildContext) {
     for (const w of waiting) {
       if (rowButtons.length >= 5) break;
       if (!operator && w.userId !== userId) continue;
-      const label = `Cancel: ${clean(w.text).replace(/\s+/g, ' ').slice(0, 60)}`;
+      const label = `Cancel: ${capCodePoints(clean(w.text).replace(/\s+/g, ' '), 60)}`;
       rowButtons.push(
         new ButtonBuilder()
           .setCustomId(`${CANCEL_BTN_PREFIX}${w.id}`)
@@ -584,7 +605,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    const ok = admit(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
+    const ok = admit.check(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
     if (!ok.ok) {
       await reply(ADMIT_TEXT[ok.reason]);
       return;
@@ -741,11 +762,12 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       pendingConfirms.delete(token);
       const clearConfirmButtons = async (content: string) => {
+        const opts = { content, allowedMentions: { parse: [] as [] } };
         if (typeof interaction.update === 'function') {
-          await interaction.update({ content, components: [] }).catch(() =>
-            interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
+          await interaction.update({ ...opts, components: [] }).catch(() =>
+            interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {}));
         } else {
-          await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
+          await interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {});
         }
       };
       if (!isConfirm) {
@@ -756,16 +778,13 @@ export function createGuildRouter(ctx: GuildContext) {
         await clearConfirmButtons('My monthly spend cap is reached, so I cannot take new requests until it resets.');
         return;
       }
-      if (db.countWaiting(guildCfg.name) >= cfg.queueMax) {
-        await clearConfirmButtons(ADMIT_TEXT.full);
+      const ok = admit.check(pending.userId, pending.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, pending.userId));
+      if (!ok.ok) {
+        await clearConfirmButtons(ADMIT_TEXT[ok.reason]);
         return;
       }
-      if (db.countWaitingByUser(guildCfg.name, pending.userId) >= DEFAULT_MAX_QUEUED_PER_USER) {
-        await clearConfirmButtons(ADMIT_TEXT.user_limit);
-        return;
-      }
-      enqueueAndRun(pending.author, pending.text, pending.userId, pending.messageId);
-      await clearConfirmButtons(clean(`Confirmed and queued: ${pending.text}`));
+      enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId);
+      await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
     }
   }
 
@@ -806,9 +825,9 @@ export function createGuildRouter(ctx: GuildContext) {
         if (raw === null || raw.trim() === '') {
           const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
           const text = waiting.length > 0
-            ? waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n').slice(0, 1800)
+            ? capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800)
             : 'Queue is empty.';
-          await interaction.reply({ content: text, flags: MessageFlags.Ephemeral }).catch(() => {});
+          await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
           return;
         }
         if (budget.overCap()) {
@@ -816,18 +835,18 @@ export function createGuildRouter(ctx: GuildContext) {
           return;
         }
         const uid = userId ?? 'anon';
-        const ok = admit(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
+        const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
         if (!ok.ok) {
           await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
         const confirmPrompt = createDestructiveConfirm({ userId: uid, author, text: ok.text });
         if (confirmPrompt) {
-          await interaction.reply({ ...confirmPrompt, flags: MessageFlags.Ephemeral }).catch(() => {});
+          await interaction.reply({ ...confirmPrompt, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
           return;
         }
         const id = enqueueAndRun(author, ok.text, uid);
-        await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral }).catch(() => {});
+        await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
       case 'cancel': {

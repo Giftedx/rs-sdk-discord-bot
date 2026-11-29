@@ -138,6 +138,27 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(egressWatchExec).toContain('rsgame-egress.service');
   expect(egressWatchExec).toContain('systemctl reload');
   expect(egressWatchExec).not.toMatch(/\b(try-)?restart\b/);
+  for (const want of [
+    'NoNewPrivileges=yes',
+    'PrivateTmp=yes',
+    'PrivateNetwork=yes',
+    'PrivateDevices=yes',
+    'ProtectSystem=strict',
+    'ProtectHome=yes',
+    'ProtectKernelTunables=yes',
+    'ProtectKernelModules=yes',
+    'ProtectKernelLogs=yes',
+    'ProtectControlGroups=yes',
+    'ProtectClock=yes',
+    'ProtectHostname=yes',
+    'RestrictRealtime=yes',
+    'RestrictNamespaces=yes',
+    'RestrictSUIDSGID=yes',
+    'LockPersonality=yes',
+    'SystemCallArchitectures=native',
+    'RestrictAddressFamilies=AF_UNIX',
+  ])
+    expect(egressWatchLines).toContain(want);
   const egressWatchTimerLines = lines(read('../../deploy/systemd/rsbox-egress-watch.timer'));
   expect(egressWatchTimerLines).toContain('[Timer]');
 
@@ -179,6 +200,7 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'ProtectHostname=yes',
     'RestrictRealtime=yes',
     'RestrictNamespaces=yes',
+    'RestrictSUIDSGID=yes',
     'LockPersonality=yes',
     'SystemCallArchitectures=native',
   ])
@@ -188,6 +210,7 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(restoreTestLines).toContain('OnFailure=rs-alert@%n.service');
   expect(restoreTestLines).toContain('ExecStart=/usr/local/sbin/rs-server-restore-test');
   expect(restoreTestLines).toContain('ProtectSystem=strict');
+  expect(restoreTestLines).toContain('RestrictSUIDSGID=yes');
   const restoreTimerLines = lines(read('../../deploy/systemd/rs-restore-test.timer'));
   expect(restoreTimerLines).toContain('OnCalendar=weekly');
 
@@ -198,8 +221,12 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(boxdSocketLines).toContain('DirectoryMode=0755');
 
   const boxdSvcLines = lines(read('../../deploy/systemd/rs-boxd.service'));
+  expect(boxdSvcLines).toContain('StartLimitIntervalSec=600');
+  expect(boxdSvcLines).toContain('StartLimitBurst=3');
   expect(boxdSvcLines).toContain('Delegate=yes');
   expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
+  expect(boxdSvcLines).toContain('CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL');
+  expect(boxdSvcLines).toContain('RestrictSUIDSGID=yes');
   expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
   expect(boxdSvcLines).toContain('RuntimeDirectoryMode=0755');
   expect(boxdSvcLines).toContain('RuntimeDirectoryPreserve=yes');
@@ -213,13 +240,23 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   const boxdDropInLines = lines(read('../../deploy/systemd/rs-discord-bot-boxd.conf'));
   for (const want of [
     'NoNewPrivileges=yes',
+    'CapabilityBoundingSet=',
     'RestrictNamespaces=yes',
     'PrivateDevices=yes',
+    'ProtectKernelTunables=yes',
+    'ProtectKernelModules=yes',
+    'ProtectKernelLogs=yes',
+    'ProtectClock=yes',
+    'ProtectHostname=yes',
+    'RestrictRealtime=yes',
     'LockPersonality=yes',
     'RestrictSUIDSGID=yes',
+    'SystemCallArchitectures=native',
+    'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
     'Environment=BOXD_SOCKET=/run/rs-boxd/boxd.sock',
   ])
     expect(boxdDropInLines).toContain(want);
+  expect(boxdDropInLines.some((x) => x.startsWith('ProtectControlGroups='))).toBe(false);
 
   const gamelinkTplLines = lines(read('../../deploy/systemd/rs-gamelink@.service'));
   for (const want of [
@@ -306,6 +343,29 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
     expect(splitRun.exitCode).toBe(0);
     expect(splitRun.stdout.toString()).toContain('https://split.example.org/bot');
     expect(existsSync(p('custom-data/revision.txt'))).toBe(true);
+
+    // Creates missing DATA_DIR / parent directories on demand before writing state, flag, and restart files.
+    const missingDataEnv = {
+      ...process.env, CURL: p('curl'),
+      APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+      RS_BOT_PAGE_URL: 'https://game.example.org/bot',
+      DATA_DIR: 'missing-data/nested',
+    };
+    const firstMissing = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: { ...missingDataEnv, PAGE_TEXT: 'v1', CLIENT_JS: '' },
+    });
+    expect(firstMissing.exitCode).toBe(0);
+    expect(existsSync(p('missing-data/nested/revision.txt'))).toBe(true);
+    const secondMissing = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: {
+        ...missingDataEnv, PAGE_TEXT: 'v2', CLIENT_JS: '',
+        FLAG_FILE: p('missing-flag-dir/revision-changed'),
+        RESTART_FILE: p('missing-restart-dir/revision-restart'),
+      },
+    });
+    expect(secondMissing.exitCode).toBe(0);
+    expect(existsSync(p('missing-flag-dir/revision-changed'))).toBe(true);
+    expect(existsSync(p('missing-restart-dir/revision-restart'))).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

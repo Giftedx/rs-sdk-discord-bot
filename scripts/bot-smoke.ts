@@ -142,7 +142,7 @@ try {
     maxTurns: 10, maxInstructionUsd: 1, onProgress: line => log(`progress: ${line}`),
   };
   const result = await runInstruction(deps, 'chop a tree', 'smoke', shutdownAc.signal);
-  writeFileSync(join(RAW, 'bot-smoke-tool-results.json'), JSON.stringify(toolResults, null, 2));
+  writeFileSync(join(RAW, 'bot-smoke-tool-results.json'), redact(JSON.stringify(toolResults, null, 2)));
   if (result.lastFrame) writeFileSync(join(RAW, 'bot-smoke.png'), result.lastFrame);
 
   frames.stop();

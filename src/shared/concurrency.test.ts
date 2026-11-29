@@ -24,21 +24,21 @@ describe('createKeyedLock', () => {
     expect(order).toEqual(['a start', 'c', 'a end', 'b']);
   });
 
-  test('a failed holder releases the key and an abort preserves waiter ordering', async () => {
+  test('a failed holder releases the key and an abort rejects without calling fn while preserving waiter ordering', async () => {
     const withLock = createKeyedLock();
     let open!: () => void;
     const gate = new Promise<void>(r => { open = r; });
     const order: string[] = [];
     const first = withLock('w', async () => { await gate; order.push('first'); });
     const ac = new AbortController();
-    const waiting = withLock('w', async () => { order.push(ac.signal.aborted ? 'aborted' : 'ran'); }, ac.signal);
+    const waiting = withLock('w', async () => { order.push('ran'); }, ac.signal);
     const third = withLock('w', async () => { order.push('third'); });
     ac.abort();
-    await waiting;
-    expect(order).toEqual(['aborted']);
+    await expect(waiting).rejects.toThrow(/aborted/i);
+    expect(order).toEqual([]);
     open();
     await Promise.all([first, third]);
-    expect(order).toEqual(['aborted', 'first', 'third']);
+    expect(order).toEqual(['first', 'third']);
     await expect(withLock('k', async () => { throw new Error('x'); })).rejects.toThrow('x');
     expect(await withLock('k', async () => 7)).toBe(7);
   });
@@ -52,14 +52,45 @@ describe('createKeyedLock', () => {
     const ac = new AbortController();
     const waiting = withLock('w', async () => { order.push('aborted'); }, ac.signal);
     ac.abort();
-    await waiting;
+    await expect(waiting).rejects.toThrow(/aborted/i);
     const late = withLock('w', async () => { order.push('late'); });
     await Promise.resolve();
     await Promise.resolve();
-    expect(order).toEqual(['aborted']);
+    expect(order).toEqual([]);
     open();
     await Promise.all([holder, late]);
-    expect(order).toEqual(['aborted', 'holder end', 'late']);
+    expect(order).toEqual(['holder end', 'late']);
+  });
+
+  test('F-005: pre-aborted signal rejects immediately without calling fn or blocking subsequent callers, and preserves Error reason', async () => {
+    const withLock = createKeyedLock();
+    let called = false;
+
+    const acDefault = new AbortController();
+    acDefault.abort('stop');
+    const errDefault = await withLock('pre', async () => { called = true; }, acDefault.signal).catch(e => e);
+    expect(errDefault).toBeInstanceOf(DOMException);
+    expect((errDefault as DOMException).name).toBe('AbortError');
+    expect(called).toBe(false);
+
+    const customErr = new Error('custom abort');
+    const acCustom = new AbortController();
+    acCustom.abort(customErr);
+    await expect(withLock('pre', async () => { called = true; }, acCustom.signal)).rejects.toBe(customErr);
+    expect(called).toBe(false);
+
+    // Waiting abort with Error reason also preserves the Error instance.
+    let release!: () => void;
+    const hold = withLock('pre', () => new Promise<void>(r => { release = r; }));
+    const acWait = new AbortController();
+    const waitErr = new Error('wait aborted');
+    const waiter = withLock('pre', async () => { called = true; }, acWait.signal);
+    acWait.abort(waitErr);
+    await expect(waiter).rejects.toBe(waitErr);
+    expect(called).toBe(false);
+    release();
+    await hold;
+    expect(await withLock('pre', async () => 'ok')).toBe('ok');
   });
 });
 

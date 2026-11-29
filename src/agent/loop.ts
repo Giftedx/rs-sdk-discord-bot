@@ -952,10 +952,27 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
       return done('The conversation exceeded the model context window. Please start a new instruction or reduce task scope.', 'error');
     }
 
-    // Append the content unchanged: thinking blocks must go back as they came.
-    messages.push({ role: 'assistant', content: response.content as unknown as Extract<MessageParam, { role: 'assistant' }>['content'] });
+    let lastFallbackIdx = -1;
+    for (let i = response.content.length - 1; i >= 0; i--) {
+      if (response.content[i]!.type === 'fallback') {
+        lastFallbackIdx = i;
+        break;
+      }
+    }
+    const assistantContent = lastFallbackIdx === -1
+      ? response.content
+      : response.content.filter((b, i) => {
+          if (i >= lastFallbackIdx) return true;
+          if (b.type === 'tool_use') return false;
+          if (b.type === 'text' && b.text.trim() === '') return false;
+          return true;
+        });
 
-    const uses = response.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
+    // Append the content (thinking and fallback boundary blocks stay in position; pre-fallback tool_use/empty text omitted).
+    messages.push({ role: 'assistant', content: assistantContent as unknown as Extract<MessageParam, { role: 'assistant' }>['content'] });
+
+    const uses = (lastFallbackIdx === -1 ? response.content : response.content.slice(lastFallbackIdx + 1))
+      .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (uses.length === 0) {
       if (response.stop_reason === 'pause_turn') continue;
       const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n').trim();

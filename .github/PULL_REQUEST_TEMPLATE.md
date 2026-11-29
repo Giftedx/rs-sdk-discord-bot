@@ -1,11 +1,11 @@
 ## Summary
 
-<!-- Say what changed and why. Use the terms in docs/design.md#2-terms. -->
+<!-- Say what changed and why. Use the terms in [GLOSSARY.md](../GLOSSARY.md). -->
 <!-- Fixes # (or Closes #) if this addresses an issue. -->
 
 ## Checks run
 
-- [ ] `bun run check` (`tsc --noEmit` and `bun test`) passed (if `src/gamelink/game-tab.ts` changed, state that the full `bun test` ran locally)
+- [ ] `bun run check` (`tsc --noEmit`, `bun run lint:boundaries`, and `bun test`) passed (if `src/gamelink/game-tab.ts` changed, state that the full `bun test` ran locally)
 - [ ] `shellcheck scripts/*.sh` passed (if any shell script changed)
 - [ ] `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` passed (if `scripts/backup-pull.ps1` changed)
 - [ ] `systemd-analyze verify` passed (if any file under `deploy/systemd/` changed)

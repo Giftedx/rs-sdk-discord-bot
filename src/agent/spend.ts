@@ -9,6 +9,7 @@ const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
   'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01 },
   'claude-fable-5-2': { in: 8, out: 40, cacheRead: 0.2 },
   'claude-opus-4-6': { in: 5, out: 25, cacheRead: 0.5 },
+  // Deprecated in Anthropic SDK 1.13.0 (EOL 2027-01-22); retained for explicit overrides and historical rows.
   'claude-opus-4-5': { in: 5, out: 25, cacheRead: 0.5 },
   'claude-opus-4-1': { in: 15, out: 75, cacheRead: 1.5 },
   'claude-opus-4': { in: 15, out: 75, cacheRead: 1.5 },

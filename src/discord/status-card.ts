@@ -155,6 +155,7 @@ export function renderCard(
   if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
 
   const buttons: CardButton[] = [{ id: STATUS_ID, label: 'Status' }];
+  const seenIds = new Set<string>();
   for (const b of v.buttons ?? []) {
     if (buttons.length >= MAX_CARD_BUTTONS) break;
     const label = cap(b.label, 80);
@@ -163,6 +164,8 @@ export function renderCard(
       buttons[0] = { id: STATUS_ID, label, ...(b.danger ? { danger: true } : {}) };
       continue;
     }
+    if (seenIds.has(b.id)) continue;
+    seenIds.add(b.id);
     buttons.push(b.url ? { id: b.id, label, url: b.url } : { id: b.id, label, ...(b.danger ? { danger: true } : {}) });
   }
 

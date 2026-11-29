@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Pointer } from 'bun:ffi';
-import { AF_UNIX, encodeSockaddrUn, sdNotify, SOCK_CLOEXEC, SOCK_DGRAM, SUN_PATH_MAX, type LibcNotifySymbols } from './sd-notify';
+import { AF_UNIX, encodeSockaddrUn, sdNotify, SOCK_CLOEXEC, SOCK_DGRAM, startWatchdog, SUN_PATH_MAX, type LibcNotifySymbols } from './sd-notify';
 
 describe('sd-notify', () => {
   test('sdNotify is a safe no-op when NOTIFY_SOCKET is unset or invalid', () => {
@@ -138,5 +138,78 @@ describe('sd-notify', () => {
     // Ensure Pointer type import stays used for strict TS checks.
     const _unused: Pointer | null = null;
     expect(_unused).toBeNull();
+  });
+
+  test('startWatchdog returns null when NOTIFY_SOCKET or WATCHDOG_USEC is missing/invalid', () => {
+    expect(startWatchdog({ env: {} })).toBeNull();
+    expect(startWatchdog({ env: { NOTIFY_SOCKET: '/run/systemd/notify' } })).toBeNull();
+    expect(startWatchdog({ env: { NOTIFY_SOCKET: 'relative.sock', WATCHDOG_USEC: '5000000' } })).toBeNull();
+    for (const badUsec of ['', '0', '-1000', 'NaN', 'Infinity']) {
+      expect(startWatchdog({ env: { NOTIFY_SOCKET: '/run/systemd/notify', WATCHDOG_USEC: badUsec } })).toBeNull();
+    }
+  });
+
+  test('F-016: startWatchdog enforces 1_000 ms floor when WATCHDOG_USEC < 2_000_000 and gates on onTick', () => {
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+    const scheduled: Array<{ fn: () => void; ms: number; unrefCalled: boolean; cleared: boolean }> = [];
+    let nextId = 1;
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      const entry = { fn, ms: ms ?? 0, unrefCalled: false, cleared: false };
+      scheduled.push(entry);
+      const id = nextId++;
+      return {
+        id,
+        unref() { entry.unrefCalled = true; },
+      } as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((handle: unknown) => {
+      const idx = (handle as { id?: number } | null)?.id;
+      if (typeof idx === 'number' && scheduled[idx - 1]) scheduled[idx - 1]!.cleared = true;
+    }) as typeof clearInterval;
+
+    try {
+      const sent: Array<[string, string]> = [];
+      let allowTick = false;
+      const w1 = startWatchdog({
+        env: { NOTIFY_SOCKET: '/run/systemd/notify', WATCHDOG_USEC: '500000' },
+        send: (sock, state) => { sent.push([sock, state]); return true; },
+        onTick: () => allowTick,
+      });
+      expect(w1).not.toBeNull();
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]!.ms).toBe(1_000);
+      expect(scheduled[0]!.unrefCalled).toBe(true);
+
+      // onTick() === false suppresses WATCHDOG=1
+      scheduled[0]!.fn();
+      expect(sent).toEqual([]);
+
+      // onTick() === true emits WATCHDOG=1
+      allowTick = true;
+      scheduled[0]!.fn();
+      expect(sent).toEqual([['/run/systemd/notify', 'WATCHDOG=1']]);
+
+      w1!.stop();
+      expect(scheduled[0]!.cleared).toBe(true);
+
+      // WATCHDOG_USEC >= 2_000_000 uses half the interval in ms and defaults to sending when onTick omitted
+      const w2 = startWatchdog({
+        env: { NOTIFY_SOCKET: '@abstract.notify', WATCHDOG_USEC: '4500000' },
+        send: (sock, state) => { sent.push([sock, state]); return true; },
+      });
+      expect(w2).not.toBeNull();
+      expect(scheduled[1]!.ms).toBe(2_250);
+      scheduled[1]!.fn();
+      expect(sent).toEqual([
+        ['/run/systemd/notify', 'WATCHDOG=1'],
+        ['@abstract.notify', 'WATCHDOG=1'],
+      ]);
+      w2!.stop();
+      expect(scheduled[1]!.cleared).toBe(true);
+    } finally {
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+    }
   });
 });

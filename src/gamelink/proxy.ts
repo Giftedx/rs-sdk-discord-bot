@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from 'bun';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { ActionPolicy } from './policy';
+import { sanitizeAction, type ActionPolicy } from './policy';
 
 export interface ProxyOptions {
   upstreamUrl: string;              // gateway WebSocket URL (the relay URL of deriveGatewayUrl)
@@ -107,7 +107,7 @@ export function rebuildAction(
     : typeof rawId === 'number' && Number.isFinite(rawId)
       ? String(rawId)
       : synthesizeId();
-  const out: Record<string, unknown> = { type: 'sdk_action', action: msg.action, actionId };
+  const out: Record<string, unknown> = { type: 'sdk_action', action: sanitizeAction(msg.action), actionId };
   if (typeof msg.actionTimeoutMs === 'number' && Number.isFinite(msg.actionTimeoutMs)) {
     out.actionTimeoutMs = Math.min(ACTION_TIMEOUT_MAX_MS, Math.max(ACTION_TIMEOUT_MIN_MS, Math.round(msg.actionTimeoutMs)));
   }

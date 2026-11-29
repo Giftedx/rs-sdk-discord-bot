@@ -80,10 +80,10 @@ test('validates wait.ticks, scan radius, and useInventoryItem.interfaceId bounds
 });
 test('limits total actions per minute and resets after 60 s', () => {
   const p = createActionPolicy({ actionsPerMinute: 3, chatPerMinute: 2 });
-  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 100 }).allow).toBe(true);
-  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 200 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200 }, { jobActive: true, nowMs: 100 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200 }, { jobActive: true, nowMs: 200 }).allow).toBe(true);
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 300 }).allow).toBe(true);
-  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 400 })).toEqual({ allow: false, reason: 'action_rate' });
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200 }, { jobActive: true, nowMs: 400 })).toEqual({ allow: false, reason: 'action_rate' });
   // Denied by action_rate must not burn chat_rate quota.
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 500 })).toEqual({ allow: false, reason: 'action_rate' });
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 60_200 }).allow).toBe(true);
@@ -93,28 +93,33 @@ test('validates optionIndex and locId bounds across action types', () => {
   const p = createActionPolicy();
 
   // Required optionIndex 1..5 (no default in Client.ts)
-  for (const type of ['interactNpc', 'useInventoryItem', 'interactGroundItem']) {
+  const requiredOptionCases: Record<string, Record<string, unknown>> = {
+    interactNpc: { npcIndex: 0 },
+    useInventoryItem: { slot: 0 },
+    interactGroundItem: { x: 3200, z: 3200, itemId: 995 },
+  };
+  for (const [type, base] of Object.entries(requiredOptionCases)) {
     for (let opt = 1; opt <= 5; opt++) {
-      expect(p.check({ type, optionIndex: opt }, on).allow).toBe(true);
+      expect(p.check({ type, ...base, optionIndex: opt }, on).allow).toBe(true);
     }
     for (const bad of [undefined, 0, -1, 6, 1.5, '1', Number.NaN, null]) {
-      expect(p.check({ type, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+      expect(p.check({ type, ...base, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
     }
   }
 
-  // interactLoc requires both optionIndex 1..5 and locId 0..65535
-  expect(p.check({ type: 'interactLoc', locId: 0, optionIndex: 1 }, on).allow).toBe(true);
-  expect(p.check({ type: 'interactLoc', locId: 65535, optionIndex: 5 }, on).allow).toBe(true);
+  // interactLoc requires x, z, optionIndex 1..5, and locId 0..65535
+  expect(p.check({ type: 'interactLoc', x: 3200, z: 3200, locId: 0, optionIndex: 1 }, on).allow).toBe(true);
+  expect(p.check({ type: 'interactLoc', x: 3200, z: 3200, locId: 65535, optionIndex: 5 }, on).allow).toBe(true);
   for (const badOpt of [undefined, 0, -1, 6, 1.5, '1', Number.NaN]) {
-    expect(p.check({ type: 'interactLoc', locId: 100, optionIndex: badOpt }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactLoc', x: 3200, z: 3200, locId: 100, optionIndex: badOpt }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
   for (const badLoc of [undefined, -1, 65536, 1.5, '100', Number.NaN, null]) {
-    expect(p.check({ type: 'interactLoc', locId: badLoc, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
-    expect(p.check({ type: 'useItemOnLoc', locId: badLoc }, on)).toEqual({ allow: false, reason: 'malformed' });
-    expect(p.check({ type: 'spellOnLoc', locId: badLoc }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactLoc', x: 3200, z: 3200, locId: badLoc, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnLoc', itemSlot: 0, x: 3200, z: 3200, locId: badLoc }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnLoc', x: 3200, z: 3200, locId: badLoc, spellComponent: 1152 }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
-  expect(p.check({ type: 'useItemOnLoc', locId: 1234 }, on).allow).toBe(true);
-  expect(p.check({ type: 'spellOnLoc', locId: 1234 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useItemOnLoc', itemSlot: 0, x: 3200, z: 3200, locId: 1234 }, on).allow).toBe(true);
+  expect(p.check({ type: 'spellOnLoc', x: 3200, z: 3200, locId: 1234, spellComponent: 1152 }, on).allow).toBe(true);
 
   // Actions with safe default optionIndex = 1 in Client.ts allow undefined, reject 0/-1/non-int
   expect(p.check({ type: 'clickComponentWithOption', componentId: 100 }, on).allow).toBe(true);
@@ -126,12 +131,15 @@ test('validates optionIndex and locId bounds across action types', () => {
     expect(p.check({ type: 'useEquipmentItem', slot: 0, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 
-  // clickDialogOption defaults to 0 (continue) in Client.ts
+  // clickDialogOption defaults to 0 (continue) in Client.ts and validates optional guard
   expect(p.check({ type: 'clickDialogOption' }, on).allow).toBe(true);
   expect(p.check({ type: 'clickDialogOption', optionIndex: 0 }, on).allow).toBe(true);
-  expect(p.check({ type: 'clickDialogOption', optionIndex: 3 }, on).allow).toBe(true);
+  expect(p.check({ type: 'clickDialogOption', optionIndex: 3, guard: { pageId: 'sess:1', componentId: 4900 } }, on).allow).toBe(true);
   for (const bad of [-1, 1.5, '0', Number.NaN, null]) {
     expect(p.check({ type: 'clickDialogOption', optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  for (const badGuard of [null, 'p1', [], {}, { pageId: '', componentId: 10 }, { pageId: 123, componentId: 10 }, { pageId: 'p1', componentId: -1 }, { pageId: 'p1', componentId: 70000 }, { pageId: 'p1' }]) {
+    expect(p.check({ type: 'clickDialogOption', optionIndex: 1, guard: badGuard }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 });
 
@@ -169,27 +177,33 @@ test('validates amount, count dialog, tab, prayer, walkTo coords, slots, spellCo
   }
 
   expect(p.check({ type: 'walkTo', x: 3200, z: 3200 }, on).allow).toBe(true);
-  for (const bad of [1.5, Number.NaN, Infinity, -Infinity, '3200', null]) {
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200, running: true }, on).allow).toBe(true);
+  for (const bad of [undefined, 1.5, Number.NaN, Infinity, -Infinity, '3200', null]) {
     expect(p.check({ type: 'walkTo', x: bad, z: 3200 }, on)).toEqual({ allow: false, reason: 'malformed' });
     expect(p.check({ type: 'walkTo', x: 3200, z: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
+  for (const badRun of ['true', 1, null]) {
+    expect(p.check({ type: 'walkTo', x: 3200, z: 3200, running: badRun }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
 
   expect(p.check({ type: 'dropItem', slot: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'dropItem', slot: 27 }, on).allow).toBe(true);
   expect(p.check({ type: 'bankWithdraw', slot: 100, amount: 1 }, on).allow).toBe(true);
   expect(p.check({ type: 'useItemOnItem', sourceSlot: 0, targetSlot: 27 }, on).allow).toBe(true);
-  for (const bad of [-1, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
+  for (const bad of [undefined, -1, 28, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
     expect(p.check({ type: 'dropItem', slot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
     expect(p.check({ type: 'useItemOnItem', sourceSlot: bad, targetSlot: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
     expect(p.check({ type: 'useItemOnItem', sourceSlot: 1, targetSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 
-  expect(p.check({ type: 'spellOnNpc', spellComponent: 1152 }, on).allow).toBe(true);
-  expect(p.check({ type: 'spellOnLoc', locId: 100, spellComponent: 1152 }, on).allow).toBe(true);
-  for (const bad of [-1, 65536, 1.5, '1152', Number.NaN, Infinity, null]) {
-    expect(p.check({ type: 'spellOnNpc', spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  expect(p.check({ type: 'spellOnNpc', npcIndex: 0, spellComponent: 1152 }, on).allow).toBe(true);
+  expect(p.check({ type: 'spellOnLoc', x: 3200, z: 3200, locId: 100, spellComponent: 1152 }, on).allow).toBe(true);
+  expect(p.check({ type: 'spellOnGroundItem', x: 3200, z: 3200, itemId: 995, spellComponent: 1152 }, on).allow).toBe(true);
+  for (const bad of [undefined, -1, 65536, 1.5, '1152', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'spellOnNpc', npcIndex: 0, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
     expect(p.check({ type: 'spellOnItem', slot: 0, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
-    expect(p.check({ type: 'spellOnGroundItem', spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
-    expect(p.check({ type: 'spellOnLoc', locId: 100, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnGroundItem', x: 3200, z: 3200, itemId: 995, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnLoc', x: 3200, z: 3200, locId: 100, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 
   expect(p.check({ type: 'searchGE', query: '' }, on).allow).toBe(true);
@@ -198,15 +212,92 @@ test('validates amount, count dialog, tab, prayer, walkTo coords, slots, spellCo
     expect(p.check({ type: 'searchGE', query: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 
-  expect(p.check({ type: 'useItemOnLoc', locId: 100, itemSlot: 0 }, on).allow).toBe(true);
-  expect(p.check({ type: 'useItemOnNpc', itemSlot: 27 }, on).allow).toBe(true);
-  for (const bad of [-1, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
-    expect(p.check({ type: 'useItemOnLoc', locId: 100, itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
-    expect(p.check({ type: 'useItemOnNpc', itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  expect(p.check({ type: 'useItemOnLoc', locId: 100, x: 3200, z: 3200, itemSlot: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useItemOnNpc', npcIndex: 5, itemSlot: 27 }, on).allow).toBe(true);
+  for (const bad of [undefined, -1, 28, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'useItemOnLoc', locId: 100, x: 3200, z: 3200, itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnNpc', npcIndex: 5, itemSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 
   expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'hello' }, on).allow).toBe(true);
   for (const badTarget of [undefined, 123, null, {}]) {
     expect(p.check({ type: 'privateMessage', targetName: badTarget, message: 'hello' }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
+});
+
+test('F-001: enforces mandatory parameters and exact bounds for every allowed action type', () => {
+  const p = createActionPolicy({ actionsPerMinute: 1000 });
+
+  // No-arg allowed actions
+  for (const type of ['none', 'closeShop', 'closeModal', 'acceptCharacterDesign', 'randomizeCharacterDesign']) {
+    expect(p.check({ type }, on).allow).toBe(true);
+    expect(p.check({ type, reason: 'ok' }, on).allow).toBe(true);
+    expect(p.check({ type, reason: 123 }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // NPC index required (0..65535)
+  expect(p.check({ type: 'talkToNpc', npcIndex: 0 }, on).allow).toBe(true);
+  for (const bad of [undefined, -1, 65536, 1.5, '0', null]) {
+    expect(p.check({ type: 'talkToNpc', npcIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactNpc', npcIndex: bad, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnNpc', itemSlot: 0, npcIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnNpc', npcIndex: bad, spellComponent: 1152 }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // Loc/GroundItem x, z, itemId required
+  expect(p.check({ type: 'pickupItem', x: 3200, z: 3200, itemId: 995 }, on).allow).toBe(true);
+  for (const badCoord of [undefined, -1, 65536, 1.5, '3200', null]) {
+    expect(p.check({ type: 'pickupItem', x: badCoord, z: 3200, itemId: 995 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'pickupItem', x: 3200, z: badCoord, itemId: 995 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactLoc', x: badCoord, z: 3200, locId: 100, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnLoc', itemSlot: 0, x: 3200, z: badCoord, locId: 100 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnGroundItem', x: badCoord, z: 3200, itemId: 995, spellComponent: 1152 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnLoc', x: 3200, z: badCoord, locId: 100, spellComponent: 1152 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactGroundItem', x: badCoord, z: 3200, itemId: 995, optionIndex: 3 }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  for (const badId of [undefined, -1, 65536, 1.5, '995', null]) {
+    expect(p.check({ type: 'pickupItem', x: 3200, z: 3200, itemId: badId }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnGroundItem', x: 3200, z: 3200, itemId: badId, spellComponent: 1152 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'interactGroundItem', x: 3200, z: 3200, itemId: badId, optionIndex: 3 }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // Backpack 0..27 vs equipment 0..13 vs foreign interfaceId slot
+  for (const badSlot of [undefined, -1, 28, 1.5, '0', null]) {
+    expect(p.check({ type: 'useInventoryItem', slot: badSlot, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnItem', slot: badSlot, spellComponent: 1162 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'bankDeposit', slot: badSlot, amount: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  expect(p.check({ type: 'useInventoryItem', slot: 40, optionIndex: 1, interfaceId: 5382 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useEquipmentItem', slot: 13 }, on).allow).toBe(true);
+  for (const badEquip of [undefined, -1, 14, 1.5, '0', null]) {
+    expect(p.check({ type: 'useEquipmentItem', slot: badEquip }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // Shop buy/sell: slot (uint16) + amount (1..0x7fffffff)
+  for (const type of ['shopBuy', 'shopSell']) {
+    expect(p.check({ type, slot: 0, amount: 1 }, on).allow).toBe(true);
+    expect(p.check({ type, slot: 39, amount: 0x7fffffff }, on).allow).toBe(true);
+    for (const badAmt of [undefined, -1, 0, 0x80000000, 1.5, '5', null]) {
+      expect(p.check({ type, slot: 0, amount: badAmt }, on)).toEqual({ allow: false, reason: 'malformed' });
+    }
+    for (const badSlot of [undefined, -1, 65536, 1.5, '0', null]) {
+      expect(p.check({ type, slot: badSlot, amount: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    }
+  }
+
+  // setCombatStyle 0..3 & setSpecialAttack boolean
+  for (let style = 0; style <= 3; style++) {
+    expect(p.check({ type: 'setCombatStyle', style }, on).allow).toBe(true);
+  }
+  for (const badStyle of [undefined, -1, 4, 1.5, '0', null]) {
+    expect(p.check({ type: 'setCombatStyle', style: badStyle }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  expect(p.check({ type: 'setSpecialAttack', on: true }, on).allow).toBe(true);
+  expect(p.check({ type: 'setSpecialAttack', on: false }, on).allow).toBe(true);
+  for (const badOn of [undefined, 1, 0, 'true', null]) {
+    expect(p.check({ type: 'setSpecialAttack', on: badOn }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // Non-object / array inputs rejected
+  expect(p.check([], on)).toEqual({ allow: false, reason: 'malformed' });
 });

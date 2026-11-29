@@ -20,6 +20,7 @@ The maintainer works on this project in spare time. There is no promised respons
 
 - A path that leaks the game password to the box, a log, a command line or an error message.
 - An action that passes the proxy against the action policy.
+- A flaw in `gamelink` Unix socket authentication or bearer-token separation, or in `rs-boxd` path containment, environment allowlisting, or `BOX_USER` isolation.
 - A step of `scripts/server-bootstrap.sh` in which root reads a program, a policy or a path that the service user can write.
 - A flaw in the handling of the Chrome download or the AppArmor profile, beyond the residual risk in `docs/security.md`.
 

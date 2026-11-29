@@ -190,7 +190,7 @@ install_app() {
 # from the official Chrome for Testing storage, which must match CHROME_ZIP_SHA256.
 #
 # CHROME_VERSION is the Chrome that the pinned puppeteer uses (PUPPETEER_REVISIONS.chrome in
-# node_modules/puppeteer-core/lib/esm/puppeteer/revisions.js); src/deploy/bootstrap.test.ts
+# node_modules/puppeteer-core/lib/puppeteer/revisions.js / puppeteer-core/internal/revisions.js); src/deploy/bootstrap.test.ts
 # checks that the two agree. Chrome for Testing publishes no SHA-256 for its archives. The value
 # below is trust on first use: it is the SHA-256 of one download, whose MD5 matched the
 # x-goog-hash header of the storage object. Verify it yourself with the procedure below
@@ -392,7 +392,7 @@ create_account_env() {
     echo "the account name must match ^[a-z0-9]{1,12}\$" >&2
     exit 1
   fi
-  if [ -e "$file" ]; then
+  if [ -e "$file" ] || [ -L "$file" ]; then
     echo "refusing to overwrite $file: the account exists already" >&2
     exit 1
   fi

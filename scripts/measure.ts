@@ -386,6 +386,7 @@ try {
   console.log(`samples: ${SAMPLES} x ${WINDOW_MS / 1000} s per scenario after ${SETTLE_MS / 1000} s settle; 'all' includes this process (proxy host)`);
   console.log(`written: ${outPath}`);
   exitCode = results.every(r => r.inGameAtEnd && r.pssMbMean > 0 && r.cpuPercentMean > 0) ? 0 : 1;
+  await tab.logout().catch(() => false);
 } catch (error) {
   log(`failed: ${error instanceof Error ? redact(error.message) : 'unknown error'}`);
   exitCode = 1;

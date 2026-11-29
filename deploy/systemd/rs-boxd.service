@@ -6,6 +6,9 @@ Description=rs-sdk box job launcher daemon
 Requires=rs-boxd.socket rsbox-egress.service
 After=rs-boxd.socket rsbox-egress.service
 OnFailure=rs-alert@%n.service
+# A crash loop stops after 3 failed starts in 10 minutes, instead of going on for ever.
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -30,6 +33,7 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=/run/rs-boxd
 InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink -/opt/rs-discord-bot/secrets -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -37,6 +41,7 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
+RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

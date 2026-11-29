@@ -4,15 +4,17 @@ import { isPng } from './schema';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
-function fakeFetch(handler: (url: string) => { ok?: boolean; type?: string; body?: Uint8Array } | Error) {
+function fakeFetch(handler: (url: string) => { ok?: boolean; status?: number; type?: string; body?: Uint8Array } | Error) {
   const calls: string[] = [];
   const fn: FetchLike = async url => {
     calls.push(url);
     const r = handler(url);
     if (r instanceof Error) throw r;
     const body = r.body ?? PNG;
+    const ok = r.ok ?? true;
     return {
-      ok: r.ok ?? true,
+      ok,
+      status: r.status ?? (ok ? 200 : 404),
       headers: { get: (n: string) => (n === 'content-type' ? (r.type ?? 'image/png') : null) },
       arrayBuffer: async () => body.slice().buffer,
     };
@@ -249,5 +251,71 @@ describe('IconCache', () => {
     const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
     expect(await c.get(1)).toStartWith('data:image/png;base64,');
     expect(await c.get(2)).toStartWith('data:image/png;base64,');
+  });
+
+  test('F-015: 8 HTTP 404 items in first wave do not short-circuit remaining waves; 9th 200 icon succeeds', async () => {
+    const f = fakeFetch((url) => (url.includes('/9.png') ? {} : { ok: false, status: 404 }));
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
+    const out = await c.getMany([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(f.calls).toHaveLength(9);
+    expect(Object.keys(out)).toEqual(['9']);
+    expect(out['9']).toStartWith('data:image/png;base64,');
+  });
+
+  test('F-015: 8 HTTP 5xx items in first wave short-circuits remaining waves', async () => {
+    const f = fakeFetch(() => ({ ok: false, status: 503 }));
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
+    const out = await c.getMany([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(f.calls).toHaveLength(8);
+    expect(out).toEqual({});
+  });
+
+  test('F-015: null response body still enforces maxBytes and respects signal abort', async () => {
+    let calls = 0;
+    const big = new Uint8Array(70_000);
+    big.set(PNG);
+    const fn: FetchLike = async (url) => {
+      calls++;
+      if (url.includes('/1.png')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+          body: null,
+          arrayBuffer: async () => big.slice().buffer,
+        };
+      }
+      if (url.includes('/2.png')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: n => (n === 'content-type' ? 'image/png' : n === 'content-length' ? '999999' : null) },
+          body: null,
+          arrayBuffer: async () => { throw new Error('should not buffer oversized content-length'); },
+        };
+      }
+      if (calls === 3) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+          body: null,
+          arrayBuffer: () => new Promise<ArrayBuffer>(() => {}), // stalls indefinitely
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+        body: null,
+        arrayBuffer: async () => PNG.slice().buffer,
+      };
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn, timeoutMs: 3_000 });
+    expect(await c.get(1)).toBeNull();
+    expect(await c.get(2)).toBeNull();
+    expect(await c.getMany([3], { budgetMs: 25 })).toEqual({});
+    // Stalled null-body fetch aborted by budgetMs did not poison failedAt.
+    expect(await c.get(3)).toStartWith('data:image/png;base64,');
   });
 });

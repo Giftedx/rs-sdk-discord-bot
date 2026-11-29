@@ -24,26 +24,200 @@ export interface ActionPolicy { check(action: unknown, ctx: PolicyContext): Verd
 export const LOGOUT_COMPONENT = 2458;
 // Wire p2 / LocType.idx g2 bound (LocType.numDefinitions is loaded dynamically from the game server).
 export const MAX_LOC_ID = 0xffff;
-const COMPONENT_TYPES: ReadonlySet<string> = new Set(['clickComponent', 'clickComponentWithOption']);
-const SCAN_TYPES: ReadonlySet<string> = new Set(['scanNearbyLocs', 'scanGroundItems']);
-// Actions whose Client.ts handler requires optionIndex in 1..5 with no default.
-const OPTION_REQUIRED_TYPES: ReadonlySet<string> = new Set(['interactNpc', 'interactLoc', 'useInventoryItem', 'interactGroundItem']);
-// Actions whose Client.ts handler defaults optionIndex = 1 (clickInterfaceIop / clickEquipmentSlot).
-const OPTION_OPTIONAL_TYPES: ReadonlySet<string> = new Set(['clickComponentWithOption', 'useEquipmentItem']);
-const LOC_TYPES: ReadonlySet<string> = new Set(['interactLoc', 'useItemOnLoc', 'spellOnLoc']);
-const SPELL_TYPES: ReadonlySet<string> = new Set(['spellOnNpc', 'spellOnItem', 'spellOnGroundItem', 'spellOnLoc']);
-const BANK_TYPES: ReadonlySet<string> = new Set(['bankDeposit', 'bankWithdraw']);
+const INVENTORY_INTERFACE_ID = 3214;
+const MAX_DIALOG_PAGE_ID_LEN = 256;
+
+const ACTION_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  none: ['reason'],
+  wait: ['ticks', 'reason'],
+  walkTo: ['x', 'z', 'running', 'reason'],
+  talkToNpc: ['npcIndex', 'reason'],
+  interactNpc: ['npcIndex', 'optionIndex', 'reason'],
+  interactLoc: ['x', 'z', 'locId', 'optionIndex', 'reason'],
+  useInventoryItem: ['slot', 'optionIndex', 'interfaceId', 'reason'],
+  dropItem: ['slot', 'reason'],
+  pickupItem: ['x', 'z', 'itemId', 'reason'],
+  clickDialogOption: ['optionIndex', 'guard', 'reason'],
+  searchGE: ['query', 'reason'],
+  clickComponent: ['componentId', 'reason'],
+  clickComponentWithOption: ['componentId', 'optionIndex', 'slot', 'reason'],
+  useItemOnItem: ['sourceSlot', 'targetSlot', 'reason'],
+  useItemOnLoc: ['itemSlot', 'x', 'z', 'locId', 'reason'],
+  useItemOnNpc: ['itemSlot', 'npcIndex', 'reason'],
+  useEquipmentItem: ['slot', 'optionIndex', 'reason'],
+  shopBuy: ['slot', 'amount', 'reason'],
+  shopSell: ['slot', 'amount', 'reason'],
+  closeShop: ['reason'],
+  closeModal: ['reason'],
+  setCombatStyle: ['style', 'reason'],
+  setSpecialAttack: ['on', 'reason'],
+  spellOnNpc: ['npcIndex', 'spellComponent', 'reason'],
+  spellOnItem: ['slot', 'spellComponent', 'reason'],
+  spellOnGroundItem: ['x', 'z', 'itemId', 'spellComponent', 'reason'],
+  spellOnLoc: ['x', 'z', 'locId', 'spellComponent', 'reason'],
+  setTab: ['tabIndex', 'reason'],
+  bankDeposit: ['slot', 'amount', 'reason'],
+  bankWithdraw: ['slot', 'amount', 'reason'],
+  submitCountDialog: ['value', 'reason'],
+  acceptCharacterDesign: ['reason'],
+  randomizeCharacterDesign: ['reason'],
+  interactGroundItem: ['x', 'z', 'itemId', 'optionIndex', 'reason'],
+  say: ['message', 'reason'],
+  privateMessage: ['targetName', 'message', 'reason'],
+  scanNearbyLocs: ['radius', 'reason'],
+  scanGroundItems: ['radius', 'reason'],
+  togglePrayer: ['prayerIndex', 'reason'],
+};
 
 const CHAT_TYPES: ReadonlySet<string> = new Set(['say', 'privateMessage']);
 const WINDOW_MS = 60_000;
 
 const deny = (reason: Exclude<Verdict, { allow: true }>['reason']): Verdict => ({ allow: false, reason });
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 const isUint16 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
 const isFiniteInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
 const isInt32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -0x80000000 && v <= 0x7fffffff;
-const isBankAmount = (v: unknown): v is number => v === -1 || (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 0x7fffffff);
-const isOption1To5 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5;
+const isPositiveInt32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 0x7fffffff;
+const isBankAmount = (v: unknown): v is number => v === -1 || isPositiveInt32(v);
+const isIntRange = (v: unknown, min: number, max: number): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+const isOption1To5 = (v: unknown): v is number => isIntRange(v, 1, 5);
+const isBackpackSlot = (v: unknown): v is number => isIntRange(v, 0, 27);
+const isEquipmentSlot = (v: unknown): v is number => isIntRange(v, 0, 13);
+
+/** Returns a fresh action object containing only allowlisted primitive fields (plus validated `guard` shape). */
+export function sanitizeAction(raw: unknown): Record<string, unknown> {
+  if (!isPlainObject(raw)) return {};
+  const type = raw.type;
+  if (typeof type !== 'string') return {};
+  const out: Record<string, unknown> = { type };
+  const fields = Object.hasOwn(ACTION_ALLOWED_FIELDS, type) ? ACTION_ALLOWED_FIELDS[type] : undefined;
+  if (!fields) return out;
+  for (const key of fields) {
+    if (!Object.hasOwn(raw, key) || raw[key] === undefined) continue;
+    if (key === 'guard') {
+      const g = raw.guard;
+      if (isPlainObject(g)) {
+        const cleanGuard: Record<string, unknown> = {};
+        if (Object.hasOwn(g, 'pageId') && typeof g.pageId === 'string') cleanGuard.pageId = g.pageId;
+        if (Object.hasOwn(g, 'componentId') && typeof g.componentId === 'number') cleanGuard.componentId = g.componentId;
+        out.guard = cleanGuard;
+      }
+      continue;
+    }
+    const v = raw[key];
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[key] = v;
+    }
+  }
+  return out;
+}
+
+function validateAllowedAction(a: Record<string, unknown>, type: string): 'ok' | 'malformed' | 'logout_component' | 'client_command' {
+  if (a.reason !== undefined && typeof a.reason !== 'string') return 'malformed';
+  switch (type) {
+    case 'none':
+    case 'closeShop':
+    case 'closeModal':
+    case 'acceptCharacterDesign':
+    case 'randomizeCharacterDesign':
+      return 'ok';
+    case 'wait':
+      return a.ticks === undefined || isIntRange(a.ticks, 1, 100) ? 'ok' : 'malformed';
+    case 'scanNearbyLocs':
+    case 'scanGroundItems':
+      return a.radius === undefined || isIntRange(a.radius, 1, 104) ? 'ok' : 'malformed';
+    case 'walkTo':
+      if (!isFiniteInt(a.x) || !isFiniteInt(a.z)) return 'malformed';
+      if (a.running !== undefined && typeof a.running !== 'boolean') return 'malformed';
+      return 'ok';
+    case 'talkToNpc':
+      return isUint16(a.npcIndex) ? 'ok' : 'malformed';
+    case 'interactNpc':
+      return isUint16(a.npcIndex) && isOption1To5(a.optionIndex) ? 'ok' : 'malformed';
+    case 'interactLoc':
+      return isUint16(a.x) && isUint16(a.z) && isUint16(a.locId) && isOption1To5(a.optionIndex) ? 'ok' : 'malformed';
+    case 'useInventoryItem': {
+      if (a.interfaceId !== undefined) {
+        if (!isUint16(a.interfaceId)) return 'malformed';
+        if (a.interfaceId === LOGOUT_COMPONENT) return 'logout_component';
+      }
+      const validSlot = a.interfaceId === undefined || a.interfaceId === INVENTORY_INTERFACE_ID
+        ? isBackpackSlot(a.slot)
+        : isUint16(a.slot);
+      return validSlot && isOption1To5(a.optionIndex) ? 'ok' : 'malformed';
+    }
+    case 'dropItem':
+      return isBackpackSlot(a.slot) ? 'ok' : 'malformed';
+    case 'pickupItem':
+      return isUint16(a.x) && isUint16(a.z) && isUint16(a.itemId) ? 'ok' : 'malformed';
+    case 'interactGroundItem':
+      return isUint16(a.x) && isUint16(a.z) && isUint16(a.itemId) && isOption1To5(a.optionIndex) ? 'ok' : 'malformed';
+    case 'clickDialogOption':
+      if (a.optionIndex !== undefined && !isUint16(a.optionIndex)) return 'malformed';
+      if (a.guard !== undefined) {
+        if (!isPlainObject(a.guard)) return 'malformed';
+        if (typeof a.guard.pageId !== 'string' || a.guard.pageId.length === 0 || a.guard.pageId.length > MAX_DIALOG_PAGE_ID_LEN) return 'malformed';
+        if (!isUint16(a.guard.componentId)) return 'malformed';
+      }
+      return 'ok';
+    case 'searchGE':
+      return typeof a.query === 'string' && a.query.length <= 48 ? 'ok' : 'malformed';
+    case 'clickComponent':
+      if (!isUint16(a.componentId)) return 'malformed';
+      return a.componentId === LOGOUT_COMPONENT ? 'logout_component' : 'ok';
+    case 'clickComponentWithOption':
+      if (!isUint16(a.componentId)) return 'malformed';
+      if (a.componentId === LOGOUT_COMPONENT) return 'logout_component';
+      if (a.optionIndex !== undefined && !isOption1To5(a.optionIndex)) return 'malformed';
+      if (a.slot !== undefined && !isUint16(a.slot)) return 'malformed';
+      return 'ok';
+    case 'useItemOnItem':
+      return isBackpackSlot(a.sourceSlot) && isBackpackSlot(a.targetSlot) ? 'ok' : 'malformed';
+    case 'useItemOnLoc':
+      return isBackpackSlot(a.itemSlot) && isUint16(a.x) && isUint16(a.z) && isUint16(a.locId) ? 'ok' : 'malformed';
+    case 'useItemOnNpc':
+      return isBackpackSlot(a.itemSlot) && isUint16(a.npcIndex) ? 'ok' : 'malformed';
+    case 'useEquipmentItem':
+      if (!isEquipmentSlot(a.slot)) return 'malformed';
+      return a.optionIndex === undefined || isOption1To5(a.optionIndex) ? 'ok' : 'malformed';
+    case 'shopBuy':
+    case 'shopSell':
+      return isUint16(a.slot) && isPositiveInt32(a.amount) ? 'ok' : 'malformed';
+    case 'setCombatStyle':
+      return isIntRange(a.style, 0, 3) ? 'ok' : 'malformed';
+    case 'setSpecialAttack':
+      return typeof a.on === 'boolean' ? 'ok' : 'malformed';
+    case 'spellOnNpc':
+      return isUint16(a.npcIndex) && isUint16(a.spellComponent) ? 'ok' : 'malformed';
+    case 'spellOnItem':
+      return isBackpackSlot(a.slot) && isUint16(a.spellComponent) ? 'ok' : 'malformed';
+    case 'spellOnGroundItem':
+      return isUint16(a.x) && isUint16(a.z) && isUint16(a.itemId) && isUint16(a.spellComponent) ? 'ok' : 'malformed';
+    case 'spellOnLoc':
+      return isUint16(a.x) && isUint16(a.z) && isUint16(a.locId) && isUint16(a.spellComponent) ? 'ok' : 'malformed';
+    case 'setTab':
+      return isIntRange(a.tabIndex, 0, 13) ? 'ok' : 'malformed';
+    case 'bankDeposit':
+      return isBackpackSlot(a.slot) && isBankAmount(a.amount) ? 'ok' : 'malformed';
+    case 'bankWithdraw':
+      return isUint16(a.slot) && isBankAmount(a.amount) ? 'ok' : 'malformed';
+    case 'submitCountDialog':
+      return isInt32(a.value) ? 'ok' : 'malformed';
+    case 'say':
+      if (typeof a.message !== 'string') return 'malformed';
+      return a.message.trimStart().startsWith('::') ? 'client_command' : 'ok';
+    case 'privateMessage':
+      if (typeof a.targetName !== 'string' || typeof a.message !== 'string') return 'malformed';
+      return a.message.trimStart().startsWith('::') ? 'client_command' : 'ok';
+    case 'togglePrayer':
+      return isIntRange(a.prayerIndex, 0, 14) ? 'ok' : 'malformed';
+    default:
+      return 'malformed';
+  }
+}
 
 export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMinute?: number } = {}): ActionPolicy {
   const limit = opts.chatPerMinute ?? 6;
@@ -53,77 +227,16 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
 
   return {
     check(action, ctx) {
-      if (typeof action !== 'object' || action === null) return deny('malformed');
-      const {
-        type, message, targetName, componentId, interfaceId, ticks, radius, optionIndex, locId,
-        amount, value, tabIndex, prayerIndex, x, z, slot, itemSlot, sourceSlot, targetSlot,
-        spellComponent, query,
-      } = action as {
-        type?: unknown;
-        message?: unknown;
-        targetName?: unknown;
-        componentId?: unknown;
-        interfaceId?: unknown;
-        ticks?: unknown;
-        radius?: unknown;
-        optionIndex?: unknown;
-        locId?: unknown;
-        amount?: unknown;
-        value?: unknown;
-        tabIndex?: unknown;
-        prayerIndex?: unknown;
-        x?: unknown;
-        z?: unknown;
-        slot?: unknown;
-        itemSlot?: unknown;
-        sourceSlot?: unknown;
-        targetSlot?: unknown;
-        spellComponent?: unknown;
-        query?: unknown;
-      };
+      if (!isPlainObject(action)) return deny('malformed');
+      const { type } = action;
       if (typeof type !== 'string') return deny('malformed');
       if (!ctx.jobActive) return deny('no_job');
       if (BLOCKED_ACTION_TYPES.has(type)) return deny('blocked_type');
       if (!ALLOWED_ACTION_TYPES.has(type)) return deny('unknown_type');
-      if (COMPONENT_TYPES.has(type)) {
-        // A plain whole number only: the check and the client must see the same component.
-        if (!isUint16(componentId)) return deny('malformed');
-        if (componentId === LOGOUT_COMPONENT) return deny('logout_component');
-      }
-      if (type === 'useInventoryItem' && interfaceId !== undefined) {
-        if (!isUint16(interfaceId)) return deny('malformed');
-        if (interfaceId === LOGOUT_COMPONENT) return deny('logout_component');
-      }
-      if (OPTION_REQUIRED_TYPES.has(type) && !isOption1To5(optionIndex)) return deny('malformed');
-      if (OPTION_OPTIONAL_TYPES.has(type) && optionIndex !== undefined && !isOption1To5(optionIndex)) return deny('malformed');
-      // clickDialogOption defaults optionIndex to 0 (RESUME_PAUSEBUTTON continue) in Client.ts.
-      if (type === 'clickDialogOption' && optionIndex !== undefined && !isUint16(optionIndex)) return deny('malformed');
-      if (LOC_TYPES.has(type) && !isUint16(locId)) return deny('malformed');
-      if (type === 'wait' && ticks !== undefined) {
-        if (typeof ticks !== 'number' || !Number.isInteger(ticks) || ticks < 1 || ticks > 100) return deny('malformed');
-      }
-      if (SCAN_TYPES.has(type) && radius !== undefined) {
-        if (typeof radius !== 'number' || !Number.isInteger(radius) || radius < 1 || radius > 104) return deny('malformed');
-      }
-      if (type === 'walkTo') {
-        if (x !== undefined && !isFiniteInt(x)) return deny('malformed');
-        if (z !== undefined && !isFiniteInt(z)) return deny('malformed');
-      }
-      if (slot !== undefined && !isUint16(slot)) return deny('malformed');
-      if (itemSlot !== undefined && !isUint16(itemSlot)) return deny('malformed');
-      if (sourceSlot !== undefined && !isUint16(sourceSlot)) return deny('malformed');
-      if (targetSlot !== undefined && !isUint16(targetSlot)) return deny('malformed');
-      if (SPELL_TYPES.has(type) && spellComponent !== undefined && !isUint16(spellComponent)) return deny('malformed');
-      if (BANK_TYPES.has(type) && !isBankAmount(amount)) return deny('malformed');
-      if (type === 'submitCountDialog' && !isInt32(value)) return deny('malformed');
-      if (type === 'setTab' && (!isFiniteInt(tabIndex) || tabIndex < 0 || tabIndex > 13)) return deny('malformed');
-      if (type === 'togglePrayer' && (!isFiniteInt(prayerIndex) || prayerIndex < 0 || prayerIndex > 14)) return deny('malformed');
-      if (type === 'searchGE' && (typeof query !== 'string' || query.length > 48)) return deny('malformed');
+      const verdict = validateAllowedAction(action, type);
+      if (verdict !== 'ok') return deny(verdict);
       const isChat = CHAT_TYPES.has(type);
       if (isChat) {
-        if (typeof message !== 'string') return deny('malformed');
-        if (type === 'privateMessage' && typeof targetName !== 'string') return deny('malformed');
-        if (message.trimStart().startsWith('::')) return deny('client_command');
         chatTimes = chatTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
         if (chatTimes.length >= limit) return deny('chat_rate');
       }

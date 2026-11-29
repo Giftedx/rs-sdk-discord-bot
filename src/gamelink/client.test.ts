@@ -720,4 +720,73 @@ describe('gamelink client', () => {
     await Bun.sleep(60);
     expect(guildACalls.length).toBe(callsAtRollback);
   });
+
+  test('F-014: wall-clock Date.now jumps do not falsely trigger stale() or freeze bootToken updates', async () => {
+    const sock = makeSock();
+    let bootToken = 'bt-init';
+    let monoMs = 1_000;
+    let wallOffset = 0;
+    const realDateNow = Date.now;
+    Date.now = () => realDateNow() + wallOffset;
+
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken,
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/job')) {
+          const body = await req.json() as { active: boolean };
+          bootToken = body.active ? 'bt-on' : 'bt-off';
+          return Response.json({ ok: true, bootToken });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    let client: Awaited<ReturnType<typeof connectGameLink>> | undefined;
+    try {
+      client = await connectGameLink({
+        socketPath: sock,
+        token: TOKEN,
+        guilds: [{ name: 'main', account: 'abc' }],
+        pollMs: 25,
+        staleMs: 5_000,
+        sse: false,
+        monotonicNow: () => monoMs,
+      });
+      const g = client.guilds.get('main')!;
+      expect(g.tabStatus()).toBe('in_game');
+
+      // Wall clock jumps +120s into the future while monotonic clock stays steady -> NOT stale.
+      wallOffset = 120_000;
+      expect(g.tabStatus()).toBe('in_game');
+      expect(g.proxyStatus().connected).toBe(true);
+
+      // setJobActive while wall clock is at +120s, then wall clock jumps backward -240s.
+      await g.setJobActive(true);
+      expect(g.bootToken).toBe('bt-on');
+      wallOffset = -120_000;
+
+      // Subsequent server bootToken rotation must NOT be frozen by backward Date.now jump.
+      bootToken = 'bt-rotated';
+      for (let i = 0; i < 40 && g.bootToken !== 'bt-rotated'; i++) await Bun.sleep(10);
+      expect(g.bootToken).toBe('bt-rotated');
+
+      // Advancing monotonicNow past staleMs marks the link stale.
+      monoMs += 6_000;
+      expect(g.tabStatus()).toBe('out_of_game');
+      expect(g.proxyStatus().connected).toBe(false);
+    } finally {
+      Date.now = realDateNow;
+      await client?.close();
+    }
+  });
 });

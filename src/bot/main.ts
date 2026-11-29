@@ -681,6 +681,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         return coord;
       };
+      if (!deps.createAnthropic && !env.ANTHROPIC_API_KEY?.trim() && !env.ANTHROPIC_AUTH_TOKEN?.trim()) {
+        log('warning: neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; model calls will fail until configured');
+      }
       const shared = {
         cfg,
         root,

@@ -491,4 +491,39 @@ describe('secrets and cuts on the card', () => {
       { id: 'valid', label: 'Inventory' },
     ]);
   });
+
+  test('F-022: deduplicates non-STATUS_ID button IDs keeping first occurrence without wasting slots', () => {
+    const m = renderCard(
+      {
+        ...view,
+        buttons: [
+          { id: 'inv', label: 'Inventory' },
+          { id: 'inv', label: 'Duplicate Inv' },
+          { id: 'eq', label: 'Equipment' },
+          { id: 'eq', label: 'Duplicate Eq' },
+          { id: 'b3', label: 'Three' },
+          { id: 'b4', label: 'Four' },
+          { id: 'b5', label: 'Five' },
+          { id: 'b6', label: 'Six' },
+          { id: 'b7', label: 'Seven' },
+          { id: 'b8', label: 'Eight' },
+          { id: 'b9', label: 'Nine' },
+        ],
+      },
+      [],
+    );
+    expect(m.buttons).toHaveLength(10);
+    expect(m.buttons).toEqual([
+      { id: STATUS_ID, label: 'Status' },
+      { id: 'inv', label: 'Inventory' },
+      { id: 'eq', label: 'Equipment' },
+      { id: 'b3', label: 'Three' },
+      { id: 'b4', label: 'Four' },
+      { id: 'b5', label: 'Five' },
+      { id: 'b6', label: 'Six' },
+      { id: 'b7', label: 'Seven' },
+      { id: 'b8', label: 'Eight' },
+      { id: 'b9', label: 'Nine' },
+    ]);
+  });
 });

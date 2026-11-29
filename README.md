@@ -9,9 +9,9 @@
   <img src="https://img.shields.io/badge/TypeScript-strict-6aa8ff" alt="TypeScript strict">
 </p>
 
-**Channel Plays (`rs-sdk-discord-bot`) is a self-hosted Discord bot where a whole channel plays one [rs-sdk](https://github.com/MaxBittker/rs-sdk) character together.**
+**Channel Plays (`rs-sdk-discord-bot`) is a self-hosted Discord bot where a whole channel plays one [rs-sdk](https://github.com/MaxBittker/rs-sdk) account together.**
 
-Members request goals in plain words or with slash commands. An AI writes TypeScript for the request, runs it in a sandboxed process, and posts progress and drawn status cards to Discord.
+Members request goals in plain words or with slash commands. An AI writes TypeScript for the request, runs it in an isolated box, and posts progress and drawn status cards to Discord.
 
 <p align="center">
   <img src="docs/assets/chat.svg" width="100%" alt="Illustration of Channel Plays in a Discord channel: Mia queues a tree-chopping request with thumbs-up votes, the bot replies and posts a 2004-style Request complete card, and a pinned Status card shows live progress and action buttons.">
@@ -36,11 +36,11 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 **For the channel:**
 - **Shared control.** Members queue instructions in plain words or with `/queue`. A `👍` reaction moves a waiting instruction up the queue, and `❌` or `/cancel` removes it.
-- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. A pinned status card updates every 15 seconds with nine buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`, `Adventure Log`, and `Gallery`).
+- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. A pinned status card updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
 - **Focused threads and cards.** Level-ups, item gains, deaths, and finished instructions post to an adventure log or gallery thread. Main-channel posts, instruction receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
 
 **Under the hood:**
-- **Saved scripts and memory.** The AI starts with starter seed scripts in `seed/`, reference pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. It saves its own TypeScript scripts, notes, and `diary.md` entries across restarts.
+- **Compounding scripts and memory.** The AI starts with starter seed scripts in `seed/`, reference pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. Across restarts, it saves reusable TypeScript scripts and logs `diary.md` entries. It also reads run counts, success rates, durations, and XP totals from `script_stats` so later wakes reuse what worked.
 - **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop. The AI wakes only on a new request, a finished job, a timer, low HP, death, a full inventory, or a stalled job (`WATCHDOG_MINUTES`).
 - **OS isolation and spend caps.** Split mode separates the Discord token, API key, game password, and AI code across three Unix users (`rsbot`, `rsgame`, and `rsbox`). A monthly USD cap (`AI_MONTHLY_CAP_USD`) stops new requests at 100% and switches to `SMALL_MODEL` at 80%.
 
@@ -48,7 +48,7 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 1. A small model (`SMALL_MODEL`) reads each message and decides if it asks the bot to act, asks a question, or says stop.
 2. When a queued instruction starts, the main model (`AI_MODEL`) writes TypeScript against `rs-sdk` or runs a saved script.
-3. The code runs in an isolated process (`BOX_USER`) that holds a rotating `bootToken` and no secrets.
+3. The code runs in the box (`BOX_USER`), an isolated Unix user that holds a rotating `bootToken` and no secrets.
 4. A proxy in `gamelink` checks every action against an allowlist and adds the game password before forwarding to the gateway.
 5. The orchestrator compares state snapshots (`src/events/`) to detect level-ups, deaths, and item changes, then posts cards and frames to Discord.
 
@@ -61,11 +61,14 @@ flowchart LR
   subgraph Gamelink["gamelink (rsgame): game password"]
     Proxy["proxy (action policy)"]
     GameTab["game tab (Chromium)"]
+    PictureRig["picture rig (frames)"]
+    CardTab["card tab (Chromium)"]
   end
   Box -->|"boot token + actions"| Proxy
-  Bot <-->|"Unix socket"| Proxy
+  Bot <-->|"Unix socket"| Gamelink
   Proxy <-->|"WebSocket"| Game["rs-sdk game server"]
   GameTab <-->|"HTTPS / WebSocket"| Game
+  GameTab -->|"canvas copy"| PictureRig
 ```
 
 The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBittker/rs-sdk). Channel Plays is independent and has no link to `rs-sdk`, its maintainer, or Jagex Ltd.
@@ -76,6 +79,11 @@ The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBi
 - **Runtime and credentials:** Git, [Bun](https://bun.sh) 1.4.5, a Discord bot token with **Message Content Intent** enabled, and an Anthropic API key.
 - **Server resources:** In the [reference benchmark](docs/measurements.md), one account used about 1.1 GB RAM and 67% of one CPU core on a 4 vCPU / 8 GB server.
 - **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) are built and tested via `bun run check`. [docs/roadmap.md](docs/roadmap.md) separates live-verified features from features verified only in tests.
+
+> [!CAUTION]
+> **Read before running live:**
+> - **Security boundary:** This project does not claim to be secure and runs AI-written TypeScript steered by Discord and game chat. Do not run it on a machine that holds anything you care about. Use `BOX_USER` and [split mode](docs/deploy-server.md#split-mode) in production rather than `BOT_ALLOW_UNSANDBOXED=1`.
+> - **Demo world permission:** Ask the `rs-sdk` maintainer before connecting a bot to the demo world (`RS_ALLOW_DEMO=1`). Local tests and `scripts/bot-smoke.ts` use the local stack and never contact it.
 
 ## Try it
 
@@ -116,6 +124,47 @@ See [docs/development.md#local-stack](docs/development.md#local-stack) and [docs
 
 If you already have access to a running channel, see [docs/running-the-bot.md#playing-in-discord](docs/running-the-bot.md#playing-in-discord) for plain-language requests, `/status`, `/queue`, `/stop`, `/pause`, `/cancel`, queue votes, and status-card buttons.
 
+<details>
+<summary>Quick reference: Slash commands &amp; buttons</summary>
+
+| Control | Where | Who | Action |
+|---|---|---|---|
+| `/status` | Slash command | Allowed role | Ephemeral status card, goal, queue, up to 10 timers, spend, game state, and action buttons |
+| `/queue [instruction]` | Slash command | Allowed role | Show waiting queue, or enqueue an instruction |
+| `/stop` | Slash command | Allowed role | Stop the running instruction and kill its job |
+| `/pause [paused]` | Slash command | Operator | Pause or resume new instructions and wakes |
+| `/cancel [id]` | Slash command | Requester / operator | Cancel your newest waiting request or a specific ID |
+| `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Pinned status card | Allowed role | Ephemeral status reply or drawn info card |
+| `Adventure Log ↗`, `Gallery ↗` | Pinned status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
+| `Stop` | **Working on** message | Allowed role | Stop the active instruction and kill its job |
+| `Pause` / `Resume`, `Cancel: ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause or cancel a waiting row |
+| `Confirm` / `Cancel` | Destructive-action prompt | Requester / operator | Confirm or discard a flagged request in open channels |
+
+</details>
+
+<details>
+<summary>Quick reference: 15 drawn card kinds</summary>
+
+| Card kind | Width | Trigger / use |
+|---|---|---|
+| `instruction_receipt` | 548 px | Finished instruction summary, turns, cost, XP/item changes, and embedded frame (`<= 700 KB`) |
+| `level_up` | 560 px | Skill milestone post with level progress bar and XP to next level |
+| `death` | 560 px | Death location, UTC timestamp, lost items, and suspected killer |
+| `daily_recap` | 600 px | Scheduled daily UTC counts and skill XP bars |
+| `xp_chart` | 600 px | 24-hour UTC XP-per-hour chart posted with the daily recap |
+| `status` | 720 px | Ephemeral HP, goal, skill grid, and inventory summary (`/status` or `Status`) |
+| `skills` | 560 px | Status-card button or question: current/base skill levels and combat level |
+| `inventory` | 236 px | Status-card button or question: 4×7 backpack grid with item icons and counts |
+| `equipment` | 560 px | Status-card button or question: 11 worn gear slots, combat level, and attack style |
+| `bank` | 560 px | Status-card button or question: last seen bank items and total distinct count |
+| `ge` | 560 px | Status-card button or question: last seen Grand Exchange offers and fill state |
+| `nearby` | 560 px | Status-card button or question: nearby NPCs, players, and ground items |
+| `shop` | 560 px | Question or "show shop" request: last seen shop stock and coin prices |
+| `prayer` | 560 px | Question or "show prayers" request: prayer points, level, and 15 prayers |
+| `trade` | 560 px | Question or "show trade" request: last seen trade offer/confirm screen |
+
+</details>
+
 ## Be a good guest on the demo world
 
 By default, `RS_SERVER_HOST` points to the `rs-sdk` demo world (`rs-sdk.maxbittker.com`), which the `rs-sdk` maintainer operates. The local commands and tests in this repository never contact it.
@@ -134,7 +183,7 @@ This project does not claim to be secure. Do not run it on a machine that holds 
 
 - **Secret separation:** In split mode (`GAMELINK_SOCKET`), `rsbox` jobs see only a rotating `bootToken`. `rsbox` never receives the game password, Discord token, or API key.
 - **Action policy:** The proxy denies all actions outside an active job, blocks player attacks and trades (`interactPlayer`, `spellOnPlayer`), blocks `::` chat commands and logout controls, bounds parameters, and limits rates. It does not inspect economic or spatial intent. An instruction can still drop items, make bad trades, or walk into danger.
-- **OS sandbox:** Jobs run as `BOX_USER` (`sudo` or `rs-boxd`) with an egress firewall and optional per-job cgroups. Chromium always runs with its sandbox enabled.
+- **Box isolation:** Jobs run as `BOX_USER` (`sudo` or `rs-boxd`) with an egress firewall and optional per-job cgroups. Chromium always runs with the Chromium sandbox enabled.
 
 Read [docs/security.md](docs/security.md) for known gaps and residual risks before deploying. See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
@@ -149,6 +198,7 @@ Read [docs/security.md](docs/security.md) for known gaps and residual risks befo
 | Check what is live vs unit-tested across 7 milestones | [docs/roadmap.md](docs/roadmap.md) | Reference |
 | Review CPU, RAM, and bandwidth measurements | [docs/measurements.md](docs/measurements.md) | Reference |
 | Understand the architecture, agent loop, and decisions | [docs/design.md](docs/design.md), [docs/adr/](docs/adr/) | Explanation |
+| Inspect module layout, boundaries, and `depcruise` rules | [src/README.md](src/README.md) | Reference |
 | Look up canonical project vocabulary | [GLOSSARY.md](GLOSSARY.md) | Reference |
 | Inspect trust boundaries, residual risks, and known gaps | [docs/security.md](docs/security.md) | Explanation |
 

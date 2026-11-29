@@ -244,7 +244,80 @@ const BLOCKED_CALL_RE = new RegExp(
 
 const COMMAND_CHAT_SAY_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendSay|say)\s*(?:\?\.)?\s*\(\s*(['"`])\s*::/;
 const PM_CALL_START_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendPrivateMessage|dm)\s*(?:\?\.)?\s*\(/g;
-const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/;
+const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/g;
+const LOOP_EXIT_RE = /\b(?:break|return|throw|Date\.now|deadline|MAX_MS|timeout)\b/;
+
+function findMatchingOpenBrace(code: string, closeIdx: number): number {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    const ch = code[i]!;
+    if (ch === '}') depth++;
+    else if (ch === '{') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findMatchingCloseBrace(code: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i++) {
+    const ch = code[i]!;
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return code.length - 1;
+}
+
+function extractLoopScope(code: string, matchStart: number, matchEnd: number): string {
+  // Handle `do { ... } while (true)` where the body precedes `while (...)`.
+  if (code.slice(matchStart).startsWith('while')) {
+    let prev = matchStart - 1;
+    while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
+    if (prev >= 0 && code[prev] === '}') {
+      const openIdx = findMatchingOpenBrace(code, prev);
+      if (openIdx >= 0 && /\bdo\s*$/.test(code.slice(0, openIdx))) {
+        return code.slice(openIdx, matchEnd);
+      }
+    }
+  }
+
+  let pos = matchEnd;
+  while (pos < code.length && /\s/.test(code[pos]!)) pos++;
+  if (pos >= code.length) return code.slice(matchStart, matchEnd);
+  if (code[pos] === ';') return code.slice(matchStart, pos + 1);
+  if (code[pos] === '{') {
+    const closeIdx = findMatchingCloseBrace(code, pos);
+    return code.slice(matchStart, closeIdx + 1);
+  }
+
+  // Single-statement loop body without braces.
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = pos; i < code.length; i++) {
+    const ch = code[i]!;
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') {
+      if (braceDepth === 0) return code.slice(matchStart, i);
+      braceDepth--;
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !/^\s*else\b/.test(code.slice(i + 1))) {
+        return code.slice(matchStart, i + 1);
+      }
+    } else if (ch === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      return code.slice(matchStart, i + 1);
+    }
+  }
+  return code.slice(matchStart);
+}
 
 function hasPmCommandInjection(code: string): boolean {
   for (const m of code.matchAll(PM_CALL_START_RE)) {
@@ -316,6 +389,8 @@ function hasPmCommandInjection(code: string): boolean {
 
 /**
  * Runs static preflight checks on AI job code.
+ * Static preflight is a fast syntax and guardrail check; security is enforced at runtime by
+ * `src/gamelink/policy.ts` and OS `BOX_USER`/firewall isolation.
  * - `errors` reject unsafe/blocked calls or provably unbounded loops.
  * - `warnings` highlight likely mistakes (such as unawaited async `bot.*` calls) without breaking valid code.
  */
@@ -336,11 +411,13 @@ export function preflightJobCode(code: string): PreflightResult {
     errors.push('Chat messages starting with "::" are blocked client commands.');
   }
 
-  // 3. Unbounded infinite loop without deadline or exit statement
-  if (INFINITE_LOOP_RE.test(noCommentsOrStrings)) {
-    const hasExit = /\b(?:break|return|throw|Date\.now|deadline|MAX_MS|timeout)\b/.test(noCommentsOrStrings);
-    if (!hasExit) {
+  // 3. Unbounded infinite loop without deadline or exit statement in that loop's header/body
+  for (const m of noCommentsOrStrings.matchAll(INFINITE_LOOP_RE)) {
+    const start = m.index!;
+    const scope = extractLoopScope(noCommentsOrStrings, start, start + m[0].length);
+    if (!LOOP_EXIT_RE.test(scope)) {
       errors.push('Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition.');
+      break;
     }
   }
 

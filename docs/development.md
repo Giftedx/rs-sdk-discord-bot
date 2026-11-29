@@ -6,7 +6,7 @@ This page tells you how to build, test and run this project on your own machine.
 
 - You need git and Bun 1.4.5. CI uses that version. Other versions are not tested.
 - The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
-- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 26 Linux-only server-script tests in `src/deploy/` skip on Windows.
+- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 30 Linux-only server-script tests in `src/deploy/` skip on Windows.
 - The local stack, the proxy proof, and the other operational scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
 - Run the local stack, the browser, and the scripts as a non-root user. Chromium does not start as root with its sandbox enabled. Do not use `--no-sandbox`.
 

@@ -1,5 +1,22 @@
 import { expect, test } from 'bun:test';
-import { cleanExePath, computeSampleDelta, findCompanions, parseChildPids, parseCpuTicks, parseMeminfoKb, parsePssKb, parseStartTime, processTree } from './proc';
+import {
+  browserCompanions,
+  cleanExePath,
+  clockTicksPerSecond,
+  computeSampleDelta,
+  findCompanions,
+  parseChildPids,
+  parseCpuTicks,
+  parseMeminfoKb,
+  parsePssKb,
+  parseStartTime,
+  processTree,
+  readMeminfoKb,
+  readProcInfo,
+  readTreesPss,
+  sampleTree,
+  sampleTrees,
+} from './proc';
 
 test('parsePssKb reads the Pss line', () => {
   expect(parsePssKb('Rss:  2000 kB\nPss:             1234 kB\nPss_Anon: 5 kB\n')).toBe(1234);
@@ -80,4 +97,67 @@ test('parseStartTime validates finite starttime', () => {
   expect(parseStartTime(valid)).toBe(12345);
   expect(() => parseStartTime('123 (node) S 1 2 3')).toThrow(/starttime/);
   expect(() => parseStartTime('123 (node) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 5 0 NaN 0 0')).toThrow(/starttime/);
+});
+
+test('F-016: clockTicksPerSecond returns a positive integer and caches across calls', () => {
+  const first = clockTicksPerSecond();
+  const second = clockTicksPerSecond();
+  expect(Number.isInteger(first)).toBe(true);
+  expect(first).toBeGreaterThan(0);
+  expect(second).toBe(first);
+});
+
+test('F-016: computeSampleDelta handles PID reuse and non-monotonic tick clamping', () => {
+  const before = new Map([
+    [10, { ticks: 200, start: 100 }],
+    [11, { ticks: 500, start: 200 }],
+  ]);
+  const after = new Map([
+    // Same start, slightly lower ticks -> clamped to 0
+    [10, { ticks: 195, start: 100 }],
+    // Reused PID (different starttime) -> counts entire new tick total
+    [11, { ticks: 30, start: 999 }],
+  ]);
+  expect(computeSampleDelta(before, after)).toEqual({ deltaTicks: 30, cpuProcesses: 2 });
+});
+
+test('F-016: readProcInfo returns null for nonexistent PID and Linux-only helpers enforce platform or read /proc', async () => {
+  expect(readProcInfo(999_999_999)).toBeNull();
+
+  if (process.platform !== 'linux') {
+    expect(() => browserCompanions(process.pid)).toThrow(/Linux only/);
+    expect(() => readTreesPss([process.pid])).toThrow(/Linux only/);
+    expect(() => readMeminfoKb()).toThrow(/Linux only/);
+    await expect(sampleTrees([process.pid], 5)).rejects.toThrow(/Linux only/);
+    await expect(sampleTree(process.pid, 5)).rejects.toThrow(/Linux only/);
+    return;
+  }
+
+  const info = readProcInfo(process.pid);
+  expect(info).not.toBeNull();
+  expect(info!.pid).toBe(process.pid);
+  expect(info!.startTicks).toBeGreaterThanOrEqual(0);
+
+  expect(Array.isArray(browserCompanions(process.pid))).toBe(true);
+  expect(browserCompanions(999_999_999)).toEqual([]);
+
+  const pss = readTreesPss([process.pid]);
+  expect(pss.processes).toBeGreaterThanOrEqual(1);
+  expect(pss.pssMb).toBeGreaterThanOrEqual(0);
+  expect(readTreesPss([999_999_999])).toEqual({ pssMb: 0, processes: 0 });
+
+  const sample = await sampleTrees([process.pid], 15);
+  expect(sample.processes).toBeGreaterThanOrEqual(1);
+  expect(sample.cpuProcesses).toBeGreaterThanOrEqual(1);
+  expect(sample.processesAtStart).toBeGreaterThanOrEqual(1);
+  expect(sample.pssMb).toBeGreaterThanOrEqual(0);
+  expect(sample.cpuPercentOfOneCore).toBeGreaterThanOrEqual(0);
+  expect(sample.windowMs).toBeGreaterThanOrEqual(5);
+
+  const single = await sampleTree(process.pid, 10);
+  expect(single.processes).toBeGreaterThanOrEqual(1);
+
+  const mem = readMeminfoKb();
+  expect(mem.memTotalKb).toBeGreaterThan(0);
+  expect(mem.memAvailableKb).toBeGreaterThanOrEqual(0);
 });

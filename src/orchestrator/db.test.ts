@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDb, SCHEMA_VERSION } from './db';
+import { chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'orch-db-')), 'bot.sqlite');
 
@@ -421,6 +421,37 @@ describe('orchestrator db: since queries', () => {
     ]);
 
     expect(() => d.maintenance()).not.toThrow();
+    d.close();
+  });
+
+  test('F-018: chmodDbFiles hardens db, wal, and shm files to 0o600 on POSIX and ignores ENOENT', () => {
+    const calls: { path: string; mode: number }[] = [];
+    chmodDbFiles('/tmp/test.sqlite', {
+      platform: 'linux',
+      chmod(path, mode) {
+        if (path.endsWith('-wal')) {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        }
+        calls.push({ path, mode });
+      },
+    });
+    expect(calls).toEqual([
+      { path: '/tmp/test.sqlite', mode: 0o600 },
+      { path: '/tmp/test.sqlite-shm', mode: 0o600 },
+    ]);
+
+    const skipped: string[] = [];
+    chmodDbFiles(':memory:', { platform: 'linux', chmod: p => { skipped.push(p); } });
+    chmodDbFiles('/tmp/test.sqlite', { platform: 'win32', chmod: p => { skipped.push(p); } });
+    expect(skipped).toEqual([]);
+
+    const file = tmpFile();
+    const d = openDb(file);
+    d.enqueueInstruction('g1', 'alice', 'ping');
+    d.maintenance();
+    if (process.platform !== 'win32') {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
     d.close();
   });
 });

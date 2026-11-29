@@ -77,7 +77,13 @@ async function connectBox(port: number, password = 'tok', username = 'abc123'): 
   return box;
 }
 
-const action = (type: string, actionId = 'a1') => ({ type: 'sdk_action', username: 'abc123', actionId, action: { type }, actionTimeoutMs: 1000 });
+const action = (type: string, actionId = 'a1') => ({
+  type: 'sdk_action',
+  username: 'abc123',
+  actionId,
+  action: type === 'walkTo' ? { type, x: 3200, z: 3200 } : { type },
+  actionTimeoutMs: 1000,
+});
 
 test('sends the real password upstream exactly once', async () => {
   const { gw } = await setup();
@@ -169,6 +175,54 @@ test('rebuildAction keeps type, action, valid actionId (including finite numbers
     .toEqual({ type: 'sdk_action', actionId: 'synth-3', action: { type: 'say' } });
   expect(rebuildAction({ type: 'sdk_action', action: { type: 'say' }, actionTimeoutMs: Number.NaN }, () => 'synth-4'))
     .toEqual({ type: 'sdk_action', actionId: 'synth-4', action: { type: 'say' } });
+});
+
+test('F-001: rebuildAction strips arbitrary nested keys and __proto__ from msg.action and reconstructs guard cleanly', () => {
+  const parsed = JSON.parse('{"type":"sdk_action","actionId":"s1","action":{"type":"walkTo","x":3200,"z":3200,"running":true,"evil":{"nested":1},"componentId":2458,"__proto__":{"polluted":true}}}');
+  const rebuilt = rebuildAction(parsed);
+  expect(rebuilt).toEqual({
+    type: 'sdk_action',
+    actionId: 's1',
+    action: { type: 'walkTo', x: 3200, z: 3200, running: true },
+  });
+  expect(Object.hasOwn(rebuilt.action as object, '__proto__')).toBe(false);
+  expect(Object.hasOwn(rebuilt.action as object, 'evil')).toBe(false);
+  expect(Object.hasOwn(rebuilt.action as object, 'componentId')).toBe(false);
+
+  const dialog = JSON.parse('{"type":"sdk_action","actionId":"s2","action":{"type":"clickDialogOption","optionIndex":1,"guard":{"pageId":"p:1","componentId":4900,"extra":9,"__proto__":{"x":1}},"junk":"no"}}');
+  const rebuiltDialog = rebuildAction(dialog);
+  expect(rebuiltDialog).toEqual({
+    type: 'sdk_action',
+    actionId: 's2',
+    action: { type: 'clickDialogOption', optionIndex: 1, guard: { pageId: 'p:1', componentId: 4900 } },
+  });
+  expect(Object.hasOwn((rebuiltDialog.action as { guard: object }).guard, 'extra')).toBe(false);
+  expect(Object.hasOwn((rebuiltDialog.action as { guard: object }).guard, '__proto__')).toBe(false);
+});
+
+test('F-001: proxy denies malformed walkTo missing coordinates and strips extra fields on allowed actions', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify({ type: 'sdk_action', actionId: 'bad-walk', action: { type: 'walkTo' } }));
+  await waitFor(() => box.msgs.some(m => m.actionId === 'bad-walk'));
+  expect(box.msgs.find(m => m.actionId === 'bad-walk')).toEqual({
+    type: 'sdk_action_result',
+    actionId: 'bad-walk',
+    result: { success: false, message: 'blocked by policy: malformed' },
+  });
+
+  box.ws.send(JSON.stringify({
+    type: 'sdk_action',
+    actionId: 'ok-walk',
+    action: { type: 'walkTo', x: 3200, z: 3200, unexpectedNested: { a: 1 } },
+  }));
+  await waitFor(() => gw.received.some(m => m.actionId === 'ok-walk'));
+  expect(gw.received.find(m => m.actionId === 'ok-walk')).toEqual({
+    type: 'sdk_action',
+    actionId: 'ok-walk',
+    action: { type: 'walkTo', x: 3200, z: 3200 },
+  });
 });
 
 test('maps the gateway pre-emption text, so the box SDK keeps its reconnects', async () => {

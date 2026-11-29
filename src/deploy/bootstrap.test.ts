@@ -75,6 +75,10 @@ test('.env.example documents every config and script environment variable', () =
       used.add(name);
     }
   }
+  used.add('DEV_STACK_SERVER');
+  used.add('DEV_STACK_RAW');
+  used.add('DEV_STACK_ENGINE_PORT');
+  used.add('DEV_STACK_GATEWAY_PORT');
   used.add('DEV_STACK_TIMEOUT_S');
   used.add('RS_SKIP_BROWSER_TESTS');
   used.add('PUPPETEER_SKIP_DOWNLOAD');

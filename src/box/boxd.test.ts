@@ -711,24 +711,26 @@ describe('rs-boxd', () => {
     });
     await srvPerm.start();
     try {
-      let err1: (Error & { lockout?: boolean }) | undefined;
+      let err1: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
       try {
         await runBoxdJob(sockPerm, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
       } catch (e) {
-        err1 = e as Error & { lockout?: boolean };
+        err1 = e as Error & { lockout?: boolean; permanent?: boolean };
       }
       expect(err1?.lockout).toBe(true);
+      expect(err1?.permanent).toBe(true);
       expect(permSpawns).toBe(1);
 
       // Even if reap would now be clean, permanent lockout refuses new runs.
       reapShouldFail = false;
-      let err2: (Error & { lockout?: boolean }) | undefined;
+      let err2: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
       try {
         await runBoxdJob(sockPerm, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
       } catch (e) {
-        err2 = e as Error & { lockout?: boolean };
+        err2 = e as Error & { lockout?: boolean; permanent?: boolean };
       }
       expect(err2?.lockout).toBe(true);
+      expect(err2?.permanent).toBe(true);
       expect(err2?.message).toMatch(/locked out/i);
       expect(permSpawns).toBe(1);
     } finally {
@@ -781,24 +783,26 @@ describe('rs-boxd', () => {
     });
     await srvRec.start();
     try {
-      let err1: (Error & { lockout?: boolean }) | undefined;
+      let err1: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
       try {
         await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
       } catch (e) {
-        err1 = e as Error & { lockout?: boolean };
+        err1 = e as Error & { lockout?: boolean; permanent?: boolean };
       }
       expect(err1?.lockout).toBe(true);
+      expect(err1?.permanent).toBe(false);
       expect(stuckRemoved).toBe(false);
       expect(recSpawns).toBe(1);
 
       // While stuckCgroup still has surviving pid, next run stays locked out.
-      let err2: (Error & { lockout?: boolean }) | undefined;
+      let err2: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
       try {
         await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
       } catch (e) {
-        err2 = e as Error & { lockout?: boolean };
+        err2 = e as Error & { lockout?: boolean; permanent?: boolean };
       }
       expect(err2?.lockout).toBe(true);
+      expect(err2?.permanent).toBe(false);
       expect(stuckRemoved).toBe(false);
       expect(recSpawns).toBe(1);
 
@@ -916,6 +920,86 @@ describe('rs-boxd', () => {
       expect(nextOk.exitCode).toBe(0);
     } finally {
       await srvFail.stop();
+    }
+  });
+
+  test('F-003: fails closed when required cgroup limits fail while allowing missing cpu controller with warning', async () => {
+    const dir = makeTmpDir('boxd-f003-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    let failRequired = true;
+    let removedCount = 0;
+    let spawns = 0;
+    const logs: string[] = [];
+    const sub: JobCgroup = {
+      path: join(dir, 'cg', 'sub'),
+      controllers: ['memory', 'pids'],
+      setLimits: lim => {
+        if (lim.memoryBytes !== undefined || lim.pids !== undefined) {
+          return failRequired ? { ok: false, reason: 'memory.max EACCES' } : { ok: true };
+        }
+        if (lim.cpu !== undefined) {
+          return { ok: false, reason: 'The cpu controller is not delegated: cpu.max is not set.' };
+        }
+        return { ok: true };
+      },
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => { removedCount++; return { ok: true }; },
+    };
+    const parent: JobCgroup = {
+      path: join(dir, 'cg'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: true, value: sub }),
+      remove: () => ({ ok: true }),
+    };
+
+    const sock = join(dir, 'limits.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: dir,
+      cgroup: parent,
+      defaultLimits: {
+        memoryBytes: 512 * 1024 * 1024,
+        pids: 64,
+        cpu: { quotaUs: 50_000, periodUs: 100_000 },
+      },
+      log: line => logs.push(line),
+      spawn: (() => {
+        spawns++;
+        return {
+          pid: 1234,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    try {
+      await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/Cannot set per-job cgroup limits \(fail-closed\): memory\.max EACCES/);
+      expect(spawns).toBe(0);
+      expect(removedCount).toBe(1);
+
+      failRequired = false;
+      const ok = await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(ok.exitCode).toBe(0);
+      expect(spawns).toBe(1);
+      expect(logs.some(l => l.includes('cgroup cpu setLimits failed'))).toBe(true);
+    } finally {
+      await srv.stop();
     }
   });
 });

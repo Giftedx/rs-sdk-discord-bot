@@ -1390,4 +1390,37 @@ describe('Wave 4 ledger fixes (F-010, F-026, F-028)', () => {
     expect(assistantText.length).toBeLessThan(1_000);
     expect(assistantText).toContain('characters trimmed from earlier turn');
   });
+
+  test('F-004: omits pre-fallback tool_use blocks from replay and execution while keeping fallback block', async () => {
+    const fallbackBlock = {
+      type: 'fallback',
+      from: { model: 'claude-opus-5-5' },
+      to: { model: 'claude-sonnet-5-5' },
+      trigger: { type: 'overloaded' },
+    };
+    const { d, calls, jobs } = deps([
+      reply([
+        { type: 'tool_use', id: 'pre_tu', name: 'run_code', input: { code: 'await bot.chopTree();' } },
+        { type: 'text', text: '' },
+        fallbackBlock,
+        { type: 'tool_use', id: 'post_tu', name: 'run_code', input: { code: 'await bot.mineRock();' } },
+      ]),
+      reply([{ type: 'tool_use', id: 'fin', name: 'finish', input: { summary: 'recovered after fallback' } }]),
+    ]);
+
+    const r = await runInstruction(d, 'mine after fallback', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    expect(r.summary).toBe('recovered after fallback');
+    expect(jobs).toEqual(['await bot.mineRock();']);
+
+    const secondCall = calls[1] as { messages: { role: string; content: { type: string; id?: string; tool_use_id?: string }[] }[] };
+    const assistantMsg = secondCall.messages[1]!;
+    expect(assistantMsg.role).toBe('assistant');
+    expect(assistantMsg.content.map(b => b.type)).toEqual(['fallback', 'tool_use']);
+    expect(assistantMsg.content.find(b => b.type === 'tool_use')?.id).toBe('post_tu');
+
+    const userResults = secondCall.messages[2]!;
+    expect(userResults.role).toBe('user');
+    expect(userResults.content.map(b => b.tool_use_id)).toEqual(['post_tu']);
+  });
 });

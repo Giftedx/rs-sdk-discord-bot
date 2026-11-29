@@ -1018,4 +1018,22 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctxFail.exits).toEqual([1]);
     expect(ctxFail.logs.some(l => l.includes('start failed: Used invalid token'))).toBe(true);
   });
+
+  test('F-022: logs startup warning when Anthropic credentials are missing unless createAnthropic is injected', async () => {
+    const noCreds = makeDeps();
+    const h1 = await runBot(noCreds.deps);
+    expect(noCreds.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(true);
+    await h1.shutdown(0);
+
+    const withKey = makeDeps();
+    withKey.deps.env = { ...withKey.deps.env, ANTHROPIC_API_KEY: 'sk-ant-test-key' };
+    const h2 = await runBot(withKey.deps);
+    expect(withKey.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(false);
+    await h2.shutdown(0);
+
+    const withInjected = makeDeps({ createAnthropic: () => ({}) as never });
+    const h3 = await runBot(withInjected.deps);
+    expect(withInjected.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(false);
+    await h3.shutdown(0);
+  });
 });

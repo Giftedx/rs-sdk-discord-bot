@@ -17,20 +17,43 @@ if (Test-Path -LiteralPath $Destination -PathType Leaf) {
   throw "Destination exists and is a file, not a directory ($Destination)."
 }
 
-# Refuse to place secret backups inside a git working tree.
-$checkDir = [System.IO.Path]::GetFullPath($Destination)
-while ($checkDir) {
-  if (Test-Path -LiteralPath (Join-Path $checkDir '.git')) {
-    throw "Refusing to store backups inside a git repository ($checkDir)."
+# Refuse to place secret backups inside a git working tree (following any junctions/symlinks).
+$pending = [System.Collections.Generic.Stack[string]]::new()
+$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$pending.Push([System.IO.Path]::GetFullPath($Destination))
+while ($pending.Count -gt 0) {
+  $checkDir = $pending.Pop()
+  while ($checkDir) {
+    if (-not $seen.Add($checkDir)) { break }
+    if (Test-Path -LiteralPath (Join-Path $checkDir '.git')) {
+      throw "Refusing to store backups inside a git repository ($checkDir)."
+    }
+    $dirInfo = [System.IO.DirectoryInfo]::new($checkDir)
+    if ($dirInfo.Exists -and (($dirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+      $resolved = $null
+      try { $resolved = $dirInfo.ResolveLinkTarget($true) } catch { $resolved = $null }
+      if ($null -ne $resolved) {
+        $pending.Push($resolved.FullName)
+      } elseif ($dirInfo.LinkTarget) {
+        $targetPath = if ([System.IO.Path]::IsPathRooted($dirInfo.LinkTarget)) {
+          $dirInfo.LinkTarget
+        } elseif ($dirInfo.Parent) {
+          [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($dirInfo.Parent.FullName, $dirInfo.LinkTarget))
+        } else {
+          $null
+        }
+        if ($targetPath) { $pending.Push($targetPath) }
+      }
+    }
+    $parent = Split-Path -Parent $checkDir
+    if ($parent -eq $checkDir) { break }
+    $checkDir = $parent
   }
-  $parent = Split-Path -Parent $checkDir
-  if ($parent -eq $checkDir) { break }
-  $checkDir = $parent
 }
 
-$ssh = @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server)
+$ssh = @('-n', '-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server)
 $remoteListCmd = @'
-bash -o pipefail -c 'sudo find /var/backups/rs-discord-bot -maxdepth 1 -type f \( -name "rs-discord-bot-*.tar.gz" -o -name "rs-discord-bot-*.tar.gz.age" \) -printf "%f\n" | sort | tail -n 1'
+bash -o pipefail -c 'sudo -n find /var/backups/rs-discord-bot -maxdepth 1 -type f \( -name "rs-discord-bot-*.tar.gz" -o -name "rs-discord-bot-*.tar.gz.age" \) -printf "%f\n" | sort | tail -n 1'
 '@
 $nameOut = (& ssh @ssh $remoteListCmd)
 if ($LASTEXITCODE -ne 0) { throw "Failed to list backups on the server (ssh exit $LASTEXITCODE)." }
@@ -58,12 +81,14 @@ $tmp = "$target.part"
 # Binary-safe copy without shell quoting.
 $psi = [System.Diagnostics.ProcessStartInfo]::new('ssh')
 $psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
-foreach ($arg in @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server, "sudo cat /var/backups/rs-discord-bot/$name")) {
+foreach ($arg in @('-n', '-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server, "sudo -n cat /var/backups/rs-discord-bot/$name")) {
   [void]$psi.ArgumentList.Add($arg)
 }
 $proc = [System.Diagnostics.Process]::Start($psi)
 try {
+  $proc.StandardInput.Close()
   $fs = [System.IO.FileStream]::new($tmp, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
   try {
     $proc.StandardOutput.BaseStream.CopyTo($fs)
@@ -78,7 +103,7 @@ try {
 } finally {
   $proc.Dispose()
 }
-$remoteHashOut = (& ssh @ssh "bash -o pipefail -c 'sudo sha256sum /var/backups/rs-discord-bot/$name'")
+$remoteHashOut = (& ssh @ssh "bash -o pipefail -c 'sudo -n sha256sum /var/backups/rs-discord-bot/$name'")
 if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw "Failed to hash remote backup (ssh exit $LASTEXITCODE)." }
 if ("$remoteHashOut".Trim() -notmatch '^([0-9a-fA-F]{64})\s') { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw "Invalid remote sha256sum output." }
 $remoteHash = $Matches[1].ToLowerInvariant()

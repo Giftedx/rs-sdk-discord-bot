@@ -191,7 +191,7 @@ for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do
   compare_sha "unit:$name" "$installed" "$APP_DIR/deploy/systemd/$name"
   case "$name" in
     *@*.service) ;;
-    *.service|*.socket) verify_units+=("$installed") ;;
+    *.service|*.socket|*.timer) verify_units+=("$installed") ;;
   esac
 done
 
@@ -201,7 +201,7 @@ check_optional_dropin "dropin:ufw.service.d/rs-egress.conf" "$SYSTEMD_DIR/ufw.se
 if [ "${#verify_units[@]}" -eq 0 ]; then
   fail_msg "units: no rs*.service files installed in $SYSTEMD_DIR"
 elif command -v "$SYSTEMD_ANALYZE" >/dev/null 2>&1; then
-  if "$SYSTEMD_ANALYZE" verify "${verify_units[@]}"; then
+  if "$SYSTEMD_ANALYZE" verify --man=no "${verify_units[@]}"; then
     say "ok     systemd-analyze verify (${#verify_units[@]} units)"
   else
     fail_msg "systemd-analyze verify failed"

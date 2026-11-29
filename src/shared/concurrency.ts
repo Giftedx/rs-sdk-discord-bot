@@ -15,13 +15,21 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+}
+
 /**
  * Serializes async operations sharing the same key while allowing distinct keys to run in parallel.
- * An aborted waiter stops waiting at once, while the chain stays ordered for later callers.
+ * An aborted waiter stops waiting at once and rejects with an abort error without running `fn`,
+ * while the chain stays ordered for later callers.
  */
 export function createKeyedLock() {
   const tails = new Map<string, Promise<void>>();
   return async function withLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      throw abortError(signal);
+    }
     const before = tails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const mine = new Promise<void>(r => { release = r; });
@@ -30,15 +38,24 @@ export function createKeyedLock() {
     // Delete the key only when this tail settles. An aborted waiter releases early, while the
     // holder before it still runs; a delete then would let the next caller pass that holder.
     void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
-    if (signal && !signal.aborted) {
-      let onAbort: () => void = () => {};
-      const aborted = new Promise<void>(r => { onAbort = r; signal.addEventListener('abort', onAbort, { once: true }); });
-      await Promise.race([before, aborted]);
-      signal.removeEventListener('abort', onAbort);
-    } else if (!signal) {
-      await before;
-    }
     try {
+      if (signal) {
+        let onAbort: () => void = () => {};
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => reject(abortError(signal));
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+          await Promise.race([before, aborted]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
+        if (signal.aborted) {
+          throw abortError(signal);
+        }
+      } else {
+        await before;
+      }
       return await fn();
     } finally {
       release();
