@@ -46,7 +46,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   const sheets = opts.skillSheets ?? loadSkillSheets();
   let closed = false;
 
-  async function initPage(): Promise<Page> {
+  async function initPage(isStale?: () => boolean): Promise<Page> {
     const p: Page = await browser.newPage();
     try {
       await p.setJavaScriptEnabled(true);
@@ -64,6 +64,10 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
         sheets as Record<string, string>, SKILL_CELLS as unknown as Record<string, unknown>, SKILL_CELL, SKILL_SHEET_COLUMNS,
       );
+      if (closed || isStale?.()) {
+        await p.close().catch(() => {});
+        throw new Error('card tab draw cancelled');
+      }
       return p;
     } catch (err) {
       await p.close().catch(() => {});
@@ -73,14 +77,25 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
 
   let page: Page | null = await initPage();
 
+  async function ensurePage(isStale: () => boolean): Promise<Page> {
+    if (page) return page;
+    const p = await initPage(isStale);
+    if (closed || isStale()) {
+      void p.close().catch(() => {});
+      throw new Error('card tab draw cancelled');
+    }
+    page = p;
+    return p;
+  }
+
   // One page draws one card at a time.
   let chain: Promise<unknown> = Promise.resolve();
 
-  async function drawNow(kind: CardKind, raw: unknown, frame?: Uint8Array | null): Promise<Uint8Array> {
+  async function drawNow(kind: CardKind, raw: unknown, frame?: Uint8Array | null, isStale: () => boolean = () => false): Promise<Uint8Array> {
     if (closed) throw new Error('card tab is closed');
     if (!isCardKind(kind)) throw new CardDataError(`unknown card kind: ${String(kind)}`);
     const data = validateCardData(kind, raw);
-    const activePage = page ?? (page = await initPage());
+    const activePage = await ensurePage(isStale);
     const iconMap = await icons.getMany(cardIconIds(kind, data));
     const { width, height: maxHeight } = CARD_SIZES[kind];
     await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
@@ -114,14 +129,26 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
       // timeout the stuck page is discarded and replaced so later draws cannot wedge.
       const run = chain.then(async () => {
+        let timedOut = false;
         try {
-          return await withTimeout(drawNow(kind, data, frame));
+          return await withTimeout(drawNow(kind, data, frame, () => timedOut));
         } catch (err) {
-          if (err instanceof CardDrawTimeoutError && !closed) {
-            const stuck = page;
-            page = null;
-            void stuck?.close().catch(() => {});
-            try { page = await withTimeout(initPage()); } catch { /* next draw will retry initPage */ }
+          if (err instanceof CardDrawTimeoutError) {
+            timedOut = true;
+            if (!closed) {
+              const stuck = page;
+              page = null;
+              void stuck?.close().catch(() => {});
+              let recoveryStale = false;
+              try {
+                const fresh = await withTimeout(initPage(() => recoveryStale));
+                if (closed) void fresh.close().catch(() => {});
+                else page = fresh;
+              } catch {
+                recoveryStale = true;
+                /* next draw will retry initPage */
+              }
+            }
           }
           throw err;
         }

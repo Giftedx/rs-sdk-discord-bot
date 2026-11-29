@@ -247,8 +247,11 @@ export function openDb(path: string, now: () => number = Date.now) {
       db.query('INSERT INTO spend (guild, instruction_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usd, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(row.guild, row.instructionId, row.model, row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.usd, row.time ?? now());
     },
-    /** Total USD of the rows with from <= time < to. */
-    spendBetween(from: number, to: number): number {
+    /** Total USD of the rows with from <= time < to, optionally scoped to one guild. */
+    spendBetween(from: number, to: number, guild?: string | null): number {
+      if (typeof guild === 'string') {
+        return (db.query('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE guild = ? AND time >= ? AND time < ?').get(guild, from, to) as { s: number }).s;
+      }
       return (db.query('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE time >= ? AND time < ?').get(from, to) as { s: number }).s;
     },
 

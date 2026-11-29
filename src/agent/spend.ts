@@ -18,8 +18,17 @@ export interface UsageLike {
   cache_creation_input_tokens?: number | null;
 }
 
+export function priceForModel(model: string): { in: number; out: number; cacheRead: number } {
+  if (Object.hasOwn(PRICES, model)) return PRICES[model]!;
+  let bestKey = '';
+  for (const key of Object.keys(PRICES)) {
+    if (model.startsWith(`${key}-`) && key.length > bestKey.length) bestKey = key;
+  }
+  return bestKey ? PRICES[bestKey]! : FALLBACK;
+}
+
 export function costUsd(model: string, u: UsageLike): number {
-  const p = PRICES[model] ?? FALLBACK;
+  const p = priceForModel(model);
   const cacheRead = u.cache_read_input_tokens ?? 0;
   const cacheWrite = u.cache_creation_input_tokens ?? 0;
   return (u.input_tokens * p.in + u.output_tokens * p.out + cacheRead * p.cacheRead + cacheWrite * p.in * 1.25) / 1_000_000;

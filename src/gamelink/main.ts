@@ -28,7 +28,7 @@ const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(
 const accounts = cfg.guilds.map(g => g.game.account.name);
 const log = (line: string) => {
   let out = sanitizeForDiscord(redactNames(`[gamelink ${new Date().toISOString()}] ${line}`, accounts, '<account>'), secrets);
-  for (const a of accounts) out = out.split(a).join('<account>');
+  for (const a of accounts) if (a.length >= 4) out = out.split(a).join('<account>');
   console.error(out);
 };
 

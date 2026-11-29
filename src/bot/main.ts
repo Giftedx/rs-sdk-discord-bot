@@ -52,7 +52,7 @@ const accounts = cfg.guilds.map(g => g.game.account.name);
 const clean = (text: string) => sanitizeForDiscord(redactNames(text, accounts, 'my character'), secrets);
 const log = (line: string) => {
   let out = clean(`[bot ${new Date().toISOString()}] ${line}`);
-  for (const a of accounts) out = out.split(a).join('<account>');
+  for (const a of accounts) if (a.length >= 4) out = out.split(a).join('<account>');
   console.error(out);
 };
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));

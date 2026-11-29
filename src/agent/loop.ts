@@ -255,6 +255,27 @@ function formatJob(r: AgentJobResult): string {
   return `${head}\n${r.output}`;
 }
 
+const MAX_LOOK_IMAGES = 2;
+
+/** Replaces image blocks older than the newest `keep` screenshots in prior tool_result turns to bound context growth. */
+export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): void {
+  let kept = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    for (let j = m.content.length - 1; j >= 0; j--) {
+      const block = m.content[j] as { type?: unknown; content?: unknown };
+      if (block.type !== 'tool_result' || !Array.isArray(block.content)) continue;
+      for (let k = block.content.length - 1; k >= 0; k--) {
+        const part = block.content[k] as { type?: unknown };
+        if (part.type !== 'image') continue;
+        if (kept < keep) kept++;
+        else block.content[k] = { type: 'text', text: '(older screenshot omitted)' };
+      }
+    }
+  }
+}
+
 export async function runInstruction(deps: AgentDeps, instruction: string, user: string, signal: AbortSignal, wake: WakeKind = 'instruction', options: RunOptions = {}): Promise<InstructionResult> {
   const now = deps.now ?? Date.now;
   const startedAt = now();
@@ -313,7 +334,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
       if (signal.aborted) return stopped();
       return done(`The AI call failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
-    usd += deps.spend.add(response.model ?? model,response.usage);
+    usd += deps.spend.add(response.model ?? model, response.usage);
 
     if (response.stop_reason === 'refusal') return done('The AI declined this instruction.', 'refusal');
     // Append the content unchanged: thinking blocks must go back as they came.
@@ -420,6 +441,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     }
     // All results of one turn go back in one user message.
     messages.push({ role: 'user', content: results });
+    pruneOldImages(messages);
     if (finished !== null) return done(finished, 'finished');
   }
 }

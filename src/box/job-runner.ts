@@ -33,6 +33,7 @@ export interface JobRunnerOptions {
   cgroupProcsPath?: string;   // path to jobs/cgroup.procs; enters cgroup before execing sudo
   onSpawn?(pid: number): void; // called right after the spawn, for example to move the child into a cgroup
   maxJobMs?: number;          // the longest job; default DEFAULT_MAX_JOB_MS, at most MAX_JOB_MS
+  log?: (line: string) => void; // server log for internal runner warnings
 }
 
 export const BOX_ENV_NAMES = ['BOT_USERNAME', 'PASSWORD', 'GATEWAY_URL', 'SHOW_CHAT', 'AUTO_LAUNCH_BROWSER', 'TELEMETRY', 'BUN_RUNTIME_TRANSPILER_CACHE_PATH'];
@@ -144,6 +145,19 @@ export function redactAll(text: string, secrets: string[]): string {
   return out;
 }
 
+const CGROUP_WARN_PREFIX = '[job-runner] warning: cannot enter job cgroup ';
+
+/** Removes internal job-runner warnings from stderr and forwards them to the server logger instead of AI output. */
+export function stripRunnerWarnings(stderr: string, log: (line: string) => void): string {
+  if (!stderr.includes(CGROUP_WARN_PREFIX)) return stderr;
+  const kept: string[] = [];
+  for (const line of stderr.split('\n')) {
+    if (line.startsWith(CGROUP_WARN_PREFIX)) log(line);
+    else kept.push(line);
+  }
+  return kept.join('\n');
+}
+
 export function jobChildEnv(opts: { account: string; bootToken: string; proxyPort: number; secrets: string[] }): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -230,7 +244,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
         const pipeWait = new Promise<{ text: string; dropped: number }>(r => { pipeTimer = setTimeout(() => r({ text: '', dropped: 0 }), 5_000); });
         const [out, err] = await Promise.all([Promise.race([outText, pipeWait]), Promise.race([errText, pipeWait])]);
         clearTimeout(pipeTimer);
-        const joined = err.text.trim() ? `${out.text}\n--- stderr ---\n${err.text}` : out.text;
+        const cleanErr = stripRunnerWarnings(err.text, opts.log ?? console.error);
+        const joined = cleanErr.trim() ? `${out.text}\n--- stderr ---\n${cleanErr}` : out.text;
         return {
           exitCode: child.exitCode ?? -1,
           output: tail(redactAll(joined, [...opts.secrets, opts.bootToken]), OUTPUT_TAIL_CHARS, out.dropped + err.dropped),

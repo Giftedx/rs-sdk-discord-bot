@@ -85,6 +85,11 @@ fi
 # - Root reads that file back through the owner as well, and writes it into the stage only after
 #   it removes what was at that path (cp -a can have copied a symbolic link there).
 if [ -d "$stage/data" ]; then
+  symlinks="$(find "$stage/data" -type l)"
+  if [ -n "$symlinks" ]; then
+    find "$stage/data" -type l -delete
+    log "warning: skipped symlink(s) in data/"
+  fi
   owner="$(stat -c %U "$APP_DIR/data")"
   work="$(mktemp -d)"
   chown "$owner" "$work"

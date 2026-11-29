@@ -196,4 +196,87 @@ describe('card tab timeout recovery', () => {
     expect(b[0]).toBe(0x89);
     await ct.close();
   });
+
+  test('close() during timeout-recovery initPage closes the late-resolved page', async () => {
+    let created = 0;
+    const closedPages: number[] = [];
+    let releaseRecovery!: () => void;
+    const recoveryGate = new Promise<void>(r => { releaseRecovery = r; });
+    const browser = {
+      async newPage() {
+        const idx = ++created;
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() { if (idx === 2) await recoveryGate; },
+          async setViewport() {},
+          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          screenshot: () => new Promise<Uint8Array>(() => {}),
+          async close() { closedPages.push(idx); },
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
+    const drawPromise = ct.draw('level_up', SAMPLE_CARDS.level_up).catch(e => e as Error);
+    // Wait until page 1 times out and recovery creates page 2.
+    await Bun.sleep(60);
+    expect(created).toBe(2);
+    await ct.close();
+    releaseRecovery();
+    const err = await drawPromise;
+    expect(err).toBeInstanceOf(Error);
+    await Bun.sleep(10);
+    expect(closedPages).toContain(1);
+    expect(closedPages).toContain(2);
+  });
+
+  test('timeout while lazy initPage is pending closes stale page without overwriting replacement', async () => {
+    let created = 0;
+    const closedPages: number[] = [];
+    let releaseStaleInit!: () => void;
+    const staleInitGate = new Promise<void>(r => { releaseStaleInit = r; });
+    const browser = {
+      async newPage() {
+        const idx = ++created;
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {
+            // Page 2 is the recovery attempt after page 1 times out; fail it synchronously so page stays null.
+            if (idx === 2) throw new Error('transient newPage fail');
+          },
+          async setContent() {
+            // Page 3 is lazy initPage() inside drawNow() of the 2nd draw; stall it past timeout.
+            if (idx === 3) await staleInitGate;
+          },
+          async setViewport() {},
+          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          screenshot: () => idx === 1
+            ? new Promise<Uint8Array>(() => {})
+            : Promise.resolve(new Uint8Array(ONE_PIXEL_PNG)),
+          async close() { closedPages.push(idx); },
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { drawTimeoutMs: 30, skillSheets: sheets });
+    // Draw 1: page 1 hangs on screenshot -> times out; recovery page 2 fails fast -> page is null.
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    // Draw 2: lazy initPage creates page 3 -> hangs on setContent -> times out; recovery page 4 succeeds -> page = page 4.
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    expect(created).toBe(4);
+    // Unblock stale page 3; it must close itself and not overwrite page 4.
+    releaseStaleInit();
+    await Bun.sleep(10);
+    expect(closedPages).toContain(3);
+    const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(png[0]).toBe(0x89);
+    expect(created).toBe(4);
+    await ct.close();
+    expect(closedPages).toContain(4);
+  });
 });

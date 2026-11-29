@@ -184,3 +184,22 @@ test.skipIf(!bash)('restore test refuses a ".." path that comes before a long li
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
   });
 });
+
+test.skipIf(!bash)('restore test refuses an archive that contains a symbolic link', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    writeFileSync(p('stage/target'), 'not-a-db\n');
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    expect(run(['-c', 'ln -s ../target stage/data/bot.sqlite && tar -czf bk/rs-discord-bot-20260104T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
+    const r = run([script('server-restore-test.sh')], env, dir);
+    expect(r.out).toContain('the archive holds a link; not extracted');
+    expect(r.code).toBe(1);
+    expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
+  });
+});

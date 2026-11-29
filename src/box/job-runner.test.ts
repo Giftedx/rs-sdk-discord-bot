@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, tail, wrapJobCode } from './job-runner';
+import { boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 
 describe('job runner helpers', () => {
   test('the job limit is 15 min by default and at most 60 min', () => {
@@ -65,6 +65,14 @@ describe('job runner helpers', () => {
   test('redactAll and tail', () => {
     expect(redactAll('a sekret b', ['sekret'])).toBe('a <secret> b');
     expect(tail('x'.repeat(10), 4)).toContain('6 characters cut');
+  });
+
+  test('stripRunnerWarnings logs cgroup warning and omits it from AI stderr', () => {
+    const logged: string[] = [];
+    const out = stripRunnerWarnings('[job-runner] warning: cannot enter job cgroup /sys/fs/cgroup/jobs/cgroup.procs\nreal error\n', l => logged.push(l));
+    expect(logged).toEqual(['[job-runner] warning: cannot enter job cgroup /sys/fs/cgroup/jobs/cgroup.procs']);
+    expect(out).toBe('real error\n');
+    expect(stripRunnerWarnings('[job-runner] warning: cannot enter job cgroup /x\n', l => logged.push(l)).trim()).toBe('');
   });
 });
 

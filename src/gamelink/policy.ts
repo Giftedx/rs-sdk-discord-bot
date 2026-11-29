@@ -16,7 +16,7 @@ export interface PolicyContext { jobActive: boolean; nowMs: number; }
 
 export type Verdict =
   | { allow: true }
-  | { allow: false; reason: 'no_job' | 'blocked_type' | 'unknown_type' | 'client_command' | 'chat_rate' | 'malformed' | 'logout_component' };
+  | { allow: false; reason: 'no_job' | 'blocked_type' | 'unknown_type' | 'client_command' | 'chat_rate' | 'action_rate' | 'malformed' | 'logout_component' };
 
 export interface ActionPolicy { check(action: unknown, ctx: PolicyContext): Verdict; }
 
@@ -29,9 +29,11 @@ const WINDOW_MS = 60_000;
 
 const deny = (reason: Exclude<Verdict, { allow: true }>['reason']): Verdict => ({ allow: false, reason });
 
-export function createActionPolicy(opts: { chatPerMinute?: number } = {}): ActionPolicy {
+export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMinute?: number } = {}): ActionPolicy {
   const limit = opts.chatPerMinute ?? 6;
+  const actionLimit = opts.actionsPerMinute ?? 300;
   let chatTimes: number[] = [];
+  let actionTimes: number[] = [];
 
   return {
     check(action, ctx) {
@@ -46,13 +48,17 @@ export function createActionPolicy(opts: { chatPerMinute?: number } = {}): Actio
         if (typeof componentId !== 'number' || !Number.isInteger(componentId) || componentId < 0 || componentId > 0xffff) return deny('malformed');
         if (componentId === LOGOUT_COMPONENT) return deny('logout_component');
       }
-      if (!CHAT_TYPES.has(type)) return { allow: true };
-
-      if (typeof message !== 'string') return deny('malformed');
-      if (message.trimStart().startsWith('::')) return deny('client_command');
-      chatTimes = chatTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
-      if (chatTimes.length >= limit) return deny('chat_rate');
-      chatTimes.push(ctx.nowMs);
+      const isChat = CHAT_TYPES.has(type);
+      if (isChat) {
+        if (typeof message !== 'string') return deny('malformed');
+        if (message.trimStart().startsWith('::')) return deny('client_command');
+        chatTimes = chatTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
+        if (chatTimes.length >= limit) return deny('chat_rate');
+      }
+      actionTimes = actionTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
+      if (actionTimes.length >= actionLimit) return deny('action_rate');
+      if (isChat) chatTimes.push(ctx.nowMs);
+      actionTimes.push(ctx.nowMs);
       return { allow: true };
     },
   };

@@ -60,6 +60,7 @@ export interface Shared {
 
 const STATE_FRESH_MS = 30_000;
 const SNAPSHOT_MS = 30_000;
+const TURN_TIMEOUT_MS = 5 * 60_000;
 // The loop checks its time limit before each turn. This backstop stops a model call that hangs.
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -107,6 +108,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     },
     boxUser: g.boxUser, ...(g.boxUser ? { bunPath: cfg.boxBunPath } : {}),
     ...(sh.cgroup ? { cgroupProcsPath: join(sh.cgroup.path, 'cgroup.procs') } : {}),
+    log,
   });
   const store = createStore(g.dataDir);
   const added = seedStore(store, join(sh.root, 'seed'), fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
@@ -132,7 +134,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   // Item ids by name, for the item icons of the death and receipt cards.
   const itemIds = createItemIdBook();
   let lastReceipt: Receipt | null = null;
-  let lastReceiptFrame: Uint8Array | null = null;
   let lastSnapshotAt = 0;
   let stopping = false;
   let script: string | null = null;
@@ -162,12 +163,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   // The look tool: the newest stored frame, or a new capture when the store has none that is fresh.
   const frame = (): Promise<Uint8Array | null> => link.frame();
 
-  // The posts flow draws the receipt card with no frame: it gets the frame of the last receipt.
+  // The posts flow draws the receipt card with no frame.
   async function draw(subject: CardSubject, frame?: Uint8Array | null): Promise<Uint8Array | null> {
     const req = cardFor(subject, prevEvents, lastReceipt, new Date(), itemIds.get);
     if (!req) return null;
-    const view = frame === undefined && req.kind === 'instruction_receipt' ? lastReceiptFrame : frame;
-    return link.drawCard(req.kind, req.data as never, view);
+    return link.drawCard(req.kind, req.data as never, frame);
   }
 
   function view() {
@@ -206,8 +206,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     });
   }
 
-  const guildSpendSince = (since: number) =>
-    (db.raw.query('SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE guild = ? AND time >= ?').get(g.name, since) as { s: number }).s;
+  const guildSpendSince = (since: number) => db.spendBetween(since, Number.MAX_SAFE_INTEGER, g.name);
 
   // requester: the person who asked for a finished request, for "for <name>" in the log.
   function emit(e: GameEvent, ownMessage = false, requester?: string): void {
@@ -224,7 +223,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     // Server-side fallback: if the model declines, the API runs the request on a fallback model.
     callModel: (params, signal) => sh.anthropic.beta.messages.create(
       { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
-      { signal },
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]) },
     ),
     // Guilds that share a box user run one job at a time: the runner kills every process of
     // the box user after a job.
@@ -345,10 +344,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const files: AttachmentBuilder[] = [];
       const shot = (await frame()) ?? result.lastFrame;
       const view = shot && isCardFrame(shot) ? shot : null;
-      lastReceiptFrame = view;
       const receiptPng = cfg.cards ? await draw({ kind: 'instruction_done', instruction: row.text, outcome: result.summary }, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; }) : null;
-      // Release the receipt PNG once drawn so idle guilds do not retain a full-res frame in RAM.
-      lastReceiptFrame = null;
       if (receiptPng) files.push(new AttachmentBuilder(asBuffer(receiptPng), { name: 'receipt.png' }));
       const png = receiptPng && view ? null : shot;
       if (png) files.push(new AttachmentBuilder(asBuffer(png), { name: 'frame.png' }));
@@ -382,7 +378,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       script = null;
       current = null;
       step = null;
-      lastReceiptFrame = null;
       if (!stopping) {
         void card?.instructionEnded();
         runNext();

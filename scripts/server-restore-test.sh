@@ -38,6 +38,10 @@ listing="$(tar -tzf "$archive")" || die "cannot list $archive"
 if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$listing"; then
   die "the archive holds an absolute path or '..'; not extracted"
 fi
+verbose="$(tar -tvzf "$archive")" || die "cannot list $archive"
+if grep -qE '^[lh]' <<<"$verbose"; then
+  die "the archive holds a link; not extracted"
+fi
 
 umask 077
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")"
@@ -60,7 +64,7 @@ if [ -d "${GAMELINK_ETC:-/etc/rs-gamelink}" ]; then
 fi
 
 db="$tmp/$DB_REL"
-if [ -f "$db" ]; then
+if [ -f "$db" ] && [ ! -L "$db" ]; then
   say "$DB_REL: $(stat -c %s "$db") bytes"
   if command -v sqlite3 >/dev/null; then
     check="$(sqlite3 -readonly "$db" 'PRAGMA integrity_check;' 2>&1 || true)"

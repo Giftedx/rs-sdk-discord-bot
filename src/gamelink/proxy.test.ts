@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { connect as netConnect } from 'node:net';
 import { startFakeGateway, type FakeGateway } from '../testing/fake-gateway';
 import { createActionPolicy } from './policy';
-import { BOX_BUFFER_LIMIT_BYTES, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
+import { BOX_BUFFER_LIMIT_BYTES, MAX_IN_FLIGHT, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
 
 const UPSTREAM_CONNECT = { type: 'sdk_connect', username: 'abc123', password: 'real-pw', mode: 'control', clientId: 'gamelink-proxy' };
 
@@ -487,6 +487,12 @@ test('a box that stops reading gets no more state, and the proxy does not buffer
   }
   await waitFor(() => lines.some(l => l.includes('dropping state')), 5000);
   expect(proxy.upstreamConnected()).toBe(true);
+  // Replacing the stalled box resets droppingState so the new box does not inherit backpressure state.
+  const next = await connectBox(proxy.port);
+  gw.send({ type: 'sdk_state', state: { fresh: true } });
+  await waitFor(() => next.msgs.length > 1);
+  expect(next.msgs[1]).toEqual({ type: 'sdk_state', state: { fresh: true } });
+  expect(lines.some(l => l.includes('state relay resumed'))).toBe(false);
 }, 15_000);
 
 test('sendLimited drops state above the box buffer limit and still sends other messages', () => {
@@ -592,4 +598,16 @@ test('tracks and clears anonymous actions without an actionId', async () => {
   gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
   expect(await idle).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
+});
+
+test('caps in-flight tracking at MAX_IN_FLIGHT by evicting oldest entries', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  for (let i = 0; i < MAX_IN_FLIGHT + 10; i++) {
+    box.ws.send(JSON.stringify(action('walkTo', `k${i}`)));
+  }
+  await waitFor(() => gw.received.length >= 1 + MAX_IN_FLIGHT + 10);
+  await Bun.sleep(20);
+  expect(proxy.actionsInFlight()).toBe(MAX_IN_FLIGHT);
 });

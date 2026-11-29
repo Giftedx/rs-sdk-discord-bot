@@ -370,3 +370,25 @@ describe('review wake', () => {
     expect(r.summary).toBe('tidied');
   });
 });
+
+describe('screenshot pruning', () => {
+  test('keeps only the 2 newest look images across turns', async () => {
+    let n = 0;
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 't2', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 't3', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 't4', name: 'finish', input: { summary: 'done' } }]),
+    ], { frame: async () => new Uint8Array([++n]) });
+    const r = await runInstruction(d, 'look around', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    const lastMessages = (calls[3] as { messages: { role: string; content: unknown }[] }).messages;
+    const serialized = JSON.stringify(lastMessages);
+    expect((serialized.match(/"type":"image"/g) ?? []).length).toBe(2);
+    expect(serialized).toContain('(older screenshot omitted)');
+    // Oldest image (byte 1 -> base64 "AQ==") was replaced; newer ones (Ag==, Aw==) remain.
+    expect(serialized).not.toContain('"data":"AQ=="');
+    expect(serialized).toContain('"data":"Ag=="');
+    expect(serialized).toContain('"data":"Aw=="');
+  });
+});

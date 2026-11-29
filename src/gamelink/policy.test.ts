@@ -53,3 +53,13 @@ test('refuses a click on the logout button; other components pass', () => {
   for (const odd of ['2458', 2458.5, -1, 70000, null, undefined]) expect(p.check({ type: 'clickComponent', componentId: odd }, on)).toEqual({ allow: false, reason: 'malformed' });
   expect(p.check({ type: 'clickComponent', componentId: 2459 }, on).allow).toBe(true);
 });
+test('limits total actions per minute and resets after 60 s', () => {
+  const p = createActionPolicy({ actionsPerMinute: 3, chatPerMinute: 2 });
+  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 100 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 200 }).allow).toBe(true);
+  expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 300 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 400 })).toEqual({ allow: false, reason: 'action_rate' });
+  // Denied by action_rate must not burn chat_rate quota.
+  expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 500 })).toEqual({ allow: false, reason: 'action_rate' });
+  expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 60_200 }).allow).toBe(true);
+});

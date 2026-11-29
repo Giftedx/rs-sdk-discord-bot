@@ -52,6 +52,7 @@ export interface ProxyHandle {
 }
 
 export const WAIT_IDLE_CAP_MS = 30_000;
+export const MAX_IN_FLIGHT = 256;
 const MAX_BOX_MESSAGE_BYTES = 65_536;
 export const BOX_BUFFER_LIMIT_BYTES = 4 * 1024 * 1024;
 const RELAYED_TYPES: ReadonlySet<string> = new Set(['sdk_state', 'sdk_action_result', 'sdk_info']);
@@ -161,10 +162,23 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (countInFlight() > 0) return;
     for (const w of [...idleWaiters]) w();
   };
+  const evictOldestInFlight = () => {
+    const firstId = inFlight.entries().next();
+    const oldestIdAt = firstId.done ? Infinity : firstId.value[1];
+    const oldestAnonAt = anonInFlight.length > 0 ? anonInFlight[0]! : Infinity;
+    if (oldestAnonAt <= oldestIdAt && anonInFlight.length > 0) anonInFlight.shift();
+    else if (!firstId.done) inFlight.delete(firstId.value[0]);
+  };
   const trackAction = (id: unknown) => {
-    if (inFlight.size + anonInFlight.length >= 256) pruneInFlight();
-    if (hasActionId(id)) inFlight.set(`id:${id}`, now());
-    else anonInFlight.push(now());
+    if (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) pruneInFlight();
+    while (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) evictOldestInFlight();
+    if (hasActionId(id)) {
+      const key = `id:${id}`;
+      inFlight.delete(key);
+      inFlight.set(key, now());
+    } else {
+      anonInFlight.push(now());
+    }
   };
   const completeAction = (id: unknown): boolean => {
     if (hasActionId(id)) return inFlight.delete(`id:${id}`);
@@ -294,6 +308,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       ws.data.authed = true;
       const old = box;
       box = ws;
+      droppingState = false;
       if (old && old !== ws) old.close();
       ws.send(lastConnected as string);
       return;
