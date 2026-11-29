@@ -433,4 +433,74 @@ describe('card tab timeout recovery', () => {
     expect(settled.sort()).toEqual(['c1', 'c2']);
     expect(pageCloseCalls).toBe(1);
   });
+
+  test('rejects invalid card data synchronously without consuming a pending slot', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(r => { releaseFirst = r; });
+    let count = 0;
+    const { browser } = fakeBrowser(async () => {
+      count++;
+      if (count === 1) await firstGate;
+      return new Uint8Array(ONE_PIXEL_PNG);
+    });
+    const ct = await openCardTab(browser, { drawTimeoutMs: 5_000, skillSheets: sheets });
+    const pending: Promise<Uint8Array>[] = [];
+    for (let i = 0; i < MAX_PENDING_DRAWS; i++) {
+      pending.push(ct.draw('level_up', SAMPLE_CARDS.level_up));
+    }
+    await expect(ct.draw('nope' as never, {} as never)).rejects.toThrow(/unknown card kind/);
+    await expect(ct.draw('level_up', { skill: 'A', level: 0, xp: 1 })).rejects.toThrow(CardDataError);
+    releaseFirst();
+    const results = await Promise.all(pending);
+    expect(results).toHaveLength(MAX_PENDING_DRAWS);
+    await ct.close();
+  });
+
+  test('runs icons.getMany before acquiring chain and caches setViewport per Page', async () => {
+    const viewports: { width: number; height: number }[] = [];
+    const browser = {
+      async newPage() {
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() {},
+          async setViewport(v: { width: number; height: number }) { viewports.push({ width: v.width, height: v.height }); },
+          async evaluate() { evalCount++; return evalCount === 1 ? true : 120; },
+          screenshot: async () => new Uint8Array(ONE_PIXEL_PNG),
+          async close() {},
+        };
+      },
+    } as unknown as Browser;
+    let releaseSlowIcon!: () => void;
+    const slowIconGate = new Promise<void>(r => { releaseSlowIcon = r; });
+    const iconServer = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname === '/sprite/item/999.png') await slowIconGate;
+        return new Response(ONE_PIXEL_PNG, { headers: { 'content-type': 'image/png' } });
+      },
+    });
+    try {
+      const ct = await openCardTab(browser, {
+        drawTimeoutMs: 5_000,
+        iconHost: `http://127.0.0.1:${iconServer.port}`,
+        skillSheets: sheets,
+      });
+      const slowDraw = ct.draw('death', { place: 'Lumbridge', time: 'now', items: [{ id: 999, name: 'Slow', count: 1 }] });
+      await Bun.sleep(20);
+      const fast1 = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+      const fast2 = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+      expect(fast1[0]).toBe(0x89);
+      expect(fast2[0]).toBe(0x89);
+      expect(viewports).toHaveLength(1);
+      releaseSlowIcon();
+      expect((await slowDraw)[0]).toBe(0x89);
+      await ct.close();
+    } finally {
+      await iconServer.stop(true);
+    }
+  });
 });

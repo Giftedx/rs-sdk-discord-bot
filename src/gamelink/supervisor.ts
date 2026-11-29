@@ -12,7 +12,7 @@ import { reloginDelayMs } from './relogin';
 export interface SupervisedTab {
   inGame(): Promise<boolean>;
   keepAlive(): Promise<void>;
-  reload(): Promise<void>;
+  reload(opts?: { ignoreCache?: boolean }): Promise<void>;
   // The login message of the client, or null.
   loginMessage?(): Promise<string | null>;
 }
@@ -55,7 +55,12 @@ export type LoginClass = 'refused' | 'updated' | 'other';
 export function classifyLoginMessage(text: string | null): LoginClass | null {
   const t = (text ?? '').trim().toLowerCase();
   if (!t) return null;
-  if (t.includes('invalid username or password') || t.includes('account has been disabled')) return 'refused';
+  if (
+    t.includes('invalid username or password')
+    || t.includes('account has been disabled')
+    || t.includes('need a members account')
+    || t.includes('standing in a members-only area')
+  ) return 'refused';
   // Response 6. Not response 14 ("The server is being updated."): that one asks for a wait.
   if (t.includes('has been updated')) return 'updated';
   return 'other';
@@ -91,13 +96,14 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   let inFlight: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
 
-  async function reload(line: string): Promise<void> {
+  async function reload(line: string, reloadOpts?: { ignoreCache?: boolean }): Promise<void> {
     if (stopped) return;
     status = 'reloading';
     log(line);
     try {
-      await opts.tab.reload();
+      await (reloadOpts ? opts.tab.reload(reloadOpts) : opts.tab.reload());
     } catch (err) {
+      status = 'out_of_game';
       log(`reload failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     // Give the new page a full grace time before the next reload.
@@ -137,16 +143,17 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     if (stopped) return;
     const t = now();
     if (inGame) {
-      if (status !== 'in_game') {
-        log('game tab is in the game');
-        try { opts.onInGame?.(); } catch { /* a failing hook must not stop the supervisor */ }
-      }
+      const wasInGame = status === 'in_game';
       status = 'in_game';
       reason = null;
       outSince = null;
       reloadAt = null;
       failedReloads = 0;
       updateReloaded = false;
+      if (!wasInGame) {
+        log('game tab is in the game');
+        try { opts.onInGame?.(); } catch { /* a failing hook must not stop the supervisor */ }
+      }
       if (opts.idleGuard) await opts.tab.keepAlive().catch(() => {});
       return;
     }
@@ -166,7 +173,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     if (cls === 'updated' && !updateReloaded) {
       updateReloaded = true;
       failedReloads++;
-      await reload('the game was updated; reloading the game tab now for the new client');
+      await reload('the game was updated; reloading the game tab now for the new client', { ignoreCache: true });
       return;
     }
 

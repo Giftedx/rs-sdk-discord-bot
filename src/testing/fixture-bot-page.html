@@ -16,7 +16,35 @@
     ctx.fillStyle = '#ff0000';
     ctx.fillRect(4, 4, 512, 334);
   }
-  window.gameClient = { ingame: true, sceneState: 2, idleTimer: 0, loginMes1: '', loginMes2: 'Enter your username & password.' };
+  const loggedOut = params.has('loggedout');
+  window.gameClient = {
+    ingame: !loggedOut,
+    sceneState: loggedOut ? 0 : 2,
+    idleTimer: 0,
+    logoutTimer: 0,
+    loginMes1: '',
+    loginMes2: 'Enter your username & password.',
+    targetedFps: null,
+    lastComponent: null,
+    autoLoginCalls: [],
+    async autoLogin(username, password) {
+      this.autoLoginCalls.push({ username, password });
+      if (loggedOut) {
+        this.ingame = true;
+        this.sceneState = 2;
+      }
+    },
+    setTargetedFramerate(fps) {
+      this.targetedFps = fps;
+    },
+    clickComponent(id) {
+      this.lastComponent = id;
+      if (id === 2458) {
+        this.ingame = false;
+        this.sceneState = 0;
+      }
+    },
+  };
 </script>
 </body>
 </html>

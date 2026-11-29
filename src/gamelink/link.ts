@@ -18,6 +18,7 @@ import { createSupervisor, nextFirstLoginAt, type Supervisor, type TabStatus } f
 export interface GuildLink {
   readonly name: string;
   readonly account: string;
+  readonly serverHost?: string;
   // The loopback port of the proxy, and the token that the box sends to it. Not the game password.
   readonly proxyPort: number;
   readonly bootToken: string;
@@ -36,13 +37,14 @@ export interface GuildLink {
   startFrames(): void;
   stopFrames(): void;
   setJobActive(active: boolean): Promise<void>;
+  rotateBootToken?(): string;
   // Actions sent to the game whose result has not come yet.
   actionsInFlight(): number;
   // True when no action is in flight within timeoutMs (capped at 30 s). For the end of a job.
   waitIdle(timeoutMs: number): Promise<boolean>;
   // Null when there is no card tab.
-  // frame: a PNG of the game view for the receipt card, at most CARD_FRAME_MAX_BYTES.
-  drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | null): Promise<Uint8Array | null>;
+  // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
+  drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
   logout(): Promise<boolean>;
   // In-process: log out and stop the parts. Socket client: stop polling; gamelink keeps the session.
   close(): Promise<void>;
@@ -50,13 +52,16 @@ export interface GuildLink {
 
 export interface GameLink {
   readonly guilds: ReadonlyMap<string, GuildLink>;
+  browserConnected?(): boolean;
+  browserPid?(): number | null;
+  forceClose?(): Promise<void>;
   close(): Promise<void>;
 }
 
 // The in-process link adds the operator actions of gamelink/main.ts (signals, not Discord).
 export interface LocalGuildLink extends GuildLink {
   // Logs the tab out, then a new supervisor logs it in after reloginDelayMs (SIGHUP).
-  relog(): Promise<boolean>;
+  relog(firstLoginDelayMs?: number): Promise<boolean>;
   // Drops the gateway socket of the proxy and connects again (SIGUSR1).
   reconnectProxy(): void;
 }
@@ -65,10 +70,21 @@ export interface LocalGameLink extends GameLink {
   readonly guilds: ReadonlyMap<string, LocalGuildLink>;
 }
 
-/** SIGHUP: every tab logs out and logs in again. One failing guild does not stop the others. */
-export async function relogAll(link: LocalGameLink, log: (line: string) => void): Promise<void> {
-  await Promise.all([...link.guilds.values()].map(async g => {
-    const out = await g.relog().catch(err => { log(`[${g.name}] relog failed: ${errText(err)}`); return false; });
+/** SIGHUP: every tab logs out and logs in again (staggered via nextFirstLoginAt). One failing guild does not stop the others. */
+export async function relogAll(
+  link: LocalGameLink,
+  log: (line: string) => void,
+  startDelay: () => number = () => reloginDelayMs(),
+  now: () => number = Date.now,
+): Promise<void> {
+  let prevLoginAt: number | null = null;
+  const scheduled = [...link.guilds.values()].map(g => {
+    const loginAt = nextFirstLoginAt(prevLoginAt, now(), startDelay());
+    prevLoginAt = loginAt;
+    return { g, delayMs: Math.max(0, loginAt - now()) };
+  });
+  await Promise.all(scheduled.map(async ({ g, delayMs }) => {
+    const out = await g.relog(delayMs).catch(err => { log(`[${g.name}] relog failed: ${errText(err)}`); return false; });
     log(`[${g.name}] ${out ? 'logged out; the login follows' : 'logout did not finish; the login follows'}`);
   }));
 }
@@ -102,6 +118,7 @@ export interface LocalGuildSpec {
 }
 
 export const SHUTDOWN_LOGOUT_MS = 10_000;
+export const STOP_PART_DEADLINE_MS = 2_500;
 
 export interface LocalLinkDeps {
   sweep?: () => number;
@@ -110,6 +127,18 @@ export interface LocalLinkDeps {
   openGameTab?: typeof openGameTab;
   startProxy?: typeof startProxy;
   shutdownLogoutMs?: number;
+  stopPartTimeoutMs?: number;
+  supervisorCheckMs?: number;
+  onBrowser?: (pb: ProfiledBrowser) => void;
+}
+
+async function bounded(work: Promise<unknown> | undefined, ms: number): Promise<void> {
+  if (!work) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work.catch(() => {}),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 export interface LocalLinkOptions {
@@ -162,14 +191,21 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
     throw new Error('aborted');
   }
 
+  opts.deps?.onBrowser?.(pb);
   opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : 'WARNING: /dev/shm is missing; the browser profile is on disk');
   let started = false;
-  pb.onGone(() => { opts.log('the browser stopped by itself'); if (started) opts.onBrowserGone?.(); });
+  let browserGone = false;
+  pb.onGone(() => {
+    browserGone = true;
+    opts.log('the browser stopped by itself');
+    if (started) opts.onBrowserGone?.();
+  });
   let cards: CardTab | null = null;
   const guilds = new Map<string, LocalGuildLink>();
+  const stopPartTimeoutMs = opts.deps?.stopPartTimeoutMs ?? STOP_PART_DEADLINE_MS;
   const closeAll = async () => {
     await Promise.all([...guilds.values()].map(g => g.close().catch(err => opts.log(`[${g.name}] stop failed: ${errText(err)}`))));
-    await cards?.close().catch(() => {});
+    await bounded(cards?.close(), stopPartTimeoutMs);
     await pb.close().catch(() => {});
   };
   try {
@@ -193,6 +229,9 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       const lg = abortPromise ? await Promise.race([guildP, abortPromise]) : await guildP;
       guilds.set(g.name, lg);
     }
+    if (browserGone || pb.browser.connected === false) {
+      throw new Error('browser exited during startup');
+    }
   } catch (err) {
     aborted = true;
     await closeAll();
@@ -204,6 +243,11 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   let closing: Promise<void> | null = null;
   return {
     guilds,
+    browserConnected: () => !browserGone && pb.browser.connected !== false,
+    browserPid: () => pb.browser.process?.()?.pid ?? null,
+    async forceClose() {
+      await pb.close().catch(() => {});
+    },
     close() {
       return (closing ??= closeAll());
     },
@@ -229,9 +273,10 @@ async function startLocalGuild(
   let frames: FrameStore | null = null;
   let newSupervisor: ((startDelayMs: number) => Supervisor) | null = null;
   const logoutCapMs = deps?.shutdownLogoutMs ?? SHUTDOWN_LOGOUT_MS;
+  const stopPartTimeoutMs = deps?.stopPartTimeoutMs ?? STOP_PART_DEADLINE_MS;
 
   const stopParts = async () => {
-    await sup?.stop();
+    await bounded(sup?.stop(), stopPartTimeoutMs);
     if (tab) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const out = await Promise.race([
@@ -242,8 +287,8 @@ async function startLocalGuild(
       ]).finally(() => clearTimeout(timer));
       log(out ? 'logged out of the game' : 'logout did not finish');
     }
-    await proxy?.stop().catch(() => {});
-    await tab?.close().catch(() => {});
+    await bounded(proxy?.stop(), stopPartTimeoutMs);
+    await bounded(tab?.close(), stopPartTimeoutMs);
   };
 
   try {
@@ -257,6 +302,7 @@ async function startLocalGuild(
     const t = tab;
     newSupervisor = (startDelayMs: number) => createSupervisor({
       tab: t, idleGuard, log, startDelayMs,
+      ...(deps?.supervisorCheckMs !== undefined ? { checkMs: deps.supervisorCheckMs } : {}),
       // The rig check runs once, after the first login; a failure turns frames off for this tab.
       onInGame: () => { void store.checkRig(); },
     });
@@ -285,24 +331,34 @@ async function startLocalGuild(
   const store = frames!;
   let closing: Promise<void> | null = null;
   let epoch = 0;
+  let currentBootToken = bootToken;
+  let frameInFlight: Promise<Uint8Array | null> | null = null;
+  let portraitInFlight: Promise<Uint8Array | null> | null = null;
 
   async function frame(): Promise<Uint8Array | null> {
     const f = store.latest();
     if (f && Date.now() - f.at < FRAME_FRESH_MS) return f.png;
     if (supervisor.status() !== 'in_game' || store.disabled) return f?.png ?? null;
-    try {
-      const png = await gameTab.frame('view');
-      return (await gameTab.inGame().catch(() => false)) ? png : (f?.png ?? null);
-    } catch {
-      return f?.png ?? null;
-    }
+    if (frameInFlight) return frameInFlight;
+    frameInFlight = (async () => {
+      try {
+        const png = await gameTab.frame('view');
+        return (await gameTab.inGame().catch(() => false)) ? png : (f?.png ?? null);
+      } catch {
+        return f?.png ?? null;
+      } finally {
+        frameInFlight = null;
+      }
+    })();
+    return frameInFlight;
   }
 
   return {
     name: g.name,
     account: g.game.account.name,
+    serverHost: g.game.serverHost,
     proxyPort: prx.port,
-    bootToken,
+    get bootToken() { return currentBootToken; },
     tabStatus: () => supervisor.status(),
     tabReason: () => supervisor.reason(),
     proxyStatus: () => prx.status(),
@@ -311,36 +367,51 @@ async function startLocalGuild(
     frame,
     async portrait() {
       if (supervisor.status() !== 'in_game' || store.disabled) return null;
-      try {
-        const png = await gameTab.frame('portrait');
-        return (await gameTab.inGame().catch(() => false)) ? png : null;
-      } catch {
-        return null;
-      }
+      if (portraitInFlight) return portraitInFlight;
+      portraitInFlight = (async () => {
+        try {
+          const png = await gameTab.frame('portrait');
+          return (await gameTab.inGame().catch(() => false)) ? png : null;
+        } catch {
+          return null;
+        } finally {
+          portraitInFlight = null;
+        }
+      })();
+      return portraitInFlight;
     },
     framesActive: () => store.active,
     startFrames: () => store.start(),
     stopFrames: () => store.stop(),
-    async setJobActive(active) { prx.setJobActive(active); },
+    async setJobActive(active) {
+      prx.setJobActive(active);
+      if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
+    },
+    rotateBootToken() {
+      currentBootToken = prx.rotateBootToken ? prx.rotateBootToken() : randomBytes(24).toString('base64url');
+      return currentBootToken;
+    },
     actionsInFlight: () => prx.actionsInFlight(),
     waitIdle: timeoutMs => prx.waitIdle(timeoutMs),
     async drawCard(kind, data, frame) {
       if (!cards) return null;
-      return cards.draw(kind, data, frame && isCardFrame(frame) ? frame : null);
+      const resolved = frame === 'latest' ? (store.latest()?.png ?? null) : (frame ?? null);
+      return cards.draw(kind, data, resolved && isCardFrame(resolved) ? resolved : null);
     },
     async logout() {
       epoch++;
+      store.stop();
       await supervisor.stop();
       return gameTab.logout().catch(() => false);
     },
-    async relog() {
+    async relog(firstLoginDelayMs) {
       if (closing) return false;
       const myEpoch = ++epoch;
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
       if (closing || epoch !== myEpoch) return out;
-      // A new supervisor also clears a refused login; its first login waits reloginDelayMs.
-      supervisor = makeSupervisor(reloginDelayMs());
+      // A new supervisor also clears a refused login; its first login waits reloginDelayMs (or staggered delay).
+      supervisor = makeSupervisor(firstLoginDelayMs ?? reloginDelayMs());
       sup = supervisor;
       supervisor.start();
       return out;

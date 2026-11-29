@@ -6,104 +6,195 @@
 // gateway. A lock file beside the socket stops a second gamelink.
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { loadGameConfig } from '../bot/config';
+import { loadGameConfig, type GameConfig } from '../bot/config';
 import { sanitizeDiscordText } from '../shared/sanitize';
-import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink } from './link';
-import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle } from './service';
+import type { ProfiledBrowser } from './browser-profile';
+import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink, type LocalLinkOptions } from './link';
+import { sdNotify, startWatchdog, type WatchdogHandle } from './sd-notify';
+import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle, type ServiceOptions } from './service';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-let token = '';
-const cfg = (() => {
-  try {
-    const c = loadGameConfig(process.env, ROOT);
-    token = readTokenFile(c.tokenFile);
-    return c;
-  } catch (err) {
-    console.error(`configuration error: ${errText(err)}`);
-    process.exit(2);
-  }
-})();
-const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(s => s.length >= 4);
-const accounts = cfg.guilds.map(g => g.game.account.name);
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const log = (line: string) => {
-  let out = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
-  for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
-  console.error(out);
-};
-
-let link: LocalGameLink | null = null;
-let releaseLock: (() => void) | null = null;
-let service: ServiceHandle | null = null;
-let shuttingDown = false;
-const startupAbort = new AbortController();
-let startupDone: Promise<void> | null = null;
-
-async function shutdown(code: number) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  startupAbort.abort();
-  // A stop that hangs (a browser, a logout) must not keep the process alive.
-  setTimeout(() => {
-    try { releaseLock?.(); } catch {}
-    try {
-      if (existsSync(cfg.socketPath) && lstatSync(cfg.socketPath).isSocket()) rmSync(cfg.socketPath, { force: true });
-    } catch {}
-    process.exit(code);
-  }, 25_000).unref();
-  log('shutting down');
-  await startupDone?.catch(() => {});
-  await service?.stop().catch(() => {});
-  await link?.close().catch(err => log(`stop failed: ${errText(err)}`));
-  releaseLock?.();
-  process.exit(code);
+export interface GamelinkMainDeps {
+  loadConfig?: () => { cfg: GameConfig; token: string };
+  acquireLock?: (path: string) => () => void;
+  openLink?: (opts: LocalLinkOptions) => Promise<LocalGameLink>;
+  serve?: (opts: ServiceOptions) => ServiceHandle;
+  notify?: (state: string) => boolean;
+  startWatchdog?: (onTick: () => boolean) => WatchdogHandle | null;
+  exit?: (code: number) => void;
+  safetyTimeoutMs?: number;
+  pbCloseSafetyMs?: number;
+  writeErr?: (line: string) => void;
+  registerSignals?: (handlers: {
+    onTerm: () => void;
+    onHup: () => void;
+    onUsr1: () => void;
+    onUncaught: (err: unknown) => void;
+    onUnhandled: (err: unknown) => void;
+  }) => () => void;
 }
-process.on('SIGINT', () => { void shutdown(0); });
-process.on('SIGTERM', () => { void shutdown(0); });
-let relogging = false;
-process.on('SIGHUP', () => {
-  if (!link || shuttingDown || relogging) return;
-  relogging = true;
-  log('SIGHUP: every tab logs out and in again');
-  void relogAll(link, log).finally(() => { relogging = false; });
-});
-// Windows has no SIGUSR1.
-if (process.platform !== 'win32') {
-  process.on('SIGUSR1', () => {
+
+export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ shutdown: (code: number) => Promise<void> }> {
+  const exit = deps.exit ?? (code => process.exit(code));
+  const writeErr = deps.writeErr ?? (line => console.error(line));
+  const safetyTimeoutMs = deps.safetyTimeoutMs ?? 25_000;
+  const pbCloseSafetyMs = deps.pbCloseSafetyMs ?? 1_500;
+
+  let token = '';
+  let cfg: GameConfig;
+  try {
+    if (deps.loadConfig) {
+      const loaded = deps.loadConfig();
+      cfg = loaded.cfg;
+      token = loaded.token;
+    } else {
+      cfg = loadGameConfig(process.env, ROOT);
+      token = readTokenFile(cfg.tokenFile);
+    }
+  } catch (err) {
+    writeErr(`configuration error: ${errText(err)}`);
+    exit(2);
+    return { shutdown: async () => {} };
+  }
+
+  const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(s => s.length >= 4);
+  const accounts = cfg.guilds.map(g => g.game.account.name);
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const log = (line: string) => {
+    let out = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
+    for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
+    writeErr(out);
+  };
+
+  let link: LocalGameLink | null = null;
+  let activePb: ProfiledBrowser | null = null;
+  let releaseLock: (() => void) | null = null;
+  let service: ServiceHandle | null = null;
+  let watchdog: WatchdogHandle | null = null;
+  let shuttingDown = false;
+  let shutdownPromise: Promise<void> | null = null;
+  let unregister = () => {};
+  const startupAbort = new AbortController();
+  let startupDone: Promise<void> | null = null;
+
+  async function shutdown(code: number): Promise<void> {
+    if (shutdownPromise) return shutdownPromise;
+    shuttingDown = true;
+    startupAbort.abort();
+    watchdog?.stop();
+    watchdog = null;
+    unregister();
+    // A stop that hangs (a browser, a logout) must not keep the process alive.
+    const safetyTimer = setTimeout(() => {
+      void (async () => {
+        try {
+          if (activePb) {
+            await Promise.race([
+              activePb.close().catch(() => {}),
+              new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
+            ]);
+            try { activePb.profile.dispose(); } catch {}
+          } else if (link?.forceClose) {
+            await Promise.race([
+              link.forceClose().catch(() => {}),
+              new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
+            ]);
+          }
+        } catch {}
+        try { releaseLock?.(); } catch {}
+        try {
+          if (existsSync(cfg.socketPath) && lstatSync(cfg.socketPath).isSocket()) rmSync(cfg.socketPath, { force: true });
+        } catch {}
+        exit(code);
+      })();
+    }, safetyTimeoutMs);
+    safetyTimer.unref?.();
+
+    shutdownPromise = (async () => {
+      log('shutting down');
+      await startupDone?.catch(() => {});
+      await service?.stop().catch(() => {});
+      await link?.close().catch(err => log(`stop failed: ${errText(err)}`));
+      clearTimeout(safetyTimer);
+      releaseLock?.();
+      exit(code);
+    })();
+    return shutdownPromise;
+  }
+
+  let relogging = false;
+  const onTerm = () => { void shutdown(0); };
+  const onHup = () => {
+    if (!link || shuttingDown || relogging) return;
+    relogging = true;
+    log('SIGHUP: every tab logs out and in again');
+    void relogAll(link, log).finally(() => { relogging = false; });
+  };
+  const onUsr1 = () => {
     if (!link || shuttingDown) return;
     log('SIGUSR1: every proxy reconnects to the gateway');
     reconnectAll(link, log);
-  });
-}
-process.on('uncaughtException', err => { log(`uncaught exception: ${errText(err)}`); void shutdown(1); });
-process.on('unhandledRejection', err => { log(`unhandled rejection: ${errText(err)}`); void shutdown(1); });
+  };
+  const onUncaught = (err: unknown) => { log(`uncaught exception: ${errText(err)}`); void shutdown(1); };
+  const onUnhandled = (err: unknown) => { log(`unhandled rejection: ${errText(err)}`); void shutdown(1); };
 
-try {
-  releaseLock = acquireLock(lockPathFor(cfg.socketPath));
-} catch (err) {
-  log(`start refused: ${errText(err)}`);
-  process.exit(2);
-}
+  unregister = deps.registerSignals
+    ? deps.registerSignals({ onTerm, onHup, onUsr1, onUncaught, onUnhandled })
+    : (() => {
+        process.on('SIGINT', onTerm);
+        process.on('SIGTERM', onTerm);
+        process.on('SIGHUP', onHup);
+        if (process.platform !== 'win32') process.on('SIGUSR1', onUsr1);
+        process.on('uncaughtException', onUncaught);
+        process.on('unhandledRejection', onUnhandled);
+        return () => {
+          process.off('SIGINT', onTerm);
+          process.off('SIGTERM', onTerm);
+          process.off('SIGHUP', onHup);
+          if (process.platform !== 'win32') process.off('SIGUSR1', onUsr1);
+          process.off('uncaughtException', onUncaught);
+          process.off('unhandledRejection', onUnhandled);
+        };
+      })();
 
-try {
-  log(`${cfg.guilds.length} guild(s)`);
-  const startPromise = openLocalGameLink({
-    guilds: cfg.guilds,
-    idleGuard: cfg.idleGuard,
-    cards: cfg.cards,
-    log,
-    signal: startupAbort.signal,
-    onBrowserGone: () => { void shutdown(1); },
-  });
-  startupDone = startPromise.then(l => { link = l; }, () => {});
-  link = await startPromise;
-  if (!shuttingDown) {
-    service = serveGameLink({ link, socketPath: cfg.socketPath, token, log });
-    log(`listening on ${cfg.socketPath}`);
+  try {
+    releaseLock = (deps.acquireLock ?? acquireLock)(lockPathFor(cfg.socketPath));
+  } catch (err) {
+    log(`start refused: ${errText(err)}`);
+    unregister();
+    exit(2);
+    return { shutdown };
   }
-} catch (err) {
-  log(`start failed: ${errText(err)}`);
-  await shutdown(1);
+
+  try {
+    log(`${cfg.guilds.length} guild(s)`);
+    const openFn = deps.openLink ?? openLocalGameLink;
+    const startPromise = openFn({
+      guilds: cfg.guilds,
+      idleGuard: cfg.idleGuard,
+      cards: cfg.cards,
+      log,
+      signal: startupAbort.signal,
+      onBrowserGone: () => { void shutdown(1); },
+      deps: { onBrowser: pb => { activePb = pb; } },
+    });
+    startupDone = startPromise.then(l => { link = l; }, () => {});
+    link = await startPromise;
+    if (!shuttingDown) {
+      service = (deps.serve ?? serveGameLink)({ link, socketPath: cfg.socketPath, token, log });
+      log(`listening on ${cfg.socketPath}`);
+      (deps.notify ?? (s => sdNotify(s)))('READY=1');
+      watchdog = (deps.startWatchdog ?? (onTick => startWatchdog({ onTick })))(() => !shuttingDown);
+    }
+  } catch (err) {
+    if (!shuttingDown) log(`start failed: ${errText(err)}`);
+    await shutdown(1);
+  }
+  return { shutdown };
+}
+
+if (import.meta.main) {
+  void runGamelinkMain();
 }

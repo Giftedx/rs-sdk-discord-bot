@@ -138,6 +138,8 @@ describe('supervisor', () => {
   test('classifies the login messages of the client', () => {
     expect(classifyLoginMessage(' Invalid username or password.')).toBe('refused');
     expect(classifyLoginMessage('Your account has been disabled. Please check your message-centre for details.')).toBe('refused');
+    expect(classifyLoginMessage('You need a members account to login to this world. Please subscribe, or use a different world.')).toBe('refused');
+    expect(classifyLoginMessage('You are standing in a members-only area. To play on this world move to a free area first')).toBe('refused');
     expect(classifyLoginMessage('RuneScape has been updated! Please reload this page.')).toBe('updated');
     expect(classifyLoginMessage('The server is being updated. Please wait 1 minute and try again.')).toBe('other');
     expect(classifyLoginMessage('')).toBeNull();
@@ -156,18 +158,49 @@ describe('supervisor', () => {
     expect(lines.filter(l => l.includes('refused'))).toHaveLength(1);
   });
 
-  test('an updated client reloads at once, one time; then the normal back-off', async () => {
+  test('an updated client reloads at once with ignoreCache, one time; then the normal back-off', async () => {
     let t = 0;
-    const f = fakeTab([false]);
-    const s = createSupervisor({ tab: { ...f.tab, loginMessage: async () => 'RuneScape has been updated! Please reload this page.' }, idleGuard: false, outGraceMs: 60_000, reloginDelay: () => 20_000, now: () => t });
+    const reloadCalls: (unknown | undefined)[] = [];
+    const s = createSupervisor({
+      tab: {
+        inGame: async () => false,
+        keepAlive: async () => {},
+        reload: async o => { reloadCalls.push(o); },
+        loginMessage: async () => 'RuneScape has been updated! Please reload this page.',
+      },
+      idleGuard: false, outGraceMs: 60_000, reloginDelay: () => 20_000, now: () => t,
+    });
     await s.check();
-    expect(f.calls.reload).toBe(1);
+    expect(reloadCalls).toEqual([{ ignoreCache: true }]);
     expect(s.reason()).toMatch(/updated/);
     t = 5_000; await s.check();
-    expect(f.calls.reload).toBe(1);
+    expect(reloadCalls).toHaveLength(1);
     t = 60_000; await s.check();                             // grace over: wait scheduled
     t = 80_000; await s.check();
-    expect(f.calls.reload).toBe(2);
+    expect(reloadCalls).toEqual([{ ignoreCache: true }, undefined]);
+  });
+
+  test('onInGame observes status === "in_game", and reload error resets status to out_of_game', async () => {
+    const seen: string[] = [];
+    let inGame = true;
+    const s = createSupervisor({
+      tab: {
+        inGame: async () => inGame,
+        keepAlive: async () => {},
+        reload: async () => { throw new Error('nav failed'); },
+      },
+      idleGuard: false,
+      outGraceMs: 0,
+      reloginDelay: () => 0,
+      now: () => 1_000,
+      onInGame: () => { seen.push(s.status()); },
+    });
+    await s.check();
+    expect(seen).toEqual(['in_game']);
+    inGame = false;
+    await s.check(); // schedules reload
+    await s.check(); // triggers reload which throws
+    expect(s.status()).toBe('out_of_game');
   });
 
   test('onInGame runs on each entry into the game; reason clears', async () => {

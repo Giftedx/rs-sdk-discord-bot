@@ -15,14 +15,18 @@ const PORTRAIT = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 9]);
 function fakeGuild() {
   const calls: string[] = [];
   let framesOn = false;
+  let bootToken = 'boot-token-xyz';
+  let stateAt = Date.now() - 1_000;
+  let hp = 7;
   const g: GuildLink = {
-    name: 'main', account: 'abc', proxyPort: 7790, bootToken: 'boot-token-xyz',
+    name: 'main', account: 'abc', serverHost: 'game.example.org', proxyPort: 7790,
+    get bootToken() { return bootToken; },
     tabStatus: () => 'in_game',
     tabReason: () => 'Connecting to server...',
     actionsInFlight: () => 2,
     waitIdle: async ms => { calls.push(`idle:${ms}`); return ms > 0; },
     proxyStatus: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
-    state: () => ({ state: { player: { hp: 7 } }, at: Date.now() - 1_000 }),
+    state: () => ({ state: { player: { hp } }, at: stateAt }),
     latestFrame: () => ({ at: 1234, png: PNG }),
     frame: async () => PNG,
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
@@ -32,35 +36,47 @@ function fakeGuild() {
     setJobActive: async a => { calls.push(`job:${a}`); },
     drawCard: async (kind, _data, frame) => {
       if ((kind as string) === 'status') throw new CardDataError('bad data');
-      calls.push(frame ? `card:${kind}:frame:${frame.length}` : `card:${kind}`);
+      calls.push(frame ? `card:${kind}:frame:${typeof frame === 'string' ? frame : frame.length}` : `card:${kind}`);
       return PNG;
     },
     logout: async () => { calls.push('logout'); return true; },
     close: async () => {},
   };
-  return { g, calls };
+  return {
+    g,
+    calls,
+    setBootToken(next: string) { bootToken = next; },
+    setState(nextHp: number, at: number) { hp = nextHp; stateAt = at; },
+  };
 }
 
 describe('gamelink socket: long requests', () => {
-  // Bun's default idleTimeout (10 s) cut a GET whose answer took more than about 12 s (Bun 1.3.14).
-  // The service sets idleTimeout to SERVICE_IDLE_TIMEOUT_S, so a slow frame capture, card or idle
-  // wait gets its answer.
-  test('a handler that takes 14 s is not cut', async () => {
-    expect(SERVICE_IDLE_TIMEOUT_S).toBeGreaterThanOrEqual(60);
+  // Bun's default idleTimeout (10 s) cuts slow requests unless configured.
+  // The service defaults idleTimeout to SERVICE_IDLE_TIMEOUT_S (>= 30) and allows injecting idleTimeoutS.
+  test('a slow handler survives when within idleTimeoutS and times out past it', async () => {
+    expect(SERVICE_IDLE_TIMEOUT_S).toBeGreaterThanOrEqual(30);
     expect(SERVICE_IDLE_TIMEOUT_S).toBeLessThanOrEqual(255);
     const dir = mkdtempSync(join(tmpdir(), 'gamelink-slow-'));
-    const sock = join(dir, 'gl.sock');
+    const sockOk = join(dir, 'ok.sock');
+    const sockCut = join(dir, 'cut.sock');
     const { g } = fakeGuild();
-    const slow: GuildLink = { ...g, frame: async () => { await new Promise(r => setTimeout(r, 14_000)); return PNG; } };
-    const service = serveGameLink({ link: { guilds: new Map([['main', slow]]), close: async () => {} }, socketPath: sock, token: TOKEN });
+    const slowOk: GuildLink = { ...g, frame: async () => { await new Promise(r => setTimeout(r, 1_200)); return PNG; } };
+    const slowCut: GuildLink = { ...g, frame: async () => { await new Promise(r => setTimeout(r, 2_500)); return PNG; } };
+    const svcOk = serveGameLink({ link: { guilds: new Map([['main', slowOk]]), close: async () => {} }, socketPath: sockOk, token: TOKEN, idleTimeoutS: 5 });
+    const svcCut = serveGameLink({ link: { guilds: new Map([['main', slowCut]]), close: async () => {} }, socketPath: sockCut, token: TOKEN, idleTimeoutS: 1 });
     try {
-      const res = await fetch('http://gamelink/guilds/main/frame', { unix: sock, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit);
-      expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([...PNG]);
+      const [resOk, errCut] = await Promise.all([
+        fetch('http://gamelink/guilds/main/frame', { unix: sockOk, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit),
+        fetch('http://gamelink/guilds/main/frame', { unix: sockCut, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit).then(() => null, e => e),
+      ]);
+      expect([...new Uint8Array(await resOk.arrayBuffer())]).toEqual([...PNG]);
+      expect(errCut).toBeInstanceOf(Error);
     } finally {
-      await service.stop();
+      await svcOk.stop();
+      await svcCut.stop();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 10_000);
 });
 
 describe('gamelink socket', () => {
@@ -90,6 +106,7 @@ describe('gamelink socket', () => {
 
   test('client round trip: status, state, frames, job flag, card, logout', async () => {
     const c = client.guilds.get('main')!;
+    expect(c.serverHost).toBe('game.example.org');
     expect(c.proxyPort).toBe(7790);
     expect(c.bootToken).toBe('boot-token-xyz');
     expect(c.tabStatus()).toBe('in_game');
@@ -170,6 +187,46 @@ describe('gamelink socket', () => {
     g.stopFrames();
     await new Promise(r => setTimeout(r, 300));
     expect(c.framesActive()).toBe(false);
+  });
+
+  test('POST /card with frame: "latest" attaches latestFrame without base64 round-trip', async () => {
+    const c = client.guilds.get('main')!;
+    const before = calls.length;
+    const validLatest = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8]);
+    const origLatest = g.latestFrame;
+    g.latestFrame = () => ({ at: 5555, png: validLatest });
+    try {
+      const png = await c.drawCard('instruction_receipt', {} as never, 'latest');
+      expect([...png!]).toEqual([...PNG]);
+      expect(calls.slice(before)).toEqual(['card:instruction_receipt:frame:10']);
+    } finally {
+      g.latestFrame = origLatest;
+    }
+  });
+
+  test('POST /job returns bootToken and GET /health requires auth and reports metrics', async () => {
+    const unauth = await fetch('http://gamelink/health', { unix: sock } as RequestInit);
+    expect(unauth.status).toBe(401);
+    const jobRes = await fetch('http://gamelink/guilds/main/job', {
+      unix: sock,
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ active: true }),
+    } as RequestInit);
+    expect(jobRes.status).toBe(200);
+    expect(await jobRes.json()).toEqual({ ok: true, bootToken: 'boot-token-xyz' });
+
+    const healthRes = await fetch('http://gamelink/health', {
+      unix: sock,
+      headers: { authorization: `Bearer ${TOKEN}` },
+    } as RequestInit);
+    expect(healthRes.status).toBe(200);
+    const body = await healthRes.json() as { uptimeMs: number; browser: unknown; guilds: Record<string, { framesServed: number; cardsDrawn: number; cardErrors: number; proxyConnected: boolean }> };
+    expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
+    expect(body.guilds.main!.proxyConnected).toBe(true);
+    expect(body.guilds.main!.cardsDrawn).toBeGreaterThanOrEqual(1);
+    expect(body.guilds.main!.cardErrors).toBeGreaterThanOrEqual(1);
+    expect(body.guilds.main!.framesServed).toBeGreaterThanOrEqual(1);
   });
 });
 

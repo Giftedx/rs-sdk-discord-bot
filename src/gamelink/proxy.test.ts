@@ -30,6 +30,9 @@ interface SetupOptions {
   upstreamHandshakeTimeoutMs?: number;
   staleMs?: number;
   maxReconnectDelayMs?: number;
+  directReprobeMs?: number;
+  directReprobeReconnects?: number;
+  now?: () => number;
   log?: (line: string) => void;
   timers?: ProxyTimers;
   // Called with the fake gateway URL: the relay and the direct URL of the proxy.
@@ -44,7 +47,8 @@ async function setup(o: SetupOptions = {}): Promise<{ gw: FakeGateway; proxy: Pr
     listenPort: 0, policy: createActionPolicy(), onState: o.onState,
     reconnectDelayMs: o.reconnectDelayMs ?? (() => 20), handshakeTimeoutMs: o.handshakeTimeoutMs,
     upstreamHandshakeTimeoutMs: o.upstreamHandshakeTimeoutMs, staleMs: o.staleMs,
-    maxReconnectDelayMs: o.maxReconnectDelayMs, log: o.log, timers: o.timers,
+    maxReconnectDelayMs: o.maxReconnectDelayMs, directReprobeMs: o.directReprobeMs,
+    directReprobeReconnects: o.directReprobeReconnects, now: o.now, log: o.log, timers: o.timers,
   });
   cleanups.push(() => proxy.stop());
   if (o.rejectPassword || o.silent) await waitFor(() => gw.connectCount >= 1);
@@ -151,10 +155,15 @@ test('forwards an allowed action unchanged while a job runs', async () => {
   expect(gw.received[1]).toEqual({ type: 'sdk_action', actionId: 'a1', action: { type: 'walkTo', x: 3200, z: 3200 }, actionTimeoutMs: 1000 });
 });
 
-test('rebuildAction keeps type, action, actionId and actionTimeoutMs only', () => {
-  expect(rebuildAction({ type: 'sdk_action', username: 'other', actionId: 7, action: { type: 'walkTo' }, actionTimeoutMs: 5, extra: { big: 1 } }))
-    .toEqual({ type: 'sdk_action', actionId: 7, action: { type: 'walkTo' }, actionTimeoutMs: 5 });
-  expect(rebuildAction({ type: 'sdk_action', action: { type: 'say' } })).toEqual({ type: 'sdk_action', action: { type: 'say' } });
+test('rebuildAction keeps type, action, valid actionId and clamped actionTimeoutMs only', () => {
+  expect(rebuildAction({ type: 'sdk_action', username: 'other', actionId: 'act-1', action: { type: 'walkTo' }, actionTimeoutMs: 5, extra: { big: 1 } }))
+    .toEqual({ type: 'sdk_action', actionId: 'act-1', action: { type: 'walkTo' }, actionTimeoutMs: 1_000 });
+  expect(rebuildAction({ type: 'sdk_action', actionId: 'act-2', action: { type: 'walkTo' }, actionTimeoutMs: 120_000 }))
+    .toEqual({ type: 'sdk_action', actionId: 'act-2', action: { type: 'walkTo' }, actionTimeoutMs: 60_000 });
+  expect(rebuildAction({ type: 'sdk_action', actionId: 7, action: { type: 'say' }, actionTimeoutMs: 'bad' }, () => 'synth-1'))
+    .toEqual({ type: 'sdk_action', actionId: 'synth-1', action: { type: 'say' } });
+  expect(rebuildAction({ type: 'sdk_action', action: { type: 'say' }, actionTimeoutMs: Number.NaN }, () => 'synth-2'))
+    .toEqual({ type: 'sdk_action', actionId: 'synth-2', action: { type: 'say' } });
 });
 
 test('maps the gateway pre-emption text, so the box SDK keeps its reconnects', async () => {
@@ -586,16 +595,19 @@ test('an action with no result stops counting after inFlightMaxAgeMs', async () 
   expect(proxy.actionsInFlight()).toBe(0);
 });
 
-test('tracks and clears anonymous actions without an actionId', async () => {
+test('synthesizes a non-empty string actionId when missing so waitIdle clears cleanly', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);
   proxy.setJobActive(true);
   box.ws.send(JSON.stringify({ type: 'sdk_action', username: 'abc123', action: { type: 'walkTo', x: 1, z: 2 } }));
   await waitFor(() => gw.received.length >= 2);
+  const forwardedId = gw.received[1].actionId;
+  expect(typeof forwardedId).toBe('string');
+  expect(forwardedId.length).toBeGreaterThan(0);
   await Bun.sleep(20);
   expect(proxy.actionsInFlight()).toBe(1);
   const idle = proxy.waitIdle(5_000);
-  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
+  gw.send({ type: 'sdk_action_result', actionId: forwardedId, result: { success: true, message: 'ok' } });
   expect(await idle).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
 });
@@ -612,17 +624,24 @@ test('caps in-flight tracking at MAX_IN_FLIGHT by evicting oldest entries', asyn
   expect(proxy.actionsInFlight()).toBe(MAX_IN_FLIGHT);
 });
 
-test('treats falsy actionIds (0 and "") as anonymous so waitIdle clears cleanly', async () => {
+test('synthesizes non-empty string actionIds for falsy actionIds (0 and "") so waitIdle clears cleanly', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);
   proxy.setJobActive(true);
   box.ws.send(JSON.stringify(action('walkTo', 0 as unknown as string)));
   box.ws.send(JSON.stringify(action('walkTo', '')));
   await waitFor(() => gw.received.length >= 3);
+  const id1 = gw.received[1].actionId;
+  const id2 = gw.received[2].actionId;
+  expect(typeof id1).toBe('string');
+  expect(typeof id2).toBe('string');
+  expect(id1.length).toBeGreaterThan(0);
+  expect(id2.length).toBeGreaterThan(0);
+  expect(id1).not.toBe(id2);
   await Bun.sleep(20);
   expect(proxy.actionsInFlight()).toBe(2);
-  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
-  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
+  gw.send({ type: 'sdk_action_result', actionId: id1, result: { success: true, message: 'ok' } });
+  gw.send({ type: 'sdk_action_result', actionId: id2, result: { success: true, message: 'ok' } });
   expect(await proxy.waitIdle(2_000)).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
 });
@@ -649,19 +668,20 @@ test('duplicate actionIds are tracked FIFO and do not collapse prematurely', asy
   expect(proxy.actionsInFlight()).toBe(0);
 });
 
-test('sdk_error without actionId decrements anonInFlight unless preempt text', async () => {
+test('sdk_error with synthesized actionId clears in-flight action while preempt text without id does not', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);
   proxy.setJobActive(true);
   box.ws.send(JSON.stringify({ type: 'sdk_action', username: 'abc123', action: { type: 'walkTo', x: 1, z: 2 } }));
-  await waitFor(() => proxy.actionsInFlight() === 1);
-  // Preemption error must not clear an anonymous action in flight.
+  await waitFor(() => gw.received.length >= 2 && proxy.actionsInFlight() === 1);
+  const forwardedId = gw.received[1].actionId;
+  // Preemption error must not clear an in-flight action.
   gw.send({ type: 'sdk_error', error: 'Disconnected: another controller connected' });
   await Bun.sleep(20);
   expect(proxy.actionsInFlight()).toBe(1);
-  // Non-preempt sdk_error without actionId decrements anonInFlight and wakes waitIdle.
+  // sdk_error carrying the synthesized actionId clears it and wakes waitIdle.
   const idle = proxy.waitIdle(2_000);
-  gw.send({ type: 'sdk_error', error: 'Bot not connected' });
+  gw.send({ type: 'sdk_error', actionId: forwardedId, error: 'Bot not connected' });
   expect(await idle).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
 });
@@ -709,4 +729,114 @@ test('handshakeTimer uses opts.timers and sendLimited swallows throwing ws.send'
     getBufferedAmount: () => 0,
   };
   expect(sendLimited(throwingWs, 'hello', false)).toBe(false);
+});
+
+test('re-probes direct gateway after directReprobeReconnects relay reconnects', async () => {
+  const relayGw = await startFakeGateway();
+  cleanups.push(() => relayGw.stop());
+  const directGw = await startFakeGateway();
+  cleanups.push(() => directGw.stop());
+  const directPort = new URL(directGw.url).port;
+  await directGw.stop();
+
+  const proxy = await startProxy({
+    upstreamUrl: relayGw.url,
+    directUpstreamUrl: `ws://127.0.0.1:${directPort}`,
+    account: 'abc123',
+    password: 'real-pw',
+    bootToken: 'tok',
+    listenPort: 0,
+    policy: createActionPolicy(),
+    reconnectDelayMs: () => 15,
+    directReprobeReconnects: 2,
+    directReprobeMs: 600_000,
+  });
+  cleanups.push(() => proxy.stop());
+
+  await waitFor(() => proxy.upstreamConnected());
+  expect(proxy.status().gateway).toBe('relay');
+
+  // 1st relay disconnect stays on relay (1 < 2).
+  relayGw.dropConnection();
+  await waitFor(() => relayGw.connectCount === 2 && proxy.upstreamConnected());
+  expect(proxy.status().gateway).toBe('relay');
+
+  // Re-open direct gateway (on a new port? No, test with a second server? Use directUpstreamUrl pointing to a proxy/gateway):
+  // Since port may not rebind deterministically, test cooldown re-probe directly with a live server that rejects first then accepts.
+  let rejectDirect = true;
+  const switchableDirect = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req, srv) {
+      if (rejectDirect) return new Response('down', { status: 503 });
+      if (srv.upgrade(req)) return undefined;
+      return new Response('upgrade required', { status: 426 });
+    },
+    websocket: {
+      message(ws, data) {
+        const msg = JSON.parse(String(data));
+        if (msg.type === 'sdk_connect') {
+          ws.send(JSON.stringify({ type: 'sdk_connected', success: true, mode: 'control', otherControllers: 0, maxMessageLength: 80 }));
+        }
+      },
+    },
+  });
+  cleanups.push(() => { void switchableDirect.stop(true); });
+
+  const proxy2 = await startProxy({
+    upstreamUrl: relayGw.url,
+    directUpstreamUrl: `ws://127.0.0.1:${switchableDirect.port}`,
+    account: 'abc123',
+    password: 'real-pw',
+    bootToken: 'tok',
+    listenPort: 0,
+    policy: createActionPolicy(),
+    reconnectDelayMs: () => 15,
+    directReprobeReconnects: 2,
+    directReprobeMs: 600_000,
+  });
+  cleanups.push(() => proxy2.stop());
+  await waitFor(() => proxy2.upstreamConnected());
+  expect(proxy2.status().gateway).toBe('relay');
+
+  const beforeRelay = relayGw.connectCount;
+  relayGw.dropConnection();
+  await waitFor(() => relayGw.connectCount > beforeRelay && proxy2.upstreamConnected());
+  expect(proxy2.status().gateway).toBe('relay');
+
+  rejectDirect = false;
+  relayGw.dropConnection();
+  await waitFor(() => proxy2.upstreamConnected() && proxy2.status().gateway === 'direct');
+});
+
+test('rotateBootToken invalidates the previous token and accepts the new token', async () => {
+  const { proxy } = await setup();
+  const oldBox = await connectBox(proxy.port, 'tok');
+  expect(oldBox.msgs[0].type).toBe('sdk_connected');
+  const next = proxy.rotateBootToken!();
+  expect(next).not.toBe('tok');
+  await oldBox.closed;
+  const rejected = await connectBox(proxy.port, 'tok');
+  await rejected.closed;
+  expect(rejected.msgs).toEqual([{ type: 'sdk_error', error: 'unauthorized' }]);
+  const accepted = await connectBox(proxy.port, next);
+  expect(accepted.msgs[0].type).toBe('sdk_connected');
+});
+
+test('ws.onerror captures redacted diagnostics into lastError', async () => {
+  const gw = await startFakeGateway();
+  cleanups.push(() => gw.stop());
+  const proxy = await startProxy({
+    upstreamUrl: 'ws://127.0.0.1:1',
+    directUpstreamUrl: null,
+    account: 'abc123',
+    password: 'real-pw',
+    bootToken: 'tok',
+    listenPort: 0,
+    policy: createActionPolicy(),
+    reconnectDelayMs: () => 60_000,
+  });
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => proxy.status().lastError !== null);
+  expect(proxy.status().lastError).not.toContain('real-pw');
 });

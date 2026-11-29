@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import { createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
+import { createPidAlive, createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
 import type { BrowserLaunchOpts } from './game-tab';
 
 let dir: string;
@@ -110,4 +110,42 @@ test('sweepStaleProfiles skips live PIDs, removes dead PIDs and legacy dirs, and
   expect(existsSync(deadDir)).toBe(false);
   expect(existsSync(legacyDir)).toBe(false);
   expect(existsSync(targetDir)).toBe(true);
+});
+
+test('close() is memoized and waits briefly for browser.process() exit after SIGKILL', async () => {
+  const { EventEmitter } = await import('node:events');
+  let closeCalls = 0;
+  let procExited = false;
+  const fakeProc = Object.assign(new EventEmitter(), {
+    exitCode: null as number | null,
+    signalCode: null as string | null,
+    kill: () => {
+      setTimeout(() => {
+        procExited = true;
+        fakeProc.exitCode = 0;
+        fakeProc.emit('exit', 0);
+      }, 20);
+      return true;
+    },
+  });
+  const fake = {
+    close: () => { closeCalls++; return new Promise<void>(() => {}); },
+    process: () => fakeProc,
+  } as unknown as Browser;
+  const pb = await launchBrowserWithProfile({}, { shmRoot: dir, launch: async () => fake, closeTimeoutMs: 20, killWaitMs: 300 });
+  await Promise.all([pb.close(), pb.close()]);
+  expect(closeCalls).toBe(1);
+  expect(procExited).toBe(true);
+  expect(existsSync(pb.profile.path)).toBe(false);
+});
+
+test('createPidAlive checks /proc/<pid>/cmdline and EPERM on Linux', () => {
+  const bunAlive = createPidAlive({ platform: 'linux', kill: () => {}, readCmdline: () => 'bun\0src/gamelink/main.ts\0' });
+  expect(bunAlive(10)).toBe(true);
+  const otherAlive = createPidAlive({ platform: 'linux', kill: () => {}, readCmdline: () => '/usr/bin/python3\0' });
+  expect(otherAlive(10)).toBe(false);
+  const epermLinux = createPidAlive({ platform: 'linux', kill: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }); } });
+  expect(epermLinux(10)).toBe(false);
+  const epermWin = createPidAlive({ platform: 'win32', kill: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }); } });
+  expect(epermWin(10)).toBe(true);
 });

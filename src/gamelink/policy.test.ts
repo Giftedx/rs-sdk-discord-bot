@@ -53,6 +53,31 @@ test('refuses a click on the logout button; other components pass', () => {
   for (const odd of ['2458', 2458.5, -1, 70000, null, undefined]) expect(p.check({ type: 'clickComponent', componentId: odd }, on)).toEqual({ allow: false, reason: 'malformed' });
   expect(p.check({ type: 'clickComponent', componentId: 2459 }, on).allow).toBe(true);
 });
+test('validates wait.ticks, scan radius, and useInventoryItem.interfaceId bounds', () => {
+  const p = createActionPolicy();
+  expect(p.check({ type: 'wait' }, on).allow).toBe(true);
+  expect(p.check({ type: 'wait', ticks: 1 }, on).allow).toBe(true);
+  expect(p.check({ type: 'wait', ticks: 100 }, on).allow).toBe(true);
+  for (const bad of [0, -1, 101, 1.5, '5', Number.NaN, null]) {
+    expect(p.check({ type: 'wait', ticks: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  for (const scan of ['scanNearbyLocs', 'scanGroundItems']) {
+    expect(p.check({ type: scan }, on).allow).toBe(true);
+    expect(p.check({ type: scan, radius: 1 }, on).allow).toBe(true);
+    expect(p.check({ type: scan, radius: 104 }, on).allow).toBe(true);
+    for (const bad of [0, -2, 105, 2.5, '10', Number.NaN, null]) {
+      expect(p.check({ type: scan, radius: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    }
+  }
+
+  expect(p.check({ type: 'useInventoryItem', slot: 0, optionIndex: 1 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useInventoryItem', slot: 0, optionIndex: 1, interfaceId: 3214 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useInventoryItem', slot: 0, optionIndex: 1, interfaceId: 2458 }, on)).toEqual({ allow: false, reason: 'logout_component' });
+  for (const bad of [-1, 70000, 1.5, '2458', null]) {
+    expect(p.check({ type: 'useInventoryItem', slot: 0, optionIndex: 1, interfaceId: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});
 test('limits total actions per minute and resets after 60 s', () => {
   const p = createActionPolicy({ actionsPerMinute: 3, chatPerMinute: 2 });
   expect(p.check({ type: 'walkTo' }, { jobActive: true, nowMs: 100 }).allow).toBe(true);

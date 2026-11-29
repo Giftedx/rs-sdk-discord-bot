@@ -1,17 +1,43 @@
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { launchBrowser, type BrowserLaunchOpts } from './game-tab';
 
-function defaultPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
+export interface PidAliveRuntime {
+  platform?: NodeJS.Platform;
+  kill?: (pid: number, signal: 0) => void;
+  readCmdline?: (path: string) => string;
 }
+
+export function createPidAlive(rt: PidAliveRuntime = {}): (pid: number) => boolean {
+  const platform = rt.platform ?? process.platform;
+  const kill = rt.kill ?? ((pid: number, signal: 0) => { process.kill(pid, signal); });
+  const readCmdline = rt.readCmdline ?? ((path: string) => readFileSync(path, 'utf8'));
+  return (pid: number): boolean => {
+    try {
+      kill(pid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+        // On Linux gamelink runs under its own dedicated UID, so EPERM means a different UID's process.
+        return platform !== 'linux';
+      }
+      return false;
+    }
+    if (platform === 'linux') {
+      try {
+        const cmd = readCmdline(`/proc/${pid}/cmdline`);
+        return cmd.includes('gamelink') || cmd.includes('bun');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        return true;
+      }
+    }
+    return true;
+  };
+}
+
+const defaultPidAlive = createPidAlive();
 
 // Removes the rs-chrome-* profiles that an earlier run of this user left after a crash or a
 // SIGKILL. Call it at start, before the first launch. Returns the number removed.
@@ -63,6 +89,22 @@ function isDir(p: string): boolean {
   }
 }
 
+function rmProfileDir(dir: string): void {
+  for (let i = 0; i < 4; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if ((code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EPERM') && i < 3) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1));
+        continue;
+      }
+      return;
+    }
+  }
+}
+
 // A fresh Chromium profile directory, mode 700. Each launch gets its own, so no state of an old
 // session (cookies, local storage) carries over.
 export function createProfileDir(deps: ProfileDirDeps = {}): ProfileDir {
@@ -88,7 +130,7 @@ export function createProfileDir(deps: ProfileDirDeps = {}): ProfileDir {
     dispose() {
       if (disposed) return;
       disposed = true;
-      rmSync(dir, { recursive: true, force: true });
+      rmProfileDir(dir);
     },
   };
 }
@@ -102,12 +144,31 @@ export interface ProfiledBrowser {
   onGone(cb: () => void): void;
 }
 
+async function waitProcessExit(proc: ReturnType<Browser['process']> | undefined, waitMs: number): Promise<void> {
+  if (!proc) return;
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  if (typeof proc.once !== 'function') return;
+  await new Promise<void>(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.removeListener?.('exit', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    proc.once('exit', finish);
+  });
+}
+
 export async function launchBrowserWithProfile(
   opts: Omit<BrowserLaunchOpts, 'userDataDir'> = {},
-  deps: ProfileDirDeps & { launch?: (o: BrowserLaunchOpts) => Promise<Browser>; closeTimeoutMs?: number } = {},
+  deps: ProfileDirDeps & { launch?: (o: BrowserLaunchOpts) => Promise<Browser>; closeTimeoutMs?: number; killWaitMs?: number } = {},
 ): Promise<ProfiledBrowser> {
   const profile = createProfileDir(deps);
   const closeTimeoutMs = deps.closeTimeoutMs ?? 5_000;
+  const killWaitMs = deps.killWaitMs ?? 500;
   let browser: Browser;
   try {
     browser = await (deps.launch ?? launchBrowser)({ ...opts, userDataDir: profile.path });
@@ -116,34 +177,43 @@ export async function launchBrowserWithProfile(
     throw err;
   }
   let closing = false;
+  let closePromise: Promise<void> | null = null;
   return {
     browser,
     profile,
     onGone(cb) {
       browser.on('disconnected', () => { if (!closing) cb(); });
     },
-    async close() {
+    close() {
+      if (closePromise) return closePromise;
       closing = true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let timedOut = false;
-      const closingBrowser = browser.close();
-      closingBrowser.catch(() => {});
-      try {
-        await Promise.race([
-          closingBrowser,
-          new Promise<void>(resolve => {
-            timer = setTimeout(() => { timedOut = true; resolve(); }, closeTimeoutMs);
-          }),
-        ]);
-        if (timedOut) {
-          try { browser.process?.()?.kill('SIGKILL'); } catch { /* already gone */ }
+      closePromise = (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        const closingBrowser = browser.close();
+        closingBrowser.catch(() => {});
+        try {
+          await Promise.race([
+            closingBrowser,
+            new Promise<void>(resolve => {
+              timer = setTimeout(() => { timedOut = true; resolve(); }, closeTimeoutMs);
+            }),
+          ]);
+          if (timedOut) {
+            const proc = browser.process?.();
+            try { proc?.kill('SIGKILL'); } catch { /* already gone */ }
+            await waitProcessExit(proc, killWaitMs);
+          }
+        } catch {
+          const proc = browser.process?.();
+          try { proc?.kill('SIGKILL'); } catch { /* already gone */ }
+          await waitProcessExit(proc, killWaitMs);
+        } finally {
+          clearTimeout(timer);
+          profile.dispose();
         }
-      } catch {
-        try { browser.process?.()?.kill('SIGKILL'); } catch { /* already gone */ }
-      } finally {
-        clearTimeout(timer);
-        profile.dispose();
-      }
+      })();
+      return closePromise;
     },
   };
 }

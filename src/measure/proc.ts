@@ -30,7 +30,10 @@ export function parseCpuTicks(stat: string): number {
   const utime = Number(f[14 - 3]);
   const stime = Number(f[15 - 3]);
   if (!Number.isFinite(utime) || !Number.isFinite(stime)) throw new Error('stat has no utime or stime');
-  return utime + stime;
+  const cutime = Number(f[16 - 3]);
+  const cstime = Number(f[17 - 3]);
+  const childTicks = (Number.isFinite(cutime) ? cutime : 0) + (Number.isFinite(cstime) ? cstime : 0);
+  return utime + stime + childTicks;
 }
 
 // Field 22 (starttime) tells a reused PID from the process that had it before.
@@ -41,7 +44,11 @@ export function parseStartTime(stat: string): number {
 }
 
 export function parseChildPids(childrenFile: string): number[] {
-  return childrenFile.split(/\s+/).filter(s => s !== '').map(Number);
+  return childrenFile
+    .split(/\s+/)
+    .filter(s => s !== '')
+    .map(Number)
+    .filter(n => Number.isInteger(n) && n > 0);
 }
 
 export function parseMeminfoKb(meminfo: string, key: string): number {
@@ -97,7 +104,29 @@ export function clockTicksPerSecond(): number {
   return ticks;
 }
 
-interface CpuReading { ticks: number; start: number; }
+export interface CpuReading { ticks: number; start: number; }
+
+export function computeSampleDelta(
+  before: ReadonlyMap<number, CpuReading>,
+  after: ReadonlyMap<number, CpuReading>,
+): { deltaTicks: number; cpuProcesses: number } {
+  let deltaTicks = 0;
+  let cpuProcesses = 0;
+  for (const [pid, a] of after) {
+    const b = before.get(pid);
+    if (b && a.start === b.start) {
+      deltaTicks += Math.max(0, a.ticks - b.ticks);
+    } else {
+      // New child spawned (or PID reused) inside the window: its entire tick total accrued in-window.
+      deltaTicks += a.ticks;
+    }
+    cpuProcesses++;
+  }
+  return { deltaTicks, cpuProcesses };
+}
+
+export const cleanExePath = (link: string): string =>
+  link.endsWith(' (deleted)') ? link.slice(0, -' (deleted)'.length) : link;
 
 function readCpu(pids: number[]): Map<number, CpuReading> {
   const out = new Map<number, CpuReading>();
@@ -147,7 +176,7 @@ export function readProcInfo(pid: number): ProcInfo | null {
   let startTicks: number;
   try { startTicks = parseStartTime(stat); } catch { return null; }
   let argv0 = '';
-  try { argv0 = readlinkSync(`/proc/${pid}/exe`); } catch { /* another user's process, or it ended */ }
+  try { argv0 = cleanExePath(readlinkSync(`/proc/${pid}/exe`)); } catch { /* another user's process, or it ended */ }
   return { pid, argv0, startTicks };
 }
 
@@ -192,14 +221,7 @@ export async function sampleTrees(rootPids: number[], windowMs: number): Promise
   const after = readCpu(endPids);
   const elapsedMs = performance.now() - t0;
 
-  let deltaTicks = 0;
-  let cpuProcesses = 0;
-  for (const [pid, b] of before) {
-    const a = after.get(pid);
-    if (!a || a.start !== b.start) continue;  // ended, or the PID was reused: counts as zero
-    deltaTicks += a.ticks - b.ticks;
-    cpuProcesses++;
-  }
+  const { deltaTicks, cpuProcesses } = computeSampleDelta(before, after);
 
   let pssKb = 0;
   let processes = 0;

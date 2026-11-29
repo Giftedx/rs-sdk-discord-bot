@@ -1,16 +1,29 @@
 import { expect, test } from 'bun:test';
-import { findCompanions, parseChildPids, parseCpuTicks, parseMeminfoKb, parsePssKb, parseStartTime, processTree } from './proc';
+import { cleanExePath, computeSampleDelta, findCompanions, parseChildPids, parseCpuTicks, parseMeminfoKb, parsePssKb, parseStartTime, processTree } from './proc';
 
 test('parsePssKb reads the Pss line', () => {
   expect(parsePssKb('Rss:  2000 kB\nPss:             1234 kB\nPss_Anon: 5 kB\n')).toBe(1234);
 });
-test('parseCpuTicks handles spaces and brackets in the name', () => {
-  const stat = '123 (Web Content (x)) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 5 0 100 0 0';
-  expect(parseCpuTicks(stat)).toBe(300);
+test('parseCpuTicks handles spaces and brackets and includes cutime+cstime (fields 16-17)', () => {
+  const stat = '123 (Web Content (x)) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 30 20 20 0 5 0 100 0 0';
+  expect(parseCpuTicks(stat)).toBe(350);
 });
-test('parseChildPids reads a list and an empty file', () => {
+test('parseChildPids reads a list, filters NaN/invalid entries, and handles an empty file', () => {
   expect(parseChildPids('12 34 56 \n')).toEqual([12, 34, 56]);
+  expect(parseChildPids('12 bad 0 -5 34 NaN\n')).toEqual([12, 34]);
   expect(parseChildPids('')).toEqual([]);
+});
+test('computeSampleDelta counts new live children spawned during windowMs', () => {
+  const before = new Map([[10, { ticks: 100, start: 1 }]]);
+  const after = new Map([
+    [10, { ticks: 140, start: 1 }],
+    [11, { ticks: 25, start: 500 }],
+  ]);
+  expect(computeSampleDelta(before, after)).toEqual({ deltaTicks: 65, cpuProcesses: 2 });
+});
+test('cleanExePath strips trailing (deleted) suffix', () => {
+  expect(cleanExePath('/opt/chrome/chrome (deleted)')).toBe('/opt/chrome/chrome');
+  expect(cleanExePath('/opt/chrome/chrome')).toBe('/opt/chrome/chrome');
 });
 test('processTree walks children with an injected reader', () => {
   const files: Record<string, string> = {

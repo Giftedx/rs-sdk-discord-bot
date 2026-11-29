@@ -13,6 +13,11 @@ export const CHROMIUM_ARGS: readonly string[] = [
   '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows',
+  '--disk-cache-size=67108864',
+  '--media-cache-size=1048576',
+  '--no-first-run',
+  '--disable-sync',
+  '--disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints',
   // No crash dumps: a dump of the renderer can hold the password of the login page.
   '--disable-crash-reporter',
   '--disable-breakpad',
@@ -50,7 +55,7 @@ export interface GameTab {
   loginMessage(): Promise<string | null>;
   frame(mode: FrameMode): Promise<Uint8Array>;
   keepAlive(): Promise<void>;
-  reload(): Promise<void>;
+  reload(opts?: { ignoreCache?: boolean }): Promise<void>;
   // Clicks the logout button of the client until the page is out of the game. True when it left.
   logout(deadlineMs?: number): Promise<boolean>;
   close(): Promise<void>;
@@ -144,10 +149,10 @@ export function launchBrowser(opts: BrowserLaunchOpts = {}): Promise<Browser> {
   return puppeteer.launch(browserLaunchOptions(opts));
 }
 
-export function buildBotUrl(botPageUrl: string, account: string, password: string, fps: number): string {
+export function buildBotUrl(botPageUrl: string, account: string, fps: number): string {
   const e = encodeURIComponent;
   const sep = botPageUrl.includes('?') ? '&' : '?';
-  return `${botPageUrl}${sep}bot=${e(account)}&password=${e(password)}&fps=${e(String(fps))}&minimal`;
+  return `${botPageUrl}${sep}bot=${e(account)}&fps=${e(String(fps))}&minimal`;
 }
 
 // The engine answers only POST on this path (server/engine/src/web/pages/api.ts), so a block of
@@ -168,6 +173,7 @@ export async function blockScreenshotUpload(session: CdpSender): Promise<void> {
 const FRAME_DEADLINE_MS = 5_000;
 const EVAL_DEADLINE_MS = 5_000;
 const GOTO_DEADLINE_MS = 15_000;
+const AUTO_LOGIN_DEADLINE_MS = 30_000;
 
 async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -182,8 +188,6 @@ async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: strin
   }
 }
 
-// The navigation URL holds the password. Build the error text from the page
-// URL without query and the Chromium error code only, and attach no cause.
 async function gotoRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS): Promise<void> {
   try {
     await withDeadline(
@@ -198,16 +202,87 @@ async function gotoRedacted(page: Page, botPageUrl: string, url: string, timeout
   }
 }
 
+async function reloadRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS, ignoreCache = false): Promise<void> {
+  const current = page.url();
+  if (!ignoreCache || !current || current.startsWith('about:') || current.startsWith('chrome-error:')) {
+    await gotoRedacted(page, botPageUrl, url, timeoutMs);
+    return;
+  }
+  try {
+    await withDeadline(
+      page.reload({ ignoreCache: true, waitUntil: 'domcontentloaded', timeout: timeoutMs }),
+      timeoutMs,
+      `reload of ${botPageUrl} failed: timeout`,
+    );
+  } catch (err) {
+    if (err instanceof TabNotReadyError) throw err;
+    const code = /net::ERR_[A-Z_]+/.exec(err instanceof Error ? err.message : '')?.[0] ?? 'navigation error';
+    throw new TabNotReadyError(`reload of ${botPageUrl} failed: ${code}`);
+  }
+}
+
 export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   const page: Page = await opts.browser.newPage();
-  const url = buildBotUrl(opts.botPageUrl, opts.account, opts.password, opts.fps);
+  const url = buildBotUrl(opts.botPageUrl, opts.account, opts.fps);
   const gotoTimeoutMs = opts.gotoTimeoutMs ?? GOTO_DEADLINE_MS;
+  let fpsApplied = false;
+
+  async function applyFramerateIfInGame(): Promise<void> {
+    if (fpsApplied) return;
+    const applied = await page.evaluate((targetFps: number) => {
+      const gc = (window as unknown as {
+        gameClient?: { ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown };
+      }).gameClient;
+      if (gc?.ingame === true && gc.sceneState === 2) {
+        if (typeof gc.setTargetedFramerate === 'function') {
+          (gc.setTargetedFramerate as (fps: number) => void)(targetFps);
+        }
+        return true;
+      }
+      return false;
+    }, opts.fps).catch(() => false);
+    if (applied) fpsApplied = true;
+  }
+
+  async function loginPage(): Promise<void> {
+    fpsApplied = false;
+    try {
+      await withDeadline(
+        page.waitForFunction(
+          () => typeof (window as unknown as { gameClient?: { autoLogin?: unknown } }).gameClient?.autoLogin === 'function',
+          { timeout: gotoTimeoutMs },
+        ),
+        gotoTimeoutMs,
+        `client autoLogin on ${opts.botPageUrl} did not become ready`,
+      );
+      await withDeadline(
+        page.evaluate(async (account: string, password: string) => {
+          const gc = (window as unknown as {
+            gameClient?: { autoLogin?: (u: string, p: string) => Promise<void> };
+          }).gameClient;
+          if (gc && typeof gc.autoLogin === 'function') {
+            await gc.autoLogin(account, password);
+          }
+        }, opts.account, opts.password),
+        Math.max(gotoTimeoutMs, AUTO_LOGIN_DEADLINE_MS),
+        `client autoLogin on ${opts.botPageUrl} timed out`,
+      );
+    } catch (err) {
+      if (err instanceof TabNotReadyError) throw err;
+      throw new TabNotReadyError(`client autoLogin on ${opts.botPageUrl} failed`);
+    }
+    await applyFramerateIfInGame();
+  }
+
   try {
     await blockScreenshotUpload(await page.createCDPSession() as unknown as CdpSender);
     // A worker has its own target and network: it gets the same block list.
     page.on('workercreated', w => { void blockScreenshotUpload(w.client as unknown as CdpSender).catch(() => {}); });
     await page.goto('about:blank');
-    if (!opts.deferLogin) await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
+    if (!opts.deferLogin) {
+      await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
+      await loginPage();
+    }
   } catch (err) {
     await page.close().catch(() => {});
     throw err;
@@ -235,11 +310,13 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async inGame() {
-      return withDeadline(page.evaluate(() => {
+      const ready = await withDeadline(page.evaluate(() => {
         // The map is loaded only at sceneState 2; ingame is true already while it loads (docs/design.md section 4).
         const gc = (window as unknown as { gameClient?: { ingame?: unknown; sceneState?: unknown } }).gameClient;
         return gc?.ingame === true && gc.sceneState === 2;
       }), EVAL_DEADLINE_MS, 'inGame check timed out');
+      if (ready && !fpsApplied) await applyFramerateIfInGame();
+      return ready;
     },
 
     async loginMessage() {
@@ -265,8 +342,9 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       }), EVAL_DEADLINE_MS, 'keepAlive timed out');
     },
 
-    async reload() {
-      await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
+    async reload(reloadOpts) {
+      await reloadRedacted(page, opts.botPageUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
+      await loginPage();
     },
 
     async logout(deadlineMs = 15_000) {

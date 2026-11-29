@@ -17,6 +17,8 @@ export interface ClientOptions {
   // After this long with no answer, the link reports the tab as out of the game.
   staleMs?: number;           // default 10_000
   requestTimeoutMs?: number;  // default 15_000
+  closeTimeoutMs?: number;    // default 3_000
+  signal?: AbortSignal;
   log?: (line: string) => void;
 }
 
@@ -70,59 +72,77 @@ const bytesOf = async (res: Response): Promise<Uint8Array | null> => {
   return new Uint8Array(await res.arrayBuffer());
 };
 
-async function connectGuild(opts: ClientOptions, name: string, account: string): Promise<GuildLink> {
+async function connectGuild(opts: ClientOptions, name: string, account: string, signal?: AbortSignal): Promise<GuildLink> {
+  if (signal?.aborted) throw new GameLinkError('aborted');
   const errText = (err: unknown) => gamelinkWaitReason(err, opts.socketPath);
   const req = requester(opts);
   const log = (line: string) => opts.log?.(`[${name}] ${line}`);
   const base = `/guilds/${name}`;
   const pollMs = opts.pollMs ?? 2_000;
   const staleMs = opts.staleMs ?? 10_000;
+  const closeTimeoutMs = opts.closeTimeoutMs ?? 3_000;
 
-  const first = await (await req('GET', `${base}/status`)).json() as StatusBody;
+  const first = await (await req('GET', `${base}/status`, undefined, undefined, signal)).json() as StatusBody;
   if (first.account !== account) throw new GameLinkError(`gamelink serves another account for guild ${name}`);
   // A bot that crashed during a job left the flag on in gamelink. No job runs at connect.
-  await discard(await req('POST', `${base}/job`, { active: false }));
+  const initJob = await (await req('POST', `${base}/job`, { active: false }, undefined, signal)).json().catch(() => null) as { bootToken?: unknown } | null;
+  if (typeof initJob?.bootToken === 'string' && initJob.bootToken.length > 0) {
+    first.bootToken = initJob.bootToken;
+  }
   let status = first;
   let statusAt = Date.now();
   let state: { state: unknown; at: number } | null = null;
+  let lastStateAt: number | null | undefined = undefined;
   let stored: StoredFrame | null = null;
   // The local intent of the last start or stop call. The polled status replaces it once a status
   // newer than the call arrived, so a restart of gamelink (frames off) shows as off.
   let framesWanted = first.framesActive;
   let framesSetAt = 0;
+  let frameOpsInFlight = 0;
   let failing = false;
   let closed = false;
+  let closePromise: Promise<void> | null = null;
   let pollCtrl: AbortController | null = null;
   let frameOps: Promise<void> = Promise.resolve();
 
-  async function poll(): Promise<void> {
-    if (closed) return;
+  async function poll(externalSignal?: AbortSignal): Promise<void> {
+    if (closed || externalSignal?.aborted) return;
     const ctrl = new AbortController();
     pollCtrl = ctrl;
+    const reqSignal = externalSignal ? AbortSignal.any([ctrl.signal, externalSignal]) : ctrl.signal;
     try {
       const asked = Date.now();
-      status = await (await req('GET', `${base}/status`, undefined, undefined, ctrl.signal)).json() as StatusBody;
+      status = await (await req('GET', `${base}/status`, undefined, undefined, reqSignal)).json() as StatusBody;
       statusAt = Date.now();
-      if (asked > framesSetAt) framesWanted = status.framesActive;
-      const s = await (await req('GET', `${base}/state`, undefined, undefined, ctrl.signal)).json() as { state: unknown; ageMs: number | null };
-      state = s.state === null || s.ageMs === null ? null : { state: s.state, at: Date.now() - s.ageMs };
+      if (asked > framesSetAt && frameOpsInFlight === 0) framesWanted = status.framesActive;
+      if (status.stateAt === null) {
+        state = null;
+        lastStateAt = null;
+      } else if (status.stateAt === undefined || status.stateAt !== lastStateAt) {
+        const s = await (await req('GET', `${base}/state`, undefined, undefined, reqSignal)).json() as { state: unknown; ageMs: number | null };
+        state = s.state === null || s.ageMs === null ? null : { state: s.state, at: Date.now() - s.ageMs };
+        if (typeof status.stateAt === 'number') lastStateAt = status.stateAt;
+      }
       if (status.frameAt === null) {
         stored = null;
       } else if (status.frameAt !== stored?.at) {
-        const png = await bytesOf(await req('GET', `${base}/frame?stored=1`, undefined, undefined, ctrl.signal));
+        const png = await bytesOf(await req('GET', `${base}/frame?stored=1`, undefined, undefined, reqSignal));
         stored = png ? { at: status.frameAt, png } : null;
       }
       if (failing) log('gamelink answers again');
       failing = false;
     } catch (err) {
-      if (closed || ctrl.signal.aborted) return;
+      if (closed || ctrl.signal.aborted || externalSignal?.aborted) {
+        if (externalSignal?.aborted) throw err;
+        return;
+      }
       if (!failing) log(`gamelink poll failed: ${errText(err)}`);
       failing = true;
     } finally {
       if (pollCtrl === ctrl) pollCtrl = null;
     }
   }
-  await poll();
+  await poll(signal);
   let busy = false;
   const timer = setInterval(() => {
     if (busy || closed) return;
@@ -136,6 +156,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
   return {
     name,
     account,
+    get serverHost() { return status.serverHost; },
     // From the newest status: a restart of gamelink makes a new boot token.
     get proxyPort() { return status.proxyPort; },
     get bootToken() { return status.bootToken; },
@@ -175,20 +196,26 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
     // A stale status cannot tell: keep the local intent.
     framesActive: () => framesWanted,
     startFrames() {
+      if (closed) return;
       framesWanted = true;
       framesSetAt = Date.now();
+      frameOpsInFlight++;
       frameOps = frameOps.then(async () => {
+        if (closed) return;
         await post('frames/start').then(discard).catch(err => log(`frames start failed: ${errText(err)}`));
         framesSetAt = Date.now();
-      });
+      }).finally(() => { frameOpsInFlight--; });
     },
     stopFrames() {
+      if (closed) return;
       framesWanted = false;
       framesSetAt = Date.now();
+      frameOpsInFlight++;
       frameOps = frameOps.then(async () => {
+        if (closed) return;
         await post('frames/stop').then(discard).catch(err => log(`frames stop failed: ${errText(err)}`));
         framesSetAt = Date.now();
-      });
+      }).finally(() => { frameOpsInFlight--; });
     },
     // The job flag must turn off after a job. Try three times, 1 s apart; then the error goes to
     // the caller.
@@ -197,7 +224,10 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       for (let i = 0; i < (active ? 1 : 3); i++) {
         if (i > 0) await new Promise(r => setTimeout(r, 1_000));
         try {
-          await discard(await post('job', { active }));
+          const res = await (await post('job', { active })).json().catch(() => null) as { bootToken?: unknown } | null;
+          if (typeof res?.bootToken === 'string' && res.bootToken.length > 0) {
+            status = { ...status, bootToken: res.bootToken };
+          }
           return;
         } catch (err) {
           last = err;
@@ -205,37 +235,50 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       }
       throw last;
     },
-    async drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | null) {
-      return bytesOf(await post('card', { kind, data, ...(frame ? { frame: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') } : {}) }, 45_000));
+    async drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null) {
+      const encodedFrame = frame === 'latest'
+        ? 'latest'
+        : frame
+          ? Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64')
+          : undefined;
+      return bytesOf(await post('card', { kind, data, ...(encodedFrame !== undefined ? { frame: encodedFrame } : {}) }, 45_000));
     },
     async logout() {
       const r = await (await post('logout', {}, 45_000)).json() as { ok?: unknown };
       return r.ok === true;
     },
-    async close() {
-      if (closed) return;
+    close() {
+      if (closePromise) return closePromise;
       closed = true;
       clearInterval(timer);
       pollCtrl?.abort();
-      await frameOps.catch(() => {});
-      await post('job', { active: false }).then(discard).catch(() => {});
-      await post('frames/stop').then(discard).catch(() => {});
+      closePromise = (async () => {
+        await frameOps.catch(() => {});
+        await Promise.all([
+          post('job', { active: false }, closeTimeoutMs).then(discard).catch(() => {}),
+          post('frames/stop', {}, closeTimeoutMs).then(discard).catch(() => {}),
+        ]);
+      })();
+      return closePromise;
     },
   };
 }
 
-export async function connectGameLink(opts: ClientOptions): Promise<GameLink> {
+export async function connectGameLink(opts: ClientOptions, signal?: AbortSignal): Promise<GameLink> {
+  const sig = signal ?? opts.signal;
+  if (sig?.aborted) throw new GameLinkError('aborted');
   const guilds = new Map<string, GuildLink>();
   try {
-    for (const g of opts.guilds) guilds.set(g.name, await connectGuild(opts, g.name, g.account));
+    for (const g of opts.guilds) guilds.set(g.name, await connectGuild(opts, g.name, g.account, sig));
   } catch (err) {
     await Promise.all([...guilds.values()].map(g => g.close()));
     throw err;
   }
+  let closePromise: Promise<void> | null = null;
   return {
     guilds,
-    async close() {
-      await Promise.all([...guilds.values()].map(g => g.close()));
+    close() {
+      return (closePromise ??= Promise.all([...guilds.values()].map(g => g.close())).then(() => {}));
     },
   };
 }

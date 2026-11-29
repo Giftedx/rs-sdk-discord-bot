@@ -78,6 +78,12 @@ beforeAll(async () => {
       if (url.pathname === '/bot') {
         return new Response(Bun.file(FIXTURE), { headers: { 'content-type': 'text/html' } });
       }
+      if (url.pathname === '/worker.js') {
+        return new Response(
+          "self.onmessage = async () => { try { await fetch('/api/screenshot', { method: 'POST', body: 'x' }); self.postMessage('sent'); } catch { self.postMessage('blocked'); } };",
+          { headers: { 'content-type': 'application/javascript' } },
+        );
+      }
       return new Response('ok');
     },
   });
@@ -96,8 +102,13 @@ afterAll(async () => {
 }, T);
 
 describe('game tab', () => {
-  test('CHROMIUM_ARGS has no flag that disables the sandbox', () => {
+  test('CHROMIUM_ARGS has no flag that disables the sandbox and includes cache/feature limits', () => {
     expect(CHROMIUM_ARGS.some(a => a.includes('no-sandbox') || a.includes('disable-setuid-sandbox'))).toBe(false);
+    expect(CHROMIUM_ARGS).toContain('--disk-cache-size=67108864');
+    expect(CHROMIUM_ARGS).toContain('--media-cache-size=1048576');
+    expect(CHROMIUM_ARGS).toContain('--no-first-run');
+    expect(CHROMIUM_ARGS).toContain('--disable-sync');
+    expect(CHROMIUM_ARGS).toContain('--disable-features=BackForwardCache,Translate,MediaRouter,OptimizationHints');
   });
 
   test('browserLaunchEnv keeps the environment, removes the password, and turns the session bus off', () => {
@@ -111,9 +122,10 @@ describe('game tab', () => {
     expect(base.RS_PASSWORD).toBe(PASSWORD);
   });
 
-  test('buildBotUrl encodes values and adds fps and minimal', () => {
-    expect(buildBotUrl('https://h/bot', 'abc123', 'p&w', 15)).toBe('https://h/bot?bot=abc123&password=p%26w&fps=15&minimal');
-    expect(buildBotUrl('https://h/bot?v=1', 'abc123', 'pw', 15)).toBe('https://h/bot?v=1&bot=abc123&password=pw&fps=15&minimal');
+  test('buildBotUrl encodes values and adds fps and minimal without password', () => {
+    expect(buildBotUrl('https://h/bot', 'abc123', 15)).toBe('https://h/bot?bot=abc123&fps=15&minimal');
+    expect(buildBotUrl('https://h/bot?v=1', 'a&b', 15)).toBe('https://h/bot?v=1&bot=a%26b&fps=15&minimal');
+    expect(buildBotUrl('https://h/bot', 'abc123', 15)).not.toContain('password=');
   });
 
   test('blockScreenshotUpload enables the network domain with zero buffers and sets the block list', async () => {
@@ -253,6 +265,58 @@ describe('game tab', () => {
     });
     expect(outcome).toBe('blocked');
     expect(seen.filter(s => s === 'POST /api/screenshot').length).toBe(before);
+  }, T);
+
+  browserTest('openGameTab omits password from URL, invokes autoLogin, and sets framerate in-game', async () => {
+    const t = await tab('/bot?loggedout=1');
+    const found = await gamePage();
+    expect(found.url()).not.toContain('password=');
+    expect(found.url()).not.toContain(PASSWORD);
+    expect(found.url()).not.toContain(encodeURIComponent(PASSWORD));
+    expect(await t.inGame()).toBe(true);
+    const info = await found.evaluate(() => {
+      const gc = (window as unknown as { gameClient: { autoLoginCalls: unknown[]; targetedFps: number | null } }).gameClient;
+      return { calls: gc.autoLoginCalls, targetedFps: gc.targetedFps };
+    });
+    expect(info.calls).toEqual([{ username: 'abc123', password: PASSWORD }]);
+    expect(info.targetedFps).toBe(15);
+  }, T);
+
+  browserTest('logout() clicks LOGOUT_COMPONENT in Chromium and returns true once out of game', async () => {
+    const t = await tab();
+    expect(await t.inGame()).toBe(true);
+    expect(await t.logout(5_000)).toBe(true);
+    expect(await t.inGame()).toBe(false);
+    const found = await gamePage();
+    const last = await found.evaluate(() => (window as unknown as { gameClient: { lastComponent: number; logoutTimer: number } }).gameClient);
+    expect(last.lastComponent).toBe(2458);
+    expect(last.logoutTimer).toBe(250);
+  }, T);
+
+  browserTest('a dedicated worker spawned by the game page also has /api/screenshot blocked', async () => {
+    await tab();
+    const found = await gamePage();
+    const before = seen.filter(s => s === 'POST /api/screenshot').length;
+    const workerCreated = new Promise<void>(resolve => {
+      found.once('workercreated', () => { setTimeout(resolve, 60); });
+    });
+    const outcomePromise = found.evaluate(() => new Promise<string>(resolve => {
+      const w = new Worker('/worker.js');
+      w.onmessage = ev => { w.terminate(); resolve(String(ev.data)); };
+      setTimeout(() => w.postMessage('go'), 120);
+    }));
+    await workerCreated;
+    expect(await outcomePromise).toBe('blocked');
+    expect(seen.filter(s => s === 'POST /api/screenshot').length).toBe(before);
+  }, T);
+
+  browserTest('reload({ ignoreCache: true }) reloads without error and re-runs autoLogin', async () => {
+    const t = await tab();
+    await t.reload({ ignoreCache: true });
+    expect(await t.inGame()).toBe(true);
+    const found = await gamePage();
+    const calls = await found.evaluate(() => (window as unknown as { gameClient: { autoLoginCalls: unknown[] } }).gameClient.autoLoginCalls);
+    expect(calls).toHaveLength(1);
   }, T);
 
   browserTest('frame during a reload resolves with a PNG or rejects with TabNotReadyError', async () => {

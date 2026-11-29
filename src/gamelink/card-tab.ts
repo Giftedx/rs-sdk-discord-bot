@@ -119,6 +119,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   // One page draws one card at a time.
   let chain: Promise<unknown> = Promise.resolve();
   let pending = 0;
+  const lastViewport = new WeakMap<Page, { width: number; height: number }>();
 
   async function drawNow<K extends CardKind>(
     kind: K,
@@ -130,7 +131,11 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     if (closed) throw new Error('card tab is closed');
     const activePage = await ensurePage(isStale);
     const { width, height: maxHeight } = CARD_SIZES[kind];
-    await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
+    const prevViewport = lastViewport.get(activePage);
+    if (!prevViewport || prevViewport.width !== width || prevViewport.height !== maxHeight) {
+      await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
+      lastViewport.set(activePage, { width, height: maxHeight });
+    }
     const view = frame && kind === 'instruction_receipt'
       ? `data:image/png;base64,${Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64')}`
       : null;
@@ -148,56 +153,60 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   }
 
   return {
-    draw(kind, data, frame) {
-      if (closed) return Promise.reject(new Error('card tab is closed'));
+    async draw(kind, data, frame) {
+      if (closed) throw new Error('card tab is closed');
+      if (!isCardKind(kind)) throw new CardDataError(`unknown card kind: ${String(kind)}`);
+      const validData = validateCardData(kind, data);
       if (pending >= MAX_PENDING_DRAWS) {
-        return Promise.reject(new Error(`card tab queue full (${MAX_PENDING_DRAWS})`));
+        throw new Error(`card tab queue full (${MAX_PENDING_DRAWS})`);
       }
       pending++;
-      // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
-      // timeout the stuck page is discarded and replaced so later draws cannot wedge.
-      const run = chain.then(async () => {
-        if (closed) throw new Error('card tab is closed');
-        if (!isCardKind(kind)) throw new CardDataError(`unknown card kind: ${String(kind)}`);
-        const validData = validateCardData(kind, data);
+      try {
+        // Fetch icons before entering the serialized Chromium draw chain so slow icon hosts
+        // neither stall other queued draws nor eat into drawTimeoutMs.
         const iconMap = await icons.getMany(cardIconIds(kind, validData));
         if (closed) throw new Error('card tab is closed');
-        let timedOut = false;
-        try {
-          return await withTimeout(drawNow(kind, validData, iconMap, frame, () => timedOut));
-        } catch (err) {
-          if (err instanceof CardDrawTimeoutError) {
-            timedOut = true;
-            if (!closed) {
-              const stuck = page;
-              page = null;
-              void stuck?.close().catch(() => {});
-              let recoveryStale = false;
-              const recoveryInit = initPage(() => recoveryStale);
-              recoveryInit.then(fresh => {
-                if (closed || recoveryStale) void fresh.close().catch(() => {});
-              }, () => {});
-              try {
-                const fresh = await withTimeout(recoveryInit);
-                if (closed || recoveryStale) void fresh.close().catch(() => {});
-                else page = fresh;
-              } catch {
-                recoveryStale = true;
-                /* next draw will retry initPage */
+        // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
+        // timeout the stuck page is discarded and replaced so later draws cannot wedge.
+        const run = chain.then(async () => {
+          if (closed) throw new Error('card tab is closed');
+          let timedOut = false;
+          try {
+            return await withTimeout(drawNow(kind, validData, iconMap, frame, () => timedOut));
+          } catch (err) {
+            if (err instanceof CardDrawTimeoutError) {
+              timedOut = true;
+              if (!closed) {
+                const stuck = page;
+                page = null;
+                void stuck?.close().catch(() => {});
+                let recoveryStale = false;
+                const recoveryInit = initPage(() => recoveryStale);
+                recoveryInit.then(fresh => {
+                  if (closed || recoveryStale) void fresh.close().catch(() => {});
+                }, () => {});
+                try {
+                  const fresh = await withTimeout(recoveryInit);
+                  if (closed || recoveryStale) void fresh.close().catch(() => {});
+                  else page = fresh;
+                } catch {
+                  recoveryStale = true;
+                  /* next draw will retry initPage */
+                }
               }
+            } else if (!(err instanceof CardDataError)) {
+              const broken = page;
+              page = null;
+              void broken?.close().catch(() => {});
             }
-          } else if (!(err instanceof CardDataError)) {
-            const broken = page;
-            page = null;
-            void broken?.close().catch(() => {});
+            throw err;
           }
-          throw err;
-        }
-      }).finally(() => {
+        });
+        chain = run.catch(() => {});
+        return await run;
+      } finally {
         pending--;
-      });
-      chain = run.catch(() => {});
-      return run;
+      }
     },
     close() {
       if (closing) return closing;

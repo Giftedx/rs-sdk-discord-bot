@@ -112,16 +112,38 @@ test('the timer callback runs a tick', async () => {
 
 test('a frame is dropped when the tab is out of the game after the capture', async () => {
   let inGame = false;
+  let frameCalls = 0;
   const lines: string[] = [];
   const { timers } = fakeTimers();
-  const s = createFrameStore({ source: { frame: async () => png(1), inGame: async () => inGame }, timers, log: l => lines.push(l) });
+  const s = createFrameStore({ source: { frame: async () => { frameCalls++; return png(1); }, inGame: async () => inGame }, timers, log: l => lines.push(l) });
   s.start();
   await Bun.sleep(1);
+  expect(frameCalls).toBe(0);
   expect(s.latest()).toBeNull();
   expect(lines.some(l => l.includes('frame dropped'))).toBe(true);
   inGame = true;
   expect(await s.tick()).toBe(true);
+  expect(frameCalls).toBe(1);
   expect(s.latest()!.png[0]).toBe(1);
+});
+
+test('a frame is also dropped if the tab leaves the game mid-capture', async () => {
+  let calls = 0;
+  const lines: string[] = [];
+  const { timers } = fakeTimers();
+  const s = createFrameStore({
+    source: {
+      frame: async () => png(7),
+      inGame: async () => { calls++; return calls === 1; },
+    },
+    timers,
+    log: l => lines.push(l),
+  });
+  s.start();
+  await Bun.sleep(5);
+  expect(calls).toBe(2);
+  expect(s.latest()).toBeNull();
+  expect(lines.some(l => l.includes('left the game during the capture'))).toBe(true);
 });
 
 test('checkRig runs selfCheck once; a failure turns frames off with a clear log line', async () => {

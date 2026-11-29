@@ -70,6 +70,14 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
     busy = true;
     const myRun = run;
     try {
+      if (opts.source.inGame) {
+        const readyBefore = await opts.source.inGame().catch(() => false);
+        if (!readyBefore) {
+          log('frame store: frame dropped: the tab is out of the game');
+          return false;
+        }
+        if (myRun !== run || handle === null) return false;
+      }
       const png = await opts.source.frame('view');
       if (myRun !== run || handle === null) return false;
       if (opts.source.inGame) {

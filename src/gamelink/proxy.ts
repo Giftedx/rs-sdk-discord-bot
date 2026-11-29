@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from 'bun';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { ActionPolicy } from './policy';
 
 export interface ProxyOptions {
@@ -18,6 +18,8 @@ export interface ProxyOptions {
   upstreamHandshakeTimeoutMs?: number; // default 10_000: a gateway socket without sdk_connected by then is closed
   staleMs?: number;                 // default 60_000: a ready gateway socket with no message for this long is closed
   maxReconnectDelayMs?: number;     // default 300_000: the cap of the backoff after a refused login
+  directReprobeMs?: number;         // default 300_000: cooldown before re-probing direct gateway after fallback
+  directReprobeReconnects?: number; // default 5: max relay reconnects before re-probing direct gateway
   log?: (line: string) => void;     // one line per event; never holds the password or a raw gateway message
   timers?: ProxyTimers;             // default: the global setTimeout and clearTimeout
   inFlightMaxAgeMs?: number;        // default 120_000: an action with no result after this long no longer counts
@@ -40,6 +42,7 @@ export type GatewayRoute = 'direct' | 'relay';
 export interface ProxyHandle {
   port: number;
   setJobActive(active: boolean): void;
+  rotateBootToken?(): string;
   upstreamConnected(): boolean;
   status(): ProxyStatus;
   // Drops the gateway socket and connects again at once, the direct route first. For SIGUSR1.
@@ -78,11 +81,23 @@ export function directGatewayUrl(relayUrl: string): string | null {
 const PREEMPT_TEXT = 'another controller connected';
 export const PREEMPT_RELAY_TEXT = 'Disconnected: the gateway connection of gamelink was replaced; it reconnects';
 
+export const ACTION_TIMEOUT_MIN_MS = 1_000;
+export const ACTION_TIMEOUT_MAX_MS = 60_000;
+let nextSynthActionId = 0;
+
 // The fields of sdk_action that the gateway reads (gateway.ts, handler of sdk_action).
-export function rebuildAction(msg: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { type: 'sdk_action', action: msg.action };
-  if (msg.actionId !== undefined) out.actionId = msg.actionId;
-  if (msg.actionTimeoutMs !== undefined) out.actionTimeoutMs = msg.actionTimeoutMs;
+// Guarantees a non-empty string actionId so BotOverlay always echoes sdk_action_result and
+// anonInFlight cannot stall waitIdle; clamps finite actionTimeoutMs to 1_000..60_000.
+export function rebuildAction(
+  msg: Record<string, unknown>,
+  synthesizeId: () => string = () => `proxy-${++nextSynthActionId}`,
+): Record<string, unknown> {
+  const rawId = msg.actionId;
+  const actionId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId : synthesizeId();
+  const out: Record<string, unknown> = { type: 'sdk_action', action: msg.action, actionId };
+  if (typeof msg.actionTimeoutMs === 'number' && Number.isFinite(msg.actionTimeoutMs)) {
+    out.actionTimeoutMs = Math.min(ACTION_TIMEOUT_MAX_MS, Math.max(ACTION_TIMEOUT_MIN_MS, Math.round(msg.actionTimeoutMs)));
+  }
   return out;
 }
 
@@ -126,7 +141,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const now = opts.now ?? Date.now;
   const reconnectDelayMs = opts.reconnectDelayMs ?? (() => defaultReconnectDelayMs());
   const directUrl = opts.directUpstreamUrl === undefined ? directGatewayUrl(opts.upstreamUrl) : opts.directUpstreamUrl;
+  const directReprobeMs = opts.directReprobeMs ?? 300_000;
+  const directReprobeReconnects = opts.directReprobeReconnects ?? 5;
   let useDirect = directUrl !== null;
+  let directFailedAt = 0;
+  let relayConnectsSinceFallback = 0;
   const route = (): GatewayRoute => (useDirect ? 'direct' : 'relay');
   const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 5_000;
   const upstreamHandshakeTimeoutMs = opts.upstreamHandshakeTimeoutMs ?? 10_000;
@@ -137,6 +156,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
   let stopped = false;
   let jobActive = false;
+  let currentBootToken = opts.bootToken;
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
   let reconnectTimer: unknown = null;
@@ -248,7 +268,18 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     const base = reconnectDelayMs();
     const delay = refused ? Math.min(base * 2 ** (refusals - 1), maxReconnectDelayMs) : base;
     log(`reconnect to the gateway in ${delay} ms`);
-    reconnectTimer = timers.setTimeout(() => { reconnectTimer = null; connectUpstream(); }, delay);
+    reconnectTimer = timers.setTimeout(() => {
+      reconnectTimer = null;
+      if (!useDirect && directUrl !== null && !refused) {
+        relayConnectsSinceFallback++;
+        if (now() - directFailedAt >= directReprobeMs || relayConnectsSinceFallback >= directReprobeReconnects) {
+          useDirect = true;
+          relayConnectsSinceFallback = 0;
+          log('re-probing direct gateway');
+        }
+      }
+      connectUpstream();
+    }, delay);
   };
 
   // Forgets the socket at once, so a half-open socket whose close never completes cannot block the reconnect.
@@ -268,6 +299,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (useDirect && !wasReady && !refused && !stopped) {
       // The direct port did not answer: fall back to the relay at once.
       useDirect = false;
+      directFailedAt = now();
+      relayConnectsSinceFallback = 0;
       log('the direct gateway did not connect; using the relay gateway');
       connectUpstream();
       return;
@@ -281,6 +314,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     const ws = new WebSocket(useDirect && directUrl !== null ? directUrl : opts.upstreamUrl);
     upstream = ws;
     upstreamReady = false;
+    let wsError: string | null = null;
     armUpstreamTimer(ws, upstreamHandshakeTimeoutMs, `no sdk_connected from the gateway within ${upstreamHandshakeTimeoutMs} ms`);
 
     ws.onopen = () => {
@@ -336,7 +370,23 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       }
       sendToBox(text, msg.type === 'sdk_state');
     };
-    ws.onclose = () => dropUpstream(ws, 'the gateway connection closed', false);
+    ws.onerror = event => {
+      if (upstream !== ws) return;
+      const ev = event as { message?: unknown; error?: unknown };
+      const raw = typeof ev.message === 'string' && ev.message.length > 0
+        ? ev.message
+        : ev.error instanceof Error
+          ? ev.error.message
+          : typeof ev.error === 'string' && ev.error.length > 0
+            ? ev.error
+            : null;
+      if (raw !== null) {
+        const redacted = errorText(raw, opts.password);
+        wsError = redacted;
+        lastError = redacted;
+      }
+    };
+    ws.onclose = () => dropUpstream(ws, wsError ? `the gateway connection closed: ${wsError}` : 'the gateway connection closed', false);
   }
 
   const safeBoxSend = (ws: ServerWebSocket<BoxData>, text: string): boolean => {
@@ -355,7 +405,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
     if (!ws.data.authed) {
       const ok = msg.type === 'sdk_connect'
-        && typeof msg.password === 'string' && tokenEquals(msg.password, opts.bootToken)
+        && typeof msg.password === 'string' && tokenEquals(msg.password, currentBootToken)
         && msg.username === opts.account;
       const refusal = !ok ? 'unauthorized' : (!upstreamReady || lastConnected === null) ? 'upstream not ready' : null;
       if (refusal) {
@@ -383,9 +433,10 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     }
     const verdict = opts.policy.check(msg.action, { jobActive, nowMs: now() });
     if (verdict.allow) {
+      const rebuilt = rebuildAction(msg);
       try {
-        upstream.send(JSON.stringify(rebuildAction(msg)));
-        trackAction(msg.actionId);
+        upstream.send(JSON.stringify(rebuilt));
+        trackAction(rebuilt.actionId);
       } catch {
         safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
       }
@@ -439,6 +490,16 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   return {
     port: server.port as number,
     setJobActive(active) { jobActive = active; },
+    rotateBootToken() {
+      currentBootToken = randomBytes(24).toString('base64url');
+      if (!jobActive && box) {
+        const old = box;
+        box = null;
+        droppingState = false;
+        try { old.close(); } catch { /* already closed */ }
+      }
+      return currentBootToken;
+    },
     upstreamConnected: () => upstreamReady && upstream?.readyState === WebSocket.OPEN,
     actionsInFlight: countInFlight,
     waitIdle(timeoutMs) {

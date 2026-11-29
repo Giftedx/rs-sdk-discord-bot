@@ -11,11 +11,21 @@
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
+import { browserCompanions, readTreesPss } from '../measure/proc';
 import type { GameLink, GuildLink } from './link';
 import { WAIT_IDLE_CAP_MS } from './proxy';
+
+export interface HealthDeps {
+  browserConnected?: () => boolean | null;
+  browserPid?: () => number | null;
+  startedAtMs?: number;
+  now?: () => number;
+  readProcStats?: (pid: number) => { processCount: number; pssMb: number } | null;
+  readShmUsage?: () => { totalBytes: number; freeBytes: number; usedBytes: number } | null;
+}
 
 export interface ServiceOptions {
   link: GameLink;
@@ -24,12 +34,14 @@ export interface ServiceOptions {
   log?: (line: string) => void;
   // Default 0o660: the owner and the shared group.
   socketMode?: number;
+  idleTimeoutS?: number;
+  health?: HealthDeps;
 }
 
 // Bun closes a request that sends no byte for idleTimeout seconds (default 10). POST idle waits up
 // to 30 s, and a card or a frame capture can take more than 10 s. The client has its own time
 // limits. Bun allows at most 255.
-export const SERVICE_IDLE_TIMEOUT_S = 120;
+export const SERVICE_IDLE_TIMEOUT_S = 30;
 
 export interface ServiceHandle {
   stop(): Promise<void>;
@@ -37,6 +49,7 @@ export interface ServiceHandle {
 
 export interface StatusBody {
   account: string;
+  serverHost?: string;
   proxyPort: number;
   bootToken: string;
   tab: ReturnType<GuildLink['tabStatus']>;
@@ -46,6 +59,7 @@ export interface StatusBody {
   inGame: boolean;
   framesActive: boolean;
   frameAt: number | null;
+  stateAt: number | null;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -190,6 +204,7 @@ export function statusBody(g: GuildLink): StatusBody {
   const tab = g.tabStatus();
   return {
     account: g.account,
+    ...(g.serverHost !== undefined ? { serverHost: g.serverHost } : {}),
     proxyPort: g.proxyPort,
     bootToken: g.bootToken,
     tab,
@@ -199,7 +214,37 @@ export function statusBody(g: GuildLink): StatusBody {
     inGame: tab === 'in_game',
     framesActive: g.framesActive(),
     frameAt: g.latestFrame()?.at ?? null,
+    stateAt: g.state()?.at ?? null,
   };
+}
+
+interface GuildCounters {
+  framesServed: number;
+  cardsDrawn: number;
+  cardErrors: number;
+}
+
+function defaultProcStats(pid: number): { processCount: number; pssMb: number } | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    const companions = browserCompanions(pid);
+    const { pssMb, processes } = readTreesPss([pid, ...companions]);
+    return { processCount: processes, pssMb };
+  } catch {
+    return null;
+  }
+}
+
+function defaultShmUsage(): { totalBytes: number; freeBytes: number; usedBytes: number } | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    const st = statfsSync('/dev/shm');
+    const totalBytes = Number(st.blocks) * Number(st.bsize);
+    const freeBytes = Number(st.bavail) * Number(st.bsize);
+    return { totalBytes, freeBytes, usedBytes: Math.max(0, totalBytes - freeBytes) };
+  } catch {
+    return null;
+  }
 }
 
 async function readJson(req: Request): Promise<unknown> {
@@ -210,27 +255,101 @@ async function readJson(req: Request): Promise<unknown> {
   }
 }
 
-async function route(link: GameLink, req: Request, log: (line: string) => void): Promise<Response> {
+interface RouteContext {
+  link: GameLink;
+  log: (line: string) => void;
+  stateJsonCache: Map<string, { ref: unknown; json: string }>;
+  counters: Map<string, GuildCounters>;
+  health: HealthDeps;
+  startedAtMs: number;
+}
+
+function guildCounter(counters: Map<string, GuildCounters>, name: string): GuildCounters {
+  let c = counters.get(name);
+  if (!c) {
+    c = { framesServed: 0, cardsDrawn: 0, cardErrors: 0 };
+    counters.set(name, c);
+  }
+  return c;
+}
+
+function healthBody(ctx: RouteContext) {
+  const nowFn = ctx.health.now ?? Date.now;
+  const connected = ctx.health.browserConnected ? ctx.health.browserConnected() : (ctx.link.browserConnected?.() ?? null);
+  const pid = ctx.health.browserPid ? ctx.health.browserPid() : (ctx.link.browserPid?.() ?? null);
+  const procStats = pid !== null ? (ctx.health.readProcStats ?? defaultProcStats)(pid) : null;
+  const shm = (ctx.health.readShmUsage ?? defaultShmUsage)();
+  const guilds: Record<string, unknown> = {};
+  for (const [name, g] of ctx.link.guilds) {
+    const p = g.proxyStatus();
+    const c = guildCounter(ctx.counters, name);
+    guilds[name] = {
+      tab: g.tabStatus(),
+      proxyConnected: p.connected,
+      proxyGateway: p.gateway,
+      proxyReconnects: p.reconnects,
+      actionsInFlight: g.actionsInFlight(),
+      framesActive: g.framesActive(),
+      frameAt: g.latestFrame()?.at ?? null,
+      framesServed: c.framesServed,
+      cardsDrawn: c.cardsDrawn,
+      cardErrors: c.cardErrors,
+    };
+  }
+  return {
+    uptimeMs: Math.max(0, nowFn() - ctx.startedAtMs),
+    browser: {
+      connected,
+      pid,
+      processCount: procStats?.processCount ?? null,
+      pssMb: procStats?.pssMb ?? null,
+    },
+    shm,
+    guilds,
+  };
+}
+
+async function route(ctx: RouteContext, req: Request): Promise<Response> {
   const url = new URL(req.url);
+  if (req.method === 'GET' && url.pathname === '/health') {
+    return json(healthBody(ctx));
+  }
   const m = /^\/guilds\/([a-z0-9_-]{1,32})\/([a-z/]+)$/.exec(url.pathname);
   if (!m) return json({ error: 'not found' }, 404);
-  const g = link.guilds.get(m[1]!);
+  const g = ctx.link.guilds.get(m[1]!);
   if (!g) return json({ error: 'unknown guild' }, 404);
+  const c = guildCounter(ctx.counters, g.name);
   const what = `${req.method} ${m[2]}`;
   switch (what) {
     case 'GET status':
       return json(statusBody(g));
     case 'GET state': {
       const s = g.state();
-      return json(s ? { state: s.state, ageMs: Math.max(0, Date.now() - s.at) } : { state: null, ageMs: null });
+      if (!s) return new Response('{"state":null,"ageMs":null}', { headers: { 'content-type': 'application/json' } });
+      let cached = ctx.stateJsonCache.get(g.name);
+      if (!cached || cached.ref !== s.state) {
+        cached = { ref: s.state, json: JSON.stringify(s.state) ?? 'null' };
+        ctx.stateJsonCache.set(g.name, cached);
+      }
+      return new Response(`{"state":${cached.json},"ageMs":${Math.max(0, Date.now() - s.at)}}`, {
+        headers: { 'content-type': 'application/json' },
+      });
     }
     case 'GET frame': {
       const bytes = url.searchParams.get('stored') === '1' ? g.latestFrame()?.png ?? null : await g.frame();
-      return bytes ? png(bytes) : new Response(null, { status: 204 });
+      if (bytes) {
+        c.framesServed++;
+        return png(bytes);
+      }
+      return new Response(null, { status: 204 });
     }
     case 'GET portrait': {
       const bytes = await g.portrait();
-      return bytes ? png(bytes) : new Response(null, { status: 204 });
+      if (bytes) {
+        c.framesServed++;
+        return png(bytes);
+      }
+      return new Response(null, { status: 204 });
     }
     case 'POST frames/start':
       g.startFrames();
@@ -242,13 +361,16 @@ async function route(link: GameLink, req: Request, log: (line: string) => void):
       const body = await readJson(req) as { active?: unknown } | undefined;
       if (typeof body?.active !== 'boolean') return json({ error: 'active must be a boolean' }, 400);
       await g.setJobActive(body.active);
-      return json({ ok: true });
+      return json({ ok: true, bootToken: g.bootToken });
     }
     case 'POST card': {
       const body = await readJson(req) as { kind?: unknown; data?: unknown; frame?: unknown } | undefined;
       if (!isCardKind(body?.kind)) return json({ error: 'unknown card kind' }, 400);
       let frame: Uint8Array | null = null;
-      if (body.frame !== undefined) {
+      if (body.frame === 'latest') {
+        const latest = g.latestFrame()?.png ?? null;
+        frame = latest && isCardFrame(latest) ? latest : null;
+      } else if (body.frame !== undefined) {
         if (typeof body.frame === 'string') {
           const decoded = Buffer.from(body.frame, 'base64');
           frame = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
@@ -257,10 +379,12 @@ async function route(link: GameLink, req: Request, log: (line: string) => void):
       }
       try {
         const bytes = await g.drawCard(body.kind as CardKind, body.data as CardDataMap[CardKind], frame);
+        c.cardsDrawn++;
         return bytes ? png(bytes) : new Response(null, { status: 204 });
       } catch (err) {
+        c.cardErrors++;
         if (err instanceof CardDataError) return json({ error: err.message }, 400);
-        log(`[${g.name}] card not drawn: ${errText(err)}`);
+        ctx.log(`[${g.name}] card not drawn: ${errText(err)}`);
         return json({ error: 'card not drawn' }, 500);
       }
     }
@@ -280,6 +404,16 @@ async function route(link: GameLink, req: Request, log: (line: string) => void):
 export function serveGameLink(opts: ServiceOptions): ServiceHandle {
   const log = opts.log ?? (() => {});
   const tokenDigest = digest(opts.token);
+  const health = opts.health ?? {};
+  const startedAtMs = health.startedAtMs ?? (health.now ?? Date.now)();
+  const ctx: RouteContext = {
+    link: opts.link,
+    log,
+    stateJsonCache: new Map(),
+    counters: new Map(),
+    health,
+    startedAtMs,
+  };
   // A socket file left by an earlier run blocks the listen. Remove only a socket, never a file.
   if (existsSync(opts.socketPath) && lstatSync(opts.socketPath).isSocket()) rmSync(opts.socketPath);
   const server = Bun.serve({
@@ -287,11 +421,11 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     maxRequestBodySize: MAX_BODY_BYTES,
     // The types of Bun.serve() have no idleTimeout for a Unix socket, but Bun applies it
     // (service.test.ts). server.timeout() per request did not stop the cut there.
-    ...({ idleTimeout: SERVICE_IDLE_TIMEOUT_S } as object),
+    ...({ idleTimeout: opts.idleTimeoutS ?? SERVICE_IDLE_TIMEOUT_S } as object),
     async fetch(req) {
       if (!checkAuth(req.headers.get('authorization'), tokenDigest)) return json({ error: 'unauthorized' }, 401);
       try {
-        return await route(opts.link, req, log);
+        return await route(ctx, req);
       } catch (err) {
         log(`request failed: ${errText(err)}`);
         return json({ error: 'internal error' }, 500);
@@ -309,8 +443,11 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
   }
   return {
     async stop() {
-      await server.stop(true);
-      rmSync(opts.socketPath, { force: true });
+      try {
+        await server.stop(true);
+      } finally {
+        rmSync(opts.socketPath, { force: true });
+      }
     },
   };
 }

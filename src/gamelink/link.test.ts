@@ -3,7 +3,7 @@ import type { Browser } from 'puppeteer';
 import type { Config } from '../shared/config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { GameTab } from './game-tab';
-import { openLocalGameLink } from './link';
+import { openLocalGameLink, relogAll, type LocalGameLink, type LocalGuildLink } from './link';
 import type { ProxyHandle } from './proxy';
 
 function dummyConfig(port: number): Config {
@@ -94,6 +94,7 @@ describe('openLocalGameLink', () => {
       signal: ctrl.signal,
       deps: {
         sweep: () => 0,
+        supervisorCheckMs: 5,
         launch: async () => pb,
         openGameTab: async () => {
           ctrl.abort();
@@ -188,6 +189,7 @@ describe('openLocalGameLink', () => {
       log: () => {},
       deps: {
         sweep: () => 0,
+        supervisorCheckMs: 5,
         launch: async () => pb,
         openGameTab: async () => ({
           selfCheck: async () => {},
@@ -242,6 +244,7 @@ describe('openLocalGameLink', () => {
       log: () => {},
       deps: {
         sweep: () => 0,
+        supervisorCheckMs: 5,
         launch: async () => pb,
         openGameTab: async () => ({
           selfCheck: async () => {},
@@ -280,5 +283,204 @@ describe('openLocalGameLink', () => {
     expect(tabCloses).toBe(1);
     expect(proxyStops).toBe(1);
     await link.close();
+  });
+
+  test('fails startup when browser exits before started = true and closes parts', async () => {
+    let goneCb: (() => void) | null = null;
+    let browserClosed = false;
+    let tabClosed = false;
+    let proxyStopped = false;
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { browserClosed = true; },
+      onGone: cb => { goneCb = cb; },
+    };
+    await expect(openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => {
+          goneCb?.();
+          return {
+            selfCheck: async () => {},
+            inGame: async () => false,
+            loginMessage: async () => null,
+            frame: async () => new Uint8Array(),
+            keepAlive: async () => {},
+            reload: async () => {},
+            logout: async () => true,
+            close: async () => { tabClosed = true; },
+          };
+        },
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => { proxyStopped = true; },
+        }),
+      },
+    })).rejects.toThrow(/browser exited during startup/);
+    expect(tabClosed).toBe(true);
+    expect(proxyStopped).toBe(true);
+    expect(browserClosed).toBe(true);
+  });
+
+  test('bounds hanging tab.close() and cards.close() so pb.close() always runs', async () => {
+    let browserClosed = false;
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { browserClosed = true; },
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: true,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        stopPartTimeoutMs: 30,
+        shutdownLogoutMs: 30,
+        launch: async () => pb,
+        openCardTab: async () => ({
+          draw: async () => new Uint8Array(),
+          close: () => new Promise<void>(() => {}),
+        }),
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: () => new Promise<void>(() => {}),
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const t0 = Date.now();
+    await link.close();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(browserClosed).toBe(true);
+  });
+
+  test('coalesces concurrent frame()/portrait(), exposes serverHost, rotates bootToken on job end, and stops store on logout', async () => {
+    let frameCalls = 0;
+    let portraitCalls = 0;
+    let releaseFrame!: (v: Uint8Array) => void;
+    let releasePortrait!: (v: Uint8Array) => void;
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    let rotated = 0;
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: mode => {
+            if (mode === 'portrait') {
+              portraitCalls++;
+              return new Promise<Uint8Array>(r => { releasePortrait = r; });
+            }
+            frameCalls++;
+            return new Promise<Uint8Array>(r => { releaseFrame = r; });
+          },
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          rotateBootToken: () => `rotated-${++rotated}`,
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    expect(g.serverHost).toBe('127.0.0.1');
+    // Wait briefly for supervisor checks to mark tab in_game.
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+
+    const f1 = g.frame();
+    const f2 = g.frame();
+    await Bun.sleep(10);
+    expect(frameCalls).toBe(1);
+    const sample = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    releaseFrame(sample);
+    expect(await Promise.all([f1, f2])).toEqual([sample, sample]);
+
+    const p1 = g.portrait();
+    const p2 = g.portrait();
+    await Bun.sleep(10);
+    expect(portraitCalls).toBe(1);
+    releasePortrait(sample);
+    expect(await Promise.all([p1, p2])).toEqual([sample, sample]);
+
+    const beforeToken = g.bootToken;
+    await g.setJobActive(false);
+    expect(g.bootToken).toBe('rotated-1');
+    expect(g.bootToken).not.toBe(beforeToken);
+
+    g.startFrames();
+    expect(g.framesActive()).toBe(true);
+    expect(await g.logout()).toBe(true);
+    expect(g.framesActive()).toBe(false);
+    await link.close();
+  });
+
+  test('relogAll staggers firstLoginDelayMs across guilds via nextFirstLoginAt', async () => {
+    const seenDelays: number[] = [];
+    const makeGuild = (name: string) => ({
+      name,
+      relog: async (delay?: number) => { seenDelays.push(delay ?? -1); return true; },
+    } as unknown as LocalGuildLink);
+    const link: LocalGameLink = {
+      guilds: new Map([['a', makeGuild('a')], ['b', makeGuild('b')], ['c', makeGuild('c')]]),
+      close: async () => {},
+    };
+    await relogAll(link, () => {}, () => 20_000, () => 1_000_000);
+    expect(seenDelays).toEqual([20_000, 35_000, 50_000]);
   });
 });

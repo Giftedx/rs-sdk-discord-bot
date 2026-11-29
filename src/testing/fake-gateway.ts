@@ -25,7 +25,13 @@ export function startFakeGateway(opts: { rejectPassword?: boolean; silent?: bool
       open(ws) { sockets.add(ws); },
       close(ws) { sockets.delete(ws); },
       message(ws, data) {
-        const msg = JSON.parse(String(data));
+        let msg: any;
+        try {
+          msg = JSON.parse(String(data));
+        } catch {
+          return;
+        }
+        if (typeof msg !== 'object' || msg === null) return;
         gw.received.push(msg);
         if (msg.type !== 'sdk_connect') return;
         gw.connectCount++;
