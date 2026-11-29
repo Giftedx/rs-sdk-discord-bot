@@ -27,7 +27,9 @@ describe('loadBotConfig', () => {
     const d = loadBotConfig({ ...base, AI_MAX_JOB_MIN: '40', NOTES_REVIEW_HOUR_UTC: '0', DISCORD_GALLERY_THREAD: 'pics', DISCORD_SILENT: '1' }, '/r');
     expect([d.maxJobMin, d.notesReviewHourUtc, d.galleryThreadName, d.suppressNotifications]).toEqual([40, 0, 'pics', true]);
     expect(loadBotConfig({ ...base, DISCORD_SILENT: '0' }, '/r').suppressNotifications).toBe(false);
+    expect(loadBotConfig({ ...base, AI_MAX_JOB_MIN: '60' }, '/r').maxJobMin).toBe(60);
     expect(() => loadBotConfig({ ...base, AI_MAX_JOB_MIN: '61' }, '/r')).toThrow(/AI_MAX_JOB_MIN/);
+    expect(() => loadBotConfig({ ...base, AI_MAX_JOB_MIN: '0' }, '/r')).toThrow(/AI_MAX_JOB_MIN/);
     expect(() => loadBotConfig({ ...base, NOTES_REVIEW_HOUR_UTC: '24' }, '/r')).toThrow(/NOTES_REVIEW_HOUR_UTC/);
     expect(() => loadBotConfig({ ...base, DISCORD_SILENT: 'yes' }, '/r')).toThrow(/DISCORD_SILENT/);
     expect(() => loadBotConfig({ ...base, DISCORD_READ_ALL: 'true' }, '/r')).toThrow(/DISCORD_READ_ALL/);

@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createStore, formatScriptDescription, loadKnowledge, searchKnowledge, StoreError } from './store';
+import { loadKnowledge, searchKnowledge } from './knowledge';
+import { createStore, formatScriptDescription, StoreError } from './store';
 import { costUsd, createSpendTracker } from './spend';
 import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 

@@ -2,10 +2,16 @@
 // with the newest compact state, the queue facts and the clock, and carries out the actions.
 // A job end needs no rule here: the agent loop already waits for the job.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import { REVIEW_TEXT, type WakeKind } from '../agent/loop';
 import { compactState, detectDeath, type CompactState } from '../events/compact';
 
 export { compactState, type CompactState };
+
+/** Why this run started. Timer and trigger wakes have no human author. */
+export type WakeKind = 'instruction' | 'timer' | 'trigger' | 'trigger_urgent' | 'review';
+/** Every wake kind, for a check of the wake column of the queue. */
+export const WAKE_KINDS: readonly WakeKind[] = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'];
+/** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
+export const REVIEW_TEXT = 'Daily review. Read your notes and your diary. Tidy the notes: merge repeats, remove what is wrong or old, keep places, working scripts and goals. Do not run jobs or any game action. Add one diary line, then finish.';
 
 export const INVENTORY_SLOTS = 28;
 

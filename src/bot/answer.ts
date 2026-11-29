@@ -1,6 +1,6 @@
 // The prompt of a quick answer to a channel question (guild.ts / router.ts answerQuestion). It is a pure
 // function, so that the tests and scripts/ask-check.ts use the same prompt as the bot.
-import { wrapXmlData } from '../agent/loop';
+import { wrapXmlData } from '../shared/sanitize';
 import type { ChannelLine } from './addressee';
 
 export interface QuestionInput {

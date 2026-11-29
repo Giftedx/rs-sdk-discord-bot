@@ -10,7 +10,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createKnowledgePack, searchKnowledge } from '../src/agent/store';
+import { createKnowledgePack, searchKnowledge } from '../src/agent/knowledge';
 import { addresseeParts, parseAddressee, type ChannelLine } from '../src/bot/addressee';
 import { questionParts } from '../src/bot/answer';
 

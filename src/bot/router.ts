@@ -4,7 +4,7 @@ import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
 } from 'discord.js';
-import { searchKnowledge } from '../agent/store';
+import { searchKnowledge } from '../agent/knowledge';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
 import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';

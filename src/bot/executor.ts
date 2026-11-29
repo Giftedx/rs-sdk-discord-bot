@@ -1,7 +1,7 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
-import { runInstruction, WAKE_KINDS, type AgentDeps, type AgentJobResult, type InstructionResult, type WakeKind } from '../agent/loop';
+import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import type { Store } from '../agent/store';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
@@ -11,6 +11,7 @@ import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import { WAKE_KINDS, type WakeKind } from '../orchestrator/wakes';
 import type { GuildConfig } from '../shared/game-config';
 import { asBuffer, errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';

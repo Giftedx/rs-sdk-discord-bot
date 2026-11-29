@@ -2,14 +2,17 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createKnowledgePack, createStore, createWikiIndex, DEFAULT_PERSONALITY, formatScriptDescription, loadWikiBodies, MAX_DIARY_LINES, readKnowledgeSection, searchKnowledge, StoreError, waitKnowledgeReady, wikiBodyText, wikiHeadingText } from './store';
+import { createKnowledgePack, createWikiIndex, readKnowledgeSection, searchKnowledge, waitKnowledgeReady } from './knowledge';
+import { createStore, formatScriptDescription, StoreError } from './store';
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 
 describe('personality and diary', () => {
   test('writes the default personality only when the file is missing', () => {
     const dir = tmp('pers-');
-    expect(createStore(dir).readPersonality()).toBe(DEFAULT_PERSONALITY.trim());
+    const initial = createStore(dir).readPersonality();
+    expect(initial).toStartWith('# Personality\n');
+    expect(initial).toContain('cheerful, curious adventurer');
     writeFileSync(join(dir, 'personality.md'), 'A grumpy dwarf.');
     expect(createStore(dir).readPersonality()).toBe('A grumpy dwarf.');
     expect(readFileSync(join(dir, 'personality.md'), 'utf8')).toBe('A grumpy dwarf.');
@@ -22,8 +25,8 @@ describe('personality and diary', () => {
     expect(() => s.appendDiary('  \n ')).toThrow(StoreError);
     expect(s.appendDiary('x'.repeat(500)).length).toBe(17 + 300);
     for (let i = 0; i < 250; i++) { t += 60_000; s.appendDiary(`entry ${i}`); }
-    const tail = s.diaryTail(MAX_DIARY_LINES + 50);
-    expect(tail.length).toBe(MAX_DIARY_LINES);
+    const tail = s.diaryTail(250);
+    expect(tail.length).toBe(200);
     expect(tail.at(-1)).toEndWith('entry 249');
     expect(s.diaryTail(10).length).toBe(10);
     expect(s.diaryTail(0)).toEqual([]);
@@ -167,20 +170,22 @@ describe('wiki knowledge', () => {
 describe('wiki skill headings', () => {
   const skill = ['# Woodcutting', '## Axes', '| Rune | 41 |', '## Trees', '### Wilderness Course (Level 52+)', '## Woodcutting Guild', '## Notes', '## Training Tips'].join('\n');
 
-  test('wikiHeadingText keeps the topic words of the headings', () => {
-    expect(wikiHeadingText(skill)).toBe('axe tree wilderness course guild');
-  });
-
-  test('a heading word of a skill page beats one title word of an item page', async () => {
-    const pages = [
-      { source: 'wiki/items/bronze-axe.md', file: '/w/bronze-axe.md' },
-      { source: 'wiki/skills/woodcutting.md', file: '/w/woodcutting.md' },
-    ];
-    const text: Record<string, string> = { '/w/bronze-axe.md': '# Bronze axe\n- Sold by: [Bob\'s Brilliant Axes](x.md)', '/w/woodcutting.md': skill };
-    const idx = createWikiIndex(pages, f => text[f] ?? '');
-    expect(await loadWikiBodies(idx, pages, async f => text[f] ?? '')).toBe(1);
-    expect(idx.search('axe').map(h => h.source)).toEqual(['wiki/skills/woodcutting.md', 'wiki/items/bronze-axe.md']);
-    expect(idx.search('bronze axe')[0]!.source).toBe('wiki/items/bronze-axe.md');
+  test('heading topic words are indexed while generic headings and digits are ignored', async () => {
+    const root = tmp('skill-head-');
+    const base = join(root, 'vendor', 'rs-sdk');
+    for (const d of ['wiki/items', 'wiki/skills']) mkdirSync(join(base, d), { recursive: true });
+    writeFileSync(join(base, 'wiki/items/bronze-axe.md'), '# Bronze axe\n- Sold by: [Bob\'s Brilliant Axes](x.md)');
+    writeFileSync(join(base, 'wiki/skills/woodcutting.md'), skill);
+    const pack = createKnowledgePack(root);
+    expect(await waitKnowledgeReady(pack)).toBe(1);
+    expect(pack.wiki.search('axe').map(h => h.source)).toEqual(['wiki/skills/woodcutting.md', 'wiki/items/bronze-axe.md']);
+    expect(pack.wiki.search('tree').map(h => h.source)).toEqual(['wiki/skills/woodcutting.md']);
+    expect(pack.wiki.search('wilderness').map(h => h.source)).toEqual(['wiki/skills/woodcutting.md']);
+    expect(pack.wiki.search('guild').map(h => h.source)).toEqual(['wiki/skills/woodcutting.md']);
+    expect(pack.wiki.search('note')).toEqual([]);
+    expect(pack.wiki.search('tip')).toEqual([]);
+    expect(pack.wiki.search('52')).toEqual([]);
+    expect(pack.wiki.search('bronze axe')[0]!.source).toBe('wiki/items/bronze-axe.md');
   });
 });
 
@@ -190,36 +195,43 @@ describe('wiki body index', () => {
   const shop = ['# Gerrant\'s Fishy Business', '| **Owner** | [Gerrant](../npcs/gerrant.md) |', '| **Location** | Port Sarim |', '| **Coordinates** | (3013, 3225) |',
     '| [Small fishing net](../items/small-fishing-net.md) | 5 | 5 gp | 3 gp |'].join('\n');
 
-  test('wikiBodyText keeps only the sold-by, dropped-by, owner and location names', () => {
-    expect(wikiBodyText(item)).toBe("Gerrant's Fishy Business Giant rat");
-    expect(wikiBodyText(shop)).toBe('Gerrant Port Sarim');
-    expect(wikiBodyText('# Goblin\n## Drops\n| Bones | Always |')).toBe('');
-  });
+  test('indexes sold-by, dropped-by, owner and location names (ignoring drops/value); title counts more', async () => {
+    const root = tmp('body-idx-');
+    const base = join(root, 'vendor', 'rs-sdk');
+    for (const d of ['wiki/items', 'wiki/shops', 'wiki/npcs']) mkdirSync(join(base, d), { recursive: true });
+    writeFileSync(join(base, 'wiki/items/small-fishing-net.md'), item);
+    writeFileSync(join(base, 'wiki/shops/gerrants-fishy-business.md'), shop);
+    writeFileSync(join(base, 'wiki/npcs/giant-rat.md'), '# Giant rat');
+    writeFileSync(join(base, 'wiki/npcs/port-guard.md'), '# Port guard');
+    writeFileSync(join(base, 'wiki/npcs/goblin.md'), '# Goblin\n## Drops\n| Bones | Always |');
 
-  test('a query finds a page by its body; a title word counts more', async () => {
-    const pages = [
-      { source: 'wiki/items/small-fishing-net.md', file: '/w/items/small-fishing-net.md' },
-      { source: 'wiki/shops/gerrants-fishy-business.md', file: '/w/shops/gerrants-fishy-business.md' },
-      { source: 'wiki/npcs/giant-rat.md', file: '/w/npcs/giant-rat.md' },
-      { source: 'wiki/npcs/port-guard.md', file: '/w/npcs/port-guard.md' },
-    ];
-    const text: Record<string, string> = { '/w/items/small-fishing-net.md': item, '/w/shops/gerrants-fishy-business.md': shop };
-    const idx = createWikiIndex(pages, f => text[f] ?? '');
-    expect(idx.search('items from giant rat').map(h => h.source)).toEqual(['wiki/npcs/giant-rat.md']);
-    const reads: string[] = [];
-    expect(await loadWikiBodies(idx, pages, async f => { reads.push(f); return text[f] ?? ''; })).toBe(2);
-    // Only item and shop pages are read.
-    expect(reads.sort()).toEqual(['/w/items/small-fishing-net.md', '/w/shops/gerrants-fishy-business.md']);
-    expect(idx.bodyWords).toBeGreaterThan(0);
-    expect(idx.search('items from giant rat').map(h => h.source)).toEqual(['wiki/npcs/giant-rat.md', 'wiki/items/small-fishing-net.md']);
+    const pack = createKnowledgePack(root);
+    // Before background body load settles, title-only matches work.
+    expect(pack.wiki.search('items from giant rat').map(h => h.source)).toEqual(['wiki/npcs/giant-rat.md']);
+    expect(await waitKnowledgeReady(pack)).toBe(2);
+    expect(pack.wiki.bodyWords).toBeGreaterThan(0);
+    expect(pack.wiki.search('items from giant rat').map(h => h.source)).toEqual(['wiki/npcs/giant-rat.md', 'wiki/items/small-fishing-net.md']);
     // "shop" picks the shops folder and is not a title word.
-    expect(idx.search('shops in port sarim').map(h => h.source)[0]).toBe('wiki/shops/gerrants-fishy-business.md');
+    expect(pack.wiki.search('shops in port sarim').map(h => h.source)[0]).toBe('wiki/shops/gerrants-fishy-business.md');
+    expect(pack.wiki.search('gerrant').map(h => h.source)).toEqual(expect.arrayContaining(['wiki/shops/gerrants-fishy-business.md', 'wiki/items/small-fishing-net.md']));
+    expect(pack.wiki.search('bones')).toEqual([]);
+    expect(pack.wiki.search('value')).toEqual([]);
   });
 
-  test('a missing page does not stop the body load', async () => {
-    const idx = createWikiIndex([{ source: 'wiki/items/a.md', file: '/a' }, { source: 'wiki/items/b.md', file: '/b' }], f => f);
-    expect(await loadWikiBodies(idx, [{ source: 'wiki/items/a.md', file: '/a' }, { source: 'wiki/items/b.md', file: '/b' }],
-      async f => { if (f === '/a') throw new Error('gone'); return '- Sold by: [Bob](x.md)'; })).toBe(1);
+  test('an empty or missing page does not stop body loading or search', async () => {
+    const root = tmp('missing-page-');
+    const base = join(root, 'vendor', 'rs-sdk');
+    mkdirSync(join(base, 'wiki', 'items'), { recursive: true });
+    writeFileSync(join(base, 'wiki/items/a.md'), '');
+    writeFileSync(join(base, 'wiki/items/b.md'), '- Sold by: [Bob](x.md)');
+    const pack = createKnowledgePack(root);
+    expect(await waitKnowledgeReady(pack)).toBe(1);
+    expect(pack.wiki.search('bob').map(h => h.source)).toEqual(['wiki/items/b.md']);
+
+    const idx = createWikiIndex(
+      [{ source: 'wiki/items/a.md', file: '/a', body: 'bob' }, { source: 'wiki/items/b.md', file: '/b', body: 'bob' }],
+      f => { if (f === '/a') throw new Error('gone'); return f; },
+    );
     expect(idx.search('bob').map(h => h.source)).toEqual(['wiki/items/b.md']);
   });
 
@@ -275,10 +287,12 @@ describe('wiki body index', () => {
       '## Crafting Guild',
       'Requires level 40 Crafting and a brown apron.',
     ].join('\n');
-    const pages = [{ source: 'wiki/skills/crafting.md', file: '/w/crafting.md', headings: wikiHeadingText(longPage) }];
-    const wiki = createWikiIndex(pages, () => longPage);
-    const pack = { learnings: [], wiki, bodyReady: Promise.resolve(1) };
-    expect(await waitKnowledgeReady(pack, 500)).toBe(1);
+    const craftRoot = tmp('craft-');
+    const craftBase = join(craftRoot, 'vendor', 'rs-sdk');
+    mkdirSync(join(craftBase, 'wiki', 'skills'), { recursive: true });
+    writeFileSync(join(craftBase, 'wiki/skills/crafting.md'), longPage);
+    const pack = createKnowledgePack(craftRoot);
+    expect(await waitKnowledgeReady(pack, 500)).toBe(0);
     const out = searchKnowledge(pack, 'crafting guild', 3, 1_500);
     expect(out).toContain('# Crafting');
     expect(out).toContain('## Crafting Guild');

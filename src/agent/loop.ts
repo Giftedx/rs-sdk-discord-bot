@@ -5,8 +5,11 @@
 import { createHash } from 'node:crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { JobResult } from '../box/job-runner';
+import { type WakeKind } from '../orchestrator/wakes';
+import { wrapXmlData } from '../shared/sanitize';
+import { readKnowledgeSection, searchKnowledge, type KnowledgeChunk, type KnowledgePack } from './knowledge';
 import type { SpendTracker } from './spend';
-import { readKnowledgeSection, searchKnowledge, type KnowledgeChunk, type KnowledgePack, type Store } from './store';
+import { type Store } from './store';
 
 type Params = Anthropic.Beta.MessageCreateParamsNonStreaming;
 type MessageParam = Anthropic.Beta.BetaMessageParam;
@@ -68,14 +71,8 @@ export interface RunOptions {
   escalateFromStart?: boolean;
 }
 
-/** Why this run started. Timer and trigger wakes have no human author. */
-export type WakeKind = 'instruction' | 'timer' | 'trigger' | 'trigger_urgent' | 'review';
-/** Every wake kind, for a check of the wake column of the queue. */
-export const WAKE_KINDS: readonly WakeKind[] = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'];
-/** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
-export const REVIEW_TEXT = 'Daily review. Read your notes and your diary. Tidy the notes: merge repeats, remove what is wrong or old, keep places, working scripts and goals. Do not run jobs or any game action. Add one diary line, then finish.';
 /** Explicit allowlist of tools available during a `review` wake. */
-export const REVIEW_TOOLS = new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'finish']);
+const REVIEW_TOOLS = new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'finish']);
 
 /** A job result can say why the orchestrator stopped it, for example the watchdog. */
 export type AgentJobResult = JobResult & { stopReason?: string };
@@ -92,16 +89,8 @@ export interface InstructionResult {
 }
 
 const DEFAULT_JOB_S = 300;
-export const DEFAULT_MAX_JOB_MIN = 15;
-export const MAX_JOB_MIN = 60;
-
-/** AI_MAX_JOB_MIN: a whole number of minutes, 1..60, default 15. Throws on a bad value. */
-export function parseMaxJobMin(value: string | undefined): number {
-  if (value === undefined || value.trim() === '') return DEFAULT_MAX_JOB_MIN;
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 1 || n > MAX_JOB_MIN) throw new Error(`AI_MAX_JOB_MIN must be a whole number from 1 to ${MAX_JOB_MIN}`);
-  return n;
-}
+const DEFAULT_MAX_JOB_MIN = 15;
+const MAX_JOB_MIN = 60;
 
 const maxJobS = (min: number | undefined) => Math.min(Math.max(Math.round(min ?? DEFAULT_MAX_JOB_MIN), 1), MAX_JOB_MIN) * 60;
 const timeoutDoc = (maxS: number) => ({ type: 'integer', description: `Seconds, 10 to ${maxS}. Default ${Math.min(DEFAULT_JOB_S, maxS)}.` });
@@ -110,7 +99,7 @@ const obj = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false });
 
 /** The base tools. maxS is the longest job in seconds. */
-export function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] { return [
+function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] { return [
   {
     name: 'run_code',
     description: 'Run new TypeScript in the game as one job and wait for it to end. The code is the body of an async function with `bot` (BotActions), `sdk` (BotSDK), `protections`, and `helpers` in scope. Await every promise. `return` a value to see it under "Result". The output ends with a short state summary. Use for short tasks and to test code before you save it.',
@@ -158,7 +147,7 @@ export function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] 
 const MAX_TEXT = 2000;
 const MAX_GOAL_CHARS = 200;
 
-export const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'post' | 'set_goal' | 'escalate', Anthropic.Beta.BetaTool> = {
+const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'post' | 'set_goal' | 'escalate', Anthropic.Beta.BetaTool> = {
   set_timer: {
     name: 'set_timer',
     description: 'Wake yourself later, after this instruction ends. The note becomes the instruction of that wake, so write what to check or do. Use it to check on a long plan.',
@@ -192,7 +181,7 @@ export const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer'
 };
 
 /** The tools of one run: the base tools plus each optional tool that deps support. */
-export function toolsFor(
+function toolsFor(
   deps: Pick<AgentDeps, 'setTimer' | 'listTimers' | 'cancelTimer' | 'post' | 'setGoal' | 'escalationModel' | 'maxJobMin'>,
 ): Anthropic.Beta.BetaTool[] {
   const out = baseTools(maxJobS(deps.maxJobMin));
@@ -205,17 +194,11 @@ export function toolsFor(
   return out;
 }
 
-/** Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag. */
-export function wrapXmlData(tag: string, content: string): string {
-  const safe = content.replace(new RegExp(`</${tag}(?=[\\s/>])[^>]*>`, 'gi'), `&lt;/${tag}&gt;`);
-  return `<${tag}>\n${safe}\n</${tag}>`;
-}
-
-export function sanitizeDisplayUser(user: string): string {
+function sanitizeDisplayUser(user: string): string {
   return user.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').replace(/"/g, "'").replace(/\s+/g, ' ').trim() || 'user';
 }
 
-export function firstMessage(instruction: string, user: string, wake: WakeKind, context = ''): string {
+function firstMessage(instruction: string, user: string, wake: WakeKind, context = ''): string {
   const head = context.trim() ? `${context.trim()}\n\n` : '';
   const safeUser = sanitizeDisplayUser(user);
   if (wake === 'timer') return `${head}A timer that you set fired. No Discord user is waiting. Your note:\n${wrapXmlData('untrusted_timer_note', instruction)}`;
@@ -224,7 +207,7 @@ export function firstMessage(instruction: string, user: string, wake: WakeKind, 
   return `${head}Instruction from Discord user "${safeUser}":\n${wrapXmlData('untrusted_discord_instruction', instruction)}`;
 }
 
-export const DIARY_LINES_IN_CONTEXT = 10;
+const DIARY_LINES_IN_CONTEXT = 10;
 const MAX_WAKE_CONTEXT = 4_000;
 
 function findLastMatchIndex(haystack: string, re: RegExp): number {
@@ -264,7 +247,7 @@ function omitQueueFromContext(text: string): string {
 }
 
 /** The context block of the first message: the last diary lines and deps.wakeContext (without queue on review wakes). */
-export function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>, wake: WakeKind = 'instruction'): string {
+function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>, wake: WakeKind = 'instruction'): string {
   const parts: string[] = [];
   const diary = deps.store.diaryTail(DIARY_LINES_IN_CONTEXT);
   if (diary.length) parts.push(`Your last diary lines:\n${wrapXmlData('untrusted_diary', diary.join('\n'))}`);
@@ -284,7 +267,7 @@ const AUTO_KNOWLEDGE_MAX_CHARS = 1_200;
  * that the model has the game facts even if it does not call search_knowledge. Empty when the
  * search finds no high-relevance match.
  */
-export function knowledgeBlock(knowledge: AgentDeps['knowledge'], instruction: string): string {
+function knowledgeBlock(knowledge: AgentDeps['knowledge'], instruction: string): string {
   const chunkCount = Array.isArray(knowledge) ? knowledge.length : knowledge.learnings.length;
   const minScore = chunkCount >= 5 ? 2.5 : 1.0;
   let found = '';
@@ -336,7 +319,7 @@ function firstSentenceOf(desc: string): string {
  * - splits out verbose `## Result and state types` (available on demand via `lookup_api`);
  * - trims verbose table descriptions when large so the sheet stays ~10 KB.
  */
-export function compactApiReference(apiReference: string): string {
+function compactApiReference(apiReference: string): string {
   if (!apiReference.trim()) return '';
   const typesIdx = apiReference.indexOf('\n## Result and state types');
   const headPart = typesIdx >= 0 ? apiReference.slice(0, typesIdx) : apiReference;
@@ -365,7 +348,7 @@ export function compactApiReference(apiReference: string): string {
 }
 
 /** Searches the full `apiReference` (minus policy-blocked PvP/trade entries) by heading/method/type name. */
-export function lookupApi(apiReference: string, query: string, maxChars = 4_000): string {
+function lookupApi(apiReference: string, query: string, maxChars = 4_000): string {
   const terms = query.toLowerCase().split(/[^a-z0-9_]+/).filter(t => t.length >= 2);
   if (terms.length === 0) return 'Give a method or type name to look up (e.g. "AttackResult", "openBank", "BotWorldState").';
   const cleanLines = sanitizeApiLines(apiReference.split(/\r?\n/));
@@ -406,12 +389,12 @@ export function lookupApi(apiReference: string, query: string, maxChars = 4_000)
   return out.join('\n\n---\n\n');
 }
 
-export interface SystemPromptOptions {
+interface SystemPromptOptions {
   wake?: WakeKind;
   personality?: string;
 }
 
-export function systemPrompt(apiReference: string, opts: SystemPromptOptions = {}): string {
+function systemPrompt(apiReference: string, opts: SystemPromptOptions = {}): string {
   const personalityBlock = opts.personality?.trim()
     ? `\nYour personality (fixed):\n${opts.personality.trim()}\n`
     : '';
@@ -472,7 +455,7 @@ const clampTimeout = (s: unknown, maxS: number) => {
 };
 
 /** A job of a saved script went well: exit code 0, not stopped, and no structured error or Exception/Error traceback in the output. */
-export function jobWentWell(r: AgentJobResult): boolean {
+function jobWentWell(r: AgentJobResult): boolean {
   return r.exitCode === 0 && !r.timedOut && !r.aborted && !r.stopReason && !/(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/.test(r.output);
 }
 /** A failure clears the known-good mark. A stop by a user or the orchestrator says nothing about the script. */
@@ -496,7 +479,7 @@ function formatJob(r: AgentJobResult): string {
 const MAX_LOOK_IMAGES = 2;
 
 /** Replaces image blocks older than the newest `keep` screenshots in prior tool_result turns to bound context growth. */
-export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): void {
+function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): void {
   let kept = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
@@ -547,7 +530,7 @@ function assistantMessageChars(msg: MessageParam): number {
   return total;
 }
 
-export function toolContextChars(messages: MessageParam[]): number {
+function toolContextChars(messages: MessageParam[]): number {
   let total = 0;
   for (const m of messages) {
     if (m.role === 'assistant') {
@@ -638,7 +621,7 @@ function compactAssistantToolInputs(
  * `triggerChars` (60K) and compacts older turns down to `targetChars` (30K) in one pass so
  * subsequent turns stay prompt-cache-warm.
  */
-export function pruneOldToolResults(
+function pruneOldToolResults(
   messages: MessageParam[],
   keepTurns = KEEP_TOOL_TURNS,
   targetChars = PRUNE_TARGET_TOOL_CHARS,
@@ -776,7 +759,7 @@ function sanitizeApiErrorSummary(err: unknown): string {
  * serialized bytes, falls back to `keepTurns = 0` and trims remaining large inputs/results to
  * head+tail summaries. Returns true only when serialized `messages` actually shrank.
  */
-export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
+function compactMessagesForOverflow(messages: MessageParam[]): boolean {
   const before = JSON.stringify(messages).length;
   pruneOldImages(messages, 0);
   pruneOldToolResults(messages, 1, 10_000, 0);
