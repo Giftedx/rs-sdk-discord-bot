@@ -3,8 +3,8 @@
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
 import type { StoredFrame } from './frame-store';
-import type { GameLink, GuildLink } from './link';
-import { WAIT_IDLE_CAP_MS, type ProxyStatus } from './proxy';
+import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
+import type { ProxyStatus } from './proxy';
 import type { StatusBody } from './service';
 import type { TabStatus } from './supervisor';
 
@@ -404,6 +404,7 @@ function startSseLoop(
 export async function connectGameLink(opts: ClientOptions, signal?: AbortSignal): Promise<GameLink> {
   const sig = signal ?? opts.signal;
   if (sig?.aborted) throw new GameLinkError('aborted');
+  const req = requester(opts);
   const guilds = new Map<string, GuildLink>();
   const refreshes = new Map<string, () => Promise<void>>();
   try {
@@ -421,6 +422,15 @@ export async function connectGameLink(opts: ClientOptions, signal?: AbortSignal)
   let closePromise: Promise<void> | null = null;
   return {
     guilds,
+    async health() {
+      if (sseCtrl.signal.aborted) return null;
+      try {
+        const res = await req('GET', '/health', undefined, 5_000, sseCtrl.signal);
+        return (await res.json()) as GamelinkHealthSnapshot;
+      } catch {
+        return null;
+      }
+    },
     close() {
       return (closePromise ??= (() => {
         sseCtrl.abort();

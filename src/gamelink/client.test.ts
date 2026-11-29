@@ -504,4 +504,58 @@ describe('gamelink client', () => {
 
     await client.close();
   });
+
+  test('health() fetches /health with bearer auth and returns null on error or after close', async () => {
+    const sock = makeSock();
+    let authHeader = '';
+    let statusCode = 200;
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path === '/health') {
+          authHeader = req.headers.get('authorization') ?? '';
+          if (statusCode !== 200) return new Response('err', { status: statusCode });
+          return Response.json({
+            uptimeMs: 123,
+            authFailures: 1,
+            browser: { connected: true, pid: 42, processCount: 3, pssMb: 512 },
+            shm: { totalBytes: 1000, freeBytes: 400, usedBytes: 600 },
+            guilds: { main: { tab: 'in_game', proxyConnected: true, cardErrors: 0, proxyAuthFailures: 0 } },
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 5_000, sse: false,
+    });
+    const snap = await client.health?.();
+    expect(authHeader).toBe(`Bearer ${TOKEN}`);
+    expect(snap).toEqual({
+      uptimeMs: 123,
+      authFailures: 1,
+      browser: { connected: true, pid: 42, processCount: 3, pssMb: 512 },
+      shm: { totalBytes: 1000, freeBytes: 400, usedBytes: 600 },
+      guilds: { main: { tab: 'in_game', proxyConnected: true, cardErrors: 0, proxyAuthFailures: 0 } },
+    });
+
+    statusCode = 503;
+    expect(await client.health?.()).toBeNull();
+
+    await client.close();
+    statusCode = 200;
+    expect(await client.health?.()).toBeNull();
+  });
 });

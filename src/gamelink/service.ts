@@ -16,8 +16,8 @@ import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type Card
 import { browserCompanions, readTreesPss } from '../measure/proc';
 import { errText } from '../shared/runtime';
 import { createPidAlive } from './browser-profile';
-import type { GameLink, GameLinkEvent, GuildLink } from './link';
-import { createAuditLimiter, WAIT_IDLE_CAP_MS } from './proxy';
+import { WAIT_IDLE_CAP_MS, type GameLink, type GameLinkEvent, type GuildLink } from './link';
+import { createAuditLimiter } from './proxy';
 
 export interface HealthDeps {
   browserConnected?: () => boolean | null;

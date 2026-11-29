@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
-import { reloginDelayMs } from '../src/gamelink/relogin';
+import { reloginDelayMs } from '../src/gamelink/supervisor';
 import { RAW, loadModeConfig, makeRedact, parseMode, provenance, sleep, type Provenance } from './run-helpers';
 
 const log = (line: string) => console.error(`[idle-test ${new Date().toISOString()}] ${line}`);

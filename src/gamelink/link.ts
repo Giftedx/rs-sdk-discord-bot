@@ -12,9 +12,23 @@ import { openCardTab, type CardTab } from './card-tab';
 import { createFrameStore, type FrameStore, type StoredFrame } from './frame-store';
 import { openGameTab, type GameTab } from './game-tab';
 import { createActionPolicy } from './policy';
-import { startProxy, type AuditStats, type ProxyHandle, type ProxyStatus } from './proxy';
-import { reloginDelayMs } from './relogin';
-import { createSupervisor, nextFirstLoginAt, type Supervisor, type TabStatus } from './supervisor';
+import { startProxy, WAIT_IDLE_CAP_MS, type AuditStats, type ProxyHandle, type ProxyStatus } from './proxy';
+import { createSupervisor, nextFirstLoginAt, reloginDelayMs, type Supervisor, type TabStatus } from './supervisor';
+
+export { WAIT_IDLE_CAP_MS };
+
+export interface GamelinkHealthSnapshot {
+  uptimeMs?: number;
+  authFailures?: number;
+  browser?: { connected: boolean | null; pid: number | null; processCount: number | null; pssMb: number | null };
+  shm?: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
+  guilds?: Record<string, {
+    tab?: string;
+    proxyConnected?: boolean;
+    cardErrors?: number;
+    proxyAuthFailures?: number;
+  }>;
+}
 
 export type GameLinkEventKind = 'status' | 'state' | 'frame';
 export interface GameLinkEvent {
@@ -40,6 +54,8 @@ export interface GuildLink {
   // Raw JSON slice of `state` + timestamp, avoiding parse/stringify on every state tick.
   rawState?(): { json: string; at: number } | null;
   latestFrame(): StoredFrame | null;
+  // Buffered recent frame PNGs (oldest first), if available from the local frame store.
+  bufferedFrames?(): Uint8Array[];
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
   frame(): Promise<Uint8Array | null>;
   // A PNG of the game view around the player, at 2x with sharp pixels; null out of the game.
@@ -65,6 +81,7 @@ export interface GameLink {
   readonly guilds: ReadonlyMap<string, GuildLink>;
   browserConnected?(): boolean;
   browserPid?(): number | null;
+  health?(): Promise<GamelinkHealthSnapshot | null>;
   subscribe?(cb: (event: GameLinkEvent) => void): () => void;
   forceClose?(): Promise<void>;
   close(): Promise<void>;
@@ -415,6 +432,7 @@ async function startLocalGuild(
       return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };
     },
     latestFrame: () => store.latest(),
+    bufferedFrames: () => store.all().map(f => f.png),
     frame,
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;

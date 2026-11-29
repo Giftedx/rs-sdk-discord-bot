@@ -3,7 +3,7 @@ import type { Browser } from 'puppeteer';
 import type { Config } from '../shared/config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { GameTab } from './game-tab';
-import { FRAME_FRESH_MS, openLocalGameLink, relogAll, type LocalGameLink, type LocalGuildLink } from './link';
+import { FRAME_FRESH_MS, openLocalGameLink, relogAll, WAIT_IDLE_CAP_MS, type LocalGameLink, type LocalGuildLink } from './link';
 import type { ProxyHandle } from './proxy';
 
 function dummyConfig(port: number): Config {
@@ -651,6 +651,54 @@ describe('openLocalGameLink', () => {
     expect(g.tabStatus()).toBe('starting');
 
     unsub();
+    await link.close();
+  });
+
+  test('openLocalGameLink exposes bufferedFrames() from frame store and WAIT_IDLE_CAP_MS', async () => {
+    expect(WAIT_IDLE_CAP_MS).toBe(30_000);
+    const pb: ProfiledBrowser = {
+      browser: { connected: true, close: async () => {}, pages: async () => [] } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    let n = 0;
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array([++n]),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    expect(g.bufferedFrames?.()).toEqual([]);
+    g.startFrames();
+    for (let i = 0; i < 40 && (g.bufferedFrames?.().length ?? 0) === 0; i++) await Bun.sleep(5);
+    expect(g.bufferedFrames?.()).toEqual([new Uint8Array([1])]);
     await link.close();
   });
 });

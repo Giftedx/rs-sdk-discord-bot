@@ -64,6 +64,7 @@ function makeFixture(opts: {
   stateSnapshot?: { state: unknown; at: number } | null;
   tabStatus?: () => 'in_game' | 'out_of_game' | 'reloading' | 'login_refused';
   latestFrame?: () => { at: number; png: Uint8Array } | null;
+  bufferedFrames?: () => Uint8Array[];
   frame?: () => Promise<Uint8Array | null>;
   drawCard?: (kind: string, data: unknown, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
   fetchActiveThreads?: () => { id: string; name: string; parentId?: string; locked?: boolean; url?: string }[];
@@ -116,6 +117,7 @@ function makeFixture(opts: {
     tabReason: () => null,
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
     latestFrame: opts.latestFrame ?? (() => null),
+    ...(opts.bufferedFrames ? { bufferedFrames: opts.bufferedFrames } : {}),
     frame: opts.frame ?? (async () => null),
     portrait: async () => null,
     framesActive: () => framesOn,
@@ -1990,6 +1992,35 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(drawCalls).toBe(0);
     expect(qReplies.at(-1)?.files ?? []).toHaveLength(0);
     expect(promptsSeen.some(p => p.includes('Coins') && p.includes('500'))).toBe(true);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('uses GuildLink.bufferedFrames() for gallery strip frames (skips latest on death)', async () => {
+    const f1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    const f2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2]);
+    const f3 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 3]);
+    const deathPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+    const { sh, gCfg, db, discord, setState, gallerySent } = makeFixture({
+      stateSnapshot: { at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10 } } },
+      bufferedFrames: () => [f1, f2, f3],
+      frame: async () => deathPng,
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.tick();
+
+    // Death skips the latest buffered frame so extra holds [f1, f2].
+    setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 0, maxHp: 10 } } });
+    guild.tick();
+    setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10, worldX: 3222, worldZ: 3218 } } });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 15));
+
+    expect(gallerySent).toHaveLength(1);
+    expect(gallerySent[0]!.png).toEqual(deathPng);
+    expect((gallerySent[0]!.files as { attachment: Uint8Array }[]).map(f => f.attachment)).toEqual([deathPng, f1, f2]);
 
     await guild.stop();
     db.close();

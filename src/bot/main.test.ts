@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { LocalGameLink, LocalGuildLink } from '../gamelink/link';
+import type { GamelinkHealthSnapshot, LocalGameLink, LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import type { Guild } from './guild';
 import { runBot, type BotMainDeps } from './main';
@@ -385,14 +385,14 @@ describe('runBot lifecycle, routing, and resilience', () => {
             setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
             drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
           }]]),
+          health: async () => ({
+            browser: { connected: true, pid: 100, processCount: 2, pssMb: 2_500 },
+            shm: { totalBytes: 1_000, freeBytes: 100, usedBytes: shmUsed },
+            guilds: { main: { cardErrors: cardErrCount } },
+          }),
           close: async () => {},
         };
       },
-      fetchHealth: async () => ({
-        browser: { connected: true, pid: 100, processCount: 2, pssMb: 2_500 },
-        shm: { totalBytes: 1_000, freeBytes: 100, usedBytes: shmUsed },
-        guilds: { main: { cardErrors: cardErrCount } },
-      }),
       loadConfig: (e, r) => ({
         ...makeDeps().deps.loadConfig!(e, r),
         gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
@@ -579,7 +579,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     let fetchAttempt = 0;
     const alertMessages: string[] = [];
     let getHealth: ((g: string) => string | null) | undefined;
-    let healthSnap: import('./main').GamelinkHealthSnapshot = {
+    let healthSnap: GamelinkHealthSnapshot = {
       authFailures: 0,
       browser: { connected: false, pid: 100, processCount: 1, pssMb: 512 },
       shm: { totalBytes: 1_000, freeBytes: 500, usedBytes: 500 },
@@ -600,9 +600,9 @@ describe('runBot lifecycle, routing, and resilience', () => {
           setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
           drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
         }]]),
+        health: async () => healthSnap,
         close: async () => {},
       }),
-      fetchHealth: async () => healthSnap,
       loadConfig: (e, r) => ({
         ...makeDeps().deps.loadConfig!(e, r),
         gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
