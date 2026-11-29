@@ -114,8 +114,12 @@ console.log(q("SELECT count(*) FROM sqlite_master WHERE type = '"'"'table'"'"'")
   else
     check="no sqlite3 and no $BUN"; tables=""
   fi
-  if [ "$check" = ok ]; then
+  if [ ! -s "$db" ]; then
+    say "FAILED $DB_REL is empty (0 bytes)"; fail=1
+  elif [ "$check" = ok ] && [[ "$tables" =~ ^[1-9][0-9]*$ ]]; then
     say "$DB_REL: integrity_check ok, $tables tables"
+  elif [ "$check" = ok ]; then
+    say "FAILED $DB_REL has no tables ($tables)"; fail=1
   else
     say "FAILED $DB_REL: SQLite gives: $check"; fail=1
   fi

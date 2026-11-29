@@ -6,7 +6,7 @@ This page tells you how to build, test and run this project on your own machine.
 
 - You need git and Bun 1.4.5. CI uses that version. Other versions are not tested.
 - The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
-- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 22 Linux-only server-script tests in `src/deploy/` skip on Windows.
+- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 26 Linux-only server-script tests in `src/deploy/` skip on Windows.
 - The local stack, the proxy proof, and the other operational scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
 - Run the local stack, the browser, and the scripts as a non-root user. Chromium does not start as root with its sandbox enabled. Do not use `--no-sandbox`.
 
@@ -69,7 +69,7 @@ Never add `--no-sandbox` to make a test pass. A test checks that the launch argu
 
 The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 
-- Job `check` runs `bun audit --audit-level=high`, the type check, `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on non-template `.service`/`.timer`/`.socket` units, and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `check` runs `bun audit --audit-level=high`, the type check, `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`), and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
 - Job `windows` runs the type check, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
 - Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 

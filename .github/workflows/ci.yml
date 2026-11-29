@@ -56,7 +56,7 @@ jobs:
           sudo ln -sfn "$PWD/scripts/server-firewall.sh" /usr/local/sbin/rs-server-firewall
           sudo ln -sfn "$PWD/scripts/server-restore-test.sh" /usr/local/sbin/rs-server-restore-test
           cp deploy/systemd/*.service deploy/systemd/*.timer deploy/systemd/*.socket "$tmp/"
-          systemd-analyze verify --man=no "$tmp"/rs-backup.service "$tmp"/rs-backup.timer "$tmp"/rs-restore-test.service "$tmp"/rs-restore-test.timer "$tmp"/rs-revision-check.service "$tmp"/rs-revision-check.timer "$tmp"/rsbox-egress.service "$tmp"/rsbox-egress-watch.service "$tmp"/rsbox-egress-watch.timer "$tmp"/rsgame-egress.service "$tmp"/rsgame-egress.timer "$tmp"/rs-gamelink.service "$tmp"/rs-discord-bot.service "$tmp"/rs-discord-bot-single.service "$tmp"/rs-boxd.socket "$tmp"/rs-boxd.service
+          systemd-analyze verify --man=no "$tmp"/rs-backup.service "$tmp"/rs-backup.timer "$tmp"/rs-restore-test.service "$tmp"/rs-restore-test.timer "$tmp"/rs-revision-check.service "$tmp"/rs-revision-check.timer "$tmp"/rsbox-egress.service "$tmp"/rsbox-egress-watch.service "$tmp"/rsbox-egress-watch.timer "$tmp"/rsgame-egress.service "$tmp"/rsgame-egress-refresh.service "$tmp"/rsgame-egress.timer "$tmp"/rs-gamelink.service "$tmp"/rs-gamelink@alpha.service "$tmp"/rs-discord-bot.service "$tmp"/rs-discord-bot-single.service "$tmp"/rs-boxd.socket "$tmp"/rs-boxd.service
       - run: bun test
 
   windows:

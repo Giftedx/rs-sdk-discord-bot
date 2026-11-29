@@ -126,13 +126,13 @@ ssh <user>@<server> 'sudo bash -s -- [--apply]' < scripts/server-chrome-prune.sh
 
 | Script | Unit or invocation | Behaviour |
 |---|---|---|
-| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress.timer`, optional `ufw-rs-egress.conf` | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` to `RS_SERVER_HOST`. Reloading via `ExecReload=` re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. |
+| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, optional `ufw-rs-egress.conf` | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` to `RS_SERVER_HOST`. Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. |
 | `scripts/server-backup.sh` | `rs-backup.service`, `rs-backup.timer` | Daily backup of `secrets/`, `data/` (excluding `jobs`), and `/etc/rs-gamelink` to `/var/backups/rs-discord-bot`. Uses `sqlite3 .backup` or `bun:sqlite` `VACUUM INTO` (failing non-zero if `bot.sqlite` fails), verifies with `tar -tzf`, and optionally encrypts with `BACKUP_AGE_RECIPIENT`. Keeps `KEEP=14`. |
-| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks. |
+| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). |
 | `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `DATA_DIR/revision-restart` (consumed by root `ExecStartPost=+` to `try-restart rs-gamelink.service`). |
 | `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. |
 | `scripts/server-chrome-prune.sh` | Run over SSH as root | Lists (or deletes with `--apply`) unused versions under `/opt/rs-chrome` and stale `.download.*` directories older than 60 minutes, preserving versions in `RS_CHROME_PATH` or active `/proc` mappings. |
-| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check comparing SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/rs*.service`/`.timer`/`.socket`, `/etc/apparmor.d/rsbot-chrome-for-testing`, and `/usr/local/bin/bun` against `/opt/rs-discord-bot`, plus `systemd-analyze verify`. Exits 1 on drift. |
+| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check comparing SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, `/etc/apparmor.d/rsbot-chrome-for-testing`, and `/usr/local/bin/bun` against `/opt/rs-discord-bot`, plus `systemd-analyze verify`. Exits 1 on drift. |
 
 ## Choose one-process or split mode
 
@@ -242,6 +242,7 @@ Run these steps as root on the server (after creating `rsbox` and `/usr/local/bi
    ```bash
    cp /opt/rs-discord-bot/deploy/systemd/rs-gamelink.service \
       /opt/rs-discord-bot/deploy/systemd/rsgame-egress.service \
+      /opt/rs-discord-bot/deploy/systemd/rsgame-egress-refresh.service \
       /opt/rs-discord-bot/deploy/systemd/rsgame-egress.timer \
       /opt/rs-discord-bot/deploy/systemd/rs-discord-bot.service \
       /opt/rs-discord-bot/deploy/systemd/rs-alert@.service \
@@ -287,7 +288,7 @@ sudo systemctl enable --now rs-boxd.socket
 sudo systemctl restart rs-discord-bot
 ```
 
-Note that `rs-boxd.service` does not load `secrets/bot.env`. It reads `BOX_USER`, `BOX_BUN_PATH`, `BOXD_SOCKET`, `BOXD_TMP_DIR` (default `/run/rs-boxd/tmp`), `JOB_MEMORY_MB`, `JOB_PIDS`, and `JOB_CPU_PERCENT` from its own systemd environment. Use `sudo systemctl edit rs-boxd.service` if you customize any of those values. Because `rs-boxd` runs every job as that single `BOX_USER`, per-guild `boxUser` overrides in `GUILDS_FILE` do not apply when `BOXD_SOCKET` is enabled.
+Note that `rs-boxd.service` does not load `secrets/bot.env`. It reads `BOX_USER`, `BOX_BUN_PATH`, `BOXD_SOCKET`, `BOXD_TMP_DIR` (default `/run/rs-boxd/tmp`), `BOXD_ALLOWED_ROOT` (default `rs-boxd`'s working directory `/opt/rs-discord-bot`, rejecting `file` or `cwd` paths outside it), `JOB_MEMORY_MB`, `JOB_PIDS`, and `JOB_CPU_PERCENT` from its own systemd environment. Use `sudo systemctl edit rs-boxd.service` if you customize any of those values. Because `rs-boxd` runs every job as that single `BOX_USER`, per-guild `boxUser` overrides in `GUILDS_FILE` do not apply when `BOXD_SOCKET` is enabled.
 
 ### Timers and backups
 

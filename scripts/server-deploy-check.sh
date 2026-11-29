@@ -142,7 +142,7 @@ declare -A optional_for_mode=(
   [rs-boxd.socket]=1
 )
 if [ "$mode" = split ]; then
-  required_units+=(rs-discord-bot.service rsgame-egress.service rsgame-egress.timer)
+  required_units+=(rs-discord-bot.service rsgame-egress.service rsgame-egress-refresh.service rsgame-egress.timer)
   optional_for_mode[rs-discord-bot-single.service]=1
   if [ -e "$SYSTEMD_DIR/rs-gamelink@.service" ]; then
     required_units+=(rs-gamelink@.service)
@@ -157,6 +157,7 @@ elif [ "$mode" = single ]; then
   optional_for_mode[rs-gamelink.service]=1
   optional_for_mode[rs-gamelink@.service]=1
   optional_for_mode[rsgame-egress.service]=1
+  optional_for_mode[rsgame-egress-refresh.service]=1
   optional_for_mode[rsgame-egress.timer]=1
 fi
 
@@ -166,7 +167,7 @@ for req in "${required_units[@]}"; do
   fi
 done
 
-for repo_unit in "$APP_DIR/deploy/systemd"/rs*.service "$APP_DIR/deploy/systemd"/rs*.timer "$APP_DIR/deploy/systemd"/rs*.socket; do
+for repo_unit in "$APP_DIR/deploy/systemd"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do
   [ -e "$repo_unit" ] || continue
   name="${repo_unit##*/}"
   if [ ! -e "$SYSTEMD_DIR/$name" ] && [ ! -L "$SYSTEMD_DIR/$name" ] && [ -z "${optional_for_mode[$name]:-}" ]; then
@@ -182,7 +183,7 @@ for repo_unit in "$APP_DIR/deploy/systemd"/rs*.service "$APP_DIR/deploy/systemd"
 done
 
 declare -a verify_units=()
-for installed in "$SYSTEMD_DIR"/rs*.service "$SYSTEMD_DIR"/rs*.timer "$SYSTEMD_DIR"/rs*.socket; do
+for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do
   [ -e "$installed" ] || [ -L "$installed" ] || continue
   name="${installed##*/}"
   check_root_file "unit:$name" "$installed" "unit"

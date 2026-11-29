@@ -729,6 +729,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
       'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
       'rsbox-egress-watch.timer': '[Timer]\nOnUnitActiveSec=5min\n',
       'rsgame-egress.service': '[Unit]\nDescription=game egress\n',
+      'rsgame-egress-refresh.service': '[Unit]\nDescription=game egress refresh\n',
       'rsgame-egress.timer': '[Timer]\nOnUnitActiveSec=1h\n',
       'rs-alert@.service': '[Unit]\nDescription=alert\n',
       'rs-backup.service': '[Unit]\nDescription=backup\n',
@@ -825,6 +826,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
       'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
       'rsbox-egress-watch.timer': '[Timer]\nOnUnitActiveSec=5min\n',
       'rsgame-egress.service': '[Unit]\nDescription=game egress\n',
+      'rsgame-egress-refresh.service': '[Unit]\nDescription=game egress refresh\n',
       'rsgame-egress.timer': '[Timer]\nOnUnitActiveSec=1h\n',
       'rs-alert@.service': '[Unit]\nDescription=alert\n',
       'rs-backup.service': '[Unit]\nDescription=backup\n',
@@ -991,5 +993,103 @@ test.skipIf(!bash)('dev-stack cleans stale pids, rejects invalid options, and st
       DEV_STACK_TIMEOUT_S: '1',
     });
     expect(stale.out).toContain('removing stale');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('restore test fails on a 0-byte or 0-table bot.sqlite', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
+
+    // 0-byte bot.sqlite
+    writeFileSync(p('stage/data/bot.sqlite'), '');
+    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260106T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const emptyRes = run([script('server-restore-test.sh'), 'bk/rs-discord-bot-20260106T000000Z.tar.gz'], env, dir);
+    expect(emptyRes.code).toBe(1);
+    expect(emptyRes.out).toContain('FAILED data/bot.sqlite is empty');
+
+    // Non-empty valid SQLite database with 0 tables
+    const db = new Database(join(dir, 'stage', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE tmp_drop (a INTEGER)');
+    db.run('DROP TABLE tmp_drop');
+    db.close();
+    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260107T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const zeroTables = run([script('server-restore-test.sh'), 'bk/rs-discord-bot-20260107T000000Z.tar.gz'], env, dir);
+    expect(zeroTables.code).toBe(1);
+    expect(zeroTables.out).toContain('FAILED data/bot.sqlite has no tables (0)');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows optional rsgame-egress-refresh.service in single mode', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('repo/scripts'), { recursive: true });
+    mkdirSync(p('repo/deploy/systemd'), { recursive: true });
+    mkdirSync(p('repo/deploy/apparmor'), { recursive: true });
+    mkdirSync(p('sbin'));
+    mkdirSync(p('systemd'));
+    writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
+    writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
+    writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    const commonUnits: Record<string, string> = {
+      'rsbox-egress.service': '[Unit]\nDescription=box egress\n',
+      'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
+      'rsbox-egress-watch.timer': '[Timer]\nOnUnitActiveSec=5min\n',
+      'rs-alert@.service': '[Unit]\nDescription=alert\n',
+      'rs-backup.service': '[Unit]\nDescription=backup\n',
+      'rs-backup.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-revision-check.service': '[Unit]\nDescription=rev\n',
+      'rs-revision-check.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-restore-test.service': '[Unit]\nDescription=restore\n',
+      'rs-restore-test.timer': '[Timer]\nOnCalendar=weekly\n',
+    };
+    const splitOnly: Record<string, string> = {
+      'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
+      'rs-gamelink.service': '[Unit]\nDescription=test\n',
+      'rsgame-egress.service': '[Unit]\nDescription=game egress\n',
+      'rsgame-egress-refresh.service': '[Unit]\nDescription=game egress refresh\n',
+      'rsgame-egress.timer': '[Timer]\nOnUnitActiveSec=1h\n',
+    };
+    for (const [name, content] of Object.entries({ ...commonUnits, ...splitOnly })) {
+      writeFileSync(p(`repo/deploy/systemd/${name}`), content);
+      writeFileSync(p(`systemd/${name}`), content);
+    }
+    writeFileSync(p('repo/deploy/systemd/rs-discord-bot-single.service'), '[Unit]\nDescription=single\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.service'), '[Unit]\nDescription=boxd\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.socket'), '[Socket]\nListenStream=/run/rs-boxd/boxd.sock\n');
+    writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
+    writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
+    writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
+    writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
+    writeFileSync(p('apparmor'), 'profile {}\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
+    chmodSync(p('bin/bun-stub'), 0o755);
+    stub(p, 'stat', 'echo "root 0 644"');
+    stub(p, 'systemd-analyze', 'exit 0');
+
+    // Unrelated masked system unit matching rs*.service must not be checked or fail.
+    expect(run(['-c', 'ln -s /dev/null systemd/rsyslog.service'], {}, dir).code).toBe(0);
+    const env = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
+      APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
+      BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'),
+    };
+    const splitRes = run([script('server-deploy-check.sh')], env);
+    expect(splitRes.code).toBe(0);
+    expect(splitRes.out).not.toContain('rsyslog.service');
+
+    // Single mode: rsgame-egress-refresh.service is optional when split units are removed.
+    for (const name of Object.keys(splitOnly)) rmSync(p(`systemd/${name}`));
+    writeFileSync(p('systemd/rs-discord-bot-single.service'), '[Unit]\nDescription=single\n');
+    const singleRes = run([script('server-deploy-check.sh')], env);
+    expect(singleRes.code).toBe(0);
   });
 }, 30_000);

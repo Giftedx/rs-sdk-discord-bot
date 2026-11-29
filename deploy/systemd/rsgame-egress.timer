@@ -1,9 +1,10 @@
-# Runs rsgame-egress.service each hour, so the rules follow the addresses of the game host.
-# Install: see rsgame-egress.service.
+# Reloads rsgame-egress.service each hour (via rsgame-egress-refresh.service), so the rules follow the addresses of the game host.
+# Install: see rsgame-egress.service (install rsgame-egress-refresh.service alongside it).
 [Unit]
 Description=Hourly refresh of the egress rules of the game user
 
 [Timer]
+Unit=rsgame-egress-refresh.service
 OnBootSec=5min
 OnUnitActiveSec=1h
 RandomizedDelaySec=2min

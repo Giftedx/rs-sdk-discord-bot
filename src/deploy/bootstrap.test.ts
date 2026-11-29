@@ -46,18 +46,32 @@ test('.env.example documents every config and script environment variable', () =
 
   const sources = [
     read('../../src/shared/config.ts'),
+    read('../../src/shared/game-config.ts'),
     read('../../src/bot/config.ts'),
+    read('../../src/gamelink/main.ts'),
+    read('../../src/box/boxd.ts'),
     read('../../scripts/ask-check.ts'),
     read('../../scripts/seed-check.ts'),
     read('../../scripts/ai-check.ts'),
+    read('../../scripts/bot-smoke.ts'),
+    read('../../scripts/box-check.ts'),
     read('../../scripts/run-helpers.ts'),
   ];
   const used = new Set<string>();
   for (const src of sources) {
     for (const m of src.matchAll(/\b(?:process\.env|env)\.([A-Z][A-Z0-9_]{2,})\b/g)) {
       const name = m[1]!;
-      // Internal child-env / generic helpers not set by operators in .env
-      if (name === 'PATH' || name === 'HOME') continue;
+      // Internal child-env, OS env, systemd-protocol, or test-template helpers not set by operators in .env
+      if (
+        name === 'PATH' ||
+        name === 'HOME' ||
+        name === 'TEMP' ||
+        name === 'TMP' ||
+        name === 'TMPDIR' ||
+        name === 'SYSTEMROOT' ||
+        name === 'LISTEN_FDS' ||
+        name === 'PASSWORD'
+      ) continue;
       used.add(name);
     }
   }

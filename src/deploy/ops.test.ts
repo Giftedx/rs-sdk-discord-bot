@@ -149,6 +149,18 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(gameEgressLines).toContain('RemainAfterExit=yes');
   expect(gameEgressLines).toContain('ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh');
 
+  const gameEgressTimerLines = lines(read('../../deploy/systemd/rsgame-egress.timer'));
+  expect(gameEgressTimerLines).toContain('Unit=rsgame-egress-refresh.service');
+
+  const gameEgressRefreshLines = lines(read('../../deploy/systemd/rsgame-egress-refresh.service'));
+  expect(gameEgressRefreshLines).toContain('Type=oneshot');
+  expect(gameEgressRefreshLines.some((x) => x.startsWith('RemainAfterExit='))).toBe(false);
+  expect(gameEgressRefreshLines).toContain('OnFailure=rs-alert@%n.service');
+  expect(gameEgressRefreshLines).toContain('ExecCondition=/usr/bin/systemctl is-active --quiet rsgame-egress.service');
+  expect(gameEgressRefreshLines).toContain('ExecStart=/usr/bin/systemctl reload rsgame-egress.service');
+  expect(gameEgressRefreshLines).toContain('NoNewPrivileges=yes');
+  expect(gameEgressRefreshLines).toContain('ProtectSystem=strict');
+
   const backupLines = lines(read('../../deploy/systemd/rs-backup.service'));
   for (const want of [
     'OnFailure=rs-alert@%n.service',
@@ -190,6 +202,7 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
   expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
   expect(boxdSvcLines).toContain('RuntimeDirectoryMode=0755');
+  expect(boxdSvcLines).toContain('RuntimeDirectoryPreserve=yes');
   expect(boxdSvcLines).toContain('PrivateTmp=yes');
   expect(boxdSvcLines).toContain('ProtectProc=invisible');
   expect(boxdSvcLines).toContain('ProcSubset=pid');
