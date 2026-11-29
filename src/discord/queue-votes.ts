@@ -1,6 +1,7 @@
 // Queue votes without commands: a thumbs-up on a waiting request moves it up one place,
 // at most once per member per request.
-import { errText, type Logger } from './types';
+import { errText } from '../shared/runtime';
+import type { Logger } from './types';
 
 /** The thumbs-up emoji with or without a skin tone. */
 export function isThumbsUp(emoji: string | null | undefined): boolean {

@@ -7,6 +7,7 @@
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadGameConfig, type GameConfig } from '../shared/game-config';
+import { errText } from '../shared/runtime';
 import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import type { ProfiledBrowser } from './browser-profile';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink, type LocalLinkOptions } from './link';
@@ -14,7 +15,6 @@ import { sdNotify, startWatchdog, type WatchdogHandle } from './sd-notify';
 import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle, type ServiceOptions } from './service';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export interface GamelinkMainDeps {
   loadConfig?: () => { cfg: GameConfig; token: string };

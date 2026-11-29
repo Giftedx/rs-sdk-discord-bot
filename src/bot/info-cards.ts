@@ -1,6 +1,6 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/templates';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from './helpers';

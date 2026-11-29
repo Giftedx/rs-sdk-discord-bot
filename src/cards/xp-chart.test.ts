@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { validateCardData } from './templates';
+import { validateCardData } from './schema';
 import { xpChartData } from './xp-chart';
 
 const H = 3_600_000;

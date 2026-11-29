@@ -14,13 +14,13 @@ import {
   type ThreadChannel,
   type User,
 } from 'discord.js';
+import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
 import type { CardChannel, CardMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
-const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 function silentFlags(silent: boolean | undefined) {
   return silent ? { flags: MessageFlags.SuppressNotifications as const } : {};

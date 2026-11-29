@@ -1,4 +1,4 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
 export interface AccountConfig {
   name: string;
@@ -23,9 +23,10 @@ export class ConfigError extends Error {
   }
 }
 
-const DEFAULT_HOST = 'rs-sdk.maxbittker.com';
+export const DEMO_HOST = 'rs-sdk.maxbittker.com';
+export const SNOWFLAKE = /^\d{17,20}$/;
 // The platform host name of the demo deployment. vendor/rs-sdk/fly.toml names it. The public
-// name of the demo world is DEFAULT_HOST.
+// name of the demo world is DEMO_HOST.
 const REJECTED_HOSTS = new Set(['rs-sdk-demo.fly.dev']);
 const ACCOUNT_PATTERN = /^[a-z0-9]{1,12}$/;
 const FPS_MIN = 10;
@@ -34,6 +35,91 @@ const PASSWORD_MAX = 20;
 // The bootstrap makes 20 characters from A-Za-z0-9 (scripts/server-bootstrap.sh).
 const PASSWORD_PATTERN = /^[A-Za-z0-9]{1,20}$/;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+export function absPath(name: string, raw: string): string {
+  if (!isAbsolute(raw)) throw new ConfigError(`${name} must be an absolute path`);
+  return raw;
+}
+
+export function readGuildsFile(
+  env: Record<string, string | undefined>,
+  rootDir: string,
+  readFile: (path: string) => string,
+): string {
+  const path = isAbsolute(env.GUILDS_FILE!) ? env.GUILDS_FILE! : resolve(rootDir, env.GUILDS_FILE!);
+  try {
+    return readFile(path);
+  } catch {
+    throw new ConfigError('GUILDS_FILE cannot be read');
+  }
+}
+
+export function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: true | false): boolean;
+export function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: undefined): boolean | undefined;
+export function parseBoolFlag(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: boolean | undefined,
+): boolean | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  if (raw === '1') return true;
+  if (raw === '0') return false;
+  throw new ConfigError(`${name} must be 0 or 1`);
+}
+
+export function parseBoxUser(raw: string | undefined, name = 'BOX_USER'): string | null {
+  if (!raw) return null;
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(raw)) throw new ConfigError(`${name} must be a Unix user name`);
+  return raw;
+}
+
+export function parseOptionalSnowflake(raw: unknown, name: string, label = 'Discord role ID'): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string' || !SNOWFLAKE.test(raw)) throw new ConfigError(`${name} must be a ${label}`);
+  return raw;
+}
+
+export function num(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) throw new ConfigError(`${name} must be a number from ${min} to ${max}`);
+  return n;
+}
+
+export function int(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const n = num(env, name, fallback, min, max);
+  if (!Number.isInteger(n)) throw new ConfigError(`${name} must be an integer from ${min} to ${max}`);
+  return n;
+}
+
+export function access(prefix: string, role: string | null | undefined, everyone: boolean): string | null {
+  const r = role || null;
+  if (r !== null && !SNOWFLAKE.test(r)) throw new ConfigError(`${prefix} must be a Discord role ID`);
+  if (r === null && !everyone) {
+    throw new ConfigError(`Set ${prefix}, or allow every member of the channel to give instructions (DISCORD_ALLOW_EVERYONE=1, or "allowEveryone": true in GUILDS_FILE).`);
+  }
+  return r;
+}
+
+export function checkDemo(game: Config, env: Record<string, string | undefined>): void {
+  if (game.serverHost === DEMO_HOST && env.RS_ALLOW_DEMO !== '1') {
+    throw new ConfigError('RS_SERVER_HOST is the rs-sdk demo world. Read "Be a good guest on the demo world" in README.md, then set RS_ALLOW_DEMO=1.');
+  }
+}
 
 function parseUrl(name: string, raw: string): URL {
   try {
@@ -67,35 +153,21 @@ export function checkGameUrls(serverHost: string, gatewayUrl: string, botPageUrl
 // AppArmor profile allows to create user namespaces. Unset or empty gives null.
 export function parseChromePath(raw: string | undefined): string | null {
   if (raw === undefined || raw === '') return null;
-  if (!isAbsolute(raw)) throw new ConfigError('RS_CHROME_PATH must be an absolute path');
-  return raw;
-}
-
-function parseInteger(name: string, raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw === '') return fallback;
-  if (!/^\d+$/.test(raw)) throw new ConfigError(`${name} must be an integer`);
-  return Number(raw);
+  return absPath('RS_CHROME_PATH', raw);
 }
 
 // Error messages name the variable only. They never include a value,
 // because RS_PASSWORD is a secret. With requirePassword false (the bot in split mode, where
 // gamelink holds the password), an empty RS_PASSWORD gives an empty password.
 export function loadConfig(env: Record<string, string | undefined>, opts: { requirePassword?: boolean } = {}): Config {
-  const rawHost = (env.RS_SERVER_HOST || DEFAULT_HOST).trim().toLowerCase().replace(/\.+$/, '');
-  const serverHost = rawHost || DEFAULT_HOST;
+  const rawHost = (env.RS_SERVER_HOST || DEMO_HOST).trim().toLowerCase().replace(/\.+$/, '');
+  const serverHost = rawHost || DEMO_HOST;
   if (REJECTED_HOSTS.has(serverHost)) {
     throw new ConfigError('RS_SERVER_HOST names a retired host; use rs-sdk.maxbittker.com');
   }
 
-  const fps = parseInteger('RS_FPS', env.RS_FPS, 15);
-  if (fps < FPS_MIN || fps > FPS_MAX) {
-    throw new ConfigError(`RS_FPS must be from ${FPS_MIN} to ${FPS_MAX}`);
-  }
-
-  const proxyPort = parseInteger('PROXY_PORT', env.PROXY_PORT, 7790);
-  if (proxyPort < 1 || proxyPort > 65535) {
-    throw new ConfigError('PROXY_PORT must be from 1 to 65535');
-  }
+  const fps = int(env, 'RS_FPS', 15, FPS_MIN, FPS_MAX);
+  const proxyPort = int(env, 'PROXY_PORT', 7790, 1, 65535);
 
   const name = env.RS_ACCOUNT ?? '';
   if (!ACCOUNT_PATTERN.test(name)) {

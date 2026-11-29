@@ -4,8 +4,9 @@
 // The bot (src/bot/guild.ts, src/bot/main.ts) uses only this interface.
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { type CardDataMap, type CardKind, isCardFrame } from '../cards/templates';
+import { type CardDataMap, type CardKind, isCardFrame } from '../cards/schema';
 import type { Config } from '../shared/config';
+import { bounded, errText } from '../shared/runtime';
 import { launchBrowserWithProfile, sweepStaleProfiles, type ProfiledBrowser } from './browser-profile';
 import { openCardTab, type CardTab } from './card-tab';
 import { createFrameStore, type FrameStore, type StoredFrame } from './frame-store';
@@ -144,15 +145,6 @@ export interface LocalLinkDeps {
   onBrowser?: (pb: ProfiledBrowser) => void;
 }
 
-async function bounded(work: Promise<unknown> | undefined, ms: number): Promise<void> {
-  if (!work) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    work.catch(() => {}),
-    new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 export interface LocalLinkOptions {
   guilds: LocalGuildSpec[];
   idleGuard: boolean;
@@ -166,8 +158,6 @@ export interface LocalLinkOptions {
   signal?: AbortSignal;
   deps?: LocalLinkDeps;
 }
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // Launches one browser for all guilds, with its profile on tmpfs, and starts the parts of each guild.
 export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGameLink> {

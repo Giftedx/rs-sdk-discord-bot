@@ -5,7 +5,7 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type T
 import { runInstruction, WAKE_KINDS, type AgentDeps, type AgentJobResult, type InstructionResult, type WakeKind } from '../agent/loop';
 import type { KnowledgeChunk, KnowledgePack, Store } from '../agent/store';
 import type { JobRunner } from '../box/job-runner';
-import { isCardFrame } from '../cards/templates';
+import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone, type StatusCard } from '../discord/status-card';
 import { compactState as eventState, type GameEvent } from '../events/diff';
@@ -13,8 +13,10 @@ import { FRAME_FRESH_MS, type GuildLink } from '../gamelink/link';
 import type { Budget, BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import type { GuildConfig } from '../shared/game-config';
+import { asBuffer, errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { BotConfig, GuildConfig } from './config';
+import type { BotConfig } from './config';
 import {
   buildReceipt, capCodePoints, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
   scriptFromProgress, tabLine, wakeContextText, type CardRequest, type createKeyedLock, type createSemaphore, type Receipt,
@@ -29,8 +31,6 @@ const MAX_RECEIPT_NEWLINES = 11;
 
 export const STOP_BTN_PREFIX = 'stop_current:';
 
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
   capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 

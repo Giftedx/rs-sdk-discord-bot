@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_PAGE_HTML, isCardFrame, CARD_PAGE_SCRIPT, CARD_SIZES, CardDataError, cardIconIds, isCardKind, levelProgress, validateCardData, xpForLevel } from './templates';
+import { CARD_PAGE_HTML, CARD_PAGE_SCRIPT } from './renderer';
+import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_SIZES, CardDataError, cardIconIds, isCardFrame, isCardKind, levelProgress, validateCardData, xpForLevel } from './schema';
 import { SAMPLE_CARDS } from './samples';
 
 describe('validateCardData', () => {

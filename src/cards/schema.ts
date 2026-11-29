@@ -159,6 +159,12 @@ export interface StatusCard {
   items?: CardItem[];
 }
 
+/** One stored snapshot of the skills. */
+export interface SkillSample {
+  time: number;
+  skills: Record<string, { level: number; xp: number }>;
+}
+
 /** XP gained per hour. Each series has one value per label. The first series is the total. */
 export interface XpChartCard {
   title: string;

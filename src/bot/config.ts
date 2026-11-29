@@ -3,17 +3,15 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { parseMaxJobMin } from '../agent/loop';
 import { parseNotesReviewHour } from '../orchestrator/wakes';
-import { ConfigError, loadConfig, type Config } from '../shared/config';
 import {
-  absPath, access, checkDemo, DEFAULT_GAMELINK_SOCKET, int, loadGameConfig, num, parseBoolFlag,
-  parseBoxUser, parseGuildsFile, parseOptionalSnowflake, readGuildsFile, SNOWFLAKE,
-  type GameConfig, type GamelinkClientConfig, type GuildConfig,
+  absPath, access, checkDemo, ConfigError, int, loadConfig, num, parseBoolFlag,
+  parseBoxUser, parseOptionalSnowflake, readGuildsFile, SNOWFLAKE, type Config,
+} from '../shared/config';
+import {
+  DEFAULT_GAMELINK_SOCKET, parseGuildsFile,
+  type GamelinkClientConfig, type GuildConfig,
 } from '../shared/game-config';
-
-export {
-  DEFAULT_GAMELINK_SOCKET, loadGameConfig, parseGuildsFile,
-  type GameConfig, type GamelinkClientConfig, type GuildConfig,
-};
+import { errText } from '../shared/runtime';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -161,7 +159,7 @@ export function loadBotConfig(
   const idleGuard = parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true);
   const cards = parseBoolFlag(env, 'DISCORD_CARDS', true);
   const asConfig = <T>(f: () => T): T => {
-    try { return f(); } catch (err) { throw new ConfigError(err instanceof Error ? err.message : String(err)); }
+    try { return f(); } catch (err) { throw new ConfigError(errText(err)); }
   };
   const maxJobMin = asConfig(() => parseMaxJobMin(env.AI_MAX_JOB_MIN));
   const notesReviewHourUtc = asConfig(() => parseNotesReviewHour(env.NOTES_REVIEW_HOUR_UTC));

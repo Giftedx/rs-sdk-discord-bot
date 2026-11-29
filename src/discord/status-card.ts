@@ -1,6 +1,8 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
+import type { SkillSample } from '../cards/schema';
+import { errText } from '../shared/runtime';
 import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
-import { errText, type Handle, type Logger, type Timers } from './types';
+import type { Handle, Logger, Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
 export const STATUS_ID = 'status';
@@ -8,12 +10,6 @@ export const MAX_CARD_BUTTONS = 10;
 export const CARD_INTERVAL_MS = 15_000;
 export const XP_RATE_WINDOW_MS = 15 * 60_000;
 const MIN_RATE_SPAN_MS = 60_000;
-
-/** One stored snapshot of the skills. */
-export interface SkillSample {
-  time: number;
-  skills: Record<string, { level: number; xp: number }>;
-}
 
 export interface CardButton {
   id: string;

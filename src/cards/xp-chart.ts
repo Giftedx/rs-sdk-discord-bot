@@ -1,7 +1,6 @@
 // Builds the data of the XP chart card from stored skill samples: XP gained in each hour of a period,
 // for the total and for the skills with the most XP gained.
-import type { SkillSample } from '../discord/status-card';
-import type { XpChartCard } from './templates';
+import type { SkillSample, XpChartCard } from './schema';
 
 const HOUR = 3_600_000;
 const MAX_XP = 200_000_000;

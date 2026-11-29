@@ -15,6 +15,7 @@ import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb, type OrchestratorDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
+import { errText } from '../shared/runtime';
 import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient } from './addressee';
@@ -39,7 +40,6 @@ const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
 const SHUTDOWN_CAP_MS = 28_000;
 const HISTORY_LINES = 8;
 
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const errDetail = (err: unknown) => (err instanceof Error ? err.stack ?? err.message : String(err));
 
 export interface GamelinkHealthSnapshot {

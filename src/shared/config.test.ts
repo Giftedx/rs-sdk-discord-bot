@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test';
-import { loadConfig, ConfigError, parseChromePath, checkGameUrls } from './config';
+import { resolve } from 'node:path';
+import {
+  absPath, access, checkDemo, checkGameUrls, ConfigError, DEMO_HOST, int, loadConfig,
+  num, parseBoolFlag, parseBoxUser, parseChromePath, parseOptionalSnowflake, readGuildsFile,
+} from './config';
 
 const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw' };
 
@@ -78,4 +82,40 @@ test('the password must be 1 to 20 of A-Za-z0-9, and the error names the variabl
     expect(String(err)).not.toContain(bad);
   }
   expect(loadConfig({ ...base, RS_PASSWORD: '' }, { requirePassword: false }).account.password).toBe('');
+});
+
+test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
+  expect(DEMO_HOST).toBe('rs-sdk.maxbittker.com');
+  expect(absPath('P', '/var/run/x.sock')).toBe('/var/run/x.sock');
+  expect(() => absPath('P', 'relative/path')).toThrow(ConfigError);
+
+  expect(parseBoolFlag({}, 'F', true)).toBe(true);
+  expect(parseBoolFlag({ F: '' }, 'F', undefined)).toBeUndefined();
+  expect(parseBoolFlag({ F: '1' }, 'F', false)).toBe(true);
+  expect(parseBoolFlag({ F: '0' }, 'F', true)).toBe(false);
+  expect(() => parseBoolFlag({ F: 'yes' }, 'F', true)).toThrow(ConfigError);
+
+  expect(parseBoxUser(undefined)).toBeNull();
+  expect(parseBoxUser('rs_box-1')).toBe('rs_box-1');
+  expect(() => parseBoxUser('RootUser')).toThrow(ConfigError);
+
+  expect(parseOptionalSnowflake(undefined, 'ROLE')).toBeNull();
+  expect(parseOptionalSnowflake('123456789012345678', 'ROLE')).toBe('123456789012345678');
+  expect(() => parseOptionalSnowflake('bad', 'ROLE')).toThrow(ConfigError);
+
+  expect(num({}, 'N', 1.5, 0, 10)).toBe(1.5);
+  expect(num({ N: '2.5' }, 'N', 1, 0, 10)).toBe(2.5);
+  expect(() => num({ N: '11' }, 'N', 1, 0, 10)).toThrow(ConfigError);
+  expect(() => int({ N: '2.5' }, 'N', 1, 0, 10)).toThrow(ConfigError);
+
+  expect(access('ROLE', null, true)).toBeNull();
+  expect(access('ROLE', '123456789012345678', false)).toBe('123456789012345678');
+  expect(() => access('ROLE', null, false)).toThrow(ConfigError);
+
+  const demoGame = loadConfig(base);
+  expect(() => checkDemo(demoGame, {})).toThrow(/RS_ALLOW_DEMO/);
+  expect(() => checkDemo(demoGame, { RS_ALLOW_DEMO: '1' })).not.toThrow();
+
+  expect(readGuildsFile({ GUILDS_FILE: 'guilds.json' }, '/root', p => `read:${p}`)).toBe(`read:${resolve('/root', 'guilds.json')}`);
+  expect(() => readGuildsFile({ GUILDS_FILE: 'missing.json' }, '/root', () => { throw new Error('ENOENT'); })).toThrow(ConfigError);
 });

@@ -1,9 +1,10 @@
 // One thread that gets one line per event. Lines are batched: at most one message per batch interval.
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
+import { errText } from '../shared/runtime';
 import { DISCORD_MAX, redactSecrets, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { cardIsGone } from './status-card';
-import { errText, type Handle, type Logger, type Timers } from './types';
+import type { Handle, Logger, Timers } from './types';
 
 export const LOG_THREAD_NAME = 'adventure-log';
 export const LOG_BATCH_MS = 10_000;

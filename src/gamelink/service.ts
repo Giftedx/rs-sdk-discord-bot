@@ -12,8 +12,9 @@
 //   POST /guilds/:name/logout
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
+import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
 import { browserCompanions, readTreesPss } from '../measure/proc';
+import { errText } from '../shared/runtime';
 import { createPidAlive } from './browser-profile';
 import type { GameLink, GameLinkEvent, GuildLink } from './link';
 import { createAuditLimiter, WAIT_IDLE_CAP_MS } from './proxy';
@@ -180,7 +181,6 @@ export function checkAuth(header: string | null, tokenDigest: Buffer): boolean {
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const png = (bytes: Uint8Array) => new Response(bytes as unknown as BodyInit, { headers: { 'content-type': 'image/png' } });
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function statusBody(g: GuildLink): StatusBody {
   const tab = g.tabStatus();
