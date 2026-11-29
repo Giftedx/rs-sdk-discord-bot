@@ -101,6 +101,17 @@ export interface LocalGuildSpec {
   game: Config;
 }
 
+export const SHUTDOWN_LOGOUT_MS = 10_000;
+
+export interface LocalLinkDeps {
+  sweep?: () => number;
+  launch?: (opts: { executablePath?: string }) => Promise<ProfiledBrowser>;
+  openCardTab?: typeof openCardTab;
+  openGameTab?: typeof openGameTab;
+  startProxy?: typeof startProxy;
+  shutdownLogoutMs?: number;
+}
+
 export interface LocalLinkOptions {
   guilds: LocalGuildSpec[];
   idleGuard: boolean;
@@ -111,16 +122,46 @@ export interface LocalLinkOptions {
   // Called when the browser stops by itself (a crash, an OOM kill). Every tab is then dead, so
   // the caller exits and systemd starts a new browser.
   onBrowserGone?: () => void;
+  signal?: AbortSignal;
+  deps?: LocalLinkDeps;
 }
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // Launches one browser for all guilds, with its profile on tmpfs, and starts the parts of each guild.
 export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGameLink> {
-  const swept = sweepStaleProfiles();
+  if (opts.signal?.aborted) throw new Error('aborted');
+  const swept = (opts.deps?.sweep ?? sweepStaleProfiles)();
   if (swept > 0) opts.log(`removed ${swept} browser profile(s) left by an earlier run`);
   const first = opts.guilds[0]!.game;
-  const pb: ProfiledBrowser = await launchBrowserWithProfile(first.chromePath ? { executablePath: first.chromePath } : {});
+
+  let aborted = false;
+  let onAbort: (() => void) | null = null;
+  const abortPromise = opts.signal
+    ? new Promise<never>((_, reject) => {
+        onAbort = () => { aborted = true; reject(new Error('aborted')); };
+        if (opts.signal!.aborted) onAbort();
+        else opts.signal!.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+  abortPromise?.catch(() => {});
+
+  const launchFn = opts.deps?.launch ?? ((o: { executablePath?: string }) => launchBrowserWithProfile(o));
+  const pbPromise = launchFn(first.chromePath ? { executablePath: first.chromePath } : {});
+  let pb: ProfiledBrowser;
+  try {
+    pb = abortPromise ? await Promise.race([pbPromise, abortPromise]) : await pbPromise;
+  } catch (err) {
+    pbPromise.then(p => p.close().catch(() => {}), () => {});
+    if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    throw err;
+  }
+  if (aborted || opts.signal?.aborted) {
+    if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    await pb.close().catch(() => {});
+    throw new Error('aborted');
+  }
+
   opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : 'WARNING: /dev/shm is missing; the browser profile is on disk');
   let started = false;
   pb.onGone(() => { opts.log('the browser stopped by itself'); if (started) opts.onBrowserGone?.(); });
@@ -133,21 +174,31 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   };
   try {
     if (opts.cards) {
-      cards = await openCardTab(pb.browser, { iconHost: new URL(first.botPageUrl).origin })
+      const cardTabFn = opts.deps?.openCardTab ?? openCardTab;
+      const cardP = cardTabFn(pb.browser, { iconHost: new URL(first.botPageUrl).origin })
         .catch(err => { opts.log(`card tab not open, posts go without cards: ${errText(err)}`); return null; });
+      cardP.then(c => { if (aborted || opts.signal?.aborted) void c?.close().catch(() => {}); }, () => {});
+      cards = abortPromise ? await Promise.race([cardP, abortPromise]) : await cardP;
     }
     const startDelay = opts.startDelay ?? (() => reloginDelayMs());
     let prevLoginAt: number | null = null;
     for (const g of opts.guilds) {
+      if (aborted || opts.signal?.aborted) throw new Error('aborted');
       const log = (line: string) => opts.log(`[${g.name}] ${line}`);
       const loginAt: number = nextFirstLoginAt(prevLoginAt, Date.now(), startDelay());
       prevLoginAt = loginAt;
       log(`game server ${g.game.serverHost}, proxy port ${g.game.proxyPort}, first login in ${Math.round((loginAt - Date.now()) / 1000)} s`);
-      guilds.set(g.name, await startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log));
+      const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal);
+      guildP.then(lg => { if (aborted || opts.signal?.aborted) void lg.close().catch(() => {}); }, () => {});
+      const lg = abortPromise ? await Promise.race([guildP, abortPromise]) : await guildP;
+      guilds.set(g.name, lg);
     }
   } catch (err) {
+    aborted = true;
     await closeAll();
     throw err;
+  } finally {
+    if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
   }
   started = true;
   let closed = false;
@@ -161,7 +212,16 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   };
 }
 
-async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: LocalGuildSpec, idleGuard: boolean, firstLoginAt: number, log: (line: string) => void): Promise<LocalGuildLink> {
+async function startLocalGuild(
+  pb: ProfiledBrowser,
+  cards: CardTab | null,
+  g: LocalGuildSpec,
+  idleGuard: boolean,
+  firstLoginAt: number,
+  log: (line: string) => void,
+  deps?: LocalLinkDeps,
+  signal?: AbortSignal,
+): Promise<LocalGuildLink> {
   const bootToken = randomBytes(24).toString('base64url');
   let tab: GameTab | null = null;
   let sup: Supervisor | null = null;
@@ -170,11 +230,18 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
   let lastStateAt = 0;
   let frames: FrameStore | null = null;
   let newSupervisor: ((startDelayMs: number) => Supervisor) | null = null;
+  const logoutCapMs = deps?.shutdownLogoutMs ?? SHUTDOWN_LOGOUT_MS;
 
   const stopParts = async () => {
     await sup?.stop();
     if (tab) {
-      const out = await tab.logout().catch(() => false);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const out = await Promise.race([
+        tab.logout(logoutCapMs).catch(() => false),
+        new Promise<boolean>(resolve => {
+          timer = setTimeout(() => resolve(false), logoutCapMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
       log(out ? 'logged out of the game' : 'logout did not finish');
     }
     await proxy?.stop().catch(() => {});
@@ -182,7 +249,9 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
   };
 
   try {
-    tab = await openGameTab({ browser: pb.browser, botPageUrl: g.game.botPageUrl, account: g.game.account.name, password: g.game.account.password, fps: g.game.fps, deferLogin: true });
+    const gameTabFn = deps?.openGameTab ?? openGameTab;
+    tab = await gameTabFn({ browser: pb.browser, botPageUrl: g.game.botPageUrl, account: g.game.account.name, password: g.game.account.password, fps: g.game.fps, deferLogin: true });
+    if (signal?.aborted) throw new Error('aborted');
     // The source checks that the tab is still in the game after each capture.
     // Only latest() is served to Discord cards; keeping 3 frames avoids pinning 12 PNGs per guild in RAM.
     frames = createFrameStore({ source: tab, keep: 3, log });
@@ -195,7 +264,8 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
     });
     sup = newSupervisor(Math.max(0, firstLoginAt - Date.now()));
     sup.start();
-    proxy = await startProxy({
+    const startProxyFn = deps?.startProxy ?? startProxy;
+    proxy = await startProxyFn({
       upstreamUrl: g.game.gatewayUrl,
       account: g.game.account.name,
       password: g.game.account.password,
@@ -205,6 +275,7 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
       onState: (state, at) => { lastState = state; lastStateAt = at; },
       log,
     });
+    if (signal?.aborted) throw new Error('aborted');
   } catch (err) {
     await stopParts();
     throw err;

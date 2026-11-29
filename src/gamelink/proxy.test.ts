@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { connect as netConnect } from 'node:net';
 import { startFakeGateway, type FakeGateway } from '../testing/fake-gateway';
 import { createActionPolicy } from './policy';
-import { BOX_BUFFER_LIMIT_BYTES, MAX_IN_FLIGHT, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
+import { BOX_BUFFER_LIMIT_BYTES, MAX_BOX_CONNECTIONS, MAX_IN_FLIGHT, MAX_UNAUTHED_CONNECTIONS, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
 
 const UPSTREAM_CONNECT = { type: 'sdk_connect', username: 'abc123', password: 'real-pw', mode: 'control', clientId: 'gamelink-proxy' };
 
@@ -625,4 +625,88 @@ test('treats falsy actionIds (0 and "") as anonymous so waitIdle clears cleanly'
   gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
   expect(await proxy.waitIdle(2_000)).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
+});
+
+test('directGatewayUrl uses Object.hasOwn so prototype keys return null', () => {
+  expect(directGatewayUrl('toString')).toBeNull();
+  expect(directGatewayUrl('constructor')).toBeNull();
+});
+
+test('duplicate actionIds are tracked FIFO and do not collapse prematurely', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify(action('walkTo', 'dup')));
+  box.ws.send(JSON.stringify(action('walkTo', 'dup')));
+  await waitFor(() => gw.received.length >= 3);
+  await Bun.sleep(20);
+  expect(proxy.actionsInFlight()).toBe(2);
+  gw.send({ type: 'sdk_action_result', actionId: 'dup', result: { success: true, message: 'ok' } });
+  await waitFor(() => proxy.actionsInFlight() === 1);
+  expect(proxy.actionsInFlight()).toBe(1);
+  gw.send({ type: 'sdk_action_result', actionId: 'dup', result: { success: true, message: 'ok' } });
+  expect(await proxy.waitIdle(2_000)).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+});
+
+test('sdk_error without actionId decrements anonInFlight unless preempt text', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify({ type: 'sdk_action', username: 'abc123', action: { type: 'walkTo', x: 1, z: 2 } }));
+  await waitFor(() => proxy.actionsInFlight() === 1);
+  // Preemption error must not clear an anonymous action in flight.
+  gw.send({ type: 'sdk_error', error: 'Disconnected: another controller connected' });
+  await Bun.sleep(20);
+  expect(proxy.actionsInFlight()).toBe(1);
+  // Non-preempt sdk_error without actionId decrements anonInFlight and wakes waitIdle.
+  const idle = proxy.waitIdle(2_000);
+  gw.send({ type: 'sdk_error', error: 'Bot not connected' });
+  expect(await idle).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+});
+
+test('dropUpstream and reconnect clear lastConnected so new box gets upstream not ready', async () => {
+  const { gw, proxy } = await setup({ reconnectDelayMs: () => 500 });
+  const first = await connectBox(proxy.port);
+  expect(first.msgs[0].type).toBe('sdk_connected');
+  gw.dropConnection();
+  await waitFor(() => !proxy.upstreamConnected());
+  const second = await connectBox(proxy.port);
+  await second.closed;
+  expect(second.msgs).toEqual([{ type: 'sdk_error', error: 'upstream not ready' }]);
+});
+
+test('caps unauthed and total box WebSocket connections with HTTP 429', async () => {
+  const { proxy } = await setup({ handshakeTimeoutMs: 5_000 });
+  const unauthed: Box[] = [];
+  for (let i = 0; i < MAX_UNAUTHED_CONNECTIONS; i++) {
+    const b = openBox(proxy.port);
+    await new Promise<void>((res, rej) => { b.ws.onopen = () => res(); b.ws.onerror = () => rej(new Error('open err')); });
+    unauthed.push(b);
+  }
+  const res = await fetch(`http://127.0.0.1:${proxy.port}`, {
+    headers: { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' },
+  });
+  expect(res.status).toBe(429);
+  expect(MAX_BOX_CONNECTIONS).toBe(16);
+  // Closing one unauthed socket frees a slot.
+  unauthed[0]!.ws.close();
+  await unauthed[0]!.closed;
+  const freed = await connectBox(proxy.port);
+  expect(freed.msgs[0].type).toBe('sdk_connected');
+});
+
+test('handshakeTimer uses opts.timers and sendLimited swallows throwing ws.send', async () => {
+  const ft = fakeTimers();
+  const { proxy } = await setup({ timers: ft.timers, handshakeTimeoutMs: 4_321 });
+  const box = openBox(proxy.port);
+  await waitFor(() => ft.has(4_321));
+  ft.fire(4_321);
+  await box.closed;
+  const throwingWs = {
+    send: () => { throw new Error('socket closing'); },
+    getBufferedAmount: () => 0,
+  };
+  expect(sendLimited(throwingWs, 'hello', false)).toBe(false);
 });

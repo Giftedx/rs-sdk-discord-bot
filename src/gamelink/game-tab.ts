@@ -40,6 +40,7 @@ export interface GameTabOptions {
   fps: number;
   // Open the page without a login. The first reload() logs in (the supervisor start delay).
   deferLogin?: boolean;
+  gotoTimeoutMs?: number;
 }
 
 export interface GameTab {
@@ -166,6 +167,7 @@ export async function blockScreenshotUpload(session: CdpSender): Promise<void> {
 
 const FRAME_DEADLINE_MS = 5_000;
 const EVAL_DEADLINE_MS = 5_000;
+const GOTO_DEADLINE_MS = 15_000;
 
 async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -182,10 +184,15 @@ async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: strin
 
 // The navigation URL holds the password. Build the error text from the page
 // URL without query and the Chromium error code only, and attach no cause.
-async function gotoRedacted(page: Page, botPageUrl: string, url: string): Promise<void> {
+async function gotoRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS): Promise<void> {
   try {
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await withDeadline(
+      page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }),
+      timeoutMs,
+      `navigation to ${botPageUrl} failed: timeout`,
+    );
   } catch (err) {
+    if (err instanceof TabNotReadyError) throw err;
     const code = /net::ERR_[A-Z_]+/.exec(err instanceof Error ? err.message : '')?.[0] ?? 'navigation error';
     throw new TabNotReadyError(`navigation to ${botPageUrl} failed: ${code}`);
   }
@@ -194,12 +201,13 @@ async function gotoRedacted(page: Page, botPageUrl: string, url: string): Promis
 export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   const page: Page = await opts.browser.newPage();
   const url = buildBotUrl(opts.botPageUrl, opts.account, opts.password, opts.fps);
+  const gotoTimeoutMs = opts.gotoTimeoutMs ?? GOTO_DEADLINE_MS;
   try {
     await blockScreenshotUpload(await page.createCDPSession() as unknown as CdpSender);
     // A worker has its own target and network: it gets the same block list.
     page.on('workercreated', w => { void blockScreenshotUpload(w.client as unknown as CdpSender).catch(() => {}); });
     await page.goto('about:blank');
-    if (!opts.deferLogin) await gotoRedacted(page, opts.botPageUrl, url);
+    if (!opts.deferLogin) await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
   } catch (err) {
     await page.close().catch(() => {});
     throw err;
@@ -258,12 +266,12 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async reload() {
-      await gotoRedacted(page, opts.botPageUrl, url);
+      await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
     },
 
     async logout(deadlineMs = 15_000) {
       const start = Date.now();
-      const leftMs = () => Math.max(250, deadlineMs - (Date.now() - start));
+      const leftMs = () => Math.max(50, deadlineMs - (Date.now() - start));
       const click = () => withDeadline(page.evaluate((timer: number, component: number) => {
         const gc = (window as unknown as { gameClient?: { logoutTimer?: unknown; clickComponent?: unknown } }).gameClient;
         if (!gc || typeof gc.clickComponent !== 'function') return false;
@@ -271,15 +279,26 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         (gc.clickComponent as (id: number) => unknown).call(gc, component);
         return true;
       }, LOGOUT_TIMER, LOGOUT_COMPONENT), Math.min(2_500, leftMs()), 'logout click timed out').catch(() => false);
-      const inGame = () => withDeadline(page.evaluate(() =>
-        (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient?.ingame === true), Math.min(2_500, leftMs()), 'logout check timed out').catch(() => false);
+      type LogoutProbe = 'in_game' | 'out_of_game' | 'unknown';
+      const probe = async (): Promise<LogoutProbe> => {
+        if (page.isClosed()) return 'out_of_game';
+        try {
+          const on = await withDeadline(page.evaluate(() =>
+            (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient?.ingame === true), Math.min(2_500, leftMs()), 'logout check timed out');
+          return on ? 'in_game' : 'out_of_game';
+        } catch {
+          return page.isClosed() ? 'out_of_game' : 'unknown';
+        }
+      };
       let lastClick = 0;
       while (Date.now() - start < deadlineMs) {
-        if (!(await inGame())) return true;
-        if (Date.now() - lastClick >= 2_500) { await click(); lastClick = Date.now(); }
-        await new Promise(r => setTimeout(r, 250));
+        const state = await probe();
+        if (state === 'out_of_game') return true;
+        if (state === 'in_game' && Date.now() - lastClick >= 2_500) { await click(); lastClick = Date.now(); }
+        const waitMs = Math.min(250, Math.max(1, deadlineMs - (Date.now() - start)));
+        await new Promise(r => setTimeout(r, waitMs));
       }
-      return !(await inGame());
+      return (await probe()) === 'out_of_game';
     },
 
     async close() {

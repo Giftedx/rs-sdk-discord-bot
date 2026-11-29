@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { SAMPLE_CARDS } from '../cards/samples';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, CardDataError, cardIconIds, validateCardData } from '../cards/templates';
-import { allowCardRequest, cardHeight, type CardTab, openCardTab } from './card-tab';
+import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
 
 const T = 60_000;
@@ -319,6 +319,82 @@ describe('card tab timeout recovery', () => {
     const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
     expect(png[0]).toBe(0x89);
     expect(created).toBe(2);
+    await ct.close();
+  });
+
+  test('initial initPage() times out via withTimeout and closes late-resolving page', async () => {
+    let releaseInit!: () => void;
+    const gate = new Promise<void>(r => { releaseInit = r; });
+    const closedPages: number[] = [];
+    const browser = {
+      async newPage() {
+        let closed = false;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          isClosed: () => closed,
+          async goto() {},
+          async setContent() { await gate; },
+          async evaluate() { return true; },
+          async close() { if (!closed) { closed = true; closedPages.push(1); } },
+        };
+      },
+    } as unknown as Browser;
+    await expect(openCardTab(browser, { drawTimeoutMs: 30, skillSheets: sheets })).rejects.toThrow(/timed out/);
+    releaseInit();
+    await Bun.sleep(15);
+    expect(closedPages).toEqual([1]);
+  });
+
+  test('fetches icons before starting drawTimeoutMs so slow icons do not time out Chromium draw', async () => {
+    const { browser } = fakeBrowser(async () => new Uint8Array(ONE_PIXEL_PNG));
+    const slowIconsServer = Bun.serve({
+      port: 0,
+      async fetch() {
+        await Bun.sleep(70);
+        return new Response(ONE_PIXEL_PNG, { headers: { 'content-type': 'image/png' } });
+      },
+    });
+    try {
+      const ct = await openCardTab(browser, {
+        drawTimeoutMs: 40,
+        iconHost: `http://127.0.0.1:${slowIconsServer.port}`,
+        skillSheets: sheets,
+      });
+      const png = await ct.draw('death', {
+        place: 'Lumbridge',
+        time: 'now',
+        items: [{ id: 995, name: 'Coins', count: 100 }],
+      });
+      expect(png[0]).toBe(0x89);
+      await ct.close();
+    } finally {
+      await slowIconsServer.stop(true);
+    }
+  });
+
+  test('enforces max pending queue depth of 16 and rejects excess draws', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(r => { releaseFirst = r; });
+    let count = 0;
+    const { browser } = fakeBrowser(async () => {
+      count++;
+      if (count === 1) await firstGate;
+      return new Uint8Array(ONE_PIXEL_PNG);
+    });
+    const ct = await openCardTab(browser, { drawTimeoutMs: 5_000, skillSheets: sheets });
+    const pending: Promise<Uint8Array>[] = [];
+    for (let i = 0; i < MAX_PENDING_DRAWS; i++) {
+      pending.push(ct.draw('level_up', SAMPLE_CARDS.level_up));
+    }
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/queue full/);
+    releaseFirst();
+    const results = await Promise.all(pending);
+    expect(results).toHaveLength(MAX_PENDING_DRAWS);
+    // Queue has drained; another draw succeeds.
+    const next = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(next[0]).toBe(0x89);
     await ct.close();
   });
 });

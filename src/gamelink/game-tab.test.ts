@@ -311,4 +311,78 @@ describe('game tab', () => {
   browserTest('the password is not in the browser process arguments', () => {
     expect(browser.process()!.spawnargs.join(' ')).not.toContain(PASSWORD);
   });
+
+  describe('timeouts and logout probe (mocked page)', () => {
+    function mockBrowser(pageOverrides: Record<string, unknown>) {
+      let closed = false;
+      const page = {
+        createCDPSession: async () => ({ send: async () => ({}) }),
+        on: () => {},
+        goto: async () => {},
+        isClosed: () => closed,
+        close: async () => { closed = true; },
+        evaluate: async () => false,
+        ...pageOverrides,
+      };
+      return {
+        browser: { newPage: async () => page } as unknown as Browser,
+        page,
+      };
+    }
+
+    test('gotoRedacted bounds hanging page.goto with gotoTimeoutMs and redacts password', async () => {
+      const { browser: b } = mockBrowser({
+        goto: async (u: string) => {
+          if (u === 'about:blank') return;
+          await new Promise(() => {});
+        },
+      });
+      const err = await rejection(openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'super-secret-password',
+        fps: 15,
+        gotoTimeoutMs: 40,
+      }));
+      expect(err).toBeInstanceOf(TabNotReadyError);
+      expect((err as Error).message).toContain('http://127.0.0.1:7780/bot');
+      expect((err as Error).message).not.toContain('super-secret-password');
+    });
+
+    test('logout() returns true immediately if page.isClosed() is true', async () => {
+      let evalCalled = false;
+      const { browser: b } = mockBrowser({
+        isClosed: () => true,
+        evaluate: async () => { evalCalled = true; return true; },
+      });
+      const t = await openGameTab({ browser: b, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      expect(await t.logout(100)).toBe(true);
+      expect(evalCalled).toBe(false);
+    });
+
+    test('logout() treats evaluate errors as unknown and returns false when deadlineMs expires', async () => {
+      let calls = 0;
+      const { browser: b } = mockBrowser({
+        evaluate: async () => { calls++; throw new Error('Execution context destroyed'); },
+      });
+      const t = await openGameTab({ browser: b, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      expect(await t.logout(120)).toBe(false);
+      expect(calls).toBeGreaterThanOrEqual(2);
+    });
+
+    test('logout() retries after unknown probe and returns true once out_of_game is confirmed', async () => {
+      let calls = 0;
+      const { browser: b } = mockBrowser({
+        evaluate: async () => {
+          calls++;
+          if (calls === 1) throw new Error('transient');
+          return false;
+        },
+      });
+      const t = await openGameTab({ browser: b, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      expect(await t.logout(1_000)).toBe(true);
+      expect(calls).toBe(2);
+    });
+  });
 });

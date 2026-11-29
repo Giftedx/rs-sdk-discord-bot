@@ -32,6 +32,7 @@ async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number): 
     }
     return out;
   } catch {
+    await reader.cancel().catch(() => {});
     return null;
   }
 }
@@ -113,10 +114,17 @@ export class IconCache {
 
   async getMany(ids: readonly number[]): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
-    await Promise.all(ids.map(async id => {
-      const v = await this.get(id);
-      if (v) out[String(id)] = v;
-    }));
+    const CONCURRENCY = 8;
+    let idx = 0;
+    const worker = async () => {
+      while (idx < ids.length) {
+        const id = ids[idx++]!;
+        const v = await this.get(id);
+        if (v) out[String(id)] = v;
+      }
+    };
+    const workers = Math.min(CONCURRENCY, ids.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
     return out;
   }
 
@@ -125,13 +133,22 @@ export class IconCache {
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     try {
       const res = await this.fetchFn(itemIconUrl(this.origin!, id), { signal: ctrl.signal, redirect: 'error' });
-      if (!res.ok) return this.fail(id);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return this.fail(id);
+      }
       const type = res.headers.get('content-type') ?? '';
-      if (!type.startsWith('image/png')) return this.fail(id);
+      if (!type.startsWith('image/png')) {
+        await res.body?.cancel().catch(() => {});
+        return this.fail(id);
+      }
       const len = res.headers.get('content-length');
       if (len !== null) {
         const n = Number(len);
-        if (Number.isFinite(n) && n > this.maxBytes) return this.fail(id);
+        if (Number.isFinite(n) && n > this.maxBytes) {
+          await res.body?.cancel().catch(() => {});
+          return this.fail(id);
+        }
       }
       const bytes = res.body ? await readLimited(res.body, this.maxBytes) : new Uint8Array(await res.arrayBuffer());
       if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);

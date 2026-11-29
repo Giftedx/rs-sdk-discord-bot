@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadBotConfig, loadGameConfig } from '../bot/config';
 import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/templates';
 import { connectGameLink } from './client';
 import { readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
-import { LockError, SERVICE_IDLE_TIMEOUT_S, acquireLock, lockPathFor, serveGameLink, type LockDeps, type ServiceHandle } from './service';
+import { LockError, SERVICE_IDLE_TIMEOUT_S, acquireLock, defaultLockDeps, lockPathFor, serveGameLink, type LockDeps, type ServiceHandle } from './service';
 
 const TOKEN = 'a'.repeat(40);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -275,6 +275,135 @@ describe('gamelink lock file', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('defaultLockDeps Linux alive() verifies /proc/<pid>/cmdline and treats EPERM as not ours', () => {
+    const bunDeps = defaultLockDeps({
+      platform: 'linux',
+      kill: () => {},
+      readCmdline: () => 'bun\0src/gamelink/main.ts\0',
+    });
+    expect(bunDeps.alive(123)).toBe(true);
+
+    const gamelinkDeps = defaultLockDeps({
+      platform: 'linux',
+      kill: () => {},
+      readCmdline: () => '/usr/local/bin/gamelink\0',
+    });
+    expect(gamelinkDeps.alive(123)).toBe(true);
+
+    const otherProcDeps = defaultLockDeps({
+      platform: 'linux',
+      kill: () => {},
+      readCmdline: () => '/bin/sleep\x00100\x00',
+    });
+    expect(otherProcDeps.alive(123)).toBe(false);
+
+    const enoentDeps = defaultLockDeps({
+      platform: 'linux',
+      kill: () => {},
+      readCmdline: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+    });
+    expect(enoentDeps.alive(123)).toBe(false);
+
+    const epermLinux = defaultLockDeps({
+      platform: 'linux',
+      kill: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }); },
+    });
+    expect(epermLinux.alive(123)).toBe(false);
+
+    const epermWin = defaultLockDeps({
+      platform: 'win32',
+      kill: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }); },
+    });
+    expect(epermWin.alive(123)).toBe(true);
+  });
+
+  test('reclaim() renames and removes a stale .reclaim directory', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gamelink-reclaim-'));
+    try {
+      const p = lockPathFor(join(dir, 'gl.sock'));
+      const reclaimDir = `${p}.reclaim`;
+      mkdirSync(reclaimDir);
+      const old = new Date(Date.now() - 20_000);
+      utimesSync(reclaimDir, old, old);
+      writeFileSync(p, '99999999\n');
+      const release = acquireLock(p);
+      expect(existsSync(reclaimDir)).toBe(false);
+      release();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('gamelink client timeouts and abort', () => {
+  test('logout() uses a 45_000 ms timeout override instead of requestTimeoutMs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gamelink-client-logout-'));
+    const sock = join(dir, 'gl.sock');
+    const { g } = fakeGuild();
+    const slowLogout: GuildLink = {
+      ...g,
+      logout: async () => {
+        await Bun.sleep(60);
+        return true;
+      },
+    };
+    const service = serveGameLink({ link: { guilds: new Map([['main', slowLogout]]), close: async () => {} }, socketPath: sock, token: TOKEN });
+    let client: GameLink | undefined;
+    try {
+      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 25, pollMs: 5_000 });
+      expect(await client.guilds.get('main')!.logout()).toBe(true);
+    } finally {
+      await client?.close();
+      await service.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('close() aborts an in-flight poll() without waiting for server timeout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gamelink-client-abort-'));
+    const sock = join(dir, 'gl.sock');
+    let stateCalls = 0;
+    const { g } = fakeGuild();
+    const hangingState: GuildLink = {
+      ...g,
+      state: () => {
+        stateCalls++;
+        return { state: { tick: stateCalls }, at: Date.now() };
+      },
+    };
+    // Intercept raw /state on second poll by returning slow response? Use a custom slow server.
+    const logs: string[] = [];
+    let pollCount = 0;
+    const server = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname.endsWith('/status')) return Response.json({ account: 'abc', proxyPort: 7790, bootToken: 'bt', tab: 'in_game', tabReason: null, actionsInFlight: 0, proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' }, inGame: true, framesActive: false, frameAt: null });
+        if (url.pathname.endsWith('/job')) return Response.json({ ok: true });
+        if (url.pathname.endsWith('/frames/stop')) return Response.json({ ok: true });
+        if (url.pathname.endsWith('/state')) {
+          pollCount++;
+          if (pollCount >= 2) await Bun.sleep(5_000);
+          return Response.json({ state: null, ageMs: null });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    try {
+      const client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], pollMs: 20, requestTimeoutMs: 5_000, log: l => logs.push(l) });
+      await Bun.sleep(50);
+      expect(pollCount).toBeGreaterThanOrEqual(2);
+      const t0 = Date.now();
+      await client.close();
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(logs.some(l => l.includes('poll failed'))).toBe(false);
+    } finally {
+      await server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    void hangingState;
   });
 });
 

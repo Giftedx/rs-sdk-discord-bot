@@ -196,14 +196,14 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   daily_recap: { width: 600, height: 560 },
   status: { width: 720, height: 600 },
   xp_chart: { width: 600, height: 400 },
-  equipment: { width: 560, height: 360 },
+  equipment: { width: 560, height: 440 },
   inventory: { width: 236, height: 420 },
   bank: { width: 560, height: 520 },
   skills: { width: 560, height: 400 },
   ge: { width: 560, height: 600 },
   shop: { width: 560, height: 560 },
-  prayer: { width: 560, height: 340 },
-  nearby: { width: 560, height: 620 },
+  prayer: { width: 560, height: 480 },
+  nearby: { width: 560, height: 900 },
   trade: { width: 560, height: 480 },
 };
 
@@ -578,6 +578,7 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .meta{font-size:13px;color:#c9b98f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .well{background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:8px 10px;display:flex;flex-direction:column;gap:7px;min-width:0}
 .label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:#ff981f}
+.label > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .label .v{color:#ffff00}
 .title{font-size:24px;line-height:1.15;color:#ffff00;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .title.one{-webkit-line-clamp:1}.title.red{color:#ff3a2a}
@@ -618,6 +619,8 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .slot .nm{font-size:8.5px;line-height:1.05;text-align:center;padding:0 2px;color:#c9b98f;overflow-wrap:anywhere;max-height:34px;overflow:hidden}
 .rows{display:flex;flex-direction:column;gap:6px}
 .r{display:flex;align-items:center;gap:8px;font-size:14px;min-width:0;height:22px}
+.r img{width:22px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}
+.r .ph{width:22px;height:20px;background:#14110d;flex:none}
 .r .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
 .r .d{text-align:right;white-space:nowrap}
 .more{font-size:12.5px;color:#c9b98f}
@@ -745,7 +748,7 @@ export const CARD_PAGE_SCRIPT = `
     return l;
   }
 
-  var R = {
+  var R = Object.assign(Object.create(null), {
     level_up: function(c, d){
       head(c, 'Level up', d.totalLevel ? 'Total level ' + fmt(d.totalLevel) : null);
       var chat = el('div','chat');
@@ -809,7 +812,7 @@ export const CARD_PAGE_SCRIPT = `
       (d.inventory || []).forEach(function(x){
         var src = iconSrc(icons, x.id);
         var n = x.after - x.before;
-        list.push(drop(src ? img(src, x.name) : el('span','ph'), [[x.name, 'nm'], [signed(n), n > 0 ? 'up' : 'down']]));
+        list.push(drop(src ? img(src, x.name) : el('span','ph'), [[x.name, 'nm'], [signed(n), n > 0 ? 'up' : n < 0 ? 'down' : '']]));
       });
       if (list.length) {
         var box = el('div','drops');
@@ -871,7 +874,7 @@ export const CARD_PAGE_SCRIPT = `
       cols.appendChild(pi);
       c.appendChild(cols);
     }
-  };
+  });
 
   // The places of the wear slots on the 2004 equipment screen: column and row, from 1.
   var EQUIP_POS = {

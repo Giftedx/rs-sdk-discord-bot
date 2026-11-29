@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import { createProfileDir, launchBrowserWithProfile } from './browser-profile';
+import { createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
 import type { BrowserLaunchOpts } from './game-tab';
 
 let dir: string;
@@ -13,7 +13,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 test('uses the shm root when it exists; dispose removes the directory', () => {
   const p = createProfileDir({ shmRoot: dir, tmpRoot: join(dir, 'nope') });
   expect(p.onTmpfs).toBe(true);
-  expect(p.path.startsWith(join(dir, 'rs-chrome-'))).toBe(true);
+  expect(p.path.startsWith(join(dir, `rs-chrome-${process.pid}-`))).toBe(true);
   writeFileSync(join(p.path, 'Cookies'), 'x');
   if (process.platform !== 'win32') expect(statSync(p.path).mode & 0o777).toBe(0o700);
   p.dispose();
@@ -74,4 +74,40 @@ test('onGone fires when the browser disconnects, but not after close', async () 
   stopped.onGone(() => { stoppedGone++; });
   await stopped.close();
   expect(stoppedGone).toBe(0);
+});
+
+test('close() falls back to SIGKILL after closeTimeoutMs and disposes profile', async () => {
+  const killed: string[] = [];
+  const fake = {
+    close: () => new Promise<void>(() => {}),
+    process: () => ({ kill: (sig: string) => { killed.push(sig); return true; } }),
+  } as unknown as Browser;
+  const pb = await launchBrowserWithProfile({}, { shmRoot: dir, launch: async () => fake, closeTimeoutMs: 30 });
+  expect(existsSync(pb.profile.path)).toBe(true);
+  await pb.close();
+  expect(killed).toEqual(['SIGKILL']);
+  expect(existsSync(pb.profile.path)).toBe(false);
+});
+
+test('sweepStaleProfiles skips live PIDs, removes dead PIDs and legacy dirs, and skips symlinks', () => {
+  const liveDir = join(dir, 'rs-chrome-11111-abc');
+  const deadDir = join(dir, 'rs-chrome-22222-def');
+  const legacyDir = join(dir, 'rs-chrome-legacy');
+  const targetDir = join(dir, 'other-target');
+  const linkPath = join(dir, 'rs-chrome-33333-link');
+  mkdirSync(liveDir);
+  mkdirSync(deadDir);
+  mkdirSync(legacyDir);
+  mkdirSync(targetDir);
+  try {
+    symlinkSync(targetDir, linkPath, 'dir');
+  } catch {
+    // Symlink creation on Windows may require elevated privileges; skip symlink assertion if unsupported.
+  }
+  const removed = sweepStaleProfiles([dir], null, pid => pid === 11111);
+  expect(removed).toBe(2);
+  expect(existsSync(liveDir)).toBe(true);
+  expect(existsSync(deadDir)).toBe(false);
+  expect(existsSync(legacyDir)).toBe(false);
+  expect(existsSync(targetDir)).toBe(true);
 });

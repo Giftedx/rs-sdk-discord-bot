@@ -129,4 +129,47 @@ describe('IconCache', () => {
     expect(await c.get(11)).toBeNull();
     expect(redirects).toEqual(['error', 'error']);
   });
+
+  test('getMany caps concurrent fetches to 8', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const fn: FetchLike = async () => {
+      active++;
+      if (active > maxActive) maxActive = active;
+      await Bun.sleep(10);
+      active--;
+      return {
+        ok: true,
+        headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+        arrayBuffer: async () => PNG.slice().buffer,
+      };
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn });
+    const ids = Array.from({ length: 24 }, (_, i) => i + 1);
+    const out = await c.getMany(ids);
+    expect(Object.keys(out)).toHaveLength(24);
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(maxActive).toBeGreaterThan(1);
+  });
+
+  test('cancels response body on non-ok, wrong content-type, and oversized content-length', async () => {
+    let canceled = 0;
+    const makeStream = () => new ReadableStream<Uint8Array>({
+      cancel() { canceled++; },
+    });
+    const fn: FetchLike = async url => {
+      if (url.includes('/1.png')) {
+        return { ok: false, headers: { get: () => null }, body: makeStream(), arrayBuffer: async () => new ArrayBuffer(0) };
+      }
+      if (url.includes('/2.png')) {
+        return { ok: true, headers: { get: n => (n === 'content-type' ? 'text/plain' : null) }, body: makeStream(), arrayBuffer: async () => new ArrayBuffer(0) };
+      }
+      return { ok: true, headers: { get: n => (n === 'content-type' ? 'image/png' : n === 'content-length' ? '999999' : null) }, body: makeStream(), arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn });
+    expect(await c.get(1)).toBeNull();
+    expect(await c.get(2)).toBeNull();
+    expect(await c.get(3)).toBeNull();
+    expect(canceled).toBe(3);
+  });
 });

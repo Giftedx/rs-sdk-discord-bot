@@ -1,21 +1,39 @@
-import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { launchBrowser, type BrowserLaunchOpts } from './game-tab';
 
+function defaultPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 // Removes the rs-chrome-* profiles that an earlier run of this user left after a crash or a
 // SIGKILL. Call it at start, before the first launch. Returns the number removed.
-export function sweepStaleProfiles(roots: string[] = ['/dev/shm', tmpdir()], uid: number | null = process.getuid?.() ?? null): number {
+export function sweepStaleProfiles(
+  roots: string[] = ['/dev/shm', tmpdir()],
+  uid: number | null = process.getuid?.() ?? null,
+  isPidAlive: (pid: number) => boolean = defaultPidAlive,
+): number {
   let removed = 0;
   for (const root of roots) {
     let names: string[];
     try { names = readdirSync(root); } catch { continue; }
     for (const name of names) {
       if (!name.startsWith('rs-chrome-')) continue;
+      const m = /^rs-chrome-(\d+)-/.exec(name);
+      if (m) {
+        const pid = Number(m[1]);
+        if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) continue;
+      }
       const path = join(root, name);
       try {
-        const st = statSync(path);
+        const st = lstatSync(path);
         if (!st.isDirectory() || (uid !== null && st.uid !== uid)) continue;
         rmSync(path, { recursive: true, force: true });
         removed++;
@@ -54,13 +72,13 @@ export function createProfileDir(deps: ProfileDirDeps = {}): ProfileDir {
   let onTmpfs = false;
   if (isDir(shmRoot)) {
     try {
-      path = mkdtempSync(join(shmRoot, 'rs-chrome-'));
+      path = mkdtempSync(join(shmRoot, `rs-chrome-${process.pid}-`));
       onTmpfs = true;
     } catch {
       path = null;
     }
   }
-  if (path === null) path = mkdtempSync(join(tmpRoot, 'rs-chrome-'));
+  if (path === null) path = mkdtempSync(join(tmpRoot, `rs-chrome-${process.pid}-`));
   chmodSync(path, 0o700);
   const dir = path;
   let disposed = false;
@@ -86,9 +104,10 @@ export interface ProfiledBrowser {
 
 export async function launchBrowserWithProfile(
   opts: Omit<BrowserLaunchOpts, 'userDataDir'> = {},
-  deps: ProfileDirDeps & { launch?: (o: BrowserLaunchOpts) => Promise<Browser> } = {},
+  deps: ProfileDirDeps & { launch?: (o: BrowserLaunchOpts) => Promise<Browser>; closeTimeoutMs?: number } = {},
 ): Promise<ProfiledBrowser> {
   const profile = createProfileDir(deps);
+  const closeTimeoutMs = deps.closeTimeoutMs ?? 5_000;
   let browser: Browser;
   try {
     browser = await (deps.launch ?? launchBrowser)({ ...opts, userDataDir: profile.path });
@@ -105,9 +124,24 @@ export async function launchBrowserWithProfile(
     },
     async close() {
       closing = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const closingBrowser = browser.close();
+      closingBrowser.catch(() => {});
       try {
-        await browser.close();
+        await Promise.race([
+          closingBrowser,
+          new Promise<void>(resolve => {
+            timer = setTimeout(() => { timedOut = true; resolve(); }, closeTimeoutMs);
+          }),
+        ]);
+        if (timedOut) {
+          try { browser.process?.()?.kill('SIGKILL'); } catch { /* already gone */ }
+        }
+      } catch {
+        try { browser.process?.()?.kill('SIGKILL'); } catch { /* already gone */ }
       } finally {
+        clearTimeout(timer);
         profile.dispose();
       }
     },

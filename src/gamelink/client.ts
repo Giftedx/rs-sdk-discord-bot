@@ -33,24 +33,42 @@ export function gamelinkWaitReason(err: unknown, socketPath: string): string {
 
 function requester(opts: ClientOptions) {
   const timeoutMs = opts.requestTimeoutMs ?? 15_000;
-  return async (method: 'GET' | 'POST', path: string, body?: unknown, timeoutOverrideMs?: number): Promise<Response> => {
+  return async (method: 'GET' | 'POST', path: string, body?: unknown, timeoutOverrideMs?: number, signal?: AbortSignal): Promise<Response> => {
+    const timeoutSignal = AbortSignal.timeout(timeoutOverrideMs ?? timeoutMs);
+    const reqSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     const res = await fetch(`http://gamelink${path}`, {
       method,
       unix: opts.socketPath,
       headers: { authorization: `Bearer ${opts.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(timeoutOverrideMs ?? timeoutMs),
+      signal: reqSignal,
     } as RequestInit);
-    if (res.status === 401) throw new GameLinkError('gamelink refused the token');
+    if (res.status === 401) {
+      await res.body?.cancel().catch(() => {});
+      throw new GameLinkError('gamelink refused the token');
+    }
     if (res.status >= 400) {
-      const text = await res.text().catch(() => '');
+      const text = await res.text().catch(async () => {
+        await res.body?.cancel().catch(() => {});
+        return '';
+      });
       throw new GameLinkError(`gamelink ${method} ${path}: HTTP ${res.status} ${text.slice(0, 200)}`);
     }
     return res;
   };
 }
 
-const bytesOf = async (res: Response): Promise<Uint8Array | null> => (res.status === 204 ? null : new Uint8Array(await res.arrayBuffer()));
+const discard = async (res: Response): Promise<void> => {
+  await res.body?.cancel().catch(() => {});
+};
+
+const bytesOf = async (res: Response): Promise<Uint8Array | null> => {
+  if (res.status === 204) {
+    await discard(res);
+    return null;
+  }
+  return new Uint8Array(await res.arrayBuffer());
+};
 
 async function connectGuild(opts: ClientOptions, name: string, account: string): Promise<GuildLink> {
   const errText = (err: unknown) => gamelinkWaitReason(err, opts.socketPath);
@@ -63,7 +81,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
   const first = await (await req('GET', `${base}/status`)).json() as StatusBody;
   if (first.account !== account) throw new GameLinkError(`gamelink serves another account for guild ${name}`);
   // A bot that crashed during a job left the flag on in gamelink. No job runs at connect.
-  await req('POST', `${base}/job`, { active: false });
+  await discard(await req('POST', `${base}/job`, { active: false }));
   let status = first;
   let statusAt = Date.now();
   let state: { state: unknown; at: number } | null = null;
@@ -74,27 +92,34 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
   let framesSetAt = 0;
   let failing = false;
   let closed = false;
+  let pollCtrl: AbortController | null = null;
   let frameOps: Promise<void> = Promise.resolve();
 
   async function poll(): Promise<void> {
+    if (closed) return;
+    const ctrl = new AbortController();
+    pollCtrl = ctrl;
     try {
       const asked = Date.now();
-      status = await (await req('GET', `${base}/status`)).json() as StatusBody;
+      status = await (await req('GET', `${base}/status`, undefined, undefined, ctrl.signal)).json() as StatusBody;
       statusAt = Date.now();
       if (asked > framesSetAt) framesWanted = status.framesActive;
-      const s = await (await req('GET', `${base}/state`)).json() as { state: unknown; ageMs: number | null };
+      const s = await (await req('GET', `${base}/state`, undefined, undefined, ctrl.signal)).json() as { state: unknown; ageMs: number | null };
       state = s.state === null || s.ageMs === null ? null : { state: s.state, at: Date.now() - s.ageMs };
       if (status.frameAt === null) {
         stored = null;
       } else if (status.frameAt !== stored?.at) {
-        const png = await bytesOf(await req('GET', `${base}/frame?stored=1`));
+        const png = await bytesOf(await req('GET', `${base}/frame?stored=1`, undefined, undefined, ctrl.signal));
         stored = png ? { at: status.frameAt, png } : null;
       }
       if (failing) log('gamelink answers again');
       failing = false;
     } catch (err) {
+      if (closed || ctrl.signal.aborted) return;
       if (!failing) log(`gamelink poll failed: ${errText(err)}`);
       failing = true;
+    } finally {
+      if (pollCtrl === ctrl) pollCtrl = null;
     }
   }
   await poll();
@@ -106,7 +131,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
   }, pollMs);
 
   const stale = () => Date.now() - statusAt > staleMs;
-  const post = (path: string, body?: unknown) => req('POST', `${base}/${path}`, body ?? {});
+  const post = (path: string, body?: unknown, timeoutOverrideMs?: number) => req('POST', `${base}/${path}`, body ?? {}, timeoutOverrideMs);
 
   return {
     name,
@@ -153,7 +178,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       framesWanted = true;
       framesSetAt = Date.now();
       frameOps = frameOps.then(async () => {
-        await post('frames/start').catch(err => log(`frames start failed: ${errText(err)}`));
+        await post('frames/start').then(discard).catch(err => log(`frames start failed: ${errText(err)}`));
         framesSetAt = Date.now();
       });
     },
@@ -161,7 +186,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       framesWanted = false;
       framesSetAt = Date.now();
       frameOps = frameOps.then(async () => {
-        await post('frames/stop').catch(err => log(`frames stop failed: ${errText(err)}`));
+        await post('frames/stop').then(discard).catch(err => log(`frames stop failed: ${errText(err)}`));
         framesSetAt = Date.now();
       });
     },
@@ -172,7 +197,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       for (let i = 0; i < (active ? 1 : 3); i++) {
         if (i > 0) await new Promise(r => setTimeout(r, 1_000));
         try {
-          await post('job', { active });
+          await discard(await post('job', { active }));
           return;
         } catch (err) {
           last = err;
@@ -184,16 +209,17 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       return bytesOf(await post('card', { kind, data, ...(frame ? { frame: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') } : {}) }));
     },
     async logout() {
-      const r = await (await post('logout')).json() as { ok?: unknown };
+      const r = await (await post('logout', {}, 45_000)).json() as { ok?: unknown };
       return r.ok === true;
     },
     async close() {
       if (closed) return;
       closed = true;
       clearInterval(timer);
+      pollCtrl?.abort();
       await frameOps.catch(() => {});
-      await post('job', { active: false }).catch(() => {});
-      await post('frames/stop').catch(() => {});
+      await post('job', { active: false }).then(discard).catch(() => {});
+      await post('frames/stop').then(discard).catch(() => {});
     },
   };
 }
