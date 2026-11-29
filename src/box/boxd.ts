@@ -6,6 +6,13 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
+import {
+  KILL_GRACE_MS,
+  PKILL_REAP_DELAY_MS,
+  SHUTDOWN_GRACE_MS,
+  superviseChild,
+  type BoxProcessAdapter,
+} from './supervise';
 
 export const DEFAULT_BOXD_SOCKET = '/run/rs-boxd/boxd.sock';
 export const BOXD_MAX_FILE_BLOCKS = 65_536; // 32 MB in 512-byte blocks
@@ -13,9 +20,6 @@ export const BOXD_MAX_FILE_BLOCKS = 65_536; // 32 MB in 512-byte blocks
 export const MAX_JOB_MS = 60 * 60_000;
 /** The default limit of one job when the options give none. */
 export const DEFAULT_MAX_JOB_MS = 15 * 60_000;
-const KILL_GRACE_MS = 3_000;
-const SHUTDOWN_GRACE_MS = 500;
-const PKILL_REAP_DELAY_MS = 25;
 const MAX_SERVER_LINE_BYTES = 256 * 1024;
 const MAX_CLIENT_LINE_BYTES = 512 * 1024;
 
@@ -109,41 +113,6 @@ export function resolvePasswdIds(username: string, passwdPath = '/etc/passwd'): 
     }
   } catch { /* non-Linux or unreadable */ }
   return null;
-}
-
-/**
- * Reads a stream and keeps only its last `keep` characters, so that a job that prints without
- * end cannot fill the memory of the bot. `dropped` counts the characters it did not keep. The
- * window must be much larger than OUTPUT_TAIL_CHARS: a secret cut at the start of the window
- * is then outside the final tail, and redactAll still sees every whole secret in the tail.
- */
-export async function readTail(
-  stream: ReadableStream<Uint8Array>,
-  keep = 64_000,
-  signal?: AbortSignal,
-): Promise<{ text: string; dropped: number }> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let dropped = 0;
-  const onAbort = () => { void reader.cancel().catch(() => {}); };
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      text += decoder.decode(value, { stream: !done });
-      if (text.length > keep * 2 || (done && text.length > keep)) {
-        dropped += text.length - keep;
-        text = text.slice(-keep).toWellFormed();
-      }
-      if (done) return { text: text.toWellFormed(), dropped };
-    }
-  } catch {
-    return { text: text.toWellFormed(), dropped };
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
 }
 
 function exceedsByteLimit(text: string, maxBytes: number): boolean {
@@ -251,6 +220,46 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
   let jobSeq = 0;
   let server: Server | null = null;
   let activeJobs = 0;
+
+  const uidAdapter: BoxProcessAdapter | undefined =
+    uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)
+      ? {
+          signal(sig) {
+            try {
+              spawnSync(['/usr/bin/pkill', `-${sig}`, '-u', String(uid)], {
+                stdin: 'ignore',
+                stdout: 'ignore',
+                stderr: 'ignore',
+              });
+            } catch { /* ignore */ }
+          },
+          reapSweep() {
+            let pk: ReturnType<typeof Bun.spawnSync>;
+            try {
+              pk = spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], {
+                stdin: 'ignore',
+                stdout: 'ignore',
+                stderr: 'pipe',
+              });
+            } catch (pkErr) {
+              const msg = pkErr instanceof Error ? pkErr.message : String(pkErr);
+              log(`[rs-boxd] critical: pkill -KILL -u ${uid} spawn failed: ${msg}`);
+              return { status: 'critical', error: msg };
+            }
+            const pkStderr = pk.stderr
+              ? (typeof pk.stderr === 'string' ? pk.stderr : Buffer.from(pk.stderr).toString('utf8')).trim()
+              : '';
+            if (pk.exitCode === 1 && pkStderr === '') {
+              return { status: 'clean' };
+            }
+            if (pk.exitCode === 0) {
+              return { status: 'matched' };
+            }
+            log(`[rs-boxd] critical: pkill -KILL -u ${uid} failed (exit ${pk.exitCode})${pkStderr ? `: ${pkStderr}` : ''}`);
+            return { status: 'critical', error: pkStderr || `exit ${pk.exitCode}` };
+          },
+        }
+      : undefined;
 
   const handleRun = async (req: BoxdRunRequest, socket: Socket, abortState: { aborted: boolean; reason?: string; onAbort?: (reason?: string) => void }) => {
     if (!req.file || typeof req.file !== 'string' || req.file.includes('\0') || !isAbsolute(req.file)) {
@@ -371,155 +380,47 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       }
       sendLine(socket, { type: 'started', pid: child.pid });
 
-      let timedOut = false;
-      let aborted = false;
-      let exited = false;
-      let sweepAbort = false;
-      let killAt = Infinity;
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-      let killTimer: ReturnType<typeof setTimeout> | undefined;
-      let pipeTimer: ReturnType<typeof setTimeout> | undefined;
-      let killSweepsPromise: Promise<void> = Promise.resolve();
-      let markStuck!: () => void;
-      const stuckPromise = new Promise<'stuck'>(r => { markStuck = () => r('stuck'); });
+      const ac = new AbortController();
+      abortState.onAbort = (reason?: string) => ac.abort(reason);
+      if (abortState.aborted) ac.abort(abortState.reason);
 
-      const sleepOrExit = (ms: number) => new Promise<void>(r => {
-        const t = setTimeout(r, ms);
-        void child.exited.then(() => { clearTimeout(t); r(); });
-      });
-
-      const killProcessGroupOrUid = () => {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
-        if (subCgroup) subCgroup.killAll();
-        if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
-          try {
-            spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
-          } catch { /* ignore */ }
-        }
-      };
-
-      const runKillSweeps = async () => {
-        killProcessGroupOrUid();
-        for (let i = 0; i < 5 && !exited && !sweepAbort; i++) {
-          await sleepOrExit(1_000);
-          if (exited || sweepAbort) return;
-          killProcessGroupOrUid();
-        }
-        if (!exited && !sweepAbort) {
-          log('[rs-boxd] warning: job child did not exit after SIGKILL sweeps');
-          markStuck();
-        }
-      };
-
-      const stopChild = (graceMs = killGraceMs) => {
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
-        if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
-          try {
-            spawnSync(['/usr/bin/pkill', '-TERM', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
-          } catch { /* ignore */ }
-        }
-        const target = Date.now() + graceMs;
-        if (target < killAt) {
-          killAt = target;
-          clearTimeout(killTimer);
-          killTimer = setTimeout(() => { killSweepsPromise = runKillSweeps(); }, graceMs);
-        }
-      };
-
-      abortState.onAbort = (reason?: string) => {
-        aborted = true;
-        stopChild(reason === 'shutdown' ? shutdownGraceMs : killGraceMs);
-      };
-      if (abortState.aborted) abortState.onAbort(abortState.reason);
-
-      deadlineTimer = setTimeout(() => {
-        timedOut = true;
-        stopChild(killGraceMs);
-      }, timeoutMs + 15_000);
-
-      const pipeAc = new AbortController();
-      const outPromise = readTail(child.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-      const errPromise = readTail(child.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-
-      const exitOutcome = await Promise.race([
-        child.exited.then(() => { exited = true; return 'exited' as const; }),
-        stuckPromise,
-      ]);
-      exited = true;
-      sweepAbort = true;
-      clearTimeout(deadlineTimer);
-      clearTimeout(killTimer);
-      await killSweepsPromise.catch(() => {});
-
-      let killOk = true;
-      if (subCgroup) {
-        const kr = subCgroup.killAll();
-        if (!kr.ok || subCgroup.pids().length > 0) {
-          killOk = false;
-          keepStuckCgroup = true;
-        }
-      }
-      if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
-        let pkillAlive = true;
-        for (let i = 0; i < 5; i++) {
-          let pk: ReturnType<typeof Bun.spawnSync>;
-          try {
-            pk = spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], {
-              stdin: 'ignore',
-              stdout: 'ignore',
-              stderr: 'pipe',
-            });
-          } catch (pkErr) {
-            log(`[rs-boxd] critical: pkill -KILL -u ${uid} spawn failed: ${pkErr instanceof Error ? pkErr.message : String(pkErr)}`);
-            pkillAlive = true;
-            break;
-          }
-          const pkStderr = pk.stderr
-            ? (typeof pk.stderr === 'string' ? pk.stderr : Buffer.from(pk.stderr).toString('utf8')).trim()
-            : '';
-          if (pk.exitCode === 1 && pkStderr === '') {
-            pkillAlive = false;
-            break;
-          }
-          if (pk.exitCode === 0) {
-            pkillAlive = true;
-            if (i < 4 && pkillSleepMs > 0) {
-              await new Promise<void>(r => setTimeout(r, pkillSleepMs));
-            }
-            continue;
-          }
-          log(`[rs-boxd] critical: pkill -KILL -u ${uid} failed (exit ${pk.exitCode})${pkStderr ? `: ${pkStderr}` : ''}`);
-          pkillAlive = true;
-          break;
-        }
-        if (pkillAlive) killOk = false;
-      }
-
-      if (exitOutcome === 'stuck') pipeAc.abort();
-      else pipeTimer = setTimeout(() => pipeAc.abort(), 5_000);
-      const [out, err] = await Promise.all([outPromise, errPromise]);
-      clearTimeout(pipeTimer);
-
-      if (!killOk || (exitOutcome === 'stuck' && !subCgroup && uid === undefined)) {
-        sendLine(socket, {
-          type: 'error',
-          message: 'Job processes remained alive after SIGKILL sweeps and reap check',
-          lockout: true,
+      try {
+        const res = await superviseChild({
+          child,
+          timeoutMs,
+          startedAt: started,
+          signal: ac.signal,
+          subCgroup,
+          adapter: uidAdapter,
+          killGraceMs,
+          shutdownGraceMs,
+          pkillSleepMs,
+          log,
+          logPrefix: '[rs-boxd]',
         });
-        return;
+        keepStuckCgroup = res.lockout.keepSubCgroup;
+        if (res.lockout.lockedOut) {
+          sendLine(socket, {
+            type: 'error',
+            message: 'Job processes remained alive after SIGKILL sweeps and reap check',
+            lockout: true,
+          });
+          return;
+        }
+        sendLine(socket, {
+          type: 'result',
+          exitCode: res.exitCode,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          stdoutDropped: res.stdoutDropped,
+          stderrDropped: res.stderrDropped,
+          timedOut: res.timedOut,
+          aborted: res.aborted,
+          durationMs: res.durationMs,
+        });
+      } finally {
+        abortState.onAbort = undefined;
       }
-
-      sendLine(socket, {
-        type: 'result',
-        exitCode: child.exitCode ?? -1,
-        stdout: out.text,
-        stderr: err.text,
-        stdoutDropped: out.dropped,
-        stderrDropped: err.dropped,
-        timedOut,
-        aborted,
-        durationMs: Date.now() - started,
-      });
     } catch (err) {
       sendLine(socket, {
         type: 'error',

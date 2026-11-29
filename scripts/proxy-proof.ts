@@ -13,7 +13,7 @@
 // sdk_action_result from the gateway (a refusal of the proxy itself does not count).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readTail } from '../src/box/job-runner';
+import { readTail } from '../src/box/supervise';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';

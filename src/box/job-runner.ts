@@ -16,17 +16,19 @@ import { redactSecrets, type SecretSource } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
 import {
   BOX_ENV_NAMES,
-  DEFAULT_MAX_JOB_MS,
   jobLimitMs,
-  MAX_JOB_MS,
-  readTail,
   resolvePasswdIds,
   runBoxdJob,
 } from './boxd';
 import type { JobCgroup, JobLimits } from './cgroup';
 import { validateJobCode } from './preflight';
-
-export { BOX_ENV_NAMES, DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS, readTail };
+import {
+  KILL_GRACE_MS,
+  PKILL_REAP_DELAY_MS,
+  SHUTDOWN_GRACE_MS,
+  superviseChild,
+  type BoxProcessAdapter,
+} from './supervise';
 
 export interface JobProxy {
   port: number;
@@ -113,10 +115,6 @@ export interface JobResult {
 }
 
 export const OUTPUT_TAIL_CHARS = 6_000;
-const KILL_GRACE_MS = 3_000;
-/** An abort with the reason 'shutdown' (the bot stops) kills the job after this short grace. */
-export const SHUTDOWN_GRACE_MS = 500;
-const PKILL_REAP_DELAY_MS = 25;
 const SIGNAL_BOX_STDERR_BYTES = 1_024;
 
 // Prepares a per-job temporary directory: prefers group-restricted 0o770 owned by
@@ -480,12 +478,6 @@ export function createJobRunner(opts: JobRunnerOptions) {
       const file = join(opts.scratchDir, `job-${jobId}.ts`);
       const jobTmpDir = join(opts.scratchDir, `tmp-${jobId}`);
       const started = Date.now();
-      let timedOut = false;
-      let aborted = false;
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      let killTimer: ReturnType<typeof setTimeout> | undefined;
-      let pipeTimer: ReturnType<typeof setTimeout> | undefined;
-      let onAbort: (() => void) | undefined;
       let jobFlagSet = false;
       let clearJobFlagPromise: Promise<void> | null = null;
       let waitIdlePromise: Promise<void> | null = null;
@@ -516,7 +508,6 @@ export function createJobRunner(opts: JobRunnerOptions) {
         }
         return waitIdlePromise;
       };
-      let sweepAbort = false;
       try {
         const wrapped = wrapJobCode(body, runnerPath, limit, protectionsPath, {
           ...(helpersPath ? { helpersPath } : {}),
@@ -632,12 +623,6 @@ export function createJobRunner(opts: JobRunnerOptions) {
             try { opts.onSpawn?.(child.pid); } catch { /* a failed move only loses the limits */ }
           }
         }
-        let killAt = Infinity;
-        let exited = false;
-        let killSweepsPromise: Promise<void> = Promise.resolve();
-        let markStuck!: () => void;
-        const stuckPromise = new Promise<'stuck'>(r => { markStuck = () => r('stuck'); });
-        let criticalCleanupFailure: string | null = null;
         const triggerCgroupKillFallback = () => {
           const target = subCgroup ?? opts.cgroup;
           if (target) {
@@ -646,128 +631,65 @@ export function createJobRunner(opts: JobRunnerOptions) {
           }
         };
         const invokeSignalBox = async (sig: 'TERM' | 'KILL') => {
-          const res = await signalBox(sig);
-          if (res.critical) {
-            criticalCleanupFailure = `box pkill -${sig} failed: ${res.stderr}`;
-            triggerCgroupKillFallback();
-          }
-          return res;
-        };
-        const sleepOrExit = (ms: number) => new Promise<void>(resolve => {
-          const t = setTimeout(resolve, ms);
-          void child.exited.then(() => { clearTimeout(t); resolve(); });
-        });
-        const runKillSweeps = async () => {
-          try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
-          if (subCgroup) subCgroup.killAll();
-          if (opts.boxUser) await invokeSignalBox('KILL').catch(() => {});
-          for (let i = 0; i < 5 && !exited && !sweepAbort; i++) {
-            await sleepOrExit(1_000);
-            if (exited || sweepAbort) return;
-            try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
-            if (subCgroup) subCgroup.killAll();
-            if (opts.boxUser) await invokeSignalBox('KILL').catch(() => {});
-          }
-          if (!exited && !sweepAbort) {
-            logErr('[job-runner] warning: job child did not exit after SIGKILL sweeps');
-            markStuck();
-          }
-        };
-        const stopChild = (graceMs = KILL_GRACE_MS) => {
-          void clearJobFlag();
-          try { child.kill('SIGTERM'); } catch { /* EPERM on setuid sudo */ }
-          if (opts.boxUser) void invokeSignalBox('TERM').catch(() => {});
-          const targetKillAt = Date.now() + graceMs;
-          if (targetKillAt < killAt) {
-            killAt = targetKillAt;
-            clearTimeout(killTimer);
-            // A rejection in a timer is unhandled, and main.ts stops the bot on one.
-            killTimer = setTimeout(() => { killSweepsPromise = runKillSweeps(); }, graceMs);
-          }
-        };
-        // runScript has its own timeout; this one is the backstop, with room to print the state.
-        deadline = setTimeout(() => { timedOut = true; stopChild(); }, limit + 15_000);
-        onAbort = () => { aborted = true; stopChild(signal?.reason === 'shutdown' ? SHUTDOWN_GRACE_MS : KILL_GRACE_MS); };
-        if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
-        const pipeAc = new AbortController();
-        const outText = readTail(child.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-        const errText = readTail(child.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-        const exitOutcome = await Promise.race([
-          child.exited.then(() => { exited = true; return 'exited' as const; }),
-          stuckPromise,
-        ]);
-        exited = true;
-        sweepAbort = true;
-        clearTimeout(deadline);
-        clearTimeout(killTimer);
-        // Clear jobActive immediately before killing processes, then await waitIdle after kill sweeps.
-        await clearJobFlag();
-        await killSweepsPromise.catch(() => {});
-        // Kill what the job left behind, so that its pipes close and no code of it stays.
-        let lastBoxKillCode: number | null = null;
-        if (subCgroup) {
-          const kr = subCgroup.killAll();
-          if (!kr.ok) logErr(`[job-runner] warning: per-job cgroup killAll failed: ${kr.reason}`);
-        }
-        if (opts.boxUser) {
-          for (let i = 0; i < 5; i++) {
-            const res = await invokeSignalBox('KILL').catch(err => {
-              const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), opts.secrets);
-              criticalCleanupFailure = `box pkill -KILL failed: ${safeErr}`;
+          try {
+            const res = await signalBox(sig);
+            if (res.critical) {
               triggerCgroupKillFallback();
-              return { code: null, stderr: safeErr, critical: true };
-            });
-            lastBoxKillCode = res.code;
-            if (res.code !== 0 || res.critical) break;
-            if (i < 4 && pkillSleepMs > 0) {
-              await new Promise<void>(r => setTimeout(r, pkillSleepMs));
+              return { status: 'critical' as const, error: `box pkill -${sig} failed: ${res.stderr}` };
             }
+            return { status: res.code === 0 ? ('matched' as const) : ('clean' as const) };
+          } catch (err) {
+            const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), opts.secrets);
+            triggerCgroupKillFallback();
+            return { status: 'critical' as const, error: `box pkill -${sig} failed: ${safeErr}` };
+          }
+        };
+        const sudoAdapter: BoxProcessAdapter | undefined = opts.boxUser
+          ? {
+              signal: sig => invokeSignalBox(sig),
+              reapSweep: () => invokeSignalBox('KILL'),
+            }
+          : undefined;
+        const res = await superviseChild({
+          child,
+          timeoutMs: limit,
+          startedAt: started,
+          signal,
+          subCgroup,
+          adapter: sudoAdapter,
+          killGraceMs: KILL_GRACE_MS,
+          shutdownGraceMs: SHUTDOWN_GRACE_MS,
+          pkillSleepMs,
+          log: logErr,
+          logPrefix: '[job-runner]',
+          onStop: () => { void clearJobFlag(); },
+          beforePostExitReap: clearJobFlag,
+          afterPostExitReap: waitProxyIdle,
+        });
+        if (res.lockout.lockedOut) {
+          lockoutReason = res.lockout.reason;
+          if (res.lockout.permanent) {
+            lockoutPermanent = true;
+          } else if (subCgroup && res.lockout.keepSubCgroup) {
+            stuckCgroup = subCgroup;
+            keepStuckSubCgroup = true;
           }
         }
-        await waitProxyIdle();
-
-        if (criticalCleanupFailure) {
-          lockoutReason = criticalCleanupFailure;
-          lockoutPermanent = true;
-        } else {
-          const subPidsAlive = subCgroup ? subCgroup.pids().length > 0 : false;
-          const boxSweepsExhausted = opts.boxUser ? lastBoxKillCode === 0 : false;
-          if (subPidsAlive || boxSweepsExhausted || (exitOutcome === 'stuck' && !subCgroup && !opts.boxUser)) {
-            lockoutReason = exitOutcome === 'stuck'
-              ? 'previous job did not exit after SIGKILL sweeps and processes remain alive'
-              : 'orphan job processes remained alive after post-exit SIGKILL sweeps';
-            if (subCgroup && subPidsAlive && !boxSweepsExhausted) {
-              stuckCgroup = subCgroup;
-              keepStuckSubCgroup = true;
-            } else {
-              lockoutPermanent = true;
-            }
-          }
-        }
-        if (exitOutcome === 'stuck') pipeAc.abort();
-        else pipeTimer = setTimeout(() => pipeAc.abort(), 5_000);
-        const [out, err] = await Promise.all([outText, errText]);
-        clearTimeout(pipeTimer);
         const redactList = [...new Set([...opts.secrets, initialBootToken, bootToken, opts.bootToken])];
-        const cleanErr = stripRunnerWarnings(err.text, logErr, {
-          dropped: err.dropped,
+        const cleanErr = stripRunnerWarnings(res.stderr, logErr, {
+          dropped: res.stderrDropped,
           ...(effectiveCgroupProcsPath ? { cgroupPath: effectiveCgroupProcsPath } : {}),
           secrets: redactList,
         });
-        const joined = cleanErr.trim() ? `${out.text}\n--- stderr ---\n${cleanErr}` : out.text;
+        const joined = cleanErr.trim() ? `${res.stdout}\n--- stderr ---\n${cleanErr}` : res.stdout;
         return {
-          exitCode: child.exitCode ?? -1,
-          output: tail(redactAll(joined, redactList), OUTPUT_TAIL_CHARS, out.dropped + err.dropped),
-          timedOut,
-          aborted,
-          durationMs: Date.now() - started,
+          exitCode: res.exitCode,
+          output: tail(redactAll(joined, redactList), OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
+          timedOut: res.timedOut,
+          aborted: res.aborted,
+          durationMs: res.durationMs,
         };
       } finally {
-        sweepAbort = true;
-        clearTimeout(deadline);
-        clearTimeout(killTimer);
-        clearTimeout(pipeTimer);
-        if (onAbort) signal?.removeEventListener('abort', onAbort);
         await clearJobFlag();
         running = false;
         activeJobId = null;

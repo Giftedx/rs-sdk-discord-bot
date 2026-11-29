@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boxCleanupCommand, boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
+import { boxCleanupCommand, boxKillCommand, createJobRunner, jobChildEnv, jobCommand, redactAll, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { readTail, SHUTDOWN_GRACE_MS } from './supervise';
 
 describe('job runner helpers', () => {
   test('the job limit is 15 min by default and at most 60 min', () => {
