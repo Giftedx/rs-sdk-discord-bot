@@ -1,0 +1,231 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  AttachmentBuilder,
+  ButtonStyle,
+  MessageFlags,
+  ThreadAutoArchiveDuration,
+  type MessageReaction,
+  type PartialMessageReaction,
+  type PartialUser,
+  type TextChannel,
+  type User,
+} from 'discord.js';
+import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
+
+describe('cardChannel', () => {
+  test('fetchPinned paginates and keeps only own messages', async () => {
+    const calls: unknown[] = [];
+    const d1 = new Date(1000);
+    const channel = {
+      client: { user: { id: 'bot-1' } },
+      messages: {
+        fetchPins: async (opts: { limit: number; before?: Date }) => {
+          calls.push(opts);
+          if (!opts.before) {
+            return {
+              hasMore: true,
+              items: [
+                { message: { id: 'm1', author: { id: 'bot-1' }, content: 'mine 1' }, pinnedAt: d1 },
+                { message: { id: 'm2', author: { id: 'user-9' }, content: 'not mine' }, pinnedAt: d1 },
+              ],
+            };
+          }
+          return {
+            hasMore: false,
+            items: [{ message: { id: 'm3', author: { id: 'bot-1' }, content: 'mine 2' }, pinnedAt: new Date(500) }],
+          };
+        },
+      },
+    } as unknown as TextChannel;
+
+    const cc = cardChannel(channel);
+    expect(await cc.fetchPinned()).toEqual([
+      { id: 'm1', content: 'mine 1' },
+      { id: 'm3', content: 'mine 2' },
+    ]);
+    expect(calls).toEqual([{ limit: 50 }, { limit: 50, before: d1 }]);
+  });
+
+  test('send omits ActionRow when buttons are empty and caps at 5 buttons otherwise', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const channel = {
+      send: async (payload: Record<string, unknown>) => {
+        sent.push(payload);
+        return { id: `id-${sent.length}` };
+      },
+      messages: { edit: async () => {}, pin: async () => {}, fetchPins: async () => ({ hasMore: false, items: [] }) },
+    } as unknown as TextChannel;
+
+    const cc = cardChannel(channel);
+    expect(await cc.send({ content: 'no buttons', buttons: [] })).toBe('id-1');
+    expect(sent[0]!.components).toEqual([]);
+    expect(sent[0]!.allowedMentions).toEqual({ parse: [] });
+
+    const buttons = [
+      { id: 'b1', label: 'Status' },
+      { id: 'b2', label: 'Stop', danger: true },
+      { id: 'b3', label: 'Log', url: 'https://discord.com/channels/1/2' },
+      { id: 'b4', label: 'Four' },
+      { id: 'b5', label: 'Five' },
+      { id: 'b6', label: 'Six (ignored)' },
+    ];
+    expect(await cc.send({ content: 'many buttons', frame: new Uint8Array([1, 2]), buttons })).toBe('id-2');
+    const row = (sent[1]!.components as { components: { data: Record<string, unknown> }[] }[])[0]!;
+    expect(row.components).toHaveLength(5);
+    expect(row.components[0]!.data.style).toBe(ButtonStyle.Secondary);
+    expect(row.components[1]!.data.style).toBe(ButtonStyle.Danger);
+    expect(row.components[2]!.data.style).toBe(ButtonStyle.Link);
+    expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
+  });
+
+  test('edit omits attachments and files when keepAttachment is true, and clears attachments otherwise', async () => {
+    const edits: { id: string; payload: Record<string, unknown> }[] = [];
+    const pinned: string[] = [];
+    const channel = {
+      messages: {
+        edit: async (id: string, payload: Record<string, unknown>) => {
+          edits.push({ id, payload });
+        },
+        pin: async (id: string) => {
+          pinned.push(id);
+        },
+      },
+    } as unknown as TextChannel;
+
+    const cc = cardChannel(channel);
+    const frame = new Uint8Array([9, 8]);
+    await cc.edit('m1', { content: 'c1', frame, buttons: [] });
+    expect(edits[0]!.payload.attachments).toEqual([]);
+    expect(edits[0]!.payload.files).toHaveLength(1);
+
+    await cc.edit('m1', { content: 'c2', frame, buttons: [] }, { keepAttachment: true });
+    expect('attachments' in edits[1]!.payload).toBe(false);
+    expect(edits[1]!.payload.files).toEqual([]);
+
+    await cc.pin('m1');
+    expect(pinned).toEqual(['m1']);
+  });
+});
+
+describe('logThreadHost', () => {
+  test('findThread checks active threads then archived pages, ignoring locked threads', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const edited: { id: string; payload: Record<string, unknown> }[] = [];
+    const targetThread = {
+      name: 'adventure-log',
+      parentId: 'ch-1',
+      locked: false,
+      send: async (payload: Record<string, unknown>) => {
+        sent.push(payload);
+        return { id: 'msg-1' };
+      },
+      messages: {
+        edit: async (id: string, payload: Record<string, unknown>) => {
+          edited.push({ id, payload });
+        },
+      },
+    };
+    const lockedThread = { name: 'adventure-log', parentId: 'ch-1', locked: true };
+    const created: unknown[] = [];
+
+    const channel = {
+      id: 'ch-1',
+      threads: {
+        fetchActive: async () => ({
+          threads: {
+            find: (fn: (t: unknown) => boolean) => [lockedThread].find(fn),
+          },
+        }),
+        fetchArchived: async () => ({
+          hasMore: false,
+          threads: {
+            size: 1,
+            find: (fn: (t: unknown) => boolean) => [targetThread].find(fn),
+            last: () => targetThread,
+          },
+        }),
+        create: async (opts: unknown) => {
+          created.push(opts);
+          return targetThread;
+        },
+      },
+    } as unknown as TextChannel;
+
+    const host = logThreadHost(channel);
+    const found = await host.findThread('adventure-log');
+    expect(found).not.toBeNull();
+    expect(await found!.send('hello', { png: new Uint8Array([1]), silent: true })).toBe('msg-1');
+    expect(sent[0]!.flags).toBe(MessageFlags.SuppressNotifications);
+    expect(sent[0]!.allowedMentions).toEqual({ parse: [] });
+    expect((sent[0]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
+
+    await found!.edit!('msg-1', 'updated');
+    expect(edited).toEqual([{ id: 'msg-1', payload: { content: 'updated', allowedMentions: { parse: [] } } }]);
+
+    const made = await host.createThread('gallery');
+    expect(made).toBeDefined();
+    expect(created).toEqual([{ name: 'gallery', autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek }]);
+  });
+});
+
+describe('postChannel', () => {
+  test('attaches primary and extra PNGs in order with NO_PINGS and optional silent flag', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const channel = {
+      send: async (payload: Record<string, unknown>) => {
+        sent.push(payload);
+      },
+    } as unknown as TextChannel;
+
+    const pc = postChannel(channel);
+    await pc.send('milestone', new Uint8Array([1]), {
+      extra: [new Uint8Array([2]), new Uint8Array([3])],
+      silent: true,
+    });
+    expect(sent[0]!.content).toBe('milestone');
+    expect(sent[0]!.allowedMentions).toEqual({ parse: [] });
+    expect(sent[0]!.flags).toBe(MessageFlags.SuppressNotifications);
+    expect((sent[0]!.files as AttachmentBuilder[]).map((f) => f.name)).toEqual(['card.png', 'card-2.png', 'card-3.png']);
+  });
+});
+
+describe('reactionInput', () => {
+  test('short-circuits with shouldCheckUser, fetches partial user, and returns null on error', async () => {
+    let fetched = 0;
+    const reaction = { message: { id: 'm1' }, emoji: { name: '👍' } } as unknown as MessageReaction;
+    const partialUser = {
+      partial: true,
+      fetch: async () => {
+        fetched++;
+        return { id: 'u1', bot: false };
+      },
+    } as unknown as PartialUser;
+
+    expect(await reactionInput(reaction, partialUser, () => false)).toBeNull();
+    expect(fetched).toBe(0);
+
+    expect(await reactionInput(reaction, partialUser, () => true)).toEqual({
+      messageId: 'm1',
+      userId: 'u1',
+      userIsBot: false,
+      emoji: '👍',
+    });
+    expect(fetched).toBe(1);
+
+    const fullUser = { partial: false, id: 'u2', bot: true } as unknown as User;
+    expect(await reactionInput(reaction as unknown as PartialMessageReaction, fullUser)).toEqual({
+      messageId: 'm1',
+      userId: 'u2',
+      userIsBot: true,
+      emoji: '👍',
+    });
+
+    const brokenUser = {
+      partial: true,
+      fetch: async () => {
+        throw new Error('Unknown User');
+      },
+    } as unknown as PartialUser;
+    expect(await reactionInput(reaction, brokenUser)).toBeNull();
+  });
+});

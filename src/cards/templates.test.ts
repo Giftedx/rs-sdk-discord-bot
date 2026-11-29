@@ -19,7 +19,9 @@ describe('validateCardData', () => {
     expect(() => validateCardData('level_up', { skill: 'A', level: 0, xp: 1 })).toThrow(/range/);
     expect(() => validateCardData('level_up', { skill: 'A', level: 2.5, xp: 1 })).toThrow(/integer/);
     expect(() => validateCardData('level_up', { skill: 'A', level: 2, xp: Number.NaN })).toThrow(/finite/);
-    expect(() => validateCardData('status', { hp: 11, maxHp: 10, goal: 'g', skills: [] })).toThrow(/hp/);
+    expect(validateCardData('status', { hp: 11, maxHp: 10, goal: 'g', skills: [] }).hp).toBe(11);
+    expect(validateCardData('status', { hp: 255, maxHp: 99, goal: 'g', skills: [] }).hp).toBe(255);
+    expect(() => validateCardData('status', { hp: 256, maxHp: 99, goal: 'g', skills: [] })).toThrow(/hp/);
   });
 
   test('receipt: accepts only done, stopped or failed as the end', () => {
@@ -139,10 +141,37 @@ describe('card page', () => {
     expect(CARD_SIZES.nearby.height).toBe(900);
     expect(CARD_SIZES.equipment.height).toBe(440);
     expect(CARD_SIZES.prayer.height).toBe(480);
+    expect(CARD_SIZES.instruction_receipt.height).toBe(1060);
+    expect(CARD_PAGE_HTML).toContain('.kicker{font-size:17px;color:#ff981f;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}');
+    expect(CARD_PAGE_HTML).toContain('.view img{width:512px;height:334px;object-fit:contain;image-rendering:pixelated;display:block}');
+    expect(CARD_PAGE_HTML).toContain('.ghost{font-size:9.5px;color:#a3947a;text-shadow:none}');
     expect(CARD_PAGE_HTML).toContain('.r img{width:22px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}');
     expect(CARD_PAGE_HTML).toContain('.r .ph{width:22px;height:20px;background:#14110d;flex:none}');
     expect(CARD_PAGE_HTML).toContain('.label > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}');
     expect(CARD_PAGE_SCRIPT).toContain("n > 0 ? 'up' : n < 0 ? 'down' : ''");
+  });
+
+  test('worst-case layout and Unicode stress: code-point slicing, surrogate safety, collapsed newlines', () => {
+    const emojiSkill = '🗡️'.repeat(30);
+    const lv = validateCardData('level_up', { skill: `${emojiSkill}\ud800`, level: 99, xp: 13_034_431 });
+    expect(lv.skill.isWellFormed()).toBe(true);
+    expect(Array.from(lv.skill).length).toBe(40);
+    expect(lv.skill.endsWith('…')).toBe(true);
+
+    const receipt = validateCardData('instruction_receipt', {
+      by: 'Player\u{1f600}'.repeat(10),
+      instruction: `\n\n\n  ${'Chop '.repeat(80)}\n\n\nend  \n\n`,
+      summary: `\n\nLine 1\n\n\n   Line 2   \n\n${'word '.repeat(120)}`,
+      turns: 999,
+      costUsd: 12.34,
+      skills: Array.from({ length: 12 }, (_, i) => ({ name: `Skill ${i}`, before: 1, after: 99, xp: 13_034_431 })),
+      inventory: Array.from({ length: 12 }, (_, i) => ({ id: i + 1, name: `Long Item Name ${i}`, before: 0, after: 1_000_000 })),
+    });
+    expect(receipt.instruction.startsWith('\n')).toBe(false);
+    expect(receipt.summary).not.toContain('\n\n');
+    expect(receipt.summary.startsWith('Line 1\nLine 2\n')).toBe(true);
+    expect(receipt.skills).toHaveLength(12);
+    expect(receipt.inventory).toHaveLength(12);
   });
 });
 

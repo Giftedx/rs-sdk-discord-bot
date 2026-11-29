@@ -89,11 +89,15 @@ describe('Gallery', () => {
     expect(await g.onEvent({ kind: 'death' })).toBe(true);
   });
 
-  test('a failed send logs and returns false', async () => {
+  test('a failed send logs, refunds the hourly cap slot, and returns false', async () => {
     const { host, logs, g } = setup();
     host.fail = true;
-    expect(await g.onEvent({ kind: 'death' })).toBe(false);
+    for (let i = 0; i < 6; i++) expect(await g.onEvent({ kind: 'death' })).toBe(false);
+    expect(logs.length).toBe(6);
     expect(logs[0]).toContain('Missing Access');
+    host.fail = false;
+    expect(await g.onEvent({ kind: 'death' })).toBe(true);
+    expect(host.sent).toHaveLength(1);
   });
 
   test('enforces the hourly cap when events arrive concurrently', async () => {

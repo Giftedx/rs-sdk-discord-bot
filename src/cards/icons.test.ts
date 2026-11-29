@@ -172,4 +172,43 @@ describe('IconCache', () => {
     expect(await c.get(3)).toBeNull();
     expect(canceled).toBe(3);
   });
+
+  test('getMany short-circuits remaining waves when a full wave fails', async () => {
+    const f = fakeFetch(() => new Error('ECONNREFUSED'));
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
+    const ids = Array.from({ length: 24 }, (_, i) => i + 1);
+    const out = await c.getMany(ids);
+    expect(out).toEqual({});
+    expect(f.calls).toHaveLength(8);
+  });
+
+  test('getMany respects budgetMs without poisoning failedAt on caller-budget abort', async () => {
+    let calls = 0;
+    const fn: FetchLike = async (_url, init) => {
+      calls++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve({
+            ok: true,
+            headers: { get: (n) => (n === 'content-type' ? 'image/png' : null) },
+            arrayBuffer: async () => PNG.slice().buffer,
+          });
+        }, 80);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('aborted'));
+        });
+      });
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn, timeoutMs: 3_000 });
+    const t0 = Date.now();
+    const out = await c.getMany(Array.from({ length: 16 }, (_, i) => i + 1), { budgetMs: 25 });
+    const elapsed = Date.now() - t0;
+    expect(out).toEqual({});
+    expect(calls).toBe(8);
+    expect(elapsed).toBeLessThan(200);
+
+    // Caller-budget abort did not poison failedAt: a subsequent get() with normal timeout succeeds.
+    expect(await c.get(1)).toStartWith('data:image/png;base64,');
+  });
 });

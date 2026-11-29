@@ -1,0 +1,569 @@
+// Card data types, size limits, XP curve helpers, and runtime schema validation.
+
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
+
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade'];
+
+/** The wear slots of the 2004 equipment screen. */
+export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
+export const EQUIP_SLOTS: readonly EquipSlot[] = ['head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring'];
+
+export interface EquipmentCard {
+  /** One entry per worn item. A slot that is not in the list is empty. */
+  worn: (CardItem & { slot: EquipSlot })[];
+  combatLevel?: number;
+  /** The attack style, for example "Accurate (Chop)". */
+  style?: string;
+}
+
+export interface InventoryCard {
+  /** slot: the place in the 4 by 7 grid, 0 to 27. */
+  items: (CardItem & { slot: number })[];
+}
+
+export interface BankCard {
+  /** When the bot last saw the bank, preformatted, for example "2 hours ago". */
+  seen: string;
+  /** The first items of the bank, in bank order. */
+  items: CardItem[];
+  /** The number of different items in the bank. Can be more than items.length. */
+  total: number;
+}
+
+export interface SkillsCard {
+  /** level: the current level (boosted or drained). base: the real level. */
+  skills: { name: string; level: number; base: number }[];
+  combatLevel?: number;
+}
+
+export interface GeOffer {
+  id?: number;
+  name: string;
+  side: 'buy' | 'sell';
+  quantity: number;
+  price: number;
+  filled: number;
+  state: 'open' | 'completed' | 'cancelled';
+}
+
+export interface ShopItemCard extends CardItem {
+  /** What the shop asks for one, in coins. */
+  price: number;
+}
+
+export interface ShopCard {
+  title: string;
+  seen: string;
+  items: ShopItemCard[];
+}
+
+export interface PrayerCard {
+  points: number;
+  level: number;
+  /** The 15 prayers of 2004, in prayer book order. level: the Prayer level that it needs. */
+  prayers: { name: string; level: number; active: boolean }[];
+}
+
+export interface NearbyCard {
+  npcs: { name: string; level: number; distance: number; hpPct?: number }[];
+  players: { name: string; level: number; distance: number }[];
+  items: (CardItem & { distance: number })[];
+}
+
+export interface TradeCard {
+  partner: string;
+  seen: string;
+  screen: 'offer' | 'confirm';
+  mine: CardItem[];
+  theirs: CardItem[];
+  myAccepted: boolean;
+  theirAccepted: boolean;
+}
+
+export interface GeCard {
+  /** When the bot last saw the exchange, preformatted. */
+  seen: string;
+  offers: GeOffer[];
+}
+
+export interface CardItem {
+  /** The item id, for the icon. Without it the card shows the name. */
+  id?: number;
+  name: string;
+  count: number;
+}
+
+export interface LevelUpCard {
+  skill: string;
+  level: number;
+  xp: number;
+  /** The level before. */
+  from?: number;
+  totalLevel?: number;
+  /** Set by validateCardData from level and xp; input is ignored. Absent at level 99 and above. */
+  progress?: { toNext: number; pct: number };
+}
+
+export interface DeathCard {
+  place: string;
+  // Preformatted by the caller, for example "2026-11-27 14:05 UTC".
+  time: string;
+  items?: CardItem[];
+  /** A guess from the game state. The card says so. */
+  killer?: string;
+}
+
+export interface ReceiptSkill {
+  name: string;
+  before: number;
+  after: number;
+  xp: number;
+}
+
+export interface ReceiptItem {
+  /** The item id, for the icon. */
+  id?: number;
+  name: string;
+  before: number;
+  after: number;
+}
+
+export interface InstructionReceiptCard {
+  /** Who asked, or the kind of wake. The card shows it as the speaker of the instruction. */
+  by?: string;
+  /** How the instruction ended. Absent means done. */
+  ended?: 'done' | 'stopped' | 'failed';
+  instruction: string;
+  summary: string;
+  turns: number;
+  costUsd: number;
+  durationMs?: number;
+  /** Only the skills that changed. */
+  skills?: ReceiptSkill[];
+  /** Only the items whose count changed. */
+  inventory?: ReceiptItem[];
+}
+
+export interface DailyRecapCard {
+  date: string;
+  counts: { label: string; value: number }[];
+  /** XP gained per skill. */
+  xp?: { skill: string; xp: number }[];
+}
+
+export interface StatusCard {
+  hp: number;
+  maxHp: number;
+  goal: string;
+  skills: { name: string; level: number; xp: number }[];
+  items?: CardItem[];
+}
+
+/** XP gained per hour. Each series has one value per label. The first series is the total. */
+export interface XpChartCard {
+  title: string;
+  /** One short label per hour, for example "14". */
+  labels: string[];
+  series: { name: string; values: number[] }[];
+}
+
+export interface CardDataMap {
+  level_up: LevelUpCard;
+  death: DeathCard;
+  instruction_receipt: InstructionReceiptCard;
+  daily_recap: DailyRecapCard;
+  status: StatusCard;
+  xp_chart: XpChartCard;
+  equipment: EquipmentCard;
+  inventory: InventoryCard;
+  bank: BankCard;
+  skills: SkillsCard;
+  ge: GeCard;
+  shop: ShopCard;
+  prayer: PrayerCard;
+  nearby: NearbyCard;
+  trade: TradeCard;
+}
+
+/** The width of each card and its largest height. The picture is as high as its content. */
+export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
+  level_up: { width: 560, height: 280 },
+  death: { width: 560, height: 400 },
+  // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
+  instruction_receipt: { width: 548, height: 1060 },
+  daily_recap: { width: 600, height: 560 },
+  status: { width: 720, height: 600 },
+  xp_chart: { width: 600, height: 400 },
+  equipment: { width: 560, height: 440 },
+  inventory: { width: 236, height: 420 },
+  bank: { width: 560, height: 520 },
+  skills: { width: 560, height: 400 },
+  ge: { width: 560, height: 600 },
+  shop: { width: 560, height: 560 },
+  prayer: { width: 560, height: 480 },
+  nearby: { width: 560, height: 900 },
+  trade: { width: 560, height: 480 },
+};
+
+/** The smallest height of a card picture. */
+export const CARD_MIN_HEIGHT = 120;
+
+export const CARD_DEVICE_SCALE = 2;
+
+/** The largest game frame that the receipt card takes. In base64 it stays below the 1 MB request
+ *  limit of the gamelink interface. A larger frame goes to Discord as its own picture. */
+export const CARD_FRAME_MAX_BYTES = 700_000;
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** True for a PNG of at most CARD_FRAME_MAX_BYTES. */
+export function isCardFrame(b: Uint8Array): boolean {
+  return b.length >= 8 && b.length <= CARD_FRAME_MAX_BYTES && PNG_SIGNATURE.every((v, i) => b[i] === v);
+}
+
+export class CardDataError extends Error {}
+
+const LIMITS = {
+  name: 40,
+  place: 80,
+  time: 40,
+  goal: 200,
+  instruction: 300,
+  summary: 600,
+  date: 40,
+  deathItems: 28,
+  statusItems: 28,
+  skills: 24,
+  counts: 8,
+  receiptRows: 12,
+  chartPoints: 25,
+  chartSeries: 4,
+  chartLabel: 8,
+  bankItems: 80,
+  geOffers: 8,
+  style: 40,
+  shopItems: 40,
+  nearby: 8,
+  tradeItems: 28,
+};
+
+export const MAX_LEVEL = 99;
+
+/** The standard RuneScape XP table: the XP at which a level starts. Levels 1 to 126. */
+export function xpForLevel(level: number): number {
+  if (!Number.isInteger(level) || level < 1 || level > 126) throw new RangeError(`level out of range: ${level}`);
+  let points = 0;
+  for (let l = 1; l < level; l++) points += Math.floor(l + 300 * 2 ** (l / 7));
+  return Math.floor(points / 4);
+}
+
+/** XP to the next level and the percent done in this level, or null at level 99 and above. */
+export function levelProgress(level: number, xp: number): { toNext: number; pct: number } | null {
+  if (level >= MAX_LEVEL) return null;
+  const start = xpForLevel(level);
+  const end = xpForLevel(level + 1);
+  // XP outside the level (an unknown XP of 0, for example) gives no true progress.
+  if (xp < start || xp >= end) return null;
+  const toNext = Math.max(0, end - xp);
+  const pct = Math.max(0, Math.min(100, Math.floor(((xp - start) / (end - start)) * 100)));
+  return { toNext, pct };
+}
+
+type Obj = Record<string, unknown>;
+
+function obj(v: unknown, where: string): Obj {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new CardDataError(`${where}: not an object`);
+  return v as Obj;
+}
+
+// Control and format characters other than newline become spaces, so a name cannot hide text,
+// reverse its direction or break the layout. Repeated/leading newlines are collapsed to preserve line budget.
+function str(o: Obj, key: string, max: number, where: string): string {
+  const v = o[key];
+  if (typeof v !== 'string') throw new CardDataError(`${where}.${key}: not a string`);
+  const clean = v
+    .toWellFormed()
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' ? '\n' : ' '))
+    .replace(/[ \t]*\n+[ \t]*/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+  if (clean.length === 0) throw new CardDataError(`${where}.${key}: empty`);
+  const cps = Array.from(clean);
+  return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : clean;
+}
+
+function num(o: Obj, key: string, where: string, min = 0, max = Number.MAX_SAFE_INTEGER, int = true): number {
+  const v = o[key];
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new CardDataError(`${where}.${key}: not a finite number`);
+  if (int && !Number.isInteger(v)) throw new CardDataError(`${where}.${key}: not an integer`);
+  if (v < min || v > max) throw new CardDataError(`${where}.${key}: out of range ${min}..${max}`);
+  return v;
+}
+
+function arr(o: Obj, key: string, max: number, where: string, optional: boolean): unknown[] | undefined {
+  const v = o[key];
+  if (v === undefined && optional) return undefined;
+  if (!Array.isArray(v)) throw new CardDataError(`${where}.${key}: not an array`);
+  if (v.length > max) throw new CardDataError(`${where}.${key}: more than ${max} entries`);
+  return v;
+}
+
+function items(o: Obj, max: number, where: string): CardItem[] | undefined {
+  return arr(o, 'items', max, where, true)?.map((e, i) => {
+    const it = obj(e, `${where}.items[${i}]`);
+    const w = `${where}.items[${i}]`;
+    const out: CardItem = { name: str(it, 'name', LIMITS.name, w), count: num(it, 'count', w, 1, 2_147_483_647) };
+    if (it.id !== undefined) out.id = num(it, 'id', w, 0, 999_999);
+    return out;
+  });
+}
+
+function optStr(o: Obj, key: string, max: number, where: string): string | undefined {
+  return o[key] === undefined ? undefined : str(o, key, max, where);
+}
+
+function optNum(o: Obj, key: string, where: string, min = 0, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  return o[key] === undefined ? undefined : num(o, key, where, min, max);
+}
+
+function rows<T>(o: Obj, key: string, max: number, where: string, one: (r: Obj, w: string) => T): T[] | undefined {
+  return arr(o, key, max, where, true)?.map((e, i) => one(obj(e, `${where}.${key}[${i}]`), `${where}.${key}[${i}]`));
+}
+
+// Returns a clean copy of the data, or throws CardDataError. Strings are trimmed and clamped.
+export function validateCardData<K extends CardKind>(kind: K, data: unknown): CardDataMap[K] {
+  const w = kind;
+  const o = obj(data, w);
+  let out: CardDataMap[CardKind];
+  switch (kind) {
+    case 'level_up': {
+      const l: LevelUpCard = { skill: str(o, 'skill', LIMITS.name, w), level: num(o, 'level', w, 1, 126), xp: num(o, 'xp', w, 0, 200_000_000) };
+      const from = optNum(o, 'from', w, 1, 126);
+      if (from !== undefined) l.from = from;
+      const total = optNum(o, 'totalLevel', w, 1, 3_000);
+      if (total !== undefined) l.totalLevel = total;
+      const p = levelProgress(l.level, l.xp);
+      if (p) l.progress = p;
+      out = l;
+      break;
+    }
+    case 'death': {
+      const d: DeathCard = { place: str(o, 'place', LIMITS.place, w), time: str(o, 'time', LIMITS.time, w) };
+      const it = items(o, LIMITS.deathItems, w);
+      if (it) d.items = it;
+      const killer = optStr(o, 'killer', LIMITS.name, w);
+      if (killer) d.killer = killer;
+      out = d;
+      break;
+    }
+    case 'instruction_receipt': {
+      const r: InstructionReceiptCard = {
+        instruction: str(o, 'instruction', LIMITS.instruction, w),
+        summary: str(o, 'summary', LIMITS.summary, w),
+        turns: num(o, 'turns', w, 0, 10_000),
+        costUsd: num(o, 'costUsd', w, 0, 10_000, false),
+      };
+      const by = optStr(o, 'by', LIMITS.name, w);
+      if (by) r.by = by;
+      if (o.ended !== undefined) {
+        if (o.ended !== 'done' && o.ended !== 'stopped' && o.ended !== 'failed') throw new CardDataError(`${w}.ended: not done, stopped or failed`);
+        r.ended = o.ended;
+      }
+      const dur = optNum(o, 'durationMs', w, 0, 30 * 86_400_000);
+      if (dur !== undefined) r.durationMs = dur;
+      const sk = rows(o, 'skills', LIMITS.receiptRows, w, (k, kw) => ({
+        name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 1, 126), after: num(k, 'after', kw, 1, 126), xp: num(k, 'xp', kw, 0, 200_000_000),
+      }));
+      if (sk) r.skills = sk;
+      const inv = rows(o, 'inventory', LIMITS.receiptRows, w, (k, kw) => {
+        const row: ReceiptItem = { name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 0, 2_147_483_647), after: num(k, 'after', kw, 0, 2_147_483_647) };
+        if (k.id !== undefined) row.id = num(k, 'id', kw, 0, 999_999);
+        return row;
+      });
+      if (inv) r.inventory = inv;
+      out = r;
+      break;
+    }
+    case 'daily_recap': {
+      const d: DailyRecapCard = {
+        date: str(o, 'date', LIMITS.date, w),
+        counts: arr(o, 'counts', LIMITS.counts, w, false)!.map((e, i) => {
+          const c = obj(e, `${w}.counts[${i}]`);
+          return { label: str(c, 'label', LIMITS.name, `${w}.counts[${i}]`), value: num(c, 'value', `${w}.counts[${i}]`) };
+        }),
+      };
+      const xp = rows(o, 'xp', LIMITS.skills, w, (k, kw) => ({ skill: str(k, 'skill', LIMITS.name, kw), xp: num(k, 'xp', kw, 0, 200_000_000) }));
+      if (xp) d.xp = xp;
+      out = d;
+      break;
+    }
+    case 'status': {
+      const maxHp = num(o, 'maxHp', w, 1, 10_000);
+      const s: StatusCard = {
+        // Boosted HP (e.g. Saradomin brew / anglerfish) can exceed maxHp up to 255.
+        hp: num(o, 'hp', w, 0, 255),
+        maxHp,
+        goal: str(o, 'goal', LIMITS.goal, w),
+        skills: arr(o, 'skills', LIMITS.skills, w, false)!.map((e, i) => {
+          const k = obj(e, `${w}.skills[${i}]`);
+          const kw = `${w}.skills[${i}]`;
+          return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 1, 126), xp: num(k, 'xp', kw, 0, 200_000_000) };
+        }),
+      };
+      const it = items(o, LIMITS.statusItems, w);
+      if (it) s.items = it;
+      out = s;
+      break;
+    }
+    case 'xp_chart': {
+      const labels = arr(o, 'labels', LIMITS.chartPoints, w, false)!.map((v, i) => str({ v }, 'v', LIMITS.chartLabel, `${w}.labels[${i}]`));
+      if (labels.length < 2) throw new CardDataError(`${w}.labels: fewer than 2 entries`);
+      const series = arr(o, 'series', LIMITS.chartSeries, w, false)!.map((e, i) => {
+        const sw = `${w}.series[${i}]`;
+        const so = obj(e, sw);
+        const values = arr(so, 'values', LIMITS.chartPoints, sw, false)!.map((v, j) => num({ v }, 'v', `${sw}.values[${j}]`, 0, 200_000_000));
+        if (values.length !== labels.length) throw new CardDataError(`${sw}.values: not one value per label`);
+        return { name: str(so, 'name', LIMITS.name, sw), values };
+      });
+      if (series.length === 0) throw new CardDataError(`${w}.series: empty`);
+      out = { title: str(o, 'title', LIMITS.date, w), labels, series } satisfies XpChartCard;
+      break;
+    }
+    case 'equipment': {
+      const seen = new Set<string>();
+      const worn = (rows(o, 'worn', EQUIP_SLOTS.length, w, (k, kw) => {
+        const slot = k.slot;
+        if (typeof slot !== 'string' || !(EQUIP_SLOTS as readonly string[]).includes(slot)) throw new CardDataError(`${kw}.slot: not a wear slot`);
+        if (seen.has(slot)) throw new CardDataError(`${kw}.slot: ${slot} twice`);
+        seen.add(slot);
+        const it: CardItem & { slot: EquipSlot } = { slot: slot as EquipSlot, name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647) };
+        if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
+        return it;
+      }) ?? []);
+      const e: EquipmentCard = { worn };
+      const cl = optNum(o, 'combatLevel', w, 3, 200);
+      if (cl !== undefined) e.combatLevel = cl;
+      const style = optStr(o, 'style', LIMITS.style, w);
+      if (style) e.style = style;
+      out = e;
+      break;
+    }
+    case 'inventory': {
+      const used = new Set<number>();
+      const list = rows(o, 'items', 28, w, (k, kw) => {
+        const slot = num(k, 'slot', kw, 0, 27);
+        if (used.has(slot)) throw new CardDataError(`${kw}.slot: ${slot} twice`);
+        used.add(slot);
+        const it: CardItem & { slot: number } = { slot, name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647) };
+        if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
+        return it;
+      }) ?? [];
+      out = { items: list } satisfies InventoryCard;
+      break;
+    }
+    case 'bank': {
+      const list = items(o, LIMITS.bankItems, w) ?? [];
+      const total = num(o, 'total', w, 0, 10_000);
+      if (total < list.length) throw new CardDataError(`${w}.total: less than the items`);
+      out = { seen: str(o, 'seen', LIMITS.time, w), items: list, total } satisfies BankCard;
+      break;
+    }
+    case 'skills': {
+      const skills = arr(o, 'skills', LIMITS.skills, w, false)!.map((e, i) => {
+        const kw = `${w}.skills[${i}]`;
+        const k = obj(e, kw);
+        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 255), base: num(k, 'base', kw, 1, 126) };
+      });
+      const s: SkillsCard = { skills };
+      const cl = optNum(o, 'combatLevel', w, 3, 200);
+      if (cl !== undefined) s.combatLevel = cl;
+      out = s;
+      break;
+    }
+    case 'shop': {
+      const list = rows(o, 'items', LIMITS.shopItems, w, (k, kw) => {
+        const it: ShopItemCard = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 0, 2_147_483_647), price: num(k, 'price', kw, 0, 2_147_483_647) };
+        if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
+        return it;
+      }) ?? [];
+      out = { title: str(o, 'title', LIMITS.place, w), seen: str(o, 'seen', LIMITS.time, w), items: list } satisfies ShopCard;
+      break;
+    }
+    case 'prayer': {
+      const level = num(o, 'level', w, 1, 126);
+      const prayers = arr(o, 'prayers', 30, w, false)!.map((e, i) => {
+        const kw = `${w}.prayers[${i}]`;
+        const k = obj(e, kw);
+        if (typeof k.active !== 'boolean') throw new CardDataError(`${kw}.active: not a boolean`);
+        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 1, 126), active: k.active };
+      });
+      out = { points: num(o, 'points', w, 0, 255), level, prayers } satisfies PrayerCard;
+      break;
+    }
+    case 'nearby': {
+      const npcs = rows(o, 'npcs', LIMITS.nearby, w, (k, kw) => {
+        const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), distance: num(k, 'distance', kw, 0, 200) };
+        const hp = optNum(k, 'hpPct', kw, 0, 100);
+        if (hp !== undefined) n.hpPct = hp;
+        return n;
+      }) ?? [];
+      const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), distance: num(k, 'distance', kw, 0, 200) })) ?? [];
+      const list = rows(o, 'items', LIMITS.nearby, w, (k, kw) => {
+        const it: CardItem & { distance: number } = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647), distance: num(k, 'distance', kw, 0, 200) };
+        if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
+        return it;
+      }) ?? [];
+      out = { npcs, players, items: list } satisfies NearbyCard;
+      break;
+    }
+    case 'trade': {
+      const screen = o.screen;
+      if (screen !== 'offer' && screen !== 'confirm') throw new CardDataError(`${w}.screen: not offer or confirm`);
+      if (typeof o.myAccepted !== 'boolean' || typeof o.theirAccepted !== 'boolean') throw new CardDataError(`${w}: accepted flags must be booleans`);
+      const side = (key: string) => rows(o, key, LIMITS.tradeItems, w, (k, kw) => {
+        const it: CardItem = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647) };
+        if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
+        return it;
+      }) ?? [];
+      out = { partner: str(o, 'partner', LIMITS.name, w), seen: str(o, 'seen', LIMITS.time, w), screen, mine: side('mine'), theirs: side('theirs'), myAccepted: o.myAccepted, theirAccepted: o.theirAccepted } satisfies TradeCard;
+      break;
+    }
+    case 'ge': {
+      const offers = arr(o, 'offers', LIMITS.geOffers, w, false)!.map((e, i) => {
+        const kw = `${w}.offers[${i}]`;
+        const k = obj(e, kw);
+        const side = k.side;
+        if (side !== 'buy' && side !== 'sell') throw new CardDataError(`${kw}.side: not buy or sell`);
+        const state = k.state;
+        if (state !== 'open' && state !== 'completed' && state !== 'cancelled') throw new CardDataError(`${kw}.state: not open, completed or cancelled`);
+        const quantity = num(k, 'quantity', kw, 1, 2_147_483_647);
+        const of: GeOffer = { name: str(k, 'name', LIMITS.name, kw), side, quantity, price: num(k, 'price', kw, 0, 2_147_483_647), filled: num(k, 'filled', kw, 0, quantity), state };
+        if (k.id !== undefined) of.id = num(k, 'id', kw, 0, 999_999);
+        return of;
+      });
+      out = { seen: str(o, 'seen', LIMITS.time, w), offers } satisfies GeCard;
+      break;
+    }
+    default:
+      throw new CardDataError(`unknown card kind: ${String(kind)}`);
+  }
+  return out as CardDataMap[K];
+}
+
+export function isCardKind(v: unknown): v is CardKind {
+  return typeof v === 'string' && (CARD_KINDS as readonly string[]).includes(v);
+}
+
+// The item ids whose icons the card shows, without duplicates.
+export function cardIconIds(kind: CardKind, data: CardDataMap[CardKind]): number[] {
+  let list: { id?: number }[] = [];
+  if (kind === 'death' || kind === 'status' || kind === 'inventory' || kind === 'bank') list = (data as DeathCard | StatusCard | InventoryCard | BankCard).items ?? [];
+  else if (kind === 'instruction_receipt') list = (data as InstructionReceiptCard).inventory ?? [];
+  else if (kind === 'equipment') list = (data as EquipmentCard).worn;
+  else if (kind === 'ge') list = (data as GeCard).offers;
+  else if (kind === 'shop') list = (data as ShopCard).items;
+  else if (kind === 'nearby') list = (data as NearbyCard).items;
+  else if (kind === 'trade') list = [...(data as TradeCard).mine, ...(data as TradeCard).theirs];
+  return [...new Set(list.flatMap((i) => (i.id === undefined ? [] : [i.id])))];
+}

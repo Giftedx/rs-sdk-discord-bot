@@ -5,9 +5,9 @@ import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCar
 class FakeChannel implements CardChannel {
   pinned: { id: string; content: string }[] = [];
   sent: CardMessage[] = [];
-  edits: { id: string; msg: CardMessage }[] = [];
+  edits: { id: string; msg: CardMessage; opts?: { keepAttachment?: boolean } }[] = [];
   pins: string[] = [];
-  pinFails = false;
+  pinFails: boolean | Error = false;
   editFails = false;
   editError: Error | null = null;
   async fetchPinned() {
@@ -17,12 +17,13 @@ class FakeChannel implements CardChannel {
     this.sent.push(msg);
     return `m${this.sent.length}`;
   }
-  async edit(id: string, msg: CardMessage) {
+  async edit(id: string, msg: CardMessage, opts?: { keepAttachment?: boolean }) {
     if (this.editFails) throw new Error('Unknown Message');
     if (this.editError) throw this.editError;
-    this.edits.push({ id, msg });
+    this.edits.push({ id, msg, opts });
   }
   async pin(id: string) {
+    if (this.pinFails instanceof Error) throw this.pinFails;
     if (this.pinFails) throw new Error('Missing Permissions');
     this.pins.push(id);
   }
@@ -76,24 +77,40 @@ describe('StatusCard', () => {
   });
 
   test('edits every 15 s only while an instruction runs, then one final edit', async () => {
-    const { ch, card, timers } = setup();
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    let tick = 0;
+    const card = new StatusCard({
+      channel: ch,
+      view: () => ({ ...view, step: `step ${tick}` }),
+      secrets: [],
+      timers,
+      log: () => {},
+    });
     await card.init();
     await timers.advance(60_000);
     expect(ch.edits).toHaveLength(0);
+    tick++;
     await card.instructionStarted();
     expect(ch.edits).toHaveLength(1);
-    await timers.advance(45_000);
+    for (let i = 0; i < 3; i++) {
+      tick++;
+      await timers.advance(15_000);
+    }
     expect(ch.edits).toHaveLength(4);
+    tick++;
     await card.instructionEnded();
     expect(ch.edits).toHaveLength(5);
     expect(card.ticking).toBe(false);
+    tick++;
     await timers.advance(60_000);
     expect(ch.edits).toHaveLength(5);
   });
 
   test('a passing edit error keeps the card; only a deleted card gets a new one', async () => {
-    const { ch, card, logs } = setup();
+    const { ch, card, logs, setView } = setup();
     await card.init();
+    setView({ ...view, step: 'step 2' });
     ch.editError = Object.assign(new Error('Service Unavailable'), { status: 503 });
     await card.update();
     await card.update();
@@ -113,14 +130,42 @@ describe('StatusCard', () => {
     expect(cardIsGone(null)).toBe(false);
   });
 
-  test('a failed pin is logged once', async () => {
-    const { ch, card, logs } = setup();
+  test('a failed pin is logged once and distinguishes 50-pin cap (30003)', async () => {
+    const { ch, card, logs, setView } = setup();
     ch.pinFails = true;
     ch.editFails = true;
     await card.init();
+    setView({ ...view, step: 'step 2' });
     await card.update();
     expect(ch.sent).toHaveLength(2);
     expect(logs.filter((l) => l.includes('pin failed'))).toHaveLength(1);
+
+    ch.pinFails = Object.assign(new Error('Maximum number of pins reached'), { code: 30003 });
+    setView({ ...view, step: 'step 3' });
+    await card.update();
+    expect(ch.sent).toHaveLength(3);
+    expect(logs.some((l) => l.includes('50-pin cap') && l.includes('30003'))).toBe(true);
+  });
+
+  test('memoizes unchanged cards and passes keepAttachment when only text or buttons change', async () => {
+    const { ch, card, setView } = setup();
+    await card.init();
+    // Same content, buttons, and frame ref -> edit skipped.
+    await card.update();
+    await card.update();
+    expect(ch.edits).toHaveLength(0);
+
+    // Text changes while frame ref stays identical -> keepAttachment: true.
+    setView({ ...view, step: 'new step' });
+    await card.update();
+    expect(ch.edits).toHaveLength(1);
+    expect(ch.edits[0]!.opts).toEqual({ keepAttachment: true });
+
+    // Frame ref changes -> keepAttachment omitted.
+    setView({ ...view, step: 'new step', frame: new Uint8Array([3, 4]) });
+    await card.update();
+    expect(ch.edits).toHaveLength(2);
+    expect(ch.edits[1]!.opts).toBeUndefined();
   });
 
   test('secrets are removed from the content', async () => {
@@ -227,5 +272,62 @@ describe('secrets and cuts on the card', () => {
     expect(ch.sent).toHaveLength(0);
     expect(ch.edits.map((e) => e.id)).toEqual(['existing']);
     expect(ch.edits[0]!.msg.content).toContain('**line1 ⚠️ forged**');
+  });
+
+  test('cap runs sanitizeDiscordText before stripping markdown/whitespace and slices by code points', () => {
+    const m = renderCard(
+      {
+        ...view,
+        goal: 'tok*en99 and botname_1',
+        step: `${'🔥'.repeat(210)}\ud800`,
+      },
+      ['tok*en99'],
+      ['botname'],
+    );
+    expect(m.content).not.toContain('tok');
+    expect(m.content).not.toContain('en99');
+    expect(m.content).not.toContain('botname');
+    expect(m.content.isWellFormed()).toBe(true);
+  });
+
+  test('currentSkill ignores uninitialized skill entries (level < 1 or non-finite xp)', () => {
+    const MIN = 60_000;
+    expect(
+      currentSkill([
+        { time: 0, skills: { Attack: { level: 0, xp: 0 }, Woodcutting: { level: 1, xp: 100 } } },
+        { time: 5 * MIN, skills: { Attack: { level: 50, xp: 101_333 }, Woodcutting: { level: 1, xp: 150 } } },
+        { time: 10 * MIN, skills: { Attack: { level: 50, xp: 101_533 }, Woodcutting: { level: 1, xp: Number.NaN } } },
+      ]),
+    ).toEqual({ name: 'Attack', level: 50, xpPerHour: 1200 });
+  });
+
+  test('supports queuePreview, live <t:unix:R> timestamps, and up to 5 buttons', () => {
+    const m = renderCard(
+      {
+        ...view,
+        queuePreview: ['mine iron', 'cook trout', 'bank logs', 'ignored 4th'],
+        startedAt: 1_700_000_000_000,
+        lastEvent: 'Killed Goblin',
+        lastEventAt: 1_700_000_120_000,
+        updatedAt: 1_700_000_180_000,
+        buttons: [
+          { id: 'log', label: 'Adventure Log', url: 'https://discord.com/channels/1/2' },
+          { id: 'inv', label: 'Inventory' },
+          { id: 'eq', label: 'Equipment' },
+          { id: 'sk', label: 'Skills' },
+          { id: 'extra', label: 'Overflow' },
+        ],
+      },
+      [],
+    );
+    expect(m.content).toContain('<t:1700000180:R>');
+    expect(m.content).toContain('started <t:1700000000:R>');
+    expect(m.content).toContain('Last (<t:1700000120:R>): Killed Goblin');
+    expect(m.content).toContain('↳ Next: mine iron · cook trout · bank logs');
+    expect(m.content).not.toContain('ignored 4th');
+    expect(m.buttons).toHaveLength(5);
+    expect(m.buttons[0]!.id).toBe(STATUS_ID);
+    expect(m.buttons[1]!.url).toBe('https://discord.com/channels/1/2');
+    expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk']);
   });
 });

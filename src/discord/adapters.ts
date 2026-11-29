@@ -31,19 +31,23 @@ function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBui
   return list.map((p, i) => new AttachmentBuilder(asBuffer(p), { name: i === 0 ? `${base}.png` : `${base}-${i + 1}.png` }));
 }
 
-function cardPayload(msg: CardMessage) {
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    msg.buttons.map((b) =>
-      b.url
-        ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
-        : new ButtonBuilder()
-            .setCustomId(b.id)
-            .setLabel(b.label)
-            .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
-    ),
-  );
-  const files = msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
-  return { content: msg.content, components: [row], files, allowedMentions: NO_PINGS };
+function cardPayload(msg: CardMessage, keepAttachment = false) {
+  const components = msg.buttons.length > 0
+    ? [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          msg.buttons.slice(0, 5).map((b) =>
+            b.url
+              ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
+              : new ButtonBuilder()
+                  .setCustomId(b.id)
+                  .setLabel(b.label)
+                  .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
+          ),
+        ),
+      ]
+    : [];
+  const files = !keepAttachment && msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
+  return { content: msg.content, components, files, allowedMentions: NO_PINGS };
 }
 
 export function cardChannel(channel: TextChannel): CardChannel {
@@ -66,9 +70,10 @@ export function cardChannel(channel: TextChannel): CardChannel {
       const m = await channel.send(cardPayload(msg) as MessageCreateOptions);
       return m.id;
     },
-    async edit(id, msg) {
-      // attachments: [] removes the old frame, so only the new one stays.
-      await channel.messages.edit(id, { ...cardPayload(msg), attachments: [] });
+    async edit(id, msg, opts) {
+      const payload = cardPayload(msg, opts?.keepAttachment);
+      // attachments: [] removes the old frame when replacing or clearing; omit it when keepAttachment is true to avoid re-uploading.
+      await channel.messages.edit(id, opts?.keepAttachment ? payload : { ...payload, attachments: [] });
     },
     async pin(id) {
       await channel.messages.pin(id);

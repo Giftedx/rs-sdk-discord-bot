@@ -39,6 +39,8 @@ export interface MainPostsOptions {
   secrets: string[];
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
+  /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
+  embedNames?: boolean;
   timers: Timers;
   log: Logger;
   maxPerHour?: number;
@@ -69,6 +71,10 @@ export interface MainPostsOptions {
 export interface Recap {
   levelUps: number;
   items: number;
+  /** Distinct non-coin item names gained during the period. */
+  distinctItems?: number;
+  /** Total Coins quantity gained separately from item drops. */
+  coins?: number;
   deaths: number;
   instructions: number;
   spendUsd: number | null;
@@ -78,15 +84,26 @@ export interface Recap {
   xpBySkill?: { skill: string; xp: number }[];
 }
 
-/** XP gained per skill from the first to the last sample. */
+const validSkillSampleEntry = (k: { level: number; xp: number } | undefined): k is { level: number; xp: number } =>
+  k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1 && typeof k.xp === 'number' && Number.isFinite(k.xp);
+
+/** XP gained per skill from the first to the last valid sample per skill. */
 export function xpGains(samples: SkillSample[]): Record<string, number> {
-  if (samples.length < 2) return {};
-  const sorted = [...samples].sort((a, b) => a.time - b.time);
-  const first = sorted[0]!.skills;
-  const last = sorted.at(-1)!.skills;
+  const sorted = samples.filter((s) => Number.isFinite(s.time)).sort((a, b) => a.time - b.time);
+  if (sorted.length < 2) return {};
+  const firstXp = new Map<string, number>();
+  const lastXp = new Map<string, number>();
+  for (const s of sorted) {
+    for (const [name, k] of Object.entries(s.skills)) {
+      if (!validSkillSampleEntry(k)) continue;
+      if (!firstXp.has(name)) firstXp.set(name, k.xp);
+      lastXp.set(name, k.xp);
+    }
+  }
   const out: Record<string, number> = {};
-  for (const [name, k] of Object.entries(last)) {
-    const gain = k.xp - (first[name]?.xp ?? k.xp);
+  for (const [name, end] of lastXp) {
+    const start = firstXp.get(name) ?? end;
+    const gain = end - start;
     if (gain > 0) out[name] = gain;
   }
   return out;
@@ -131,15 +148,51 @@ export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEV
 }
 
 export function recapText(r: Recap): string {
+  const itemsPart = r.distinctItems !== undefined && r.distinctItems > 0 && r.distinctItems !== r.items
+    ? `${r.items.toLocaleString('en-US')} items (${r.distinctItems} distinct)`
+    : `${r.items.toLocaleString('en-US')} items`;
+  const coinsPart = r.coins && r.coins > 0 ? `, ${r.coins.toLocaleString('en-US')} coins` : '';
   const spend = r.spendUsd === null ? '' : `, spend $${r.spendUsd.toFixed(2)}`;
   const xp = r.xpBySkill && r.xpBySkill.length > 0 ? ` XP: ${r.xpBySkill.map((x) => `${x.skill} +${x.xp.toLocaleString('en-US')}`).join(', ')}.` : '';
-  return `Last 24 hours: ${r.levelUps} level-ups, ${r.items} items, ${r.deaths} deaths, ${r.instructions} instructions${spend}.${xp}`;
+  return `Last 24 hours: ${r.levelUps} level-ups, ${itemsPart}${coinsPart}, ${r.deaths} deaths, ${r.instructions} instructions${spend}.${xp}`;
+}
+
+function isValidItemCount(v: unknown): v is { name: string; count: number } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return typeof o.name === 'string' && typeof o.count === 'number' && Number.isFinite(o.count) && o.count >= 0;
 }
 
 function asEvent(row: StoredEvent): GameEvent | null {
   const d = row.data;
-  if (typeof d !== 'object' || d === null || (d as { kind?: unknown }).kind !== row.type) return null;
-  return d as GameEvent;
+  if (typeof d !== 'object' || d === null || Array.isArray(d)) return null;
+  const o = d as Record<string, unknown>;
+  if (o.kind !== row.type) return null;
+  switch (o.kind) {
+    case 'level_up':
+      if (
+        typeof o.skill !== 'string'
+        || typeof o.from !== 'number' || !Number.isFinite(o.from)
+        || typeof o.level !== 'number' || !Number.isFinite(o.level)
+        || o.level < o.from
+      ) return null;
+      return d as GameEvent;
+    case 'total_level':
+      if (typeof o.total !== 'number' || !Number.isFinite(o.total)) return null;
+      return d as GameEvent;
+    case 'item_gain':
+      if (!Array.isArray(o.items) || !o.items.every(isValidItemCount)) return null;
+      return d as GameEvent;
+    case 'death':
+      if (o.lost !== undefined && (!Array.isArray(o.lost) || !o.lost.every(isValidItemCount))) return null;
+      if (o.killer !== undefined && typeof o.killer !== 'string') return null;
+      return d as GameEvent;
+    case 'instruction_done':
+      if (typeof o.instruction !== 'string' || typeof o.outcome !== 'string') return null;
+      return d as GameEvent;
+    default:
+      return null;
+  }
 }
 
 export function msUntilUtcHour(now: number, hour: number): number {
@@ -151,7 +204,7 @@ export function msUntilUtcHour(now: number, hour: number): number {
 
 export class MainPosts {
   private events: { at: number; e: GameEvent }[] = [];
-  private sent: number[] = [];
+  private sent: { at: number }[] = [];
   private recapTimer: Handle | null = null;
   private mergeTimer: Handle | null = null;
   private pendingLevels: LevelUp[] = [];
@@ -231,9 +284,28 @@ export class MainPosts {
     this.mergeTimer = null;
     const merged = mergeLevelUps(this.pendingLevels);
     this.pendingLevels = [];
-    const first = merged.find((x) => isMilestone(x, this.levels));
+    const milestones = merged.filter((x) => isMilestone(x, this.levels));
+    const first = milestones[0];
     if (!first) return Promise.resolve(false);
-    return this.post(levelsText(merged, this.levels), first);
+    const rest = milestones.slice(1, 4);
+    const draw = this.o.draw;
+    return this.post(
+      levelsText(merged, this.levels),
+      first,
+      rest.length > 0 && draw
+        ? async () => {
+            const drawn = await Promise.all(
+              rest.map((m) =>
+                draw(m).catch((err) => {
+                  this.o.log(`posts: extra card not drawn: ${errText(err)}`);
+                  return null;
+                }),
+              ),
+            );
+            return drawn.filter((p): p is Uint8Array => p !== null);
+          }
+        : undefined,
+    );
   }
 
   /** Records the event for the recap only. For events that already have their own message. */
@@ -251,7 +323,8 @@ export class MainPosts {
 
   recap(): Recap {
     const now = this.o.timers.now();
-    const r: Recap = { levelUps: 0, items: 0, deaths: 0, instructions: 0, spendUsd: null, events: 0 };
+    const r: Recap = { levelUps: 0, items: 0, distinctItems: 0, coins: 0, deaths: 0, instructions: 0, spendUsd: null, events: 0 };
+    const distinctNames = new Set<string>();
     let rows: { type: string; e: GameEvent | null }[] | null = null;
     if (this.o.eventsSince) {
       try {
@@ -263,10 +336,22 @@ export class MainPosts {
     rows ??= this.events.filter((x) => x.at > now - DAY).map((x) => ({ type: x.e.kind, e: x.e }));
     for (const { type, e } of rows) {
       if (type === 'level_up') { r.events!++; r.levelUps += e?.kind === 'level_up' ? e.level - e.from : 1; }
-      else if (type === 'item_gain') { r.events!++; r.items += e?.kind === 'item_gain' ? e.items.reduce((n, i) => n + i.count, 0) : 0; }
+      else if (type === 'item_gain') {
+        r.events!++;
+        if (e?.kind === 'item_gain') {
+          for (const it of e.items) {
+            if (it.name.trim().toLowerCase() === 'coins') r.coins = (r.coins ?? 0) + it.count;
+            else {
+              r.items += it.count;
+              if (it.count > 0) distinctNames.add(it.name);
+            }
+          }
+        }
+      }
       else if (type === 'death') { r.events!++; r.deaths++; }
       else if (type === 'instruction_done') { r.events!++; r.instructions++; }
     }
+    r.distinctItems = distinctNames.size;
     if (this.o.xpGainedSince) {
       try {
         const xp = this.o.xpGainedSince(now - DAY);
@@ -285,14 +370,14 @@ export class MainPosts {
     return r;
   }
 
-  /** Posts the recap, or nothing on a day with no events. */
+  /** Posts the recap, or nothing on a day with no events. Exempt from the hourly event burst cap. */
   postRecap(): Promise<boolean> {
     const recap = this.recap();
     if (recap.events === 0) {
       this.o.log('posts: no events in the last 24 hours, recap skipped');
       return Promise.resolve(false);
     }
-    return this.post(recapText(recap), { kind: 'recap', recap }, () => this.chart());
+    return this.post(recapText(recap), { kind: 'recap', recap }, () => this.chart(), true);
   }
 
   private async chart(): Promise<Uint8Array | null> {
@@ -302,14 +387,20 @@ export class MainPosts {
     return data ? this.o.drawChart(data) : null;
   }
 
-  private async post(text: string, subject?: CardSubject, more?: () => Promise<Uint8Array | null>): Promise<boolean> {
+  private async post(
+    text: string,
+    subject?: CardSubject,
+    more?: () => Promise<Uint8Array | Uint8Array[] | null>,
+    exemptCap = false,
+  ): Promise<boolean> {
     const now = this.o.timers.now();
-    this.sent = this.sent.filter((t) => t > now - HOUR);
-    if (this.sent.length >= this.maxPerHour) {
+    this.sent = this.sent.filter((s) => s.at > now - HOUR);
+    if (!exemptCap && this.sent.length >= this.maxPerHour) {
       this.o.log(`posts: hourly cap of ${this.maxPerHour} reached, post dropped`);
       return false;
     }
-    this.sent.push(now);
+    const slot = exemptCap ? null : { at: now };
+    if (slot) this.sent.push(slot);
     try {
       let png: Uint8Array | null = null;
       if (subject && this.o.draw) {
@@ -318,14 +409,21 @@ export class MainPosts {
           return null;
         });
       }
-      const extra = more ? await more().catch((err) => {
+      const rawExtra = more ? await more().catch((err) => {
         this.o.log(`posts: extra picture not drawn: ${errText(err)}`);
         return null;
       }) : null;
-      const safe = sanitizeDiscordText(text, this.o.secrets, this.o.names ?? []);
-      await this.o.channel.send(safe, png ?? undefined, { ...(extra ? { extra: [extra] } : {}), silent: this.o.silent ?? false });
+      const extra = Array.isArray(rawExtra) ? rawExtra : rawExtra ? [rawExtra] : [];
+      const names = this.o.names ?? [];
+      const embedNames = this.o.embedNames ?? names.length > 0;
+      const safe = sanitizeDiscordText(text, this.o.secrets, names, 'my character', undefined, embedNames);
+      await this.o.channel.send(safe, png ?? undefined, { ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? false });
       return true;
     } catch (err) {
+      if (slot) {
+        const i = this.sent.indexOf(slot);
+        if (i >= 0) this.sent.splice(i, 1);
+      }
       this.o.log(`posts: send failed: ${errText(err)}`);
       return false;
     }

@@ -69,4 +69,18 @@ describe('xpChartData', () => {
     expect(d.series[0]!.values.every(v => Number.isInteger(v) && v >= 0 && v <= 200_000_000)).toBe(true);
     expect(validateCardData('xp_chart', d)).toEqual(d);
   });
+
+  test('ignores uninitialized skill entries (level < 1) and matches across many samples', () => {
+    const samples = [
+      { time: NOW - 3 * H, skills: { Attack: { level: 0, xp: 0 }, Mining: { level: 1, xp: 0 } } },
+      { time: NOW - 2 * H, skills: { Attack: { level: 50, xp: 101_333 }, Mining: { level: 1, xp: 100 } } },
+      { time: NOW - H, skills: { Attack: { level: 50, xp: 101_833 }, Mining: { level: 2, xp: 200 } } },
+      { time: NOW, skills: { Attack: { level: 0, xp: 0 }, Mining: { level: 2, xp: 250 } } },
+    ];
+    const d = xpChartData(samples, NOW, 4)!;
+    // Attack started at 101_333 (level 0 entry at -3h ignored, trailing level 0 at NOW ignored) -> +500 XP; Mining -> +250 XP.
+    expect(d.series.map((x) => x.name)).toEqual(['Total', 'Attack', 'Mining']);
+    expect(d.series[1]!.values.reduce((a, b) => a + b, 0)).toBe(500);
+    expect(d.series[2]!.values.reduce((a, b) => a + b, 0)).toBe(250);
+  });
 });

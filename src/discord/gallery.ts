@@ -14,6 +14,8 @@ export interface GalleryOptions {
   secrets: string[];
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
+  /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
+  embedNames?: boolean;
   timers: Timers;
   log: Logger;
   /** The newest game frame as a PNG, or null. */
@@ -65,10 +67,14 @@ export class Gallery {
       this.thread ??= this.o.host.findThread(name).then(t => t ?? this.o.host.createThread(name));
       pendingThread = this.thread;
       const thread = await pendingThread;
-      const text = sanitizeDiscordText(logLine(e), this.o.secrets, this.o.names ?? []);
+      const names = this.o.names ?? [];
+      const embedNames = this.o.embedNames ?? names.length > 0;
+      const text = sanitizeDiscordText(logLine(e), this.o.secrets, names, 'my character', undefined, embedNames);
       await thread.send(text, { png, silent: this.o.silent ?? true });
       return true;
     } catch (err) {
+      const i = this.sent.indexOf(slot);
+      if (i >= 0) this.sent.splice(i, 1);
       if (pendingThread && this.thread === pendingThread) this.thread = null;
       this.o.log(`gallery: send failed: ${errText(err)}`);
       return false;

@@ -7,11 +7,13 @@ export function isThumbsUp(emoji: string | null | undefined): boolean {
   return typeof emoji === 'string' && /^\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?️?$/u.test(emoji);
 }
 
-/** The waiting ids in order, with `id` one place earlier. Unchanged when `id` is first or absent. */
-export function moveUpOne(order: readonly number[], id: number): number[] {
+/** The waiting ids in order, with `id` one place earlier. Unchanged when `id` is first, absent, or blocked by an immovable item. */
+export function moveUpOne(order: readonly number[], id: number, isMovable?: (id: number) => boolean): number[] {
   const out = [...order];
   const i = out.indexOf(id);
-  if (i > 0) [out[i - 1], out[i]] = [out[i]!, out[i - 1]!];
+  if (i > 0 && (!isMovable || (isMovable(id) && isMovable(out[i - 1]!)))) {
+    [out[i - 1], out[i]] = [out[i]!, out[i - 1]!];
+  }
   return out;
 }
 
@@ -32,13 +34,34 @@ export interface QueueVotesOptions {
   waitingOrder(): number[];
   /** Stores the new order of the waiting requests. */
   setOrder(ids: number[]): void;
+  /** Optional predicate returning false for priority non-instruction wakes that cannot be demoted or voted. */
+  isMovable?: (id: number) => boolean;
+  /** Optional lookup returning the Discord user id of the requester, to block self-votes. */
+  requesterId?: (id: number) => string | undefined;
+  /** Clock used by the per-user reaction rate limit. Defaults to Date.now. */
+  now?: () => number;
+  /** Max reactions allowed per user within rateLimitWindowMs before mayTalk is skipped. Default 5. */
+  rateLimitMax?: number;
+  /** Sliding window in ms for per-user reaction rate limiting. Default 10_000. */
+  rateLimitWindowMs?: number;
   log: Logger;
 }
 
+const DEFAULT_RATE_MAX = 5;
+const DEFAULT_RATE_WINDOW_MS = 10_000;
+
 export class QueueVotes {
   private votes = new Map<number, Set<string>>();
+  private userHits = new Map<string, number[]>();
+  private readonly now: () => number;
+  private readonly rateMax: number;
+  private readonly rateWindowMs: number;
 
-  constructor(private readonly o: QueueVotesOptions) {}
+  constructor(private readonly o: QueueVotesOptions) {
+    this.now = o.now ?? Date.now;
+    this.rateMax = o.rateLimitMax ?? DEFAULT_RATE_MAX;
+    this.rateWindowMs = o.rateLimitWindowMs ?? DEFAULT_RATE_WINDOW_MS;
+  }
 
   /** Returns true when the request moved up. */
   async onReaction(r: ReactionInput): Promise<boolean> {
@@ -46,11 +69,15 @@ export class QueueVotes {
     try {
       const id = this.o.requestFor(r.messageId);
       if (id === null) return false;
+      if (this.o.isMovable && !this.o.isMovable(id)) return false;
+      if (this.o.requesterId && this.o.requesterId(id) === r.userId) return false;
       const order = this.o.waitingOrder();
       this.forgetGone(order);
-      if (!order.includes(id)) return false;
+      const preview = moveUpOne(order, id, this.o.isMovable);
+      if (preview.every((x, i) => x === order[i])) return false;
       const seen = this.votes.get(id) ?? new Set<string>();
       if (seen.has(r.userId)) return false;
+      if (!this.allowReaction(r.userId)) return false;
       // Reserve the vote before the await, so that two quick reactions of one member count once.
       seen.add(r.userId);
       this.votes.set(id, seen);
@@ -60,7 +87,7 @@ export class QueueVotes {
         if (!ok) return false;
         // Read the order again: it can change while mayTalk waits.
         const now = this.o.waitingOrder();
-        const next = moveUpOne(now, id);
+        const next = moveUpOne(now, id, this.o.isMovable);
         if (next.every((x, i) => x === now[i])) return false;
         this.o.setOrder(next);
         applied = true;
@@ -72,6 +99,33 @@ export class QueueVotes {
       this.o.log(`queue vote failed: ${errText(err)}`);
       return false;
     }
+  }
+
+  /**
+   * Reaction removals are intentionally ignored: demoting on un-react would reorder other voters'
+   * requests, and refunding a used vote would let one user toggle a reaction to boost an item repeatedly.
+   */
+  onReactionRemove(_r: ReactionInput): boolean {
+    return false;
+  }
+
+  private allowReaction(userId: string): boolean {
+    if (this.rateMax <= 0 || this.rateWindowMs <= 0) return true;
+    const now = this.now();
+    const cutoff = now - this.rateWindowMs;
+    const recent = (this.userHits.get(userId) ?? []).filter((t) => t > cutoff);
+    if (recent.length >= this.rateMax) {
+      this.userHits.set(userId, recent);
+      return false;
+    }
+    recent.push(now);
+    this.userHits.set(userId, recent);
+    if (this.userHits.size > 500) {
+      for (const [k, ts] of this.userHits) {
+        if (ts.every((t) => t <= cutoff)) this.userHits.delete(k);
+      }
+    }
+    return true;
   }
 
   private forgetGone(order: number[]): void {

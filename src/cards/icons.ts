@@ -42,6 +42,8 @@ export interface IconCacheOptions {
   iconHost?: string;
   fetch?: FetchLike;
   timeoutMs?: number;
+  /** Default total time budget for getMany() across all waves. Default 10_000 ms. */
+  budgetMs?: number;
   maxEntries?: number;
   maxBytes?: number;
   // A failed id is not asked for again until this time passes.
@@ -70,6 +72,7 @@ export class IconCache {
   private readonly origin: string | null;
   private readonly fetchFn: FetchLike;
   private readonly timeoutMs: number;
+  private readonly defaultBudgetMs: number;
   private readonly maxEntries: number;
   private readonly maxBytes: number;
   private readonly retryAfterMs: number;
@@ -82,6 +85,7 @@ export class IconCache {
     this.origin = opts.iconHost ? iconOrigin(opts.iconHost) : null;
     this.fetchFn = opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
     this.timeoutMs = opts.timeoutMs ?? 3_000;
+    this.defaultBudgetMs = opts.budgetMs ?? 10_000;
     this.maxEntries = opts.maxEntries ?? 512;
     this.maxBytes = opts.maxBytes ?? 64 * 1024;
     this.retryAfterMs = opts.retryAfterMs ?? 60_000;
@@ -94,6 +98,10 @@ export class IconCache {
 
   // A data: URL of the PNG, or null when there is no icon host or the fetch failed.
   async get(id: number): Promise<string | null> {
+    return this.getWithBudget(id, this.timeoutMs, true);
+  }
+
+  private async getWithBudget(id: number, maxWaitMs: number, poisonOnAbort: boolean): Promise<string | null> {
     if (!this.origin) return null;
     const hit = this.hits.get(id);
     if (hit !== undefined) {
@@ -106,31 +114,76 @@ export class IconCache {
     if (failed !== undefined && this.now() - failed < this.retryAfterMs) return null;
     let p = this.inflight.get(id);
     if (!p) {
-      p = this.load(id).finally(() => this.inflight.delete(id));
+      const effectiveTimeout = Math.max(1, Math.min(this.timeoutMs, maxWaitMs));
+      p = this.load(id, effectiveTimeout, poisonOnAbort).finally(() => this.inflight.delete(id));
       this.inflight.set(id, p);
+      return p;
     }
-    return p;
+    if (maxWaitMs >= this.timeoutMs) return p;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), Math.max(1, maxWaitMs));
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
-  async getMany(ids: readonly number[]): Promise<Record<string, string>> {
+  async getMany(ids: readonly number[], opts?: { budgetMs?: number }): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
-    const CONCURRENCY = 8;
-    let idx = 0;
-    const worker = async () => {
-      while (idx < ids.length) {
-        const id = ids[idx++]!;
-        const v = await this.get(id);
-        if (v) out[String(id)] = v;
+    if (!this.origin || ids.length === 0) return out;
+    const toFetch: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const hit = this.hits.get(id);
+      if (hit !== undefined) {
+        this.hits.delete(id);
+        this.hits.set(id, hit);
+        out[String(id)] = hit;
+        continue;
       }
-    };
-    const workers = Math.min(CONCURRENCY, ids.length);
-    await Promise.all(Array.from({ length: workers }, () => worker()));
+      const failed = this.failedAt.get(id);
+      if (failed !== undefined && this.now() - failed < this.retryAfterMs) continue;
+      toFetch.push(id);
+    }
+
+    const budgetMs = opts?.budgetMs ?? this.defaultBudgetMs;
+    const startedAt = this.now();
+    const CONCURRENCY = 8;
+    for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
+      const elapsed = this.now() - startedAt;
+      if (elapsed >= budgetMs) break;
+      const remaining = Math.max(1, budgetMs - elapsed);
+      const wave = toFetch.slice(i, i + CONCURRENCY);
+      const poisonOnAbort = remaining >= this.timeoutMs;
+      const results = await Promise.all(wave.map((id) => this.getWithBudget(id, remaining, poisonOnAbort)));
+      let okCount = 0;
+      for (let j = 0; j < wave.length; j++) {
+        const v = results[j];
+        if (v) {
+          out[String(wave[j]!)] = v;
+          okCount++;
+        }
+      }
+      // Short-circuit remaining waves if a full wave of uncached fetches produced zero icons.
+      if (wave.length >= CONCURRENCY && okCount === 0) break;
+    }
     return out;
   }
 
-  private async load(id: number): Promise<string | null> {
+  private async load(id: number, timeoutMs: number, poisonOnAbort: boolean): Promise<string | null> {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
     try {
       const res = await this.fetchFn(itemIconUrl(this.origin!, id), { signal: ctrl.signal, redirect: 'error' });
       if (!res.ok) {
@@ -158,6 +211,7 @@ export class IconCache {
       while (this.hits.size > this.maxEntries) this.hits.delete(this.hits.keys().next().value!);
       return url;
     } catch {
+      if (timedOut && !poisonOnAbort) return null;
       return this.fail(id);
     } finally {
       clearTimeout(timer);

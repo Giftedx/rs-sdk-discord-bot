@@ -125,9 +125,35 @@ describe('compactState', () => {
     const s = {
       inGame: true,
       player: { hp: 7, maxHp: 10, worldX: 1, worldZ: 2, level: 0, combat: { inCombat: false }, lastDeathTick: 900 },
-      skills: [], inventory: [], equipment: [{ slot: 3, id: 5, name: 'Bronze sword', count: 1 }],
+      skills: [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }],
+      inventory: [],
+      equipment: [{ slot: 3, id: 5, name: 'Bronze sword', count: 1 }],
     } as unknown as BotWorldState;
     expect(compactState(s)).toMatchObject({ equipment: { 'Bronze sword': 1 }, deathTick: 900 });
+  });
+
+  test('rejects uninitialized snapshots (maxHp <= 0, empty skills, or real skill level < 1)', () => {
+    const baseSkill = [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }];
+    expect(compactState({
+      inGame: true,
+      player: { hp: 0, maxHp: 0, worldX: 0, worldZ: 0, level: 0 },
+      skills: baseSkill,
+    } as unknown as BotWorldState)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 0, worldZ: 0, level: 0 },
+      skills: [],
+    } as unknown as BotWorldState)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 0, worldZ: 0, level: 0 },
+      skills: [{ name: 'Stat18', level: 1, baseLevel: 1, experience: 0 }],
+    } as unknown as BotWorldState)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 0, worldZ: 0, level: 0 },
+      skills: [{ name: 'Attack', level: 0, baseLevel: 0, experience: 0 }],
+    } as unknown as BotWorldState)).toBeNull();
   });
 });
 
@@ -184,6 +210,7 @@ describe('death details', () => {
     const s = compactState({
       inGame: true,
       player: { hp: 10, maxHp: 10, worldX: 3200, worldZ: 3200, level: 0 },
+      skills: [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }],
     } as unknown as BotWorldState);
     expect(s).not.toBeNull();
     expect(s!.inCombat).toBe(false);
@@ -196,7 +223,29 @@ describe('death details', () => {
     const uninit = snap({ skills: { Attack: { level: 0, xp: 0 }, Woodcutting: { level: 0, xp: 0 } } });
     const loaded = snap({ skills: { Attack: { level: 15, xp: 2400 }, Woodcutting: { level: 10, xp: 1200 } } });
     expect(diffStates(uninit, loaded)).toEqual([]);
+    expect(diffStates(snap({ hp: 10, maxHp: 10 }), snap({ hp: 0, maxHp: 0 }))).toEqual([]);
     expect(diffStates(snap({ hp: 8, plane: 0, inCombat: false }), snap({ hp: 10, plane: 2 }))).toEqual([]);
     expect(diffStates(snap({ hp: 8, plane: 0, inCombat: true }), snap({ hp: 10, plane: 2 }))).toEqual([{ kind: 'death' }]);
+  });
+
+  test('guessKiller bounds combatEvents to 30 ticks and resolves other_player via nearbyPlayers', () => {
+    const base = {
+      tick: 100,
+      player: { combat: { inCombat: false, targetIndex: -1, targetType: 'none', lastDamageTick: -1 } },
+      nearbyNpcs: [{ index: 3, name: 'Goblin' }],
+      nearbyPlayers: [{ index: 5, name: 'PKer99' }],
+    };
+    const npcHit = (tick: number, sourceIndex: number) => ({
+      tick, type: 'damage_taken', damage: 1, sourceType: 'npc', sourceIndex, targetType: 'player', targetIndex: 0,
+    });
+    const playerHit = (tick: number, sourceIndex: number) => ({
+      tick, type: 'damage_taken', damage: 5, sourceType: 'other_player', sourceIndex, targetType: 'player', targetIndex: 0,
+    });
+    // Stale event (> 30 ticks old) is ignored.
+    expect(guessKiller({ ...base, combatEvents: [npcHit(69, 3)] } as unknown as BotWorldState)).toBeUndefined();
+    // Recent event (<= 30 ticks old) matches.
+    expect(guessKiller({ ...base, combatEvents: [npcHit(70, 3)] } as unknown as BotWorldState)).toBe('Goblin');
+    // Newer other_player hit resolves via nearbyPlayers.
+    expect(guessKiller({ ...base, combatEvents: [npcHit(80, 3), playerHit(95, 5)] } as unknown as BotWorldState)).toBe('PKer99');
   });
 });

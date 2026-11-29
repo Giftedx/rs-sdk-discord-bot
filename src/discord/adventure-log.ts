@@ -2,10 +2,12 @@
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
 import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
+import { cardIsGone } from './status-card';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const LOG_THREAD_NAME = 'adventure-log';
 export const LOG_BATCH_MS = 10_000;
+export const LOG_BACKOFF_MS: readonly number[] = [10_000, 30_000, 60_000, 300_000, 900_000];
 export const LOG_MAX_QUEUE = 500;
 export const LOG_APPEND_MS = 120_000;
 export const LOG_APPEND_MAX = 1_900;
@@ -38,6 +40,8 @@ export interface AdventureLogOptions {
   secrets: string[];
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
+  /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
+  embedNames?: boolean;
   timers: Timers;
   log: Logger;
   name?: string;
@@ -57,7 +61,7 @@ function list(items: { name: string; count: number }[]): string {
 
 /**
  * The adventure log line of an event, in the first person.
- * requester is the display name of the member whose request ended; it is cut to 40 characters.
+ * requester is the display name of the member whose request ended; it is cut to 40 code points.
  */
 export function logLine(e: GameEvent, requester?: string): string {
   switch (e.kind) {
@@ -73,7 +77,8 @@ export function logLine(e: GameEvent, requester?: string): string {
     case 'item_gain':
       return `I got ${list(e.items)}.`;
     case 'instruction_done': {
-      const who = requester?.replace(/\s+/g, ' ').trim().slice(0, NAME_MAX);
+      const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
+      const who = whoRaw ? Array.from(whoRaw).slice(0, NAME_MAX).join('') : undefined;
       return `I finished a request${who ? ` for ${who}` : ''} (${e.outcome}): ${e.instruction}`;
     }
   }
@@ -86,6 +91,7 @@ export class AdventureLog {
   private lastSent = Number.NEGATIVE_INFINITY;
   private last: { id: string; content: string; at: number } | null = null;
   private dropped = 0;
+  private failures = 0;
   private sending = false;
   private inflight: Promise<boolean> | null = null;
   private warned = false;
@@ -143,7 +149,12 @@ export class AdventureLog {
 
   add(line: string): void {
     if (this.stopped) return;
-    const clean = sanitizeDiscordText(line.replace(/\s*\n\s*/g, ' '), this.o.secrets, this.o.names ?? [], 'my character', LINE_MAX);
+    const names = this.o.names ?? [];
+    const embedNames = this.o.embedNames ?? names.length > 0;
+    const cleanText = sanitizeDiscordText(line, this.o.secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
+    const flat = cleanText.toWellFormed().replace(/\s*\n\s*/g, ' ');
+    const cps = Array.from(flat);
+    const clean = cps.length > LINE_MAX ? `${cps.slice(0, LINE_MAX - 1).join('')}…` : flat;
     this.queue.push(clean);
     if (this.queue.length > this.maxQueue) {
       this.dropped += this.queue.length - this.maxQueue;
@@ -164,7 +175,10 @@ export class AdventureLog {
 
   private schedule(): void {
     if (this.stopped || this.timer !== null || this.sending || this.queue.length === 0) return;
-    const wait = Math.max(0, this.lastSent + this.batchMs - this.o.timers.now());
+    const backoff = this.failures > 0
+      ? Math.max(this.batchMs, LOG_BACKOFF_MS[Math.min(this.failures - 1, LOG_BACKOFF_MS.length - 1)]!)
+      : this.batchMs;
+    const wait = Math.max(0, this.lastSent + backoff - this.o.timers.now());
     this.timer = this.o.timers.setTimeout(() => {
       this.timer = null;
       void this.flush();
@@ -182,7 +196,8 @@ export class AdventureLog {
     let run!: Promise<boolean>;
     run = (async (): Promise<boolean> => {
       const now = this.o.timers.now();
-      const head = this.dropped > 0 ? [`(${this.dropped} older lines were dropped)`] : [];
+      const reportedDrops = this.dropped;
+      const head = reportedDrops > 0 ? [`(${reportedDrops} older lines were dropped)`] : [];
       const headSize = head.reduce((n, l) => n + l.length, 0);
       const last = this.last;
       const append = last !== null && this.appendMs > 0 && now - last.at < this.appendMs
@@ -200,16 +215,25 @@ export class AdventureLog {
         this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));
         if (append && this.thread.edit) {
           const content = `${last!.content}\n${text}`;
-          await this.thread.edit(last!.id, content);
-          this.last = { id: last!.id, content, at: last!.at };
+          try {
+            await this.thread.edit(last!.id, content);
+            this.last = { id: last!.id, content, at: last!.at };
+          } catch (err) {
+            if (!cardIsGone(err)) throw err;
+            this.last = null;
+            const id = await this.thread.send(text, { silent: this.o.silent ?? true });
+            this.last = typeof id === 'string' ? { id, content: text, at: now } : null;
+          }
         } else {
           const id = await this.thread.send(text, { silent: this.o.silent ?? true });
           this.last = typeof id === 'string' && this.thread.edit ? { id, content: text, at: now } : null;
         }
-        this.dropped = 0;
+        this.dropped = Math.max(0, this.dropped - reportedDrops);
+        this.failures = 0;
         this.warned = false;
         return true;
       } catch (err) {
+        this.failures++;
         this.queue.unshift(...batch);
         this.thread = null;
         this.last = null;
@@ -217,7 +241,7 @@ export class AdventureLog {
         this.warned = true;
         return false;
       } finally {
-        // A failed send also waits one interval, so a broken thread does not cause a fast retry loop.
+        // A failed send waits for the backoff interval, so a broken thread does not cause a fast retry loop.
         this.lastSent = this.o.timers.now();
         this.sending = false;
         if (this.inflight === run) this.inflight = null;

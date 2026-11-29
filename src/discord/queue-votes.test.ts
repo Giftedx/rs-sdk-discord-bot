@@ -101,4 +101,66 @@ describe('QueueVotes', () => {
     expect(await s.v.onReaction(up('m10', 'u1'))).toBe(true);
     expect(s.order()).toEqual([10, 11, 12]);
   });
+
+  test('isMovable protects priority non-instruction wakes from demotion', async () => {
+    let order = [1, 10, 11];
+    const msgs: Record<string, number> = { m1: 1, m10: 10, m11: 11 };
+    let mayTalkCalls = 0;
+    const v = new QueueVotes({
+      requestFor: (m) => msgs[m] ?? null,
+      mayTalk: () => { mayTalkCalls++; return true; },
+      waitingOrder: () => order,
+      setOrder: (ids) => { order = ids; },
+      isMovable: (id) => id !== 1,
+      log: () => {},
+    });
+    // m10 sits right behind priority wake 1 -> cannot demote 1, skips mayTalk.
+    expect(await v.onReaction(up('m10', 'u1'))).toBe(false);
+    expect(order).toEqual([1, 10, 11]);
+    expect(mayTalkCalls).toBe(0);
+    // m11 sits behind movable 10 -> moves ahead of 10, not ahead of 1.
+    expect(await v.onReaction(up('m11', 'u1'))).toBe(true);
+    expect(order).toEqual([1, 11, 10]);
+    expect(await v.onReaction(up('m11', 'u2'))).toBe(false);
+    expect(order).toEqual([1, 11, 10]);
+    // Priority wake itself cannot be voted.
+    expect(await v.onReaction(up('m1', 'u1'))).toBe(false);
+  });
+
+  test('requesterId blocks self-votes and per-user rate limit throttles before mayTalk', async () => {
+    let now = 1_000;
+    let mayTalkCalls = 0;
+    let order = [10, 11, 12, 13];
+    const msgs: Record<string, number> = { m10: 10, m11: 11, m12: 12, m13: 13 };
+    const owners: Record<number, string> = { 11: 'owner1' };
+    const v = new QueueVotes({
+      requestFor: (m) => msgs[m] ?? null,
+      mayTalk: () => { mayTalkCalls++; return true; },
+      waitingOrder: () => order,
+      setOrder: (ids) => { order = ids; },
+      requesterId: (id) => owners[id],
+      now: () => now,
+      rateLimitMax: 2,
+      rateLimitWindowMs: 5_000,
+      log: () => {},
+    });
+    // Self-vote blocked before mayTalk and before rate limit.
+    expect(await v.onReaction(up('m11', 'owner1'))).toBe(false);
+    expect(mayTalkCalls).toBe(0);
+
+    // u1 uses 2 reactions within 5s -> allowed; 3rd is rate-limited before mayTalk.
+    expect(await v.onReaction(up('m11', 'u1'))).toBe(true);
+    expect(await v.onReaction(up('m12', 'u1'))).toBe(true);
+    expect(mayTalkCalls).toBe(2);
+    expect(await v.onReaction(up('m13', 'u1'))).toBe(false);
+    expect(mayTalkCalls).toBe(2);
+
+    // After window passes, u1 can react again.
+    now += 5_001;
+    expect(await v.onReaction(up('m13', 'u1'))).toBe(true);
+    expect(mayTalkCalls).toBe(3);
+
+    // Reaction remove never refunds votes or demotes.
+    expect(v.onReactionRemove(up('m13', 'u1'))).toBe(false);
+  });
 });

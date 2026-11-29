@@ -34,14 +34,20 @@ export const isRealSkill = (name: string): boolean => !/^stat\d+$/i.test(name.tr
 
 export function compactState(s: BotWorldState): CompactState | null {
   if (!s.inGame || !s.player) return null;
+  const p = s.player;
+  if (!Number.isFinite(p.maxHp) || p.maxHp <= 0) return null;
   const skills: CompactState['skills'] = {};
   // baseLevel is the real level; level can be boosted or drained.
-  for (const k of s.skills ?? []) if (isRealSkill(k.name)) skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  for (const k of s.skills ?? []) {
+    if (!isRealSkill(k.name)) continue;
+    if (!Number.isFinite(k.baseLevel) || k.baseLevel < 1 || !Number.isFinite(k.experience)) return null;
+    skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  }
+  if (Object.keys(skills).length === 0) return null;
   const inventory: Record<string, number> = {};
   for (const it of s.inventory ?? []) inventory[it.name] = (inventory[it.name] ?? 0) + it.count;
   const equipment: Record<string, number> = {};
   for (const it of s.equipment ?? []) equipment[it.name] = (equipment[it.name] ?? 0) + it.count;
-  const p = s.player;
   const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, plane: p.level, skills, inventory, inCombat: !!p.combat?.inCombat, equipment };
   if (p.lastDeathTick !== undefined) out.deathTick = p.lastDeathTick;
   return out;
@@ -83,7 +89,7 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
   } else {
   const horizontalJump = Math.max(Math.abs(next.x - prev.x), Math.abs(next.z - prev.z)) >= DEATH_JUMP_TILES;
   const jump = horizontalJump || (next.plane !== prev.plane && prev.inCombat);
-  const diedNow = next.hp === 0 && prev.hp > 0;
+  const diedNow = next.hp === 0 && prev.hp > 0 && next.maxHp > 0;
   // prev.hp === 0 means the death was already reported on the snapshot before.
   const respawned = prev.hp > 0 && prev.hp < prev.maxHp && next.hp === next.maxHp && next.maxHp > 0 && jump;
   if (diedNow || respawned) out.push({ kind: 'death' });
@@ -148,11 +154,22 @@ export function lostItems(before: Record<string, number>, after: Record<string, 
  */
 export function guessKiller(s: BotWorldState): string | undefined {
   const npcName = (index: number) => (s.nearbyNpcs ?? []).find((n) => n.index === index)?.name;
-  const hits = (s.combatEvents ?? []).filter((e) => e.type === 'damage_taken' && e.sourceType === 'npc').sort((a, b) => b.tick - a.tick);
+  const playerName = (index: number) => (s.nearbyPlayers ?? []).find((p) => p.index === index)?.name;
+  const hasTick = typeof s.tick === 'number' && Number.isFinite(s.tick);
+  const hits = (s.combatEvents ?? [])
+    .filter((e) =>
+      e.type === 'damage_taken'
+      && (e.sourceType === 'npc' || e.sourceType === 'other_player')
+      && (!hasTick || s.tick - e.tick <= 30),
+    )
+    .sort((a, b) => b.tick - a.tick);
   for (const h of hits) {
-    const name = npcName(h.sourceIndex);
+    const name = h.sourceType === 'other_player' ? playerName(h.sourceIndex) : npcName(h.sourceIndex);
     if (name) return name;
   }
   const c = s.player?.combat;
-  return c && c.targetType === 'npc' && c.targetIndex >= 0 ? npcName(c.targetIndex) : undefined;
+  if (!c || c.targetIndex < 0) return undefined;
+  if (c.targetType === 'npc') return npcName(c.targetIndex);
+  if (c.targetType === 'player') return playerName(c.targetIndex);
+  return undefined;
 }

@@ -4,6 +4,7 @@ import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
 export const STATUS_ID = 'status';
+export const MAX_CARD_BUTTONS = 5;
 export const CARD_INTERVAL_MS = 15_000;
 export const XP_RATE_WINDOW_MS = 15 * 60_000;
 const MIN_RATE_SPAN_MS = 60_000;
@@ -12,6 +13,17 @@ const MIN_RATE_SPAN_MS = 60_000;
 export interface SkillSample {
   time: number;
   skills: Record<string, { level: number; xp: number }>;
+}
+
+export interface CardButton {
+  id: string;
+  label: string;
+  danger?: boolean;
+  url?: string;
+}
+
+export interface CardEditOptions {
+  keepAttachment?: boolean;
 }
 
 export interface CardView {
@@ -33,20 +45,30 @@ export interface CardView {
   lastEvent?: string;
   /** The name of the running script. */
   script?: string;
+  /** Short previews of queued requests. */
+  queuePreview?: string[];
+  /** Epoch ms when the current instruction started (rendered with Discord <t:unix:R>). */
+  startedAt?: number;
+  /** Epoch ms of the last event (rendered with Discord <t:unix:R>). */
+  lastEventAt?: number;
+  /** Epoch ms of this card update (rendered with Discord <t:unix:R>). */
+  updatedAt?: number;
+  /** Optional extra buttons (thread links / inspection buttons), up to 5 total including Status. */
+  buttons?: CardButton[];
 }
 
 export interface CardMessage {
   content: string;
   frame?: Uint8Array;
   /** A button with url is a link button and sends no interaction. */
-  buttons: { id: string; label: string; danger?: boolean; url?: string }[];
+  buttons: CardButton[];
 }
 
 /** The part of a Discord channel the card needs. fetchPinned returns only the messages of this bot. */
 export interface CardChannel {
   fetchPinned(): Promise<{ id: string; content: string }[]>;
   send(msg: CardMessage): Promise<string>;
-  edit(id: string, msg: CardMessage): Promise<void>;
+  edit(id: string, msg: CardMessage, opts?: CardEditOptions): Promise<void>;
   pin(id: string): Promise<void>;
 }
 
@@ -56,44 +78,70 @@ export interface StatusCardOptions {
   secrets: string[];
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
+  /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
+  embedNames?: boolean;
   timers: Timers;
   log: Logger;
   intervalMs?: number;
 }
 
+const validSkillEntry = (k: { level: number; xp: number } | undefined): k is { level: number; xp: number } =>
+  k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1 && typeof k.xp === 'number' && Number.isFinite(k.xp);
+
 /** The skill with the most XP gained in the last 15 minutes of samples, and its XP per hour. */
 export function currentSkill(samples: SkillSample[], windowMs = XP_RATE_WINDOW_MS): { name: string; level: number; xpPerHour: number } | null {
-  if (samples.length < 2) return null;
-  const sorted = [...samples].sort((a, b) => a.time - b.time);
+  const sorted = samples.filter((s) => Number.isFinite(s.time)).sort((a, b) => a.time - b.time);
+  if (sorted.length < 2) return null;
   const last = sorted.at(-1)!;
-  const first = sorted.find((s) => s.time >= last.time - windowMs)!;
+  const startIdx = sorted.findIndex((s) => s.time >= last.time - windowMs);
+  if (startIdx < 0) return null;
+  const first = sorted[startIdx]!;
   const span = last.time - first.time;
   if (span < MIN_RATE_SPAN_MS) return null;
   let best: { name: string; level: number; gain: number } | null = null;
   for (const [name, k] of Object.entries(last.skills)) {
-    const gain = k.xp - (first.skills[name]?.xp ?? k.xp);
+    if (!validSkillEntry(k)) continue;
+    let baseXp: number | undefined;
+    for (let i = startIdx; i < sorted.length; i++) {
+      const entry = sorted[i]!.skills[name];
+      if (validSkillEntry(entry)) {
+        baseXp = entry.xp;
+        break;
+      }
+    }
+    const gain = k.xp - (baseXp ?? k.xp);
     if (gain > 0 && (!best || gain > best.gain)) best = { name, level: k.level, gain };
   }
   return best ? { name: best.name, level: best.level, xpPerHour: Math.round((best.gain * 3_600_000) / span) } : null;
 }
 
-export function renderCard(v: CardView, secrets: string[], names: string[] = []): CardMessage {
+const tsRel = (ms: number | undefined): string | null =>
+  typeof ms === 'number' && Number.isFinite(ms) ? `<t:${Math.floor(ms / 1000)}:R>` : null;
+
+export function renderCard(
+  v: CardView,
+  secrets: string[],
+  names: string[] = [],
+  embedNames = names.length > 0,
+): CardMessage {
   const hp = v.hp ? `${v.hp.hp}/${v.hp.maxHp}` : '?';
-  // A long goal or step must not push the queue, spend and warning lines off the card.
-  // Hide the secrets first, then cut: a cut through a secret would leave a part that no longer matches.
+  // Hide secrets first (before collapsing whitespace or stripping [*`]), then slice by code points.
   const cap = (s: string | null | undefined, n = 200) => {
     if (!s) return s ?? null;
-    const flat = s.replace(/\s+/g, ' ').replace(/[*`]/g, '');
-    const r = sanitizeDiscordText(flat, secrets, names, 'my character', Number.MAX_SAFE_INTEGER);
-    return r.length > n ? `${r.slice(0, n - 1)}…` : r;
+    const clean = sanitizeDiscordText(s, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
+    const flat = clean.replace(/\s+/g, ' ').replace(/[*`]/g, '');
+    const cps = Array.from(flat.toWellFormed());
+    return cps.length > n ? `${cps.slice(0, Math.max(0, n - 1)).join('')}…` : cps.join('');
   };
-  const lines = [`**Status** ${CARD_MARKER}`];
+  const updatedRel = tsRel(v.updatedAt);
+  const lines = [`**Status** ${CARD_MARKER}${updatedRel ? ` · ${updatedRel}` : ''}`];
   // The mode follows the work: the bot keeps a goal text also while it waits.
   if (v.running) {
     const step = cap(v.step) || 'working';
     const goal = cap(v.goal);
     const script = cap(v.script, 60);
-    lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${step}${script ? ` (script \`${script}\`)` : ''}`);
+    const startedRel = tsRel(v.startedAt);
+    lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${step}${script ? ` (script \`${script}\`)` : ''}${startedRel ? ` · started ${startedRel}` : ''}`);
   } else {
     lines.push('💤 Idle. Talk to me in this channel in plain words, for example "chop some trees" or "what are you doing?".');
   }
@@ -102,12 +150,29 @@ export function renderCard(v: CardView, secrets: string[], names: string[] = [])
   const skill = v.xpSamples ? currentSkill(v.xpSamples) : null;
   if (skill) stats.push(`⭐ ${skill.name} ${skill.level} (+${skill.xpPerHour.toLocaleString('en-US')} xp/h)`);
   lines.push(stats.join(' · '));
-  if (v.lastEvent) lines.push(`🕑 Last: ${cap(v.lastEvent, 200)}`);
+  if (v.lastEvent) {
+    const eventRel = tsRel(v.lastEventAt);
+    lines.push(`🕑 Last${eventRel ? ` (${eventRel})` : ''}: ${cap(v.lastEvent, 200)}`);
+  }
   lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`} · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month`);
+  const preview = (v.queuePreview ?? []).slice(0, 3).map((q) => cap(q, 50)).filter((q): q is string => Boolean(q));
+  if (preview.length > 0) lines.push(`↳ Next: ${preview.join(' · ')}`);
   if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
-  const buttons: CardMessage['buttons'] = [{ id: STATUS_ID, label: 'Status' }];
+
+  const buttons: CardButton[] = [{ id: STATUS_ID, label: 'Status' }];
+  for (const b of v.buttons ?? []) {
+    if (buttons.length >= MAX_CARD_BUTTONS) break;
+    const label = cap(b.label, 80);
+    if (!label) continue;
+    if (!b.url && b.id === STATUS_ID) {
+      buttons[0] = { id: STATUS_ID, label, ...(b.danger ? { danger: true } : {}) };
+      continue;
+    }
+    buttons.push(b.url ? { id: b.id, label, url: b.url } : { id: b.id, label, ...(b.danger ? { danger: true } : {}) });
+  }
+
   return {
-    content: sanitizeDiscordText(lines.join('\n'), secrets, names),
+    content: sanitizeDiscordText(lines.join('\n'), secrets, names, 'my character', undefined, embedNames),
     frame: v.frame,
     buttons,
   };
@@ -121,6 +186,9 @@ export class StatusCard {
   private lookupFailed = false;
   private stopped = false;
   private warned = new Set<string>();
+  private lastContent: string | null = null;
+  private lastButtonsKey: string | null = null;
+  private lastFrameRef: Uint8Array | undefined = undefined;
   private readonly intervalMs: number;
 
   constructor(private readonly o: StatusCardOptions) {
@@ -212,15 +280,30 @@ export class StatusCard {
 
   private async write(): Promise<void> {
     let msg: CardMessage;
+    const names = this.o.names ?? [];
+    const embedNames = this.o.embedNames ?? names.length > 0;
     try {
-      msg = renderCard(await this.o.view(), this.o.secrets, this.o.names ?? []);
+      msg = renderCard(await this.o.view(), this.o.secrets, names, embedNames);
     } catch (err) {
       this.warnOnce('view', `status card: cannot build the view: ${errText(err)}`);
       return;
     }
+    const buttonsKey = JSON.stringify(msg.buttons);
     if (this.id) {
+      if (
+        this.lastContent !== null
+        && msg.content === this.lastContent
+        && buttonsKey === this.lastButtonsKey
+        && msg.frame === this.lastFrameRef
+      ) {
+        return;
+      }
+      const keepAttachment = this.lastContent !== null && msg.frame === this.lastFrameRef;
       try {
-        await this.o.channel.edit(this.id, msg);
+        await this.o.channel.edit(this.id, msg, keepAttachment ? { keepAttachment: true } : undefined);
+        this.lastContent = msg.content;
+        this.lastButtonsKey = buttonsKey;
+        this.lastFrameRef = msg.frame;
         return;
       } catch (err) {
         // Only a deleted card gets a new one. Other errors (a 5xx, a reset, a timeout) keep the
@@ -231,10 +314,16 @@ export class StatusCard {
         }
         this.warnOnce('edit', `status card: the card is gone, sending a new card: ${errText(err)}`);
         this.id = null;
+        this.lastContent = null;
+        this.lastButtonsKey = null;
+        this.lastFrameRef = undefined;
       }
     }
     try {
       this.id = await this.o.channel.send(msg);
+      this.lastContent = msg.content;
+      this.lastButtonsKey = buttonsKey;
+      this.lastFrameRef = msg.frame;
     } catch (err) {
       this.warnOnce('send', `status card: send failed: ${errText(err)}`);
       return;
@@ -242,7 +331,12 @@ export class StatusCard {
     try {
       await this.o.channel.pin(this.id);
     } catch (err) {
-      this.warnOnce('pin', `status card: pin failed (missing permission?): ${errText(err)}`);
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 30003) {
+        this.warnOnce('pin-cap', `status card: pin failed (channel reached 50-pin cap, code 30003): ${errText(err)}`);
+      } else {
+        this.warnOnce('pin', `status card: pin failed (missing permission?): ${errText(err)}`);
+      }
     }
   }
 

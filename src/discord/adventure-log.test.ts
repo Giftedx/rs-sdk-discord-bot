@@ -89,6 +89,114 @@ describe('AdventureLog', () => {
     expect(host.messages).toEqual(['a']);
   });
 
+  test('exponential backoff (10s -> 30s -> 60s -> 5m -> 15m) and resets on success', async () => {
+    const attempts: number[] = [];
+    const timers = new FakeTimers(0);
+    const host: LogThreadHost = {
+      findThread: async () => ({
+        send: async () => {
+          attempts.push(timers.now());
+          if (attempts.length <= 5) throw new Error('503');
+          return 'ok';
+        },
+      }),
+      createThread: async () => { throw new Error('unused'); },
+    };
+    const log = new AdventureLog({ host, secrets: [], timers, log: () => {} });
+    log.add('hello');
+    await timers.advance(0); // t=0 (fail #1 -> wait 10s)
+    await timers.advance(10_000); // t=10s (fail #2 -> wait 30s)
+    await timers.advance(30_000); // t=40s (fail #3 -> wait 60s)
+    await timers.advance(60_000); // t=100s (fail #4 -> wait 300s)
+    await timers.advance(300_000); // t=400s (fail #5 -> wait 900s)
+    await timers.advance(899_999);
+    expect(attempts).toEqual([0, 10_000, 40_000, 100_000, 400_000]);
+    await timers.advance(1); // t=1300s (succeeds -> resets backoff)
+    expect(attempts).toEqual([0, 10_000, 40_000, 100_000, 400_000, 1_300_000]);
+    log.add('after reset');
+    await timers.advance(10_000);
+    expect(attempts).toEqual([0, 10_000, 40_000, 100_000, 400_000, 1_300_000, 1_310_000]);
+  });
+
+  test('cardIsGone on thread.edit falls back to thread.send without clearing thread or failing drain', async () => {
+    const sent: string[] = [];
+    let findCalls = 0;
+    let editShouldThrow = true;
+    const thread: LogThread = {
+      send: async (content) => {
+        sent.push(content);
+        return `m${sent.length}`;
+      },
+      edit: async () => {
+        if (editShouldThrow) {
+          editShouldThrow = false;
+          throw Object.assign(new Error('Unknown Message'), { code: 10008 });
+        }
+      },
+    };
+    const host: LogThreadHost = {
+      findThread: async () => { findCalls++; return thread; },
+      createThread: async () => thread,
+    };
+    const timers = new FakeTimers(0);
+    const log = new AdventureLog({ host, secrets: [], timers, log: () => {} });
+    log.add('first');
+    await timers.advance(0);
+    log.add('second');
+    await log.drain();
+    expect(sent).toEqual(['first', 'second']);
+    expect(findCalls).toBe(1);
+    expect(log.queued).toBe(0);
+  });
+
+  test('preserves drops accrued mid-send and sanitizes before collapsing newlines with code-point slice', async () => {
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((r) => { releaseSend = r; });
+    const sent: string[] = [];
+    const host: LogThreadHost = {
+      findThread: async () => ({
+        send: async (c) => {
+          if (sent.length === 0) await sendGate;
+          sent.push(c);
+          return `m${sent.length}`;
+        },
+      }),
+      createThread: async () => { throw new Error('unused'); },
+    };
+    const timers = new FakeTimers(0);
+    const log = new AdventureLog({
+      host,
+      secrets: ['tok\nen99'],
+      names: ['botname'],
+      timers,
+      log: () => {},
+      maxQueue: 2,
+    });
+    log.add('1');
+    log.add('2');
+    log.add('3'); // drops 1 -> dropped = 1
+    const flushing = log.flush();
+    // While send is in flight, add 3 more lines -> drops another line mid-send!
+    log.add('tok\nen99 botname_1');
+    log.add('5');
+    log.add('6');
+    releaseSend();
+    await flushing;
+    await timers.advance(10_000);
+    expect(sent[0]).toContain('(1 older lines were dropped)');
+    expect(sent[1]).toContain('(1 older lines were dropped)');
+    // Second batch also checks sanitization before newline collapse + embedded name redaction.
+    log.add('tok\nen99 botname_2');
+    await timers.advance(10_000);
+    expect(sent[2]).not.toContain('tok');
+    expect(sent[2]).not.toContain('en99');
+    expect(sent[2]).not.toContain('botname');
+
+    // Emoji requester in logLine is sliced cleanly without broken surrogates.
+    const emojiReq = logLine({ kind: 'instruction_done', instruction: 'chop', outcome: 'done' }, '😀'.repeat(50));
+    expect(emojiReq.isWellFormed()).toBe(true);
+  });
+
   test('drain stops after a single failed flush and addItems is ignored after stop', async () => {
     let findCalls = 0;
     const host = new FakeHost();

@@ -65,7 +65,7 @@ describe('MainPosts', () => {
     await timers.advance(2 * 3_600_000 - 1);
     expect(sent.some((s) => s.startsWith('Last 24 hours'))).toBe(false);
     await timers.advance(1);
-    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 7 items, 1 deaths, 1 instructions, spend $0.42.');
+    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 2 items (1 distinct), 5 coins, 1 deaths, 1 instructions, spend $0.42.');
     // The next day has no events, so no recap is posted.
     const n = sent.length;
     await timers.advance(24 * 3_600_000);
@@ -210,7 +210,7 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await posts.postRecap()).toBe(true);
     expect(since).toEqual([T0 - 86_400_000]);
-    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items, 1 deaths, 1 instructions. XP: Woodcutting +12,000, Attack +300.');
+    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items (1 distinct), 1 deaths, 1 instructions. XP: Woodcutting +12,000, Attack +300.');
     expect(posts.recap().xpBySkill).toEqual([{ skill: 'Woodcutting', xp: 12_000 }, { skill: 'Attack', xp: 300 }]);
   });
 
@@ -279,5 +279,85 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(calls[0]).toEqual({ png: new Uint8Array([1]), extra: [chart], silent: false });
     expect(await make(true, async () => { throw new Error('tab gone'); }).postRecap()).toBe(true);
     expect(calls[1]).toEqual({ png: new Uint8Array([1]), silent: true });
+  });
+
+  test('xpGains ignores uninitialized skill entries (level < 1 or non-finite xp)', () => {
+    expect(xpGains([
+      { time: 1, skills: { Attack: { level: 0, xp: 0 }, Mining: { level: 1, xp: 100 } } },
+      { time: 2, skills: { Attack: { level: 50, xp: 101_333 }, Mining: { level: 2, xp: 250 } } },
+      { time: 3, skills: { Attack: { level: 50, xp: 101_833 }, Mining: { level: 2, xp: Number.NaN } } },
+    ])).toEqual({ Attack: 500, Mining: 150 });
+  });
+
+  test('recap safely ignores malformed DB JSON event payloads and separates distinct items from coins', () => {
+    const timers = new FakeTimers(T0);
+    const posts = new MainPosts({
+      channel: { send: async () => {} },
+      secrets: [],
+      timers,
+      log: () => {},
+      eventsSince: () => [
+        { time: T0 - 500, type: 'item_gain', data: { kind: 'item_gain', items: 'not-an-array' } },
+        { time: T0 - 400, type: 'level_up', data: { kind: 'level_up', skill: 'Attack', from: 50, level: 10 } },
+        { time: T0 - 300, type: 'level_up', data: { kind: 'level_up', skill: 'Attack', from: Number.NaN, level: 2 } },
+        { time: T0 - 200, type: 'item_gain', data: { kind: 'item_gain', items: [{ name: 'Coins', count: 10_000 }, { name: 'Feather', count: 500 }, { name: 'Logs', count: 2 }] } },
+        { time: T0 - 100, type: 'item_gain', data: { kind: 'item_gain', items: [{ name: 'Logs', count: 1 }] } },
+      ],
+    });
+    const r = posts.recap();
+    expect(r.items).toBe(503);
+    expect(r.distinctItems).toBe(2);
+    expect(r.coins).toBe(10_000);
+    expect(r.levelUps).toBe(2);
+  });
+
+  test('refunds hourly cap slot on failed send and exempts postRecap from hourly event cap', async () => {
+    const timers = new FakeTimers(T0);
+    let fail = true;
+    const sent: string[] = [];
+    const posts = new MainPosts({
+      channel: {
+        send: async (c) => {
+          if (fail) throw new Error('503');
+          sent.push(c);
+        },
+      },
+      secrets: [],
+      timers,
+      log: () => {},
+      maxPerHour: 2,
+      mergeWindowSec: 0,
+    });
+    expect(await posts.onEvent({ kind: 'death' })).toBe(false);
+    expect(await posts.onEvent({ kind: 'death' })).toBe(false);
+    fail = false;
+    // Cap of 2 was not consumed by the 2 failed sends -> 2 more deaths succeed.
+    expect(await posts.onEvent({ kind: 'death' })).toBe(true);
+    expect(await posts.onEvent({ kind: 'death' })).toBe(true);
+    // 3rd death is capped.
+    expect(await posts.onEvent({ kind: 'death' })).toBe(false);
+    // Daily recap is exempt from the event burst cap and still posts!
+    expect(await posts.postRecap()).toBe(true);
+    expect(sent.at(-1)).toContain('Last 24 hours:');
+  });
+
+  test('flushLevels attaches up to 3 milestone cards via extra on multi-skill bursts', async () => {
+    const timers = new FakeTimers(T0);
+    const got: { c: string; png?: Uint8Array; extra?: Uint8Array[] }[] = [];
+    const posts = new MainPosts({
+      channel: { send: async (c, png, o) => void got.push({ c, png, extra: o?.extra }) },
+      secrets: [],
+      timers,
+      log: () => {},
+      mergeWindowSec: 60,
+      draw: async (s) => (s.kind === 'level_up' ? new Uint8Array([s.level]) : null),
+    });
+    for (const skill of ['Attack', 'Strength', 'Defence', 'Magic', 'Mining']) {
+      await posts.onEvent({ kind: 'level_up', skill, from: 9, level: 10 });
+    }
+    expect(await posts.flushLevels()).toBe(true);
+    expect(got).toHaveLength(1);
+    expect(got[0]!.png).toEqual(new Uint8Array([10]));
+    expect(got[0]!.extra).toHaveLength(3);
   });
 });
