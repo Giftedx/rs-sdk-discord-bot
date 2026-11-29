@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBoxdChildCommand, createBoxdServer, resolveBoxdAllowedRoot, resolvePasswdIds, runBoxdJob } from './boxd';
+import { buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolvePasswdIds, runBoxdJob } from './boxd';
 import type { JobCgroup } from './cgroup';
 
 const dirs: string[] = [];
@@ -284,6 +284,8 @@ describe('rs-boxd', () => {
       createJobCgroup: () => ({ ok: true, value: subCg2 }),
       remove: () => ({ ok: true }),
     };
+    let resolveKilled!: (code: number) => void;
+    const exitedPromise = new Promise<number>(r => { resolveKilled = r; });
     const srv2 = createBoxdServer({
       socketPath: sock2,
       tmpBaseDir: join(dir, 'tmp2'),
@@ -291,14 +293,17 @@ describe('rs-boxd', () => {
       spawn: (() => ({
         pid: 22222,
         exitCode: null,
-        exited: new Promise<number>(() => {}),
+        exited: exitedPromise,
         stdin: {
           write: (s: string) => { failEvents.push(`write:${s}`); return s.length; },
           end: () => { failEvents.push('stdin:end'); return 0; },
         },
         stdout: new ReadableStream({ start(c) { c.close(); } }),
         stderr: new ReadableStream({ start(c) { c.close(); } }),
-        kill: (sig?: string | number) => { failEvents.push(`kill:${sig ?? 'SIGTERM'}`); },
+        kill: (sig?: string | number) => {
+          failEvents.push(`kill:${sig ?? 'SIGTERM'}`);
+          if (sig === 'SIGKILL') resolveKilled(137);
+        },
       })) as unknown as typeof Bun.spawn,
     });
     await srv2.start();
@@ -553,6 +558,364 @@ describe('rs-boxd', () => {
         .rejects.toThrow(/escapes allowed root/);
     } finally {
       await srv.stop();
+    }
+  });
+
+  test('F-007 & F-028: rejects symlink escape and cwd escape of allowedRoot, handles Windows path casing, and rejects concurrent boxUser jobs', async () => {
+    const dir = makeTmpDir('boxd-f007-root-');
+    const insideDir = join(dir, 'repo');
+    const outsideDir = join(dir, 'outside');
+    mkdirSync(insideDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const insideJob = join(insideDir, 'job.ts');
+    const outsideJob = join(outsideDir, 'evil.ts');
+    writeFileSync(insideJob, 'console.log("inside-ok");\n');
+    writeFileSync(outsideJob, 'console.log("escaped");\n');
+
+    // Directory symlink / junction inside allowedRoot pointing outside allowedRoot.
+    const linkDir = join(insideDir, 'escape-dir');
+    symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    // Also try a direct file symlink when permitted (POSIX or Windows with dev mode).
+    const linkFile = join(insideDir, 'escape-file.ts');
+    let hasFileSymlink = false;
+    try {
+      symlinkSync(outsideJob, linkFile, 'file');
+      hasFileSymlink = true;
+    } catch { /* Windows without symlink privilege uses junction check above */ }
+
+    const sock = join(dir, 'boxd.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: insideDir,
+    });
+    await srv.start();
+    try {
+      // Symlink directory escape via file or cwd is rejected.
+      await expect(runBoxdJob(sock, { file: join(linkDir, 'evil.ts'), cwd: insideDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/escapes allowed root/);
+      await expect(runBoxdJob(sock, { file: insideJob, cwd: linkDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/escapes allowed root/);
+      if (hasFileSymlink) {
+        await expect(runBoxdJob(sock, { file: linkFile, cwd: insideDir, env: {}, timeoutMs: 5_000 }))
+          .rejects.toThrow(/escapes allowed root/);
+      }
+
+      // F-028: req.cwd outside allowedRoot is rejected even when req.file is inside allowedRoot.
+      await expect(runBoxdJob(sock, { file: insideJob, cwd: outsideDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/escapes allowed root/);
+
+      // Non-existent path fails closed (ENOENT).
+      await expect(runBoxdJob(sock, { file: join(insideDir, 'missing.ts'), cwd: insideDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/escapes allowed root/);
+    } finally {
+      await srv.stop();
+    }
+
+    // Windows case-insensitive comparison allows matching canonical paths with differing letter case,
+    // while non-win32 preserves case sensitivity.
+    if (process.platform === 'win32') {
+      const sockCase = join(dir, 'boxd-case.sock');
+      const srvCase = createBoxdServer({
+        socketPath: sockCase,
+        tmpBaseDir: join(dir, 'tmp-case'),
+        allowedRoot: insideDir.toUpperCase(),
+      });
+      await srvCase.start();
+      try {
+        const winRes = await runBoxdJob(sockCase, {
+          file: insideJob.toLowerCase(),
+          cwd: insideDir.toLowerCase(),
+          env: {},
+          timeoutMs: 5_000,
+        });
+        expect(winRes.exitCode).toBe(0);
+        expect(winRes.stdout.trim()).toBe('inside-ok');
+      } finally {
+        await srvCase.stop();
+      }
+    }
+    expect(isUnderRoot(insideJob.toLowerCase(), insideDir.toUpperCase(), 'win32')).toBe(true);
+
+    // F-028: activeJobs > 0 && opts.boxUser rejects concurrent run requests.
+    const sockConcurrent = join(dir, 'boxd-conc.sock');
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>(r => { firstStarted = r; });
+    const srvConc = createBoxdServer({
+      socketPath: sockConcurrent,
+      tmpBaseDir: join(dir, 'tmp-conc'),
+      allowedRoot: insideDir,
+      boxUser: 'rsbox',
+      boxUid: 1005,
+      boxGid: 1006,
+      spawn: (() => {
+        firstStarted();
+        return {
+          pid: 4444,
+          exitCode: 0,
+          exited: new Promise<number>(resolveExit => { releaseFirst = () => resolveExit(0); }),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+      spawnSync: (() => ({ exitCode: 1, stderr: Buffer.from('') }) as unknown as ReturnType<typeof Bun.spawnSync>) as typeof Bun.spawnSync,
+    });
+    await srvConc.start();
+    try {
+      const firstPromise = runBoxdJob(sockConcurrent, { file: insideJob, cwd: insideDir, env: {}, timeoutMs: 5_000 });
+      await firstStartedPromise;
+      await expect(runBoxdJob(sockConcurrent, { file: insideJob, cwd: insideDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/already active for box user/i);
+      releaseFirst();
+      const firstRes = await firstPromise;
+      expect(firstRes.exitCode).toBe(0);
+    } finally {
+      await srvConc.stop();
+    }
+  });
+
+  test('F-006: enforces server-side lockout (permanent vs recoverable stuckCgroup) and reaps addProcess failures before decrementing activeJobs', async () => {
+    const dir = makeTmpDir('boxd-f006-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    // 1. Permanent lockout refuses subsequent run requests without spawning.
+    const sockPerm = join(dir, 'perm.sock');
+    let permSpawns = 0;
+    let reapShouldFail = true;
+    const srvPerm = createBoxdServer({
+      socketPath: sockPerm,
+      tmpBaseDir: join(dir, 'tmp-perm'),
+      allowedRoot: dir,
+      boxUid: 1005,
+      boxGid: 1006,
+      pkillSleepMs: 2,
+      spawn: (() => {
+        permSpawns++;
+        return {
+          pid: 1111,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+      spawnSync: (() => ({
+        exitCode: reapShouldFail ? 2 : 1,
+        stderr: Buffer.from(''),
+      }) as unknown as ReturnType<typeof Bun.spawnSync>) as typeof Bun.spawnSync,
+    });
+    await srvPerm.start();
+    try {
+      let err1: (Error & { lockout?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockPerm, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        err1 = e as Error & { lockout?: boolean };
+      }
+      expect(err1?.lockout).toBe(true);
+      expect(permSpawns).toBe(1);
+
+      // Even if reap would now be clean, permanent lockout refuses new runs.
+      reapShouldFail = false;
+      let err2: (Error & { lockout?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockPerm, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        err2 = e as Error & { lockout?: boolean };
+      }
+      expect(err2?.lockout).toBe(true);
+      expect(err2?.message).toMatch(/locked out/i);
+      expect(permSpawns).toBe(1);
+    } finally {
+      await srvPerm.stop();
+    }
+
+    // 2. Non-permanent stuckCgroup stays locked while dirty and clears only when re-check reaps clean.
+    const sockRec = join(dir, 'rec.sock');
+    let recSpawns = 0;
+    let stuckAlive = true;
+    let stuckRemoved = false;
+    let recSubCount = 0;
+    const makeSub = (id: number): JobCgroup => ({
+      path: join(dir, 'cg-rec', `sub-${id}`),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => (id === 1 && stuckAlive ? [77777] : []),
+      killAll: () => (id === 1 && stuckAlive ? { ok: false, reason: 'still alive' } : { ok: true }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => { if (id === 1) stuckRemoved = true; return { ok: true }; },
+    });
+    const parentRec: JobCgroup = {
+      path: join(dir, 'cg-rec'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: true, value: makeSub(++recSubCount) }),
+      remove: () => ({ ok: true }),
+    };
+    const srvRec = createBoxdServer({
+      socketPath: sockRec,
+      tmpBaseDir: join(dir, 'tmp-rec'),
+      allowedRoot: dir,
+      cgroup: parentRec,
+      spawn: (() => {
+        recSpawns++;
+        return {
+          pid: 77777,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srvRec.start();
+    try {
+      let err1: (Error & { lockout?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        err1 = e as Error & { lockout?: boolean };
+      }
+      expect(err1?.lockout).toBe(true);
+      expect(stuckRemoved).toBe(false);
+      expect(recSpawns).toBe(1);
+
+      // While stuckCgroup still has surviving pid, next run stays locked out.
+      let err2: (Error & { lockout?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        err2 = e as Error & { lockout?: boolean };
+      }
+      expect(err2?.lockout).toBe(true);
+      expect(stuckRemoved).toBe(false);
+      expect(recSpawns).toBe(1);
+
+      // Once stuck processes exit cleanly, re-check clears stuckCgroup and runs the next job.
+      stuckAlive = false;
+      const res3 = await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(res3.exitCode).toBe(0);
+      expect(stuckRemoved).toBe(true);
+      expect(recSpawns).toBe(2);
+    } finally {
+      await srvRec.stop();
+    }
+
+    // 3. addProcess failure sends SIGKILL, awaits child.exited, calls subCgroup.killAll(), and runs uidAdapter.reapSweep() before activeJobs decrements.
+    const sockFail = join(dir, 'addfail.sock');
+    const events: string[] = [];
+    let failFirstAdd = true;
+    let gateChildKilled!: () => void;
+    const gateChildKilledPromise = new Promise<void>(r => { gateChildKilled = r; });
+    const subFail: JobCgroup = {
+      path: join(dir, 'cg-fail', 'sub-1'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: pid => {
+        events.push(`addProcess:${pid}`);
+        if (failFirstAdd) {
+          failFirstAdd = false;
+          return { ok: false, reason: 'EPERM' };
+        }
+        return { ok: true };
+      },
+      pids: () => [],
+      killAll: () => { events.push('subKillAll'); return { ok: true }; },
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => { events.push('subRemove'); return { ok: true }; },
+    };
+    const parentFail: JobCgroup = {
+      path: join(dir, 'cg-fail'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: true, value: subFail }),
+      remove: () => ({ ok: true }),
+    };
+    const srvFail = createBoxdServer({
+      socketPath: sockFail,
+      tmpBaseDir: join(dir, 'tmp-fail'),
+      allowedRoot: dir,
+      boxUser: 'rsbox',
+      boxUid: 1005,
+      boxGid: 1006,
+      cgroup: parentFail,
+      spawn: (() => {
+        if (events.length === 0) {
+          let resolveExited!: (code: number) => void;
+          const exited = new Promise<number>(r => { resolveExited = r; });
+          return {
+            pid: 33333,
+            exitCode: null,
+            exited,
+            stdin: {
+              write: () => 3,
+              end: () => { events.push('stdin:end'); return 0; },
+            },
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: (sig?: string | number) => {
+              events.push(`kill:${sig ?? 'SIGTERM'}`);
+              gateChildKilled();
+              setTimeout(() => {
+                events.push('childExited');
+                resolveExited(137);
+              }, 30);
+            },
+          } as unknown as ReturnType<typeof Bun.spawn>;
+        }
+        return {
+          pid: 33334,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+      spawnSync: (() => {
+        events.push('reapSweep');
+        return { exitCode: 1, stderr: Buffer.from('') } as unknown as ReturnType<typeof Bun.spawnSync>;
+      }) as typeof Bun.spawnSync,
+    });
+    await srvFail.start();
+    try {
+      const firstFailPromise = runBoxdJob(sockFail, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      await gateChildKilledPromise;
+      // While addProcess failure is still awaiting child.exited, activeJobs must still be > 0.
+      await expect(runBoxdJob(sockFail, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/already active for box user/i);
+      await expect(firstFailPromise).rejects.toThrow(/Cannot admit job to cgroup/i);
+
+      expect(events).toEqual([
+        'addProcess:33333',
+        'kill:SIGKILL',
+        'stdin:end',
+        'childExited',
+        'subKillAll',
+        'reapSweep',
+        'subRemove',
+      ]);
+
+      // Clean reap after addProcess failure leaves server unlocked for next job.
+      const nextOk = await runBoxdJob(sockFail, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(nextOk.exitCode).toBe(0);
+    } finally {
+      await srvFail.stop();
     }
   });
 });

@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { redactSecrets } from '../shared/sanitize';
+import { boxChildEnv } from '../shared/script-secrets';
 import { DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
-import { boxCleanupCommand, boxKillCommand, createJobRunner, jobChildEnv, jobCommand, redactAll, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 import { readTail, SHUTDOWN_GRACE_MS } from './supervise';
 
 describe('job runner helpers', () => {
@@ -41,11 +43,11 @@ describe('job runner helpers', () => {
   });
 
   test('the job environment holds the boot token and no secret', () => {
-    const env = jobChildEnv({ account: 'abc', bootToken: 'tok', proxyPort: 7790, secrets: ['gamepass123'] });
+    const env = boxChildEnv({ account: 'abc', bootToken: 'tok', proxyPort: 7790, secrets: ['gamepass123'] });
     expect(env.PASSWORD).toBe('tok');
     expect(env.GATEWAY_URL).toBe('ws://127.0.0.1:7790');
     expect(Object.keys(env)).not.toContain('DISCORD_TOKEN');
-    expect(() => jobChildEnv({ account: 'abc', bootToken: 'same', proxyPort: 1, secrets: ['same'] })).toThrow();
+    expect(() => boxChildEnv({ account: 'abc', bootToken: 'same', proxyPort: 1, secrets: ['same'] })).toThrow();
   });
 
   test('jobCommand with a box user uses sudo, sets TMPDIR via sudo CLI assignment, and keeps the token out of argv', () => {
@@ -74,8 +76,8 @@ describe('job runner helpers', () => {
     expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
   });
 
-  test('redactAll and tail', () => {
-    expect(redactAll('a sekret b SEKRET c', ['sek', 'sekret'])).toBe('a <secret> b <secret> c');
+  test('redactSecrets and tail', () => {
+    expect(redactSecrets('a sekret b SEKRET c', ['sek', 'sekret'])).toBe('a <secret> b <secret> c');
     expect(tail('x'.repeat(10), 4)).toContain('6 characters cut');
     expect(tail(`${'a'.repeat(10)}😀`, 5).isWellFormed()).toBe(true);
   });
@@ -782,7 +784,7 @@ describe('job runner hardening (C6, C12, E2)', () => {
             kill: () => {},
           } as never;
         }
-        if (cmd.includes('/bin/sh') && cmd.some(a => a.includes('chmod -R u+rwX'))) {
+        if (cmd.includes('/bin/sh') && !cmd.at(-1)?.endsWith('.ts')) {
           cleanupSpawned = true;
           if (locker) {
             locker.kill('SIGKILL');
@@ -996,7 +998,7 @@ describe('job runner hardening (C6, C12, E2)', () => {
             kill: () => {},
           } as never;
         }
-        if (spawnCmd.includes('/bin/sh') && spawnCmd.some(a => a.includes('-mindepth 1 -maxdepth 1'))) {
+        if (spawnCmd.includes('/bin/sh') && !spawnCmd.at(-1)?.endsWith('.ts')) {
           cleanupCmds.push(spawnCmd);
           const targetDir = spawnCmd.at(-1)!;
           if (locker) {
@@ -1153,5 +1155,186 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(exhaustedTimes[4]! - exhaustedTimes[0]!).toBeGreaterThanOrEqual(40);
     expect(exhaustedRunner.isLockedOut()).toBe(true);
     await expect(exhaustedRunner.run('return 2;', 5_000)).rejects.toThrow(/fail-closed/i);
+  });
+
+  test('F-006: runners sharing createLockoutCoordinator() share permanent and recoverable lockout state', async () => {
+    const root = fakeRootWithHelpers();
+
+    // 1. Permanent lockout propagates from runnerA to runnerB without spawning on runnerB.
+    const sharedPerm = createLockoutCoordinator();
+    let runnerBSpawns = 0;
+    const runnerA = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f006-a'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      lockout: sharedPerm,
+      proxy: { port: 1, setJobActive: () => {} },
+      log: () => {},
+      spawn: ((cmd: string[]) => ({
+        pid: cmd.includes('/usr/bin/pkill') ? 2 : 1,
+        exitCode: cmd.includes('/usr/bin/pkill') ? 2 : 0,
+        exited: Promise.resolve(cmd.includes('/usr/bin/pkill') ? 2 : 0),
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+    const runnerB = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f006-b'),
+      account: 'def',
+      bootToken: 'boot-5678',
+      secrets: [],
+      boxUser: 'rsbox',
+      lockout: sharedPerm,
+      proxy: { port: 2, setJobActive: () => {} },
+      log: () => {},
+      spawn: (() => {
+        runnerBSpawns++;
+        return {
+          pid: 3,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    await runnerA.run('return 1;', 5_000);
+    expect(runnerA.isLockedOut()).toBe(true);
+    expect(runnerB.isLockedOut()).toBe(true);
+    expect(runnerB.lockoutReason()).toBe(runnerA.lockoutReason());
+    await expect(runnerB.run('return 2;', 5_000)).rejects.toThrow(/locked out.*fail-closed/i);
+    expect(runnerBSpawns).toBe(0);
+
+    // 2. Non-permanent stuckCgroup lockout clears across both runners once reaped clean.
+    const sharedRec = createLockoutCoordinator();
+    let stuckAlive = true;
+    let stuckRemoved = false;
+    const subCg = {
+      path: join(root, 'cg-f006', 'job-1'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => (stuckAlive ? [88888] : []),
+      killAll: () => (stuckAlive ? { ok: false as const, reason: 'still alive' } : { ok: true as const }),
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => { stuckRemoved = true; return { ok: true as const }; },
+    };
+    const parentCg = {
+      path: join(root, 'cg-f006'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => { mkdirSync(subCg.path, { recursive: true }); return { ok: true as const, value: subCg }; },
+      remove: () => ({ ok: true as const }),
+    };
+    const recA = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f006-reca'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      cgroup: parentCg,
+      lockout: sharedRec,
+      proxy: { port: 1, setJobActive: () => {} },
+      log: () => {},
+      spawn: (() => ({
+        pid: 88888,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+    const recB = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f006-recb'),
+      account: 'def',
+      bootToken: 'boot-5678',
+      secrets: [],
+      lockout: sharedRec,
+      proxy: { port: 2, setJobActive: () => {} },
+      log: () => {},
+      spawn: (() => ({
+        pid: 9,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+
+    await recA.run('return 1;', 5_000);
+    expect(recA.isLockedOut()).toBe(true);
+    expect(recB.isLockedOut()).toBe(true);
+    await expect(recB.run('return 2;', 5_000)).rejects.toThrow(/locked out.*fail-closed/i);
+
+    stuckAlive = false;
+    const okRes = await recB.run('return 3;', 5_000);
+    expect(okRes.exitCode).toBe(0);
+    expect(stuckRemoved).toBe(true);
+    expect(recA.isLockedOut()).toBe(false);
+    expect(recB.isLockedOut()).toBe(false);
+
+    // 3. Shared coordinator also propagates boxdSocket lockout errors across runners.
+    const { createBoxdServer } = await import('./boxd');
+    const sockShared = join(root, 'boxd-f006.sock');
+    const srvShared = createBoxdServer({
+      socketPath: sockShared,
+      tmpBaseDir: join(root, 'boxd-f006-tmp'),
+      allowedRoot: root,
+      boxUid: 1005,
+      boxGid: 1006,
+      pkillSleepMs: 2,
+      spawn: (() => ({
+        pid: 4444,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+      spawnSync: (() => ({ exitCode: 2, stderr: Buffer.from('') }) as unknown as ReturnType<typeof Bun.spawnSync>) as typeof Bun.spawnSync,
+    });
+    await srvShared.start();
+    try {
+      const boxdCoord = createLockoutCoordinator();
+      const boxdA = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f006-boxda'),
+        account: 'abc',
+        bootToken: 'boot-1234',
+        secrets: [],
+        boxdSocket: sockShared,
+        lockout: boxdCoord,
+        proxy: { port: 1, setJobActive: () => {} },
+      });
+      const boxdB = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f006-boxdb'),
+        account: 'def',
+        bootToken: 'boot-5678',
+        secrets: [],
+        boxdSocket: sockShared,
+        lockout: boxdCoord,
+        proxy: { port: 2, setJobActive: () => {} },
+      });
+      await expect(boxdA.run('return 1;', 5_000)).rejects.toThrow(/pkill|lock|reap|exit 2/i);
+      expect(boxdA.isLockedOut()).toBe(true);
+      expect(boxdB.isLockedOut()).toBe(true);
+      await expect(boxdB.run('return 2;', 5_000)).rejects.toThrow(/locked out.*fail-closed/i);
+    } finally {
+      await srvShared.stop();
+    }
   });
 });
