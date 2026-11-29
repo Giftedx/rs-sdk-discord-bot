@@ -88,6 +88,40 @@ describe('AdventureLog', () => {
     await timers.advance(10_000);
     expect(host.messages).toEqual(['a']);
   });
+
+  test('drain stops after a single failed flush and addItems is ignored after stop', async () => {
+    let findCalls = 0;
+    const host = new FakeHost();
+    host.fail = true;
+    const origFind = host.findThread.bind(host);
+    host.findThread = (name) => { findCalls++; return origFind(name); };
+    const timers = new FakeTimers();
+    const log = new AdventureLog({ host, secrets: [], names: ['abc'], timers, log: () => {} });
+    log.add('abc finished');
+    await log.drain();
+    expect(findCalls).toBe(1);
+    expect(log.queued).toBe(1);
+    log.stop();
+    log.addItems([{ name: 'Logs', count: 1 }]);
+    expect(timers.pending()).toBe(0);
+  });
+
+  test('append check with dropped lines does not emit a header-only edit', async () => {
+    const host = new EditHost();
+    const timers = new FakeTimers();
+    const log = new AdventureLog({ host, secrets: [], timers, log: () => {}, maxQueue: 1 });
+    // First message: length 1850
+    log.add('a'.repeat(300));
+    log.add('a'.repeat(300));
+    await timers.advance(0);
+    const firstLen = host.messages[0]!.content.length; // 601
+    // Queue 2 lines so 1 is dropped: head = "(1 older lines were dropped)" (28 chars)
+    log.add('b'.repeat(200));
+    log.add('c'.repeat(300));
+    await timers.advance(10_000);
+    expect(host.messages.every((m) => !m.content.endsWith('(1 older lines were dropped)'))).toBe(true);
+    expect(host.messages[0]!.content.length).toBeGreaterThanOrEqual(firstLen);
+  });
 });
 
 class EditHost implements LogThreadHost {

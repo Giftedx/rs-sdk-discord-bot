@@ -26,8 +26,10 @@ test('accepts a password of 20 characters and rejects 21, without the value in t
   expect(err).toBeInstanceOf(ConfigError);
   expect(String(err)).not.toContain('QQQQ');
 });
-test('rejects the old host name', () => {
+test('rejects the old host name and normalizes serverHost case', () => {
   expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'rs-sdk-demo.fly.dev' })).toThrow(ConfigError);
+  expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'RS-SDK-DEMO.FLY.DEV' })).toThrow(ConfigError);
+  expect(loadConfig({ ...base, RS_SERVER_HOST: 'RS-SDK.MAXBITTKER.COM' }).serverHost).toBe('rs-sdk.maxbittker.com');
 });
 test('rejects an account name that is not lower-case alphanumeric, 1 to 12', () => {
   for (const bad of ['', 'Abc', 'has space', 'thirteenchars', 'a-b'])

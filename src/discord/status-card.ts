@@ -1,5 +1,5 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
-import { sanitizeForDiscord } from '../shared/sanitize';
+import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
@@ -54,6 +54,8 @@ export interface StatusCardOptions {
   channel: CardChannel;
   view: () => CardView | Promise<CardView>;
   secrets: string[];
+  /** Character/account names to redact as whole words (even when 3 characters). */
+  names?: string[];
   timers: Timers;
   log: Logger;
   intervalMs?: number;
@@ -75,13 +77,13 @@ export function currentSkill(samples: SkillSample[], windowMs = XP_RATE_WINDOW_M
   return best ? { name: best.name, level: best.level, xpPerHour: Math.round((best.gain * 3_600_000) / span) } : null;
 }
 
-export function renderCard(v: CardView, secrets: string[]): CardMessage {
+export function renderCard(v: CardView, secrets: string[], names: string[] = []): CardMessage {
   const hp = v.hp ? `${v.hp.hp}/${v.hp.maxHp}` : '?';
   // A long goal or step must not push the queue, spend and warning lines off the card.
   // Hide the secrets first, then cut: a cut through a secret would leave a part that no longer matches.
   const cap = (s: string | null | undefined, n = 200) => {
     if (!s) return s ?? null;
-    const r = sanitizeForDiscord(s, secrets, Number.MAX_SAFE_INTEGER);
+    const r = sanitizeForDiscord(redactNames(s, names, 'my character'), secrets, Number.MAX_SAFE_INTEGER);
     return r.length > n ? `${r.slice(0, n - 1)}…` : r;
   };
   const lines = [`**Status** ${CARD_MARKER}`];
@@ -99,12 +101,12 @@ export function renderCard(v: CardView, secrets: string[]): CardMessage {
   const skill = v.xpSamples ? currentSkill(v.xpSamples) : null;
   if (skill) stats.push(`⭐ ${skill.name} ${skill.level} (+${skill.xpPerHour.toLocaleString('en-US')} xp/h)`);
   lines.push(stats.join(' · '));
-  if (v.lastEvent) lines.push(`🕑 Last: ${v.lastEvent}`);
+  if (v.lastEvent) lines.push(`🕑 Last: ${cap(v.lastEvent, 200)}`);
   lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`} · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month`);
   if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
   const buttons: CardMessage['buttons'] = [{ id: STATUS_ID, label: 'Status' }];
   return {
-    content: sanitizeForDiscord(lines.join('\n'), secrets),
+    content: sanitizeForDiscord(redactNames(lines.join('\n'), names, 'my character'), secrets),
     frame: v.frame,
     buttons,
   };
@@ -127,15 +129,27 @@ export class StatusCard {
   }
 
   /** Finds the card of an earlier run by its marker, or sends and pins a new card. */
-  async init(): Promise<void> {
-    try {
-      const pinned = await this.o.channel.fetchPinned();
-      const old = pinned.find((m) => m.content.includes(CARD_MARKER));
-      if (old) this.id = old.id;
-    } catch (err) {
-      this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
+  init(): Promise<void> {
+    if (this.busy) {
+      this.again = true;
+      return this.busy;
     }
-    await this.update();
+    this.busy = (async () => {
+      try {
+        const pinned = await this.o.channel.fetchPinned();
+        const old = pinned.find((m) => m.content.includes(CARD_MARKER));
+        if (old) this.id = old.id;
+      } catch (err) {
+        this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
+      }
+      do {
+        this.again = false;
+        await this.write();
+      } while (this.again);
+    })().finally(() => {
+      this.busy = null;
+    });
+    return this.busy;
   }
 
   instructionStarted(): Promise<void> {
@@ -177,7 +191,7 @@ export class StatusCard {
   private async write(): Promise<void> {
     let msg: CardMessage;
     try {
-      msg = renderCard(await this.o.view(), this.o.secrets);
+      msg = renderCard(await this.o.view(), this.o.secrets, this.o.names ?? []);
     } catch (err) {
       this.warnOnce('view', `status card: cannot build the view: ${errText(err)}`);
       return;

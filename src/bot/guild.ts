@@ -52,6 +52,7 @@ export interface Shared {
   knowledge: KnowledgeChunk[] | KnowledgePack;
   apiReference: string;
   secrets: string[];
+  accounts?: string[];
   clean(text: string): string;
   log(line: string): void;
   wakes: WakeScheduler;
@@ -75,9 +76,9 @@ export type Guild = Awaited<ReturnType<typeof startGuild>>;
 export async function startGuild(sh: Shared, g: GuildConfig) {
   const { cfg, db } = sh;
   const log = (line: string) => sh.log(`[${g.name}] ${line}`);
-  // Discord text also hides the account name (half of the game login). sanitizeForDiscord matches
-  // it in any letter case.
-  const discordSecrets = [...sh.secrets, g.game.account.name];
+  // Discord text also hides every managed account name (half of the game login).
+  const allAccounts = sh.accounts ?? [g.game.account.name];
+  const discordSecrets = [...sh.secrets, ...allAccounts];
   const clean = sh.clean;
   mkdirSync(g.dataDir, { recursive: true });
   const found = sh.link.guilds.get(g.name);
@@ -165,7 +166,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   // The posts flow draws the receipt card with no frame.
   async function draw(subject: CardSubject, frame?: Uint8Array | null): Promise<Uint8Array | null> {
-    const req = cardFor(subject, prevEvents, lastReceipt, new Date(), itemIds.get);
+    const req = cardFor(subject, prevEvents, lastReceipt, new Date(), itemIds.get, clean);
     if (!req) return null;
     return link.drawCard(req.kind, req.data as never, frame);
   }
@@ -187,7 +188,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       frame: frames.latest()?.png ?? null,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
       xpSamples: xpSamples(),
-      lastEvent: cardLastEvent(db.recentEvents(10, g.name), discordSecrets),
+      lastEvent: cardLastEvent(db.recentEvents(10, g.name), discordSecrets, 90, allAccounts),
       script,
     });
   }
@@ -258,9 +259,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
   });
 
-  function allowed(member: GuildMember | null): boolean {
+  function allowed(member: GuildMember | { roles: string[] | { cache: { has(id: string): boolean } } } | null): boolean {
     if (!g.allowedRoleId) return true;
-    return member?.roles.cache.has(g.allowedRoleId) ?? false;
+    if (!member) return false;
+    return Array.isArray(member.roles) ? member.roles.includes(g.allowedRoleId) : member.roles.cache.has(g.allowedRoleId);
   }
 
   // The promise of the instruction that runs now, so stop() can wait for it.
@@ -297,9 +299,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const header = `**Working on** (${from}): ${row.text}`;
       const body = () => clean(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
       const msg = await ch.send({ content: body(), allowedMentions: { parse: [] } }).catch(err => { log(`send failed: ${errText(err)}`); return null; });
+      let pendingEdit: Promise<unknown> = Promise.resolve();
       const scheduleEdit = () => {
         if (editTimer || !msg) return;
-        editTimer = setTimeout(() => { editTimer = null; void msg.edit({ content: body(), allowedMentions: { parse: [] } }).catch(() => {}); }, 3_000);
+        editTimer = setTimeout(() => {
+          editTimer = null;
+          pendingEdit = msg.edit({ content: body(), allowedMentions: { parse: [] } }).catch(() => {});
+        }, 3_000);
       };
 
       // At 80% of the cap the main loop runs on the small model, with no escalation.
@@ -368,6 +374,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`;
       const done = { content: clean(text), components: [], files, allowedMentions: { parse: [] as [] } };
+      await pendingEdit;
       if (msg) await msg.edit(done).catch(err => log(`edit failed: ${errText(err)}`));
       else await ch.send(done).catch(() => {});
       emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`), true, wake === 'instruction' ? row.user : undefined);
@@ -440,14 +447,20 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       if (seen) req = { kind, data: shopData(seen.value, now - seen.time) };
     } else if (kind === 'trade') {
       const seen = saved<TradeSeen>('trade');
-      if (seen) req = { kind, data: tradeData(seen.value, now - seen.time) };
+      if (seen) {
+        const d = tradeData(seen.value, now - seen.time);
+        req = { kind, data: { ...d, partner: clean(d.partner).slice(0, 40) || 'player' } };
+      }
     } else {
       const s = freshState() as unknown as InfoState | null;
       if (!s) return null;
       if (kind === 'equipment') req = { kind, data: equipmentData(s) };
       else if (kind === 'inventory') req = { kind, data: inventoryData(s) };
       else if (kind === 'skills') req = { kind, data: skillsData(s) };
-      else if (kind === 'nearby') req = { kind, data: nearbyData(s) };
+      else if (kind === 'nearby') {
+        const d = nearbyData(s);
+        req = { kind, data: { ...d, players: d.players.map(p => ({ ...p, name: clean(p.name).slice(0, 40) || 'player' })) } };
+      }
       else { const p = prayerData(s); if (p) req = { kind, data: p }; }
     }
     if (!req) return null;
@@ -502,6 +515,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
     // onFatal: the channel cannot be read after all tries. main.ts exits, so systemd restarts the bot.
     async attach(discord: Client, onFatal: (why: string) => void): Promise<void> {
+      if (stopping) return;
       let ch: Awaited<ReturnType<Client['channels']['fetch']>>;
       try {
         ch = await retryBackoff(() => discord.channels.fetch(g.channelId), {
@@ -509,17 +523,21 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           onRetry: (err, n) => log(`channel fetch failed (try ${n} of ${ATTACH_RETRY_MS.length + 1}): ${errText(err)}`),
         });
       } catch (err) {
+        if (stopping) return;
         log(`ALERT the channel cannot be fetched: ${errText(err)}`);
         onFatal('channel fetch failed');
         return;
       }
+      if (stopping) return;
       if (!ch || ch.type !== ChannelType.GuildText) { log('ALERT the channel is not a reachable text channel: the bot takes no requests here'); return; }
-      card = new StatusCard({ channel: cardChannel(ch), view, secrets: discordSecrets, timers: realTimers, log });
-      await card.init().catch(err => log(`status card failed: ${errText(err)}`));
+      const sc = new StatusCard({ channel: cardChannel(ch), view, secrets: discordSecrets, names: allAccounts, timers: realTimers, log });
+      await sc.init().catch(err => log(`status card failed: ${errText(err)}`));
+      if (stopping) { sc.stopTimer(); return; }
+      card = sc;
       const silent = cfg.suppressNotifications;
-      advLog = new AdventureLog({ host: logThreadHost(ch), secrets: discordSecrets, timers: realTimers, log, name: cfg.logThreadName, silent: silent ?? true });
+      advLog = new AdventureLog({ host: logThreadHost(ch), secrets: discordSecrets, names: allAccounts, timers: realTimers, log, name: cfg.logThreadName, silent: silent ?? true });
       gallery = new Gallery({
-        host: logThreadHost(ch), secrets: discordSecrets, timers: realTimers, log,
+        host: logThreadHost(ch), secrets: discordSecrets, names: allAccounts, timers: realTimers, log,
         frame: () => link.frame(), portrait: () => link.portrait(), name: cfg.galleryThreadName, silent: silent ?? true,
         ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}),
       });
@@ -527,12 +545,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         .filter(s => s.state && typeof s.state.skills === 'object')
         .map(s => ({ time: s.time, skills: s.state.skills }));
       posts = new MainPosts({
-        channel: postChannel(ch), secrets: discordSecrets, timers: realTimers, log,
-        maxPerHour: cfg.postsPerHour, recapHourUtc: cfg.recapHourUtc, ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}), spendSince: guildSpendSince, draw,
+        channel: postChannel(ch), secrets: discordSecrets, names: allAccounts, timers: realTimers, log,
+        maxPerHour: cfg.postsPerHour, recapHourUtc: cfg.recapHourUtc, ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}), spendSince: guildSpendSince,
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: skillSamples,
-        ...(cfg.cards ? { drawChart: (d: XpChartCard) => link.drawCard('xp_chart', d) } : {}),
+        ...(cfg.cards ? { draw, drawChart: (d: XpChartCard) => link.drawCard('xp_chart', d) } : {}),
         portrait: () => link.portrait(),
         silent: silent ?? false,
       });
@@ -593,6 +611,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     // loadHistory reads the lines before the message from Discord. It runs only after the cheap
     // checks, so a member without the role or a fast sender costs no Discord request.
     async onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
+      if (stopping) return;
       const reply = (content: string, files: AttachmentBuilder[] = []) => message.reply({ content: clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
       // attach() did not finish: nothing can run, so take no request.
       if (!channel) {
@@ -617,8 +636,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       }
       if (!classifyLimit(message.author.id)) return;
       const history = await loadHistory();
+      if (stopping) return;
       const author = message.member?.displayName ?? message.author.username;
       const addr = await classifyMessage({ botName, history, author, text, direct }, small, log);
+      if (stopping) return;
       // One line per sorted message, so that a message that got no answer can be found in the journal.
       log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
       if (!addr.toBot) return;
@@ -643,6 +664,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
           info ? link.drawCard(info.req.kind, info.req.data as never).catch(err => { log(`${info.req.kind} card not drawn: ${errText(err)}`); return null; }) : Promise.resolve(null),
         ]);
+        if (stopping) return;
         await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : []);
         return;
       }
@@ -662,7 +684,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
     async onButton(interaction: ButtonInteraction): Promise<void> {
       if (interaction.customId === STATUS_ID) {
-        if (!allowed(interaction.member as GuildMember | null)) {
+        if (!allowed(interaction.member as GuildMember | { roles: string[] } | null)) {
           await interaction.reply({ content: 'You do not have the role that can see the status.', ephemeral: true }).catch(() => {});
           return;
         }

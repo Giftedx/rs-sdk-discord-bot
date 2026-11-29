@@ -137,6 +137,22 @@ describe('StatusCard', () => {
     await Promise.all([card.update(), card.update(), card.update()]);
     expect(ch.edits.length).toBeLessThanOrEqual(2);
   });
+
+  test('update during init does not create a duplicate pinned card', async () => {
+    const ch = new FakeChannel();
+    ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}` }];
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((r) => { releaseFetch = r; });
+    ch.fetchPinned = async () => { await gate; return ch.pinned; };
+    const card = new StatusCard({ channel: ch, view: () => view, secrets: [], names: ['abc'], timers: new FakeTimers(), log: () => {} });
+    const pInit = card.init();
+    const pUpdate = card.update();
+    releaseFetch();
+    await Promise.all([pInit, pUpdate]);
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.pins).toHaveLength(0);
+    expect(ch.edits.map((e) => e.id)).toEqual(['old']);
+  });
 });
 
 describe('status card content', () => {
@@ -163,9 +179,11 @@ describe('status card content', () => {
   });
 
 
-  test('secrets are removed from the script name and the last event', () => {
-    const msg = renderCard({ ...view, script: 'hunter22', lastEvent: 'said hunter22' }, ['hunter22']);
+  test('secrets and 3-char account names are removed from the script name and the last event', () => {
+    const msg = renderCard({ ...view, script: 'hunter22', lastEvent: 'said hunter22 for abc' }, ['hunter22'], ['abc']);
     expect(msg.content).not.toContain('hunter22');
+    expect(msg.content).not.toContain('abc');
+    expect(msg.content).toContain('my character');
   });
 });
 

@@ -232,6 +232,24 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent[0]).toContain('1 deaths');
   });
 
+  test('recap is skipped when DB only has wake_skipped/low_hp/watchdog rows, and onEvent ignores calls after stop()', async () => {
+    const timers = new FakeTimers(T0);
+    const sent: string[] = [];
+    const posts = new MainPosts({
+      channel: { send: async (c) => void sent.push(c) },
+      secrets: [], names: ['abc'], timers, log: () => {}, mergeWindowSec: 60,
+      eventsSince: () => [
+        { time: T0 - 100, type: 'wake_skipped' },
+        { time: T0 - 50, type: 'low_hp' },
+      ],
+    });
+    expect(await posts.postRecap()).toBe(false);
+    expect(sent).toHaveLength(0);
+    posts.stop();
+    expect(await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 9, level: 10 })).toBe(false);
+    expect(timers.pending()).toBe(0);
+  });
+
   test('xpGains compares the first and the last sample', () => {
     expect(xpGains([])).toEqual({});
     expect(xpGains([
