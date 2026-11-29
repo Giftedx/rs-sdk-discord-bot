@@ -28,7 +28,7 @@ test('the split-mode bot unit sets the box limits and keeps the old lines', () =
     ...BOX_LIMITS,
     'Type=notify',
     'TimeoutStartSec=180',
-    'NotifyAccess=all',
+    'NotifyAccess=main',
     'WatchdogSec=60',
     'After=network-online.target rs-gamelink.service rsbox-egress.service',
     'Requires=rsbox-egress.service',
@@ -92,7 +92,7 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   for (const want of [
     'Type=notify',
     'TimeoutStartSec=120',
-    'NotifyAccess=all',
+    'NotifyAccess=main',
     'WatchdogSec=60',
     'After=network-online.target rsgame-egress.service',
     'Requires=rsgame-egress.service',

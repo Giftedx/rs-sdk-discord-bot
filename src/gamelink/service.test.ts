@@ -60,8 +60,14 @@ describe('gamelink socket: long requests', () => {
     const sockOk = join(dir, 'ok.sock');
     const sockCut = join(dir, 'cut.sock');
     const { g } = fakeGuild();
-    const slowOk: GuildLink = { ...g, frame: async () => { await new Promise(r => setTimeout(r, 1_200)); return PNG; } };
-    const slowCut: GuildLink = { ...g, frame: async () => { await new Promise(r => setTimeout(r, 2_500)); return PNG; } };
+    const pending: Array<() => void> = [];
+    const delay = (ms: number) => new Promise<void>(r => {
+      const done = () => { clearTimeout(t); r(); };
+      const t = setTimeout(done, ms);
+      pending.push(done);
+    });
+    const slowOk: GuildLink = { ...g, frame: async () => { await delay(1_200); return PNG; } };
+    const slowCut: GuildLink = { ...g, frame: async () => { await delay(5_000); return PNG; } };
     const svcOk = serveGameLink({ link: { guilds: new Map([['main', slowOk]]), close: async () => {} }, socketPath: sockOk, token: TOKEN, idleTimeoutS: 5 });
     const svcCut = serveGameLink({ link: { guilds: new Map([['main', slowCut]]), close: async () => {} }, socketPath: sockCut, token: TOKEN, idleTimeoutS: 1 });
     try {
@@ -72,6 +78,7 @@ describe('gamelink socket: long requests', () => {
       expect([...new Uint8Array(await resOk.arrayBuffer())]).toEqual([...PNG]);
       expect(errCut).toBeInstanceOf(Error);
     } finally {
+      for (const done of pending) done();
       await svcOk.stop();
       await svcCut.stop();
       rmSync(dir, { recursive: true, force: true });
