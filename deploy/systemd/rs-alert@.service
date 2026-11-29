@@ -17,6 +17,7 @@ PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/opt/rs-discord-bot/data
+InaccessiblePaths=-/opt/rs-chrome
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

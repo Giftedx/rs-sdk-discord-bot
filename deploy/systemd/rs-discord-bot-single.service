@@ -11,7 +11,7 @@
 # mode have fewer limits than in split mode.
 [Unit]
 Description=rs-sdk Discord bot (one-process mode)
-After=network-online.target
+After=network-online.target rsbox-egress.service
 Wants=network-online.target
 Conflicts=rs-discord-bot.service rs-gamelink.service
 OnFailure=rs-alert@%n.service
@@ -23,7 +23,10 @@ StartLimitBurst=3
 Type=simple
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
-ExecStart=/bin/bash -c 'set -ea; . secrets/account.env; . secrets/bot.env; . server.env; set +ea; exec /home/rsbot/.bun/bin/bun --smol --no-env-file src/bot/main.ts'
+EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env
+EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env
+EnvironmentFile=-/opt/rs-discord-bot/server.env
+ExecStart=/home/rsbot/.bun/bin/bun --smol --no-env-file src/bot/main.ts
 Restart=on-failure
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30

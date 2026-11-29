@@ -7,7 +7,7 @@
 # The token of the local interface is in /etc/rs-gamelink/token (GAMELINK_TOKEN_FILE).
 [Unit]
 Description=rs-sdk gamelink (game tabs and proxy of the Discord bot)
-After=network-online.target
+After=network-online.target rsgame-egress.service
 Wants=network-online.target
 OnFailure=rs-alert@%n.service
 # A crash loop stops after 3 failed starts in 10 minutes, instead of going on for ever.
@@ -25,11 +25,13 @@ Group=rsgate
 SupplementaryGroups=rsgame
 RuntimeDirectory=rs-gamelink
 RuntimeDirectoryMode=0750
-UMask=0007
+UMask=0077
 WorkingDirectory=/opt/rs-discord-bot
 Environment=GAMELINK_SOCKET=/run/rs-gamelink/gamelink.sock
 Environment=GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token
-ExecStart=/bin/bash -c 'set -ea; . /etc/rs-gamelink/account.env; if [ -r /etc/rs-gamelink/gamelink.env ]; then . /etc/rs-gamelink/gamelink.env; fi; set +ea; exec /usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts'
+EnvironmentFile=/etc/rs-gamelink/account.env
+EnvironmentFile=-/etc/rs-gamelink/gamelink.env
+ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts
 Restart=on-failure
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30
@@ -47,7 +49,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/rsgame/.cache
+ReadWritePaths=-/home/rsgame/.cache
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

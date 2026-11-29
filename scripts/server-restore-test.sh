@@ -42,10 +42,14 @@ verbose="$(tar -tvzf "$archive")" || die "cannot list $archive"
 if grep -qE '^[lh]' <<<"$verbose"; then
   die "the archive holds a link; not extracted"
 fi
+if [ -n "$verbose" ] && grep -qEv '^[-d]' <<<"$verbose"; then
+  die "the archive holds a non-regular entry; not extracted"
+fi
 
 umask 077
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+dbtmp=""
+trap 'rm -rf "$tmp" ${dbtmp:+"$dbtmp"}' EXIT
 tar -xzf "$archive" -C "$tmp" --no-same-owner --no-same-permissions
 
 fail=0
@@ -75,8 +79,16 @@ const db = new Database(process.argv[2], { readonly: true });
 const q = (s) => Object.values(db.query(s).get())[0];
 console.log(q("PRAGMA integrity_check"));
 console.log(q("SELECT count(*) FROM sqlite_master WHERE type = '"'"'table'"'"'"));'
-    printf '%s\n' "$js" > "$tmp/check.mjs"
-    out="$("$BUN" "$tmp/check.mjs" "$db" 2>&1 || true)"
+    if [ "${EUID:-1}" -eq 0 ]; then
+      dbtmp="$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")"
+      cp "$db" "$dbtmp/check.sqlite"
+      printf '%s\n' "$js" > "$dbtmp/check.mjs"
+      chown -R nobody:nogroup "$dbtmp" 2>/dev/null || chown -R nobody "$dbtmp"
+      out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null "$dbtmp/check.mjs" "$dbtmp/check.sqlite" ) 2>&1 || true )"
+    else
+      printf '%s\n' "$js" > "$tmp/check.mjs"
+      out="$( ( cd "$tmp" && "$BUN" --no-env-file --config=/dev/null "$tmp/check.mjs" "$db" ) 2>&1 || true )"
+    fi
     check="$(sed -n 1p <<<"$out")"
     tables="$(sed -n 2p <<<"$out")"
   else

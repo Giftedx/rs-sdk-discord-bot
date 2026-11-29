@@ -30,37 +30,72 @@ esac
 # Read one NAME=value line without running the file.
 read_env() {
   local line value file="${1:-$SERVER_ENV}"
-  [ -r "$file" ] || return 0
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 0
   line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=" "$file" | tail -n 1 || true)"
+  [ -n "$line" ] || return 0
   value="${line#*=}"
   value="${value%$'\r'}"
-  value="${value#\"}"; value="${value%\"}"
-  value="${value#\'}"; value="${value%\'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    [[ "$value" == \#* ]] && value=""
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
   printf '%s' "$value"
 }
 
-chrome_path="${RS_CHROME_PATH:-$(read_env)}"
-[ -n "$chrome_path" ] || die "RS_CHROME_PATH is not set and not in $SERVER_ENV; nothing is deleted"
 root="${CHROME_ROOT%/}"
-case "$chrome_path" in
-  "$root"/*) ;;
-  *) die "RS_CHROME_PATH is not under $root; nothing is deleted" ;;
-esac
-rest="${chrome_path#"$root"/}"
-keep="${rest%%/*}"
-[[ "$keep" =~ ^[0-9A-Za-z._-]+$ ]] && [ "$keep" != . ] && [ "$keep" != .. ] || die "no version in RS_CHROME_PATH; nothing is deleted"
-[ -x "$chrome_path" ] || die "RS_CHROME_PATH is not an executable file; nothing is deleted"
-
-# In split mode gamelink runs the browser, and its RS_CHROME_PATH in gamelink.env wins. Keep that
-# version too. A gamelink.env that exists but cannot be read stops the script.
 GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
-keep2=""
-if [ -e "$GAMELINK_ENV" ]; then
-  [ -r "$GAMELINK_ENV" ] || die "$GAMELINK_ENV exists but cannot be read; nothing is deleted"
+gl_path=""
+if [ -e "$GAMELINK_ENV" ] || [ -L "$GAMELINK_ENV" ]; then
+  [ -f "$GAMELINK_ENV" ] && [ ! -L "$GAMELINK_ENV" ] && [ -r "$GAMELINK_ENV" ] || die "$GAMELINK_ENV exists but cannot be read; nothing is deleted"
   gl_path="$(read_env "$GAMELINK_ENV")"
-  case "$gl_path" in
-    "$root"/*) gl_rest="${gl_path#"$root"/}"; keep2="${gl_rest%%/*}" ;;
+fi
+srv_path="$(read_env "$SERVER_ENV")"
+
+# In split mode gamelink runs the browser, and its RS_CHROME_PATH in gamelink.env wins even if
+# server.env is absent. Keep both versions when they differ.
+chrome_path="${RS_CHROME_PATH:-${gl_path:-$srv_path}}"
+[ -n "$chrome_path" ] || die "RS_CHROME_PATH is not set and not in $GAMELINK_ENV or $SERVER_ENV; nothing is deleted"
+
+version_for_path() {
+  local path="$1" rest ver
+  case "$path" in
+    "$root"/*) ;;
+    *) return 1 ;;
   esac
+  rest="${path#"$root"/}"
+  ver="${rest%%/*}"
+  [[ "$ver" =~ ^[0-9A-Za-z._-]+$ ]] && [ "$ver" != . ] && [ "$ver" != .. ] || return 1
+  [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] || return 2
+  printf '%s' "$ver"
+}
+
+rc=0
+keep="$(version_for_path "$chrome_path")" || rc=$?
+if [ "$rc" -eq 1 ]; then
+  die "RS_CHROME_PATH ($chrome_path) is not a valid version under $root; nothing is deleted"
+elif [ "$rc" -ne 0 ]; then
+  die "RS_CHROME_PATH is not an executable file; nothing is deleted"
+fi
+
+keep2=""
+sec_path=""
+if [ -n "$gl_path" ] && [ "$gl_path" != "$chrome_path" ]; then
+  sec_path="$gl_path"
+elif [ -n "$srv_path" ] && [ "$srv_path" != "$chrome_path" ]; then
+  sec_path="$srv_path"
+fi
+if [ -n "$sec_path" ]; then
+  rc=0
+  keep2="$(version_for_path "$sec_path")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "secondary RS_CHROME_PATH ($sec_path) is not an executable file under $root; nothing is deleted"
+  fi
 fi
 
 # The version directories that running processes execute from.

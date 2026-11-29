@@ -14,6 +14,7 @@ Description=Egress rules of the game user of the bot
 Wants=network-online.target
 After=network-online.target ufw.service
 Before=rs-gamelink.service
+OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot

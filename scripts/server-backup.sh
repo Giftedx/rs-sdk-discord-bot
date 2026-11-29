@@ -6,10 +6,10 @@
 #   secrets/   the game account and the bot settings, with the tokens
 #   data/      the notes, the scripts and the database of the bot
 #   rs-gamelink-etc/  /etc/rs-gamelink in split mode: the game account and the socket token
-# Each SQLite database (*.db, *.sqlite, *.sqlite3) is copied with "sqlite3 .backup", which
-# gives a consistent copy while the bot runs. If sqlite3 is not installed, the script copies
-# the file as it is. That copy can be inconsistent if the bot writes at the same time; the
-# script logs a warning. Install sqlite3 to remove this risk.
+# Each SQLite database (*.db, *.sqlite, *.sqlite3) is copied with "sqlite3 .backup", or with
+# bun:sqlite "VACUUM INTO" when sqlite3 is not installed, which gives a consistent copy while
+# the bot runs. If neither sqlite3 nor bun is available, the script keeps a plain file copy
+# (which can be inconsistent if the bot writes at the same time) and logs a warning.
 # The script keeps the newest KEEP archives (default 14) and deletes the older ones.
 #
 # Restore:
@@ -47,6 +47,8 @@ die() { echo "rs-backup: $*" >&2; exit 1; }
 umask 077
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
+exec 9>"$BACKUP_DIR/.lock"
+flock -n 9 || die "another backup is already running"
 
 name="rs-discord-bot-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 tmp="$BACKUP_DIR/.$name.part"
@@ -59,18 +61,30 @@ find "$BACKUP_DIR" -maxdepth 1 \( -name '.rs-discord-bot-*.tar.gz.part' -o -name
 
 parts=()
 for part in secrets data; do
-  if [ -d "$APP_DIR/$part" ]; then
-    cp -a "$APP_DIR/$part" "$stage/$part"
+  if [ -d "$APP_DIR/$part" ] && [ ! -L "$APP_DIR/$part" ]; then
+    cp -R --no-dereference --preserve=mode,timestamps "$APP_DIR/$part" "$stage/$part"
+    if [ -n "$(find "$stage/$part" ! -type f ! -type d -print -quit)" ]; then
+      find "$stage/$part" ! -type f ! -type d -delete
+      log "warning: skipped non-regular entries in $part/"
+    fi
     parts+=("$part")
+  elif [ -L "$APP_DIR/$part" ]; then
+    log "warning: $APP_DIR/$part is a symbolic link; not in the backup"
   else
     log "warning: $APP_DIR/$part does not exist; not in the backup"
   fi
 done
 # Split mode keeps the game account and the socket token in /etc/rs-gamelink.
 GAMELINK_ETC="${GAMELINK_ETC:-/etc/rs-gamelink}"
-if [ -d "$GAMELINK_ETC" ]; then
-  cp -a "$GAMELINK_ETC" "$stage/rs-gamelink-etc"
+if [ -d "$GAMELINK_ETC" ] && [ ! -L "$GAMELINK_ETC" ]; then
+  cp -R --no-dereference --preserve=mode,timestamps "$GAMELINK_ETC" "$stage/rs-gamelink-etc"
+  if [ -n "$(find "$stage/rs-gamelink-etc" ! -type f ! -type d -print -quit)" ]; then
+    find "$stage/rs-gamelink-etc" ! -type f ! -type d -delete
+    log "warning: skipped non-regular entries in rs-gamelink-etc/"
+  fi
   parts+=("rs-gamelink-etc")
+elif [ -L "$GAMELINK_ETC" ]; then
+  log "warning: $GAMELINK_ETC is a symbolic link; not in the backup"
 fi
 [ "${#parts[@]}" -gt 0 ] || die "nothing to back up"
 
@@ -83,14 +97,10 @@ fi
 # - The copy goes to a numbered file in a private work directory. No file name from data/ goes
 #   into a sqlite3 command, so a name with a quote or a newline cannot add a command.
 # - Root reads that file back through the owner as well, and writes it into the stage only after
-#   it removes what was at that path (cp -a can have copied a symbolic link there).
+#   it removes what was at that path and checks that $out is a regular non-symlink file.
 if [ -d "$stage/data" ]; then
-  symlinks="$(find "$stage/data" -type l)"
-  if [ -n "$symlinks" ]; then
-    find "$stage/data" -type l -delete
-    log "warning: skipped symlink(s) in data/"
-  fi
   owner="$(stat -c %U "$APP_DIR/data")"
+  [ -n "$owner" ] && [ "$owner" != root ] || die "$APP_DIR/data owner '$owner' is not allowed"
   work="$(mktemp -d)"
   chown "$owner" "$work"
   as_owner() { runuser -u "$owner" -- "$@"; }
@@ -102,26 +112,26 @@ if [ -d "$stage/data" ]; then
     i=$((i + 1))
     out="$work/$i.db"
     # One file that is not a database, or a locked one, must not stop the whole backup. On a
-    # failure the plain copy of cp -a above stays, with its -wal and -shm files.
+    # failure the plain copy of cp -R above stays, with its -wal and -shm files.
     if command -v sqlite3 >/dev/null; then
       how="sqlite3 .backup"
-      as_owner sqlite3 "$db" ".backup $out" || true
+      as_owner sqlite3 -cmd '.timeout 5000' "$db" ".backup $out" || true
     elif [ -x "$BUN_BIN" ]; then
       # VACUUM INTO writes one consistent copy, also while the bot writes the database.
       how="VACUUM INTO (bun:sqlite)"
-      as_owner env DB_SRC="$db" DB_DST="$out" "$BUN_BIN" --no-env-file -e \
-        'const { Database } = require("bun:sqlite"); const d = new Database(process.env.DB_SRC, { readonly: true }); d.run("VACUUM INTO ?", [process.env.DB_DST]); d.close();' || true
+      ( cd "$work" && as_owner env DB_SRC="$db" DB_DST="$out" "$BUN_BIN" --no-env-file --config=/dev/null -e \
+        'const { Database } = require("bun:sqlite"); const d = new Database(process.env.DB_SRC, { readonly: true }); d.exec("PRAGMA busy_timeout = 5000;"); d.run("VACUUM INTO ?", [process.env.DB_DST]); d.close();' ) || true
     else
       log "warning: sqlite3 is not installed; $rel is a plain copy and can be inconsistent"
       continue
     fi
-    rm -f "$stage/$rel.consistent"
-    if as_owner cat -- "$out" > "$stage/$rel.consistent" && [ -s "$stage/$rel.consistent" ]; then
+    rm -rf "$stage/$rel.consistent"
+    if [ -f "$out" ] && [ ! -L "$out" ] && as_owner cat -- "$out" > "$stage/$rel.consistent" && [ -s "$stage/$rel.consistent" ]; then
       mv -f "$stage/$rel.consistent" "$stage/$rel"
-      rm -f "$stage/$rel-wal" "$stage/$rel-shm" "$stage/$rel-journal"
+      rm -rf "$stage/$rel-wal" "$stage/$rel-shm" "$stage/$rel-journal"
       log "database $rel: $how"
     else
-      rm -f "$stage/$rel.consistent"
+      rm -rf "$stage/$rel.consistent"
       log "warning: $how of $rel failed; $rel is a plain copy and can be inconsistent"
     fi
     as_owner rm -f -- "$out"
