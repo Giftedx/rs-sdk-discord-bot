@@ -67,7 +67,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   return {
     listScripts(): { name: string; description: string; knownGoodAt?: number }[] {
       return readdirSync(scriptsDir, { withFileTypes: true })
-        .filter(e => e.isFile() && e.name.endsWith('.ts'))
+        .filter(e => e.isFile() && e.name.endsWith('.ts') && SCRIPT_NAME.test(basename(e.name, '.ts')))
         .map(e => e.name)
         .sort()
         .map(f => {

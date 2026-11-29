@@ -115,7 +115,11 @@ if [ -d "$stage/data" ]; then
     # failure the plain copy of cp -R above stays, with its -wal and -shm files.
     if command -v sqlite3 >/dev/null; then
       how="sqlite3 .backup"
-      as_owner sqlite3 -cmd '.timeout 5000' "$db" ".backup $out" || true
+      bs='\'
+      dq='"'
+      out_arg=${out//"$bs"/"$bs$bs"}
+      out_arg=${out_arg//"$dq"/"$bs$dq"}
+      as_owner sqlite3 -cmd '.timeout 5000' "$db" ".backup \"$out_arg\"" || true
     elif [ -x "$BUN_BIN" ]; then
       # VACUUM INTO writes one consistent copy, also while the bot writes the database.
       how="VACUUM INTO (bun:sqlite)"

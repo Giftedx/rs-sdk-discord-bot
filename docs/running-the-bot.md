@@ -164,7 +164,15 @@ First prepare the server with [deploy-server.md](deploy-server.md), and make the
 1. Write `secrets/bot.env` with `DISCORD_TOKEN`, `DISCORD_CHANNEL_ID`, `ANTHROPIC_API_KEY`, `BOX_USER=rsbox`, and `RS_ALLOW_DEMO=1` if the game server is the demo world. Set its mode to 600.
 2. Make the data directory: `mkdir -p data && chmod 755 data`.
 
-Then, as the admin user, install one of the two bot units:
+Then, as the admin user, install `/usr/local/sbin/rs-server-firewall` ("Deploy scripts" below) and install and enable `rsbox-egress.service` before starting either bot unit (both bot units set `Requires=rsbox-egress.service` and will not start without it):
+
+```bash
+sudo cp /opt/rs-discord-bot/deploy/systemd/rsbox-egress.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now rsbox-egress.service
+```
+
+Then install one of the two bot units:
 
 | Unit | Mode | Limits |
 |---|---|---|

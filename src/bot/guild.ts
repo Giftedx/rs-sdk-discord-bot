@@ -309,6 +309,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
         } else {
           db.finishInstruction(row.id, 'stopped', 'Stopped before start.', 0);
+          if (msg) {
+            await msg.edit({
+              content: clean(`**Stopped** (${from}): ${row.text}\nStopped before start.`),
+              allowedMentions: { parse: [] },
+            }).catch(() => {});
+          }
         }
         return;
       }
@@ -393,7 +399,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       } else {
         await ch.send(done).catch(() => {});
       }
-      emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`), true, wake === 'instruction' ? row.user : undefined);
+      emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' ? row.user : undefined);
     } finally {
       // Also when a database or Discord call above throws: the queue must go on.
       if (backstop) clearTimeout(backstop);
@@ -513,15 +519,15 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const timers = db.listTimers(g.name);
     const b = budget.status();
     const capLine = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-    const nowText = capLine(current ? current.row.text : 'nothing', 180);
-    const goalText = goal ? ` (goal: ${capLine(goal, 120)})` : '';
+    const nowText = capLine(clean(current ? current.row.text : 'nothing'), 180);
+    const goalText = goal ? ` (goal: ${capLine(clean(goal), 120)})` : '';
     const queueText = waiting.length
-      ? capLine(waiting.map((w, i) => `${i + 1}. ${w.text.replace(/\s+/g, ' ')}`).join(' | '), 350)
+      ? capLine(waiting.map((w, i) => `${i + 1}. ${clean(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
       : 'empty';
     const timerText = timers.length
-      ? capLine(timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${t.note.replace(/\s+/g, ' ')}`).join(' | '), 250)
+      ? capLine(timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${clean(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
-    const safeGameState = gameState().replace(/```/g, '`\u200b``').slice(0, 900);
+    const safeGameState = clean(gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
     return [
       `**Now:** ${nowText}${goalText}`,
       `**Queue:** ${queueText}`,

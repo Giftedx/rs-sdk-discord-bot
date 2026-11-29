@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
@@ -62,7 +62,7 @@ describe('job runner helpers', () => {
     const cmd = jobCommand({ boxUser: 'rsbox', cgroupProcsPath: cgPath }, '/j.ts');
     expect(cmd.slice(0, 5)).toEqual([
       '/bin/sh', '-c',
-      'cg="$1"; shift; echo $$ > "$cg" || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
+      'cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
       'rs-job-cg', cgPath,
     ]);
     expect(cmd.slice(5, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox']);
@@ -190,6 +190,83 @@ describe('job runner', () => {
     expect(abortFlags).toEqual([true, false]);
     expect(r.output).not.toContain('initial-boot-token');
     expect(r.output).not.toContain('mutated-boot-token');
+  });
+
+  test('serializes signalBox calls across TERM, kill sweeps, and post-exit sweeps without overlap', async () => {
+    const root = fakeRoot();
+    const logs: string[] = [];
+    const signals: string[] = [];
+    let activePkills = 0;
+    let maxConcurrentPkills = 0;
+    let killCount = 0;
+    const spawn: typeof Bun.spawn = ((cmd: string[], spawnOpts: any) => {
+      if (cmd.includes('/usr/bin/pkill')) {
+        const sig = cmd.includes('-TERM') ? 'TERM' : 'KILL';
+        signals.push(sig);
+        activePkills++;
+        maxConcurrentPkills = Math.max(maxConcurrentPkills, activePkills);
+        const delayMs = sig === 'TERM' ? 650 : 80;
+        const code = sig === 'KILL' && ++killCount >= 2 ? 1 : 0;
+        const exited = Bun.sleep(delayMs).then(() => {
+          activePkills--;
+          return code;
+        });
+        return { pid: 99999, exited, exitCode: null, kill: () => {} } as unknown as ReturnType<typeof Bun.spawn>;
+      }
+      // Translate sudo wrapper into a real local Bun child process for cross-platform testing.
+      const file = cmd.at(-1)!;
+      return Bun.spawn([process.execPath, '--smol', '--no-env-file', file], spawnOpts);
+    }) as typeof Bun.spawn;
+
+    const runner = createJobRunner({
+      rootDir: root, scratchDir: join(root, 'scratch-serial'), account: 'abc', bootToken: 'boot-token-1234',
+      secrets: [], proxy: { port: 1, setJobActive: () => {} }, boxUser: 'rsbox',
+      log: line => logs.push(line), spawn,
+    });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort('shutdown'), 50);
+    const r = await runner.run('process.on("SIGTERM", () => {}); await new Promise(r => setTimeout(r, 30_000));', 60_000, ac.signal);
+    expect(r.aborted).toBe(true);
+    expect(maxConcurrentPkills).toBe(1);
+    expect(signals).toEqual(['TERM', 'KILL', 'KILL']);
+    expect(logs).toEqual([]);
+  });
+
+  test('strips cgroup entry error without /bin/sh redirection noise leaking into output', async () => {
+    const root = fakeRoot();
+    const cgPath = join(root, 'missing-cgroup-dir', 'cgroup.procs');
+    const logs: string[] = [];
+    const encoder = new TextEncoder();
+    const spawn: typeof Bun.spawn = ((cmd: string[], spawnOpts: any) => {
+      if (existsSync('/bin/sh')) return Bun.spawn(cmd, spawnOpts);
+      const stderr = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(encoder.encode(`[job-runner] error: cannot enter job cgroup ${cgPath}\n`));
+          c.close();
+        },
+      });
+      const stdout = new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
+      return {
+        pid: 99998,
+        stdout,
+        stderr,
+        exitCode: 125,
+        exited: Promise.resolve(125),
+        kill: () => {},
+      } as unknown as ReturnType<typeof Bun.spawn>;
+    }) as typeof Bun.spawn;
+
+    const runner = createJobRunner({
+      rootDir: root, scratchDir: join(root, 'scratch-cg'), account: 'abc', bootToken: 'boot-token-1234',
+      secrets: [], proxy: { port: 1, setJobActive: () => {} }, cgroupProcsPath: cgPath,
+      log: line => logs.push(line), spawn,
+    });
+    const r = await runner.run('return 1;', 10_000);
+    expect(r.exitCode).toBe(125);
+    expect(logs).toEqual([`[job-runner] error: cannot enter job cgroup ${cgPath}`]);
+    expect(r.output).toBe('');
+    expect(r.output).not.toContain('/bin/sh');
+    expect(r.output).not.toContain(cgPath);
   });
 });
 

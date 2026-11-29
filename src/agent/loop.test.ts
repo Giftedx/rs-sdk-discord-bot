@@ -475,6 +475,36 @@ describe('screenshot pruning', () => {
     const trimmed = ((large[0]!.content as { content: string }[])[0]!).content;
     expect(trimmed).toContain('characters trimmed from earlier turn');
     expect(trimmed.length).toBeLessThan(3_000);
+
+    // Many medium (<= 4,000-char) tool results across > keepTurns turns still stay under 60k chars.
+    const totalChars = (msgs: { content: unknown }[]) => msgs.reduce((sum, m) => {
+      const blocks = m.content as { content: string | { type: string; text: string }[] }[];
+      return sum + blocks.reduce((bSum, b) => bSum + (typeof b.content === 'string'
+        ? b.content.length
+        : b.content.reduce((pSum, p) => pSum + p.text.length, 0)), 0);
+    }, 0);
+    const medium: { role: 'user' | 'assistant'; content: unknown }[] = Array.from({ length: 32 }, (_, i) => ({
+      role: 'user' as const,
+      content: [{
+        type: 'tool_result',
+        tool_use_id: `m${i}`,
+        content: i % 2 === 0 ? `${i}:`.padEnd(3_000, 'a') : [{ type: 'text', text: `${i}:`.padEnd(3_000, 'b') }],
+      }],
+    }));
+    pruneOldToolResults(medium as never);
+    expect(totalChars(medium)).toBeLessThanOrEqual(60_000);
+    expect(((medium[30]!.content as { content: string }[])[0]!).content.length).toBe(3_000);
+    expect(((medium[31]!.content as { content: { text: string }[] }[])[0]!).content[0]!.text.length).toBe(3_000);
+
+    // Even hundreds of small turns fall under 60k via omitted backstop while newest keepTurns remain intact.
+    const manySmall: { role: 'user' | 'assistant'; content: unknown }[] = Array.from({ length: 250 }, (_, i) => ({
+      role: 'user' as const,
+      content: [{ type: 'tool_result', tool_use_id: `s${i}`, content: `${i}:`.padEnd(350, 'c') }],
+    }));
+    pruneOldToolResults(manySmall as never);
+    expect(totalChars(manySmall)).toBeLessThanOrEqual(60_000);
+    expect(((manySmall[248]!.content as { content: string }[])[0]!).content.length).toBe(350);
+    expect(((manySmall[249]!.content as { content: string }[])[0]!).content.length).toBe(350);
   });
 
   test('tools after finish in the same turn are rejected and finish wins over post-finish abort', async () => {

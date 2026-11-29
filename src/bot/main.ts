@@ -19,7 +19,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import { discordClientOptions } from './client-options';
 import { loadBotConfig } from './config';
 import { startGuild, type Guild } from './guild';
-import { createKeyedLock, mentionsBot, retryUntil, stripMentions, takeRevisionFlag } from './helpers';
+import { createKeyedLock, createShutdownLifecycle, mentionsBot, retryUntil, stripMentions, takeRevisionFlag } from './helpers';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
@@ -104,19 +104,18 @@ if (!cg.ok) {
 
 let link: GameLink | null = null;
 const guilds: Guild[] = [];
-let shutdownPromise: Promise<void> | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;
 
 const makeClient = (content: boolean) => new Client(discordClientOptions(content));
 let discord = makeClient(cfg.readAll);
 
-function shutdown(code: number): Promise<void> {
-  if (shutdownPromise) return shutdownPromise;
-  shutdownPromise = (async () => {
-    // A stop that hangs (Discord, gamelink, a job) must not keep the process alive.
-    // The cap still kills the job processes first, so no job acts while the request runs again.
-    setTimeout(() => { try { cgroup?.killAll(); } catch { /* no cgroup */ } process.exit(code); }, SHUTDOWN_CAP_MS).unref();
-    log('shutting down');
+const lifecycle = createShutdownLifecycle({
+  capMs: SHUTDOWN_CAP_MS,
+  // A stop that hangs (Discord, gamelink, a job) must not keep the process alive.
+  // The cap still kills the job processes first, so no job acts while the request runs again.
+  onCap: () => { try { cgroup?.killAll(); } catch { /* no cgroup */ } },
+  onShutdown: () => log('shutting down'),
+  cleanup: async () => {
     if (ticker) clearInterval(ticker);
     await Promise.all(guilds.map(g => g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`))));
     // A backstop for job processes that outlived the stop of their guild.
@@ -124,10 +123,10 @@ function shutdown(code: number): Promise<void> {
     await discord.destroy().catch(() => {});
     await link?.close().catch(() => {});
     try { db.close(); } catch { /* already closed */ }
-    process.exit(code);
-  })();
-  return shutdownPromise;
-}
+  },
+  exit: code => process.exit(code),
+});
+const shutdown = (code: number) => lifecycle.shutdown(code);
 process.on('SIGINT', () => { void shutdown(0); });
 process.on('SIGTERM', () => { void shutdown(0); });
 process.on('uncaughtException', err => { log(`uncaught exception: ${errText(err)}`); void shutdown(1); });
@@ -149,33 +148,47 @@ try {
       guilds: cfg.guilds.map(g => ({ name: g.name, account: g.game.account.name })),
     }), {
       deadlineMs: 120_000, delayMs: 3_000,
-      shouldRetry: err => !(err instanceof GameLinkError) || /HTTP 5\d\d/.test(err.message),
+      shouldRetry: err => !lifecycle.startupSignal.aborted && (!(err instanceof GameLinkError) || /HTTP 5\d\d/.test(err.message)),
       onRetry: (err, n) => { if (n === 1 || n % 10 === 0) log(`gamelink is not ready yet (${gamelinkWaitReason(err, gl.socketPath)}); waiting`); },
     });
   } else {
-    link = await openLocalGameLink({ guilds: cfg.guilds, idleGuard: cfg.idleGuard, cards: cfg.cards, log, onBrowserGone: () => { void shutdown(1); } });
+    link = await lifecycle.trackStartup(
+      openLocalGameLink({
+        guilds: cfg.guilds,
+        idleGuard: cfg.idleGuard,
+        cards: cfg.cards,
+        log,
+        signal: lifecycle.startupSignal,
+        onBrowserGone: () => { void shutdown(1); },
+      }),
+      l => { link = l; },
+    );
   }
-  const knowledge = createKnowledgePack(ROOT);
-  // Until the page bodies are read, the wiki search uses the titles only.
-  void knowledge.bodyReady?.then(n => log(`wiki body index ready: ${n} item and shop pages`));
-  const shared = {
-    cfg, root: ROOT, link, anthropic: new Anthropic(), db, cgroup,
-    knowledge,
-    apiReference: readFileSync(join(ROOT, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8'),
-    secrets, accounts, clean, log,
-    wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
-    withLock: createKeyedLock(),
-  };
-  for (const g of cfg.guilds) {
-    guilds.push(await startGuild(shared, g));
-  }
-  if (!cfg.boxUser && cfg.guilds.some(g => !g.boxUser)) {
-    log('WARNING: BOT_ALLOW_UNSANDBOXED=1. Jobs run as the bot user and can read its secret files. Use this for local development only.');
+  if (!lifecycle.isShuttingDown()) {
+    const knowledge = createKnowledgePack(ROOT);
+    // Until the page bodies are read, the wiki search uses the titles only.
+    void knowledge.bodyReady?.then(n => log(`wiki body index ready: ${n} item and shop pages`));
+    const shared = {
+      cfg, root: ROOT, link, anthropic: new Anthropic(), db, cgroup,
+      knowledge,
+      apiReference: readFileSync(join(ROOT, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8'),
+      secrets, accounts, clean, log,
+      wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
+      withLock: createKeyedLock(),
+    };
+    for (const g of cfg.guilds) {
+      if (lifecycle.isShuttingDown()) break;
+      guilds.push(await startGuild(shared, g));
+    }
+    if (!cfg.boxUser && cfg.guilds.some(g => !g.boxUser)) {
+      log('WARNING: BOT_ALLOW_UNSANDBOXED=1. Jobs run as the bot user and can read its secret files. Use this for local development only.');
+    }
   }
 } catch (err) {
   log(`start failed: ${errText(err)}`);
   await shutdown(1);
 }
+if (lifecycle.isShuttingDown()) await shutdown(0);
 
 const byChannel = new Map(guilds.map(g => [g.channelId, g]));
 let lastPrune = 0;

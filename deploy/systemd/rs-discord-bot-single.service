@@ -13,6 +13,7 @@
 Description=rs-sdk Discord bot (one-process mode)
 After=network-online.target rsbox-egress.service
 Wants=network-online.target
+Requires=rsbox-egress.service
 Conflicts=rs-discord-bot.service rs-gamelink.service
 OnFailure=rs-alert@%n.service
 # A crash loop stops after 3 failed starts in 10 minutes, instead of going on for ever.

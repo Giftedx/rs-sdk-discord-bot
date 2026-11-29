@@ -340,8 +340,53 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
   }
 }
 
-export function receiptEvent(instruction: string, outcome: string): GameEvent {
-  return { kind: 'instruction_done', instruction: instruction.slice(0, 200), outcome: outcome.slice(0, 300) };
+export function receiptEvent(instruction: string, outcome: string, clean?: (text: string) => string): GameEvent {
+  // Clean before slicing so secrets or account names crossing the cut boundary cannot leak.
+  const safeInstruction = clean ? clean(instruction) : instruction;
+  const safeOutcome = clean ? clean(outcome) : outcome;
+  return { kind: 'instruction_done', instruction: safeInstruction.slice(0, 200), outcome: safeOutcome.slice(0, 300) };
+}
+
+/**
+ * Coordinates startup abort and awaiting in-flight startup cleanup during shutdown so an early
+ * signal cannot skip closing resources or exit before startup settles.
+ */
+export function createShutdownLifecycle(opts: {
+  capMs: number;
+  cleanup: () => Promise<void>;
+  onShutdown?: () => void;
+  onCap?: () => void;
+  exit: (code: number) => void;
+}) {
+  const startupAbort = new AbortController();
+  let startupDone: Promise<void> | null = null;
+  let shutdownPromise: Promise<void> | null = null;
+
+  return {
+    startupSignal: startupAbort.signal,
+    isShuttingDown: () => shutdownPromise !== null,
+    trackStartup<T>(p: Promise<T>, onResolved?: (value: T) => void): Promise<T> {
+      startupDone = p.then(
+        v => { onResolved?.(v); },
+        () => {},
+      );
+      return p;
+    },
+    shutdown(code: number): Promise<void> {
+      if (shutdownPromise) return shutdownPromise;
+      shutdownPromise = (async () => {
+        startupAbort.abort();
+        const cap = setTimeout(() => { opts.onCap?.(); opts.exit(code); }, opts.capMs);
+        cap.unref?.();
+        opts.onShutdown?.();
+        await startupDone?.catch(() => {});
+        await opts.cleanup();
+        clearTimeout(cap);
+        opts.exit(code);
+      })();
+      return shutdownPromise;
+    },
+  };
 }
 
 // Each job gets its own controller, so the orchestrator can stop the job and not the instruction.

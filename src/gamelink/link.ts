@@ -201,13 +201,11 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
     if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
   }
   started = true;
-  let closed = false;
+  let closing: Promise<void> | null = null;
   return {
     guilds,
-    async close() {
-      if (closed) return;
-      closed = true;
-      await closeAll();
+    close() {
+      return (closing ??= closeAll());
     },
   };
 }
@@ -285,7 +283,7 @@ async function startLocalGuild(
   const makeSupervisor = newSupervisor!;
   const prx = proxy;
   const store = frames!;
-  let closed = false;
+  let closing: Promise<void> | null = null;
   let epoch = 0;
 
   async function frame(): Promise<Uint8Array | null> {
@@ -336,11 +334,11 @@ async function startLocalGuild(
       return gameTab.logout().catch(() => false);
     },
     async relog() {
-      if (closed) return false;
+      if (closing) return false;
       const myEpoch = ++epoch;
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
-      if (closed || epoch !== myEpoch) return out;
+      if (closing || epoch !== myEpoch) return out;
       // A new supervisor also clears a refused login; its first login waits reloginDelayMs.
       supervisor = makeSupervisor(reloginDelayMs());
       sup = supervisor;
@@ -348,12 +346,11 @@ async function startLocalGuild(
       return out;
     },
     reconnectProxy: () => prx.reconnect(),
-    async close() {
-      if (closed) return;
-      closed = true;
+    close() {
+      if (closing) return closing;
       epoch++;
       store.stop();
-      await stopParts();
+      return (closing = stopParts());
     },
   };
 }

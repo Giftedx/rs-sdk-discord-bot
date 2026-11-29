@@ -164,4 +164,73 @@ describe('shop, prayer, nearby and trade cards', () => {
     expect(seen.theirAccepted).toBe(true);
     expect(() => validateCardData('trade', tradeData(seen, 0))).not.toThrow();
   });
+
+  test('geSeen, shopSeen, bankSeen, and tradeSeen sanitize bad IDs, invisible names, and overflowing numbers', () => {
+    const ge = geSeen(state({
+      ge: {
+        isOpen: true,
+        offers: [
+          { item: -1, name: '   ', side: 'buy', quantity: 5, price: 10, filled: 0, state: 'open' },
+          { item: 1_000_000, name: '\u200b', side: 'sell', quantity: 5, price: 10, filled: 0, state: 'open' },
+          { item: -1, name: 'Twisted bow', side: 'buy', quantity: 3_000_000_000, price: 4_000_000_000, filled: 5_000_000_000, state: 'open' },
+          { item: 1.5, name: 'Coins', side: 'sell', quantity: 0, price: -5, filled: -1, state: 'completed' },
+        ],
+      },
+    }))!;
+    expect(ge.offers).toEqual([
+      { name: 'Twisted bow', side: 'buy', quantity: 2_147_483_647, price: 2_147_483_647, filled: 2_147_483_647, state: 'open' },
+      { name: 'Coins', side: 'sell', quantity: 1, price: 0, filled: 0, state: 'completed' },
+    ]);
+    expect(() => validateCardData('ge', geData(ge, 0))).not.toThrow();
+
+    const shop = shopSeen(state({
+      shop: {
+        isOpen: true,
+        title: ' \u200b ',
+        shopItems: [
+          { id: -1, name: '   ', count: 1, buyPrice: 10 },
+          { id: 1_000_000, name: '\u200b', count: 1, buyPrice: 10 },
+          { id: -1, name: 'Rune platebody', count: 3_000_000_000, buyPrice: 5_000_000_000 },
+          { id: 1351, name: 'Bronze axe', count: -3, buyPrice: -10 },
+        ],
+      },
+    }))!;
+    expect(shop.title).toBe('Shop');
+    expect(shop.items).toEqual([
+      { name: 'Rune platebody', count: 2_147_483_647, price: 2_147_483_647 },
+      { id: 1351, name: 'Bronze axe', count: 0, price: 0 },
+    ]);
+    expect(() => validateCardData('shop', shopData(shop, 0))).not.toThrow();
+
+    const bank = bankSeen(state({
+      bank: {
+        isOpen: true,
+        items: [
+          { id: 1, name: '   ', count: 5 },
+          { id: 2, name: '\u200b', count: 5 },
+          { id: -1, name: 'Shark', count: 3_000_000_000 },
+        ],
+      },
+    }))!;
+    expect(bank.items).toEqual([{ name: 'Shark', count: 2_147_483_647 }]);
+    expect(() => validateCardData('bank', bankData(bank, 0))).not.toThrow();
+
+    expect(tradeSeen(state({
+      trade: { isOpen: true, screen: 'offer', partner: ' \u200b ', myOffer: [], theirOffer: [], myAccepted: false, partnerAccepted: false },
+    }))).toBeNull();
+    const trade = tradeSeen(state({
+      trade: {
+        isOpen: true,
+        screen: 'offer',
+        partner: 'Zezima',
+        myOffer: [{ id: 1, name: '  ', count: 1 }, { id: -1, name: 'Logs', count: 3_000_000_000 }],
+        theirOffer: [{ id: 2, name: '\u200b', count: 1 }, { id: 995, name: 'Coins', count: 100 }],
+        myAccepted: false,
+        partnerAccepted: false,
+      },
+    }))!;
+    expect(trade.mine).toEqual([{ name: 'Logs', count: 2_147_483_647 }]);
+    expect(trade.theirs).toEqual([{ id: 995, name: 'Coins', count: 100 }]);
+    expect(() => validateCardData('trade', tradeData(trade, 0))).not.toThrow();
+  });
 });

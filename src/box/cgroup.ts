@@ -18,6 +18,7 @@ export interface CgroupOptions {
   root?: string;            // default /sys/fs/cgroup
   selfCgroupFile?: string;  // default /proc/self/cgroup
   kill?: (pid: number) => void; // fallback when cgroup.kill is missing (kernel < 5.14)
+  writeFile?: (path: string, data: string) => void; // injectable for tests
 }
 
 export interface JobLimits {
@@ -89,6 +90,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
 
   const main = join(base, 'main');
   const jobs = join(base, 'jobs');
+  const writeFile = opts.writeFile ?? writeFileSync;
   try {
     mkdirSync(main, { recursive: true });
     // New processes can start while the old ones move, so repeat until the parent is empty.
@@ -97,16 +99,29 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
       if (left.length === 0) break;
       for (const pid of left) {
         try {
-          writeFileSync(join(main, 'cgroup.procs'), String(pid));
+          writeFile(join(main, 'cgroup.procs'), String(pid));
         } catch (err) {
           // ESRCH: the process stopped between the read and the move.
           if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
         }
       }
     }
-    const enabled = readFileSync(join(base, 'cgroup.subtree_control'), 'utf8').split(/\s+/).filter(Boolean);
+    const subtreeControl = join(base, 'cgroup.subtree_control');
+    const enabled = readFileSync(subtreeControl, 'utf8').split(/\s+/).filter(Boolean);
     const toEnable = wanted.filter(c => !enabled.includes(c));
-    if (toEnable.length > 0) writeFileSync(join(base, 'cgroup.subtree_control'), toEnable.map(c => `+${c}`).join(' '));
+    if (toEnable.length > 0) {
+      try {
+        writeFile(subtreeControl, toEnable.map(c => `+${c}`).join(' '));
+      } catch (err) {
+        if (!toEnable.includes('cpu')) throw err;
+        const requiredToEnable = REQUIRED.filter(c => !enabled.includes(c));
+        if (requiredToEnable.length > 0) {
+          writeFile(subtreeControl, requiredToEnable.map(c => `+${c}`).join(' '));
+        }
+        const cpuIdx = wanted.indexOf('cpu');
+        if (cpuIdx !== -1) wanted.splice(cpuIdx, 1);
+      }
+    }
     mkdirSync(jobs, { recursive: true });
   } catch (err) {
     return no(`Cannot prepare the job cgroup under ${base}: ${message(err)}`);

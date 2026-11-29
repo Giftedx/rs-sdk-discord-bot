@@ -99,10 +99,7 @@ try {
   });
   startupDone = startPromise.then(l => { link = l; }, () => {});
   link = await startPromise;
-  if (shuttingDown) {
-    await link.close().catch(() => {});
-    link = null;
-  } else {
+  if (!shuttingDown) {
     service = serveGameLink({ link, socketPath: cfg.socketPath, token, log });
     log(`listening on ${cfg.socketPath}`);
   }

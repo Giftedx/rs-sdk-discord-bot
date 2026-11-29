@@ -42,6 +42,15 @@ describe('store', () => {
     expect(() => s.saveScript('../x', '', '')).toThrow(StoreError);
   });
 
+  test('listScripts ignores .ts files whose name does not match SCRIPT_NAME', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-'));
+    const s = createStore(dir);
+    s.saveScript('fish', 'Fish', 'return 1;');
+    writeFileSync(join(dir, 'scripts', 'Bad Name.ts'), '// stray file\n');
+    writeFileSync(join(dir, 'scripts', '.hidden.ts'), '// hidden file\n');
+    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish' }]);
+  });
+
   test('notes', () => {
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
     expect(s.readNotes()).toBe('');

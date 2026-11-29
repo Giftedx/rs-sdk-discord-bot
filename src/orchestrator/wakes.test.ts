@@ -287,4 +287,37 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now: 10 * DAY + 4 * H, state: null, lastReviewAt: null }))).toEqual([review]);
     expect(w.tick(input({ now: 10 * DAY + 5 * H, state: null, lastReviewAt: 10 * DAY + 4 * H }))).toEqual([]);
   });
+
+  test('low_hp during instructionRunning event-only path is throttled, stays armed, and resets on rearm or death', () => {
+    const w = createWakeScheduler();
+    w.tick(input({ now: 0, instructionRunning: true, jobRunning: false }));
+    expect(w.tick(input({ now: 1_000, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([
+      { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
+    ]);
+    // Repeated ticks while waiting on API or walking out of combat do not spam events.
+    expect(w.tick(input({ now: 6_000, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([]);
+    expect(w.tick(input({ now: 12_000, instructionRunning: true, jobRunning: true, state: st({ hp: 5, inCombat: false }) }))).toEqual([]);
+    // Cooldown allows another event after 5 min.
+    expect(w.tick(input({ now: 1_000 + 5 * MIN, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([
+      { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
+    ]);
+    // Still armed when the instruction ends.
+    const post = w.tick(input({ now: 2_000 + 5 * MIN, instructionRunning: false, jobRunning: false, state: st({ hp: 5 }) }));
+    expect(post.find(x => x.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'low_hp' });
+
+    // Recovery above lowHpRearmFraction resets the event cooldown immediately.
+    const v = createWakeScheduler();
+    v.tick(input({ now: 0, instructionRunning: true }));
+    expect(v.tick(input({ now: 1_000, instructionRunning: true, state: st({ hp: 5 }) })).length).toBe(1);
+    v.tick(input({ now: 2_000, instructionRunning: true, state: st({ hp: 20 }) }));
+    expect(v.tick(input({ now: 3_000, instructionRunning: true, state: st({ hp: 5 }) }))).toEqual([
+      { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
+    ]);
+    // Death also resets the event cooldown.
+    v.tick(input({ now: 4_000, instructionRunning: true, state: st({ hp: 0 }) }));
+    v.tick(input({ now: 5_000, instructionRunning: true, state: st({ hp: 40 }) }));
+    expect(v.tick(input({ now: 6_000, instructionRunning: true, state: st({ hp: 5 }) }))).toEqual([
+      { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
+    ]);
+  });
 });

@@ -27,6 +27,7 @@ test('the split-mode bot unit sets the box limits and keeps the old lines', () =
   for (const want of [
     ...BOX_LIMITS,
     'After=network-online.target rs-gamelink.service rsbox-egress.service',
+    'Requires=rsbox-egress.service',
     'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
     'ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts',
     'Delegate=yes',
@@ -45,6 +46,7 @@ test('the one-process unit has none of the limits that break Chromium', () => {
     expect(l.some((x) => x.startsWith(`${key}=`))).toBe(false);
   for (const want of [
     'After=network-online.target rsbox-egress.service',
+    'Requires=rsbox-egress.service',
     'EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env',
     'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
     'EnvironmentFile=-/opt/rs-discord-bot/server.env',
