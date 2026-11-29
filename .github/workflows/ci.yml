@@ -39,6 +39,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun audit --audit-level=high
       - run: bunx tsc --noEmit
+      - run: bun run lint:boundaries
       # GitHub's Ubuntu runners include shellcheck.
       - run: shellcheck scripts/*.sh
       - name: Verify systemd units
@@ -80,6 +81,7 @@ jobs:
           restore-keys: ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
+      - run: bun run lint:boundaries
       - run: bun test
       - name: Lint PowerShell backup script
         shell: pwsh
