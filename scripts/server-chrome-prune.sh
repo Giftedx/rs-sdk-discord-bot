@@ -83,8 +83,8 @@ add_keep() {
   fi
   local i
   for (( i = 0; i < ${#keep_vers[@]}; i++ )); do
-    if [ "${keep_vers[$i]}" = "$ver" ]; then
-      keep_srcs[$i]="${keep_srcs[$i]}, $src"
+    if [ "${keep_vers[i]}" = "$ver" ]; then
+      keep_srcs[i]="${keep_srcs[i]}, $src"
       return 0
     fi
   done
@@ -118,8 +118,8 @@ for dir in "$root"/*/; do
   size="$(du -sh "$dir" 2>/dev/null | cut -f1)"
   matched_src=""
   for (( i = 0; i < ${#keep_vers[@]}; i++ )); do
-    if [ "${keep_vers[$i]}" = "$name" ]; then
-      matched_src="${keep_srcs[$i]}"
+    if [ "${keep_vers[i]}" = "$name" ]; then
+      matched_src="${keep_srcs[i]}"
       break
     fi
   done
