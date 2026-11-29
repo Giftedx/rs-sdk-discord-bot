@@ -1,8 +1,8 @@
-# systemd unit of the Discord bot in split mode. docs/running-the-bot.md says how to install it.
+# systemd unit of the Discord bot in split mode. docs/deploy-server.md#split-mode says how to install it.
 # It loads only secrets/bot.env:
 #   secrets/bot.env      DISCORD_TOKEN, DISCORD_CHANNEL_ID, ANTHROPIC_API_KEY, GAMELINK_SOCKET,
 #                        GAMELINK_TOKEN_FILE, and the bot settings
-# Split mode (docs/running-the-bot.md, "Split mode"): rs-gamelink.service runs the game parts
+# Split mode (docs/deploy-server.md#split-mode): rs-gamelink.service runs the game parts
 # (browser, game tabs, proxy) under user rsgame and loads /etc/rs-gamelink/account.env and
 # /etc/rs-gamelink/gamelink.env. This unit holds no game password and opens no browser.
 # For one-process mode (no rs-gamelink unit, the browser in this process), use

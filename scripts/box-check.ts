@@ -5,11 +5,10 @@
 // Usage, as the bot user in the repository root:
 //   BOX_USER=rsbox bun scripts/box-check.ts
 // stdout gets one JSON line. Exit code 0 when every check passed.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createJobRunner } from '../src/box/job-runner';
-import { ROOT } from './run-helpers';
+import { ROOT, createScratchDir } from './run-helpers';
 
 const boxUser = process.env.BOX_USER;
 if (process.platform !== 'linux' || !boxUser) {
@@ -18,18 +17,15 @@ if (process.platform !== 'linux' || !boxUser) {
 }
 
 const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
-const tmpRoot = boxdSocket ? join(ROOT, 'data') : tmpdir();
-if (boxdSocket) mkdirSync(tmpRoot, { recursive: true });
 // A stand-in repository root with a runner that only calls the job body.
-const fakeRoot = mkdtempSync(join(tmpRoot, boxdSocket ? '.box-check-' : 'box-check-'));
-chmodSync(fakeRoot, 0o711);
+const fakeRoot = createScratchDir('box-check');
 mkdirSync(join(fakeRoot, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
 for (const d of [join(fakeRoot, 'vendor'), join(fakeRoot, 'vendor', 'rs-sdk'), join(fakeRoot, 'vendor', 'rs-sdk', 'sdk')]) chmodSync(d, 0o755);
 writeFileSync(join(fakeRoot, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'),
   'export async function runScript(fn: any) { const r = await fn({ bot: {}, sdk: {} }); console.log("RESULT " + JSON.stringify(r)); }\n', { mode: 0o644 });
 
 const secretsDir = join(ROOT, 'secrets');
-const secretFile = existsSync(join(secretsDir, 'account.env')) ? join(secretsDir, 'account.env') : null;
+const secretFile = [join(secretsDir, 'account.env'), join(secretsDir, 'bot.env')].find(p => existsSync(p)) ?? null;
 const flags: boolean[] = [];
 const runner = createJobRunner({
   rootDir: fakeRoot, scratchDir: join(fakeRoot, 'jobs'), account: 'check', bootToken: 'box-check-token-0000',

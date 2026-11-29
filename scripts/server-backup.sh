@@ -46,6 +46,44 @@ die() { echo "rs-backup: $*" >&2; exit 1; }
 [[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || die "KEEP must be a positive number"
 [ -d "$APP_DIR" ] || die "$APP_DIR does not exist"
 APP_DIR="$(cd "$APP_DIR" && pwd -P)"
+ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
+
+# Read one NAME=value line from ENV_FILE without running the file.
+read_env() {
+  local name="$1" file="${2:-$ENV_FILE}" line value
+  [ -r "$file" ] || return 0
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$name=" "$file" | tail -n 1 || true)"
+  [ -n "$line" ] || return 0
+  value="${line#*=}"
+  value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    [[ "$value" == \#* ]] && value=""
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
+  printf '%s' "$value"
+}
+
+data_dir_raw="${DATA_DIR:-$(read_env DATA_DIR "$ENV_FILE")}"
+data_dir_raw="${data_dir_raw:-data}"
+if [[ "$data_dir_raw" =~ (^|/)\.\.(/|$) ]]; then
+  die "DATA_DIR '$data_dir_raw' must not contain '..'"
+fi
+if [[ "$data_dir_raw" = /* || "$data_dir_raw" =~ ^[A-Za-z]:/ ]]; then
+  data_dir="$data_dir_raw"
+else
+  data_dir="$APP_DIR/$data_dir_raw"
+fi
+if [ -L "$data_dir" ] || [ ! -d "$data_dir" ]; then
+  die "DATA_DIR $data_dir is not a real directory"
+fi
+data_dir="$(cd "$data_dir" && pwd -P)"
+
 if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
   command -v "$AGE_BIN" >/dev/null || die "BACKUP_AGE_RECIPIENT is set, but $AGE_BIN is not installed"
 fi
@@ -74,23 +112,30 @@ trap 'rm -rf "$stage" "$tmp" "$tar_tmp" ${work:+"$work"}' EXIT
 find "$BACKUP_DIR" -maxdepth 1 \( -name '.rs-discord-bot-*.tar.gz.part' -o -name '.rs-discord-bot-*.tar.gz.age.part' -o -name '.stage.*' \) ! -path "$stage" -exec rm -rf {} +
 
 parts=()
-for part in secrets data; do
-  if [ -d "$APP_DIR/$part" ] && [ ! -L "$APP_DIR/$part" ]; then
-    cp -R --no-dereference --preserve=mode,timestamps "$APP_DIR/$part" "$stage/$part"
-    if [ "$part" = data ]; then
-      find "$stage/$part" -mindepth 1 -maxdepth 2 -name jobs -exec rm -rf -- {} +
-    fi
-    if [ -n "$(find "$stage/$part" ! -type f ! -type d -print -quit)" ]; then
-      find "$stage/$part" ! -type f ! -type d -delete
-      log "warning: skipped non-regular entries in $part/"
-    fi
-    parts+=("$part")
-  elif [ -L "$APP_DIR/$part" ]; then
-    log "warning: $APP_DIR/$part is a symbolic link; not in the backup"
-  else
-    log "warning: $APP_DIR/$part does not exist; not in the backup"
+if [ -d "$APP_DIR/secrets" ] && [ ! -L "$APP_DIR/secrets" ]; then
+  cp -R --no-dereference --preserve=mode,timestamps "$APP_DIR/secrets" "$stage/secrets"
+  if [ -n "$(find "$stage/secrets" ! -type f ! -type d -print -quit)" ]; then
+    find "$stage/secrets" ! -type f ! -type d -delete
+    log "warning: skipped non-regular entries in secrets/"
   fi
-done
+  parts+=("secrets")
+elif [ -L "$APP_DIR/secrets" ]; then
+  log "warning: $APP_DIR/secrets is a symbolic link; not in the backup"
+else
+  log "warning: $APP_DIR/secrets does not exist; not in the backup"
+fi
+
+cp -R --no-dereference --preserve=mode,timestamps "$data_dir" "$stage/data"
+find "$stage/data" -mindepth 1 -maxdepth 2 -name jobs -exec rm -rf -- {} +
+bad_db="$(find "$stage/data" -name 'bot.sqlite' ! -type f -print -quit)"
+if [ -n "$bad_db" ]; then
+  die "${bad_db#"$stage"/} is not a regular file; refusing backup"
+fi
+if [ -n "$(find "$stage/data" ! -type f ! -type d -print -quit)" ]; then
+  find "$stage/data" ! -type f ! -type d -delete
+  log "warning: skipped non-regular entries in data/"
+fi
+parts+=("data")
 # Split mode keeps the game account and the socket token in /etc/rs-gamelink.
 GAMELINK_ETC="${GAMELINK_ETC:-/etc/rs-gamelink}"
 if [ -d "$GAMELINK_ETC" ] && [ ! -L "$GAMELINK_ETC" ]; then
@@ -116,8 +161,8 @@ fi
 # - Root reads that file back through the owner as well, and writes it into the stage only after
 #   it removes what was at that path and checks that $out is a regular non-symlink file.
 if [ -d "$stage/data" ]; then
-  owner="$(stat -c %U "$APP_DIR/data")"
-  [ -n "$owner" ] && [ "$owner" != root ] || die "$APP_DIR/data owner '$owner' is not allowed"
+  owner="$(stat -c %U "$data_dir")"
+  [ -n "$owner" ] && [ "$owner" != root ] || die "$data_dir owner '$owner' is not allowed"
   work="$(mktemp -d)"
   chown "$owner" "$work"
   as_owner() { runuser -u "$owner" -- "$@"; }
@@ -126,7 +171,7 @@ if [ -d "$stage/data" ]; then
   i=0
   while IFS= read -r -d '' staged; do
     rel="${staged#"$stage"/}"
-    db="$APP_DIR/$rel"
+    db="$data_dir/${rel#data/}"
     i=$((i + 1))
     out="$work/$i.db"
     # Consistent backup is mandatory for bot.sqlite; other non-primary files warn on failure.

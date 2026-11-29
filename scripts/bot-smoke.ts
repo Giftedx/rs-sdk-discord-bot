@@ -7,8 +7,7 @@
 // the seed scripts, the frame store behind the look tool, the SQLite spend record and a
 // snapshot, and a drawn receipt card.
 // stdout gets one JSON line. Exit code 0 when every check passed.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { createJobRunner } from '../src/box/job-runner';
@@ -28,17 +27,13 @@ import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
 import { createSupervisor, type Supervisor } from '../src/gamelink/supervisor';
 import { formatWorldState } from '../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../vendor/rs-sdk/sdk/types';
-import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helpers';
+import { RAW, ROOT, createScratchDir, loadModeConfig, makeRedact, newBootToken, waitUntil } from './run-helpers';
 
 const log = (line: string) => console.error(`[bot-smoke] ${line}`);
 const config = loadModeConfig('local');
 const bootToken = newBootToken();
-const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
-const dataParent = boxdSocket ? join(ROOT, 'data') : tmpdir();
-if (boxdSocket) mkdirSync(dataParent, { recursive: true });
-const dataDir = mkdtempSync(join(dataParent, boxdSocket ? '.bot-smoke-' : 'bot-smoke-'));
-// The box user must reach the job files under dataDir.
-chmodSync(dataDir, 0o711);
+const redact = makeRedact(bootToken, config.account.password);
+const dataDir = createScratchDir('bot-smoke');
 mkdirSync(RAW, { recursive: true });
 
 const checks: Record<string, boolean | string> = {};
@@ -216,7 +211,7 @@ try {
   console.log(JSON.stringify(results));
   exitCode = Object.values(checks).every(v => v === true) ? 0 : 1;
 } catch (err) {
-  log(`failed: ${err instanceof Error ? err.message : String(err)}`);
+  log(`failed: ${redact(err instanceof Error ? err.message : String(err))}`);
   console.log(JSON.stringify({ checks, error: true }));
 } finally {
   await cleanup();

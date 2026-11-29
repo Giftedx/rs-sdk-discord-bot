@@ -8,7 +8,7 @@
 #   sudo systemctl daemon-reload && sudo systemctl enable --now rsgame-egress.service rsgame-egress.timer
 # Remove the rules: sudo /usr/local/sbin/rs-server-firewall undo game
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
-# /opt/rs-discord-bot, which rsbot can write. docs/running-the-bot.md, "Deploy scripts", shows
+# /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
 # how to install the copy. Install it again after each change to the script.
 [Unit]
 Description=Egress rules of the game user of the bot

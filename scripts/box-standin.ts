@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { BotSDK } from '../vendor/rs-sdk/sdk';
 import { BotActions } from '../vendor/rs-sdk/sdk/actions';
 import { initPathfinding, isZoneLikelyLand } from '../vendor/rs-sdk/sdk/pathfinding';
-import { clockTicksPerSecond } from '../src/measure/proc';
+import { clockTicksPerSecond, parseStartTime } from '../src/measure/proc';
 
 if (process.platform !== 'linux') {
   console.error(`box-standin runs on Linux only (this is ${process.platform})`);
@@ -18,8 +18,7 @@ if (process.platform !== 'linux') {
 
 // Field 22 of /proc/self/stat is the start time in clock ticks after boot.
 const hz = clockTicksPerSecond();
-const stat = readFileSync('/proc/self/stat', 'utf8');
-const startTicks = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[22 - 3]);
+const startTicks = parseStartTime(readFileSync('/proc/self/stat', 'utf8'));
 const processAgeMs = () => {
   const uptimeS = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
   return Math.round((uptimeS - startTicks / hz) * 1000);

@@ -1,8 +1,8 @@
 // Tests of the helpers in scripts/run-helpers.ts. They live here because `bun test` runs src/ only.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ConfigError } from '../shared/config';
 import {
   DEMO_PASSWORD_MIN,
@@ -12,6 +12,7 @@ import {
   boxChildEnv,
   checkDemoAllowed,
   classifyActionResult,
+  createScratchDir,
   loadModeConfig,
   makeRedact,
   newBootToken,
@@ -160,4 +161,31 @@ test('the counting relay passes messages both ways and counts the action results
     await relay.stop();
     await target.stop(true);
   }
+});
+
+test('createScratchDir picks fallback tmpdir or <root>/data based on BOXD_SOCKET and sets 0o711', () => {
+  const base = mkdtempSync(join(tmpdir(), 'scratch-helper-test-'));
+  const root = join(base, 'root');
+  const fallback = join(base, 'tmp');
+  mkdirSync(fallback);
+  try {
+    const plain = createScratchDir('probe', { BOXD_SOCKET: '   ' }, root, fallback);
+    expect(dirname(plain)).toBe(fallback);
+    expect(basename(plain).startsWith('probe-')).toBe(true);
+    expect(existsSync(join(root, 'data'))).toBe(false);
+    if (process.platform !== 'win32') expect(statSync(plain).mode & 0o777).toBe(0o711);
+
+    const boxd = createScratchDir('probe', { BOXD_SOCKET: '/run/rs-boxd/boxd.sock' }, root, fallback);
+    expect(dirname(boxd)).toBe(join(root, 'data'));
+    expect(basename(boxd).startsWith('.probe-')).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(boxd).mode & 0o777).toBe(0o711);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('proxy-proof.ts exits 2 on unexpected trailing CLI arguments', () => {
+  const r = Bun.spawnSync([process.execPath, 'scripts/proxy-proof.ts', 'local', '--bogus']);
+  expect(r.exitCode).toBe(2);
+  expect(r.stderr.toString()).toContain('usage: bun scripts/proxy-proof.ts local|demo');
 });
