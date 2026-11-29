@@ -56,7 +56,9 @@ chmod 600 "$hdr"
 printf 'Authorization: Bot %s\n' "$token" > "$hdr"
 mins=$(( (ALERT_WAIT_SEC + 59) / 60 ))
 text="Critical: the server unit ${unit} is down (${state}) and did not come back in ${mins} min. The operator can read: journalctl -u ${unit}"
-body="{\"content\":\"${text}\",\"allowed_mentions\":{\"parse\":[]}}"
+esc="${text//\\/\\\\}"
+esc="${esc//\"/\\\"}"
+body="{\"content\":\"${esc}\",\"allowed_mentions\":{\"parse\":[]}}"
 code="$("$CURL" -s --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H @"$hdr" -H 'Content-Type: application/json' \
   --data "$body" "https://discord.com/api/v10/channels/$channel/messages" || true)"
 echo "rs-alert: message about $unit sent to Discord, HTTP status ${code:-none}"

@@ -10,8 +10,8 @@
 //   POST /guilds/:name/card           {"kind", "data"}: PNG of a drawn card
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout
-import { createHash, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
 import type { GameLink, GuildLink } from './link';
@@ -60,16 +60,56 @@ export interface LockDeps {
   create(path: string, text: string): void;
   read(path: string): string;
   remove(path: string): void;
+  // Serializes stale-lock inspection and removal across competing processes.
+  reclaim?(path: string, fn: () => void): void;
 }
+
+const RECLAIM_STALE_MS = 5_000;
 
 const defaultLockDeps = (): LockDeps => ({
   pid: process.pid,
   alive(pid) {
     try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
   },
-  create: (path, text) => writeFileSync(path, text, { flag: 'wx', mode: 0o600 }),
+  create(path, text) {
+    // Write to a unique sibling temp file and hardlink into place so there is no 0-byte window.
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+    try {
+      linkSync(tmp, path);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
+        writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
+      } else {
+        throw err;
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  },
   read: path => readFileSync(path, 'utf8'),
   remove: path => rmSync(path, { force: true }),
+  reclaim(path, fn) {
+    const dir = `${path}.reclaim`;
+    for (let i = 0; i < 2; i++) {
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+        try { fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        try {
+          if (Date.now() - statSync(dir).mtimeMs > RECLAIM_STALE_MS) {
+            rmSync(dir, { recursive: true, force: true });
+            continue;
+          }
+        } catch { continue; }
+        throw new LockError(`another gamelink is taking the lock ${path}`);
+      }
+    }
+    throw new LockError(`the lock ${path} cannot be taken`);
+  },
 });
 
 /** The lock file of gamelink, beside its socket. */
@@ -78,6 +118,15 @@ export const lockPathFor = (socketPath: string) => join(dirname(socketPath), 'ga
 /** Takes the lock file, so that a second gamelink refuses to start. A lock whose pid does not run
  *  is stale and is taken over. Returns the release function. */
 export function acquireLock(path: string, deps: LockDeps = defaultLockDeps()): () => void {
+  const tryReclaim = () => {
+    let text = '';
+    try { text = deps.read(path).trim(); } catch { return; /* removed meanwhile */ }
+    const pid = /^\d+$/.test(text) ? Number(text) : NaN;
+    if (Number.isInteger(pid) && pid > 0 && pid !== deps.pid && deps.alive(pid)) {
+      throw new LockError(`another gamelink runs (pid ${pid}, lock ${path})`);
+    }
+    deps.remove(path);
+  };
   for (let i = 0; i < 2; i++) {
     try {
       deps.create(path, `${deps.pid}\n`);
@@ -90,13 +139,8 @@ export function acquireLock(path: string, deps: LockDeps = defaultLockDeps()): (
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
-    let text = '';
-    try { text = deps.read(path).trim(); } catch { /* removed meanwhile */ }
-    const pid = /^\d+$/.test(text) ? Number(text) : NaN;
-    if (Number.isInteger(pid) && pid > 0 && pid !== deps.pid && deps.alive(pid)) {
-      throw new LockError(`another gamelink runs (pid ${pid}, lock ${path})`);
-    }
-    deps.remove(path);
+    if (deps.reclaim) deps.reclaim(path, tryReclaim);
+    else tryReclaim();
   }
   throw new LockError(`the lock ${path} cannot be taken`);
 }

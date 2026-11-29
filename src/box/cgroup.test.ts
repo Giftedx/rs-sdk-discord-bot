@@ -149,3 +149,17 @@ test('a subtree that cannot be written is unavailable', () => {
   mkdirSync(join(own, 'cgroup.subtree_control'));
   expect(prepareJobCgroup({ root, selfCgroupFile }).ok).toBe(false);
 });
+
+test('treats /main without a parent subtree as root cgroup and surfaces non-ESRCH kill errors', () => {
+  fakeTree();
+  writeFileSync(selfCgroupFile, '0::/main\n');
+  const rootAttempt = prepareJobCgroup({ root, selfCgroupFile });
+  expect(rootAttempt.ok).toBe(false);
+
+  fakeTree();
+  const r = prepareJobCgroup({ root, selfCgroupFile, kill: () => { throw new Error('EPERM'); } });
+  if (!r.ok) throw new Error(r.reason);
+  writeFileSync(join(r.value.path, 'cgroup.procs'), '42\n');
+  const kr = r.value.killAll();
+  expect(kr.ok).toBe(false);
+});

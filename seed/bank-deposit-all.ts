@@ -21,8 +21,12 @@ for (let i = 0; i < MAX_DEPOSITS && Date.now() < deadline; i++) {
   const item = sdk.getInventory().find(it => !KEEP.test(it.name) && !done.includes(it.name));
   if (!item) break;
   const r = await bot.depositItem(item.name, -1);
+  if (!r.success) {
+    console.log(`deposit ${item.name}: ${r.message}`);
+    if (!sdk.getState()?.player) break;
+    continue;
+  }
   done.push(item.name);
-  if (!r.success) console.log(`deposit ${item.name}: ${r.message}`);
 }
 await bot.closeBank();
 return `${bank.name} bank: deposited ${done.length} kinds of item; ${sdk.getInventory().length} slots still used`;

@@ -4,7 +4,7 @@ import { lostItems, totalLevel, type CompactState as EventState, type GameEvent 
 import type { CardSubject } from '../discord/posts';
 import type { CardView, SkillSample } from '../discord/status-card';
 import { MAX_INSTRUCTION_CHARS } from './queue';
-import { sanitizeForDiscord } from '../shared/sanitize';
+import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 
 // A lock per key. Guilds that share a box user share one key, because the job runner kills
 // every process of the box user after a job.
@@ -146,11 +146,18 @@ export function buildReceipt(v: {
   by?: string; ended?: Ended; instruction: string; summary: string; turns: number; costUsd: number; durationMs: number;
   changes: { skills: ReceiptSkill[]; inventory: ReceiptItem[] };
 }, clean: (text: string) => string): Receipt {
+  // Match validateCardData() emptiness check without stripping sanitizeForDiscord's zero-width spaces.
+  const hasVisible = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().length > 0;
+  const rawBy = v.by ? clean(v.by).slice(0, 40) : '';
+  const rawInstr = clean(v.instruction).slice(0, 300);
+  const rawSummary = clean(v.summary).slice(0, RECEIPT_SUMMARY_MAX);
   return {
-    ...(v.by ? { by: clean(v.by).slice(0, 40) } : {}),
+    ...(hasVisible(rawBy) ? { by: rawBy } : {}),
     ...(v.ended && v.ended !== 'done' ? { ended: v.ended } : {}),
-    instruction: clean(v.instruction).slice(0, 300), summary: clean(v.summary).slice(0, RECEIPT_SUMMARY_MAX), turns: v.turns, costUsd: v.costUsd,
-    durationMs: v.durationMs,
+    instruction: hasVisible(rawInstr) ? rawInstr : 'Request',
+    summary: hasVisible(rawSummary) ? rawSummary : 'Done.',
+    turns: v.turns, costUsd: v.costUsd,
+    durationMs: Math.max(0, Math.round(v.durationMs)),
     ...(v.changes.skills.length > 0 ? { skills: v.changes.skills } : {}),
     ...(v.changes.inventory.length > 0 ? { inventory: v.changes.inventory } : {}),
   };
@@ -279,7 +286,7 @@ const withId = <T extends { name: string }>(list: T[], idOf?: (name: string) => 
 // The place of a death: the tile, and the floor when it is not the ground floor.
 const placeText = (s: EventState) => `Tile ${s.x}, ${s.z}${s.plane > 0 ? `, floor ${s.plane}` : ''}`;
 
-export function cardFor(subject: CardSubject, state: EventState | null, receipt: Receipt | null, at: Date, idOf?: (name: string) => number | undefined): CardRequest | null {
+export function cardFor(subject: CardSubject, state: EventState | null, receipt: Receipt | null, at: Date, idOf?: (name: string) => number | undefined, clean?: (text: string) => string): CardRequest | null {
   switch (subject.kind) {
     case 'level_up':
       return {
@@ -289,15 +296,17 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
           ...(state && Object.keys(state.skills).length > 0 ? { totalLevel: totalLevel(state) } : {}),
         },
       };
-    case 'death':
+    case 'death': {
+      const killer = subject.killer ? (clean ? clean(subject.killer).slice(0, 40) : subject.killer) : undefined;
       return {
         kind: 'death',
         data: {
           place: state ? placeText(state) : 'Unknown place', time: `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
           ...(subject.lost && subject.lost.length > 0 ? { items: withId(subject.lost.slice(0, 28), idOf) } : {}),
-          ...(subject.killer ? { killer: subject.killer } : {}),
+          ...(killer ? { killer } : {}),
         },
       };
+    }
     case 'instruction_done':
       if (!receipt) return null;
       return { kind: 'instruction_receipt', data: receipt.inventory ? { ...receipt, inventory: withId(receipt.inventory, idOf) } : receipt };
@@ -384,7 +393,7 @@ export function createRateLimit(max: number, windowMs: number, now: () => number
 // The "Last:" line of the status card: the newest event that is not an item gain, short.
 // A finished request shows as "Finished: <request>", from the stored event data (its text holds the
 // whole summary).
-export function cardLastEvent(rows: { type: string; text: string; data?: unknown }[], secrets: string[] = [], max = 90): string | null {
+export function cardLastEvent(rows: { type: string; text: string; data?: unknown }[], secrets: string[] = [], max = 90, names: string[] = []): string | null {
   const r = rows.find(x => x.type !== 'item_gain' && x.type !== 'wake_skipped');
   if (!r) return null;
   let raw = r.text;
@@ -394,7 +403,7 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
     raw = `${/^(finished|done)\b/i.test(outcome) ? 'Finished' : 'Ended'}: ${d.instruction}`;
   }
   // Hide the secrets first, then shorten: a cut through a secret would leave a part that no longer matches.
-  const t = sanitizeForDiscord(raw, secrets, Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
+  const t = sanitizeForDiscord(redactNames(raw, names, 'my character'), secrets, Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
   const cut = t.slice(0, max - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;

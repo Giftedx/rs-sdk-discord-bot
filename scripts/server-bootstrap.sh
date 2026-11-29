@@ -251,23 +251,23 @@ install_chrome() {
   else
     local tmp
     tmp=$(mktemp -d "$CHROME_ROOT/.download.XXXXXX")
+    trap 'rm -rf "${tmp:-}"' RETURN
     curl -fsSL --proto '=https' -o "$tmp/chrome-linux64.zip" "$CHROME_ZIP_URL"
     echo "$CHROME_ZIP_SHA256  $tmp/chrome-linux64.zip" | sha256sum -c -
     unzip -q "$tmp/chrome-linux64.zip" -d "$tmp/x"
     if [ -n "$(find "$tmp/x" -type l -print -quit)" ]; then
       echo "refusing to continue: the archive holds a symbolic link" >&2
-      rm -rf "$tmp"
       exit 1
     fi
     if [ "$(ls -A "$tmp/x")" != chrome-linux64 ]; then
       echo "refusing to continue: the archive holds more than chrome-linux64/" >&2
-      rm -rf "$tmp"
       exit 1
     fi
     rm -rf "${CHROME_ROOT:?}/$CHROME_VERSION"
     install -d -o root -g root -m 755 "$CHROME_ROOT/$CHROME_VERSION"
     mv "$tmp/x/chrome-linux64" "$dest_dir"
     rm -rf "$tmp"
+    trap - RETURN
     echo "$CHROME_ZIP_SHA256" > "$marker"
     echo "extracted $CHROME_ZIP_URL to $dest_dir"
   fi
@@ -300,6 +300,15 @@ install_chrome() {
   as_app 'mkdir -p "$HOME/.cache" && chmod 700 "$HOME/.cache" && stat -c "%A %U %n" "$HOME/.cache"'
   as_app "rm -rf \$HOME/.cache/puppeteer && test ! -e \$HOME/.cache/puppeteer && echo 'no puppeteer cache in the home of $APP_USER'"
   as_app "printf 'RS_CHROME_PATH=%s\n' '$dest_bin' > $SERVER_ENV && chmod 640 $SERVER_ENV && cat $SERVER_ENV"
+  if [ -e /etc/rs-gamelink/gamelink.env ]; then
+    local gl_tmp
+    gl_tmp=$(mktemp /etc/rs-gamelink/.gamelink.env.XXXXXX)
+    grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' /etc/rs-gamelink/gamelink.env > "$gl_tmp" || true
+    printf 'RS_CHROME_PATH=%s\n' "$dest_bin" >> "$gl_tmp"
+    chown root:rsgame "$gl_tmp" && chmod 640 "$gl_tmp"
+    mv -f "$gl_tmp" /etc/rs-gamelink/gamelink.env
+    echo "updated RS_CHROME_PATH in /etc/rs-gamelink/gamelink.env"
+  fi
   local line="[ -f $SERVER_ENV ] && set -a && . $SERVER_ENV && set +a"
   if ! as_app "grep -qxF '$line' \$HOME/.profile"; then
     as_app "printf '%s\n' '$line' >> \$HOME/.profile"

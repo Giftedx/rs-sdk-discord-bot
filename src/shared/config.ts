@@ -81,7 +81,7 @@ function parseInteger(name: string, raw: string | undefined, fallback: number): 
 // because RS_PASSWORD is a secret. With requirePassword false (the bot in split mode, where
 // gamelink holds the password), an empty RS_PASSWORD gives an empty password.
 export function loadConfig(env: Record<string, string | undefined>, opts: { requirePassword?: boolean } = {}): Config {
-  const serverHost = env.RS_SERVER_HOST || DEFAULT_HOST;
+  const serverHost = (env.RS_SERVER_HOST || DEFAULT_HOST).toLowerCase();
   if (REJECTED_HOSTS.has(serverHost)) {
     throw new ConfigError('RS_SERVER_HOST names a retired host; use rs-sdk.maxbittker.com');
   }

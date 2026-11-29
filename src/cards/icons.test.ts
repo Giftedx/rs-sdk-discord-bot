@@ -99,4 +99,34 @@ describe('IconCache', () => {
     const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
     expect(Object.keys(await c.getMany([1, 2, 3])).sort()).toEqual(['1', '3']);
   });
+
+  test('rejects responses whose content-length or streamed body exceeds maxBytes, and disables redirects', async () => {
+    const redirects: (RequestRedirect | undefined)[] = [];
+    const fn: FetchLike = async (url, init) => {
+      redirects.push(init?.redirect);
+      if (url.includes('/10.png')) {
+        return {
+          ok: true,
+          headers: { get: n => (n === 'content-type' ? 'image/png' : n === 'content-length' ? '999999' : null) },
+          arrayBuffer: async () => { throw new Error('should not buffer'); },
+        };
+      }
+      return {
+        ok: true,
+        headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+        body: new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            ctrl.enqueue(PNG);
+            ctrl.enqueue(new Uint8Array(70_000));
+            ctrl.close();
+          },
+        }),
+        arrayBuffer: async () => { throw new Error('should stream'); },
+      };
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn });
+    expect(await c.get(10)).toBeNull();
+    expect(await c.get(11)).toBeNull();
+    expect(redirects).toEqual(['error', 'error']);
+  });
 });

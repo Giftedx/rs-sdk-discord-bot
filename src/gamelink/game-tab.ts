@@ -145,7 +145,8 @@ export function launchBrowser(opts: BrowserLaunchOpts = {}): Promise<Browser> {
 
 export function buildBotUrl(botPageUrl: string, account: string, password: string, fps: number): string {
   const e = encodeURIComponent;
-  return `${botPageUrl}?bot=${e(account)}&password=${e(password)}&fps=${e(String(fps))}&minimal`;
+  const sep = botPageUrl.includes('?') ? '&' : '?';
+  return `${botPageUrl}${sep}bot=${e(account)}&password=${e(password)}&fps=${e(String(fps))}&minimal`;
 }
 
 // The engine answers only POST on this path (server/engine/src/web/pages/api.ts), so a block of
@@ -159,11 +160,25 @@ export interface CdpSender {
 /** Blocks the screenshot upload in the browser by the CDP block list. It keeps the browser cache
  *  on, which page.setRequestInterception turns off. */
 export async function blockScreenshotUpload(session: CdpSender): Promise<void> {
-  await session.send('Network.enable');
+  await session.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 });
   await session.send('Network.setBlockedURLs', { urls: [...SCREENSHOT_BLOCK_URLS] });
 }
 
 const FRAME_DEADLINE_MS = 5_000;
+const EVAL_DEADLINE_MS = 5_000;
+
+async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TabNotReadyError(errorMessage)), ms);
+  });
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // The navigation URL holds the password. Build the error text from the page
 // URL without query and the Chromium error code only, and attach no cause.
@@ -200,10 +215,10 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
 
   return {
     async selfCheck() {
-      const size = await page.evaluate(() => {
+      const size = await withDeadline(page.evaluate(() => {
         const c = document.getElementById('canvas');
         return c instanceof HTMLCanvasElement ? { w: c.width, h: c.height } : null;
-      });
+      }), EVAL_DEADLINE_MS, 'selfCheck timed out');
       if (!size || size.w !== CANVAS_WIDTH || size.h !== CANVAS_HEIGHT) {
         throw new RigCheckError(
           `The canvas must be #canvas at ${CANVAS_WIDTH}x${CANVAS_HEIGHT}. Found: ${size ? `${size.w}x${size.h}` : 'none'}.`,
@@ -212,47 +227,34 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async inGame() {
-      return page.evaluate(() => {
+      return withDeadline(page.evaluate(() => {
         // The map is loaded only at sceneState 2; ingame is true already while it loads (docs/design.md section 4).
         const gc = (window as unknown as { gameClient?: { ingame?: unknown; sceneState?: unknown } }).gameClient;
         return gc?.ingame === true && gc.sceneState === 2;
-      });
+      }), EVAL_DEADLINE_MS, 'inGame check timed out');
     },
 
     async loginMessage() {
-      const text = await page.evaluate(() => {
+      const text = await withDeadline(page.evaluate(() => {
         const gc = (window as unknown as { gameClient?: { loginMes1?: unknown; loginMes2?: unknown } }).gameClient;
         if (!gc) return null;
         const part = (v: unknown) => (typeof v === 'string' ? v.slice(0, 200) : '');
         return `${part(gc.loginMes1)} ${part(gc.loginMes2)}`.trim();
-      }).catch(() => null);
+      }), EVAL_DEADLINE_MS, 'loginMessage timed out').catch(() => null);
       return text ? text : null;
     },
 
     async frame(mode) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new TabNotReadyError('The frame did not finish in time.')),
-          FRAME_DEADLINE_MS,
-        );
-      });
-      const work = capture(mode);
-      work.catch(() => {});
-      try {
-        return await Promise.race([work, deadline]);
-      } finally {
-        clearTimeout(timer);
-      }
+      return withDeadline(capture(mode), FRAME_DEADLINE_MS, 'The frame did not finish in time.');
     },
 
     // Resets the idle timer of the client, so that a waiting account stays logged in.
     // Use it on a game server that you run, or with the agreement of the person who runs it.
     async keepAlive() {
-      await page.evaluate(() => {
+      await withDeadline(page.evaluate(() => {
         const gc = (window as unknown as { gameClient?: { idleTimer?: unknown } }).gameClient;
         if (gc && typeof gc.idleTimer === 'number') gc.idleTimer = performance.now();
-      });
+      }), EVAL_DEADLINE_MS, 'keepAlive timed out');
     },
 
     async reload() {
@@ -260,16 +262,17 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async logout(deadlineMs = 15_000) {
-      const click = () => page.evaluate((timer: number, component: number) => {
+      const start = Date.now();
+      const leftMs = () => Math.max(250, deadlineMs - (Date.now() - start));
+      const click = () => withDeadline(page.evaluate((timer: number, component: number) => {
         const gc = (window as unknown as { gameClient?: { logoutTimer?: unknown; clickComponent?: unknown } }).gameClient;
         if (!gc || typeof gc.clickComponent !== 'function') return false;
         gc.logoutTimer = timer;
         (gc.clickComponent as (id: number) => unknown).call(gc, component);
         return true;
-      }, LOGOUT_TIMER, LOGOUT_COMPONENT).catch(() => false);
-      const inGame = () => page.evaluate(() =>
-        (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient?.ingame === true).catch(() => false);
-      const start = Date.now();
+      }, LOGOUT_TIMER, LOGOUT_COMPONENT), Math.min(2_500, leftMs()), 'logout click timed out').catch(() => false);
+      const inGame = () => withDeadline(page.evaluate(() =>
+        (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient?.ingame === true), Math.min(2_500, leftMs()), 'logout check timed out').catch(() => false);
       let lastClick = 0;
       while (Date.now() - start < deadlineMs) {
         if (!(await inGame())) return true;
@@ -290,6 +293,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     try {
       dataUrl = await page.evaluate((m: FrameMode, p: { x: number; y: number; w: number; h: number }) => {
         const src = document.getElementById('canvas') as HTMLCanvasElement;
+        if (!src || src.width <= 0 || src.height <= 0) return '';
         const win = window as unknown as { __rsBotCaptureCanvas?: HTMLCanvasElement };
         const out = win.__rsBotCaptureCanvas ?? (win.__rsBotCaptureCanvas = document.createElement('canvas'));
         const targetW = m === 'portrait' ? p.w * 2 : m === 'view' ? 1024 : src.width;
@@ -312,6 +316,9 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       }, mode, portraitRect());
     } catch {
       throw new TabNotReadyError('The page changed or closed while the frame was read.');
+    }
+    if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
+      throw new TabNotReadyError('The game canvas is empty.');
     }
     const buf = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);

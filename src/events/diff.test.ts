@@ -179,4 +179,16 @@ describe('death details', () => {
   test('death eventText without details', () => {
     expect(eventText({ kind: 'death' })).toBe('The account died.');
   });
+
+  test('ignores mismatched skill map lengths for total_level and handles nullish state fields', () => {
+    const s = compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 3200, worldZ: 3200, level: 0 },
+    } as unknown as BotWorldState);
+    expect(s).not.toBeNull();
+    expect(s!.inCombat).toBe(false);
+    const a = snap({ skills: { Attack: { level: 9, xp: 900 } } });
+    const b = snap({ skills: { Attack: { level: 9, xp: 900 }, Woodcutting: { level: 1, xp: 0 } } });
+    expect(diffStates(a, b)).toEqual([]);
+  });
 });

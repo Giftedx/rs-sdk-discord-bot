@@ -226,10 +226,15 @@ describe('buildReceipt', () => {
     expect(endedOf('time_cap')).toBe('stopped');
   });
 
-  test('cleans the name of the person who asked', () => {
+  test('cleans the name of the person who asked and handles format-only strings and negative duration', () => {
     const clean = (t: string) => redactNames(t, ['hero42'], 'my character');
     const r = buildReceipt({ by: 'Hero42', instruction: 'i', summary: 's', turns: 1, costUsd: 0, durationMs: 1, changes: { skills: [], inventory: [] } }, clean);
     expect(r.by).toBe('my character');
+    const fmt = buildReceipt({ by: '\u200b', instruction: '\u200b', summary: '\u200f', turns: 1, costUsd: 0, durationMs: -50, changes: { skills: [], inventory: [] } }, t => t);
+    expect(fmt.by).toBeUndefined();
+    expect(fmt.instruction).toBe('Request');
+    expect(fmt.summary).toBe('Done.');
+    expect(fmt.durationMs).toBe(0);
   });
 });
 
@@ -357,11 +362,12 @@ describe('retryUntil', () => {
 });
 
 describe('secrets and cuts', () => {
-  test('cardLastEvent hides a secret before it cuts the text', () => {
+  test('cardLastEvent hides a secret and 3-char account names before it cuts the text', () => {
     const secret = 'hunter2secretvalue';
     const text = `${'word '.repeat(16)}${secret} and more words after it`;
     const out = cardLastEvent([{ type: 'death', text }], [secret])!;
     expect(out).not.toContain('hunter2');
+    expect(cardLastEvent([{ type: 'death', text: 'abc died' }], [], 90, ['abc'])).toBe('my character died');
   });
 });
 

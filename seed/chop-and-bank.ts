@@ -20,13 +20,15 @@ if (!hasAxe()) return 'no axe: buy a bronze axe (16 gp) at Bob\'s Axes in Lumbri
 // Walks the waypoints. Returns false if something attacked the player on the way.
 async function walkRoute(points: { x: number; z: number }[]): Promise<boolean> {
   for (const pt of points) {
-    await bot.walkTo(pt.x, pt.z);
+    const w = await bot.walkTo(pt.x, pt.z);
     if (fighting()) return false;
+    if (!w.success) console.log(`walk (${pt.x}, ${pt.z}): ${w.message}`);
   }
   return true;
 }
 
 while (Date.now() < deadline && trips < MAX_TRIPS) {
+  if (!sdk.getState()?.player) return `lost player state; chopped ${chopped}, banked ${banked} in ${trips} trips`;
   if (sdk.getInventory().length < 28) {
     const p = sdk.getState()?.player;
     if (p && Math.hypot(p.worldX - TREES.x, p.worldZ - TREES.z) > 15) await bot.walkTo(TREES.x, TREES.z);

@@ -7,7 +7,7 @@
 // the seed scripts, the frame store behind the look tool, the SQLite spend record and a
 // snapshot, and a drawn receipt card.
 // stdout gets one JSON line. Exit code 0 when every check passed.
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
@@ -168,5 +168,6 @@ try {
   await cards?.close().catch(() => {});
   await tab?.close().catch(() => {});
   await pb?.close().catch(() => {});
+  rmSync(dataDir, { recursive: true, force: true });
 }
 process.exit(exitCode);

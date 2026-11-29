@@ -128,6 +128,11 @@ describe('card page', () => {
     expect(CARD_PAGE_HTML).not.toMatch(/https?:\/\//);
     expect(CARD_PAGE_HTML).not.toContain('@font-face');
   });
+
+  test('uses null-prototype skill lookups and compact chart axis formatting', () => {
+    expect(CARD_PAGE_SCRIPT).toContain('Object.create(null)');
+    expect(CARD_PAGE_SCRIPT).toContain('function axisVal');
+  });
 });
 
 describe('xpForLevel', () => {

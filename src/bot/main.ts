@@ -82,27 +82,29 @@ if (!cg.ok) {
 
 let link: GameLink | null = null;
 const guilds: Guild[] = [];
-let shuttingDown = false;
+let shutdownPromise: Promise<void> | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;
 
 const makeClient = (content: boolean) => new Client(discordClientOptions(content));
 let discord = makeClient(cfg.readAll);
 
-async function shutdown(code: number) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  // A stop that hangs (Discord, gamelink, a job) must not keep the process alive.
-  // The cap still kills the job processes first, so no job acts while the request runs again.
-  setTimeout(() => { try { cgroup?.killAll(); } catch { /* no cgroup */ } process.exit(code); }, SHUTDOWN_CAP_MS).unref();
-  log('shutting down');
-  if (ticker) clearInterval(ticker);
-  await Promise.all(guilds.map(g => g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`))));
-  // A backstop for job processes that outlived the stop of their guild.
-  if (cgroup) { const k = cgroup.killAll(); if (!k.ok) log(`job cgroup not emptied: ${k.reason}`); }
-  await discord.destroy().catch(() => {});
-  await link?.close().catch(() => {});
-  try { db.close(); } catch { /* already closed */ }
-  process.exit(code);
+function shutdown(code: number): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    // A stop that hangs (Discord, gamelink, a job) must not keep the process alive.
+    // The cap still kills the job processes first, so no job acts while the request runs again.
+    setTimeout(() => { try { cgroup?.killAll(); } catch { /* no cgroup */ } process.exit(code); }, SHUTDOWN_CAP_MS).unref();
+    log('shutting down');
+    if (ticker) clearInterval(ticker);
+    await Promise.all(guilds.map(g => g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`))));
+    // A backstop for job processes that outlived the stop of their guild.
+    if (cgroup) { const k = cgroup.killAll(); if (!k.ok) log(`job cgroup not emptied: ${k.reason}`); }
+    await discord.destroy().catch(() => {});
+    await link?.close().catch(() => {});
+    try { db.close(); } catch { /* already closed */ }
+    process.exit(code);
+  })();
+  return shutdownPromise;
 }
 process.on('SIGINT', () => { void shutdown(0); });
 process.on('SIGTERM', () => { void shutdown(0); });
@@ -136,7 +138,7 @@ try {
     cfg, root: ROOT, link, anthropic: new Anthropic(), db, cgroup,
     knowledge,
     apiReference: readFileSync(join(ROOT, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8'),
-    secrets, clean, log,
+    secrets, accounts, clean, log,
     wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
     withLock: createKeyedLock(),
   };
@@ -169,11 +171,15 @@ ticker = setInterval(() => {
   }
   if (Date.now() - lastPrune > 3_600_000) {
     lastPrune = Date.now();
-    const n = db.pruneSnapshots(Date.now() - SNAPSHOT_KEEP_MS);
-    if (n > 0) log(`pruned ${n} old snapshot(s)`);
-    const e = db.pruneEvents(Date.now() - EVENT_KEEP_MS);
-    if (e > 0) log(`pruned ${e} old event(s)`);
-    Bun.gc(false);
+    try {
+      const n = db.pruneSnapshots(Date.now() - SNAPSHOT_KEEP_MS);
+      if (n > 0) log(`pruned ${n} old snapshot(s)`);
+      const e = db.pruneEvents(Date.now() - EVENT_KEEP_MS);
+      if (e > 0) log(`pruned ${e} old event(s)`);
+      Bun.gc(false);
+    } catch (err) {
+      log(`prune failed: ${errText(err)}`);
+    }
   }
 }, TICK_MS);
 

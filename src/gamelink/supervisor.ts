@@ -134,6 +134,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     } catch {
       inGame = false;   // a page that is loading or closed counts as out of the game
     }
+    if (stopped) return;
     const t = now();
     if (inGame) {
       if (status !== 'in_game') {
@@ -153,10 +154,12 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     if (status === 'in_game') { status = 'out_of_game'; log('game tab left the game'); }
 
     const message = await readMessage();
+    if (stopped) return;
     const cls = classifyLoginMessage(message);
     if (cls !== null) reason = message!.trim().slice(0, 200);
     if (cls === 'refused') {
       status = 'login_refused';
+      if (timer) { clearInterval(timer); timer = null; }
       log(`the game refused the login (${reason}); no more retries until gamelink restarts`);
       return;
     }

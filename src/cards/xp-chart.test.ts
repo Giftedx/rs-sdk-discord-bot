@@ -39,4 +39,15 @@ describe('xpChartData', () => {
     expect(() => validateCardData('xp_chart', { title: 't', labels: ['a', 'b'], series: [{ name: 'Total', values: [1] }] })).toThrow();
     expect(() => validateCardData('xp_chart', { title: 't', labels: ['a', 'b'], series: [] })).toThrow();
   });
+
+  test('clamps hours/top to card limits and avoids spike when a skill appears mid-window', () => {
+    const first = { time: NOW - 2 * H, skills: { Woodcutting: { level: 30, xp: 1_000 } } };
+    const second = { time: NOW - H, skills: { Woodcutting: { level: 30, xp: 1_100 }, Mining: { level: 50, xp: 100_000 } } };
+    const third = { time: NOW, skills: { Woodcutting: { level: 30, xp: 1_200 }, Mining: { level: 50, xp: 100_050 } } };
+    const d = xpChartData([first, second, third], NOW, 40, 10)!;
+    expect(d.labels).toHaveLength(25);
+    expect(d.series.length).toBeLessThanOrEqual(4);
+    expect(d.series[0]!.values.reduce((a, b) => a + b, 0)).toBe(250);
+    expect(validateCardData('xp_chart', d)).toEqual(d);
+  });
 });

@@ -155,17 +155,24 @@ const plural = (kind: string) => kind.endsWith('knife') ? `${kind.slice(0, -4)}k
  */
 export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: Map<string, string>): { source: string; text: string }[] {
   const num = (o: ObjConfig, k: string) => Number(o.params[k] ?? 0) || 0;
-  type W = { name: string; kind: string; metal: string | null; ranged: boolean; line: string; level: number };
-  const seen = new Set<string>();
-  const list: W[] = [];
+  type RawW = { sym: string; o: ObjConfig; base: string; ammo: boolean; weapon: boolean };
+  const raw: RawW[] = [];
+  const counts = new Map<string, number>();
   for (const [sym, o] of objs) {
     if (!o.name || /[\\/](macro events|_test)[\\/]/.test(o.file) || sym === 'poisoned_dagger_p') continue;
+    if (POISON.test(o.name)) continue;
     const weapon = o.wearpos === 'righthand' && (o.category ?? '').startsWith('weapon_');
     const ammo = o.wearpos === 'quiver' && /arrow|bolt/i.test(o.name);
     if (!weapon && !ammo) continue;
-    const base = o.name.replace(POISON, '').trim();
-    if (seen.has(base.toLowerCase())) continue;
-    seen.add(base.toLowerCase());
+    const base = o.name.trim();
+    const key = base.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    raw.push({ sym, o, base, ammo, weapon });
+  }
+  type W = { name: string; kind: string; metal: string | null; ranged: boolean; line: string; level: number };
+  const list: W[] = [];
+  for (const { sym, o, base, ammo, weapon } of raw) {
+    const label = (counts.get(base.toLowerCase()) ?? 0) > 1 ? `${base} (${sym.replace(/_/g, ' ')})` : base;
     const m = METAL.exec(base);
     const metal = m ? (/^adam/i.test(m[1]!) ? 'adamant' : m[1]!.toLowerCase()) : null;
     const kind = (m ? m[2]! : base).toLowerCase();
@@ -179,8 +186,8 @@ export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: Map<stri
     const speed = weapon && !ammo ? `, speed ${o.params.attackrate ?? '4'}` : '';
     // An arrow has no wield level: the bow decides which arrows it can fire.
     const needs = rule || (ammo ? 'the bow must allow it' : 'no level needed');
-    const line = `- ${base}: ${needs}${o.members === 'yes' ? ' (members)' : ''}; ${shown.join(', ') || 'no bonuses'}${speed}${ammo ? ' (ammo)' : ''}`;
-    list.push({ name: base, kind, metal, ranged, line, level });
+    const line = `- ${label}: ${needs}${o.members === 'yes' ? ' (members)' : ''}; ${shown.join(', ') || 'no bonuses'}${speed}${ammo ? ' (ammo)' : ''}`;
+    list.push({ name: label, kind, metal, ranged, line, level });
   }
   const byLevel = (a: W, b: W) => a.level - b.level || a.name.localeCompare(b.name);
   const head = 'From the server item configs and wield checks. Speed: ticks per attack, lower is faster. A higher bonus is better.';

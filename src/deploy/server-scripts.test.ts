@@ -203,3 +203,26 @@ test.skipIf(!bash)('restore test refuses an archive that contains a symbolic lin
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
   });
 });
+
+test.skipIf(!bash)('game-egress moves an existing jump above earlier ufw OUTPUT rules', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'id', '[ "$1" = -u ] && echo 1001; exit 0');
+    const ipt = [
+      'echo "$(basename "$0") $*" >>"$LOG"',
+      'case " $* " in',
+      '  *" -S OUTPUT "*) printf "%s\\n" "-P OUTPUT ACCEPT" "-A OUTPUT -j ufw-before-output" "-A OUTPUT -m owner --uid-owner 1001 -j RSGAME-EGRESS" ;;',
+      '  *" -C OUTPUT "*) [ ! -f "$DELETED" ] && [ "$(basename "$0")" = iptables ]; exit ;;',
+      '  *" -D OUTPUT "*) : >"$DELETED" ;;',
+      'esac',
+      'exit 0',
+    ].join('\n');
+    stub(p, 'iptables', ipt);
+    stub(p, 'ip6tables', ipt);
+    const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { DELETED: p('deleted') }));
+    expect(r.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    expect(log).toContain('iptables -w -D OUTPUT -m owner --uid-owner rsgame -j RSGAME-EGRESS');
+    expect(log).toContain('iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS');
+  });
+});

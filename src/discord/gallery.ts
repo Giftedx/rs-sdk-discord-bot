@@ -1,6 +1,6 @@
 // A thread with the frame (or the portrait) of each level milestone and each death. No pings, a cap per hour.
 import type { GameEvent } from '../events/diff';
-import { sanitizeForDiscord } from '../shared/sanitize';
+import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 import { logLine, type LogThread, type LogThreadHost } from './adventure-log';
 import { isMilestone, MILESTONE_LEVELS } from './posts';
 import { errText, type Logger, type Timers } from './types';
@@ -12,6 +12,8 @@ const HOUR = 3_600_000;
 export interface GalleryOptions {
   host: LogThreadHost;
   secrets: string[];
+  /** Character/account names to redact as whole words (even when 3 characters). */
+  names?: string[];
   timers: Timers;
   log: Logger;
   /** The newest game frame as a PNG, or null. */
@@ -61,7 +63,8 @@ export class Gallery {
       const name = this.o.name ?? GALLERY_THREAD_NAME;
       this.thread ??= this.o.host.findThread(name).then(t => t ?? this.o.host.createThread(name));
       const thread = await this.thread;
-      await thread.send(sanitizeForDiscord(logLine(e), this.o.secrets), { png, silent: this.o.silent ?? true });
+      const text = sanitizeForDiscord(redactNames(logLine(e), this.o.names ?? [], 'my character'), this.o.secrets);
+      await thread.send(text, { png, silent: this.o.silent ?? true });
       return true;
     } catch (err) {
       this.thread = null;

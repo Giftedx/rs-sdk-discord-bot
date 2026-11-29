@@ -230,4 +230,12 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now, state: null, hasWaiting: true }))).toEqual([]);
     expect(w.tick(input({ now, state: null }))).toEqual([review]);
   });
+
+  test('watchdog resets when jobId changes between back-to-back jobs', () => {
+    const w = createWakeScheduler({ watchdogMs: 5 * MIN });
+    const s = st({ x: 3200, z: 3200 });
+    expect(w.tick(input({ now: 0, state: s, jobRunning: true, jobId: 1 }))).toEqual([]);
+    expect(w.tick(input({ now: 5 * MIN, state: s, jobRunning: true, jobId: 2 }))).toEqual([]);
+    expect(w.tick(input({ now: 10 * MIN, state: s, jobRunning: true, jobId: 2 })).map(a => a.type)).toEqual(['abort_job', 'event']);
+  });
 });

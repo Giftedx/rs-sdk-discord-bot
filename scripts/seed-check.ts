@@ -4,7 +4,7 @@
 // Optional: SEED_CHECK_MS (default 60000), SEED_ONLY=name,name, SEED_DIR (default seed/).
 // The full output of each job goes to measurements/raw/seed-check-<name>.txt.
 // stdout gets one JSON line per script and one summary line. Exit code 0 when every job exited 0.
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
@@ -88,5 +88,6 @@ try {
   await proxy?.stop().catch(() => {});
   await tab?.close().catch(() => {});
   await browser?.close().catch(() => {});
+  rmSync(dataDir, { recursive: true, force: true });
 }
 process.exit(exitCode);

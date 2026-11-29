@@ -129,6 +129,7 @@ if [ -d "$stage/data" ]; then
 fi
 
 tar -czf "$tmp" -C "$stage" "${parts[@]}"
+tar -tzf "$tmp" >/dev/null || die "archive verification failed for $tmp"
 chmod 600 "$tmp"
 mv "$tmp" "$BACKUP_DIR/$name"
 log "wrote $BACKUP_DIR/$name ($(stat -c %s "$BACKUP_DIR/$name") bytes)"

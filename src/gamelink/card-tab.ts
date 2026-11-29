@@ -53,9 +53,11 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       await p.setRequestInterception(true);
       p.on('request', (req: HTTPRequest) => {
         if (req.isInterceptResolutionHandled()) return;
-        if (allowCardRequest(req.url())) void req.continue();
-        else void req.abort('blockedbyclient');
+        if (allowCardRequest(req.url())) void req.continue().catch(() => {});
+        else void req.abort('blockedbyclient').catch(() => {});
       });
+      p.on('close', () => { if (page === p) page = null; });
+      p.on('error', () => { if (page === p) { page = null; void p.close().catch(() => {}); } });
       await p.goto('about:blank');
       await p.setContent(CARD_PAGE_HTML, { waitUntil: 'load' });
       const ready = await p.evaluate(() => typeof (window as unknown as { renderCard?: unknown }).renderCard === 'function');
@@ -78,7 +80,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   let page: Page | null = await initPage();
 
   async function ensurePage(isStale: () => boolean): Promise<Page> {
-    if (page) return page;
+    if (page && !page.isClosed?.()) return page;
+    page = null;
     const p = await initPage(isStale);
     if (closed || isStale()) {
       void p.close().catch(() => {});
@@ -149,6 +152,10 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
                 /* next draw will retry initPage */
               }
             }
+          } else if (!(err instanceof CardDataError)) {
+            const broken = page;
+            page = null;
+            void broken?.close().catch(() => {});
           }
           throw err;
         }

@@ -10,9 +10,10 @@ let misses = 0;
 
 const w = await bot.walkTo(COOP.x, COOP.z);
 if (!w.success) {
-  const gate = sdk.findNearbyLoc(/^gate$/i);
-  if (gate?.optionsWithIndex.some(o => /^open$/i.test(o.text))) await bot.openDoor(gate);
-  await bot.walkTo(COOP.x, COOP.z);
+  const gate = sdk.findNearbyLoc(/^gate$/i, { withOption: /^open$/i });
+  if (gate) await bot.openDoor(gate);
+  const w2 = await bot.walkTo(COOP.x, COOP.z);
+  if (!w2.success) console.log(`walk: ${w2.message}`);
 }
 while (Date.now() < deadline && kills < MAX_KILLS && misses < 6) {
   const chicken = sdk.getState()?.nearbyNpcs
@@ -27,8 +28,10 @@ while (Date.now() < deadline && kills < MAX_KILLS && misses < 6) {
   kills++;
   misses = 0;
   await sdk.waitForTicks(2);
-  const loot = (await sdk.scanGroundItems()).filter(g => /^feather$/i.test(g.name) && g.distance <= 6).slice(0, 3);
-  for (const g of loot) await bot.pickupItem(g);
+  if (sdk.getInventory().length < 28 || feathers() > 0) {
+    const loot = (await sdk.scanGroundItems()).filter(g => /^feather$/i.test(g.name) && g.distance <= 6).slice(0, 3);
+    for (const g of loot) await bot.pickupItem(g);
+  }
 }
 const full = sdk.getInventory().length >= 28 && startFeathers === 0 ? ' (inventory full: no room for feathers)' : '';
 return `killed ${kills} chickens, picked up ${feathers() - startFeathers} feathers${full}`;

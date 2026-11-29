@@ -101,9 +101,11 @@ export function sendLimited(ws: { send(text: string): number; getBufferedAmount(
   return ws.send(text) !== 0;
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 function errorText(v: unknown, password: string): string {
   let t = typeof v === 'string' ? v : 'unknown error';
-  if (password && t.includes(password)) t = t.split(password).join('[redacted]');
+  if (password) t = t.replace(new RegExp(escapeRe(password), 'gi'), '[redacted]');
   return t.replace(/[\r\n]+/g, ' ').slice(0, 200);
 }
 
@@ -144,7 +146,9 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const inFlight = new Map<string, number>();   // action key -> time sent
   const anonInFlight: number[] = [];            // FIFO timestamps for actions without a string/number actionId
   const idleWaiters = new Set<() => void>();
-  const hasActionId = (id: unknown): id is string | number => typeof id === 'string' || typeof id === 'number';
+  const hasActionId = (id: unknown): id is string | number =>
+    (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && id !== 0 && Number.isFinite(id));
+  const actionKey = (id: string | number) => `${typeof id}:${id}`;
   const pruneInFlight = () => {
     const oldest = now() - inFlightMaxAgeMs;
     for (const [k, at] of inFlight) if (at < oldest) inFlight.delete(k);
@@ -173,7 +177,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) pruneInFlight();
     while (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) evictOldestInFlight();
     if (hasActionId(id)) {
-      const key = `id:${id}`;
+      const key = actionKey(id);
       inFlight.delete(key);
       inFlight.set(key, now());
     } else {
@@ -181,7 +185,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     }
   };
   const completeAction = (id: unknown): boolean => {
-    if (hasActionId(id)) return inFlight.delete(`id:${id}`);
+    if (hasActionId(id)) return inFlight.delete(actionKey(id));
     if (anonInFlight.length === 0) return false;
     anonInFlight.shift();
     return true;
@@ -317,14 +321,18 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (ws !== box || msg.type !== 'sdk_action') return;
     // The gateway check comes first: the policy counts each chat action that it allows, and an
     // action that cannot go out must not use up the chat limit.
-    if (!upstream || !upstreamReady) {
+    if (!upstream || !upstreamReady || upstream.readyState !== WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
       return;
     }
     const verdict = opts.policy.check(msg.action, { jobActive, nowMs: now() });
     if (verdict.allow) {
-      trackAction(msg.actionId);
-      upstream.send(JSON.stringify(rebuildAction(msg)));
+      try {
+        upstream.send(JSON.stringify(rebuildAction(msg)));
+        trackAction(msg.actionId);
+      } catch {
+        ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
+      }
       return;
     }
     ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: `blocked by policy: ${verdict.reason}` } }));
@@ -405,7 +413,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       const ws = upstream;
       upstream = null;
       upstreamReady = false;
-      ws?.close();
+      try { ws?.close(); } catch { /* already closed */ }
       clearInFlight();
       notifyIdle();
       // Not awaited: on Bun 1.3.14 (Windows) the promise never settles after the server closed a

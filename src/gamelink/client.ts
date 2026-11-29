@@ -74,6 +74,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
   let framesSetAt = 0;
   let failing = false;
   let closed = false;
+  let frameOps: Promise<void> = Promise.resolve();
 
   async function poll(): Promise<void> {
     try {
@@ -83,7 +84,9 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       if (asked > framesSetAt) framesWanted = status.framesActive;
       const s = await (await req('GET', `${base}/state`)).json() as { state: unknown; ageMs: number | null };
       state = s.state === null || s.ageMs === null ? null : { state: s.state, at: Date.now() - s.ageMs };
-      if (status.frameAt !== null && status.frameAt !== stored?.at) {
+      if (status.frameAt === null) {
+        stored = null;
+      } else if (status.frameAt !== stored?.at) {
         const png = await bytesOf(await req('GET', `${base}/frame?stored=1`));
         stored = png ? { at: status.frameAt, png } : null;
       }
@@ -149,12 +152,18 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
     startFrames() {
       framesWanted = true;
       framesSetAt = Date.now();
-      void post('frames/start').catch(err => log(`frames start failed: ${errText(err)}`));
+      frameOps = frameOps.then(async () => {
+        await post('frames/start').catch(err => log(`frames start failed: ${errText(err)}`));
+        framesSetAt = Date.now();
+      });
     },
     stopFrames() {
       framesWanted = false;
       framesSetAt = Date.now();
-      void post('frames/stop').catch(err => log(`frames stop failed: ${errText(err)}`));
+      frameOps = frameOps.then(async () => {
+        await post('frames/stop').catch(err => log(`frames stop failed: ${errText(err)}`));
+        framesSetAt = Date.now();
+      });
     },
     // The job flag must turn off after a job. Try three times, 1 s apart; then the error goes to
     // the caller.
@@ -182,6 +191,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string):
       if (closed) return;
       closed = true;
       clearInterval(timer);
+      await frameOps.catch(() => {});
       await post('job', { active: false }).catch(() => {});
       await post('frames/stop').catch(() => {});
     },

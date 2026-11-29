@@ -27,8 +27,8 @@ for (let i = 1; i <= MAX_TRIES && Date.now() < deadline; i++) {
   const r = await bot.walkTo(target.x, target.z, 3, { timeout: Math.min(180_000, Math.max(5_000, deadline - Date.now())) });
   last = r.message ?? '';
   if (r.success || distance() <= 4) return `at ${PLACE} (${target.x}, ${target.z}) after ${i} tries`;
-  const gate = sdk.findNearbyLoc(/^(gate|door|large door)$/i);
-  if (gate?.optionsWithIndex.some(o => /^open$/i.test(o.text))) await bot.openDoor(gate);
+  const gate = sdk.findNearbyLoc(/^(gate|door|large door)$/i, { withOption: /^open$/i });
+  if (gate) await bot.openDoor(gate);
   await sdk.waitForTicks(2);
 }
 return `not at ${PLACE}: ${Math.round(distance())} tiles away; last walk: ${last}`;

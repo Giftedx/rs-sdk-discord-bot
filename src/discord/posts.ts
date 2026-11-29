@@ -3,7 +3,7 @@
 import { xpChartData } from '../cards/xp-chart';
 import type { XpChartCard } from '../cards/templates';
 import { eventText, type GameEvent } from '../events/diff';
-import { sanitizeForDiscord } from '../shared/sanitize';
+import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 import type { SkillSample } from './status-card';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
@@ -37,6 +37,8 @@ type LevelUp = Extract<GameEvent, { kind: 'level_up' }>;
 export interface MainPostsOptions {
   channel: PostChannel;
   secrets: string[];
+  /** Character/account names to redact as whole words (even when 3 characters). */
+  names?: string[];
   timers: Timers;
   log: Logger;
   maxPerHour?: number;
@@ -196,6 +198,7 @@ export class MainPosts {
    * A level-up waits for the merge window and then returns false; the merged post follows.
    */
   async onEvent(e: GameEvent): Promise<boolean> {
+    if (this.stopped) return false;
     this.record(e);
     if (e.kind === 'level_up' && this.mergeMs > 0) {
       this.pendingLevels.push(e);
@@ -249,11 +252,10 @@ export class MainPosts {
     }
     rows ??= this.events.filter((x) => x.at > now - DAY).map((x) => ({ type: x.e.kind, e: x.e }));
     for (const { type, e } of rows) {
-      r.events!++;
-      if (type === 'level_up') r.levelUps += e?.kind === 'level_up' ? e.level - e.from : 1;
-      else if (type === 'item_gain') r.items += e?.kind === 'item_gain' ? e.items.reduce((n, i) => n + i.count, 0) : 0;
-      else if (type === 'death') r.deaths++;
-      else if (type === 'instruction_done') r.instructions++;
+      if (type === 'level_up') { r.events!++; r.levelUps += e?.kind === 'level_up' ? e.level - e.from : 1; }
+      else if (type === 'item_gain') { r.events!++; r.items += e?.kind === 'item_gain' ? e.items.reduce((n, i) => n + i.count, 0) : 0; }
+      else if (type === 'death') { r.events!++; r.deaths++; }
+      else if (type === 'instruction_done') { r.events!++; r.instructions++; }
     }
     if (this.o.xpGainedSince) {
       try {
@@ -310,7 +312,8 @@ export class MainPosts {
         this.o.log(`posts: extra picture not drawn: ${errText(err)}`);
         return null;
       }) : null;
-      await this.o.channel.send(sanitizeForDiscord(text, this.o.secrets), png ?? undefined, { ...(extra ? { extra: [extra] } : {}), silent: this.o.silent ?? false });
+      const safe = sanitizeForDiscord(redactNames(text, this.o.names ?? [], 'my character'), this.o.secrets);
+      await this.o.channel.send(safe, png ?? undefined, { ...(extra ? { extra: [extra] } : {}), silent: this.o.silent ?? false });
       return true;
     } catch (err) {
       this.o.log(`posts: send failed: ${errText(err)}`);

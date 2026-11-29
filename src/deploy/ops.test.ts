@@ -43,7 +43,29 @@ test('the revision unit restarts gamelink only if it runs, with "$" escaped for 
   const post = lines(unit).find((x) => x.startsWith('ExecStartPost=+'));
   expect(post).toContain('systemctl try-restart rs-gamelink.service');
   expect(post).toContain('data/revision-restart');
+  expect(post).toContain('[ ! -L "$$f" ]');
   expect(post).not.toMatch(/[^$]\$f/);
+  const l = lines(unit);
+  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible'])
+    expect(l).toContain(want);
+});
+
+test('gamelink, split bot, alert, and rsbox-egress units enforce split-mode boundaries and hardening', () => {
+  const gamelink = read('../../deploy/systemd/rs-gamelink.service');
+  const glLines = lines(gamelink);
+  expect(gamelink).not.toContain('/opt/rs-discord-bot/server.env');
+  expect(glLines.find(x => x.startsWith('ExecStart='))).toContain('set -ea;');
+
+  const splitLines = lines(split);
+  expect(splitLines).toContain('Conflicts=rs-discord-bot-single.service');
+  expect(splitLines.find(x => x.startsWith('ExecStart='))).toContain('set -ea;');
+
+  const alertLines = lines(read('../../deploy/systemd/rs-alert@.service'));
+  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible'])
+    expect(alertLines).toContain(want);
+
+  const egressLines = lines(read('../../deploy/systemd/rsbox-egress.service'));
+  expect(egressLines.find(x => x.startsWith('Before='))).toContain('rs-discord-bot-single.service');
 });
 
 // Not the bash.exe of System32: that one starts WSL.

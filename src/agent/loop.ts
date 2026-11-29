@@ -233,9 +233,9 @@ const clampTimeout = (s: unknown, maxS: number) => {
   return Math.min(Math.max(Math.round(n), 10), maxS) * 1000;
 };
 
-/** A job of a saved script went well: exit code 0, not stopped, and no "Error" (also TypeError and so on) in the output. */
+/** A job of a saved script went well: exit code 0, not stopped, and no structured error or Exception/Error traceback in the output. */
 export function jobWentWell(r: AgentJobResult): boolean {
-  return r.exitCode === 0 && !r.timedOut && !r.aborted && !r.stopReason && !/Error\b/.test(r.output);
+  return r.exitCode === 0 && !r.timedOut && !r.aborted && !r.stopReason && !/(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/.test(r.output);
 }
 /** A failure clears the known-good mark. A stop by a user or the orchestrator says nothing about the script. */
 const jobFailed = (r: AgentJobResult) => !r.aborted && !r.stopReason && !jobWentWell(r);
@@ -271,6 +271,39 @@ export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES)
         if (part.type !== 'image') continue;
         if (kept < keep) kept++;
         else block.content[k] = { type: 'text', text: '(older screenshot omitted)' };
+      }
+    }
+  }
+}
+
+const MAX_OLD_TEXT_CHARS = 4_000;
+const KEEP_TOOL_TURNS = 2;
+
+const trimToolText = (s: string): string =>
+  s.length <= MAX_OLD_TEXT_CHARS
+    ? s
+    : `${s.slice(0, 1_500)}\n[... ${s.length - 2_500} characters trimmed from earlier turn ...]\n${s.slice(-1_000)}`;
+
+/** Trims oversized text in tool_result blocks older than the newest `keepTurns` turns to bound context growth. */
+export function pruneOldToolResults(messages: MessageParam[], keepTurns = KEEP_TOOL_TURNS): void {
+  let turnsSeen = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    const hasToolResult = m.content.some(b => (b as { type?: unknown }).type === 'tool_result');
+    if (!hasToolResult) continue;
+    turnsSeen++;
+    if (turnsSeen <= keepTurns) continue;
+    for (const raw of m.content) {
+      const block = raw as { type?: unknown; content?: unknown };
+      if (block.type !== 'tool_result') continue;
+      if (typeof block.content === 'string') {
+        block.content = trimToolText(block.content);
+      } else if (Array.isArray(block.content)) {
+        for (const item of block.content) {
+          const part = item as { type?: unknown; text?: unknown };
+          if (part.type === 'text' && typeof part.text === 'string') part.text = trimToolText(part.text);
+        }
       }
     }
   }
@@ -343,6 +376,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     const uses = response.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (uses.length === 0) {
       const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
+      if (response.stop_reason === 'max_tokens') return done(text || 'Stopped: response hit the token limit.', 'error');
       return done(text || 'Done.', 'no_tools');
     }
 
@@ -351,6 +385,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     // At max_tokens the last tool call can be cut off: its input is not complete.
     const cutOff = response.stop_reason === 'max_tokens' ? uses.at(-1) : undefined;
     for (const use of uses) {
+      if (signal.aborted) return stopped();
       const input = (use.input ?? {}) as Record<string, unknown>;
       let content: ToolResult['content'];
       let isError = false;
@@ -359,11 +394,13 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
         if (!allowed.has(use.name)) throw new Error(`${use.name} is not available in this wake.`);
         switch (use.name) {
           case 'run_code': {
+            if (leftMs() <= 0) throw new Error('Time limit reached; cannot start another job.');
             deps.onProgress('Running new code.');
             content = formatJob(await deps.runJob(str(input.code), jobTimeout(input.timeout_s), signal));
             break;
           }
           case 'run_script': {
+            if (leftMs() <= 0) throw new Error('Time limit reached; cannot start another job.');
             const name = str(input.name);
             const body = deps.store.readScript(name);
             deps.onProgress(`Running saved script \`${name}\`.`);
@@ -442,6 +479,8 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     // All results of one turn go back in one user message.
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
+    pruneOldToolResults(messages);
+    if (signal.aborted) return stopped();
     if (finished !== null) return done(finished, 'finished');
   }
 }
