@@ -3,7 +3,7 @@
 // in this process or in the gamelink process. main.ts makes one per guild and shares the game
 // link, the Anthropic client, the database and the job cgroup between them.
 import type Anthropic from '@anthropic-ai/sdk';
-import { ChannelType, type Client, type TextChannel } from 'discord.js';
+import { ChannelType, type Client } from 'discord.js';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createStore, type KnowledgeChunk, type KnowledgePack } from '../agent/store';
@@ -23,6 +23,7 @@ import { WAIT_IDLE_CAP_MS } from '../gamelink/proxy';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeScheduler } from '../orchestrator/wakes';
+import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { bounded, errText } from '../shared/runtime';
 import { sanitizeDiscordText } from '../shared/sanitize';
@@ -30,15 +31,13 @@ import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
-import {
-  capCodePoints, cardFor, cardLastEvent, cardView, createItemIdBook, createSemaphore, retryBackoff, tabLine,
-  type createKeyedLock, type Receipt,
-} from './helpers';
-import { bankSeen, geSeen, shopSeen, tradeSeen } from './info-cards';
+import type { GuildContext } from './guild-context';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './helpers';
 import { createGuildPoller } from './poller';
 import {
   BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
 } from './router';
+import { capCodePoints } from './text';
 
 export interface Shared {
   cfg: BotConfig;
@@ -105,7 +104,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       }
     : undefined;
 
-  let stopping = false;
   const attachAbort = new AbortController();
   const runner = createJobRunner({
     rootDir: sh.root,
@@ -120,7 +118,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       get port() { return link.proxyPort; },
       setJobActive: async active => link.setJobActive(active),
       waitIdle: async () => {
-        const cap = stopping ? SHUTDOWN_WAIT_IDLE_CAP_MS : WAIT_IDLE_CAP_MS;
+        const cap = ctx.stopping ? SHUTDOWN_WAIT_IDLE_CAP_MS : WAIT_IDLE_CAP_MS;
         if (!(await link.waitIdle(cap))) log(`job ended with ${link.actionsInFlight()} actions in flight`);
       },
     },
@@ -134,24 +132,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const store = createStore(g.dataDir);
   const added = seedStore(store, join(sh.root, 'seed'), fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
   log(added.length > 0 ? `seed scripts added: ${added.join(', ')}` : 'seed scripts: none new');
-
-  let channel: TextChannel | null = null;
-  let card: StatusCard | null = null;
-  let advLog: AdventureLog | null = null;
-  let gallery: Gallery | null = null;
-  let posts: MainPosts | null = null;
-  let goal: string | null = (() => {
-    const saved = db.getGoal(g.name);
-    return saved ? clean(saved) : null;
-  })();
-  let step: string | null = null;
-  let script: string | null = null;
-  let lastReceipt: Receipt | null = null;
-  let logThreadInfo: { id: string; url: string | null } | null = null;
-  let galleryThreadInfo: { id: string; url: string | null } | null = null;
-  const recentFrames: { at: number; png: Uint8Array }[] = [];
-  const pendingAlerts: string[] = [];
-  const itemIds = createItemIdBook();
 
   const freshState = (): BotWorldState | null => {
     const s = lastGame();
@@ -167,13 +147,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     return `${head}\n${text.length > 8_000 ? `${text.slice(0, 8_000).toWellFormed()}\n[... cut ...]` : text.toWellFormed()}`;
   }
 
-  let executorRef: ReturnType<typeof createGuildExecutor>;
   const budget = createBudget(db, cfg.monthlyCapUsd, {
     resetDay: cfg.spendResetDay,
     guild: g.name,
     guildCount: cfg.guilds.length,
     ...(g.monthlyCapUsd !== undefined ? { guildCapUsd: g.monthlyCapUsd } : {}),
-    context: () => ({ guild: g.name, instructionId: executorRef?.current()?.row.id ?? null }),
+    context: () => ({ guild: g.name, instructionId: ctx.current?.row.id ?? null }),
   });
 
   function collectStripFrames(skipLatest = false): Uint8Array[] {
@@ -181,92 +160,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     if (Array.isArray(fromLink) && fromLink.length > 0) {
       return (skipLatest ? fromLink.slice(0, -1) : fromLink).slice(-3);
     }
-    const list = skipLatest ? recentFrames.slice(0, -1) : recentFrames;
+    const list = skipLatest ? ctx.recentFrames.slice(0, -1) : ctx.recentFrames;
     return list.slice(-2).map(f => f.png);
   }
 
-  function emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void {
-    db.addEvent(g.name, e.kind, eventText(e), e);
-    if (e.kind === 'item_gain') advLog?.addItems(e.items);
-    else advLog?.add(logLine(e, requester));
-    if (gallery && isGalleryEvent(e, cfg.milestoneLevels ?? undefined)) {
-      const extraFrames = collectStripFrames(e.kind === 'death');
-      void gallery.onEvent(e, e.kind === 'death' ? deathFrame : undefined, extraFrames);
-    }
-    if (ownMessage) posts?.record(e);
-    else void posts?.onEvent(e);
-  }
-
-  const poller = createGuildPoller({
-    guildName: g.name,
-    db,
-    wakes: sh.wakes,
-    budget,
-    runner,
-    notesReviewHourUtc: cfg.notesReviewHourUtc,
-    freshState,
-    tabStatus: () => link.tabStatus(),
-    tabReason: () => link.tabReason(),
-    frames: {
-      get active() { return link.framesActive(); },
-      start: () => link.startFrames(),
-      stop: () => link.stopFrames(),
-      latest: () => link.latestFrame(),
-    },
-    captureDeathFrame: () => link.frame().then(f => f ?? link.latestFrame()?.png ?? null).catch(() => link.latestFrame()?.png ?? null),
-    itemIds,
-    emit,
-    log,
-    onTabChange: () => { void card?.update(); },
-    isStopping: () => stopping,
-    hasChannel: () => channel !== null,
-    hasCurrent: () => executorRef.current() !== null,
-    isAgentRunning: () => executorRef.current()?.agent === true,
-    isWrappingUp: () => executorRef.current()?.framesStopped === true,
-    abortCurrentJob: reason => { executorRef.current()?.job?.abort(reason); },
-    addWakeEvent: (event, text) => { db.addEvent(g.name, event, text); advLog?.add(text); },
-    pushAlert: alert => { if (pendingAlerts.length < 10) pendingAlerts.push(alert); },
-    onBufferedFrame: (at, png) => {
-      if (recentFrames.some(f => f.at === at)) return;
-      recentFrames.push({ at, png });
-      if (recentFrames.length > 3) recentFrames.splice(0, recentFrames.length - 3);
-    },
-    runNext: bStatus => executorRef.runNext(bStatus),
-  }, { bankSeen, geSeen, shopSeen, tradeSeen });
-
+  const savedGoal = db.getGoal(g.name);
   const cardSemaphore = sh.cardSemaphore ?? createSemaphore(2);
 
-  async function draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null> {
-    const req = cardFor(subject, poller.prevEvents(), lastReceipt, new Date(), itemIds.get, clean);
-    if (!req) return null;
-    return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
-  }
-
-  const router = createGuildRouter({
-    cfg,
-    guildCfg: g,
-    db,
-    budget,
-    link,
-    anthropic: sh.anthropic,
-    knowledge: sh.knowledge,
-    cardSemaphore,
-    freshState,
-    gameState,
-    rememberSeen: poller.rememberSeen,
-    clean,
-    log,
-    getChannel: () => channel,
-    getCard: () => card,
-    getCurrent: () => executorRef.current(),
-    getGoal: () => (goal ? clean(goal) : null),
-    getThreadLinks: () => ({ logId: logThreadInfo?.id ?? null, galleryId: galleryThreadInfo?.id ?? null }),
-    ...(sh.getHealthSummary ? { getHealthSummary: () => sh.getHealthSummary!(g.name) } : {}),
-    isStopping: () => stopping,
-    runNext: () => executorRef.runNext(),
-  });
-
-  executorRef = createGuildExecutor({
+  const ctx: GuildContext = {
     cfg,
     guildCfg: g,
     splitMode: cfg.gamelink !== null,
@@ -278,33 +179,74 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     store,
     knowledge: sh.knowledge,
     apiReference: sh.apiReference,
+    wakes: sh.wakes,
     withLock: sh.withLock,
     cardSemaphore,
-    freshState,
-    gameState,
-    rememberSeen: poller.rememberSeen,
-    infoCard: router.infoCard,
-    draw,
-    emit: (e, own, req) => emit(e, own, req),
+    itemIds: createItemIdBook(),
+    ...(sh.stopWaitMs !== undefined ? { stopWaitMs: sh.stopWaitMs } : {}),
+    ...(sh.getHealthSummary ? { getHealthSummary: () => sh.getHealthSummary!(g.name) } : {}),
+
+    stopping: false,
+    channel: null,
+    card: null,
+    advLog: null,
+    gallery: null,
+    posts: null,
+    goal: savedGoal ? clean(savedGoal) : null,
+    step: null,
+    script: null,
+    lastReceipt: null,
+    logThreadInfo: null,
+    galleryThreadInfo: null,
+    recentFrames: [],
+    pendingAlerts: [],
+    current: null,
+
     clean,
     log,
-    getChannel: () => channel,
-    getCard: () => card,
-    getGoal: () => (goal ? clean(goal) : null),
+    freshState,
+    gameState,
+    getGoal: () => (ctx.goal ? clean(ctx.goal) : null),
     setGoal: t => {
       const cleaned = clean(t);
-      goal = cleaned;
+      ctx.goal = cleaned;
       db.setGoal(g.name, cleaned);
     },
-    setStep: t => { step = t; },
-    setScript: n => { script = n; },
-    setLastReceipt: r => { lastReceipt = r; },
-    addAdvLog: text => advLog?.add(text),
-    consumeAlerts: () => pendingAlerts.splice(0),
-    clearAlerts: () => { pendingAlerts.length = 0; },
-    isStopping: () => stopping,
-    ...(sh.stopWaitMs !== undefined ? { stopWaitMs: sh.stopWaitMs } : {}),
-  });
+    pushAlert: alert => {
+      if (ctx.pendingAlerts.length < 10) ctx.pendingAlerts.push(alert);
+    },
+    emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void {
+      db.addEvent(g.name, e.kind, eventText(e), e);
+      if (e.kind === 'item_gain') ctx.advLog?.addItems(e.items);
+      else ctx.advLog?.add(logLine(e, requester));
+      if (ctx.gallery && isGalleryEvent(e, cfg.milestoneLevels ?? undefined)) {
+        const extraFrames = collectStripFrames(e.kind === 'death');
+        void ctx.gallery.onEvent(e, e.kind === 'death' ? deathFrame : undefined, extraFrames);
+      }
+      if (ownMessage) ctx.posts?.record(e);
+      else void ctx.posts?.onEvent(e);
+    },
+    async draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null> {
+      const req = cardFor(subject, ctx.prevEvents(), ctx.lastReceipt, new Date(), ctx.itemIds.get, clean);
+      if (!req) return null;
+      return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
+    },
+
+    prevEvents: () => null,
+    rememberSeen: () => {},
+    infoCard: () => null,
+    runNext: () => {},
+  };
+
+  const poller = createGuildPoller(ctx);
+  ctx.prevEvents = poller.prevEvents;
+  ctx.rememberSeen = poller.rememberSeen;
+
+  const router = createGuildRouter(ctx);
+  ctx.infoCard = router.infoCard;
+
+  const executor = createGuildExecutor(ctx);
+  ctx.runNext = executor.runNext;
 
   const xpSamples = (): SkillSample[] =>
     db.snapshotsSince<WakeState>(g.name, Date.now() - XP_RATE_WINDOW_MS)
@@ -315,7 +257,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const s = freshState();
     const p = s?.player;
     const b = budget.status();
-    const cur = executorRef.current();
+    const cur = ctx.current;
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
     const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
     // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
@@ -328,13 +270,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       { id: GE_BTN_ID, label: 'GE' },
       { id: NEARBY_BTN_ID, label: 'Nearby' },
     ];
-    if (logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: logThreadInfo.url });
-    if (galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: galleryThreadInfo.url });
+    if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
+    if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
 
     return cardView({
-      goal: goal ? clean(goal) : null,
+      goal: ctx.goal ? clean(ctx.goal) : null,
       running: cur?.row.text ?? null,
-      step,
+      step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       queueLength: waiting.length,
       queuePreview: waiting.slice(0, 3).map(r => {
@@ -358,7 +300,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       updatedAt: Date.now(),
       buttons,
       paused: db.isPaused(g.name),
-      script,
+      script: ctx.script,
     });
   }
 
@@ -373,7 +315,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     proxyStatus: () => link.proxyStatus(),
 
     async attach(discord: Client, onFatal: (why: string) => void): Promise<void> {
-      if (stopping) return;
+      if (ctx.stopping) return;
       let ch: Awaited<ReturnType<Client['channels']['fetch']>>;
       try {
         ch = await retryBackoff(() => discord.channels.fetch(g.channelId), {
@@ -382,12 +324,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           onRetry: (err, n) => log(`channel fetch failed (try ${n} of ${ATTACH_RETRY_MS.length + 1}): ${errText(err)}`),
         });
       } catch (err) {
-        if (stopping) return;
+        if (ctx.stopping) return;
         log(`ALERT the channel cannot be fetched: ${errText(err)}`);
         onFatal('channel fetch failed');
         return;
       }
-      if (stopping) return;
+      if (ctx.stopping) return;
       if (!ch || ch.type !== ChannelType.GuildText) {
         log('ALERT the channel is not a reachable text channel: the bot takes no requests here');
         onFatal('channel is not a text channel');
@@ -401,17 +343,17 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         const logT = threads.find(t => t.name === cfg.logThreadName && t.parentId === ch.id && !t.locked);
         const galT = threads.find(t => t.name === cfg.galleryThreadName && t.parentId === ch.id && !t.locked);
         const urlOf = (t: { id: string; url?: string }) => t.url ?? (ch.guildId ? `https://discord.com/channels/${ch.guildId}/${t.id}` : null);
-        if (logT) logThreadInfo = { id: logT.id, url: urlOf(logT) };
-        if (galT) galleryThreadInfo = { id: galT.id, url: urlOf(galT) };
+        if (logT) ctx.logThreadInfo = { id: logT.id, url: urlOf(logT) };
+        if (galT) ctx.galleryThreadInfo = { id: galT.id, url: urlOf(galT) };
       } catch { /* optional thread discovery */ }
 
       const dynamicSecrets = { secrets: secretList, names: allAccounts, embedNames: true };
       const sc = new StatusCard({ channel: cardChannel(ch), view, ...dynamicSecrets, timers: realTimers, log });
       await sc.init().catch(err => log(`status card failed: ${errText(err)}`));
-      if (stopping) { sc.stop(); return; }
-      card = sc;
+      if (ctx.stopping) { sc.stop(); return; }
+      ctx.card = sc;
       const silent = cfg.suppressNotifications;
-      advLog = new AdventureLog({
+      ctx.advLog = new AdventureLog({
         host: logThreadHost(ch),
         ...dynamicSecrets,
         timers: realTimers,
@@ -419,11 +361,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         name: cfg.logThreadName,
         silent: silent ?? true,
         onThreadResolved: info => {
-          logThreadInfo = info;
-          void card?.update();
+          ctx.logThreadInfo = info;
+          void ctx.card?.update();
         },
       });
-      gallery = new Gallery({
+      ctx.gallery = new Gallery({
         host: logThreadHost(ch),
         ...dynamicSecrets,
         timers: realTimers,
@@ -434,14 +376,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         silent: silent ?? true,
         ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}),
         onThreadResolved: info => {
-          galleryThreadInfo = info;
-          void card?.update();
+          ctx.galleryThreadInfo = info;
+          void ctx.card?.update();
         },
       });
       const skillSamples = (since: number): SkillSample[] => db.snapshotsSince<WakeState>(g.name, since)
         .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
         .map(s => ({ time: s.time, skills: s.state.skills }));
-      posts = new MainPosts({
+      ctx.posts = new MainPosts({
         channel: postChannel(ch),
         ...dynamicSecrets,
         timers: realTimers,
@@ -454,15 +396,15 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: skillSamples,
         ...(cfg.cards ? {
-          draw: (subj: CardSubject) => draw(subj),
+          draw: (subj: CardSubject) => ctx.draw(subj),
           drawChart: (d: XpChartCard) => cardSemaphore.acquire(() => link.drawCard('xp_chart', d)),
         } : {}),
         portrait: () => link.portrait(),
         silent: silent ?? false,
       });
-      posts.start();
-      channel = ch;
-      executorRef.runNext();
+      ctx.posts.start();
+      ctx.channel = ch;
+      executor.runNext();
     },
 
     tick: poller.tick,
@@ -473,22 +415,22 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     onCommand: router.onCommand,
     setPaused: router.setPaused,
     isPaused: router.isPaused,
-    refreshCard(): void { void card?.update(); },
+    refreshCard(): void { void ctx.card?.update(); },
 
     async stop(): Promise<void> {
-      if (stopping) return;
-      stopping = true;
+      if (ctx.stopping) return;
+      ctx.stopping = true;
       attachAbort.abort();
-      await executorRef.stopRunning();
+      await executor.stopRunning();
       if (ownsGuildCgroup && guildCgroup) {
         const k = guildCgroup.killAll();
         if (k.ok) guildCgroup.remove();
       }
-      card?.stop();
-      await bounded(posts?.flushLevels(), SHUTDOWN_DRAIN_CAP_MS);
-      posts?.stop();
-      await bounded(advLog?.drain(), SHUTDOWN_DRAIN_CAP_MS);
-      advLog?.stop();
+      ctx.card?.stop();
+      await bounded(ctx.posts?.flushLevels(), SHUTDOWN_DRAIN_CAP_MS);
+      ctx.posts?.stop();
+      await bounded(ctx.advLog?.drain(), SHUTDOWN_DRAIN_CAP_MS);
+      ctx.advLog?.stop();
       await link.close();
     },
   };

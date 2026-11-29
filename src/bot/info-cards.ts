@@ -3,7 +3,7 @@
 import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
-import { hasVisible } from './helpers';
+import { hasVisible } from './text';
 
 export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
 export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade'];

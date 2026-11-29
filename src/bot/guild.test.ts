@@ -9,10 +9,11 @@ import { STATUS_ID } from '../discord/status-card';
 import type { GameLink, GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
+import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
-import { ADMIT_TEXT, createKeyedLock, DEFAULT_MAX_QUEUED_PER_USER } from './helpers';
+import { ADMIT_TEXT, DEFAULT_MAX_QUEUED_PER_USER } from './helpers';
 import {
   BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, EQUIPMENT_BTN_ID,
   GE_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,

@@ -1,43 +1,14 @@
-// Small pure parts of the bot wiring, kept here so that they have unit tests.
+// Bot-specific card, receipt, wake, admission, and Discord channel formatting helpers.
 import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
-import { held, lostItems, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
+import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
-import type { ChannelLine } from './addressee';
-import { MAX_INSTRUCTION_CHARS } from './queue';
 import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import type { ChannelLine } from './addressee';
+import { hasVisible } from './text';
 
-// A lock per key. Guilds that share a box user share one key, because the job runner kills
-// every process of the box user after a job.
-export function createKeyedLock() {
-  const tails = new Map<string, Promise<void>>();
-  // With a signal, an abort ends the wait at once. fn then runs without the lock and must check
-  // the signal first. The chain stays in order: the next waiter still waits for `before`.
-  return async function withLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const before = tails.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const mine = new Promise<void>(r => { release = r; });
-    const tail = before.then(() => mine);
-    tails.set(key, tail);
-    // Delete the key only when this tail settles. An aborted waiter releases early, while the
-    // holder before it still runs; a delete then would let the next caller pass that holder.
-    void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
-    if (signal && !signal.aborted) {
-      let onAbort: () => void = () => {};
-      const aborted = new Promise<void>(r => { onAbort = r; signal.addEventListener('abort', onAbort, { once: true }); });
-      await Promise.race([before, aborted]);
-      signal.removeEventListener('abort', onAbort);
-    } else if (!signal) {
-      await before;
-    }
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
-  };
-}
-
+/** The longest instruction text that the queue takes. */
+export const MAX_INSTRUCTION_CHARS = 1_000;
 export const DEFAULT_MAX_QUEUED_PER_USER = 2;
 
 export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_limit' };
@@ -147,8 +118,6 @@ export interface Receipt {
 
 const RECEIPT_ROWS = 12;
 
-/** The receipt card data of a finished instruction. The texts come from people and the AI, so
- *  clean() (secrets, the account name, mentions) runs on them before they are cut. */
 /** The longest summary that the receipt card shows. */
 export const RECEIPT_SUMMARY_MAX = 600;
 
@@ -161,26 +130,8 @@ export function endedOf(stopReason: string): Ended {
   return 'stopped';
 }
 
-// Match validateCardData() emptiness check without stripping sanitizeForDiscord's zero-width spaces.
-export const hasVisible = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().length > 0;
-
-/** Slices `text` to at most `max` Unicode code points without splitting surrogate pairs. */
-export function sliceCodePoints(text: string, max: number): string {
-  if (max <= 0) return '';
-  const well = text.toWellFormed();
-  if (well.length <= max) return well;
-  return Array.from(well).slice(0, max).join('');
-}
-
-/** Caps `text` to at most `max` Unicode code points, appending `ellipsis` when truncated. */
-export function capCodePoints(text: string, max: number, ellipsis = '…'): string {
-  if (max <= 0) return '';
-  const well = text.toWellFormed();
-  if (well.length <= max) return well;
-  const cps = Array.from(well);
-  return cps.length > max ? `${cps.slice(0, Math.max(0, max - ellipsis.length)).join('')}${ellipsis}` : cps.join('');
-}
-
+/** The receipt card data of a finished instruction. The texts come from people and the AI, so
+ *  clean() (secrets, the account name, mentions) runs on them before they are cut. */
 export function buildReceipt(v: {
   by?: string; ended?: Ended; instruction: string; summary: string; turns: number; costUsd: number; durationMs: number;
   changes: { skills: ReceiptSkill[]; inventory: ReceiptItem[] };
@@ -221,51 +172,6 @@ export function receiptChanges(before: EventState | null, after: EventState | nu
     skills: skills.sort((x, y) => y.xp - x.xp).slice(0, RECEIPT_ROWS),
     inventory: inventory.sort((x, y) => Math.abs(y.after - y.before) - Math.abs(x.after - x.before) || x.name.localeCompare(y.name)).slice(0, RECEIPT_ROWS),
   };
-}
-
-type DeathEvent = Extract<GameEvent, { kind: 'death' }>;
-
-/**
- * Adds the lost items and a guess of the killer to death events. At hp 0 the items can still be in
- * the inventory, so a death at hp 0 waits for the respawn (at most holdMs), and the inventory after
- * the respawn is compared with the last inventory while alive.
- */
-export function createDeathEnricher(opts: { holdMs?: number; now?: () => number } = {}) {
-  const holdMs = opts.holdMs ?? 60_000;
-  const now = opts.now ?? Date.now;
-  let alive: { state: EventState; killer?: string } | null = null;
-  let pending: { e: DeathEvent; at: number; before: EventState | null } | null = null;
-  const withLost = (e: DeathEvent, before: EventState | null, after: EventState | null): DeathEvent => {
-    if (!before || !after) return e;
-    const eq = before.equipment !== undefined && after.equipment !== undefined;
-    const lost = lostItems(held(before, eq), held(after, eq));
-    return lost.length > 0 ? { ...e, lost } : e;
-  };
-  const enrich = (events: GameEvent[], s: EventState, killerNow: string | undefined): GameEvent[] => {
-    const out: GameEvent[] = [];
-    for (const e of events) {
-      if (e.kind !== 'death') { out.push(e); continue; }
-      const killer = killerNow ?? alive?.killer;
-      const base: DeathEvent = killer ? { ...e, killer } : { ...e };
-      const before = alive?.state ?? null;
-      if (s.hp > 0) out.push(withLost(base, before, s));
-      else pending = { e: base, at: now(), before };
-    }
-    if (pending && s.hp > 0) { out.push(withLost(pending.e, pending.before, s)); pending = null; }
-    else if (pending && now() - pending.at >= holdMs) { out.push(pending.e); pending = null; }
-    if (s.hp > 0 && !pending) {
-      const killer = killerNow ?? (s.inCombat ? alive?.killer : undefined);
-      alive = killer ? { state: s, killer } : { state: s };
-    }
-    return out;
-  };
-  enrich.flushAndReset = (): DeathEvent[] => {
-    const out = pending ? [pending.e] : [];
-    pending = null;
-    alive = null;
-    return out;
-  };
-  return enrich;
 }
 
 /** The script name from a progress line of the loop, or null for new code and other lines. */
@@ -313,7 +219,6 @@ export function takeRevisionFlag(path: string, fs: { read(p: string): string; re
 
 export type CardRequest = { [K in CardKind]: { kind: K; data: CardDataMap[K] } }[CardKind];
 
-// The card for a post, or null when the subject has no card.
 /** Item ids by name, learned from the game states. The event states keep names only, and a card
  *  needs the id to show the item icon. At most max names; the oldest goes first. */
 export function createItemIdBook(max = 2_000) {
@@ -403,63 +308,6 @@ export function receiptEvent(instruction: string, outcome: string, clean?: (text
   return { kind: 'instruction_done', instruction: safeInstruction.slice(0, 200), outcome: safeOutcome.slice(0, 300) };
 }
 
-/**
- * Coordinates startup abort and awaiting in-flight startup cleanup during shutdown so an early
- * signal cannot skip closing resources or exit before startup settles.
- */
-export function createShutdownLifecycle(opts: {
-  capMs: number;
-  cleanup: () => Promise<void>;
-  onShutdown?: () => void;
-  onCap?: () => void | Promise<void>;
-  capOnCapMs?: number;
-  exit: (code: number) => void;
-}) {
-  const startupAbort = new AbortController();
-  let startupDone: Promise<void> | null = null;
-  let shutdownPromise: Promise<void> | null = null;
-
-  return {
-    startupSignal: startupAbort.signal,
-    isShuttingDown: () => shutdownPromise !== null,
-    trackStartup<T>(p: Promise<T>, onResolved?: (value: T) => void): Promise<T> {
-      startupDone = p.then(
-        v => { onResolved?.(v); },
-        () => {},
-      );
-      return p;
-    },
-    shutdown(code: number): Promise<void> {
-      if (shutdownPromise) return shutdownPromise;
-      shutdownPromise = (async () => {
-        startupAbort.abort();
-        const cap = setTimeout(() => {
-          void (async () => {
-            try {
-              if (opts.onCap) {
-                let t: ReturnType<typeof setTimeout> | undefined;
-                await Promise.race([
-                  Promise.resolve().then(() => opts.onCap!()).catch(() => {}),
-                  new Promise<void>(r => { t = setTimeout(r, opts.capOnCapMs ?? 2_500); }),
-                ]).finally(() => clearTimeout(t));
-              }
-            } finally {
-              opts.exit(code);
-            }
-          })();
-        }, opts.capMs);
-        cap.unref?.();
-        opts.onShutdown?.();
-        await startupDone?.catch(() => {});
-        await opts.cleanup();
-        clearTimeout(cap);
-        opts.exit(code);
-      })();
-      return shutdownPromise;
-    },
-  };
-}
-
 // Each job gets its own controller, so the orchestrator can stop the job and not the instruction.
 export function jobSignal(instruction: AbortSignal): { signal: AbortSignal; abort(reason: string): void; reason(): string | null } {
   const ctl = new AbortController();
@@ -492,32 +340,6 @@ export function stripMentions(content: string, botIds?: readonly (string | null 
   return content.replace(re, '').trim();
 }
 
-// At most `max` events per key in a sliding window.
-export function createRateLimit(max: number, windowMs: number, now: () => number = Date.now, maxTrackedKeys = 4_096) {
-  const seen = new Map<string, number[]>();
-  return (key: string): boolean => {
-    const t = now();
-    const cutoff = t - windowMs;
-    if (seen.size >= 256) {
-      for (const [k, times] of seen) {
-        if (times.length === 0 || times[times.length - 1]! <= cutoff) seen.delete(k);
-      }
-    }
-    const prev = seen.get(key);
-    const list = prev ? prev.filter(x => x > cutoff) : [];
-    if (list.length >= max) {
-      seen.delete(key);
-      seen.set(key, list);
-      return false;
-    }
-    list.push(t);
-    seen.delete(key);
-    seen.set(key, list);
-    while (seen.size > maxTrackedKeys) seen.delete(seen.keys().next().value as string);
-    return true;
-  };
-}
-
 // The "Last:" line of the status card: the newest event that is not an item gain, short.
 // A finished request shows as "Finished: <request>", from the stored event data (its text holds the
 // whole summary).
@@ -535,112 +357,6 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
   if (t.length <= max) return t;
   const cut = t.slice(0, max - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
-}
-
-// Runs fn; after a failure waits delaysMs[i] and tries again. After the last delay the error goes
-// to the caller, so the count of tries is delaysMs.length + 1.
-export async function retryBackoff<T>(
-  fn: () => Promise<T>,
-  opts: {
-    delaysMs: readonly number[];
-    onRetry?: (err: unknown, n: number) => void;
-    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-    signal?: AbortSignal;
-  },
-): Promise<T> {
-  const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-    if (signal?.aborted) { resolve(); return; }
-    let onAbort: (() => void) | undefined;
-    const t = setTimeout(() => {
-      if (onAbort) signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    if (signal) {
-      onAbort = () => { clearTimeout(t); resolve(); };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-  const sleep = opts.sleep ?? defaultSleep;
-  for (let n = 1; ; n++) {
-    if (opts.signal?.aborted) throw new Error('aborted');
-    try {
-      return await fn();
-    } catch (err) {
-      if (opts.signal?.aborted) throw err;
-      const delay = opts.delaysMs[n - 1];
-      if (delay === undefined) throw err;
-      opts.onRetry?.(err, n);
-      await sleep(delay, opts.signal);
-      if (opts.signal?.aborted) throw err;
-    }
-  }
-}
-
-// Retries fn until it works or the deadline passes. shouldRetry(err) false or signal abort stops at once.
-export async function retryUntil<T>(
-  fn: () => Promise<T>,
-  opts: {
-    deadlineMs: number;
-    delayMs: number;
-    shouldRetry: (err: unknown) => boolean;
-    onRetry?: (err: unknown, n: number) => void;
-    now?: () => number;
-    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-    signal?: AbortSignal;
-  },
-): Promise<T> {
-  const now = opts.now ?? Date.now;
-  const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-    if (signal?.aborted) { resolve(); return; }
-    let onAbort: (() => void) | undefined;
-    const t = setTimeout(() => {
-      if (onAbort) signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    if (signal) {
-      onAbort = () => { clearTimeout(t); resolve(); };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-  const sleep = opts.sleep ?? defaultSleep;
-  const end = now() + opts.deadlineMs;
-  for (let n = 1; ; n++) {
-    if (opts.signal?.aborted) throw new Error('aborted');
-    try {
-      return await fn();
-    } catch (err) {
-      if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
-      opts.onRetry?.(err, n);
-      await sleep(opts.delayMs, opts.signal);
-      if (opts.signal?.aborted) throw err;
-    }
-  }
-}
-
-/** Bounds concurrent async work (e.g. Chromium card draws or small-model answers). */
-export function createSemaphore(max: number, maxQueue = 32) {
-  const limit = Math.max(1, Math.floor(max));
-  const queueCap = Math.max(0, Math.floor(maxQueue));
-  let active = 0;
-  const waiters: (() => void)[] = [];
-  return {
-    active: () => active,
-    queued: () => waiters.length,
-    async acquire<T>(fn: () => Promise<T>): Promise<T> {
-      if (active >= limit) {
-        if (waiters.length >= queueCap) throw new Error('semaphore queue full');
-        await new Promise<void>(resolve => waiters.push(resolve));
-      }
-      active++;
-      try {
-        return await fn();
-      } finally {
-        active--;
-        const next = waiters.shift();
-        if (next) next();
-      }
-    },
-  };
 }
 
 export interface BufferedChannelMessage<TMember = unknown> {

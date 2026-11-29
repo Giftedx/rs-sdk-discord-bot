@@ -1,31 +1,25 @@
 // Per-guild Discord message, reaction, slash-command, and button interaction router, plus info-card
 // data lookup, role caching, small-model classification/answering, and operator pause/cancel controls.
-import type Anthropic from '@anthropic-ai/sdk';
 import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
-  type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message, type TextChannel,
+  type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
 } from 'discord.js';
-import { searchKnowledge, type KnowledgeChunk, type KnowledgePack } from '../agent/store';
+import { searchKnowledge } from '../agent/store';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
-import { STATUS_ID, type StatusCard } from '../discord/status-card';
-import type { GuildLink } from '../gamelink/link';
-import type { Budget } from '../orchestrator/budget';
-import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
-import type { GuildConfig } from '../shared/game-config';
+import { STATUS_ID } from '../discord/status-card';
+import type { InstructionRow } from '../orchestrator/db';
+import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
-import type { BotConfig } from './config';
-import { STOP_BTN_PREFIX, type RunningInstruction } from './executor';
-import {
-  ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, DEFAULT_MAX_QUEUED_PER_USER, hasVisible, sliceCodePoints,
-  type CardRequest,
-} from './helpers';
+import { STOP_BTN_PREFIX } from './executor';
+import type { GuildContext } from './guild-context';
+import { ADMIT_TEXT, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, type CardRequest } from './helpers';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type InfoState, type ShopSeen, type TradeSeen,
 } from './info-cards';
+import { hasVisible, sliceCodePoints } from './text';
 
 const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
@@ -62,29 +56,7 @@ const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   return m ? (m[1]!.toLowerCase() as 'pause' | 'resume') : null;
 };
 
-export interface GuildRouterOptions {
-  cfg: BotConfig;
-  guildCfg: GuildConfig;
-  db: OrchestratorDb;
-  budget: Budget;
-  link: GuildLink;
-  anthropic: Anthropic;
-  knowledge: KnowledgeChunk[] | KnowledgePack;
-  cardSemaphore: ReturnType<typeof createSemaphore>;
-  freshState: () => BotWorldState | null;
-  gameState: () => string;
-  rememberSeen: (s: InfoState) => void;
-  clean: (text: string) => string;
-  log: (line: string) => void;
-  getChannel: () => TextChannel | null;
-  getCard: () => StatusCard | null;
-  getCurrent: () => RunningInstruction | null;
-  getGoal: () => string | null;
-  getThreadLinks: () => { logId?: string | null; galleryId?: string | null };
-  getHealthSummary?: () => string | null;
-  isStopping: () => boolean;
-  runNext: () => void;
-}
+
 
 export type RoleCheckMember =
   | GuildMember
@@ -115,8 +87,8 @@ const hasManagePerms = (member: RoleCheckMember): boolean => {
   return false;
 };
 
-export function createGuildRouter(opts: GuildRouterOptions) {
-  const { cfg, guildCfg, db, budget, link, clean, log } = opts;
+export function createGuildRouter(ctx: GuildContext) {
+  const { cfg, guildCfg, db, budget, link, clean, log } = ctx;
   const operatorRoleId = guildCfg.operatorRoleId ?? cfg.operatorRoleId ?? null;
   const admit = createAdmission({ max: cfg.queueMax, userCooldownMs: cfg.userCooldownMs });
   const classifyLimit = createRateLimit(10, 60_000);
@@ -149,7 +121,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     if (memberCache.size >= 256) {
       for (const [k, v] of memberCache) if (ts - v.at >= ROLE_CACHE_TTL_MS) memberCache.delete(k);
     }
-    const ch = opts.getChannel();
+    const ch = ctx.channel;
     if (!ch?.guild) return undefined;
     const member = (await ch.guild.members.fetch({ user: userId, force: true, cache: false }).catch(() => null)) as RoleCheckMember;
     memberCache.delete(userId);
@@ -176,7 +148,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     if (reservation === null) throw new Error('monthly spend cap reached');
     try {
       const isParts = typeof prompt !== 'string';
-      const r = await opts.anthropic.messages.create({
+      const r = await ctx.anthropic.messages.create({
         model: cfg.smallModel,
         max_tokens: maxTokens,
         output_config: { effort: 'low' },
@@ -199,8 +171,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
 
   function infoCardOf(kind: InfoKind): { req: CardRequest; facts: string } | null {
     const now = Date.now();
-    const cur = opts.freshState() as unknown as InfoState | null;
-    if (cur) opts.rememberSeen(cur);
+    const cur = ctx.freshState() as unknown as InfoState | null;
+    if (cur) ctx.rememberSeen(cur);
     const saved = <T,>(key: SeenKey) => db.getSeen<T>(guildCfg.name, key);
     let req: CardRequest | null = null;
     let facts = '';
@@ -251,8 +223,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     const timers = db.listTimers(guildCfg.name);
     const b = budget.status();
     const paused = db.isPaused(guildCfg.name);
-    const current = opts.getCurrent();
-    const goal = opts.getGoal();
+    const current = ctx.current;
+    const goal = ctx.getGoal();
     const capLine = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
     const nowText = capLine(clean(current ? current.row.text : 'nothing'), 180);
     const goalText = goal ? ` (goal: ${capLine(clean(goal), 120)})` : '';
@@ -263,10 +235,9 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     const timerText = timers.length
       ? capLine(timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${clean(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
-    const safeGameState = clean(opts.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
-    const threads = opts.getThreadLinks();
-    const threadParts = [threads.logId ? `<#${threads.logId}>` : null, threads.galleryId ? `<#${threads.galleryId}>` : null].filter(Boolean);
-    const healthLine = includeOperatorInfo ? opts.getHealthSummary?.() ?? null : null;
+    const safeGameState = clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
+    const threadParts = [ctx.logThreadInfo?.id ? `<#${ctx.logThreadInfo.id}>` : null, ctx.galleryThreadInfo?.id ? `<#${ctx.galleryThreadInfo.id}>` : null].filter(Boolean);
+    const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
     let scriptLine: string | null = null;
     if (includeOperatorInfo) {
       try {
@@ -291,7 +262,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
     if (budget.overCap()) return 'My monthly spend cap is reached, so I cannot answer right now.';
     let knowledge = '';
-    try { knowledge = searchKnowledge(opts.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
+    try { knowledge = searchKnowledge(ctx.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
     const parts = questionParts({ status: statusText(), extra, knowledge, history, author, text });
     try {
       return (await small(parts, 512)) || 'Sorry, I could not answer that.';
@@ -305,7 +276,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     requestFor: messageId => db.waitingByMessage(guildCfg.name, messageId),
     mayTalk,
     waitingOrder: () => db.waitingOrder(guildCfg.name),
-    setOrder: ids => { db.setWaitingOrder(guildCfg.name, ids); void opts.getCard()?.update(); },
+    setOrder: ids => { db.setWaitingOrder(guildCfg.name, ids); void ctx.card?.update(); },
     isMovable: id => db.getInstruction(id)?.wake === 'instruction',
     requesterId: id => db.getInstruction(id)?.userId ?? undefined,
     getVotes: id => db.getQueueVotes(id),
@@ -321,7 +292,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   }
 
   function stopCurrentWork(): { stopped: boolean; replyText: string } {
-    const cur = opts.getCurrent();
+    const cur = ctx.current;
     if (!cur) return { stopped: false, replyText: 'I am not doing anything right now.' };
     if (cur.agent) {
       cur.abort.abort('user');
@@ -333,8 +304,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
     const id = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
     if (messageId) db.setMessageId(id, messageId);
-    void opts.getCard()?.update();
-    opts.runNext();
+    void ctx.card?.update();
+    ctx.runNext();
     return id;
   }
 
@@ -378,8 +349,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-    const s = opts.freshState() as unknown as InfoState | null;
-    const goal = opts.getGoal() ?? opts.getCurrent()?.row.text ?? 'Waiting for an instruction.';
+    const s = ctx.freshState() as unknown as InfoState | null;
+    const goal = ctx.getGoal() ?? ctx.current?.row.text ?? 'Waiting for an instruction.';
     const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, clean(goal)) : null;
     let deferred = false;
     if (statusData && canDefer) {
@@ -391,12 +362,12 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       }
     }
     const png = statusData
-      ? await opts.cardSemaphore.acquire(() => link.drawCard('status', statusData)).catch(err => {
+      ? await ctx.cardSemaphore.acquire(() => link.drawCard('status', statusData)).catch(err => {
           log(`status card not drawn: ${errText(err)}`);
           return null;
         })
       : null;
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'status.png' })] : [];
     const operator = canOperate(member);
     const rowButtons: ButtonBuilder[] = [];
@@ -436,11 +407,11 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   }
 
   async function onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const reply = (content: string, files: AttachmentBuilder[] = []) =>
       message.reply({ content: clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
 
-    if (!opts.getChannel()) {
+    if (!ctx.channel) {
       if (direct) await reply('I am not ready in this channel. The server log has the reason.');
       return;
     }
@@ -460,8 +431,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       if (pCmd) {
         const nextPaused = pCmd === 'pause';
         db.setPaused(guildCfg.name, nextPaused);
-        if (!nextPaused) opts.runNext();
-        void opts.getCard()?.update();
+        if (!nextPaused) ctx.runNext();
+        void ctx.card?.update();
         await reply(nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.');
         return;
       }
@@ -495,7 +466,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     }
 
     const history = await loadHistory();
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const author = message.member?.displayName ?? message.author.username;
     let addr: Awaited<ReturnType<typeof classifyMessageWithSystem>>;
     if (direct) {
@@ -509,7 +480,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         return;
       }
     }
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) return;
@@ -542,14 +513,14 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         Promise.all([
           answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
           cfg.cards && info && !budget.overCap()
-            ? opts.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
+            ? ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
                 log(`${info.req.kind} card not drawn: ${errText(err)}`);
                 return null;
               })
             : Promise.resolve(null),
         ]),
       );
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
       await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : []);
       return;
     }
@@ -576,12 +547,12 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     }
 
     enqueueAndRun(author, ok.text, message.author.id, message.id);
-    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : opts.getCurrent() ? '⏳' : '✅';
+    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : ctx.current ? '⏳' : '✅';
     await message.react(reactEmoji).catch(() => {});
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     if (isThumbsUp(input.emoji)) {
       if (await votes.onReaction(input)) log('a queue vote moved a request up one place');
       return;
@@ -602,13 +573,13 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       }
       if (tryCancelRow(row, input.userId, operatorOk)) {
         log(`instruction ${row.id} cancelled via reaction`);
-        void opts.getCard()?.update();
+        void ctx.card?.update();
       }
     }
   }
 
   async function onButton(interaction: ButtonInteraction): Promise<void> {
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const member = interaction.member as RoleCheckMember;
     const userId = interaction.user?.id;
 
@@ -646,11 +617,11 @@ export function createGuildRouter(opts: GuildRouterOptions) {
           return;
         }
       }
-      const png = await opts.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
+      const png = await ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
         log(`${info.req.kind} card not drawn: ${errText(err)}`);
         return null;
       });
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
       const payload = png
         ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }
         : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
@@ -666,8 +637,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       }
       const nextPaused = !db.isPaused(guildCfg.name);
       db.setPaused(guildCfg.name, nextPaused);
-      if (!nextPaused) opts.runNext();
-      void opts.getCard()?.update();
+      if (!nextPaused) ctx.runNext();
+      void ctx.card?.update();
       await interaction.reply({
         content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
         flags: MessageFlags.Ephemeral,
@@ -681,7 +652,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         return;
       }
       const rowId = Number(interaction.customId.slice(STOP_BTN_PREFIX.length));
-      const cur = opts.getCurrent();
+      const cur = ctx.current;
       if (!cur || !cur.agent || cur.row.id !== rowId) {
         await interaction.reply({ content: 'That instruction is no longer running.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
@@ -700,7 +671,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       const row = Number.isInteger(id) && id > 0 ? db.getInstruction(id) : null;
       if (tryCancelRow(row, userId, canOperate(member))) {
         log(`instruction ${id} cancelled via button`);
-        void opts.getCard()?.update();
+        void ctx.card?.update();
         await interaction.reply({ content: 'Removed from the queue.', flags: MessageFlags.Ephemeral }).catch(() => {});
       } else {
         await interaction.reply({ content: 'That request is no longer waiting or cannot be cancelled by you.', flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -746,7 +717,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const member = interaction.member as RoleCheckMember;
     const userId = interaction.user?.id;
     const author = interaction.user?.username ?? 'user';
@@ -771,8 +742,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         const optPaused = interaction.options?.getBoolean?.('paused') ?? null;
         const nextPaused = optPaused !== null ? optPaused : !db.isPaused(guildCfg.name);
         db.setPaused(guildCfg.name, nextPaused);
-        if (!nextPaused) opts.runNext();
-        void opts.getCard()?.update();
+        if (!nextPaused) ctx.runNext();
+        void ctx.card?.update();
         await interaction.reply({
           content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
           flags: MessageFlags.Ephemeral,
@@ -828,7 +799,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         }
         if (tryCancelRow(row, userId, operatorOk)) {
           log(`instruction ${row!.id} cancelled via slash command`);
-          void opts.getCard()?.update();
+          void ctx.card?.update();
           await interaction.reply({ content: `Cancelled queued request #${row!.id}.`, flags: MessageFlags.Ephemeral }).catch(() => {});
         } else {
           await interaction.reply({ content: 'No matching waiting request could be cancelled.', flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -849,8 +820,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     onCommand,
     setPaused(paused: boolean): void {
       db.setPaused(guildCfg.name, paused);
-      if (!paused) opts.runNext();
-      void opts.getCard()?.update();
+      if (!paused) ctx.runNext();
+      void ctx.card?.update();
     },
     isPaused: (): boolean => db.isPaused(guildCfg.name),
   };

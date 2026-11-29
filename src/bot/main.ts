@@ -9,12 +9,15 @@ import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/store';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
-import { createReactionRateLimiter, reactionInput } from '../discord/adapters';
+import { reactionInput } from '../discord/adapters';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb, type OrchestratorDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
+import {
+  createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle, retryUntil,
+} from '../shared/concurrency';
 import { errText } from '../shared/runtime';
 import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
@@ -22,10 +25,7 @@ import { shouldFastSkipAmbient } from './addressee';
 import { discordClientOptions } from './client-options';
 import { loadBotConfig, type BotConfig } from './config';
 import { startGuild, type Guild } from './guild';
-import {
-  createChannelHistoryBuffer, createKeyedLock, createSemaphore, createShutdownLifecycle,
-  mentionsBot, retryUntil, stripMentions, takeRevisionFlag,
-} from './helpers';
+import { createChannelHistoryBuffer, mentionsBot, stripMentions, takeRevisionFlag } from './helpers';
 import { isCancelEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
@@ -234,7 +234,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
-  const reactionLimiter = createReactionRateLimiter(5, 10_000, nowFn);
+  const reactionLimiter = createRateLimit(5, 10_000, nowFn, 512);
   let ticker: ReturnType<typeof setInterval> | null = null;
   let watchdog: WatchdogHandle | null = null;
   let unregister = () => {};

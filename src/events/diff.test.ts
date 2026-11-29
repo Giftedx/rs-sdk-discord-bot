@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import { compactState, diffStates, eventText, guessKiller, isRealSkill, lostItems, totalLevel, type CompactState } from './diff';
+import { compactState, createDeathEnricher, diffStates, eventText, guessKiller, isRealSkill, lostItems, totalLevel, type CompactState } from './diff';
 import { detectDeath } from './compact';
 
 function snap(over: Partial<CompactState> = {}): CompactState {
@@ -278,5 +278,47 @@ describe('death details', () => {
     // Shared detectDeath works directly across zero-HP, respawn jump, and client deathTick.
     expect(detectDeath(snap({ hp: 10 }), snap({ hp: 0 }))).toEqual({ died: true, reason: 'zero_hp' });
     expect(detectDeath(snap({ deathTick: 10 }), snap({ deathTick: 11 }))).toEqual({ died: true, reason: 'client_tick' });
+  });
+});
+
+describe('createDeathEnricher', () => {
+  const alive = snap({ hp: 8, inCombat: true, inventory: { 'Bronze axe': 1, Logs: 3 } });
+
+  test('a death at hp 0 waits for the respawn, then lists the lost items and the killer', () => {
+    const enrich = createDeathEnricher();
+    expect(enrich([], alive, 'Giant rat')).toEqual([]);
+    expect(enrich([{ kind: 'death' }], { ...alive, hp: 0 }, undefined)).toEqual([]);
+    expect(enrich([], { ...alive, hp: 10, inventory: { 'Bronze axe': 1 } }, undefined))
+      .toEqual([{ kind: 'death', killer: 'Giant rat', lost: [{ name: 'Logs', count: 3 }] }]);
+  });
+
+  test('a death found at the respawn is enriched at once; other events pass', () => {
+    const enrich = createDeathEnricher();
+    enrich([], alive, undefined);
+    const gain = { kind: 'item_gain' as const, items: [{ name: 'Coins', count: 1 }] };
+    expect(enrich([{ kind: 'death' }, gain], { ...alive, hp: 10, inventory: { Coins: 1 } }, undefined))
+      .toEqual([{ kind: 'death', lost: [{ name: 'Bronze axe', count: 1 }, { name: 'Logs', count: 3 }] }, gain]);
+  });
+
+  test('without a respawn the death posts after holdMs, with no lost items', () => {
+    let t = 0;
+    const enrich = createDeathEnricher({ holdMs: 1_000, now: () => t });
+    enrich([], alive, 'Goblin');
+    expect(enrich([{ kind: 'death' }], { ...alive, hp: 0 }, undefined)).toEqual([]);
+    t = 1_000;
+    expect(enrich([], { ...alive, hp: 0 }, undefined)).toEqual([{ kind: 'death', killer: 'Goblin' }]);
+  });
+
+  test('accounts for worn equipment and flushes pending death on reset', () => {
+    const enrich = createDeathEnricher();
+    const before = snap({ hp: 8, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } });
+    enrich([], before, 'Goblin');
+    expect(enrich([{ kind: 'death' }], { ...before, hp: 10, inventory: {}, equipment: {} }, undefined))
+      .toEqual([{ kind: 'death', killer: 'Goblin', lost: [{ name: 'Bronze axe', count: 1 }, { name: 'Logs', count: 2 }] }]);
+
+    const pendingEnrich = createDeathEnricher();
+    expect(pendingEnrich([{ kind: 'death' }], { ...alive, hp: 0 }, 'Goblin')).toEqual([]);
+    expect(pendingEnrich.flushAndReset()).toEqual([{ kind: 'death', killer: 'Goblin' }]);
+    expect(pendingEnrich.flushAndReset()).toEqual([]);
   });
 });

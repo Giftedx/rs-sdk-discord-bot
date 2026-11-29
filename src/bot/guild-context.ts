@@ -1,0 +1,82 @@
+// Shared internal state and service context for one guild, owned by src/bot/guild.ts and shared
+// across poller.ts, router.ts, and executor.ts without changing the external startGuild() interface.
+import type Anthropic from '@anthropic-ai/sdk';
+import type { TextChannel } from 'discord.js';
+import type { KnowledgeChunk, KnowledgePack, Store } from '../agent/store';
+import type { JobRunner } from '../box/job-runner';
+import type { AdventureLog } from '../discord/adventure-log';
+import type { Gallery } from '../discord/gallery';
+import type { CardSubject, MainPosts } from '../discord/posts';
+import type { StatusCard } from '../discord/status-card';
+import type { CompactState as EventState, GameEvent } from '../events/diff';
+import type { GuildLink } from '../gamelink/link';
+import type { Budget, BudgetStatus } from '../orchestrator/budget';
+import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import type { WakeScheduler } from '../orchestrator/wakes';
+import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import type { BotConfig, GuildConfig } from './config';
+import type { CardRequest, createItemIdBook, jobSignal, Receipt } from './helpers';
+import type { InfoKind, InfoState } from './info-cards';
+
+export interface RunningInstruction {
+  row: InstructionRow;
+  abort: AbortController;
+  job: ReturnType<typeof jobSignal> | null;
+  agent: boolean;
+  framesStopped: boolean;
+  requeuedByShutdown: boolean;
+  startedAt: number;
+}
+
+export interface GuildContext {
+  readonly cfg: BotConfig;
+  readonly guildCfg: GuildConfig;
+  readonly splitMode: boolean;
+  readonly db: OrchestratorDb;
+  readonly budget: Budget;
+  readonly runner: JobRunner;
+  readonly link: GuildLink;
+  readonly anthropic: Anthropic;
+  readonly store: Store;
+  readonly knowledge: KnowledgeChunk[] | KnowledgePack;
+  readonly apiReference: string;
+  readonly wakes: WakeScheduler;
+  readonly withLock: ReturnType<typeof createKeyedLock>;
+  readonly cardSemaphore: ReturnType<typeof createSemaphore>;
+  readonly itemIds: ReturnType<typeof createItemIdBook>;
+  readonly stopWaitMs?: number;
+  readonly getHealthSummary?: () => string | null;
+  readonly now?: () => number;
+
+  stopping: boolean;
+  channel: TextChannel | null;
+  card: StatusCard | null;
+  advLog: AdventureLog | null;
+  gallery: Gallery | null;
+  posts: MainPosts | null;
+  goal: string | null;
+  step: string | null;
+  script: string | null;
+  lastReceipt: Receipt | null;
+  logThreadInfo: { id: string; url: string | null } | null;
+  galleryThreadInfo: { id: string; url: string | null } | null;
+  recentFrames: { at: number; png: Uint8Array }[];
+  pendingAlerts: string[];
+  current: RunningInstruction | null;
+
+  clean(text: string): string;
+  log(line: string): void;
+  freshState(): BotWorldState | null;
+  gameState(): string;
+  getGoal(): string | null;
+  setGoal(text: string): void;
+  pushAlert(alert: string): void;
+  emit(e: GameEvent, ownMessage?: boolean, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void;
+  draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
+
+  prevEvents(): EventState | null;
+  rememberSeen(s: InfoState): void;
+  infoCard(kind: InfoKind): { req: CardRequest; facts: string } | null;
+  runNext(budgetSnap?: BudgetStatus): void;
+}

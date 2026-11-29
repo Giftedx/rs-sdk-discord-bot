@@ -1,0 +1,219 @@
+// Shared concurrency, retry, rate-limiting, and shutdown-lifecycle primitives.
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    let onAbort: (() => void) | undefined;
+    const t = setTimeout(() => {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => { clearTimeout(t); resolve(); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
+ * Serializes async operations sharing the same key while allowing distinct keys to run in parallel.
+ * An aborted waiter stops waiting at once, while the chain stays ordered for later callers.
+ */
+export function createKeyedLock() {
+  const tails = new Map<string, Promise<void>>();
+  return async function withLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const before = tails.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>(r => { release = r; });
+    const tail = before.then(() => mine);
+    tails.set(key, tail);
+    // Delete the key only when this tail settles. An aborted waiter releases early, while the
+    // holder before it still runs; a delete then would let the next caller pass that holder.
+    void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
+    if (signal && !signal.aborted) {
+      let onAbort: () => void = () => {};
+      const aborted = new Promise<void>(r => { onAbort = r; signal.addEventListener('abort', onAbort, { once: true }); });
+      await Promise.race([before, aborted]);
+      signal.removeEventListener('abort', onAbort);
+    } else if (!signal) {
+      await before;
+    }
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+}
+
+/** Bounds concurrent async work with a capped waiter queue. */
+export function createSemaphore(max: number, maxQueue = 32) {
+  const limit = Math.max(1, Math.floor(max));
+  const queueCap = Math.max(0, Math.floor(maxQueue));
+  let active = 0;
+  const waiters: (() => void)[] = [];
+  return {
+    active: () => active,
+    queued: () => waiters.length,
+    async acquire<T>(fn: () => Promise<T>): Promise<T> {
+      if (active >= limit) {
+        if (waiters.length >= queueCap) throw new Error('semaphore queue full');
+        await new Promise<void>(resolve => waiters.push(resolve));
+      }
+      active++;
+      try {
+        return await fn();
+      } finally {
+        active--;
+        const next = waiters.shift();
+        if (next) next();
+      }
+    },
+  };
+}
+
+/** Sliding-window rate limiter allowing at most `max` events per key within `windowMs`. */
+export function createRateLimit(
+  max: number,
+  windowMs: number,
+  now: () => number = Date.now,
+  maxTrackedKeys = 4_096,
+) {
+  const cap = Math.max(1, maxTrackedKeys);
+  const seen = new Map<string, number[]>();
+  return (key: string): boolean => {
+    const t = now();
+    const cutoff = t - windowMs;
+    if (seen.size >= 256 || seen.size >= cap) {
+      for (const [k, times] of seen) {
+        if (times.length === 0 || times[times.length - 1]! <= cutoff) seen.delete(k);
+      }
+    }
+    const prev = seen.get(key);
+    const list = prev ? prev.filter(x => x > cutoff) : [];
+    if (prev !== undefined) seen.delete(key);
+    if (list.length >= max) {
+      seen.set(key, list);
+      return false;
+    }
+    list.push(t);
+    seen.set(key, list);
+    while (seen.size > cap) seen.delete(seen.keys().next().value as string);
+    return true;
+  };
+}
+
+/**
+ * Runs `fn`; after each failure waits `delaysMs[i]` and retries. Total attempts are
+ * `delaysMs.length + 1` unless aborted via `signal`.
+ */
+export async function retryBackoff<T>(
+  fn: () => Promise<T>,
+  opts: {
+    delaysMs: readonly number[];
+    onRetry?: (err: unknown, n: number) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  const sleep = opts.sleep ?? defaultSleep;
+  for (let n = 1; ; n++) {
+    if (opts.signal?.aborted) throw new Error('aborted');
+    try {
+      return await fn();
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      const delay = opts.delaysMs[n - 1];
+      if (delay === undefined) throw err;
+      opts.onRetry?.(err, n);
+      await sleep(delay, opts.signal);
+      if (opts.signal?.aborted) throw err;
+    }
+  }
+}
+
+/** Retries `fn` every `delayMs` until it succeeds, `shouldRetry(err)` is false, `signal` aborts, or `deadlineMs` passes. */
+export async function retryUntil<T>(
+  fn: () => Promise<T>,
+  opts: {
+    deadlineMs: number;
+    delayMs: number;
+    shouldRetry: (err: unknown) => boolean;
+    onRetry?: (err: unknown, n: number) => void;
+    now?: () => number;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? defaultSleep;
+  const end = now() + opts.deadlineMs;
+  for (let n = 1; ; n++) {
+    if (opts.signal?.aborted) throw new Error('aborted');
+    try {
+      return await fn();
+    } catch (err) {
+      if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
+      opts.onRetry?.(err, n);
+      await sleep(opts.delayMs, opts.signal);
+      if (opts.signal?.aborted) throw err;
+    }
+  }
+}
+
+/**
+ * Coordinates startup abort and awaiting in-flight startup cleanup during shutdown so an early
+ * signal cannot skip closing resources or exit before startup settles.
+ */
+export function createShutdownLifecycle(opts: {
+  capMs: number;
+  cleanup: () => Promise<void>;
+  onShutdown?: () => void;
+  onCap?: () => void | Promise<void>;
+  capOnCapMs?: number;
+  exit: (code: number) => void;
+}) {
+  const startupAbort = new AbortController();
+  let startupDone: Promise<void> | null = null;
+  let shutdownPromise: Promise<void> | null = null;
+
+  return {
+    startupSignal: startupAbort.signal,
+    isShuttingDown: () => shutdownPromise !== null,
+    trackStartup<T>(p: Promise<T>, onResolved?: (value: T) => void): Promise<T> {
+      startupDone = p.then(
+        v => { onResolved?.(v); },
+        () => {},
+      );
+      return p;
+    },
+    shutdown(code: number): Promise<void> {
+      if (shutdownPromise) return shutdownPromise;
+      shutdownPromise = (async () => {
+        startupAbort.abort();
+        const cap = setTimeout(() => {
+          void (async () => {
+            try {
+              if (opts.onCap) {
+                let t: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                  Promise.resolve().then(() => opts.onCap!()).catch(() => {}),
+                  new Promise<void>(r => { t = setTimeout(r, opts.capOnCapMs ?? 2_500); }),
+                ]).finally(() => clearTimeout(t));
+              }
+            } finally {
+              opts.exit(code);
+            }
+          })();
+        }, opts.capMs);
+        cap.unref?.();
+        opts.onShutdown?.();
+        await startupDone?.catch(() => {});
+        await opts.cleanup();
+        clearTimeout(cap);
+        opts.exit(code);
+      })();
+      return shutdownPromise;
+    },
+  };
+}

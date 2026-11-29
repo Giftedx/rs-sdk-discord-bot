@@ -23,10 +23,10 @@ import { serveGameLink } from '../gamelink/service';
 import { openDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
 import { startFakeGateway } from '../testing/fake-gateway';
+import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
-import { createKeyedLock } from './helpers';
 import { runBot } from './main';
 import { PAUSE_BTN_ID } from './router';
 

@@ -143,3 +143,48 @@ export function guessKiller(s: BotWorldState): string | undefined {
   if (c.targetType === 'player') return playerName(c.targetIndex);
   return undefined;
 }
+
+type DeathEvent = Extract<GameEvent, { kind: 'death' }>;
+
+/**
+ * Adds the lost items and a guess of the killer to death events. At hp 0 the items can still be in
+ * the inventory, so a death at hp 0 waits for the respawn (at most holdMs), and the inventory after
+ * the respawn is compared with the last inventory while alive.
+ */
+export function createDeathEnricher(opts: { holdMs?: number; now?: () => number } = {}) {
+  const holdMs = opts.holdMs ?? 60_000;
+  const now = opts.now ?? Date.now;
+  let alive: { state: CompactState; killer?: string } | null = null;
+  let pending: { e: DeathEvent; at: number; before: CompactState | null } | null = null;
+  const withLost = (e: DeathEvent, before: CompactState | null, after: CompactState | null): DeathEvent => {
+    if (!before || !after) return e;
+    const eq = before.equipment !== undefined && after.equipment !== undefined;
+    const lost = lostItems(held(before, eq), held(after, eq));
+    return lost.length > 0 ? { ...e, lost } : e;
+  };
+  const enrich = (events: GameEvent[], s: CompactState, killerNow: string | undefined): GameEvent[] => {
+    const out: GameEvent[] = [];
+    for (const e of events) {
+      if (e.kind !== 'death') { out.push(e); continue; }
+      const killer = killerNow ?? alive?.killer;
+      const base: DeathEvent = killer ? { ...e, killer } : { ...e };
+      const before = alive?.state ?? null;
+      if (s.hp > 0) out.push(withLost(base, before, s));
+      else pending = { e: base, at: now(), before };
+    }
+    if (pending && s.hp > 0) { out.push(withLost(pending.e, pending.before, s)); pending = null; }
+    else if (pending && now() - pending.at >= holdMs) { out.push(pending.e); pending = null; }
+    if (s.hp > 0 && !pending) {
+      const killer = killerNow ?? (s.inCombat ? alive?.killer : undefined);
+      alive = killer ? { state: s, killer } : { state: s };
+    }
+    return out;
+  };
+  enrich.flushAndReset = (): DeathEvent[] => {
+    const out = pending ? [pending.e] : [];
+    pending = null;
+    alive = null;
+    return out;
+  };
+  return enrich;
+}
