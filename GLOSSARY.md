@@ -1,0 +1,165 @@
+# Channel Plays
+
+A self-hosted Discord bot that lets a Discord channel play one shared rs-sdk game account together through an AI agent, with game credentials isolated from both the bot and AI-written code.
+
+## Language
+
+### Bot & Orchestration
+
+**Bot**:
+The Discord-facing host application that connects to Discord and coordinates one or more guilds.
+_Avoid_: client, daemon, server
+
+**Guild**:
+A single Discord server configured with the bot, a dedicated channel, and its own game account.
+_Avoid_: server, tenant, workspace
+
+**Account**:
+The single shared game character controlled by one guild.
+_Avoid_: player, user, character, profile
+
+**Orchestrator**:
+The coordination layer inside the bot that receives requests, maintains the instruction queue, starts jobs, and tracks game progress.
+_Avoid_: controller, manager, scheduler
+
+**Instruction**:
+A request from a Discord member asking the AI to pursue a goal in the game.
+_Avoid_: prompt, command, task, order
+
+**Wake**:
+One bounded AI reasoning cycle triggered by an instruction, finished job, timer, health trigger, or progress watchdog; it ends when the AI starts a job or stops calling tools.
+_Avoid_: turn, run, tick, invocation
+
+### Sandboxed Execution
+
+**Box**:
+The isolated unprivileged execution environment that runs one AI job at a time without access to any secrets.
+_Avoid_: sandbox, container, runner
+
+**Job**:
+One bounded execution of AI-written automation code inside the box.
+_Avoid_: task, script run, worker
+
+**Box stand-in**:
+A synthetic child process started by measurement scripts in place of a real AI job.
+_Avoid_: mock job, dummy runner
+
+**Boot token**:
+A short-lived random credential issued to the box in place of the game password and rotated on proxy startup and after every job.
+_Avoid_: session token, auth key, password
+
+### Gamelink & Game Connection
+
+**Gamelink**:
+The isolated process boundary that holds the game password and owns the game tab, card tab, picture rig, and proxy.
+_Avoid_: bridge, backend, game service
+
+**Game tab**:
+The headless Chromium tab that keeps the bot page open and signed in for an account.
+_Avoid_: browser, client window, game view
+
+**Bot page**:
+The game server's dedicated automation web page that hosts the browser game client.
+_Avoid_: game page, web client
+
+**Gateway**:
+The game server service that bridges SDK connections to an active game tab.
+_Avoid_: relay, socket server
+
+**Control connection**:
+The single active gateway session per account permitted to send game actions.
+_Avoid_: SDK connection, primary socket
+
+**Proxy**:
+The local enforcement point between box jobs and the gateway that injects the real game password and filters actions.
+_Avoid_: forwarder, gateway relay, middleware
+
+**Action policy**:
+The allowlist, parameter bounds, and rate limits enforced by the proxy on every action from the box.
+_Avoid_: filter, guard, validator
+
+**State message**:
+A structured snapshot of current game state emitted by the game tab through the gateway.
+_Avoid_: payload, world packet, state update
+
+**State tap**:
+The read-only copy of each state message forwarded by the proxy to the orchestrator.
+_Avoid_: hook, stream, observer
+
+**Chromium**:
+The underlying browser engine providing sandbox isolation and rendering behaviour.
+_Avoid_: Chrome
+
+**Chrome**:
+The downloaded Chrome for Testing browser binary and its executable path.
+_Avoid_: Chromium
+
+### Visuals & Discord Surfaces
+
+**Frame**:
+A captured image of the game canvas produced from the game tab.
+_Avoid_: screenshot, capture, snapshot
+
+**Picture rig**:
+The capture mechanism inside gamelink that renders frames from the game tab without altering the game canvas.
+_Avoid_: screenshotter, camera, grabber
+
+**Card tab**:
+A second headless Chromium tab dedicated to rendering drawn cards from structured data and icons.
+_Avoid_: renderer tab, template page
+
+**Drawn card**:
+A retro-styled status or summary image rendered by the card tab from game data and icons, distinct from a live game frame.
+_Avoid_: screenshot, embed image, frame
+
+**Status card**:
+The single pinned Discord message per guild showing the latest frame, goal, current step, health, queue, and budget.
+_Avoid_: dashboard, pinned post, embed
+
+**Adventure log**:
+The dedicated Discord thread that records one formatted line per game event.
+_Avoid_: event log, audit thread, feed
+
+**Event**:
+A typed progress milestone detected by comparing consecutive state snapshots, such as a level-up or death.
+_Avoid_: notification, alert, diff
+
+### AI Memory & Scripts
+
+**Saved script**:
+A reusable automation script written and retained by the AI across jobs and restarts.
+_Avoid_: macro, snippet, skill
+
+**Seed script**:
+A starter automation script supplied by the project and copied into a guild's saved scripts at initialization.
+_Avoid_: template, builtin script, example
+
+**Template script**:
+A reference copy of the upstream SDK script template used to exercise the proxy during proxy proof runs.
+_Avoid_: example script, sample
+
+**Notes**:
+Persistent memory files that the AI reads and updates across wakes and restarts.
+_Avoid_: memory, scratchpad, logs
+
+**Knowledge pack**:
+Read-only game reference pages, wiki indexes, and generated item catalogs searchable by the AI.
+_Avoid_: docs, manual, database
+
+### Environments & Verification
+
+**Local stack**:
+A self-hosted game server, web bundler, and gateway running on a developer's machine for testing.
+_Avoid_: dev server, mock server, staging
+
+**Remote game server**:
+Any external game server outside the local stack, including the demo world.
+_Avoid_: production server, live server
+
+**Demo world**:
+The public community game server operated by the upstream SDK maintainer.
+_Avoid_: prod, public server, main world
+
+**Proxy proof**:
+An end-to-end verification run confirming that a box child can execute actions through the proxy without receiving secrets.
+_Avoid_: smoke test, integration check

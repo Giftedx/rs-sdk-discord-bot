@@ -28,14 +28,17 @@
   "scripts": {
     "test": "bun test src",
     "typecheck": "tsc --noEmit",
-    "check": "bun run typecheck && bun test",
+    "lint:boundaries": "depcruise src",
+    "check": "bun run typecheck && bun run lint:boundaries && bun test",
     "stack:start": "bash scripts/dev-stack.sh start",
     "stack:stop": "bash scripts/dev-stack.sh stop",
     "bot": "bun --no-env-file src/bot/main.ts",
     "gamelink": "bun --no-env-file src/gamelink/main.ts"
   },
   "devDependencies": {
+    "@swc/core": "^1.16.22",
     "@types/bun": "~1.4.5",
+    "dependency-cruiser": "^18.9.0",
     "typescript": "^7"
   },
   "dependencies": {
