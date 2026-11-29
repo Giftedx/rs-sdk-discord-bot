@@ -122,6 +122,8 @@ const MIGRATIONS: string[] = [
    CREATE INDEX events_guild_time ON events (guild, time, id);
    CREATE INDEX events_guild_id ON events (guild, id);
    CREATE INDEX spend_guild_time ON spend (guild, time);`,
+  // Speeds up lastWakeAt(guild, wake) and keeping the newest review row per guild on prune.
+  `CREATE INDEX IF NOT EXISTS instructions_guild_wake_created ON instructions (guild, wake, created_at);`,
 ];
 
 const MAX_RESTARTS = 3;
@@ -151,7 +153,7 @@ const parseJson = (s: unknown): unknown => {
 
 export function openDb(path: string, now: () => number = Date.now) {
   const db = new Database(path, { create: true, strict: true });
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
   migrate(db);
 
   return {
@@ -160,7 +162,15 @@ export function openDb(path: string, now: () => number = Date.now) {
     close(): void { db.close(); },
 
     // Queue.
-    enqueueInstruction(guild: string, user: string, text: string, wake = 'instruction'): number {
+    enqueueInstruction(guild: string, user: string, text: string, wake = 'instruction', opts?: { priority?: boolean }): number {
+      if (opts?.priority) {
+        return db.transaction(() => {
+          const r = db.query(
+            'INSERT INTO instructions (guild, user, text, wake, status, created_at, rank) VALUES (?, ?, ?, ?, \'waiting\', ?, COALESCE((SELECT MIN(COALESCE(rank, id)) FROM instructions WHERE guild = ? AND status = \'waiting\'), 1) - 1) RETURNING id',
+          ).get(guild, user, text, wake, now(), guild) as { id: number };
+          return r.id;
+        })();
+      }
       const r = db.query('INSERT INTO instructions (guild, user, text, wake, status, created_at) VALUES (?, ?, ?, ?, \'waiting\', ?) RETURNING id')
         .get(guild, user, text, wake, now()) as { id: number };
       return r.id;
@@ -283,8 +293,8 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     latestSnapshot<T = unknown>(guild?: string | null): { time: number; state: T } | null {
       const r = (guild === undefined
-        ? db.query('SELECT time, json FROM snapshots ORDER BY id DESC LIMIT 1').get()
-        : db.query('SELECT time, json FROM snapshots WHERE guild IS ? ORDER BY id DESC LIMIT 1').get(guild)) as Raw | null;
+        ? db.query('SELECT time, json FROM snapshots ORDER BY time DESC, id DESC LIMIT 1').get()
+        : db.query('SELECT time, json FROM snapshots WHERE guild IS ? ORDER BY time DESC, id DESC LIMIT 1').get(guild)) as Raw | null;
       return r ? { time: r.time as number, state: parseJson(r.json) as T } : null;
     },
     // Oldest first. For the XP per hour of the status card and the XP of the daily recap.
@@ -304,6 +314,25 @@ export function openDb(path: string, now: () => number = Date.now) {
     pruneEvents(before: number): number {
       return db.query('DELETE FROM events WHERE time < ?').run(before).changes;
     },
+    pruneOldInstructions(before: number): number {
+      return db.query(`
+        DELETE FROM instructions
+        WHERE status IN ('done', 'stopped')
+          AND COALESCE(ended_at, created_at) < ?
+          AND (
+            wake != 'review'
+            OR id != COALESCE((
+              SELECT i2.id FROM instructions i2
+              WHERE i2.guild = instructions.guild AND i2.wake = 'review'
+              ORDER BY i2.created_at DESC, i2.id DESC
+              LIMIT 1
+            ), -1)
+          )
+      `).run(before).changes;
+    },
+    pruneOldSpend(before: number): number {
+      return db.query('DELETE FROM spend WHERE time < ?').run(before).changes;
+    },
 
     // Timers.
     addTimer(guild: string, due: number, note: string): number {
@@ -320,6 +349,14 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     deleteTimer(id: number): boolean {
       return db.query('DELETE FROM timers WHERE id = ?').run(id).changes === 1;
+    },
+    fireTimer(timerId: number, guild: string, user: string, text: string): number | null {
+      return db.transaction(() => {
+        if (db.query('DELETE FROM timers WHERE id = ?').run(timerId).changes !== 1) return null;
+        const r = db.query('INSERT INTO instructions (guild, user, text, wake, status, created_at) VALUES (?, ?, ?, \'timer\', \'waiting\', ?) RETURNING id')
+          .get(guild, user, text, now()) as { id: number };
+        return r.id;
+      })();
     },
   };
 }

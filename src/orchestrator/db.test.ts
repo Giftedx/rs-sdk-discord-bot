@@ -64,9 +64,10 @@ describe('orchestrator db', () => {
     const a = openDb(file);
     expect(a.schemaVersion()).toBe(SCHEMA_VERSION);
     const indexes = (a.raw.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
-    for (const idx of ['snapshots_guild_time', 'events_guild_time', 'events_guild_id', 'spend_guild_time']) {
+    for (const idx of ['snapshots_guild_time', 'events_guild_time', 'events_guild_id', 'spend_guild_time', 'instructions_guild_wake_created']) {
       expect(indexes).toContain(idx);
     }
+    expect(a.raw.query('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
     a.enqueueInstruction('g1', 'alice', 'chop trees');
     a.close();
     const b = openDb(file);
@@ -226,5 +227,77 @@ describe('orchestrator db: since queries', () => {
     db.addEvent('g1', 'death', 'new');
     expect(db.pruneEvents(150)).toBe(1);
     expect(db.recentEvents(10).map(e => e.text)).toEqual(['new']);
+  });
+
+  test('priority enqueue puts emergency wakes ahead of waiting rows', () => {
+    const db = openDb(':memory:');
+    const a = db.enqueueInstruction('g1', 'alice', 'first');
+    const b = db.enqueueInstruction('g1', 'bob', 'second');
+    const emergency = db.enqueueInstruction('g1', 'trigger', 'low hp', 'trigger', { priority: true });
+    const later = db.enqueueInstruction('g1', 'carol', 'third');
+    expect(db.waitingOrder('g1')).toEqual([emergency, a, b, later]);
+    expect(db.nextWaiting('g1')!.id).toBe(emergency);
+    // Priority enqueue on an empty queue still works and stays ahead of later normal rows.
+    const empty = db.enqueueInstruction('g2', 'trigger', 'death', 'trigger', { priority: true });
+    const g2Normal = db.enqueueInstruction('g2', 'dave', 'normal');
+    expect(db.waitingOrder('g2')).toEqual([empty, g2Normal]);
+  });
+
+  test('fireTimer atomically deletes the timer and queues a timer wake once', () => {
+    const db = openDb(':memory:', () => 1_000);
+    const tid = db.addTimer('g1', 500, 'check fishing');
+    const id = db.fireTimer(tid, 'g1', 'timer', 'check fishing');
+    expect(id).not.toBeNull();
+    expect(db.listTimers('g1')).toEqual([]);
+    const row = db.getInstruction(id!)!;
+    expect(row).toMatchObject({ guild: 'g1', user: 'timer', text: 'check fishing', wake: 'timer', status: 'waiting' });
+    // Second fire on the same timer returns null and inserts no duplicate row.
+    expect(db.fireTimer(tid, 'g1', 'timer', 'check fishing')).toBeNull();
+    expect(db.countWaiting('g1')).toBe(1);
+  });
+
+  test('latestSnapshot orders by time DESC, id DESC even when inserted out of order', () => {
+    const db = openDb(':memory:');
+    db.addSnapshot('g1', { hp: 5 }, 500);
+    db.addSnapshot('g1', { hp: 10 }, 200);
+    expect(db.latestSnapshot<{ hp: number }>('g1')).toEqual({ time: 500, state: { hp: 5 } });
+    expect(db.latestSnapshot<{ hp: number }>()).toEqual({ time: 500, state: { hp: 5 } });
+  });
+
+  test('pruneOldInstructions keeps active rows and newest review per guild, and pruneOldSpend removes old spend', () => {
+    let t = 100;
+    const db = openDb(':memory:', () => t);
+    const oldDone = db.enqueueInstruction('g1', 'alice', 'old done');
+    db.startInstruction(oldDone);
+    db.finishInstruction(oldDone, 'done', 'ok', 0.1);
+    const oldStopped = db.enqueueInstruction('g1', 'bob', 'old stopped');
+    db.cancelWaiting(oldStopped);
+    const oldReview1 = db.enqueueInstruction('g1', 'review', 'r1', 'review');
+    db.startInstruction(oldReview1);
+    db.finishInstruction(oldReview1, 'done', 'r1', 0.1);
+    t = 200;
+    const oldReview2 = db.enqueueInstruction('g1', 'review', 'r2', 'review');
+    db.startInstruction(oldReview2);
+    db.finishInstruction(oldReview2, 'done', 'r2', 0.1);
+    const oldWaiting = db.enqueueInstruction('g1', 'alice', 'still waiting');
+    t = 500;
+    const recentDone = db.enqueueInstruction('g1', 'alice', 'recent');
+    db.startInstruction(recentDone);
+    db.finishInstruction(recentDone, 'done', 'ok', 0.1);
+
+    expect(db.pruneOldInstructions(300)).toBe(3); // oldDone, oldStopped, oldReview1
+    expect(db.getInstruction(oldDone)).toBeNull();
+    expect(db.getInstruction(oldStopped)).toBeNull();
+    expect(db.getInstruction(oldReview1)).toBeNull();
+    expect(db.getInstruction(oldReview2)).not.toBeNull();
+    expect(db.lastWakeAt('g1', 'review')).toBe(200);
+    expect(db.getInstruction(oldWaiting)).not.toBeNull();
+    expect(db.getInstruction(recentDone)).not.toBeNull();
+
+    const row = { guild: 'g1', instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 1 };
+    db.recordSpend({ ...row, time: 100 });
+    db.recordSpend({ ...row, time: 400 });
+    expect(db.pruneOldSpend(300)).toBe(1);
+    expect(db.spendBetween(0, 1000)).toBe(1);
   });
 });

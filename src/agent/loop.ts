@@ -177,7 +177,7 @@ export function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>)
   if (diary.length) parts.push(`Your last diary lines:\n${diary.join('\n')}`);
   let extra = '';
   try { extra = deps.wakeContext?.().trim() ?? ''; } catch (err) { extra = `(The context is not available: ${err instanceof Error ? err.message : String(err)})`; }
-  if (extra) parts.push(`Context now:\n${extra.slice(0, MAX_WAKE_CONTEXT)}`);
+  if (extra) parts.push(`Context now:\n${extra.slice(0, MAX_WAKE_CONTEXT).toWellFormed()}`);
   return parts.join('\n\n');
 }
 
@@ -188,7 +188,7 @@ export function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>)
  */
 export function knowledgeBlock(knowledge: AgentDeps['knowledge'], instruction: string): string {
   let found = '';
-  try { found = searchKnowledge(knowledge, instruction.slice(0, 1_000)); } catch { return ''; }
+  try { found = searchKnowledge(knowledge, instruction.slice(0, 1_000).toWellFormed()); } catch { return ''; }
   if (!found || found === 'No match.' || found === 'Give some search words.') return '';
   return `Game knowledge: a search of the knowledge pack for this instruction, done for you. Answer game facts from it. Call search_knowledge for other facts.\n${found}`;
 }
@@ -247,7 +247,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const cleanText = (v: unknown, what: string) => {
   const t = str(v).trim();
   if (!t) throw new Error(`${what} is empty.`);
-  return t.slice(0, MAX_TEXT);
+  return t.slice(0, MAX_TEXT).toWellFormed();
 };
 
 function formatJob(r: AgentJobResult): string {
@@ -278,14 +278,36 @@ export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES)
 
 const MAX_OLD_TEXT_CHARS = 4_000;
 const KEEP_TOOL_TURNS = 2;
+const MAX_TOTAL_TOOL_CHARS = 60_000;
 
 const trimToolText = (s: string): string =>
   s.length <= MAX_OLD_TEXT_CHARS
     ? s
-    : `${s.slice(0, 1_500)}\n[... ${s.length - 2_500} characters trimmed from earlier turn ...]\n${s.slice(-1_000)}`;
+    : `${s.slice(0, 1_500).toWellFormed()}\n[... ${s.length - 2_500} characters trimmed from earlier turn ...]\n${s.slice(-1_000).toWellFormed()}`;
 
-/** Trims oversized text in tool_result blocks older than the newest `keepTurns` turns to bound context growth. */
+function toolResultTextChars(messages: MessageParam[]): number {
+  let total = 0;
+  for (const m of messages) {
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    for (const raw of m.content) {
+      const block = raw as { type?: unknown; content?: unknown };
+      if (block.type !== 'tool_result') continue;
+      if (typeof block.content === 'string') {
+        total += block.content.length;
+      } else if (Array.isArray(block.content)) {
+        for (const item of block.content) {
+          const part = item as { type?: unknown; text?: unknown };
+          if (part.type === 'text' && typeof part.text === 'string') total += part.text.length;
+        }
+      }
+    }
+  }
+  return total;
+}
+
+/** Trims oversized text in tool_result blocks older than the newest `keepTurns` turns once total tool-result text exceeds 60k chars. */
 export function pruneOldToolResults(messages: MessageParam[], keepTurns = KEEP_TOOL_TURNS): void {
+  if (toolResultTextChars(messages) <= MAX_TOTAL_TOOL_CHARS) return;
   let turnsSeen = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
@@ -367,7 +389,11 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
       if (signal.aborted) return stopped();
       return done(`The AI call failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
-    usd += deps.spend.add(response.model ?? model, response.usage);
+    try {
+      usd += deps.spend.add(response.model ?? model, response.usage);
+    } catch (err) {
+      return done(`Failed to save spend: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
 
     if (response.stop_reason === 'refusal') return done('The AI declined this instruction.', 'refusal');
     // Append the content unchanged: thinking blocks must go back as they came.
@@ -385,11 +411,12 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     // At max_tokens the last tool call can be cut off: its input is not complete.
     const cutOff = response.stop_reason === 'max_tokens' ? uses.at(-1) : undefined;
     for (const use of uses) {
-      if (signal.aborted) return stopped();
+      if (finished === null && signal.aborted) return stopped();
       const input = (use.input ?? {}) as Record<string, unknown>;
       let content: ToolResult['content'];
       let isError = false;
       try {
+        if (finished !== null) throw new Error('Already finished in this turn.');
         if (use === cutOff) throw new Error(`Your reply was cut off at the output limit, so ${use.name} did not run. Send it again, shorter.`);
         if (!allowed.has(use.name)) throw new Error(`${use.name} is not available in this wake.`);
         switch (use.name) {
@@ -459,7 +486,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
             if (escalated) throw new Error('You already escalated in this instruction.');
             escalated = true;
             model = deps.escalationModel;
-            deps.onProgress(`Switched to a stronger model: ${str(input.reason).slice(0, 200) || 'no reason given'}.`);
+            deps.onProgress(`Switched to a stronger model: ${str(input.reason).slice(0, 200).toWellFormed() || 'no reason given'}.`);
             content = 'The next turns use the stronger model.';
             break;
           case 'finish':
@@ -480,7 +507,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
     pruneOldToolResults(messages);
-    if (signal.aborted) return stopped();
     if (finished !== null) return done(finished, 'finished');
+    if (signal.aborted) return stopped();
   }
 }

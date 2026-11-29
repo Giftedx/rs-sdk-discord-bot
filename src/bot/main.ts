@@ -200,6 +200,11 @@ ticker = setInterval(() => {
       if (n > 0) log(`pruned ${n} old snapshot(s)`);
       const e = db.pruneEvents(Date.now() - EVENT_KEEP_MS);
       if (e > 0) log(`pruned ${e} old event(s)`);
+      const before90d = Date.now() - 90 * 24 * 3_600_000;
+      const ins = db.pruneOldInstructions(before90d);
+      if (ins > 0) log(`pruned ${ins} old instruction(s)`);
+      const sp = db.pruneOldSpend(before90d);
+      if (sp > 0) log(`pruned ${sp} old spend row(s)`);
       Bun.gc(false);
     } catch (err) {
       log(`prune failed: ${errText(err)}`);

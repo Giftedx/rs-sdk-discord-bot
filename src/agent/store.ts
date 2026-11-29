@@ -1,7 +1,7 @@
 // Files that the AI keeps between restarts: saved scripts, notes, the diary and the
 // personality. Read-only knowledge: the rs-sdk learnings, the rs-sdk wiki and the SDK API
 // reference.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
 import { armourPages, foodPages } from './catalog';
@@ -30,8 +30,19 @@ export const diaryStamp = (d: Date) =>
 
 const readText = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
+function writeAtomic(file: string, data: string): void {
+  const tmp = `${file}.tmp.${process.pid}`;
+  try {
+    writeFileSync(tmp, data);
+    renameSync(tmp, file);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
+}
+
 export function formatScriptDescription(description: string): string {
-  return description.replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+  return description.replace(/[\r\n]+/g, ' ').trim().slice(0, 200).toWellFormed();
 }
 
 export function createStore(dataDir: string, now: () => Date = () => new Date()) {
@@ -70,7 +81,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     /** Records the end of a run of a saved script: a good run marks it known good, a failure clears the mark. */
     markScriptRun(name: string, ok: boolean): void {
       if (!existsSync(scriptPath(name))) return;
-      if (ok) writeFileSync(metaPath(name), JSON.stringify({ knownGoodAt: now().getTime() }));
+      if (ok) writeAtomic(metaPath(name), JSON.stringify({ knownGoodAt: now().getTime() }));
       else rmSync(metaPath(name), { force: true });
     },
     readScript(name: string): string {
@@ -81,7 +92,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     saveScript(name: string, description: string, body: string): void {
       if (body.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
       const line = formatScriptDescription(description);
-      writeFileSync(scriptPath(name), `// ${line}\n${body}`);
+      writeAtomic(scriptPath(name), `// ${line}\n${body}`);
       // New code has no good run yet.
       rmSync(metaPath(name), { force: true });
     },
@@ -94,7 +105,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     },
     writeNotes(text: string): void {
       if (text.length > MAX_NOTES_CHARS) throw new StoreError(`notes are longer than ${MAX_NOTES_CHARS} characters`);
-      writeFileSync(notesFile, text);
+      writeAtomic(notesFile, text);
     },
     /** personality.md. The AI has no tool that writes it. */
     readPersonality(): string {
@@ -102,11 +113,11 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     },
     /** Adds one dated line. Keeps the last MAX_DIARY_LINES lines. Returns the line. */
     appendDiary(text: string): string {
-      const body = text.replace(/\s+/g, ' ').trim().slice(0, MAX_DIARY_LINE);
+      const body = text.replace(/\s+/g, ' ').trim().slice(0, MAX_DIARY_LINE).toWellFormed();
       if (!body) throw new StoreError('the diary entry is empty');
       const line = `${diaryStamp(now())} ${body}`;
       const lines = [...diaryLines(), line].slice(-MAX_DIARY_LINES);
-      writeFileSync(diaryFile, lines.join('\n') + '\n');
+      writeAtomic(diaryFile, lines.join('\n') + '\n');
       return line;
     },
     diaryTail(n = 10): string[] {
@@ -122,7 +133,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
         text.split('\n').forEach((line, i) => {
           const lower = line.toLowerCase();
           const score = terms.filter(t => lower.includes(t)).length;
-          if (score > 0) hits.push({ at: `${name}:${i + 1}`, line: line.trim().slice(0, 300), score, order: order++ });
+          if (score > 0) hits.push({ at: `${name}:${i + 1}`, line: line.trim().slice(0, 300).toWellFormed(), score, order: order++ });
         });
       }
       if (hits.length === 0) return 'No match.';
@@ -261,7 +272,7 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
     addHeadings(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addHeadings(i, text); },
     /** The best pages for the query, most specific first. */
     search(query: string, limit = 3): KnowledgeChunk[] {
-      let terms = queryTerms(query).map(stem);
+      let terms = [...new Set(queryTerms(query).map(stem))];
       // A category word ("shops in port sarim") picks the folder and is not a title word.
       const dirs = new Set(terms.flatMap(t => (Object.hasOwn(CATEGORY, t) ? CATEGORY[t]! : [])));
       if (dirs.size > 0 && terms.some(t => !Object.hasOwn(CATEGORY, t))) terms = terms.filter(t => !Object.hasOwn(CATEGORY, t));
@@ -397,7 +408,7 @@ export function searchKnowledge(knowledge: KnowledgeChunk[] | KnowledgePack, que
   });
   // A term counts as a whole word, or its plural: "ore" finds "ores" but not "before" or "store".
   // A term of 4 or more letters also counts at the start of a word: "walk" finds "walking".
-  const stemmed = terms.map(stem);
+  const stemmed = [...new Set(terms.map(stem))];
   const counts = chunks.map(c => {
     const { words, stems } = chunkWords(c);
     return stemmed.map(t => {
@@ -431,5 +442,5 @@ export function searchKnowledge(knowledge: KnowledgeChunk[] | KnowledgePack, que
     .slice(0, Math.max(limit - wiki.length, 2));
   const results = [...wiki, ...scored.map(s => s.c)];
   if (results.length === 0) return 'No match.';
-  return results.map(r => `[${r.source}]\n${r.text.slice(0, maxChars)}`).join('\n\n---\n\n');
+  return results.map(r => `[${r.source}]\n${r.text.slice(0, maxChars).toWellFormed()}`).join('\n\n---\n\n');
 }

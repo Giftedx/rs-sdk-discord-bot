@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { findCompanions, parseChildPids, parseCpuTicks, parsePssKb, processTree } from './proc';
+import { findCompanions, parseChildPids, parseCpuTicks, parseMeminfoKb, parsePssKb, parseStartTime, processTree } from './proc';
 
 test('parsePssKb reads the Pss line', () => {
   expect(parsePssKb('Rss:  2000 kB\nPss:             1234 kB\nPss_Anon: 5 kB\n')).toBe(1234);
@@ -42,4 +42,29 @@ test('findCompanions picks programs from the browser directory that started with
     { pid: 16, argv0: '/usr/bin/dbus-daemon', startTicks: 1002 },              // other directory
   ];
   expect(findCompanions(browser, all, new Set([10, 11]), 500)).toEqual([12, 13]);
+});
+
+test('findCompanions does not match unrelated processes in shared system bin directories', () => {
+  const browser = { pid: 10, argv0: '/usr/bin/chromium', startTicks: 1000 };
+  const all = [
+    browser,
+    { pid: 12, argv0: '/usr/bin/chrome_crashpad_handler', startTicks: 1002 },
+    { pid: 13, argv0: '/usr/bin/chromium-sandbox', startTicks: 1003 },
+    { pid: 14, argv0: '/usr/bin/python3', startTicks: 1002 },
+    { pid: 15, argv0: '/usr/bin/bash', startTicks: 1004 },
+  ];
+  expect(findCompanions(browser, all, new Set([10]), 500)).toEqual([12, 13]);
+});
+
+test('parseMeminfoKb escapes regex metacharacters in key', () => {
+  const meminfo = 'MemXTotal: 1000 kB\nMem.Total: 2048 kB\n';
+  expect(parseMeminfoKb(meminfo, 'Mem.Total')).toBe(2048);
+  expect(() => parseMeminfoKb('MemXTotal: 1000 kB\n', 'Mem.Total')).toThrow(/meminfo has no Mem\.Total line/);
+});
+
+test('parseStartTime validates finite starttime', () => {
+  const valid = '123 (node) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 5 0 12345 0 0';
+  expect(parseStartTime(valid)).toBe(12345);
+  expect(() => parseStartTime('123 (node) S 1 2 3')).toThrow(/starttime/);
+  expect(() => parseStartTime('123 (node) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 5 0 NaN 0 0')).toThrow(/starttime/);
 });

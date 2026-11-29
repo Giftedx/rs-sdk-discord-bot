@@ -634,9 +634,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         // The events diff (src/events/diff.ts) already reports a death: keep one line per death.
         else if (a.type === 'event') { if (a.event !== 'death') { db.addEvent(g.name, a.event, a.text); advLog?.add(a.text); } }
         else if (a.type === 'wake') {
-          if (a.timerId !== undefined) db.deleteTimer(a.timerId);
-          db.enqueueInstruction(g.name, a.user, a.text, a.kind);
-          log(`${a.kind} wake queued`);
+          if (a.timerId !== undefined) {
+            if (db.fireTimer(a.timerId, g.name, a.user, a.text) !== null) log(`${a.kind} wake queued`);
+          } else {
+            db.enqueueInstruction(g.name, a.user, a.text, a.kind, {
+              priority: a.kind === 'trigger' && (a.trigger === 'death' || a.trigger === 'low_hp'),
+            });
+            log(`${a.kind} wake queued`);
+          }
         }
       }
       if (current && inGame && !frames.active) frames.start();

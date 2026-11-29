@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { jobWentWell, parseMaxJobMin, REVIEW_TEXT, runInstruction, type AgentDeps } from './loop';
+import { jobWentWell, parseMaxJobMin, pruneOldToolResults, REVIEW_TEXT, runInstruction, type AgentDeps } from './loop';
 import { createStore } from './store';
 import { createSpendTracker } from './spend';
 
@@ -427,5 +427,97 @@ describe('screenshot pruning', () => {
     expect(deadlineJobs).toBe(0);
 
     expect(jobWentWell({ exitCode: 0, output: 'Player said Error fixed!', timedOut: false, aborted: false, durationMs: 1 })).toBe(true);
+  });
+
+  test('spend.add failure returns error stopReason preserving accumulated state', async () => {
+    let calls = 0;
+    const { d } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 't2', name: 'finish', input: { summary: 'done' } }]),
+    ], {
+      escalationModel: 'claude-fable-5-2',
+      spend: {
+        add: () => {
+          calls++;
+          if (calls === 2) throw new Error('disk full');
+          return 0.25;
+        },
+        spentUsd: () => 0.25,
+        capUsd: 100,
+        overCap: () => false,
+      },
+    });
+    const r = await runInstruction(d, 'x', 'bob', new AbortController().signal, 'trigger', { escalateFromStart: true });
+    expect(r.stopReason).toBe('error');
+    expect(r.summary).toBe('Failed to save spend: disk full');
+    expect(r.turns).toBe(2);
+    expect(r.usd).toBe(0.25);
+    expect(r.model).toBe('claude-fable-5-2');
+    expect(r.escalated).toBe(true);
+    expect(r.lastFrame).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  test('pruneOldToolResults preserves tool results <= 60k chars and prunes older turns past 60k chars', () => {
+    const small: { role: 'user' | 'assistant'; content: unknown }[] = [
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x'.repeat(10_000) }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: 'y'.repeat(5_000) }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c', content: 'z'.repeat(5_000) }] },
+    ];
+    pruneOldToolResults(small as never);
+    expect(((small[0]!.content as { content: string }[])[0]!).content.length).toBe(10_000);
+
+    const large: { role: 'user' | 'assistant'; content: unknown }[] = [
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x'.repeat(55_000) }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: 'y'.repeat(4_000) }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c', content: 'z'.repeat(4_000) }] },
+    ];
+    pruneOldToolResults(large as never);
+    const trimmed = ((large[0]!.content as { content: string }[])[0]!).content;
+    expect(trimmed).toContain('characters trimmed from earlier turn');
+    expect(trimmed.length).toBeLessThan(3_000);
+  });
+
+  test('tools after finish in the same turn are rejected and finish wins over post-finish abort', async () => {
+    let jobs = 0;
+    let liveMessages: { role: string; content: unknown }[] = [];
+    let reads = 0;
+    const postFinishAbort = {
+      get aborted() { return ++reads > 2; },
+      reason: 'user',
+    } as unknown as AbortSignal;
+    const base = deps([
+      reply([
+        { type: 'tool_use', id: 't1', name: 'finish', input: { summary: 'all done' } },
+        { type: 'tool_use', id: 't2', name: 'run_code', input: { code: 'await bot.chopTree();' } },
+      ]),
+    ], {
+      runJob: async () => { jobs++; return { exitCode: 0, output: '', timedOut: false, aborted: false, durationMs: 1 }; },
+    });
+    const origCall = base.d.callModel;
+    base.d.callModel = async (p, s) => {
+      liveMessages = p.messages as { role: string; content: unknown }[];
+      return origCall(p, s);
+    };
+    const r = await runInstruction(base.d, 'x', 'bob', postFinishAbort);
+    expect(r.stopReason).toBe('finished');
+    expect(r.summary).toBe('all done');
+    expect(jobs).toBe(0);
+    const results = liveMessages.at(-1)!.content as { tool_use_id: string; is_error?: boolean; content: string }[];
+    expect(results.find(x => x.tool_use_id === 't1')!.is_error).toBeUndefined();
+    expect(results.find(x => x.tool_use_id === 't2')).toMatchObject({ is_error: true, content: 'Already finished in this turn.' });
+  });
+
+  test('truncations in loop produce well-formed strings without lone surrogates', async () => {
+    const prefix = 'a'.repeat(3_999);
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'escalate', input: { reason: `${'b'.repeat(199)}😀` } }]),
+      reply([{ type: 'tool_use', id: 't2', name: 'finish', input: { summary: 'ok' } }]),
+    ], {
+      escalationModel: 'claude-fable-5-2',
+      wakeContext: () => `${prefix}😀`,
+    });
+    await runInstruction(d, `${'c'.repeat(999)}😀`, 'alice', new AbortController().signal);
+    const firstMsg = (calls[0] as { messages: { content: string }[] }).messages[0]!.content;
+    expect(firstMsg.isWellFormed()).toBe(true);
   });
 });

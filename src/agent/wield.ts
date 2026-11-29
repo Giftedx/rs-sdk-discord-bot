@@ -146,7 +146,7 @@ export const METAL = /^(bronze|iron|steel|black|mithril|adamant|adamnt|adam|rune
 const METALS = ['bronze', 'iron', 'steel', 'black', 'mithril', 'adamant', 'rune', 'dragon'];
 const POISON = /\s*\((p|kp|p\+|p\+\+)\)$/i;
 const RANGED = new Set(['weapon_thrown', 'weapon_javelin', 'weapon_bow', 'weapon_crossbow']);
-const plural = (kind: string) => kind.endsWith('knife') ? `${kind.slice(0, -4)}knives` : /(s|staff)$/.test(kind) ? (kind.endsWith('staff') ? `${kind}s` : kind) : `${kind}s`;
+const plural = (kind: string) => kind.endsWith('knife') ? `${kind.slice(0, -5)}knives` : /(s|staff)$/.test(kind) ? (kind.endsWith('staff') ? `${kind}s` : kind) : `${kind}s`;
 
 /**
  * Knowledge pages made from the item configs: every weapon (and arrow) with its wield level and

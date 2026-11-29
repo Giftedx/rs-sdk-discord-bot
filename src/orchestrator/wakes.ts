@@ -87,6 +87,7 @@ const DEFAULTS: Required<WakeOptions> = {
 };
 
 const DAY_MS = 86_400_000;
+const LOW_HP_SKIP_COOLDOWN_MS = 5 * 60_000;
 /** The start of the newest review window at or before now: today at hourUtc:00, or yesterday. */
 export function reviewWindowStart(now: number, hourUtc: number): number {
   const at = Math.floor(now / DAY_MS) * DAY_MS + hourUtc * 3_600_000;
@@ -128,8 +129,10 @@ export type WakeAction =
 interface GuildState {
   prev: CompactState | null;
   lowHpArmed: boolean;
+  lastLowHpSkipAt: number | null;
   lastCombatAt: number | null;
   lastDeathAt: number | null;
+  lastReportedDeathTick: number | null;
   jobWasRunning: boolean;
   lastJobId: number | null;
   progress: string | null;
@@ -150,7 +153,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
   const get = (guild: string, now: number): GuildState => {
     let g = guilds.get(guild);
     if (!g) {
-      g = { prev: null, lowHpArmed: true, lastCombatAt: null, lastDeathAt: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
+      g = { prev: null, lowHpArmed: true, lastLowHpSkipAt: null, lastCombatAt: null, lastDeathAt: null, lastReportedDeathTick: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
       guilds.set(guild, g);
     }
     return g;
@@ -168,10 +171,12 @@ export function createWakeScheduler(options: WakeOptions = {}) {
     // The client's own signal: lastDeathTick changes on each death. With it, no respawn guess.
     const signal = prev !== null && prev.deathTick !== undefined && s.deathTick !== undefined;
     const clientDeath = signal && s.deathTick !== null && s.deathTick !== prev!.deathTick;
+    const newClientDeath = clientDeath && (!deathFresh || s.deathTick !== g.lastReportedDeathTick);
     const respawn = !signal && prev !== null && !atSpawn(prev) && dist(prev, o.spawn) >= o.respawnFromDistance && atSpawn(s)
       && g.lastCombatAt !== null && now - g.lastCombatAt <= o.combatMemoryMs;
-    if ((zeroHp || clientDeath || respawn) && !deathFresh) {
+    if (((zeroHp || respawn) && !deathFresh) || newClientDeath) {
       g.lastDeathAt = now;
+      if (s.deathTick !== undefined) g.lastReportedDeathTick = s.deathTick;
       g.lowHpArmed = true;
       out.push({ kind: 'death', text: zeroHp || clientDeath ? 'The player died (HP 0).' : 'The player respawned at the spawn point after combat. It probably died.' });
       return out;
@@ -181,7 +186,6 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       const f = s.hp / s.maxHp;
       if (f >= o.lowHpRearmFraction) g.lowHpArmed = true;
       else if (f < o.lowHpFraction && g.lowHpArmed) {
-        g.lowHpArmed = false;
         out.push({ kind: 'low_hp', text: `HP is low: ${s.hp}/${s.maxHp}.` });
       }
     }
@@ -224,19 +228,43 @@ export function createWakeScheduler(options: WakeOptions = {}) {
 
       let started = false;
       for (const t of fired) {
-        actions.push({ type: 'event', event: t.kind, text: t.text });
         if (input.instructionRunning) {
+          actions.push({ type: 'event', event: t.kind, text: t.text });
           // The AI is awake. Stop the job so the loop reads the new state now.
           // Low HP out of combat stops nothing: the job may be the walk away from danger.
           const fighting = !!state?.inCombat || (g.lastCombatAt !== null && now - g.lastCombatAt < 10_000);
-          if (input.jobRunning && (t.kind === 'death' || fighting)) actions.push({ type: 'abort_job', reason: t.text });
+          if (input.jobRunning && (t.kind === 'death' || fighting)) {
+            actions.push({ type: 'abort_job', reason: t.text });
+            if (t.kind === 'low_hp') g.lowHpArmed = false;
+          }
           continue;
         }
-        if (started) continue;
-        if (!input.budgetOk) { actions.push({ type: 'event', event: 'wake_skipped', text: `No wake for "${t.kind}": the budget allows no wake.` }); continue; }
-        if (!canRateWake(g, now)) { actions.push({ type: 'event', event: 'wake_skipped', text: `No wake for "${t.kind}": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.` }); continue; }
+        if (started) {
+          actions.push({ type: 'event', event: t.kind, text: t.text });
+          continue;
+        }
+        const blockReason = !input.budgetOk
+          ? `No wake for "${t.kind}": the budget allows no wake.`
+          : !canRateWake(g, now)
+            ? `No wake for "${t.kind}": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`
+            : null;
+        if (blockReason !== null) {
+          if (t.kind === 'low_hp') {
+            if (g.lastLowHpSkipAt === null || now - g.lastLowHpSkipAt >= LOW_HP_SKIP_COOLDOWN_MS) {
+              g.lastLowHpSkipAt = now;
+              actions.push({ type: 'event', event: t.kind, text: t.text });
+              actions.push({ type: 'event', event: 'wake_skipped', text: blockReason });
+            }
+          } else {
+            actions.push({ type: 'event', event: t.kind, text: t.text });
+            actions.push({ type: 'event', event: 'wake_skipped', text: blockReason });
+          }
+          continue;
+        }
+        actions.push({ type: 'event', event: t.kind, text: t.text });
         g.wakes.push(now);
         started = true;
+        if (t.kind === 'low_hp') g.lowHpArmed = false;
         actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: t.text, trigger: t.kind });
       }
 
@@ -262,17 +290,19 @@ export function createWakeScheduler(options: WakeOptions = {}) {
 
       // A timer that cannot fire now stays due and fires on a later tick.
       const timer = input.dueTimers[0];
-      if (timer && canRateWake(g, now)) {
+      if (!input.jobRunning && timer && canRateWake(g, now)) {
         g.wakes.push(now);
         actions.push({ type: 'wake', kind: 'timer', user: 'timer', text: timer.note, timerId: timer.id });
         return actions;
       }
 
-      // The daily notes review: once per window. It waits while the rate limit is full.
+      // The daily notes review: once per window. On first boot (no prior review), wait for today's review hour.
       if (o.notesReviewHourUtc !== null && !input.jobRunning) {
-        const start = reviewWindowStart(now, o.notesReviewHourUtc);
         const last = Math.max(g.lastReviewAt ?? -Infinity, input.lastReviewAt ?? -Infinity);
-        if (last < start && canRateWake(g, now)) {
+        const start = last === -Infinity
+          ? Math.floor(now / DAY_MS) * DAY_MS + o.notesReviewHourUtc * 3_600_000
+          : reviewWindowStart(now, o.notesReviewHourUtc);
+        if (now >= start && last < start && canRateWake(g, now)) {
           g.wakes.push(now);
           g.lastReviewAt = now;
           actions.push({ type: 'wake', kind: 'review', user: 'review', text: REVIEW_TEXT });
