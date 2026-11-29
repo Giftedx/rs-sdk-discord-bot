@@ -1,6 +1,6 @@
 # Development
 
-This page tells you how to build, test and run this project on your own machine. [design.md](design.md#2-terms) has the terms table.
+This page tells you how to build, test and run this project on your own machine. [GLOSSARY.md](../GLOSSARY.md) defines the canonical terms.
 
 ## Tools
 
@@ -42,13 +42,13 @@ Notes:
 
 ## Checks before each commit
 
-Run the type check and the tests before each commit. Both must pass.
+Run the type check, boundary lint, and tests before each commit. All three must pass.
 
 ```bash
 bun run check
 ```
 
-`bun run check` runs `bun run typecheck` (`tsc --noEmit`) followed by `bun test`. You can also run `bun run typecheck` or `bun test` on its own. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
+`bun run check` runs `bun run typecheck` (`tsc --noEmit`), `bun run lint:boundaries` (`depcruise src`), and `bun test`. You can also run `bun run typecheck`, `bun run lint:boundaries`, or `bun test` on its own. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
 
 `package.json` also defines `stack:start` (`bash scripts/dev-stack.sh start`), `stack:stop` (`bash scripts/dev-stack.sh stop`), `bot` (`bun --no-env-file src/bot/main.ts`), and `gamelink` (`bun --no-env-file src/gamelink/main.ts`).
 
@@ -69,8 +69,8 @@ Never add `--no-sandbox` to make a test pass. A test checks that the launch argu
 
 The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 
-- Job `check` runs `bun audit --audit-level=high`, the type check, `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`), and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
-- Job `windows` runs the type check, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
+- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`), and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
 - Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
@@ -93,7 +93,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `src/testing/` | A fake gateway, a fixture page and the test preload. |
 | `scripts/` | The local stack, the proxy proof, the idle test, the measurement tool, the server bootstrap and the other server scripts. |
 | `seed/` | The 9 seed scripts that each guild gets at the start. |
-| `knowledge/` | Read-only game reference pages (`agility-and-thieving.md`, `armour-and-weapon-levels.md`, `crafting-fletching-firemaking-herblore.md`, `dangerous-zones.md`, `fishing-and-cooking.md`, `hitpoints-and-prayer.md`, `magic-runes-and-jewellery.md`, `mining-and-smithing.md`, `quests-f2p.md`, `runecrafting.md`, `woodcutting-axes.md`). `src/agent/store.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
+| `knowledge/` | Read-only game reference pages (`knowledge/*.md`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. |
@@ -187,13 +187,13 @@ Scripts that you run:
 | Script | Purpose | Platform | Arguments | Output |
 |---|---|---|---|---|
 | `scripts/dev-stack.sh` | Starts or stops the local stack. | Linux (WSL2 included) | `start`, `stop` | Logs in `measurements/raw/` |
-| `scripts/proxy-proof.ts` | The proxy proof: runs the template script through the proxy and takes one frame. | Linux (WSL2 included) | `local` or `demo` | One JSON line, `proof-<mode>-child.log`, `proof-<mode>.png` |
+| `scripts/proxy-proof.ts` | The proxy proof: runs the template script through the proxy and takes one frame. | Linux (WSL2 included) | `local` or `demo` | One JSON line, `proof-<mode>.json`, `proof-<mode>-child.log`, `proof-<mode>.png` |
 | `scripts/measure.ts` | Measures RAM and CPU of one account. | Linux (WSL2 included) | `local` or `demo`, `--quick` | A table, `measure-<mode>-<date>.json`, `measure-<mode>-<date>-box.log` |
 | `scripts/idle-test.ts` | Tests if an idle account stays logged in, and times a re-login. | Linux (WSL2 included) | `local` or `demo`, `idle` or `relogin`, `--quick` | JSON lines, a console log |
 | `scripts/server-bootstrap.sh` | Prepares an Ubuntu server. See [deploy-server.md](deploy-server.md). | Ubuntu 26.04 | a phase | Progress lines |
 | `scripts/ai-check.ts` | One real call chain to the Anthropic API through the agent loop, with a fake game. It costs a few cents. `AI_CHECK_FULL=1` sends the real SDK reference and prints the cache tokens (about $0.08). | any | none. Load `secrets/bot.env` in a subshell first. | Lines on stdout |
 | `scripts/ask-check.ts` | Runs channel lines through the real message sorter and quick-answer prompt with the small model. | any | optional `[lines.json]` | Sort and answer lines on stdout |
-| `scripts/backup-pull.ps1` | Copies the newest server backup to a Windows machine over SSH (PowerShell 7). | Windows | `-Server`, `-KeyPath`, `-Destination`, optional `-Keep` | Backup `.tar.gz` in `-Destination` |
+| `scripts/backup-pull.ps1` | Copies the newest server backup to a Windows machine over SSH (PowerShell 7). | Windows | `-Server`, `-KeyPath`, `-Destination`, optional `-Keep` | Backup `.tar.gz` or `.tar.gz.age` in `-Destination` |
 | `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. | Linux | none. Run as the bot user with `BOX_USER=<user>`. | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |
 | `scripts/seed-check.ts` | Runs each seed script on the local stack as a job, with a short limit. | Linux (WSL2 included), local stack only | none. Optional: `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR`. | One JSON line per script and a summary line, `seed-check-<name>.txt` |
@@ -227,7 +227,7 @@ bash scripts/dev-stack.sh stop
 2. It starts the proxy with a random boot token of 32 characters.
 3. It runs the template script (`scripts/proof-script.ts`) in a child process, the box stand-in. The environment of the child holds the boot token, not the game password.
 4. It writes the child output to `measurements/raw/proof-local-child.log`, and one frame to `measurements/raw/proof-local.png`.
-5. It prints one JSON line.
+5. It prints one JSON line and writes it to `measurements/raw/proof-<mode>.json`.
 
 ### Expected output
 

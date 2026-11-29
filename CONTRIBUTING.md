@@ -18,7 +18,7 @@ Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space ind
 
 ## Checks
 
-Run `bun run check` before each commit (shorthand for `bun run typecheck && bun test`, which runs `tsc --noEmit` and `bun test src`). Both must pass.
+Run `bun run check` before each commit (shorthand for `bun run typecheck && bun run lint:boundaries && bun test`, which runs `tsc --noEmit`, `depcruise src`, and `bun test src`). All three must pass.
 
 ```bash
 bun run check
@@ -27,30 +27,29 @@ bun run check
 - If you change a shell script, also run `shellcheck scripts/*.sh`.
 - If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
 - A change in behaviour needs a test.
-- Test on the local stack. Do not test against the demo world or another game server that someone else runs.
+- Test on the local stack rather than against the demo world or another operator's game server.
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.
 
-CI has three jobs. `check` runs `bun audit --audit-level=high`, the type check, `shellcheck`, `systemd-analyze verify`, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`). `windows` runs the type check, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the Chromium sandbox on.
+CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`). `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the Chromium sandbox on.
 
 ## Rules
 
-1. **Never print or commit a secret.** This means a game password, a token, an API key or a private key.
-   - An error message names the variable, never its value.
-   - A log line never holds a URL with a query (navigation errors strip query strings, and the game tab signs in via `gameClient.autoLogin()` without putting the password in the URL).
-   - A secret never goes on a command line.
+1. **Keep secrets out of logs, errors, and commits.** Store game passwords, tokens, API keys, and private keys in ignored environment files (`secrets/` or `/etc/rs-gamelink/`), never in code, logs, or command lines.
+   - Name only the environment variable in error text, never its value.
+   - Strip URL query strings from navigation errors, and sign in via `gameClient.autoLogin()` rather than putting the password in the URL or on a command line.
    - Use the example values `prooflocal` and `x` for the local stack, and `mybot1` or `<account>` elsewhere.
-2. **Never edit `vendor/`.** `vendor/rs-sdk` is a pinned submodule. To move the pin, make a commit that only moves the submodule. Name the old and the new commit in the message.
-3. **Never disable the Chromium sandbox.** No `--no-sandbox` and no `--disable-setuid-sandbox`, in code, tests or CI.
-4. **Never add game content.** No game art, sprites, screenshots, recordings or game fonts, in the repository or in an issue. A bundled font needs an open licence and its licence file.
-5. **Never add details of your own deployment.** No server address, host name, account name or local path.
-6. **Keep the documents true.** Do not describe a planned part as built. When your change closes a known gap, remove it from `docs/security.md`.
+2. **Leave `vendor/` untouched.** `vendor/rs-sdk` is a pinned submodule. Move the pin only in a dedicated commit whose message names the old and new commit SHAs.
+3. **Launch Chromium with its sandbox enabled.** Keep `--no-sandbox` and `--disable-setuid-sandbox` out of code, tests, and CI.
+4. **Load game assets at runtime.** Fetch item icons and read `vendor/` skill sprite sheets at runtime rather than committing game art, sprites, screenshots, recordings, or game fonts. Include an open licence file beside any bundled font or original asset.
+5. **Keep deployment details generic.** Use placeholders (`<server>`, `<user>`, `<account>`) instead of real server addresses, host names, account names, or local paths.
+6. **Keep the documents true.** Match docs to built code and verified behaviour; when your change closes a known gap, remove that gap from [docs/security.md](docs/security.md).
 
 ## Commit messages
 
 - Start with an imperative verb: "Add", "Fix", "Remove".
 - Keep the first line under 72 characters.
 - Say what changed and why.
-- Use the terms in [docs/design.md](docs/design.md#2-terms).
+- Use the canonical terms in [GLOSSARY.md](GLOSSARY.md).
 
 ## Licence
 

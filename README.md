@@ -35,12 +35,12 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 ## Why it works well in Discord
 
 **For the channel:**
-- **Shared control.** Members queue tasks in plain words or with `/queue`. A `👍` reaction moves a waiting task up the queue, and `❌` or `/cancel` removes it.
+- **Shared control.** Members queue instructions in plain words or with `/queue`. A `👍` reaction moves a waiting instruction up the queue, and `❌` or `/cancel` removes it.
 - **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. A pinned status card updates every 15 seconds with nine buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`, `Adventure Log`, and `Gallery`).
-- **Focused threads and cards.** Level-ups, item gains, deaths, and finished tasks post to an adventure log or gallery thread. Main-channel posts, task receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
+- **Focused threads and cards.** Level-ups, item gains, deaths, and finished instructions post to an adventure log or gallery thread. Main-channel posts, instruction receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
 
 **Under the hood:**
-- **Saved scripts and memory.** The AI starts with 9 seed scripts in `seed/`, 11 pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. It saves its own TypeScript scripts, notes, and `diary.md` entries across restarts.
+- **Saved scripts and memory.** The AI starts with starter seed scripts in `seed/`, reference pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. It saves its own TypeScript scripts, notes, and `diary.md` entries across restarts.
 - **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop. The AI wakes only on a new request, a finished job, a timer, low HP, death, a full inventory, or a stalled job (`WATCHDOG_MINUTES`).
 - **OS isolation and spend caps.** Split mode separates the Discord token, API key, game password, and AI code across three Unix users (`rsbot`, `rsgame`, and `rsbox`). A monthly USD cap (`AI_MONTHLY_CAP_USD`) stops new requests at 100% and switches to `SMALL_MODEL` at 80%.
 
@@ -72,10 +72,10 @@ The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBi
 
 ## Requirements and status
 
-- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (26 Linux-only server-script tests skip on Windows).
+- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (Linux-only server-script tests skip on Windows).
 - **Runtime and credentials:** Git, [Bun](https://bun.sh) 1.4.5, a Discord bot token with **Message Content Intent** enabled, and an Anthropic API key.
 - **Server resources:** In the [reference benchmark](docs/measurements.md), one account used about 1.1 GB RAM and 67% of one CPU core on a 4 vCPU / 8 GB server.
-- **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) exist in code (`900` tests pass, `26` Linux-only skip on Windows, and browser tests pass). [docs/roadmap.md](docs/roadmap.md) separates live features from features verified only in tests.
+- **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) are built and tested via `bun run check`. [docs/roadmap.md](docs/roadmap.md) separates live-verified features from features verified only in tests.
 
 ## Try it
 
@@ -148,7 +148,8 @@ Read [docs/security.md](docs/security.md) for known gaps and residual risks befo
 | Deploy 24/7 on Ubuntu 26.04 with `systemd` and firewalls | [docs/deploy-server.md](docs/deploy-server.md) | How-to |
 | Check what is live vs unit-tested across 7 milestones | [docs/roadmap.md](docs/roadmap.md) | Reference |
 | Review CPU, RAM, and bandwidth measurements | [docs/measurements.md](docs/measurements.md) | Reference |
-| Understand the architecture, agent loop, and terms | [docs/design.md](docs/design.md) | Explanation |
+| Understand the architecture, agent loop, and decisions | [docs/design.md](docs/design.md), [docs/adr/](docs/adr/) | Explanation |
+| Look up canonical project vocabulary | [GLOSSARY.md](GLOSSARY.md) | Reference |
 | Inspect trust boundaries, residual risks, and known gaps | [docs/security.md](docs/security.md) | Explanation |
 
 ## Contributing

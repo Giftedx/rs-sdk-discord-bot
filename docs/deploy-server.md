@@ -273,7 +273,7 @@ Split-mode runtime behaviour:
 - `systemctl kill -s HUP rs-gamelink` logs every tab out, clears `login_refused`, and logs back in using the in-memory password. After editing `/etc/rs-gamelink/account.env`, run `systemctl restart rs-gamelink`.
 - `systemctl kill -s USR1 rs-gamelink` reconnects every proxy to the gateway immediately (trying the direct port `7443` first before falling back to the relay URL).
 - Gamelink takes a per-socket lock file (`gamelink.lock` beside `gamelink.sock`, or `<name>.lock` beside `<name>.sock` when using `rs-gamelink@.service`), rotates the `bootToken` on start and after every job (`POST /guilds/:name/job`), waits up to 30 s for in-flight actions (`POST /guilds/:name/idle`), and exposes `GET /health`, `GET /events` (SSE), and `GET /guilds/:name/portrait`.
-- After "Invalid username or password" or "account has been disabled", the tab enters `login_refused` and stops retries until gamelink restarts or receives `SIGHUP`.
+- After `"Invalid username or password"`, `"account has been disabled"`, `"need a members account"`, or `"standing in a members-only area"`, the tab enters `login_refused` and stops retries until gamelink restarts or receives `SIGHUP`.
 
 ### Optional: socket-activated `rs-boxd`
 
@@ -292,9 +292,10 @@ Note that `rs-boxd.service` does not load `secrets/bot.env`. It reads `BOX_USER`
 
 ### Timers and backups
 
-Install the operational timers as needed:
+Create `/var/backups/rs-discord-bot` before enabling `rs-backup.timer` (`rs-backup.service` sets `ReadWritePaths=/var/backups/rs-discord-bot` and fails with `226/NAMESPACE` on first run if the directory does not exist), then install the operational timers:
 
 ```bash
+sudo install -d -m 700 -o root -g root /var/backups/rs-discord-bot
 sudo cp /opt/rs-discord-bot/deploy/systemd/rs-backup.service /opt/rs-discord-bot/deploy/systemd/rs-backup.timer \
   /opt/rs-discord-bot/deploy/systemd/rs-restore-test.service /opt/rs-discord-bot/deploy/systemd/rs-restore-test.timer \
   /opt/rs-discord-bot/deploy/systemd/rs-revision-check.service /opt/rs-discord-bot/deploy/systemd/rs-revision-check.timer \
@@ -303,7 +304,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now rs-backup.timer rs-restore-test.timer rs-revision-check.timer
 ```
 
-To enable `age` backup encryption, add `BACKUP_AGE_RECIPIENT` to `rs-backup.service` and `BACKUP_AGE_IDENTITY` to `rs-restore-test.service` via `sudo systemctl edit <unit>` (neither unit loads `secrets/bot.env`). Because `rs-restore-test.service` sets `ProtectHome=yes` and `ProtectSystem=strict`, store the `BACKUP_AGE_IDENTITY` key file outside `/root`, `/home`, and `/etc/rs-gamelink` (for example `/etc/rs-backup-age.key`, mode `600` owned by `root:root`). If you change `DATA_DIR` from `data`, update the matching `ReadWritePaths=` or `Environment=` settings in `rs-discord-bot.service`, `rs-revision-check.service` (including overriding `ExecStartPost=` so it checks the new `revision-restart` path), `rs-alert@.service`, and `rs-backup.service` drop-ins.
+To enable `age` backup encryption, add `BACKUP_AGE_RECIPIENT` to `rs-backup.service` and `BACKUP_AGE_IDENTITY` to `rs-restore-test.service` via `sudo systemctl edit <unit>` (neither unit loads `secrets/bot.env`). Because `rs-restore-test.service` sets `ProtectHome=yes` and `ProtectSystem=strict`, store the `BACKUP_AGE_IDENTITY` key file outside `/root`, `/home`, and `/etc/rs-gamelink` (for example `/etc/rs-backup-age.key`, mode `600` owned by `root:root`). `scripts/server-backup.sh` resolves `DATA_DIR` from its environment or `ENV_FILE` (`/opt/rs-discord-bot/secrets/bot.env` by default, resolving relative paths under `/opt/rs-discord-bot`) and archives it as `data/`; `scripts/server-restore-test.sh` checks `DB_REL` (`data/bot.sqlite` by default). If you change `DATA_DIR` from `data`, update the matching `ReadWritePaths=` or `Environment=` settings in `rs-discord-bot.service`, `rs-revision-check.service` (including overriding `ExecStartPost=` so it checks the new `revision-restart` path), `rs-alert@.service`, `rs-backup.service` (`DATA_DIR` / `ReadWritePaths=`), and `rs-restore-test.service` (`DB_REL` if the relative database path inside `data/` changes), plus `BOXD_ALLOWED_ROOT` in `rs-boxd.service` if `DATA_DIR` moves outside `/opt/rs-discord-bot`.
 
 ## Several channels
 
