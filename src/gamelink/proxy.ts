@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from 'bun';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { ActionPolicy } from './policy';
 
 export interface ProxyOptions {
@@ -53,11 +53,13 @@ export interface ProxyHandle {
 
 export const WAIT_IDLE_CAP_MS = 30_000;
 export const MAX_IN_FLIGHT = 256;
+export const MAX_BOX_CONNECTIONS = 16;
+export const MAX_UNAUTHED_CONNECTIONS = 4;
 const MAX_BOX_MESSAGE_BYTES = 65_536;
 export const BOX_BUFFER_LIMIT_BYTES = 4 * 1024 * 1024;
 const RELAYED_TYPES: ReadonlySet<string> = new Set(['sdk_state', 'sdk_action_result', 'sdk_info']);
 
-interface BoxData { authed: boolean; handshakeTimer: ReturnType<typeof setTimeout> | null; }
+interface BoxData { authed: boolean; handshakeTimer: unknown | null; }
 
 // The direct gateway ports of the public servers: vendor/rs-sdk/sdk/index.ts DIRECT_GATEWAYS
 // (preferDirectGateway). The direct port negotiates permessage-deflate and skips the relay on the
@@ -68,7 +70,7 @@ const DIRECT_GATEWAYS: Readonly<Record<string, string>> = {
 
 /** The direct gateway URL for a relay URL, or null when the server has none. */
 export function directGatewayUrl(relayUrl: string): string | null {
-  return DIRECT_GATEWAYS[relayUrl] ?? null;
+  return Object.hasOwn(DIRECT_GATEWAYS, relayUrl) ? DIRECT_GATEWAYS[relayUrl]! : null;
 }
 
 // The gateway tells a replaced controller this text (gateway.ts). The SDK stops its reconnects
@@ -86,19 +88,21 @@ export function rebuildAction(msg: Record<string, unknown>): Record<string, unkn
 
 export const defaultReconnectDelayMs = (random: () => number = Math.random) => 11_000 + Math.floor(random() * 5_001);
 
+const tokenDigest = (s: string) => createHash('sha256').update(s).digest();
+
 function tokenEquals(given: string, expected: string): boolean {
-  const a = Buffer.from(given, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  // timingSafeEqual needs equal lengths; compare b with itself so the work does not depend on `given`.
-  if (a.length !== b.length) return timingSafeEqual(b, b) && false;
-  return timingSafeEqual(a, b);
+  return timingSafeEqual(tokenDigest(given), tokenDigest(expected));
 }
 
 /** Sends to the box. A droppable message (state) is dropped while the box has more than
  *  BOX_BUFFER_LIMIT_BYTES unsent. Returns false when the message was not queued. */
 export function sendLimited(ws: { send(text: string): number; getBufferedAmount(): number }, text: string, droppable: boolean): boolean {
-  if (droppable && ws.getBufferedAmount() > BOX_BUFFER_LIMIT_BYTES) return false;
-  return ws.send(text) !== 0;
+  try {
+    if (droppable && ws.getBufferedAmount() > BOX_BUFFER_LIMIT_BYTES) return false;
+    return ws.send(text) !== 0;
+  } catch {
+    return false;
+  }
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -142,21 +146,31 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let attempts = 0;
   let lastConnected: string | null = null;   // last upstream sdk_connected, as received
   let box: ServerWebSocket<BoxData> | null = null;
+  let openBoxConnections = 0;
+  let unauthedConnections = 0;
   const inFlightMaxAgeMs = opts.inFlightMaxAgeMs ?? 120_000;
-  const inFlight = new Map<string, number>();   // action key -> time sent
+  const inFlight = new Map<string, number[]>(); // action key -> FIFO times sent
   const anonInFlight: number[] = [];            // FIFO timestamps for actions without a string/number actionId
   const idleWaiters = new Set<() => void>();
   const hasActionId = (id: unknown): id is string | number =>
     (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && id !== 0 && Number.isFinite(id));
   const actionKey = (id: string | number) => `${typeof id}:${id}`;
+  const rawInFlightCount = () => {
+    let total = anonInFlight.length;
+    for (const list of inFlight.values()) total += list.length;
+    return total;
+  };
   const pruneInFlight = () => {
     const oldest = now() - inFlightMaxAgeMs;
-    for (const [k, at] of inFlight) if (at < oldest) inFlight.delete(k);
+    for (const [k, list] of inFlight) {
+      while (list.length > 0 && list[0]! < oldest) list.shift();
+      if (list.length === 0) inFlight.delete(k);
+    }
     while (anonInFlight.length > 0 && anonInFlight[0]! < oldest) anonInFlight.shift();
   };
   const countInFlight = () => {
     pruneInFlight();
-    return inFlight.size + anonInFlight.length;
+    return rawInFlightCount();
   };
   const clearInFlight = () => {
     inFlight.clear();
@@ -167,25 +181,46 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     for (const w of [...idleWaiters]) w();
   };
   const evictOldestInFlight = () => {
-    const firstId = inFlight.entries().next();
-    const oldestIdAt = firstId.done ? Infinity : firstId.value[1];
-    const oldestAnonAt = anonInFlight.length > 0 ? anonInFlight[0]! : Infinity;
-    if (oldestAnonAt <= oldestIdAt && anonInFlight.length > 0) anonInFlight.shift();
-    else if (!firstId.done) inFlight.delete(firstId.value[0]);
+    let oldestKey: string | null = null;
+    let oldestAt = anonInFlight.length > 0 ? anonInFlight[0]! : Infinity;
+    for (const [k, list] of inFlight) {
+      if (list.length > 0 && list[0]! < oldestAt) {
+        oldestAt = list[0]!;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey !== null) {
+      const list = inFlight.get(oldestKey)!;
+      list.shift();
+      if (list.length === 0) inFlight.delete(oldestKey);
+    } else if (anonInFlight.length > 0) {
+      anonInFlight.shift();
+    }
   };
   const trackAction = (id: unknown) => {
-    if (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) pruneInFlight();
-    while (inFlight.size + anonInFlight.length >= MAX_IN_FLIGHT) evictOldestInFlight();
+    if (rawInFlightCount() >= MAX_IN_FLIGHT) pruneInFlight();
+    while (rawInFlightCount() >= MAX_IN_FLIGHT) evictOldestInFlight();
     if (hasActionId(id)) {
       const key = actionKey(id);
-      inFlight.delete(key);
-      inFlight.set(key, now());
+      let list = inFlight.get(key);
+      if (!list) {
+        list = [];
+        inFlight.set(key, list);
+      }
+      list.push(now());
     } else {
       anonInFlight.push(now());
     }
   };
   const completeAction = (id: unknown): boolean => {
-    if (hasActionId(id)) return inFlight.delete(actionKey(id));
+    if (hasActionId(id)) {
+      const key = actionKey(id);
+      const list = inFlight.get(key);
+      if (!list || list.length === 0) return false;
+      list.shift();
+      if (list.length === 0) inFlight.delete(key);
+      return true;
+    }
     if (anonInFlight.length === 0) return false;
     anonInFlight.shift();
     return true;
@@ -222,6 +257,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     const wasReady = upstreamReady;
     upstream = null;
     upstreamReady = false;
+    lastConnected = null;
     clearUpstreamTimer();
     lastError = reason;
     // No result comes for an action that was sent on this socket.
@@ -249,7 +285,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
     ws.onopen = () => {
       if (upstream !== ws) return;
-      ws.send(JSON.stringify({ type: 'sdk_connect', username: opts.account, password: opts.password, mode: 'control', clientId: 'gamelink-proxy' }));
+      try {
+        ws.send(JSON.stringify({ type: 'sdk_connect', username: opts.account, password: opts.password, mode: 'control', clientId: 'gamelink-proxy' }));
+      } catch {
+        dropUpstream(ws, 'the gateway connection closed before sdk_connect', false);
+      }
     };
     ws.onmessage = event => {
       if (upstream !== ws) return;
@@ -273,11 +313,17 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (msg.type === 'sdk_error') {
         // An answer to the proxy's own sdk_connect is a refused login. It never reaches the box.
         if (upstreamReady) {
+          const isPreempt = typeof msg.error === 'string' && msg.error.includes(PREEMPT_TEXT);
           // The gateway also answers a refused action with sdk_error and its actionId
           // (gateway.ts: "Bot not connected"). That action is no longer in flight.
           const id = msg.actionId;
-          if (hasActionId(id) && completeAction(id)) notifyIdle();
-          if (typeof msg.error === 'string' && msg.error.includes(PREEMPT_TEXT)) {
+          if (hasActionId(id)) {
+            if (completeAction(id)) notifyIdle();
+          } else if (!isPreempt && anonInFlight.length > 0) {
+            anonInFlight.shift();
+            notifyIdle();
+          }
+          if (isPreempt) {
             sendToBox(JSON.stringify({ ...msg, error: PREEMPT_RELAY_TEXT }));
           } else sendToBox(text);
         } else dropUpstream(ws, `the gateway refused the login: ${errorText(msg.error, opts.password)}`, true);
@@ -293,28 +339,38 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     ws.onclose = () => dropUpstream(ws, 'the gateway connection closed', false);
   }
 
+  const safeBoxSend = (ws: ServerWebSocket<BoxData>, text: string): boolean => {
+    try {
+      ws.send(text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleBoxMessage = (ws: ServerWebSocket<BoxData>, raw: string | Buffer) => {
-    if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_BOX_MESSAGE_BYTES) { ws.close(); return; }
+    if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_BOX_MESSAGE_BYTES) { try { ws.close(); } catch {} return; }
     const msg = parseObject(raw);
-    if (!msg) { ws.close(); return; }
+    if (!msg) { try { ws.close(); } catch {} return; }
 
     if (!ws.data.authed) {
       const ok = msg.type === 'sdk_connect'
         && typeof msg.password === 'string' && tokenEquals(msg.password, opts.bootToken)
         && msg.username === opts.account;
-      const refusal = !ok ? 'unauthorized' : lastConnected === null ? 'upstream not ready' : null;
+      const refusal = !ok ? 'unauthorized' : (!upstreamReady || lastConnected === null) ? 'upstream not ready' : null;
       if (refusal) {
-        ws.send(JSON.stringify({ type: 'sdk_error', error: refusal }));
-        ws.close();
+        safeBoxSend(ws, JSON.stringify({ type: 'sdk_error', error: refusal }));
+        try { ws.close(); } catch {}
         return;
       }
       clearHandshakeTimer(ws);
       ws.data.authed = true;
+      unauthedConnections = Math.max(0, unauthedConnections - 1);
       const old = box;
       box = ws;
       droppingState = false;
-      if (old && old !== ws) old.close();
-      ws.send(lastConnected as string);
+      if (old && old !== ws) { try { old.close(); } catch {} }
+      if (!safeBoxSend(ws, lastConnected as string)) { try { ws.close(); } catch {} }
       return;
     }
 
@@ -322,7 +378,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     // The gateway check comes first: the policy counts each chat action that it allows, and an
     // action that cannot go out must not use up the chat limit.
     if (!upstream || !upstreamReady || upstream.readyState !== WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
+      safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
       return;
     }
     const verdict = opts.policy.check(msg.action, { jobActive, nowMs: now() });
@@ -331,15 +387,15 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         upstream.send(JSON.stringify(rebuildAction(msg)));
         trackAction(msg.actionId);
       } catch {
-        ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
+        safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
       }
       return;
     }
-    ws.send(JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: `blocked by policy: ${verdict.reason}` } }));
+    safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: `blocked by policy: ${verdict.reason}` } }));
   };
 
   const clearHandshakeTimer = (ws: ServerWebSocket<BoxData>) => {
-    if (ws.data.handshakeTimer) { clearTimeout(ws.data.handshakeTimer); ws.data.handshakeTimer = null; }
+    if (ws.data.handshakeTimer !== null) { timers.clearTimeout(ws.data.handshakeTimer); ws.data.handshakeTimer = null; }
   };
 
   const server = Bun.serve<BoxData>({
@@ -347,7 +403,14 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     port: opts.listenPort,
     fetch(req, srv) {
       if (req.headers.get('origin') !== null) return new Response('forbidden', { status: 403 });
-      if (srv.upgrade(req, { data: { authed: false, handshakeTimer: null } })) return undefined;
+      if (openBoxConnections >= MAX_BOX_CONNECTIONS || unauthedConnections >= MAX_UNAUTHED_CONNECTIONS) {
+        return new Response('too many connections', { status: 429 });
+      }
+      if (srv.upgrade(req, { data: { authed: false, handshakeTimer: null } })) {
+        openBoxConnections++;
+        unauthedConnections++;
+        return undefined;
+      }
       return new Response('upgrade required', { status: 426 });
     },
     websocket: {
@@ -357,12 +420,17 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       backpressureLimit: 2 * BOX_BUFFER_LIMIT_BYTES,
       closeOnBackpressureLimit: true,
       open(ws) {
-        ws.data.handshakeTimer = setTimeout(() => { ws.data.handshakeTimer = null; if (!ws.data.authed) ws.close(); }, handshakeTimeoutMs);
+        ws.data.handshakeTimer = timers.setTimeout(() => { ws.data.handshakeTimer = null; if (!ws.data.authed) { try { ws.close(); } catch {} } }, handshakeTimeoutMs);
       },
       message: handleBoxMessage,
-      close(ws) { clearHandshakeTimer(ws); // The job flag stays: the SDK in the box reconnects by itself during a job. The job runner
-      // turns the flag off when the job ends.
-      if (box === ws) { box = null; droppingState = false; } },
+      close(ws) {
+        clearHandshakeTimer(ws);
+        openBoxConnections = Math.max(0, openBoxConnections - 1);
+        if (!ws.data.authed) unauthedConnections = Math.max(0, unauthedConnections - 1);
+        // The job flag stays: the SDK in the box reconnects by itself during a job. The job runner
+        // turns the flag off when the job ends.
+        if (box === ws) { box = null; droppingState = false; }
+      },
     },
   });
 
@@ -394,6 +462,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }
       useDirect = directUrl !== null;
       refusals = 0;
+      lastConnected = null;
       const ws = upstream;
       if (ws) {
         upstream = null;

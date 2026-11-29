@@ -92,4 +92,13 @@ describe('QueueVotes', () => {
     expect(await v.onReaction(up('m', 'u'))).toBe(false);
     expect(logs[0]).toContain('db closed');
   });
+
+  test('a no-op vote on the first item does not burn the member vote once another item passes it', async () => {
+    const s = setup();
+    expect(await s.v.onReaction(up('m10', 'u1'))).toBe(false);
+    expect(await s.v.onReaction(up('m11', 'u2'))).toBe(true);
+    expect(s.order()).toEqual([11, 10, 12]);
+    expect(await s.v.onReaction(up('m10', 'u1'))).toBe(true);
+    expect(s.order()).toEqual([10, 11, 12]);
+  });
 });

@@ -210,4 +210,22 @@ describe('secrets and cuts on the card', () => {
     const m = renderCard({ goal: `${'g'.repeat(190)}${secret}`, step: 'x', running: true, hp: null, queueLength: 0, spend: { usedUsd: 0, capUsd: 1 }, frame: null } as never, [secret]);
     expect(m.content).not.toContain('hunter2');
   });
+
+  test('init defers creating a new card when fetchPinned fails, and flattens newlines in cap', async () => {
+    const ch = new FakeChannel();
+    let failPins = true;
+    ch.pinned = [{ id: 'existing', content: `**Status** ${CARD_MARKER}` }];
+    ch.fetchPinned = async () => {
+      if (failPins) throw new Error('503');
+      return ch.pinned;
+    };
+    const card = new StatusCard({ channel: ch, view: () => ({ ...view, goal: 'line1\n⚠️ forged' }), secrets: [], timers: new FakeTimers(), log: () => {} });
+    await card.init();
+    expect(ch.sent).toHaveLength(0);
+    failPins = false;
+    await card.update();
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.edits.map((e) => e.id)).toEqual(['existing']);
+    expect(ch.edits[0]!.msg.content).toContain('**line1 ⚠️ forged**');
+  });
 });

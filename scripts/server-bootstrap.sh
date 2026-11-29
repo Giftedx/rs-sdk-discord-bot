@@ -141,12 +141,16 @@ prepare() {
 
 install_app() {
   local branch=${1:?usage: install <branch>}
+  if ! ( [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$branch" != -* ]] && [[ "$branch" != *..* ]] ); then
+    echo "invalid branch name: '$branch'" >&2
+    exit 1
+  fi
   echo "== clone $branch to $APP_DIR"
   if [ ! -d "$APP_DIR/.git" ]; then
-    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$APP_DIR"
-    as_app "git clone -q --recurse-submodules --branch '$branch' $BARE_REPO $APP_DIR"
+    install -d -o "$APP_USER" -g "$APP_USER" -m 755 "$APP_DIR"
+    sudo -u "$APP_USER" -H bash -lc 'git clone -q --recurse-submodules --branch "$1" "$2" "$3"' _ "$branch" "$BARE_REPO" "$APP_DIR"
   else
-    as_app "cd $APP_DIR && git fetch -q origin && git checkout -q '$branch' && git reset -q --hard 'origin/$branch' && git submodule update -q --init --recursive"
+    sudo -u "$APP_USER" -H bash -lc 'cd "$2" && git fetch -q origin && git checkout -q "$1" && git reset -q --hard "origin/$1" && git submodule update -q --init --recursive' _ "$branch" "$APP_DIR"
   fi
   as_app "cd $APP_DIR && git log -1 --format='commit %h %s' && git -C vendor/rs-sdk log -1 --format='rs-sdk %h'"
   as_app "install -d -m 700 $APP_DIR/secrets && install -d -m 750 $APP_DIR/measurements/raw"
@@ -249,25 +253,25 @@ install_chrome() {
   if [ -f "$marker" ] && [ "$(cat "$marker")" = "$CHROME_ZIP_SHA256" ] && [ -x "$dest_bin" ]; then
     echo "copy is current: $dest_dir (from the archive with SHA-256 $CHROME_ZIP_SHA256)"
   else
-    local tmp
-    tmp=$(mktemp -d "$CHROME_ROOT/.download.XXXXXX")
-    trap 'rm -rf "${tmp:-}"' RETURN
-    curl -fsSL --proto '=https' -o "$tmp/chrome-linux64.zip" "$CHROME_ZIP_URL"
-    echo "$CHROME_ZIP_SHA256  $tmp/chrome-linux64.zip" | sha256sum -c -
-    unzip -q "$tmp/chrome-linux64.zip" -d "$tmp/x"
-    if [ -n "$(find "$tmp/x" -type l -print -quit)" ]; then
+    chrome_dl_tmp=$(mktemp -d "$CHROME_ROOT/.download.XXXXXX")
+    trap 'rm -rf "${chrome_dl_tmp:-}"' EXIT
+    curl -fsSL --proto '=https' -o "$chrome_dl_tmp/chrome-linux64.zip" "$CHROME_ZIP_URL"
+    echo "$CHROME_ZIP_SHA256  $chrome_dl_tmp/chrome-linux64.zip" | sha256sum -c -
+    unzip -q "$chrome_dl_tmp/chrome-linux64.zip" -d "$chrome_dl_tmp/x"
+    if [ -n "$(find "$chrome_dl_tmp/x" -type l -print -quit)" ]; then
       echo "refusing to continue: the archive holds a symbolic link" >&2
       exit 1
     fi
-    if [ "$(ls -A "$tmp/x")" != chrome-linux64 ]; then
+    if [ "$(ls -A "$chrome_dl_tmp/x")" != chrome-linux64 ]; then
       echo "refusing to continue: the archive holds more than chrome-linux64/" >&2
       exit 1
     fi
     rm -rf "${CHROME_ROOT:?}/$CHROME_VERSION"
     install -d -o root -g root -m 755 "$CHROME_ROOT/$CHROME_VERSION"
-    mv "$tmp/x/chrome-linux64" "$dest_dir"
-    rm -rf "$tmp"
-    trap - RETURN
+    mv "$chrome_dl_tmp/x/chrome-linux64" "$dest_dir"
+    rm -rf "$chrome_dl_tmp"
+    chrome_dl_tmp=""
+    trap - EXIT
     echo "$CHROME_ZIP_SHA256" > "$marker"
     echo "extracted $CHROME_ZIP_URL to $dest_dir"
   fi

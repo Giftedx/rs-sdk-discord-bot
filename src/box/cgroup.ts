@@ -127,26 +127,30 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
     path,
     controllers,
     setLimits(limits) {
+      const errors: Unavailable[] = [];
       if (limits.memoryBytes !== undefined) {
         const r = write('memory.max', String(limits.memoryBytes));
-        if (!r.ok) return r;
+        if (!r.ok) errors.push(r);
         // Without this, a job past memory.max goes to swap instead of the OOM killer. The file is
         // there only when the kernel counts swap.
         if (existsSync(join(path, 'memory.swap.max'))) {
           const s = write('memory.swap.max', limits.memoryBytes === 'max' ? 'max' : '0');
-          if (!s.ok) return s;
+          if (!s.ok) errors.push(s);
         }
       }
       if (limits.pids !== undefined) {
         const r = write('pids.max', String(limits.pids));
-        if (!r.ok) return r;
+        if (!r.ok) errors.push(r);
       }
       if (limits.cpu !== undefined) {
-        if (!controllers.includes('cpu')) return no('The cpu controller is not delegated: cpu.max is not set.');
-        const r = write('cpu.max', `${limits.cpu.quotaUs} ${limits.cpu.periodUs}`);
-        if (!r.ok) return r;
+        if (!controllers.includes('cpu')) {
+          errors.push(no('The cpu controller is not delegated: cpu.max is not set.'));
+        } else {
+          const r = write('cpu.max', `${limits.cpu.quotaUs} ${limits.cpu.periodUs}`);
+          if (!r.ok) errors.push(r);
+        }
       }
-      return { ok: true };
+      return errors[0] ?? { ok: true };
     },
     addProcess(pid) {
       if (!Number.isInteger(pid) || pid <= 0) return no(`Not a process id: ${pid}`);
@@ -162,6 +166,7 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
     killAll() {
       if (existsSync(join(path, 'cgroup.kill'))) return write('cgroup.kill', '1');
       const attempted = new Set<number>();
+      const errors: string[] = [];
       for (let pass = 0; pass < 5; pass++) {
         const next = self.pids().filter(pid => !attempted.has(pid));
         if (next.length === 0) break;
@@ -173,9 +178,14 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
             const code = (err as NodeJS.ErrnoException | undefined)?.code;
             const msg = err instanceof Error ? err.message : String(err);
             if (code === 'ESRCH' || msg === 'ESRCH') continue;
-            return { ok: false, reason: `kill(${pid}) failed: ${msg}` };
+            errors.push(`kill(${pid}) failed: ${msg}`);
           }
         }
+      }
+      if (errors.length > 0) return { ok: false, reason: errors.join('; ') };
+      const remaining = self.pids();
+      if (remaining.length > 0) {
+        return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.join(', ')}` };
       }
       return { ok: true };
     },

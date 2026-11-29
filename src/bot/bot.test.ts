@@ -65,6 +65,10 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, SPEND_RESET_DAY: '29' }, '/r')).toThrow(/SPEND_RESET_DAY/);
     expect(() => loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: '24' }, '/r')).toThrow(/DISCORD_RECAP_HOUR_UTC/);
     expect(() => loadBotConfig({ ...base, ESCALATION_MODEL: 'Bad Model' }, '/r')).toThrow(/ESCALATION_MODEL/);
+    expect(() => loadBotConfig({ ...base, BOX_BUN_PATH: 'bun' }, '/r')).toThrow(/BOX_BUN_PATH/);
+    const ws = loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: ' ', QUEUE_MAX: ' ' }, '/r');
+    expect(ws.recapHourUtc).toBeUndefined();
+    expect(ws.queueMax).toBe(5);
   });
   test('the single-guild form gives one guild in DATA_DIR', () => {
     const c = loadBotConfig({ ...base, DATA_DIR: '/d' }, '/r');

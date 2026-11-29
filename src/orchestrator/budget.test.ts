@@ -128,4 +128,19 @@ describe('budget', () => {
     b.overCap();
     expect(calls).toBe(2);
   });
+
+  test('add() sanitizes non-finite, negative, nullish, and fractional token counts before recordSpend', () => {
+    const db = openDb(':memory:');
+    const b = createBudget(db, 30, { guild: 'g1' });
+    b.add('claude-haiku-5-5', {
+      input_tokens: -5,
+      output_tokens: Number.NaN,
+      cache_read_input_tokens: Number.POSITIVE_INFINITY,
+      cache_creation_input_tokens: 12.9,
+    });
+    const row = db.raw.query('SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM spend LIMIT 1').get() as {
+      input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number;
+    };
+    expect(row).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 12 });
+  });
 });

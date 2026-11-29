@@ -52,6 +52,16 @@ const password = config.account.password;
 // No boot token in this script; redact the password and the account name.
 const redactPassword = makeRedact('\u0000no-boot-token\u0000', password);
 const redact = (text: string) => redactPassword(text).split(account).join('<account>');
+function redactJsonStrings(value: unknown): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map(redactJsonStrings);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactJsonStrings(v);
+    return out;
+  }
+  return value;
+}
 const log = (line: string) => console.error(redact(`[live-check ${new Date().toISOString()}] ${line}`));
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -145,7 +155,12 @@ function checkSocket(route: 'relay' | 'direct', url: string): Promise<LiveCheck[
       pongTimer = setTimeout(() => { log(`${route} socket: no pong within ${PONG_DEADLINE_MS} ms`); finish(); }, PONG_DEADLINE_MS);
       pingAt = performance.now();
       // Bun's WebSocket has ping(); the DOM type of WebSocket does not declare it.
-      (ws as unknown as { ping(): void }).ping();
+      try {
+        (ws as unknown as { ping(): void }).ping();
+      } catch (err) {
+        log(`${route} socket: ping failed (${errText(err)})`);
+        finish();
+      }
     });
     ws.addEventListener('error', () => { log(`${route} socket: error event`); finish(); });
     ws.addEventListener('close', ev => { if (!done) log(`${route} socket: closed with code ${ev.code}`); finish(); });
@@ -184,6 +199,26 @@ async function logoutAndWait(t: GameTab): Promise<number | null> {
 let browser: Browser | null = null;
 let tab: GameTab | null = null;
 let exitCode = 1;
+let cleanupPromise: Promise<void> | null = null;
+
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    await tab?.close().catch(() => {});
+    if (browser) {
+      const proc = browser.process();
+      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
+      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    }
+  })();
+  return cleanupPromise;
+}
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    log(`${sig}: stopping`);
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 try {
   const host = config.serverHost;
@@ -314,9 +349,8 @@ try {
 } catch (err) {
   fail('run', err);
 } finally {
-  await tab?.close().catch(() => {});
-  await browser?.close().catch(() => {});
-  writeFileSync(outPath, redact(JSON.stringify(result, null, 2)) + '\n');
+  await cleanup();
+  writeFileSync(outPath, JSON.stringify(redactJsonStrings(result), null, 2) + '\n');
   log(`wrote ${outPath}; exit ${exitCode}`);
 }
 process.exit(exitCode);

@@ -198,27 +198,29 @@ async function runScenario(name: string, sampled: string, rootPids: number[], af
   return result;
 }
 
-let cleanedUp = false;
-async function cleanup() {
-  if (cleanedUp) return;
-  cleanedUp = true;
-  stopFrameLoop();
-  if (keepAliveTimer) clearInterval(keepAliveTimer);
-  if (box && box.exitCode === null) {
-    box.kill('SIGTERM');
-    const t = setTimeout(() => box?.kill('SIGKILL'), 5_000);
-    await box.exited;
-    clearTimeout(t);
-  }
-  await proxy?.stop().catch(() => {});
-  await closeCard().catch(() => {});
-  await tab?.close().catch(() => {});
-  if (browser) {
-    const proc = browser.process();
-    const closed = browser.close().catch(() => {});
-    await Promise.race([closed, sleep(10_000)]);
-    if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-  }
+let cleanupPromise: Promise<void> | null = null;
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    stopFrameLoop();
+    if (keepAliveTimer) clearInterval(keepAliveTimer);
+    if (box && box.exitCode === null) {
+      box.kill('SIGTERM');
+      const t = setTimeout(() => box?.kill('SIGKILL'), 5_000);
+      await box.exited;
+      clearTimeout(t);
+    }
+    await proxy?.stop().catch(() => {});
+    await closeCard().catch(() => {});
+    await tab?.close().catch(() => {});
+    if (browser) {
+      const proc = browser.process();
+      const closed = browser.close().catch(() => {});
+      await Promise.race([closed, sleep(10_000)]);
+      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    }
+  })();
+  return cleanupPromise;
 }
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
@@ -311,8 +313,8 @@ try {
   });
   const bx = box;
   void bx.exited.then(code => { boxExit = code; });
-  void pipeBoxOutput(bx.stdout as ReadableStream<Uint8Array>, 'stdout');
-  void pipeBoxOutput(bx.stderr as ReadableStream<Uint8Array>, 'stderr');
+  void pipeBoxOutput(bx.stdout as ReadableStream<Uint8Array>, 'stdout').catch(err => log(`stdout pipe failed: ${err instanceof Error ? err.message : String(err)}`));
+  void pipeBoxOutput(bx.stderr as ReadableStream<Uint8Array>, 'stderr').catch(err => log(`stderr pipe failed: ${err instanceof Error ? err.message : String(err)}`));
   await waitUntil('box stand-in "ready"', () => {
     if (boxExit !== null) throw new Error(`the box stand-in exited with code ${boxExit} before "ready"`);
     return boxReadyMs !== null;

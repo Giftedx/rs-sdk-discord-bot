@@ -12,7 +12,7 @@ describe('questionPrompt', () => {
     expect(p).toContain('Game knowledge (search results for the question):\n[knowledge/axes.md]\nNo axe needs a Woodcutting level.');
     expect(p).toContain('Skills: Attack 36');
     expect(p).not.toContain('**');
-    expect(p.endsWith('Question from alice: best axe?')).toBe(true);
+    expect(p.endsWith('Question: {"from":"alice","text":"best axe?"}')).toBe(true);
   });
 
   test('an empty search says nothing found; card facts come with a note', () => {
@@ -23,9 +23,9 @@ describe('questionPrompt', () => {
   test('only the last 6 lines and the first 1000 characters of the question', () => {
     const history = Array.from({ length: 8 }, (_, i) => ({ author: `u${i}`, isBot: i === 7, text: `line ${i}` }));
     const p = questionPrompt({ ...base, history, text: 'x'.repeat(1_200) });
-    expect(p).not.toContain('u1: line 1');
-    expect(p).toContain('u2: line 2');
-    expect(p).toContain('bot: line 7');
-    expect(p.endsWith(`Question from alice: ${'x'.repeat(1_000)}`)).toBe(true);
+    expect(p).not.toContain('"u1"');
+    expect(p).toContain('{"from":"u2","text":"line 2"}');
+    expect(p).toContain('{"from":"bot","text":"line 7"}');
+    expect(p.endsWith(`Question: ${JSON.stringify({ from: 'alice', text: 'x'.repeat(1_000) })}`)).toBe(true);
   });
 });

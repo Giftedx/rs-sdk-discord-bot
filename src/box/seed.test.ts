@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createStore } from '../agent/store';
@@ -20,6 +20,7 @@ describe('seed scripts', () => {
     writeFileSync(join(seeds, 'one.ts'), '// First\nreturn 1;\n');
     writeFileSync(join(seeds, 'two.ts'), '// Second\nreturn 2;\n');
     writeFileSync(join(seeds, 'Bad Name.ts'), '// skipped\n');
+    mkdirSync(join(seeds, 'dir.ts'));
     const store = createStore(join(dir, 'data'));
     store.saveScript('two', 'Mine', 'return 22;\n');
     expect(seedStore(store, seeds)).toEqual(['one']);
@@ -80,5 +81,202 @@ describe('seed updates', () => {
     expect(record.get('toString')).toBeUndefined();
     expect(seedStore(store, join(root, 'seed'), record)).toEqual(['walk']);
     expect(seedStore(store, join(root, 'seed'), record)).toEqual([]);
+    expect(existsSync(join(root, 'data', 'seed-hashes.json.tmp'))).toBe(false);
+    expect(JSON.parse(readFileSync(join(root, 'data', 'seed-hashes.json'), 'utf8'))).toHaveProperty('walk');
+  });
+});
+
+describe('seed script behavior fixes', () => {
+  const transpiler = new Bun.Transpiler({ loader: 'ts' });
+  const runSeed = (name: string, bot: unknown, sdk: unknown): Promise<string> => {
+    const seed = readSeeds(SEED_DIR).find(s => s.name === name)!;
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown) => Promise<string>;
+    return fn(bot, sdk);
+  };
+
+  test('bank-deposit-all keeps tools, deposits battleaxe/warhammer/throwing knife by item object, and skips failed IDs', async () => {
+    const inv = [
+      { slot: 0, id: 1, name: 'Bronze axe' },
+      { slot: 1, id: 2, name: 'Bronze battleaxe' },
+      { slot: 2, id: 3, name: 'Steel warhammer' },
+      { slot: 3, id: 4, name: 'Iron throwing knife' },
+      { slot: 4, id: 5, name: 'Logs' },
+    ];
+    const depositedTargets: unknown[] = [];
+    const bot = {
+      walkTo: async () => ({ success: true }),
+      openBank: async () => ({ success: true }),
+      closeBank: async () => ({ success: true }),
+      depositItem: async (target: unknown) => {
+        depositedTargets.push(target);
+        const it = target as { id: number };
+        if (it.id === 3) return { success: false, message: 'full' };
+        const idx = inv.findIndex(x => x.id === it.id);
+        if (idx >= 0) inv.splice(idx, 1);
+        return { success: true };
+      },
+    };
+    const sdk = {
+      getState: () => ({ player: { worldX: 3092, worldZ: 3243 } }),
+      getInventory: () => inv,
+    };
+    const res = await runSeed('bank-deposit-all', bot, sdk);
+    expect(depositedTargets.map(t => (t as { id: number }).id)).toEqual([2, 3, 4, 5]);
+    expect(inv.map(i => i.name)).toEqual(['Bronze axe', 'Steel warhammer']);
+    expect(res).toContain('deposited 3 kinds of item');
+  });
+
+  test('fish-and-cook counts cooked without burnt, drops all burnt IDs, and stops before walking when full', async () => {
+    const inv: { slot: number; id: number; name: string }[] = [
+      { slot: 0, id: 10, name: 'Small fishing net' },
+    ];
+    const walks: [number, number][] = [];
+    const droppedIds: number[] = [];
+    let cookStep = 0;
+    const bot = {
+      walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+      interactNpc: async () => {
+        while (inv.length < 28) inv.push({ slot: inv.length, id: 20, name: 'Raw shrimps' });
+        return { success: true };
+      },
+      dismissBlockingUI: async () => {},
+      useItemOnLoc: async () => {
+        const idx = inv.findIndex(i => i.name === 'Raw shrimps');
+        if (idx >= 0) {
+          inv.splice(idx, 1);
+          // Alternate burnt shrimp (id 30), burnt anchovies (id 31), and cooked shrimps (id 40).
+          const s = cookStep++ % 3;
+          const id = s === 0 ? 30 : s === 1 ? 31 : 40;
+          const name = id === 40 ? 'Shrimps' : id === 30 ? 'Burnt shrimp' : 'Burnt anchovies';
+          inv.push({ slot: idx, id, name });
+        }
+        return { success: true };
+      },
+      dropItem: async (target: { id: number }) => {
+        droppedIds.push(target.id);
+        for (let i = inv.length - 1; i >= 0; i--) if (inv[i]!.id === target.id) inv.splice(i, 1);
+        return { success: true };
+      },
+    };
+    const sdk = {
+      getState: () => ({
+        player: { worldX: 3087, worldZ: 3230 },
+        nearbyNpcs: [{ name: 'Fishing spot', distance: 1, optionsWithIndex: [{ text: 'Net', opIndex: 1 }] }],
+      }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findNearbyLoc: () => ({ name: 'Fireplace' }),
+      waitForTicks: async () => {},
+      waitForCondition: async () => true,
+    };
+    const res = await runSeed('fish-and-cook', bot, sdk);
+    expect([...new Set(droppedIds)].sort()).toEqual([30, 31]);
+    expect(res).toContain('cooked 19');
+
+    // Full inventory of cooked fish stops before walking to SPOT.
+    walks.length = 0;
+    while (inv.length < 28) inv.push({ slot: inv.length, id: 40, name: 'Shrimps' });
+    await runSeed('fish-and-cook', bot, sdk);
+    expect(walks).toEqual([]);
+  });
+
+  test('kill-chickens skips unreachable, breaks on respawn without incrementing kills, and checks feathers() === 0', async () => {
+    let lifeId = 1;
+    const attacked: number[] = [];
+    const inv = Array.from({ length: 28 }, (_, i) => ({ slot: i, id: 100 + i, name: 'Logs' }));
+    const bot = {
+      walkTo: async () => ({ success: true }),
+      openDoor: async () => ({ success: true }),
+      attack: async (npc: { index: number }) => { attacked.push(npc.index); return { success: true }; },
+      pickupItem: async () => ({ success: true }),
+    };
+    const sdk = {
+      getState: () => ({
+        player: { isDead: false, lifeId },
+        nearbyNpcs: [
+          { index: 1, name: 'Chicken', inCombat: false, reachable: false, distance: 1, optionsWithIndex: [{ text: 'Attack' }] },
+          { index: 2, name: 'Chicken', inCombat: false, reachable: true, distance: 2, optionsWithIndex: [{ text: 'Attack' }] },
+        ],
+      }),
+      getInventory: () => inv,
+      countInventoryItems: () => 0,
+      scanGroundItems: async () => [],
+      waitForTicks: async () => {},
+      waitForCondition: async () => { lifeId = 2; return true; },
+    };
+    const res = await runSeed('kill-chickens', bot, sdk);
+    expect(attacked).toEqual([2]);
+    expect(res).toContain('killed 0 chickens');
+    expect(res).toContain('inventory full: no room for feathers');
+  });
+
+  test('chop-and-bank rejects battleaxe and takes ROUTE_TO_TREES when west of Lumbridge', async () => {
+    const inv = [{ slot: 0, id: 1, name: 'Bronze battleaxe' }];
+    const walks: [number, number][] = [];
+    const bot = { walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; } };
+    const sdk = {
+      getState: () => ({ player: { worldX: 3092, worldZ: 3243, isDead: false, combat: { inCombat: false } } }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+    };
+    expect(await runSeed('chop-and-bank', bot, sdk)).toContain('no axe');
+
+    inv[0] = { slot: 0, id: 2, name: 'Bronze axe' };
+    let chops = 0;
+    const res = await runSeed('chop-and-bank', {
+      ...bot,
+      chopTree: async () => { chops++; return { success: false, message: 'fail' }; },
+    }, sdk);
+    expect(walks.slice(0, 3)).toEqual([[3150, 3250], [3230, 3270], [3195, 3220]]);
+    expect(chops).toBe(5);
+    expect(res).toContain('chopped 0 logs');
+  });
+
+  test('mine-and-bank guards missing player state and skips return walk on final trip', async () => {
+    const sdkNoPlayer = {
+      getState: () => ({ player: null }),
+      getInventory: () => [],
+      findInventoryItem: () => null,
+      findEquipmentItem: () => null,
+    };
+    expect(await runSeed('mine-and-bank', {}, sdkNoPlayer)).toBe('no player state');
+
+    const walks: [number, number][] = [];
+    const inv = Array.from({ length: 28 }, (_, i) => ({
+      slot: i,
+      id: i === 0 ? 1 : 2,
+      name: i === 0 ? 'Bronze pickaxe' : 'Copper ore',
+    }));
+    let bankTrips = 0;
+    const bot = {
+      walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+      openBank: async () => ({ success: true }),
+      closeBank: async () => ({ success: true }),
+      depositItem: async () => {
+        bankTrips++;
+        inv.splice(1, inv.length - 1);
+        return { success: true };
+      },
+      mineRock: async () => {
+        while (inv.length < 28) inv.push({ slot: inv.length, id: 2, name: 'Copper ore' });
+        return { success: true };
+      },
+    };
+    const sdk = {
+      getState: () => ({ player: { worldX: 3285, worldZ: 3365, isDead: false, lifeId: 1 } }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+      findNearbyLoc: () => ({ name: 'Copper ore' }),
+      waitForTicks: async () => {},
+      waitForCondition: async () => true,
+    };
+    const res = await runSeed('mine-and-bank', bot, sdk);
+    expect(bankTrips).toBe(4);
+    expect(res).toContain('in 4 trips');
+    // Final trip ends at Varrock West bank (3185, 3436) without walking back to mine.
+    expect(walks.at(-1)).toEqual([3185, 3436]);
   });
 });

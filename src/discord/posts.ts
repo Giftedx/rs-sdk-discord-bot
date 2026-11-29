@@ -3,7 +3,7 @@
 import { xpChartData } from '../cards/xp-chart';
 import type { XpChartCard } from '../cards/templates';
 import { eventText, type GameEvent } from '../events/diff';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import type { SkillSample } from './status-card';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
@@ -157,6 +157,7 @@ export class MainPosts {
   private pendingLevels: LevelUp[] = [];
   // After stop(), a recap that was posting does not arm the next one.
   private stopped = false;
+  private lastRecapSlot: number | null = null;
   private readonly maxPerHour: number;
   private readonly mergeMs: number;
   private readonly levels: readonly number[];
@@ -173,14 +174,23 @@ export class MainPosts {
   start(): void {
     if (this.stopped || this.o.recapHourUtc === undefined || this.recapTimer !== null) return;
     const hour = this.o.recapHourUtc;
+    const now = this.o.timers.now();
+    let delay = msUntilUtcHour(now, hour);
+    const targetAt = now + delay;
+    const slot = Math.floor(targetAt / HOUR);
+    // Avoid double-firing or spinning when a timer wakes slightly early around the target hour.
+    if (this.lastRecapSlot === slot || (this.lastRecapSlot !== null && delay < 60_000)) {
+      delay += DAY;
+    }
     this.recapTimer = this.o.timers.setTimeout(() => {
       this.recapTimer = null;
+      this.lastRecapSlot = Math.floor((now + delay) / HOUR);
       // A synchronous throw in postRecap() must not stop the later recaps.
       void Promise.resolve()
         .then(() => this.postRecap())
         .catch((err) => this.o.log(`posts: recap failed: ${errText(err)}`))
         .finally(() => this.start());
-    }, msUntilUtcHour(this.o.timers.now(), hour));
+    }, delay);
   }
 
   /** Stops the timers. Level-ups that wait for the merge window are dropped; call flushLevels() first to post them. */
@@ -312,7 +322,7 @@ export class MainPosts {
         this.o.log(`posts: extra picture not drawn: ${errText(err)}`);
         return null;
       }) : null;
-      const safe = sanitizeForDiscord(redactNames(text, this.o.names ?? [], 'my character'), this.o.secrets);
+      const safe = sanitizeDiscordText(text, this.o.secrets, this.o.names ?? []);
       await this.o.channel.send(safe, png ?? undefined, { ...(extra ? { extra: [extra] } : {}), silent: this.o.silent ?? false });
       return true;
     } catch (err) {

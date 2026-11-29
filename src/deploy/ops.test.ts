@@ -15,7 +15,7 @@ const single = read('../../deploy/systemd/rs-discord-bot-single.service');
 const BOX_LIMITS = [
   'ProtectProc=invisible',
   'ProcSubset=pid',
-  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env',
+  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm',
   'ProtectSystem=strict',
 ];
 // For a unit with User=, each of these sets NoNewPrivileges=yes (systemd.exec(5)), and then
@@ -24,7 +24,16 @@ const NO_NEW_PRIVS = ['RestrictSUIDSGID=', 'NoNewPrivileges=', 'RestrictNamespac
 
 test('the split-mode bot unit sets the box limits and keeps the old lines', () => {
   const l = lines(split);
-  for (const want of [...BOX_LIMITS, 'Delegate=yes', 'OnFailure=rs-alert@%n.service', 'StartLimitIntervalSec=600', 'StartLimitBurst=3'])
+  for (const want of [
+    ...BOX_LIMITS,
+    'After=network-online.target rs-gamelink.service rsbox-egress.service',
+    'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
+    'ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts',
+    'Delegate=yes',
+    'OnFailure=rs-alert@%n.service',
+    'StartLimitIntervalSec=600',
+    'StartLimitBurst=3',
+  ])
     expect(l).toContain(want);
   expect(l.find((x) => x.startsWith('ReadWritePaths='))).toContain('/opt/rs-discord-bot/data');
   expect(l.filter((x) => NO_NEW_PRIVS.some((k) => x.startsWith(k)))).toEqual([]);
@@ -34,7 +43,17 @@ test('the one-process unit has none of the limits that break Chromium', () => {
   const l = lines(single);
   for (const key of ['ProtectProc', 'ProcSubset', 'InaccessiblePaths'])
     expect(l.some((x) => x.startsWith(`${key}=`))).toBe(false);
-  for (const want of ['Delegate=yes', 'OnFailure=rs-alert@%n.service', 'StartLimitBurst=3', 'Conflicts=rs-discord-bot.service rs-gamelink.service'])
+  for (const want of [
+    'After=network-online.target rsbox-egress.service',
+    'EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env',
+    'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
+    'EnvironmentFile=-/opt/rs-discord-bot/server.env',
+    'ExecStart=/home/rsbot/.bun/bin/bun --smol --no-env-file src/bot/main.ts',
+    'Delegate=yes',
+    'OnFailure=rs-alert@%n.service',
+    'StartLimitBurst=3',
+    'Conflicts=rs-discord-bot.service rs-gamelink.service',
+  ])
     expect(l).toContain(want);
 });
 
@@ -43,29 +62,59 @@ test('the revision unit restarts gamelink only if it runs, with "$" escaped for 
   const post = lines(unit).find((x) => x.startsWith('ExecStartPost=+'));
   expect(post).toContain('systemctl try-restart rs-gamelink.service');
   expect(post).toContain('data/revision-restart');
+  expect(post).toContain('[ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ]');
   expect(post).toContain('[ ! -L "$$f" ]');
   expect(post).not.toMatch(/[^$]\$f/);
   const l = lines(unit);
-  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible'])
+  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible', 'InaccessiblePaths=-/opt/rs-chrome'])
     expect(l).toContain(want);
 });
 
-test('gamelink, split bot, alert, and rsbox-egress units enforce split-mode boundaries and hardening', () => {
+test('gamelink, split bot, alert, backup, and egress units enforce split-mode boundaries and hardening', () => {
   const gamelink = read('../../deploy/systemd/rs-gamelink.service');
   const glLines = lines(gamelink);
   expect(gamelink).not.toContain('/opt/rs-discord-bot/server.env');
-  expect(glLines.find(x => x.startsWith('ExecStart='))).toContain('set -ea;');
+  expect(gamelink).not.toContain('set -ea');
+  for (const want of [
+    'After=network-online.target rsgame-egress.service',
+    'UMask=0077',
+    'ReadWritePaths=-/home/rsgame/.cache',
+    'EnvironmentFile=/etc/rs-gamelink/account.env',
+    'EnvironmentFile=-/etc/rs-gamelink/gamelink.env',
+    'ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts',
+  ])
+    expect(glLines).toContain(want);
 
   const splitLines = lines(split);
   expect(splitLines).toContain('Conflicts=rs-discord-bot-single.service');
-  expect(splitLines.find(x => x.startsWith('ExecStart='))).toContain('set -ea;');
+  expect(split).not.toContain('set -ea');
+  expect(splitLines).toContain('EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env');
+  expect(splitLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts');
 
   const alertLines = lines(read('../../deploy/systemd/rs-alert@.service'));
-  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible'])
+  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible', 'InaccessiblePaths=-/opt/rs-chrome'])
     expect(alertLines).toContain(want);
 
   const egressLines = lines(read('../../deploy/systemd/rsbox-egress.service'));
-  expect(egressLines.find(x => x.startsWith('Before='))).toContain('rs-discord-bot-single.service');
+  expect(egressLines.find((x) => x.startsWith('Before='))).toContain('rs-discord-bot-single.service');
+  expect(egressLines.some((x) => x.startsWith('ExecStop='))).toBe(false);
+  expect(egressLines).toContain('OnFailure=rs-alert@%n.service');
+
+  const gameEgressLines = lines(read('../../deploy/systemd/rsgame-egress.service'));
+  expect(gameEgressLines).toContain('OnFailure=rs-alert@%n.service');
+
+  const backupLines = lines(read('../../deploy/systemd/rs-backup.service'));
+  for (const want of [
+    'OnFailure=rs-alert@%n.service',
+    'TimeoutStartSec=600',
+    'PrivateNetwork=yes',
+    'PrivateDevices=yes',
+    'ProtectKernelTunables=yes',
+    'ProtectKernelModules=yes',
+    'ProtectControlGroups=yes',
+    'LockPersonality=yes',
+  ])
+    expect(backupLines).toContain(want);
 });
 
 // Not the bash.exe of System32: that one starts WSL.

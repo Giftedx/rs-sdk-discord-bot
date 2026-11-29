@@ -34,8 +34,10 @@ export function parseCpuTicks(stat: string): number {
 }
 
 // Field 22 (starttime) tells a reused PID from the process that had it before.
-function parseStartTime(stat: string): number {
-  return Number(statFields(stat)[22 - 3]);
+export function parseStartTime(stat: string): number {
+  const start = Number(statFields(stat)[22 - 3]);
+  if (!Number.isFinite(start)) throw new Error('stat has no starttime');
+  return start;
 }
 
 export function parseChildPids(childrenFile: string): number[] {
@@ -43,7 +45,8 @@ export function parseChildPids(childrenFile: string): number[] {
 }
 
 export function parseMeminfoKb(meminfo: string, key: string): number {
-  const m = new RegExp(`^${key}:\\s+(\\d+)\\s+kB`, 'm').exec(meminfo);
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(`^${escaped}:\\s+(\\d+)\\s+kB`, 'm').exec(meminfo);
   if (!m) throw new Error(`meminfo has no ${key} line`);
   return Number(m[1]);
 }
@@ -101,7 +104,9 @@ function readCpu(pids: number[]): Map<number, CpuReading> {
   for (const pid of pids) {
     const stat = readProcFile(`/proc/${pid}/stat`);
     if (stat === '') continue;  // the process ended
-    out.set(pid, { ticks: parseCpuTicks(stat), start: parseStartTime(stat) });
+    try {
+      out.set(pid, { ticks: parseCpuTicks(stat), start: parseStartTime(stat) });
+    } catch { /* malformed or truncated stat */ }
   }
   return out;
 }
@@ -113,14 +118,23 @@ function trees(rootPids: number[]): number[] {
 export interface ProcInfo { pid: number; argv0: string; startTicks: number; }
 
 const dirOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
+const baseOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const SHARED_BIN_DIRS = new Set(['/bin/', '/usr/bin/', '/usr/local/bin/', '/sbin/', '/usr/sbin/']);
+const isSharedCompanionBase = (base: string, browserBase: string): boolean =>
+  base.includes('crashpad')
+  || (browserBase !== '' && base.startsWith(browserBase))
+  || (browserBase.includes('chrom') && base.startsWith('chrom'));
 
 // Chromium starts chrome_crashpad_handler with a double fork, so it leaves the
 // browser tree. A companion runs a program from the browser's directory, is not
 // in the tree, and started no earlier than the browser and at most maxGapTicks later.
 export function findCompanions(browser: ProcInfo, all: ProcInfo[], tree: ReadonlySet<number>, maxGapTicks: number): number[] {
   const dir = dirOf(browser.argv0);
+  const browserBase = baseOf(browser.argv0);
+  const shared = SHARED_BIN_DIRS.has(dir);
   return all
     .filter(p => !tree.has(p.pid) && dir !== '' && dirOf(p.argv0) === dir
+      && (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase))
       && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks)
     .map(p => p.pid);
 }
@@ -130,9 +144,11 @@ export function findCompanions(browser: ProcInfo, all: ProcInfo[], tree: Readonl
 export function readProcInfo(pid: number): ProcInfo | null {
   const stat = readProcFile(`/proc/${pid}/stat`);
   if (stat === '') return null;
+  let startTicks: number;
+  try { startTicks = parseStartTime(stat); } catch { return null; }
   let argv0 = '';
   try { argv0 = readlinkSync(`/proc/${pid}/exe`); } catch { /* another user's process, or it ended */ }
-  return { pid, argv0, startTicks: parseStartTime(stat) };
+  return { pid, argv0, startTicks };
 }
 
 // The companions of a running browser process, found from all processes in /proc.
@@ -153,8 +169,10 @@ export function readTreesPss(rootPids: number[]): { pssMb: number; processes: nu
   for (const pid of trees(rootPids)) {
     const text = readProcFile(`/proc/${pid}/smaps_rollup`);
     if (text === '') continue;
-    kb += parsePssKb(text);
-    processes++;
+    try {
+      kb += parsePssKb(text);
+      processes++;
+    } catch { /* process ended or smaps_rollup unreadable */ }
   }
   return { pssMb: kb / 1024, processes };
 }
@@ -189,13 +207,17 @@ export async function sampleTrees(rootPids: number[], windowMs: number): Promise
   for (const pid of endPids) {
     const text = readProcFile(`/proc/${pid}/smaps_rollup`);
     if (text === '') { pssUnreadable++; continue; }
-    pssKb += parsePssKb(text);
-    processes++;
+    try {
+      pssKb += parsePssKb(text);
+      processes++;
+    } catch {
+      pssUnreadable++;
+    }
   }
 
   return {
     pssMb: pssKb / 1024,
-    cpuPercentOfOneCore: (deltaTicks / hz) / (elapsedMs / 1000) * 100,
+    cpuPercentOfOneCore: elapsedMs > 0 ? (deltaTicks / hz) / (elapsedMs / 1000) * 100 : 0,
     processes,
     cpuProcesses,
     processesAtStart: before.size,

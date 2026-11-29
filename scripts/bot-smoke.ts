@@ -44,6 +44,8 @@ let cards: CardTab | null = null;
 let tab: GameTab | null = null;
 let sup: Supervisor | null = null;
 let proxy: ProxyHandle | null = null;
+let db: ReturnType<typeof openDb> | null = null;
+let frames: ReturnType<typeof createFrameStore> | null = null;
 let exitCode = 1;
 
 const CHOP = `await bot.skipTutorial();
@@ -94,11 +96,11 @@ try {
   ];
   const store = createStore(dataDir);
   checks.seedScripts = seedStore(store, join(ROOT, 'seed')).length === 7 && store.listScripts().length === 7;
-  const db = openDb(join(dataDir, 'bot.sqlite'));
+  db = openDb(join(dataDir, 'bot.sqlite'));
   const budget = createBudget(db, 1, { context: () => ({ guild: 'smoke', instructionId: 1 }) });
-  const frames = createFrameStore({ source: t, log, intervalMs: 2_000 });
+  frames = createFrameStore({ source: t, log, intervalMs: 2_000 });
   frames.start();
-  await waitUntil('a stored frame', () => frames.latest() !== null, 30_000);
+  await waitUntil('a stored frame', () => frames!.latest() !== null, 30_000);
   db.addSnapshot('smoke', compactState(lastState));
   const toolResults: string[] = [];
   const deps: AgentDeps = {
@@ -112,7 +114,7 @@ try {
     runJob: (code, ms, signal) => runner.run(code, ms, signal),
     store, knowledge: [], apiReference: '',
     gameState: () => (lastState ? formatWorldState(lastState, Date.now() - lastAt, { brief: true }) : 'none'),
-    frame: async () => frames.latest()?.png ?? null,
+    frame: async () => frames!.latest()?.png ?? null,
     spend: budget,
     maxTurns: 10, maxInstructionUsd: 1, onProgress: line => log(`progress: ${line}`),
   };
@@ -125,6 +127,7 @@ try {
   checks.spendRows = (db.raw.query('SELECT COUNT(*) AS n FROM spend WHERE guild = ?').get('smoke') as { n: number }).n === result.turns;
   checks.snapshot = db.latestSnapshot('smoke') !== null;
   db.close();
+  db = null;
   cards = await openCardTab(browser, { iconHost: new URL(config.botPageUrl).origin });
   const receipt = await cards.draw('instruction_receipt', { instruction: 'chop a tree', summary: result.summary, turns: result.turns, costUsd: result.usd });
   writeFileSync(join(RAW, 'bot-smoke-receipt.png'), receipt);
@@ -139,11 +142,32 @@ try {
   checks.flagOnlyDuringJobs = JSON.stringify(flags) === JSON.stringify([true, false, true, false]);
   checks.supervisorInGame = s.status() === 'in_game';
 
-  // Between jobs the flag is off: a job-less child must get "blocked by policy".
-  const blocked = await runner.run('const r = await sdk.sendWalk(3222, 3218); return JSON.stringify(r);', 30_000);
+  // Inside a job the flag is on: an action is allowed.
+  const allowed = await runner.run('const r = await sdk.sendWalk(3222, 3218); return JSON.stringify(r);', 30_000);
   checks.flagRestoredAfterJob = flags.at(-1) === false;
-  checks.walkInsideJobAllowed = !/blocked by policy/.test(blocked.output);
-  log(`walk job output tail: ${blocked.output.slice(-300).replace(/\n/g, ' | ')}`);
+  checks.walkInsideJobAllowed = !/blocked by policy/.test(allowed.output);
+  log(`walk job output tail: ${allowed.output.slice(-300).replace(/\n/g, ' | ')}`);
+
+  // Between jobs the flag is off: a direct action while no job runs must get "blocked by policy".
+  checks.blockedWhenNoJob = await new Promise<boolean>(resolve => {
+    const ws = new WebSocket(`ws://127.0.0.1:${p.port}`);
+    const timer = setTimeout(() => { try { ws.close(); } catch {} resolve(false); }, 5_000);
+    ws.addEventListener('open', () => {
+      ws.send(JSON.stringify({ type: 'sdk_connect', username: config.account.name, password: bootToken, mode: 'control', clientId: 'smoke-probe' }));
+    });
+    ws.addEventListener('message', ev => {
+      let msg: { type?: string; actionId?: number; result?: { success?: boolean; message?: string } };
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (msg.type === 'sdk_connected') {
+        ws.send(JSON.stringify({ type: 'sdk_action', actionId: 999, action: { type: 'walkTo', x: 3222, z: 3218, running: true } }));
+      } else if (msg.type === 'sdk_action_result' && msg.actionId === 999) {
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        resolve(msg.result?.success === false && /^blocked by policy/.test(msg.result.message ?? ''));
+      }
+    });
+    ws.addEventListener('error', () => { clearTimeout(timer); resolve(false); });
+  });
 
   // With a box user, a job must not read a file that only the bot user can read.
   if (process.env.BOX_USER) {
@@ -163,6 +187,8 @@ try {
   log(`failed: ${err instanceof Error ? err.message : String(err)}`);
   console.log(JSON.stringify({ checks, error: true }));
 } finally {
+  frames?.stop();
+  try { db?.close(); } catch { /* already closed */ }
   sup?.stop();
   await proxy?.stop().catch(() => {});
   await cards?.close().catch(() => {});

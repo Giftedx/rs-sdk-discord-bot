@@ -6,15 +6,16 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Client, Events, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createKnowledgePack } from '../agent/store';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { reactionInput } from '../discord/adapters';
+import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { discordClientOptions } from './client-options';
 import { loadBotConfig } from './config';
 import { startGuild, type Guild } from './guild';
@@ -43,16 +44,37 @@ const gamelinkToken = (() => {
     process.exit(2);
   }
 })();
+const straySplitPasswords = (() => {
+  if (!cfg.gamelink) return { names: [] as string[], values: [] as string[] };
+  const names: string[] = [];
+  const values: string[] = [];
+  if (process.env.RS_PASSWORD) { names.push('RS_PASSWORD'); values.push(process.env.RS_PASSWORD); }
+  if (process.env.GUILDS_FILE) {
+    try {
+      const p = isAbsolute(process.env.GUILDS_FILE) ? process.env.GUILDS_FILE : resolve(ROOT, process.env.GUILDS_FILE);
+      const list = JSON.parse(readFileSync(p, 'utf8'));
+      if (Array.isArray(list)) {
+        for (const e of list) {
+          const envName = typeof (e as { passwordEnv?: unknown })?.passwordEnv === 'string' ? (e as { passwordEnv: string }).passwordEnv : '';
+          const val = envName ? process.env[envName] : undefined;
+          if (val) { names.push(envName); values.push(val); }
+        }
+      }
+    } catch { /* already validated by loadBotConfig */ }
+  }
+  return { names: [...new Set(names)], values };
+})();
 const secrets = [
-  ...cfg.guilds.map(g => g.game.account.password), cfg.discordToken, gamelinkToken,
+  ...cfg.guilds.map(g => g.game.account.password), ...straySplitPasswords.values, cfg.discordToken, gamelinkToken,
   process.env.ANTHROPIC_API_KEY ?? '', process.env.ANTHROPIC_AUTH_TOKEN ?? '',
 ].filter(s => s.length >= 4);
 const accounts = cfg.guilds.map(g => g.game.account.name);
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The account name is half of the game login: it never goes to Discord.
-const clean = (text: string) => sanitizeForDiscord(redactNames(text, accounts, 'my character'), secrets);
+const clean = (text: string) => sanitizeDiscordText(text, secrets, accounts, 'my character', undefined, true);
 const log = (line: string) => {
-  let out = clean(`[bot ${new Date().toISOString()}] ${line}`);
-  for (const a of accounts) if (a.length >= 4) out = out.split(a).join('<account>');
+  let out = sanitizeDiscordText(`[bot ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
+  for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
   console.error(out);
 };
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -114,7 +136,9 @@ process.on('unhandledRejection', err => { log(`unhandled rejection: ${errText(er
 try {
   log(`${cfg.guilds.length} guild(s), model ${cfg.model}, effort ${cfg.effort}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}${cfg.escalationModel ? `, escalation ${cfg.escalationModel}` : ''}`);
   if (cfg.gamelink) {
-    if (process.env.RS_PASSWORD) log('WARNING: split mode, but RS_PASSWORD is in the environment of the bot. Do not load secrets/account.env in the bot.');
+    if (straySplitPasswords.names.length > 0) {
+      log(`WARNING: split mode, but ${straySplitPasswords.names.join(', ')} set in the environment of the bot. Do not load game passwords in the bot.`);
+    }
     log(`game parts in the gamelink process at ${cfg.gamelink.socketPath}`);
     // Gamelink can still be starting (a restart, a reboot). Wait up to 2 min for its socket,
     // so that systemd's start limit does not stop the bot. A refused token or a wrong account
@@ -176,6 +200,11 @@ ticker = setInterval(() => {
       if (n > 0) log(`pruned ${n} old snapshot(s)`);
       const e = db.pruneEvents(Date.now() - EVENT_KEEP_MS);
       if (e > 0) log(`pruned ${e} old event(s)`);
+      const before90d = Date.now() - 90 * 24 * 3_600_000;
+      const ins = db.pruneOldInstructions(before90d);
+      if (ins > 0) log(`pruned ${ins} old instruction(s)`);
+      const sp = db.pruneOldSpend(before90d);
+      if (sp > 0) log(`pruned ${sp} old spend row(s)`);
       Bun.gc(false);
     } catch (err) {
       log(`prune failed: ${errText(err)}`);
@@ -206,6 +235,13 @@ function attachHandlers(client: Client) {
       }
       return;
     }
+    const stripped = stripMentions(message.content, [client.user.id, botRoleId]);
+    if (stripped === '') {
+      if (direct) {
+        await message.reply({ content: 'Give me an instruction.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      }
+      return;
+    }
     const botId = client.user.id;
     const loadHistory = async () => {
       const before = await message.channel.messages.fetch({ limit: HISTORY_LINES, before: message.id }).catch(() => null);
@@ -213,7 +249,7 @@ function attachHandlers(client: Client) {
         ? [...before.values()].reverse().map(m => ({ author: m.member?.displayName ?? m.author.username, isBot: m.author.id === botId, text: m.content }))
         : [];
     };
-    await g.onMessage(message, stripMentions(message.content), direct, loadHistory, client.user.username)
+    await g.onMessage(message, stripped, direct, loadHistory, client.user.username)
       .catch(err => log(`[${g.name}] message failed: ${errText(err)}`));
   });
 
@@ -221,7 +257,8 @@ function attachHandlers(client: Client) {
   client.on(Events.MessageReactionAdd, async (reaction, user) => {
     const g = byChannel.get(reaction.message.channelId);
     if (!g) return;
-    const input = await reactionInput(reaction, user);
+    const input = await reactionInput(reaction, user, (messageId, emoji) =>
+      isThumbsUp(emoji) && db.waitingByMessage(g.name, messageId) !== null);
     if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));
   });
 

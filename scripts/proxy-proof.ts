@@ -13,11 +13,12 @@
 // sdk_action_result from the gateway (a refusal of the proxy itself does not count).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readTail } from '../src/box/job-runner';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
 import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import type { Browser } from 'puppeteer';
-import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, startCountingRelay, waitUntil, type CountingRelay } from './run-helpers';
+import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, sleep, startCountingRelay, waitUntil, type CountingRelay } from './run-helpers';
 
 const IN_GAME_TIMEOUT_MS = 120_000;
 const UPSTREAM_TIMEOUT_MS = 30_000;
@@ -49,6 +50,35 @@ let relay: CountingRelay | null = null;
 let child: ReturnType<typeof Bun.spawn> | null = null;
 let upstreamPoll: ReturnType<typeof setInterval> | null = null;
 let exitCode = 1;
+let cleanupPromise: Promise<void> | null = null;
+
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    if (upstreamPoll) clearInterval(upstreamPoll);
+    if (child && child.exitCode === null) {
+      child.kill('SIGTERM');
+      const killTimer = setTimeout(() => child?.kill('SIGKILL'), 2_000);
+      await child.exited.catch(() => {});
+      clearTimeout(killTimer);
+    }
+    await relay?.stop().catch(() => {});
+    await proxy?.stop().catch(() => {});
+    await tab?.close().catch(() => {});
+    if (browser) {
+      const proc = browser.process();
+      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
+      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    }
+  })();
+  return cleanupPromise;
+}
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    log(`${sig}: stopping`);
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 try {
   log(`mode ${mode}, account ${account}, gateway ${config.gatewayUrl}, bot page ${config.botPageUrl}`);
@@ -97,7 +127,11 @@ try {
     stderr: 'pipe',
   });
   const c = child;
-  const outputs = Promise.all([new Response(c.stdout as ReadableStream).text(), new Response(c.stderr as ReadableStream).text()]);
+  const pipeAc = new AbortController();
+  const outputs = Promise.all([
+    readTail(c.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 })),
+    readTail(c.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 })),
+  ]);
   let childTimer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>(r => { childTimer = setTimeout(() => r('timeout'), CHILD_TIMEOUT_MS); });
   const first = await Promise.race([c.exited, timedOut]);
@@ -110,7 +144,11 @@ try {
     clearTimeout(killTimer);
   }
   const childExitCode = c.exitCode ?? -1;
-  const [rawOut, rawErr] = await outputs;
+  const pipeTimer = setTimeout(() => pipeAc.abort(), 5_000);
+  const [outTail, errTail] = await outputs;
+  clearTimeout(pipeTimer);
+  const rawOut = outTail.text;
+  const rawErr = errTail.text;
   const childSawState = rawOut.includes(STATE_MARKER);
   // All child output that leaves this process goes through redact() first.
   const out = redact(rawOut);
@@ -144,11 +182,6 @@ try {
   log(`failed: ${redact(error instanceof Error ? error.message : String(error))}`);
   exitCode = 1;
 } finally {
-  if (upstreamPoll) clearInterval(upstreamPoll);
-  if (child && child.exitCode === null) { child.kill('SIGKILL'); await child.exited; }
-  await relay?.stop().catch(() => {});
-  await proxy?.stop().catch(() => {});
-  await tab?.close().catch(() => {});
-  await browser?.close().catch(() => {});
+  await cleanup();
 }
 process.exit(exitCode);

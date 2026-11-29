@@ -27,6 +27,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 STATE_FILE="${STATE_FILE:-$APP_DIR/data/revision.txt}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
+ACCOUNT_ENV_FILE="${ACCOUNT_ENV_FILE:-$APP_DIR/secrets/account.env}"
 FLAG_FILE="${FLAG_FILE:-$APP_DIR/data/revision-changed}"
 RESTART_FILE="${RESTART_FILE:-$APP_DIR/data/revision-restart}"
 
@@ -35,20 +36,30 @@ die() { echo "rs-revision-check: $*" >&2; exit 1; }
 
 # Read one NAME=value line from the env file without running the file.
 read_env() {
-  local name="$1" line value
-  [ -r "$ENV_FILE" ] || return 0
-  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$name=" "$ENV_FILE" | tail -n 1 || true)"
+  local name="$1" file="${2:-$ENV_FILE}" line value
+  [ -r "$file" ] || return 0
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$name=" "$file" | tail -n 1 || true)"
   [ -n "$line" ] || return 0
   value="${line#*=}"
   value="${value%$'\r'}"
-  value="${value#\"}"; value="${value%\"}"
-  value="${value#\'}"; value="${value%\'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    [[ "$value" == \#* ]] && value=""
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
   printf '%s' "$value"
 }
 
-url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL)}"
+url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL "$ENV_FILE")}"
+[ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$ACCOUNT_ENV_FILE")"
 if [ -z "$url" ]; then
-  host="${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST)}"
+  host="${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST "$ENV_FILE")}"
+  [ -n "$host" ] || host="$(read_env RS_SERVER_HOST "$ACCOUNT_ENV_FILE")"
   # Same default as src/shared/config.ts: the rs-sdk demo world.
   url="https://${host:-rs-sdk.maxbittker.com}/bot"
 fi

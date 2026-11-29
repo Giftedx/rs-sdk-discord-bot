@@ -1,5 +1,5 @@
 // Walk to the nearest known bank and deposit every item except tools (edit KEEP)
-const KEEP = /(axe|pickaxe|small fishing net|tinderbox|hammer|knife)$/i;
+const KEEP = /^((bronze|iron|steel|black|mithril|adamant|rune|dragon) (axe|pickaxe)|small fishing net|tinderbox|hammer|knife)$/i;
 const MAX_MS = 5 * 60_000;
 const MAX_DEPOSITS = 28;
 // Al Kharid is behind a toll gate: use it only from inside Al Kharid (x >= 3267, z < 3230).
@@ -16,17 +16,19 @@ const w = await bot.walkTo(bank.x, bank.z);
 if (!w.success) console.log(`walk: ${w.message}`);
 const open = await bot.openBank();
 if (!open.success) return `could not open the ${bank.name} bank: ${open.message}`;
-const done: string[] = [];
+const attempted = new Set<number>();
+let deposited = 0;
 for (let i = 0; i < MAX_DEPOSITS && Date.now() < deadline; i++) {
-  const item = sdk.getInventory().find(it => !KEEP.test(it.name) && !done.includes(it.name));
+  const item = sdk.getInventory().find(it => !KEEP.test(it.name) && !attempted.has(it.id));
   if (!item) break;
-  const r = await bot.depositItem(item.name, -1);
+  attempted.add(item.id);
+  const r = await bot.depositItem(item, -1);
   if (!r.success) {
     console.log(`deposit ${item.name}: ${r.message}`);
     if (!sdk.getState()?.player) break;
     continue;
   }
-  done.push(item.name);
+  deposited++;
 }
 await bot.closeBank();
-return `${bank.name} bank: deposited ${done.length} kinds of item; ${sdk.getInventory().length} slots still used`;
+return `${bank.name} bank: deposited ${deposited} kinds of item; ${sdk.getInventory().length} slots still used`;

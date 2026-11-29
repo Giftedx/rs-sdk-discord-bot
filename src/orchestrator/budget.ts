@@ -118,6 +118,9 @@ export interface SpendContext { guild: string | null; instructionId: number | nu
  * counted over the spend rows of that guild. The global cap over all guilds still holds.
  * `capUsd` and `spentUsd()` are then the values of the guild.
  */
+const safeTokens = (n: number | null | undefined): number =>
+  typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+
 export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   resetDay?: number;
   now?: () => Date;
@@ -141,10 +144,10 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
         guild: override?.guild !== undefined ? override.guild : (c.guild ?? guild),
         instructionId: override?.instructionId !== undefined ? override.instructionId : c.instructionId,
         model,
-        inputTokens: usage.input_tokens,
-        outputTokens: usage.output_tokens,
-        cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-        cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+        inputTokens: safeTokens(usage.input_tokens),
+        outputTokens: safeTokens(usage.output_tokens),
+        cacheReadTokens: safeTokens(usage.cache_read_input_tokens),
+        cacheWriteTokens: safeTokens(usage.cache_creation_input_tokens),
         usd,
         time: now().getTime(),
       });

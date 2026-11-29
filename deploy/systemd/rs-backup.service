@@ -5,10 +5,18 @@
 # how to install the copy. Install it again after each change to the script.
 [Unit]
 Description=Backup of rs-discord-bot secrets and data
+OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=600
 ExecStart=/usr/local/sbin/rs-server-backup
 Nice=10
 IOSchedulingClass=idle
 PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes

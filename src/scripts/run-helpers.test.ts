@@ -74,7 +74,11 @@ test('the box child environment holds the boot token and never the game password
   expect(env.PASSWORD).toBe('boot-token-value');
   expect(env.GATEWAY_URL).toBe('ws://127.0.0.1:7790');
   expect(Object.keys(env).sort()).toEqual(
-    ['AUTO_LAUNCH_BROWSER', 'BOT_USERNAME', 'GATEWAY_URL', 'HOME', 'PASSWORD', 'PATH', 'SHOW_CHAT', 'TELEMETRY'],
+    [
+      'AUTO_LAUNCH_BROWSER', 'BOT_USERNAME', 'GATEWAY_URL', 'HOME', 'PASSWORD', 'PATH', 'SHOW_CHAT',
+      ...(process.platform === 'win32' && process.env.SYSTEMROOT ? ['SYSTEMROOT'] : []),
+      'TELEMETRY',
+    ].sort(),
   );
   expect(Object.values(env)).not.toContain(PASSWORD);
   expect(() => boxChildEnv({ account: 'mybot1', bootToken: PASSWORD, proxyPort: 7790, password: PASSWORD })).toThrow();

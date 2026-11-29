@@ -12,7 +12,7 @@
 # reads the new boot token), and the unit also runs alone, with no rs-gamelink unit installed.
 [Unit]
 Description=rs-sdk Discord bot
-After=network-online.target rs-gamelink.service
+After=network-online.target rs-gamelink.service rsbox-egress.service
 Wants=network-online.target rs-gamelink.service
 Conflicts=rs-discord-bot-single.service
 OnFailure=rs-alert@%n.service
@@ -24,7 +24,8 @@ StartLimitBurst=3
 Type=simple
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
-ExecStart=/bin/bash -c 'set -ea; if [ -r secrets/account.env ]; then . secrets/account.env; fi; . secrets/bot.env; if [ -r server.env ]; then . server.env; fi; set +ea; exec /home/rsbot/.bun/bin/bun --smol --no-env-file src/bot/main.ts'
+EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env
+ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts
 Restart=on-failure
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30
@@ -47,7 +48,7 @@ PrivateTmp=yes
 ProtectProc=invisible
 ProcSubset=pid
 # The "-" prefix: no error when the path does not exist (a server with no split setup).
-InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm
 # All of the file system is read-only, except the paths below (and /dev, /proc, /sys).
 # /sys stays writable for the job cgroups of Delegate=yes. /run/sudo: sudo can keep its
 # time stamps there.

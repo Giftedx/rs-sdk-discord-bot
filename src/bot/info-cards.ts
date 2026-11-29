@@ -3,6 +3,7 @@
 import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, TradeCard } from '../cards/templates';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
+import { hasVisible } from './helpers';
 
 export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
 
@@ -56,22 +57,31 @@ export interface InfoState {
 // The wear position numbers of the game (ObjType.getWearPosId) and the slot that each fills.
 const WEAR_POS: Record<number, EquipSlot> = { 0: 'head', 1: 'cape', 2: 'neck', 3: 'weapon', 4: 'body', 5: 'shield', 7: 'legs', 9: 'hands', 10: 'feet', 12: 'ring', 13: 'ammo' };
 
-const item = (it: { id: number; name: string; count: number }): CardItem => ({ id: it.id, name: it.name, count: Math.max(1, it.count) });
+const validId = (id: unknown): number | undefined =>
+  typeof id === 'number' && Number.isInteger(id) && id >= 0 && id <= 999_999 ? id : undefined;
+const clampInt = (n: unknown, min: number, max: number, fallback = min): number =>
+  typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+const item = (it: { id: number; name: string; count: number }): CardItem => {
+  const id = validId(it.id);
+  return { ...(id !== undefined ? { id } : {}), name: it.name, count: clampInt(it.count, 1, 2_147_483_647, 1) };
+};
 
 export function equipmentData(s: InfoState): EquipmentCard {
   const worn: EquipmentCard['worn'] = [];
   const used = new Set<EquipSlot>();
   for (const it of s.equipment) {
     const slot = WEAR_POS[it.slot];
-    if (!slot || used.has(slot) || !it.name) continue;
+    if (!slot || used.has(slot) || !hasVisible(it.name)) continue;
     used.add(slot);
     worn.push({ slot, ...item(it) });
   }
   const out: EquipmentCard = { worn };
-  if (s.player && s.player.combatLevel >= 3) out.combatLevel = s.player.combatLevel;
+  if (s.player && Number.isFinite(s.player.combatLevel) && s.player.combatLevel >= 3) {
+    out.combatLevel = clampInt(s.player.combatLevel, 3, 200);
+  }
   const cs = s.combatStyle;
   const style = cs?.known ? cs.styles.find(x => x.index === cs.currentStyle) : undefined;
-  if (style) out.style = `${style.type} (${style.name})`;
+  if (style && hasVisible(style.type) && hasVisible(style.name)) out.style = `${style.type} (${style.name})`;
   return out;
 }
 
@@ -79,7 +89,7 @@ export function inventoryData(s: InfoState): InventoryCard {
   const seen = new Set<number>();
   const items: InventoryCard['items'] = [];
   for (const it of s.inventory) {
-    if (it.slot < 0 || it.slot > 27 || seen.has(it.slot) || !it.name) continue;
+    if (it.slot < 0 || it.slot > 27 || seen.has(it.slot) || !hasVisible(it.name)) continue;
     seen.add(it.slot);
     items.push({ slot: it.slot, ...item(it) });
   }
@@ -87,8 +97,16 @@ export function inventoryData(s: InfoState): InventoryCard {
 }
 
 export function skillsData(s: InfoState): SkillsCard {
-  const out: SkillsCard = { skills: s.skills.filter(k => isRealSkill(k.name)).slice(0, 24).map(k => ({ name: k.name, level: Math.max(0, k.level), base: Math.max(1, k.baseLevel) })) };
-  if (s.player && s.player.combatLevel >= 3) out.combatLevel = s.player.combatLevel;
+  const out: SkillsCard = {
+    skills: s.skills.filter(k => isRealSkill(k.name)).slice(0, 24).map(k => ({
+      name: k.name,
+      level: clampInt(k.level, 0, 126, 0),
+      base: clampInt(k.baseLevel, 1, 126, 1),
+    })),
+  };
+  if (s.player && Number.isFinite(s.player.combatLevel) && s.player.combatLevel >= 3) {
+    out.combatLevel = clampInt(s.player.combatLevel, 3, 200);
+  }
   return out;
 }
 
@@ -183,24 +201,25 @@ const prayerTitle = (key: string) => key.split('_').map((w, i) => (i > 0 && (w =
 export function prayerData(s: InfoState): PrayerCard | null {
   const p = s.prayers;
   if (!p) return null;
-  const level = Math.max(1, p.prayerLevel);
+  const level = clampInt(p.prayerLevel, 1, 126, 1);
+  const active = Array.isArray(p.activePrayers) ? p.activePrayers : [];
   return {
-    points: Math.min(Math.max(0, p.prayerPoints), 255), level,
-    prayers: PRAYER_NAMES.map((key, i) => ({ name: prayerTitle(key), level: PRAYER_LEVELS[i] ?? 1, active: p.activePrayers[i] === true })),
+    points: clampInt(p.prayerPoints, 0, 255, 0), level,
+    prayers: PRAYER_NAMES.map((key, i) => ({ name: prayerTitle(key), level: PRAYER_LEVELS[i] ?? 1, active: active[i] === true })),
   };
 }
 
 const NEARBY = 8;
 const nearest = <T extends { distance: number }>(list: T[] | undefined) => [...(list ?? [])].sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
-const tiles = (d: number) => Math.min(200, Math.max(0, Math.round(d)));
+const tiles = (d: number) => clampInt(d, 0, 200, 0);
 
 export function nearbyData(s: InfoState): NearbyCard {
   return {
-    npcs: nearest(s.nearbyNpcs).filter(n => n.name).map(n => ({
-      name: n.name, level: Math.max(0, n.combatLevel), distance: tiles(n.distance),
-      ...(n.healthPercent === null || n.healthPercent === undefined ? {} : { hpPct: Math.min(100, Math.max(0, Math.round(n.healthPercent))) }),
+    npcs: nearest(s.nearbyNpcs?.filter(n => hasVisible(n.name))).map(n => ({
+      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), distance: tiles(n.distance),
+      ...(n.healthPercent === null || n.healthPercent === undefined || !Number.isFinite(n.healthPercent) ? {} : { hpPct: clampInt(n.healthPercent, 0, 100, 0) }),
     })),
-    players: nearest(s.nearbyPlayers).filter(p => p.name).map(p => ({ name: p.name, level: Math.max(0, p.combatLevel), distance: tiles(p.distance) })),
-    items: nearest(s.groundItems).filter(it => it.name).map(it => ({ ...item(it), distance: tiles(it.distance) })),
+    players: nearest(s.nearbyPlayers?.filter(p => hasVisible(p.name))).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), distance: tiles(p.distance) })),
+    items: nearest(s.groundItems?.filter(it => hasVisible(it.name))).map(it => ({ ...item(it), distance: tiles(it.distance) })),
   };
 }

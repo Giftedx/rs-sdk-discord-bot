@@ -50,4 +50,23 @@ describe('xpChartData', () => {
     expect(d.series[0]!.values.reduce((a, b) => a + b, 0)).toBe(250);
     expect(validateCardData('xp_chart', d)).toEqual(d);
   });
+
+  test('rejects invalid now/start dates and filters invalid sample times or xp values', () => {
+    expect(xpChartData([s(1, 0, 0), s(0, 100, 0)], Number.NaN)).toBeNull();
+    expect(xpChartData([s(1, 0, 0), s(0, 100, 0)], 1e20)).toBeNull();
+    // Only 1 finite-time sample remains after filtering NaN time -> null.
+    expect(xpChartData([
+      { time: Number.NaN, skills: { Attack: { level: 1, xp: 0 } } },
+      { time: NOW, skills: { Attack: { level: 1, xp: 100 } } },
+    ], NOW)).toBeNull();
+    // Ignores negative / non-finite xp, rounds fractional gains, and clamps to 200_000_000.
+    const d = xpChartData([
+      { time: NOW - 2 * H, skills: { Attack: { level: 1, xp: 10 }, Woodcutting: { level: 1, xp: -5 }, Mining: { level: 1, xp: Number.POSITIVE_INFINITY } } },
+      { time: NOW - H, skills: { Attack: { level: 1, xp: 20.6 }, Woodcutting: { level: 1, xp: 50 } } },
+      { time: NOW, skills: { Attack: { level: 99, xp: 300_000_000 } } },
+    ], NOW)!;
+    expect(d).not.toBeNull();
+    expect(d.series[0]!.values.every(v => Number.isInteger(v) && v >= 0 && v <= 200_000_000)).toBe(true);
+    expect(validateCardData('xp_chart', d)).toEqual(d);
+  });
 });

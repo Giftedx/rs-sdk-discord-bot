@@ -1,6 +1,6 @@
 // Seed scripts: saved scripts that ship with the bot (seed/*.ts, store format: the first line
 // is "// description", the rest is the body of an async function with bot and sdk).
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { formatScriptDescription, SCRIPT_NAME } from '../agent/store';
 
@@ -20,8 +20,10 @@ export function parseSeed(name: string, text: string): SeedScript {
 
 export function readSeeds(seedDir: string): SeedScript[] {
   if (!existsSync(seedDir)) return [];
-  return readdirSync(seedDir).filter(f => f.endsWith('.ts')).sort()
-    .map(f => basename(f, '.ts'))
+  return readdirSync(seedDir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.endsWith('.ts'))
+    .map(e => basename(e.name, '.ts'))
+    .sort()
     .filter(name => SCRIPT_NAME.test(name))
     .map(name => parseSeed(name, readFileSync(join(seedDir, `${name}.ts`), 'utf8').replace(/\r\n/g, '\n')));
 }
@@ -71,6 +73,16 @@ export function fileSeedRecord(path: string): SeedRecord {
   } catch { /* first run */ }
   return {
     get: name => (Object.hasOwn(data, name) ? data[name] : undefined),
-    set(name, hash) { data[name] = hash; writeFileSync(path, JSON.stringify(data, null, 1)); },
+    set(name, hash) {
+      data[name] = hash;
+      const tmp = `${path}.tmp`;
+      try {
+        writeFileSync(tmp, JSON.stringify(data, null, 1));
+        renameSync(tmp, path);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
+    },
   };
 }

@@ -28,15 +28,20 @@ stop_stack() {
   [ -f "$PIDS" ] || { echo "dev stack not running (no $PIDS)"; return 0; }
   local name pid
   while read -r name pid; do
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
     kill -TERM -- "-$pid" 2>/dev/null && echo "stopping $name (pgid $pid)" || true
   done <"$PIDS"
   for _ in $(seq 1 20); do
     local alive=0
-    while read -r name pid; do kill -0 -- "-$pid" 2>/dev/null && alive=1; done <"$PIDS"
+    while read -r name pid; do
+      [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
+      kill -0 -- "-$pid" 2>/dev/null && alive=1
+    done <"$PIDS"
     [ "$alive" = 0 ] && break
     sleep 0.5
   done
   while read -r name pid; do
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
     kill -KILL -- "-$pid" 2>/dev/null && echo "killed $name (pgid $pid)" || true
   done <"$PIDS"
   rm -f "$PIDS"
@@ -46,7 +51,8 @@ stop_stack() {
 part_died() {
   local name pid
   while read -r name pid; do
-    if ! kill -0 -- "-$pid" 2>/dev/null; then echo "$name"; return 0; fi
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || { echo "$name"; return 0; }
+    if ! kill -0 "$pid" 2>/dev/null; then echo "$name"; return 0; fi
   done <"$PIDS"
   return 1
 }
@@ -90,6 +96,8 @@ case "${1:-start}" in
       exit 1
     fi
     command -v bun >/dev/null || { echo "bun not found on PATH" >&2; exit 1; }
+    command -v curl >/dev/null || { echo "curl not found on PATH" >&2; exit 1; }
+    command -v setsid >/dev/null || { echo "setsid not found on PATH" >&2; exit 1; }
     : >"$PIDS"
     trap 'echo "interrupted" >&2; stop_stack; exit 130' INT TERM
     # rs-sdk modifies the game content, so the first cache pack fails the upstream

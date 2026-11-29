@@ -126,9 +126,19 @@ test('killAll writes cgroup.kill when it exists', () => {
 test('killAll without cgroup.kill signals each process', () => {
   fakeTree();
   const killed: number[] = [];
-  const r = prepareJobCgroup({ root, selfCgroupFile, kill: pid => { killed.push(pid); if (pid === 8) throw new Error('ESRCH'); } });
+  let procsPath = '';
+  const r = prepareJobCgroup({
+    root, selfCgroupFile,
+    kill: pid => {
+      killed.push(pid);
+      const left = readFileSync(procsPath, 'utf8').split(/\s+/).filter(Boolean).map(Number).filter(p => p !== pid);
+      writeFileSync(procsPath, left.join('\n'));
+      if (pid === 8) throw new Error('ESRCH');
+    },
+  });
   if (!r.ok) throw new Error(r.reason);
-  writeFileSync(join(r.value.path, 'cgroup.procs'), '7\n8\n9\n');
+  procsPath = join(r.value.path, 'cgroup.procs');
+  writeFileSync(procsPath, '7\n8\n9\n');
   expect(r.value.killAll()).toEqual({ ok: true });
   expect(killed).toEqual([7, 8, 9]);
 });
@@ -157,9 +167,36 @@ test('treats /main without a parent subtree as root cgroup and surfaces non-ESRC
   expect(rootAttempt.ok).toBe(false);
 
   fakeTree();
-  const r = prepareJobCgroup({ root, selfCgroupFile, kill: () => { throw new Error('EPERM'); } });
+  const killed: number[] = [];
+  const r = prepareJobCgroup({
+    root, selfCgroupFile,
+    kill: pid => {
+      killed.push(pid);
+      if (pid === 42) throw new Error('EPERM');
+    },
+  });
   if (!r.ok) throw new Error(r.reason);
-  writeFileSync(join(r.value.path, 'cgroup.procs'), '42\n');
+  writeFileSync(join(r.value.path, 'cgroup.procs'), '42\n43\n');
   const kr = r.value.killAll();
   expect(kr.ok).toBe(false);
+  expect(killed).toEqual([42, 43]);
+});
+
+test('setLimits applies remaining limits when memory.swap.max fails, and killAll fails if pids remain', () => {
+  fakeTree();
+  const r = prepareJobCgroup({ root, selfCgroupFile, kill: () => {} });
+  if (!r.ok) throw new Error(r.reason);
+  const jobs = r.value;
+  mkdirSync(join(jobs.path, 'memory.swap.max'));
+  const res = jobs.setLimits({ memoryBytes: 1024, pids: 64, cpu: { quotaUs: 25_000, periodUs: 100_000 } });
+  expect(res.ok).toBe(false);
+  if (!res.ok) expect(res.reason).toContain('memory.swap.max');
+  expect(readFileSync(join(jobs.path, 'memory.max'), 'utf8')).toBe('1024');
+  expect(readFileSync(join(jobs.path, 'pids.max'), 'utf8')).toBe('64');
+  expect(readFileSync(join(jobs.path, 'cpu.max'), 'utf8')).toBe('25000 100000');
+
+  writeFileSync(join(jobs.path, 'cgroup.procs'), '99\n');
+  const kr = jobs.killAll();
+  expect(kr.ok).toBe(false);
+  if (!kr.ok) expect(kr.reason).toContain('99');
 });

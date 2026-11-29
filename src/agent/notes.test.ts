@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createKnowledgePack, createStore, createWikiIndex, DEFAULT_PERSONALITY, loadWikiBodies, MAX_DIARY_LINES, searchKnowledge, StoreError, wikiBodyText, wikiHeadingText } from './store';
+import { createKnowledgePack, createStore, createWikiIndex, DEFAULT_PERSONALITY, formatScriptDescription, loadWikiBodies, MAX_DIARY_LINES, searchKnowledge, StoreError, wikiBodyText, wikiHeadingText } from './store';
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 
@@ -199,5 +199,37 @@ describe('wiki body index', () => {
     expect(await loadWikiBodies(idx, [{ source: 'wiki/items/a.md', file: '/a' }, { source: 'wiki/items/b.md', file: '/b' }],
       async f => { if (f === '/a') throw new Error('gone'); return '- Sold by: [Bob](x.md)'; })).toBe(1);
     expect(idx.search('bob').map(h => h.source)).toEqual(['wiki/items/b.md']);
+  });
+
+  test('atomic writes leave no temp files and slice truncations stay well-formed', () => {
+    const dir = tmp('atomic-');
+    const s = createStore(dir);
+    s.saveScript('chop', `${'a'.repeat(199)}😀`, 'return 1;');
+    s.markScriptRun('chop', true);
+    s.writeNotes(`${'b'.repeat(299)}😀`);
+    s.appendDiary(`${'c'.repeat(299)}😀`);
+    expect(readdirSync(dir).some(f => f.includes('.tmp.'))).toBe(false);
+    expect(readdirSync(join(dir, 'scripts')).some(f => f.includes('.tmp.'))).toBe(false);
+    expect(formatScriptDescription(`${'d'.repeat(199)}😀`).isWellFormed()).toBe(true);
+    expect(s.diaryTail(1)[0]!.isWellFormed()).toBe(true);
+    expect(s.searchNotes('b').isWellFormed()).toBe(true);
+    const kOut = searchKnowledge([{ source: 'learnings/a.md', text: `${'word '.repeat(500)}😀` }], 'word', 5, 1_500);
+    expect(kOut.isWellFormed()).toBe(true);
+  });
+
+  test('deduplicates stemmed query terms in wiki index and knowledge search', () => {
+    const pages = [
+      { source: 'wiki/items/axe.md', file: '/axe.md' },
+      { source: 'wiki/items/bronze-axe.md', file: '/bronze-axe.md', body: 'axe' },
+    ];
+    const idx = createWikiIndex(pages, f => f);
+    // "axe axes" stems both to "axe"; exact title hit on axe.md still gets full exact bonus.
+    expect(idx.search('axe axes')).toEqual(idx.search('axe'));
+    expect(idx.search('axe axes').map(h => h.source)).toEqual(['wiki/items/axe.md', 'wiki/items/bronze-axe.md']);
+    const chunks = [
+      { source: 'learnings/a.md', text: 'Use an axe to chop.' },
+      { source: 'learnings/b.md', text: 'Use an axe and a sword.' },
+    ];
+    expect(searchKnowledge(chunks, 'axe axes')).toBe(searchKnowledge(chunks, 'axe'));
   });
 });

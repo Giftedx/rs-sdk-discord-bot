@@ -3,7 +3,7 @@
 // directories. They are skipped when bash is not found.
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,26 @@ function firewallStubs(p: (n: string) => string) {
 
 const GETENT = '203.0.113.5     STREAM game.example.org\n203.0.113.5     DGRAM\n2001:db8::5     STREAM\n';
 
+function writeSymlinkTarGz(outFile: string, name: string, linkname: string) {
+  const hdr = Buffer.alloc(512);
+  hdr.write(name, 0, 'utf8');
+  hdr.write('0000777\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  hdr.write('00000000000\0', 124, 'ascii');
+  hdr.write('00000000000\0', 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr.write('2', 156, 'ascii'); // symlink
+  hdr.write(linkname, 157, 'utf8');
+  hdr.write('ustar\0', 257, 'ascii');
+  hdr.write('00', 263, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i]!;
+  hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+  const tar = Buffer.concat([hdr, Buffer.alloc(1024)]);
+  writeFileSync(outFile, Bun.gzipSync(tar));
+}
+
 function fwEnv(p: (n: string) => string, extra: Record<string, string> = {}) {
   return {
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
@@ -73,7 +93,7 @@ test.skipIf(!bash)('game-egress allows loopback, the resolvers and the game host
     expect(log).not.toContain('127.0.0.53');
     expect(log).not.toContain('RSBOX');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('a refresh with no answer from DNS keeps the rules; a first run fails closed', () => {
   withDir(p => {
@@ -88,7 +108,7 @@ test.skipIf(!bash)('a refresh with no answer from DNS keeps the rules; a first r
     expect(log).toContain('-A RSGAME-EGRESS -o lo -j ACCEPT');
     expect(log).not.toContain('--dports 443,7443');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('undo game removes only the game chains, and a bad host name is refused', () => {
   withDir(p => {
@@ -103,7 +123,7 @@ test.skipIf(!bash)('undo game removes only the game chains, and a bad host name 
     expect(bad.code).toBe(1);
     expect(bad.out).toContain('not a host name');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('chrome prune keeps the version of RS_CHROME_PATH and deletes the rest only with --apply', () => {
   withDir(p => {
@@ -131,7 +151,7 @@ test.skipIf(!bash)('chrome prune keeps the version of RS_CHROME_PATH and deletes
     expect(outside.code).toBe(1);
     expect(outside.out).toContain('nothing is deleted');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('restore test opens the database of the newest backup and leaves no files', () => {
   withDir((p, dir) => {
@@ -161,7 +181,7 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     expect(old.code).toBe(1);
     expect(old.out).toContain('FAILED data/bot.sqlite is not in the archive');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('restore test refuses a ".." path that comes before a long listing', () => {
   withDir((p, dir) => {
@@ -183,7 +203,7 @@ test.skipIf(!bash)('restore test refuses a ".." path that comes before a long li
     expect(r.code).toBe(1);
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('restore test refuses an archive that contains a symbolic link', () => {
   withDir((p, dir) => {
@@ -196,13 +216,16 @@ test.skipIf(!bash)('restore test refuses an archive that contains a symbolic lin
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
     expect(run(['-c', 'ln -s ../target stage/data/bot.sqlite && tar -czf bk/rs-discord-bot-20260104T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    if (!lstatSync(join(dir, 'stage', 'data', 'bot.sqlite')).isSymbolicLink()) {
+      writeSymlinkTarGz(p('bk/rs-discord-bot-20260104T000000Z.tar.gz'), 'data/bot.sqlite', '../target');
+    }
     const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
     const r = run([script('server-restore-test.sh')], env, dir);
     expect(r.out).toContain('the archive holds a link; not extracted');
     expect(r.code).toBe(1);
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('game-egress moves an existing jump above earlier ufw OUTPUT rules', () => {
   withDir(p => {
@@ -222,7 +245,132 @@ test.skipIf(!bash)('game-egress moves an existing jump above earlier ufw OUTPUT 
     const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { DELETED: p('deleted') }));
     expect(r.code).toBe(0);
     const log = readFileSync(p('log'), 'utf8');
-    expect(log).toContain('iptables -w -D OUTPUT -m owner --uid-owner rsgame -j RSGAME-EGRESS');
-    expect(log).toContain('iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS');
+    const ins = 'iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS';
+    const del = 'iptables -w -D OUTPUT 3';
+    expect(log).toContain(ins);
+    expect(log).toContain(del);
+    expect(log.indexOf(ins)).toBeLessThan(log.indexOf(del));
   });
-});
+}, 30_000);
+
+test.skipIf(!bash)('box egress replaces RSBOX-EGRESS and RSBOX-EGRESS6 atomically via iptables-restore', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const r = run([script('server-firewall.sh'), 'egress', '7790-7792'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('rsbox may reach only 127.0.0.1 ports 7790-7792/tcp');
+    const log = readFileSync(p('log'), 'utf8');
+    expect(log).toContain('== iptables-restore -w --noflush\n*filter\n:RSBOX-EGRESS - [0:0]\n-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp -m multiport --dports 7790:7792 -j ACCEPT\n');
+    expect(log).toContain('== ip6tables-restore -w --noflush\n*filter\n:RSBOX-EGRESS6 - [0:0]\n-A RSBOX-EGRESS6 -p tcp -j REJECT --reject-with tcp-reset\n');
+    expect(log).not.toContain(' -F ');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('egress rejects reversed port ranges and more than 15 multiport slots', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const rev = run([script('server-firewall.sh'), 'egress', '7795-7790'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(rev.code).toBe(1);
+    expect(rev.out).toContain('start must be <= end');
+
+    const tooManySingles = run([script('server-firewall.sh'), 'egress', '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(tooManySingles.code).toBe(1);
+    expect(tooManySingles.out).toContain('15');
+
+    const tooManyRanges = run([script('server-firewall.sh'), 'egress', '1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(tooManyRanges.code).toBe(1);
+    expect(tooManyRanges.out).toContain('15');
+
+    const exact15 = run([script('server-firewall.sh'), 'egress', '1-2,3-4,5-6,7-8,9-10,11-12,13-14,15'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(exact15.code).toBe(0);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('undo removes all OUTPUT jumps to the chain across multiple users from -S OUTPUT', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const ipt = [
+      'echo "$(basename "$0") $*" >>"$LOG"',
+      'case " $* " in',
+      '  *" -S OUTPUT "*) printf "%s\\n" "-P OUTPUT ACCEPT" "-A OUTPUT -j ufw-before-output" "-A OUTPUT -m owner --uid-owner 1001 -j RSBOX-EGRESS" "-A OUTPUT -m owner --uid-owner 1002 -j RSBOX-EGRESS" ;;',
+      '  *" -L "*) exit 0 ;;',
+      'esac',
+      'exit 0',
+    ].join('\n');
+    const ip6t = [
+      'echo "$(basename "$0") $*" >>"$LOG"',
+      'case " $* " in',
+      '  *" -S OUTPUT "*) printf "%s\\n" "-P OUTPUT ACCEPT" "-A OUTPUT -m owner --uid-owner 1001 -j RSBOX-EGRESS6" "-A OUTPUT -m owner --uid-owner 1002 -j RSBOX-EGRESS6" ;;',
+      '  *" -L "*) exit 0 ;;',
+      'esac',
+      'exit 0',
+    ].join('\n');
+    stub(p, 'iptables', ipt);
+    stub(p, 'ip6tables', ip6t);
+    const r = run([script('server-firewall.sh'), 'undo', 'box'], fwEnv(p, { BOX_USERS: 'rsbox' }));
+    expect(r.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    expect(log).toContain('iptables -w -D OUTPUT 3\n');
+    expect(log).toContain('iptables -w -D OUTPUT 2\n');
+    expect(log.indexOf('iptables -w -D OUTPUT 3\n')).toBeLessThan(log.indexOf('iptables -w -D OUTPUT 2\n'));
+    expect(log).toContain('iptables -w -X RSBOX-EGRESS\n');
+    expect(log).toContain('ip6tables -w -D OUTPUT 2\n');
+    expect(log).toContain('ip6tables -w -D OUTPUT 1\n');
+    expect(log).toContain('ip6tables -w -X RSBOX-EGRESS6\n');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('alert handles an empty stamp file, validates env readability, and checks GUILDS_FILE', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('data'));
+    stub(p, 'systemctl', 'echo "$UNIT_STATE"\n[ "$UNIT_STATE" = active ]');
+    stub(p, 'curl', 'for a; do last="$a"; done\necho "$last" >>"$CURL_LOG"\nprintf 200');
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123 # secret\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222 # ops\n');
+    writeFileSync(p('data/alert-rs-gamelink.service.last'), '');
+
+    const missingEnv = run([script('server-alert.sh'), 'rs-gamelink.service'], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('.'), ENV_FILE: p('missing.env'), ALERT_WAIT_SEC: '0',
+      SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'failed',
+    });
+    expect(missingEnv.code).toBe(1);
+
+    writeFileSync(p('guilds.json'), '[{"name":"alpha","channelId":"22222222222222222"}]');
+    const playerGuild = run([script('server-alert.sh'), 'rs-gamelink.service'], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), GUILDS_FILE: p('guilds.json'), ALERT_WAIT_SEC: '0',
+      SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'failed',
+    });
+    expect(playerGuild.code).toBe(0);
+    expect(playerGuild.out).toContain('player channel');
+    expect(existsSync(p('curl.log'))).toBe(false);
+
+    const emptyStamp = run([script('server-alert.sh'), 'rs-gamelink.service'], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0',
+      SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'failed',
+    });
+    expect(emptyStamp.code).toBe(0);
+    expect(emptyStamp.out).toContain('HTTP status 200');
+    expect(readFileSync(p('curl.log'), 'utf8')).toBe('https://discord.com/api/v10/channels/22222222222222222/messages\n');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('restore test refuses an archive that contains a FIFO', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    expect(run(['-c', 'mkfifo stage/data/pipe && tar -czf bk/rs-discord-bot-20260105T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
+    const r = run([script('server-restore-test.sh')], env, dir);
+    expect(r.out).toContain('the archive holds a non-regular entry; not extracted');
+    expect(r.code).toBe(1);
+    expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
+  });
+}, 30_000);

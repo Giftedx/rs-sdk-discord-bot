@@ -1,7 +1,7 @@
 // One thread that gets one line per event. Lines are batched: at most one message per batch interval.
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
-import { DISCORD_MAX, redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const LOG_THREAD_NAME = 'adventure-log';
@@ -87,6 +87,7 @@ export class AdventureLog {
   private last: { id: string; content: string; at: number } | null = null;
   private dropped = 0;
   private sending = false;
+  private inflight: Promise<boolean> | null = null;
   private warned = false;
   private readonly batchMs: number;
   private readonly maxQueue: number;
@@ -134,15 +135,15 @@ export class AdventureLog {
   /** For shutdown: sends the waiting items and every queued line, and waits for a send that runs. */
   async drain(): Promise<void> {
     this.flushItems();
-    for (let i = 0; i < 20 && (this.queue.length > 0 || this.sending); i++) {
-      if (this.sending) await new Promise(r => setTimeout(r, 100));
+    while (this.queue.length > 0 || this.inflight) {
+      if (this.inflight) await this.inflight;
       else if (!(await this.flush())) break;
     }
   }
 
   add(line: string): void {
-    const redacted = redactNames(line.replace(/\s*\n\s*/g, ' '), this.o.names ?? [], 'my character');
-    const clean = sanitizeForDiscord(redacted, this.o.secrets, LINE_MAX);
+    if (this.stopped) return;
+    const clean = sanitizeDiscordText(line.replace(/\s*\n\s*/g, ' '), this.o.secrets, this.o.names ?? [], 'my character', LINE_MAX);
     this.queue.push(clean);
     if (this.queue.length > this.maxQueue) {
       this.dropped += this.queue.length - this.maxQueue;
@@ -171,50 +172,60 @@ export class AdventureLog {
   }
 
   /** Sends or appends one batch with as many queued lines as fit. Lines that do not fit wait for the next batch. */
-  async flush(): Promise<boolean> {
-    if (this.sending || this.queue.length === 0) return false;
+  flush(): Promise<boolean> {
+    if (this.timer !== null) {
+      this.o.timers.clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.sending || this.queue.length === 0) return Promise.resolve(false);
     this.sending = true;
-    const now = this.o.timers.now();
-    const head = this.dropped > 0 ? [`(${this.dropped} older lines were dropped)`] : [];
-    const headSize = head.reduce((n, l) => n + l.length, 0);
-    const last = this.last;
-    const append = last !== null && this.appendMs > 0 && now - last.at < this.appendMs
-      && last.content.length + 1 + headSize + (head.length > 0 ? 1 : 0) + this.queue[0]!.length <= LOG_APPEND_MAX;
-    const limit = append ? LOG_APPEND_MAX - last!.content.length - 1 : DISCORD_MAX;
-    const batch: string[] = [];
-    let size = headSize;
-    while (this.queue.length > 0 && size + this.queue[0]!.length + (batch.length + head.length > 0 ? 1 : 0) <= limit) {
-      const l = this.queue.shift()!;
-      size += l.length + (batch.length + head.length > 0 ? 1 : 0);
-      batch.push(l);
-    }
-    const text = [...head, ...batch].join('\n');
-    try {
-      this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));
-      if (append && this.thread.edit) {
-        const content = `${last!.content}\n${text}`;
-        await this.thread.edit(last!.id, content);
-        this.last = { id: last!.id, content, at: last!.at };
-      } else {
-        const id = await this.thread.send(text, { silent: this.o.silent ?? true });
-        this.last = typeof id === 'string' && this.thread.edit ? { id, content: text, at: now } : null;
+    let run!: Promise<boolean>;
+    run = (async (): Promise<boolean> => {
+      const now = this.o.timers.now();
+      const head = this.dropped > 0 ? [`(${this.dropped} older lines were dropped)`] : [];
+      const headSize = head.reduce((n, l) => n + l.length, 0);
+      const last = this.last;
+      const append = last !== null && this.appendMs > 0 && now - last.at < this.appendMs
+        && last.content.length + 1 + headSize + (head.length > 0 ? 1 : 0) + this.queue[0]!.length <= LOG_APPEND_MAX;
+      const limit = append ? LOG_APPEND_MAX - last!.content.length - 1 : DISCORD_MAX;
+      const batch: string[] = [];
+      let size = headSize;
+      while (this.queue.length > 0 && size + this.queue[0]!.length + (batch.length + head.length > 0 ? 1 : 0) <= limit) {
+        const l = this.queue.shift()!;
+        size += l.length + (batch.length + head.length > 0 ? 1 : 0);
+        batch.push(l);
       }
-      this.dropped = 0;
-      this.warned = false;
-      return true;
-    } catch (err) {
-      this.queue.unshift(...batch);
-      this.thread = null;
-      this.last = null;
-      if (!this.warned) this.o.log(`adventure log: send failed: ${errText(err)}`);
-      this.warned = true;
-      return false;
-    } finally {
-      // A failed send also waits one interval, so a broken thread does not cause a fast retry loop.
-      this.lastSent = this.o.timers.now();
-      this.sending = false;
-      this.schedule();
-    }
+      const text = [...head, ...batch].join('\n');
+      try {
+        this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));
+        if (append && this.thread.edit) {
+          const content = `${last!.content}\n${text}`;
+          await this.thread.edit(last!.id, content);
+          this.last = { id: last!.id, content, at: last!.at };
+        } else {
+          const id = await this.thread.send(text, { silent: this.o.silent ?? true });
+          this.last = typeof id === 'string' && this.thread.edit ? { id, content: text, at: now } : null;
+        }
+        this.dropped = 0;
+        this.warned = false;
+        return true;
+      } catch (err) {
+        this.queue.unshift(...batch);
+        this.thread = null;
+        this.last = null;
+        if (!this.warned) this.o.log(`adventure log: send failed: ${errText(err)}`);
+        this.warned = true;
+        return false;
+      } finally {
+        // A failed send also waits one interval, so a broken thread does not cause a fast retry loop.
+        this.lastSent = this.o.timers.now();
+        this.sending = false;
+        if (this.inflight === run) this.inflight = null;
+        this.schedule();
+      }
+    })();
+    this.inflight = run;
+    return run;
   }
 
   private get name(): string {

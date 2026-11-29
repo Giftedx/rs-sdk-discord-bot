@@ -15,6 +15,7 @@ Wants=network-pre.target
 Before=network-pre.target rs-discord-bot.service rs-discord-bot-single.service
 DefaultDependencies=no
 After=local-fs.target ufw.service
+OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot
@@ -24,7 +25,6 @@ RemainAfterExit=yes
 Environment=BOX_USERS=rsbox
 Environment=PROXY_PORTS=7790
 ExecStart=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}
-ExecStop=/usr/local/sbin/rs-server-firewall undo box
 
 [Install]
 WantedBy=multi-user.target

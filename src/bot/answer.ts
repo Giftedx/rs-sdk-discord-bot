@@ -33,8 +33,8 @@ export function questionPrompt(q: QuestionInput): string {
     NOTHING.has(q.knowledge) ? '(nothing found)' : q.knowledge,
     '',
     'Recent lines:',
-    ...q.history.slice(-6).map(l => `${l.isBot ? 'bot' : l.author}: ${l.text.replace(/\s+/g, ' ').slice(0, 300)}`),
+    ...q.history.slice(-6).map(l => JSON.stringify({ from: l.isBot ? 'bot' : l.author, text: l.text.replace(/\s+/g, ' ').slice(0, 300) })),
     '',
-    `Question from ${q.author}: ${q.text.slice(0, 1_000)}`,
+    `Question: ${JSON.stringify({ from: q.author, text: q.text.slice(0, 1_000) })}`,
   ].join('\n');
 }

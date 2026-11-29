@@ -20,7 +20,8 @@ import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery } from '../discord/gallery';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { QueueVotes, type ReactionInput } from '../discord/queue-votes';
-import { StatusCard, STATUS_ID, XP_RATE_WINDOW_MS, type SkillSample } from '../discord/status-card';
+import { cardIsGone, StatusCard, STATUS_ID, XP_RATE_WINDOW_MS, type SkillSample } from '../discord/status-card';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { classifyMessage, isPlainStop, type ChannelLine } from './addressee';
 import { questionPrompt } from './answer';
 import { realTimers } from '../discord/types';
@@ -34,7 +35,7 @@ import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig, GuildConfig } from './config';
 import {
-  ADMIT_TEXT, buildReceipt, endedOf, RECEIPT_SUMMARY_MAX, cardFor, createItemIdBook, cardLastEvent, cardView, createAdmission, createDeathEnricher, createRateLimit, jobSignal, receiptChanges, receiptEvent,
+  ADMIT_TEXT, buildReceipt, endedOf, RECEIPT_SUMMARY_MAX, cardFor, createItemIdBook, cardLastEvent, cardView, createAdmission, createDeathEnricher, createRateLimit, hasVisible, jobSignal, receiptChanges, receiptEvent,
   retryBackoff, scriptFromProgress, tabLine, wakeContextText, type CardRequest, type Receipt, type createKeyedLock,
 } from './helpers';
 import {
@@ -79,7 +80,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   // Discord text also hides every managed account name (half of the game login).
   const allAccounts = sh.accounts ?? [g.game.account.name];
   const discordSecrets = [...sh.secrets, ...allAccounts];
-  const clean = sh.clean;
+  const clean = (text: string) => sanitizeDiscordText(text, sh.secrets, allAccounts, 'my character', undefined, true);
   mkdirSync(g.dataDir, { recursive: true });
   const found = sh.link.guilds.get(g.name);
   if (!found) throw new Error('the game link has no such guild');
@@ -144,7 +145,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   // Skill snapshots of the last 15 minutes, for the XP per hour on the status card.
   const xpSamples = (): SkillSample[] =>
     db.snapshotsSince<WakeState>(g.name, Date.now() - XP_RATE_WINDOW_MS)
-      .filter(s => s.state && typeof s.state.skills === 'object')
+      .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
       .map(s => ({ time: s.time, skills: s.state.skills }));
 
   const freshState = (): BotWorldState | null => {
@@ -303,6 +304,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const header = `**Working on** (${from}): ${row.text}`;
       const body = () => clean(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
       const msg = await ch.send({ content: body(), allowedMentions: { parse: [] } }).catch(err => { log(`send failed: ${errText(err)}`); return null; });
+      if (stopping || abort.signal.aborted) {
+        if (abort.signal.reason === 'shutdown') {
+          try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
+        } else {
+          db.finishInstruction(row.id, 'stopped', 'Stopped before start.', 0);
+        }
+        return;
+      }
       let pendingEdit: Promise<unknown> = Promise.resolve();
       const scheduleEdit = () => {
         if (editTimer || !msg) return;
@@ -379,8 +388,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`;
       const done = { content: clean(text), components: [], files, allowedMentions: { parse: [] as [] } };
       await pendingEdit;
-      if (msg) await msg.edit(done).catch(err => log(`edit failed: ${errText(err)}`));
-      else await ch.send(done).catch(() => {});
+      if (msg) {
+        await msg.edit(done).catch(err => (cardIsGone(err) ? ch.send(done).catch(() => {}) : log(`edit failed: ${errText(err)}`)));
+      } else {
+        await ch.send(done).catch(() => {});
+      }
       emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`), true, wake === 'instruction' ? row.user : undefined);
     } finally {
       // Also when a database or Discord call above throws: the queue must go on.
@@ -453,7 +465,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const seen = saved<TradeSeen>('trade');
       if (seen) {
         const d = tradeData(seen.value, now - seen.time);
-        req = { kind, data: { ...d, partner: clean(d.partner).slice(0, 40) || 'player' } };
+        const partner = clean(d.partner).slice(0, 40);
+        req = { kind, data: { ...d, partner: hasVisible(partner) ? partner : 'player' } };
       }
     } else {
       const s = freshState() as unknown as InfoState | null;
@@ -463,7 +476,16 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       else if (kind === 'skills') req = { kind, data: skillsData(s) };
       else if (kind === 'nearby') {
         const d = nearbyData(s);
-        req = { kind, data: { ...d, players: d.players.map(p => ({ ...p, name: clean(p.name).slice(0, 40) || 'player' })) } };
+        req = {
+          kind,
+          data: {
+            ...d,
+            players: d.players.map(p => {
+              const name = clean(p.name).slice(0, 40);
+              return { ...p, name: hasVisible(name) ? name : 'player' };
+            }),
+          },
+        };
       }
       else { const p = prayerData(s); if (p) req = { kind, data: p }; }
     }
@@ -490,12 +512,22 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(g.name);
     const b = budget.status();
+    const capLine = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+    const nowText = capLine(current ? current.row.text : 'nothing', 180);
+    const goalText = goal ? ` (goal: ${capLine(goal, 120)})` : '';
+    const queueText = waiting.length
+      ? capLine(waiting.map((w, i) => `${i + 1}. ${w.text.replace(/\s+/g, ' ')}`).join(' | '), 350)
+      : 'empty';
+    const timerText = timers.length
+      ? capLine(timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${t.note.replace(/\s+/g, ' ')}`).join(' | '), 250)
+      : 'none';
+    const safeGameState = gameState().replace(/```/g, '`\u200b``').slice(0, 900);
     return [
-      `**Now:** ${current ? current.row.text : 'nothing'}${goal ? ` (goal: ${goal})` : ''}`,
-      `**Queue:** ${waiting.length ? waiting.map((w, i) => `${i + 1}. ${w.text}`).join(' | ') : 'empty'}`,
-      `**Timers:** ${timers.length ? timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${t.note}`).join(' | ') : 'none'}`,
+      `**Now:** ${nowText}${goalText}`,
+      `**Queue:** ${queueText}`,
+      `**Timers:** ${timerText}`,
       `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all servers $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
-      '```', gameState().slice(0, 1_200), '```',
+      '```', safeGameState, '```',
     ].join('\n');
   }
 
@@ -504,7 +536,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     requestFor: messageId => db.waitingByMessage(g.name, messageId),
     mayTalk: async userId => {
       if (!g.allowedRoleId) return true;
-      const member = await channel?.guild.members.fetch(userId).catch(() => null);
+      const member = await channel?.guild.members.fetch({ user: userId, force: true, cache: false }).catch(() => null);
       return allowed(member ?? null);
     },
     waitingOrder: () => db.waitingOrder(g.name),
@@ -536,7 +568,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       if (!ch || ch.type !== ChannelType.GuildText) { log('ALERT the channel is not a reachable text channel: the bot takes no requests here'); return; }
       const sc = new StatusCard({ channel: cardChannel(ch), view, secrets: discordSecrets, names: allAccounts, timers: realTimers, log });
       await sc.init().catch(err => log(`status card failed: ${errText(err)}`));
-      if (stopping) { sc.stopTimer(); return; }
+      if (stopping) { sc.stop(); return; }
       card = sc;
       const silent = cfg.suppressNotifications;
       advLog = new AdventureLog({ host: logThreadHost(ch), secrets: discordSecrets, names: allAccounts, timers: realTimers, log, name: cfg.logThreadName, silent: silent ?? true });
@@ -546,7 +578,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}),
       });
       const skillSamples = (since: number): SkillSample[] => db.snapshotsSince<WakeState>(g.name, since)
-        .filter(s => s.state && typeof s.state.skills === 'object')
+        .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
         .map(s => ({ time: s.time, skills: s.state.skills }));
       posts = new MainPosts({
         channel: postChannel(ch), secrets: discordSecrets, names: allAccounts, timers: realTimers, log,
@@ -602,9 +634,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         // The events diff (src/events/diff.ts) already reports a death: keep one line per death.
         else if (a.type === 'event') { if (a.event !== 'death') { db.addEvent(g.name, a.event, a.text); advLog?.add(a.text); } }
         else if (a.type === 'wake') {
-          if (a.timerId !== undefined) db.deleteTimer(a.timerId);
-          db.enqueueInstruction(g.name, a.user, a.text, a.kind);
-          log(`${a.kind} wake queued`);
+          if (a.timerId !== undefined) {
+            if (db.fireTimer(a.timerId, g.name, a.user, a.text) !== null) log(`${a.kind} wake queued`);
+          } else {
+            db.enqueueInstruction(g.name, a.user, a.text, a.kind, {
+              priority: a.kind === 'trigger' && (a.trigger === 'death' || a.trigger === 'low_hp'),
+            });
+            log(`${a.kind} wake queued`);
+          }
         }
       }
       if (current && inGame && !frames.active) frames.start();
@@ -714,7 +751,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         if (!ended) log('the instruction did not end in time; it runs again after the restart');
       }
       frames.stop();
-      card?.stopTimer();
+      card?.stop();
       await posts?.flushLevels().catch(() => false);
       posts?.stop();
       await advLog?.drain().catch(() => {});

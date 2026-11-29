@@ -108,4 +108,16 @@ describe('wield rules', () => {
     expect(rules['wiki/items/rune-axe.md']).toBe('Attack 40');
     expect(rules['wiki/items/rune-platebody.md']).toBe('Defence 40, and the quest Dragon Slayer complete');
   });
+
+  test('pluralizes knife kinds as knives rather than kknives', () => {
+    const w = (name: string) => ({ name, wearpos: 'righthand', category: 'weapon_thrown', params: { rangeattack: '5' }, file: '/s/x.obj' });
+    const objs = new Map([
+      ['bronze_knife', w('Bronze knife')],
+      ['iron_knife', w('Iron knife')],
+    ]);
+    const pages = weaponCatalogPages(objs, new Map());
+    const knives = pages.find(p => p.source === 'knowledge/weapons-knife.md')!.text;
+    expect(knives).toContain('## Knives: every knife');
+    expect(knives).not.toContain('Kknives');
+  });
 });

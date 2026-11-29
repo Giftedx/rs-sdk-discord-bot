@@ -18,11 +18,23 @@ unit="${1:-unknown unit}"
 [[ "$unit" =~ ^[A-Za-z0-9@._-]{1,100}$ ]] || unit="unknown unit"
 [[ "$ALERT_WAIT_SEC" =~ ^[0-9]{1,4}$ ]] || ALERT_WAIT_SEC=300
 
+[ -r "$ENV_FILE" ] || { echo "rs-alert: $ENV_FILE is not readable" >&2; exit 1; }
+
 read_env() {
   local line value
   line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$ENV_FILE" | tail -n 1 || true)"
-  value="${line#*=}"; value="${value%$'\r'}"; value="${value#\"}"; value="${value%\"}"
-  value="${value#\'}"; value="${value%\'}"
+  [ -n "$line" ] || return 0
+  value="${line#*=}"; value="${value%$'\r'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    [[ "$value" == \#* ]] && value=""
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
   printf '%s' "$value"
 }
 
@@ -32,6 +44,14 @@ channel="$(read_env ALERT_CHANNEL_ID)"
 if [ -z "$channel" ]; then echo "rs-alert: $unit failed; ALERT_CHANNEL_ID is not set, so no Discord message"; exit 0; fi
 [ -n "$token" ] && [[ "$channel" =~ ^[0-9]{17,20}$ ]] || { echo "rs-alert: DISCORD_TOKEN or ALERT_CHANNEL_ID is not valid" >&2; exit 1; }
 if [ "$channel" = "$(read_env DISCORD_CHANNEL_ID)" ]; then echo "rs-alert: ALERT_CHANNEL_ID is the player channel; no Discord message" >&2; exit 0; fi
+guilds_file="${GUILDS_FILE:-$(read_env GUILDS_FILE)}"
+if [ -n "$guilds_file" ]; then
+  [ -r "$guilds_file" ] || { echo "rs-alert: GUILDS_FILE $guilds_file is not readable" >&2; exit 1; }
+  if tr -d '\n\r' < "$guilds_file" | grep -Eq "\"channelId\"[[:space:]]*:[[:space:]]*\"$channel\""; then
+    echo "rs-alert: ALERT_CHANNEL_ID is a player channel in $guilds_file; no Discord message" >&2
+    exit 0
+  fi
+fi
 
 # A failure that systemd repairs is not for the operator. Wait, then look again.
 echo "rs-alert: $unit failed; checking again in $ALERT_WAIT_SEC s"
@@ -46,7 +66,13 @@ fi
 
 stamp="$APP_DIR/data/alert-$unit.last"
 now="$(date +%s)"
-if [ -f "$stamp" ] && [ $(( now - $(cat "$stamp" 2>/dev/null || echo 0) )) -lt 3600 ]; then
+last=""
+if [ -f "$stamp" ]; then
+  last="$(cat "$stamp" 2>/dev/null || true)"
+  last="${last%$'\r'}"
+fi
+[[ "$last" =~ ^[0-9]+$ ]] || last=0
+if [ $(( now - last )) -lt 3600 ]; then
   echo "rs-alert: $unit is still down ($state); a message was sent less than an hour ago"
   exit 0
 fi

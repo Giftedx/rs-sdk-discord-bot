@@ -47,6 +47,7 @@ GCHAIN4=RSGAME-EGRESS
 GCHAIN6=RSGAME-EGRESS6
 GAME_PORTS="${GAME_PORTS:-443,7443}"
 GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
+GAMELINK_ACCOUNT_ENV="${GAMELINK_ACCOUNT_ENV:-/etc/rs-gamelink/account.env}"
 RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 DEFAULT_GAME_HOST=rs-sdk.maxbittker.com
 
@@ -56,13 +57,23 @@ say() { echo "server-firewall: $*"; }
 need_root() { [ "$(id -u)" -eq 0 ] || die "run this script as root"; }
 
 check_ports() {
-  local spec="$1" part p
+  local spec="$1" part p start end slots=0
   [[ "$spec" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || die "ports must be like 7790, 7790-7795 or 7790,7792, not '$spec'"
   for part in ${spec//,/ }; do
-    for p in ${part/-/ }; do
+    if [[ "$part" == *-* ]]; then
+      start="${part%-*}"
+      end="${part#*-}"
+      [ "$start" -ge 1 ] && [ "$start" -le 65535 ] || die "port must be from 1 to 65535, not '$start'"
+      [ "$end" -ge 1 ] && [ "$end" -le 65535 ] || die "port must be from 1 to 65535, not '$end'"
+      [ "$start" -le "$end" ] || die "port range start must be <= end, not '$part'"
+      slots=$((slots + 2))
+    else
+      p="$part"
       [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || die "port must be from 1 to 65535, not '$p'"
-    done
+      slots=$((slots + 1))
+    fi
   done
+  [ "$slots" -le 15 ] || die "too many port entries ($slots > 15 iptables multiport slots) in '$spec'"
 }
 
 # iptables multiport form: 7790-7795 becomes 7790:7795.
@@ -92,7 +103,8 @@ apply_ufw() {
 # Ensure the OUTPUT -> chain jump for a user sits above non-egress OUTPUT rules (e.g. ufw).
 # $1 = iptables or ip6tables, $2 = chain name, $3 = user name
 ensure_top_jump() {
-  local ipt="$1" chain="$2" user="$3" uid rules line first_bad=no
+  local ipt="$1" chain="$2" user="$3" uid rules line idx=0 first_bad=no saw_non_egress=no
+  local -a match_nums=()
   if ! "$ipt" -w -C OUTPUT -m owner --uid-owner "$user" -j "$chain" 2>/dev/null; then
     "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
     say "$ipt: add jump OUTPUT -> $chain for user $user"
@@ -102,58 +114,67 @@ ensure_top_jump() {
   rules="$("$ipt" -w -S OUTPUT 2>/dev/null || true)"
   while IFS= read -r line; do
     case "$line" in
-      "-A OUTPUT "*) ;;
+      "-A OUTPUT "*) idx=$((idx + 1)) ;;
       *) continue ;;
     esac
     case "$line" in
-      *" -j $chain")
+      *" -j $chain"|*" -j $chain "*)
         if [ -z "$uid" ] || [[ "$line" == *"--uid-owner $uid "* ]] || [[ "$line" == *"--uid-owner $user "* ]]; then
-          if [ "$first_bad" = yes ]; then
-            while "$ipt" -w -C OUTPUT -m owner --uid-owner "$user" -j "$chain" 2>/dev/null; do
-              "$ipt" -w -D OUTPUT -m owner --uid-owner "$user" -j "$chain"
-            done
-            "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
-            say "$ipt: moved jump OUTPUT -> $chain above earlier rules for user $user"
+          match_nums+=("$idx")
+          if [ "$saw_non_egress" = yes ] && [ "${#match_nums[@]}" -eq 1 ]; then
+            first_bad=yes
           fi
-          return 0
         fi
         ;;
       *" -j RSBOX-EGRESS"|*" -j RSBOX-EGRESS6"|*" -j RSGAME-EGRESS"|*" -j RSGAME-EGRESS6") ;;
-      *) first_bad=yes ;;
+      *) saw_non_egress=yes ;;
     esac
   done <<<"$rules"
+  if [ "$first_bad" = yes ]; then
+    "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
+    local i
+    for (( i = ${#match_nums[@]} - 1; i >= 0; i-- )); do
+      "$ipt" -w -D OUTPUT "$(( match_nums[i] + 1 ))"
+    done
+    say "$ipt: moved jump OUTPUT -> $chain above earlier rules for user $user"
+  fi
 }
 
-# $1 = iptables or ip6tables, $2 = chain name
-reset_chain() {
-  local ipt="$1" chain="$2"
-  if "$ipt" -w -n -L "$chain" >/dev/null 2>&1; then
-    "$ipt" -w -F "$chain"
-  else
-    "$ipt" -w -N "$chain"
-    say "$ipt: create chain $chain"
-  fi
-  local u
-  for u in $BOX_USERS; do
-    ensure_top_jump "$ipt" "$chain" "$u"
-  done
+box_rules4() {
+  local ports="$1"
+  echo "*filter"
+  echo ":$CHAIN4 - [0:0]"
+  echo "-A $CHAIN4 -o lo -d 127.0.0.1/32 -p tcp -m multiport --dports $(multiport "$ports") -j ACCEPT"
+  echo "-A $CHAIN4 -p tcp -j REJECT --reject-with tcp-reset"
+  echo "-A $CHAIN4 -j REJECT --reject-with icmp-port-unreachable"
+  echo "COMMIT"
+}
+
+box_rules6() {
+  echo "*filter"
+  echo ":$CHAIN6 - [0:0]"
+  echo "-A $CHAIN6 -p tcp -j REJECT --reject-with tcp-reset"
+  echo "-A $CHAIN6 -j REJECT --reject-with icmp6-port-unreachable"
+  echo "COMMIT"
 }
 
 apply_egress() {
-  local ports="$1"
-  command -v iptables >/dev/null || die "iptables is not installed"
-  command -v ip6tables >/dev/null || die "ip6tables is not installed"
+  local ports="$1" u cmd
+  for cmd in iptables ip6tables iptables-restore ip6tables-restore; do
+    command -v "$cmd" >/dev/null || die "$cmd is not installed"
+  done
   check_users
 
-  reset_chain iptables "$CHAIN4"
-  iptables -w -A "$CHAIN4" -o lo -d 127.0.0.1/32 -p tcp -m multiport --dports "$(multiport "$ports")" -j ACCEPT
-  iptables -w -A "$CHAIN4" -p tcp -j REJECT --reject-with tcp-reset
-  iptables -w -A "$CHAIN4" -j REJECT --reject-with icmp-port-unreachable
+  box_rules4 "$ports" | iptables-restore -w --noflush
+  for u in $BOX_USERS; do
+    ensure_top_jump iptables "$CHAIN4" "$u"
+  done
   say "iptables: $BOX_USERS may reach only 127.0.0.1 ports $ports/tcp; all else is rejected"
 
-  reset_chain ip6tables "$CHAIN6"
-  ip6tables -w -A "$CHAIN6" -p tcp -j REJECT --reject-with tcp-reset
-  ip6tables -w -A "$CHAIN6" -j REJECT --reject-with icmp6-port-unreachable
+  box_rules6 | ip6tables-restore -w --noflush
+  for u in $BOX_USERS; do
+    ensure_top_jump ip6tables "$CHAIN6" "$u"
+  done
   say "ip6tables: all IPv6 traffic of $BOX_USERS is rejected"
 }
 
@@ -161,13 +182,35 @@ apply_egress() {
 remove_chain() {
   local ipt="$1" chain="$2" users="${3:-$BOX_USERS}"
   command -v "$ipt" >/dev/null || return 0
-  local u
-  for u in $users; do
-    while "$ipt" -w -C OUTPUT -m owner --uid-owner "$u" -j "$chain" 2>/dev/null; do
-      "$ipt" -w -D OUTPUT -m owner --uid-owner "$u" -j "$chain"
-      say "$ipt: remove jump OUTPUT -> $chain for user $u"
+  local rules line idx=0
+  local -a match_nums=()
+  rules="$("$ipt" -w -S OUTPUT 2>/dev/null || true)"
+  if [ -n "$rules" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        "-A OUTPUT "*) idx=$((idx + 1)) ;;
+        *) continue ;;
+      esac
+      case "$line" in
+        *" -j $chain"|*" -j $chain "*)
+          match_nums+=("$idx")
+          ;;
+      esac
+    done <<<"$rules"
+    local i
+    for (( i = ${#match_nums[@]} - 1; i >= 0; i-- )); do
+      "$ipt" -w -D OUTPUT "${match_nums[$i]}"
+      say "$ipt: remove jump OUTPUT -> $chain (rule ${match_nums[$i]})"
     done
-  done
+  else
+    local u
+    for u in $users; do
+      while "$ipt" -w -C OUTPUT -m owner --uid-owner "$u" -j "$chain" 2>/dev/null; do
+        "$ipt" -w -D OUTPUT -m owner --uid-owner "$u" -j "$chain"
+        say "$ipt: remove jump OUTPUT -> $chain for user $u"
+      done
+    done
+  fi
   if "$ipt" -w -n -L "$chain" >/dev/null 2>&1; then
     "$ipt" -w -F "$chain"
     "$ipt" -w -X "$chain"
@@ -183,13 +226,23 @@ read_env_file() {
   [ -n "$line" ] || return 0
   value="${line#*=}"
   value="${value%$'\r'}"
-  value="${value#\"}"; value="${value%\"}"
-  value="${value#\'}"; value="${value%\'}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "$value" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  else
+    [[ "$value" == \#* ]] && value=""
+    value="${value%%[[:space:]]#*}"
+    value="${value%"${value##*[![:space:]]}"}"
+  fi
   printf '%s' "$value"
 }
 
 game_host() {
-  local host="${RS_SERVER_HOST:-$(read_env_file "$GAMELINK_ENV" RS_SERVER_HOST)}"
+  local host="${RS_SERVER_HOST:-}"
+  [ -n "$host" ] || host="$(read_env_file "$GAMELINK_ENV" RS_SERVER_HOST)"
+  [ -n "$host" ] || host="$(read_env_file "$GAMELINK_ACCOUNT_ENV" RS_SERVER_HOST)"
   host="${host:-$DEFAULT_GAME_HOST}"
   [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name: '$host'"
   printf '%s' "$host"
@@ -200,7 +253,9 @@ game_host() {
 game_ports() {
   local ports="$GAME_PORTS" name url hostport port
   for name in RS_GATEWAY_URL RS_BOT_PAGE_URL; do
-    url="${!name:-$(read_env_file "$GAMELINK_ENV" "$name")}"
+    url="${!name:-}"
+    [ -n "$url" ] || url="$(read_env_file "$GAMELINK_ENV" "$name")"
+    [ -n "$url" ] || url="$(read_env_file "$GAMELINK_ACCOUNT_ENV" "$name")"
     [ -n "$url" ] || continue
     hostport="${url#*://}"; hostport="${hostport%%/*}"; hostport="${hostport%%\?*}"
     case "$hostport" in
@@ -281,6 +336,10 @@ apply_game_egress() {
   dns6="$(resolvers 6 | tr '\n' ' ')"
   if [ -z "${ips4// /}${ips6// /}" ]; then
     if iptables -w -n -L "$GCHAIN4" >/dev/null 2>&1; then
+      add_game_jump iptables "$GCHAIN4"
+      if ip6tables -w -n -L "$GCHAIN6" >/dev/null 2>&1; then
+        add_game_jump ip6tables "$GCHAIN6"
+      fi
       say "warning: $host does not resolve; the game egress rules stay as they are"
       [ "$how" = refresh ] && return 0
       return 1

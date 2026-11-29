@@ -4,9 +4,10 @@
 // (docs/running-the-bot.md, "Split mode"). On SIGTERM it logs every account out of the game.
 // Operator signals: SIGHUP logs every tab out and in again; SIGUSR1 reconnects every proxy to the
 // gateway. A lock file beside the socket stops a second gamelink.
+import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadGameConfig } from '../bot/config';
-import { sanitizeForDiscord, redactNames } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink } from './link';
 import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle } from './service';
 
@@ -26,9 +27,10 @@ const cfg = (() => {
 })();
 const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(s => s.length >= 4);
 const accounts = cfg.guilds.map(g => g.game.account.name);
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const log = (line: string) => {
-  let out = sanitizeForDiscord(redactNames(`[gamelink ${new Date().toISOString()}] ${line}`, accounts, '<account>'), secrets);
-  for (const a of accounts) if (a.length >= 4) out = out.split(a).join('<account>');
+  let out = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
+  for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
   console.error(out);
 };
 
@@ -36,13 +38,23 @@ let link: LocalGameLink | null = null;
 let releaseLock: (() => void) | null = null;
 let service: ServiceHandle | null = null;
 let shuttingDown = false;
+const startupAbort = new AbortController();
+let startupDone: Promise<void> | null = null;
 
 async function shutdown(code: number) {
   if (shuttingDown) return;
   shuttingDown = true;
+  startupAbort.abort();
   // A stop that hangs (a browser, a logout) must not keep the process alive.
-  setTimeout(() => process.exit(code), 25_000).unref();
+  setTimeout(() => {
+    try { releaseLock?.(); } catch {}
+    try {
+      if (existsSync(cfg.socketPath) && lstatSync(cfg.socketPath).isSocket()) rmSync(cfg.socketPath, { force: true });
+    } catch {}
+    process.exit(code);
+  }, 25_000).unref();
   log('shutting down');
+  await startupDone?.catch(() => {});
   await service?.stop().catch(() => {});
   await link?.close().catch(err => log(`stop failed: ${errText(err)}`));
   releaseLock?.();
@@ -77,9 +89,23 @@ try {
 
 try {
   log(`${cfg.guilds.length} guild(s)`);
-  link = await openLocalGameLink({ guilds: cfg.guilds, idleGuard: cfg.idleGuard, cards: cfg.cards, log, onBrowserGone: () => { void shutdown(1); } });
-  service = serveGameLink({ link, socketPath: cfg.socketPath, token, log });
-  log(`listening on ${cfg.socketPath}`);
+  const startPromise = openLocalGameLink({
+    guilds: cfg.guilds,
+    idleGuard: cfg.idleGuard,
+    cards: cfg.cards,
+    log,
+    signal: startupAbort.signal,
+    onBrowserGone: () => { void shutdown(1); },
+  });
+  startupDone = startPromise.then(l => { link = l; }, () => {});
+  link = await startPromise;
+  if (shuttingDown) {
+    await link.close().catch(() => {});
+    link = null;
+  } else {
+    service = serveGameLink({ link, socketPath: cfg.socketPath, token, log });
+    log(`listening on ${cfg.socketPath}`);
+  }
 } catch (err) {
   log(`start failed: ${errText(err)}`);
   await shutdown(1);

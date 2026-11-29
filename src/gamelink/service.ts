@@ -11,7 +11,7 @@
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
 import type { GameLink, GuildLink } from './link';
@@ -66,51 +66,82 @@ export interface LockDeps {
 
 const RECLAIM_STALE_MS = 5_000;
 
-const defaultLockDeps = (): LockDeps => ({
-  pid: process.pid,
-  alive(pid) {
-    try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
-  },
-  create(path, text) {
-    // Write to a unique sibling temp file and hardlink into place so there is no 0-byte window.
-    const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
-    try {
-      linkSync(tmp, path);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
-        writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
-      } else {
-        throw err;
-      }
-    } finally {
-      rmSync(tmp, { force: true });
-    }
-  },
-  read: path => readFileSync(path, 'utf8'),
-  remove: path => rmSync(path, { force: true }),
-  reclaim(path, fn) {
-    const dir = `${path}.reclaim`;
-    for (let i = 0; i < 2; i++) {
+export interface DefaultLockRuntime {
+  platform?: NodeJS.Platform;
+  kill?: (pid: number, signal: 0) => void;
+  readCmdline?: (path: string) => string;
+}
+
+export const defaultLockDeps = (rt: DefaultLockRuntime = {}): LockDeps => {
+  const platform = rt.platform ?? process.platform;
+  const kill = rt.kill ?? ((pid: number, signal: 0) => { process.kill(pid, signal); });
+  const readCmdline = rt.readCmdline ?? ((path: string) => readFileSync(path, 'utf8'));
+  return {
+    pid: process.pid,
+    alive(pid) {
       try {
-        mkdirSync(dir, { mode: 0o700 });
-        try { fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
-        return;
+        kill(pid, 0);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        try {
-          if (Date.now() - statSync(dir).mtimeMs > RECLAIM_STALE_MS) {
-            rmSync(dir, { recursive: true, force: true });
-            continue;
-          }
-        } catch { continue; }
-        throw new LockError(`another gamelink is taking the lock ${path}`);
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          // On Linux gamelink runs under its own dedicated UID, so EPERM means a different UID's process.
+          return platform !== 'linux';
+        }
+        return false;
       }
-    }
-    throw new LockError(`the lock ${path} cannot be taken`);
-  },
-});
+      if (platform === 'linux') {
+        try {
+          const cmd = readCmdline(`/proc/${pid}/cmdline`);
+          return cmd.includes('gamelink') || cmd.includes('bun');
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          return true;
+        }
+      }
+      return true;
+    },
+    create(path, text) {
+      // Write to a unique sibling temp file and hardlink into place so there is no 0-byte window.
+      const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+      try {
+        linkSync(tmp, path);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
+          writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
+        } else {
+          throw err;
+        }
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    },
+    read: path => readFileSync(path, 'utf8'),
+    remove: path => rmSync(path, { force: true }),
+    reclaim(path, fn) {
+      const dir = `${path}.reclaim`;
+      for (let i = 0; i < 2; i++) {
+        try {
+          mkdirSync(dir, { mode: 0o700 });
+          try { fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+          try {
+            if (Date.now() - lstatSync(dir).mtimeMs > RECLAIM_STALE_MS) {
+              const trash = `${dir}.old.${process.pid}.${randomBytes(4).toString('hex')}`;
+              renameSync(dir, trash);
+              rmSync(trash, { recursive: true, force: true });
+              continue;
+            }
+          } catch { continue; }
+          throw new LockError(`another gamelink is taking the lock ${path}`);
+        }
+      }
+      throw new LockError(`the lock ${path} cannot be taken`);
+    },
+  };
+};
 
 /** The lock file of gamelink, beside its socket. */
 export const lockPathFor = (socketPath: string) => join(dirname(socketPath), 'gamelink.lock');

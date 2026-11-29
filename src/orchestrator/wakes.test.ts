@@ -238,4 +238,53 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now: 5 * MIN, state: s, jobRunning: true, jobId: 2 }))).toEqual([]);
     expect(w.tick(input({ now: 10 * MIN, state: s, jobRunning: true, jobId: 2 })).map(a => a.type)).toEqual(['abort_job', 'event']);
   });
+
+  test('blocked low_hp stays armed, suppresses wake_skipped spam for 5 min, and fires once unblocked', () => {
+    const w = createWakeScheduler();
+    w.tick(input({ now: 0, budgetOk: false }));
+    const first = w.tick(input({ now: 1_000, budgetOk: false, state: st({ hp: 5 }) }));
+    expect(first.map(x => x.type === 'event' ? x.event : x.type)).toEqual(['low_hp', 'wake_skipped']);
+    // 5 s later while still blocked: no spam.
+    expect(w.tick(input({ now: 6_000, budgetOk: false, state: st({ hp: 5 }) }))).toEqual([]);
+    // Once budget returns, low_hp is still armed and wakes immediately.
+    const unblocked = w.tick(input({ now: 12_000, budgetOk: true, state: st({ hp: 5 }) }));
+    expect(unblocked.find(x => x.type === 'wake')).toMatchObject({ trigger: 'low_hp' });
+    // After waking, low_hp is disarmed until recovery.
+    expect(w.tick(input({ now: 18_000, budgetOk: true, state: st({ hp: 5 }) }))).toEqual([]);
+
+    // Cooldown allows another wake_skipped after 5 min.
+    const v = createWakeScheduler();
+    v.tick(input({ now: 0, budgetOk: false }));
+    expect(v.tick(input({ now: 1_000, budgetOk: false, state: st({ hp: 5 }) })).some(x => x.type === 'event' && x.event === 'wake_skipped')).toBe(true);
+    expect(v.tick(input({ now: 4 * MIN, budgetOk: false, state: st({ hp: 5 }) }))).toEqual([]);
+    expect(v.tick(input({ now: 1_000 + 5 * MIN, budgetOk: false, state: st({ hp: 5 }) })).some(x => x.type === 'event' && x.event === 'wake_skipped')).toBe(true);
+  });
+
+  test('clientDeath fires within deathCooldownMs when deathTick advances', () => {
+    const w = createWakeScheduler({ deathCooldownMs: 60_000 });
+    w.tick(input({ now: 0, state: st({ deathTick: null }) }));
+    const d1 = w.tick(input({ now: 1_000, state: st({ deathTick: 50 }) }));
+    expect(d1.some(x => x.type === 'wake' && x.trigger === 'death')).toBe(true);
+    // Same deathTick does not fire again.
+    expect(w.tick(input({ now: 2_000, state: st({ deathTick: 50 }) }))).toEqual([]);
+    // New deathTick within 60 s cooldown still fires.
+    const d2 = w.tick(input({ now: 10_000, state: st({ deathTick: 75 }) }));
+    expect(d2.some(x => x.type === 'wake' && x.trigger === 'death')).toBe(true);
+  });
+
+  test('dueTimers wait while a job is running', () => {
+    const w = createWakeScheduler();
+    const due = [{ id: 9, note: 'check' }];
+    expect(w.tick(input({ now: 0, jobRunning: true, dueTimers: due }))).toEqual([]);
+    expect(w.tick(input({ now: 5_000, jobRunning: false, dueTimers: due }))).toEqual([{ type: 'wake', kind: 'timer', user: 'timer', text: 'check', timerId: 9 }]);
+  });
+
+  test('first boot before today review hour waits for today review hour instead of double-firing', () => {
+    const w = createWakeScheduler({ notesReviewHourUtc: 4 });
+    // Boot at 03:00 UTC with no prior review (lastReviewAt: null): must not fire yesterday's 04:00 window.
+    expect(w.tick(input({ now: 10 * DAY + 3 * H, state: null, lastReviewAt: null }))).toEqual([]);
+    // Fires once when today's 04:00 UTC arrives.
+    expect(w.tick(input({ now: 10 * DAY + 4 * H, state: null, lastReviewAt: null }))).toEqual([review]);
+    expect(w.tick(input({ now: 10 * DAY + 5 * H, state: null, lastReviewAt: 10 * DAY + 4 * H }))).toEqual([]);
+  });
 });

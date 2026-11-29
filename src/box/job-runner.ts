@@ -50,7 +50,7 @@ export function jobCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 
   if (!opts.cgroupProcsPath) return base;
   return [
     '/bin/sh', '-c',
-    'cg="$1"; shift; echo $$ > "$cg" 2>/dev/null || echo "[job-runner] warning: cannot enter job cgroup $cg" >&2; exec "$@"',
+    'cg="$1"; shift; echo $$ > "$cg" || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
     'rs-job-cg', opts.cgroupProcsPath, ...base,
   ];
 }
@@ -84,9 +84,18 @@ const KILL_GRACE_MS = 3_000;
 /** An abort with the reason 'shutdown' (the bot stops) kills the job after this short grace. */
 export const SHUTDOWN_GRACE_MS = 500;
 
+const jobTranspiler = new Bun.Transpiler({ loader: 'ts' });
+
 // With protectionsPath, the job imports startProtections() and runs it during the body.
 // The body sees `protections` and can call protections.off().
 export function wrapJobCode(body: string, runnerPath: string, timeoutMs: number, protectionsPath?: string): string {
+  try {
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\n${body}\n}`);
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\ntry {\n${body}\n} finally {}\n}`);
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\nif (true) {\n${body}\n} else {}\n}`);
+  } catch (err) {
+    throw new Error(`Invalid job code: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const spec = JSON.stringify(runnerPath.replace(/\\/g, '/'));
   if (!protectionsPath) {
     return [
@@ -160,19 +169,25 @@ export function redactAll(text: string, secrets: string[]): string {
   return out;
 }
 
-const CGROUP_WARN_PREFIX = '[job-runner] warning: cannot enter job cgroup ';
+const CGROUP_PREFIXES = [
+  '[job-runner] warning: cannot enter job cgroup ',
+  '[job-runner] error: cannot enter job cgroup ',
+];
 
-/** Removes internal leading job-runner warnings from stderr and forwards them to the server logger instead of AI output. */
+/** Removes internal leading job-runner warnings/errors from stderr and forwards them to the server logger instead of AI output. */
 export function stripRunnerWarnings(
   stderr: string,
   log: (line: string) => void,
   opts?: { dropped?: number; cgroupPath?: string; secrets?: string[] },
 ): string {
-  if (!stderr.startsWith(CGROUP_WARN_PREFIX) || (opts?.dropped ?? 0) > 0) return stderr;
+  if ((opts?.dropped ?? 0) > 0) return stderr;
+  const expectedPrefixes = opts?.cgroupPath
+    ? CGROUP_PREFIXES.map(p => `${p}${opts.cgroupPath}`)
+    : CGROUP_PREFIXES;
+  if (!expectedPrefixes.some(p => stderr.startsWith(p))) return stderr;
   const lines = stderr.split('\n');
-  const expectedPrefix = opts?.cgroupPath ? `${CGROUP_WARN_PREFIX}${opts.cgroupPath}` : CGROUP_WARN_PREFIX;
   let i = 0;
-  while (i < lines.length && lines[i]!.startsWith(expectedPrefix)) {
+  while (i < lines.length && expectedPrefixes.some(p => lines[i]!.startsWith(p))) {
     const line = opts?.secrets?.length ? redactAll(lines[i]!, opts.secrets) : lines[i]!;
     log(line);
     i++;
@@ -210,11 +225,16 @@ export function createJobRunner(opts: JobRunnerOptions) {
   // The box user reads the job files; it cannot write them.
   if (opts.boxUser) chmodSync(opts.scratchDir, 0o755);
 
-  const signalBox = async (signal: 'TERM' | 'KILL') => {
+  const logErr = opts.log ?? console.error;
+  const signalBox = async (signal: 'TERM' | 'KILL'): Promise<number | null> => {
     const cmd = boxKillCommand(opts, signal);
-    if (!cmd) return;
+    if (!cmd) return null;
     const p = Bun.spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
-    await p.exited;
+    const code = await p.exited;
+    if (code !== 0 && code !== 1) {
+      logErr(`[job-runner] warning: box pkill -${signal} exited with code ${code}`);
+    }
+    return code;
   };
 
   return {
@@ -239,14 +259,29 @@ export function createJobRunner(opts: JobRunnerOptions) {
       let pipeTimer: ReturnType<typeof setTimeout> | undefined;
       let onAbort: (() => void) | undefined;
       let jobFlagSet = false;
-      const logErr = opts.log ?? console.error;
+      let clearJobFlagPromise: Promise<void> | null = null;
+      const clearJobFlag = (): Promise<void> => {
+        if (!jobFlagSet) return Promise.resolve();
+        if (!clearJobFlagPromise) {
+          clearJobFlagPromise = Promise.resolve()
+            .then(() => opts.proxy.setJobActive(false))
+            .then(() => { jobFlagSet = false; })
+            .catch(err => {
+              jobFlagSet = false;
+              logErr(`job flag not turned off: ${err instanceof Error ? err.message : String(err)}`);
+            });
+        }
+        return clearJobFlagPromise;
+      };
+      let sweepAbort = false;
       try {
         writeFileSync(file, wrapJobCode(body, runnerPath, limit, protectionsPath), { mode: 0o644 });
         if (opts.boxUser) chmodSync(file, 0o644);
-        const env = jobChildEnv({ account: opts.account, bootToken: opts.bootToken, proxyPort: opts.proxy.port, secrets: opts.secrets });
+        const bootToken = opts.bootToken;
+        const env = jobChildEnv({ account: opts.account, bootToken, proxyPort: opts.proxy.port, secrets: opts.secrets });
         if (opts.boxUser) { env.PATH = '/usr/bin:/bin'; env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = '0'; }
-        await opts.proxy.setJobActive(true);
         jobFlagSet = true;
+        await opts.proxy.setJobActive(true);
         if (signal?.aborted) {
           return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
         }
@@ -257,7 +292,29 @@ export function createJobRunner(opts: JobRunnerOptions) {
           try { opts.onSpawn?.(child.pid); } catch { /* a failed move only loses the limits */ }
         }
         let killAt = Infinity;
+        let exited = false;
+        let markStuck!: () => void;
+        const stuckPromise = new Promise<'stuck'>(r => { markStuck = () => r('stuck'); });
+        const sleepOrExit = (ms: number) => new Promise<void>(resolve => {
+          const t = setTimeout(resolve, ms);
+          void child.exited.then(() => { clearTimeout(t); resolve(); });
+        });
+        const runKillSweeps = async () => {
+          try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
+          if (opts.boxUser) await signalBox('KILL').catch(() => {});
+          for (let i = 0; i < 5 && !exited && !sweepAbort; i++) {
+            await sleepOrExit(1_000);
+            if (exited || sweepAbort) return;
+            try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
+            if (opts.boxUser) await signalBox('KILL').catch(() => {});
+          }
+          if (!exited && !sweepAbort) {
+            logErr('[job-runner] warning: job child did not exit after SIGKILL sweeps');
+            markStuck();
+          }
+        };
         const stopChild = (graceMs = KILL_GRACE_MS) => {
+          void clearJobFlag();
           try { child.kill('SIGTERM'); } catch { /* EPERM on setuid sudo */ }
           if (opts.boxUser) void signalBox('TERM').catch(() => {});
           const targetKillAt = Date.now() + graceMs;
@@ -265,10 +322,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
             killAt = targetKillAt;
             clearTimeout(killTimer);
             // A rejection in a timer is unhandled, and main.ts stops the bot on one.
-            killTimer = setTimeout(() => {
-              try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
-              void signalBox('KILL').catch(() => { /* the await after child.exited tries again */ });
-            }, graceMs);
+            killTimer = setTimeout(() => { void runKillSweeps(); }, graceMs);
           }
         };
         // runScript has its own timeout; this one is the backstop, with room to print the state.
@@ -278,15 +332,27 @@ export function createJobRunner(opts: JobRunnerOptions) {
         const pipeAc = new AbortController();
         const outText = readTail(child.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
         const errText = readTail(child.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-        await child.exited;
+        const exitOutcome = await Promise.race([
+          child.exited.then(() => { exited = true; return 'exited' as const; }),
+          stuckPromise,
+        ]);
+        exited = true;
+        sweepAbort = true;
         clearTimeout(deadline);
         clearTimeout(killTimer);
+        await clearJobFlag();
         // Kill what the job left behind, so that its pipes close and no code of it stays.
-        await signalBox('KILL');
-        pipeTimer = setTimeout(() => pipeAc.abort(), 5_000);
+        if (opts.boxUser) {
+          for (let i = 0; i < 5; i++) {
+            const code = await signalBox('KILL').catch(() => 1);
+            if (code !== 0) break;
+          }
+        }
+        if (exitOutcome === 'stuck') pipeAc.abort();
+        else pipeTimer = setTimeout(() => pipeAc.abort(), 5_000);
         const [out, err] = await Promise.all([outText, errText]);
         clearTimeout(pipeTimer);
-        const redactList = [...opts.secrets, opts.bootToken];
+        const redactList = [...new Set([...opts.secrets, bootToken, opts.bootToken])];
         const cleanErr = stripRunnerWarnings(err.text, logErr, {
           dropped: err.dropped,
           ...(opts.cgroupProcsPath ? { cgroupPath: opts.cgroupProcsPath } : {}),
@@ -301,15 +367,12 @@ export function createJobRunner(opts: JobRunnerOptions) {
           durationMs: Date.now() - started,
         };
       } finally {
+        sweepAbort = true;
         clearTimeout(deadline);
         clearTimeout(killTimer);
         clearTimeout(pipeTimer);
         if (onAbort) signal?.removeEventListener('abort', onAbort);
-        if (jobFlagSet) {
-          await Promise.resolve()
-            .then(() => opts.proxy.setJobActive(false))
-            .catch(err => logErr(`job flag not turned off: ${err instanceof Error ? err.message : String(err)}`));
-        }
+        await clearJobFlag();
         running = false;
         activeJobId = null;
         rmSync(file, { force: true });

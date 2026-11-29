@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_PAGE_HTML, isCardFrame, CARD_PAGE_SCRIPT, CardDataError, cardIconIds, isCardKind, levelProgress, validateCardData, xpForLevel } from './templates';
+import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_PAGE_HTML, isCardFrame, CARD_PAGE_SCRIPT, CARD_SIZES, CardDataError, cardIconIds, isCardKind, levelProgress, validateCardData, xpForLevel } from './templates';
 import { SAMPLE_CARDS } from './samples';
 
 describe('validateCardData', () => {
@@ -132,6 +132,17 @@ describe('card page', () => {
   test('uses null-prototype skill lookups and compact chart axis formatting', () => {
     expect(CARD_PAGE_SCRIPT).toContain('Object.create(null)');
     expect(CARD_PAGE_SCRIPT).toContain('function axisVal');
+    expect(CARD_PAGE_SCRIPT).toContain('var R = Object.assign(Object.create(null)');
+  });
+
+  test('includes row icon sizing, label truncation, updated max heights, and neutral zero delta', () => {
+    expect(CARD_SIZES.nearby.height).toBe(900);
+    expect(CARD_SIZES.equipment.height).toBe(440);
+    expect(CARD_SIZES.prayer.height).toBe(480);
+    expect(CARD_PAGE_HTML).toContain('.r img{width:22px;height:20px;object-fit:contain;image-rendering:pixelated;flex:none}');
+    expect(CARD_PAGE_HTML).toContain('.r .ph{width:22px;height:20px;background:#14110d;flex:none}');
+    expect(CARD_PAGE_HTML).toContain('.label > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}');
+    expect(CARD_PAGE_SCRIPT).toContain("n > 0 ? 'up' : n < 0 ? 'down' : ''");
   });
 });
 

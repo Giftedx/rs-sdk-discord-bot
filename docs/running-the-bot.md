@@ -81,6 +81,7 @@ As root, replace `rsbot` with the user that runs the bot, and run:
 
 ```bash
 useradd -m -s /usr/sbin/nologin rsbox
+chmod 755 /opt/rs-discord-bot
 install -m 755 /home/rsbot/.bun/bin/bun /usr/local/bin/bun
 echo 'rsbot ALL=(rsbox) NOPASSWD:SETENV: /usr/local/bin/bun, /usr/bin/pkill' > /etc/sudoers.d/rsbox-jobs
 chmod 440 /etc/sudoers.d/rsbox-jobs
@@ -175,7 +176,7 @@ After a change to a unit file, copy it again and run `sudo systemctl daemon-relo
 One-process mode:
 
 ```bash
-sudo cp /opt/rs-discord-bot/deploy/systemd/rs-discord-bot-single.service /etc/systemd/system/
+sudo cp /opt/rs-discord-bot/deploy/systemd/rs-discord-bot-single.service /opt/rs-discord-bot/deploy/systemd/rs-alert@.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now rs-discord-bot-single
 journalctl -u rs-discord-bot-single -f
@@ -273,7 +274,7 @@ Who can read what:
 | `/opt/rs-discord-bot/secrets/` (Discord token, API key) | `rsbot` 700 | no | read | no |
 | `/opt/rs-discord-bot/server.env` (`RS_CHROME_PATH`) | `rsbot` 640 | no (gets `RS_CHROME_PATH` from `gamelink.env`) | read | no |
 
-`rs-gamelink.service` runs with `Group=rsgate`, so the run directory and the socket get the group `rsgate`. `UMask=0007` gives other users no access to the files that gamelink makes.
+`rs-gamelink.service` runs with `Group=rsgate`, so the run directory gets the group `rsgate` (`RuntimeDirectoryMode=0750`), and gamelink sets the socket to group `rsgate`. `UMask=0077` gives group and other users no access to other files that gamelink makes.
 
 Do these steps as root on the server. Do "The box user" first, because it installs `/usr/local/bin/bun`, which `rsgame` runs.
 
@@ -388,8 +389,8 @@ To run another script of this list as root (the restore test, the Chrome prune),
 | Box egress firewall | `sudo BOX_USERS=rsbox /usr/local/sbin/rs-server-firewall apply 7790`, then install and enable `rsbox-egress.service` | Each box user can reach only `127.0.0.1` on the proxy ports. IPv6 is closed for them. Modes: `apply [PORTS]`, `egress [PORTS]`, `game-egress`, `game-egress-refresh`, `status`, `undo [box|game] [--ufw]` (no word removes both). PORTS is one port, a range or a list (`7790`, `7790-7795`, `7790,7792`). With `GUILDS_FILE`, list every box user in `BOX_USERS` and give the range `PROXY_PORT` to `PROXY_PORT` + guilds - 1. Make `BOX_USERS` and `PROXY_PORTS` in `rsbox-egress.service` match. |
 | Backup | Install `rs-backup.service` and `rs-backup.timer`, then `systemctl enable --now rs-backup.timer` | Backs up the SQLite files under `data/` consistently with `sqlite3 .backup` when installed, else `bun:sqlite` (`VACUUM INTO`), and verifies the archive with `tar -tzf` before pruning old backups. Env: `APP_DIR`, `BACKUP_DIR` (default `/var/backups/rs-discord-bot`), `KEEP` (default 14). The script header has the restore steps. |
 | Revision check | Install `rs-revision-check.service` and `.timer`, and enable the timer | If the bot page of the game server changes, it logs `REVISION CHANGED` (`journalctl -u rs-revision-check`), writes `data/revision-changed` and restarts `rs-gamelink` (split mode only, through `try-restart`). It posts nothing to Discord. The bot reads `data/revision-changed`, logs `game revision changed` once, deletes the file and draws the status cards again. |
-| Old Chrome versions | `sudo scripts/server-chrome-prune.sh`, then again with `--apply` | Removes the versions under `/opt/rs-chrome` (`CHROME_ROOT`) other than the one in `RS_CHROME_PATH` (from the environment or `server.env`). It keeps a version that a running process uses, and skips symbolic links. With no flag, it only prints. |
-| Restore test | `sudo scripts/server-restore-test.sh [ARCHIVE]` | Extracts the newest backup (or ARCHIVE) to a temporary directory. It checks `secrets/` and `data/bot.sqlite` with `PRAGMA integrity_check` and a table count, prints the sizes, and removes the directory. It writes nothing over live files. Exit 1 when a part is missing. |
+| Old Chrome versions | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-chrome-prune.sh`, then again with `'sudo bash -s -- --apply'` | Removes the versions under `/opt/rs-chrome` (`CHROME_ROOT`) other than the one in `RS_CHROME_PATH` (from the environment, `gamelink.env`, or `server.env`). It keeps a version that a running process uses, and skips symbolic links. With no flag, it only prints. |
+| Restore test | `ssh <user>@<server> 'sudo bash -s -- [ARCHIVE]' < scripts/server-restore-test.sh` | Extracts the newest backup (or ARCHIVE) to a temporary directory. It checks `secrets/` and `data/bot.sqlite` with `PRAGMA integrity_check` and a table count, prints the sizes, and removes the directory. It writes nothing over live files. Exit 1 when a part is missing. |
 | Job limits | `rs-discord-bot.service` has `Delegate=yes` | The bot makes one cgroup for all jobs and sets `JOB_MEMORY_MB`, `JOB_PIDS` and `JOB_CPU_PERCENT`. Without delegation, it logs one line and runs jobs with no limits. |
 
 ## Limits of this version

@@ -1,10 +1,10 @@
 // Small pure parts of the bot wiring, kept here so that they have unit tests.
 import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill } from '../cards/templates';
-import { lostItems, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
+import { held, lostItems, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
 import type { CardSubject } from '../discord/posts';
 import type { CardView, SkillSample } from '../discord/status-card';
 import { MAX_INSTRUCTION_CHARS } from './queue';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 
 // A lock per key. Guilds that share a box user share one key, because the job runner kills
 // every process of the box user after a job.
@@ -142,12 +142,13 @@ export function endedOf(stopReason: string): Ended {
   return 'stopped';
 }
 
+// Match validateCardData() emptiness check without stripping sanitizeForDiscord's zero-width spaces.
+export const hasVisible = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().length > 0;
+
 export function buildReceipt(v: {
   by?: string; ended?: Ended; instruction: string; summary: string; turns: number; costUsd: number; durationMs: number;
   changes: { skills: ReceiptSkill[]; inventory: ReceiptItem[] };
 }, clean: (text: string) => string): Receipt {
-  // Match validateCardData() emptiness check without stripping sanitizeForDiscord's zero-width spaces.
-  const hasVisible = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().length > 0;
   const rawBy = v.by ? clean(v.by).slice(0, 40) : '';
   const rawInstr = clean(v.instruction).slice(0, 300);
   const rawSummary = clean(v.summary).slice(0, RECEIPT_SUMMARY_MAX);
@@ -171,10 +172,13 @@ export function receiptChanges(before: EventState | null, after: EventState | nu
     const b = before.skills[name];
     if (b && a.xp > b.xp) skills.push({ name, before: b.level, after: a.level, xp: a.xp - b.xp });
   }
+  const eq = before.equipment !== undefined && after.equipment !== undefined;
+  const beforeHeld = held(before, eq);
+  const afterHeld = held(after, eq);
   const inventory: ReceiptItem[] = [];
-  for (const name of new Set([...Object.keys(before.inventory), ...Object.keys(after.inventory)])) {
-    const b = before.inventory[name] ?? 0;
-    const a = after.inventory[name] ?? 0;
+  for (const name of new Set([...Object.keys(beforeHeld), ...Object.keys(afterHeld)])) {
+    const b = beforeHeld[name] ?? 0;
+    const a = afterHeld[name] ?? 0;
     if (a !== b) inventory.push({ name, before: b, after: a });
   }
   return {
@@ -193,10 +197,12 @@ type DeathEvent = Extract<GameEvent, { kind: 'death' }>;
 export function createDeathEnricher(opts: { holdMs?: number; now?: () => number } = {}) {
   const holdMs = opts.holdMs ?? 60_000;
   const now = opts.now ?? Date.now;
-  let alive: { inventory: Record<string, number>; killer?: string } | null = null;
-  let pending: { e: DeathEvent; at: number; before: Record<string, number> | null } | null = null;
-  const withLost = (e: DeathEvent, before: Record<string, number> | null, after: EventState | null): DeathEvent => {
-    const lost = before && after ? lostItems(before, after.inventory) : [];
+  let alive: { state: EventState; killer?: string } | null = null;
+  let pending: { e: DeathEvent; at: number; before: EventState | null } | null = null;
+  const withLost = (e: DeathEvent, before: EventState | null, after: EventState | null): DeathEvent => {
+    if (!before || !after) return e;
+    const eq = before.equipment !== undefined && after.equipment !== undefined;
+    const lost = lostItems(held(before, eq), held(after, eq));
     return lost.length > 0 ? { ...e, lost } : e;
   };
   return (events: GameEvent[], s: EventState, killerNow: string | undefined): GameEvent[] => {
@@ -205,7 +211,7 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
       if (e.kind !== 'death') { out.push(e); continue; }
       const killer = killerNow ?? alive?.killer;
       const base: DeathEvent = killer ? { ...e, killer } : { ...e };
-      const before = alive?.inventory ?? null;
+      const before = alive?.state ?? null;
       if (s.hp > 0) out.push(withLost(base, before, s));
       else pending = { e: base, at: now(), before };
     }
@@ -213,7 +219,7 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
     else if (pending && now() - pending.at >= holdMs) { out.push(pending.e); pending = null; }
     if (s.hp > 0 && !pending) {
       const killer = killerNow ?? (s.inCombat ? alive?.killer : undefined);
-      alive = killer ? { inventory: s.inventory, killer } : { inventory: s.inventory };
+      alive = killer ? { state: s, killer } : { state: s };
     }
     return out;
   };
@@ -297,7 +303,8 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
         },
       };
     case 'death': {
-      const killer = subject.killer ? (clean ? clean(subject.killer).slice(0, 40) : subject.killer) : undefined;
+      const rawKiller = subject.killer ? (clean ? clean(subject.killer).slice(0, 40) : subject.killer) : '';
+      const killer = hasVisible(rawKiller) ? rawKiller : undefined;
       return {
         kind: 'death',
         data: {
@@ -359,9 +366,14 @@ export function mentionsBot(userIds: Iterable<string>, roleIds: Iterable<string>
   return false;
 }
 
-// The instruction text without user and role mentions.
-export function stripMentions(content: string): string {
-  return content.replace(/<@[!&]?\d+>/g, '').trim();
+// The instruction text without mentions of the bot (or all mentions when no botIds are given).
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function stripMentions(content: string, botIds?: readonly (string | null | undefined)[]): string {
+  if (!botIds) return content.replace(/<@[!&]?\d+>/g, '').trim();
+  const ids = botIds.filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id));
+  if (ids.length === 0) return content.trim();
+  const re = new RegExp(`<@[!&]?(?:${ids.map(escapeRe).join('|')})>`, 'g');
+  return content.replace(re, '').trim();
 }
 
 // At most `max` events per key in a sliding window.
@@ -403,7 +415,7 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
     raw = `${/^(finished|done)\b/i.test(outcome) ? 'Finished' : 'Ended'}: ${d.instruction}`;
   }
   // Hide the secrets first, then shorten: a cut through a secret would leave a part that no longer matches.
-  const t = sanitizeForDiscord(redactNames(raw, names, 'my character'), secrets, Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
+  const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
   const cut = t.slice(0, max - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;

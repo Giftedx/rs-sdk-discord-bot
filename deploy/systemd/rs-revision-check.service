@@ -14,7 +14,7 @@ Type=oneshot
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 ExecStart=/opt/rs-discord-bot/scripts/server-revision-check.sh
-ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ -f "$$f" ] && [ ! -L "$$f" ]; then rm -f "$$f"; systemctl try-restart rs-gamelink.service; fi'
+ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ] && [ -f "$$f" ] && [ ! -L "$$f" ]; then rm -f "$$f"; systemctl try-restart rs-gamelink.service; fi'
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 PrivateTmp=yes
@@ -22,6 +22,7 @@ PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/opt/rs-discord-bot/data
+InaccessiblePaths=-/opt/rs-chrome
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
