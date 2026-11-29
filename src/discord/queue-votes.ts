@@ -47,11 +47,14 @@ export interface QueueVotesOptions {
   rateLimitMax?: number;
   /** Sliding window in ms for per-user reaction rate limiting. Default 10_000. */
   rateLimitWindowMs?: number;
+  /** Max distinct users tracked in the rate-limit window before oldest entries are evicted. Default 500. */
+  rateLimitMaxKeys?: number;
   log: Logger;
 }
 
 const DEFAULT_RATE_MAX = 5;
 const DEFAULT_RATE_WINDOW_MS = 10_000;
+const DEFAULT_RATE_MAX_KEYS = 500;
 
 export class QueueVotes {
   private votes = new Map<number, Set<string>>();
@@ -59,11 +62,13 @@ export class QueueVotes {
   private readonly now: () => number;
   private readonly rateMax: number;
   private readonly rateWindowMs: number;
+  private readonly rateMaxKeys: number;
 
   constructor(private readonly o: QueueVotesOptions) {
     this.now = o.now ?? Date.now;
     this.rateMax = o.rateLimitMax ?? DEFAULT_RATE_MAX;
     this.rateWindowMs = o.rateLimitWindowMs ?? DEFAULT_RATE_WINDOW_MS;
+    this.rateMaxKeys = Math.max(1, o.rateLimitMaxKeys ?? DEFAULT_RATE_MAX_KEYS);
   }
 
   /** Returns true when the request moved up. */
@@ -123,16 +128,21 @@ export class QueueVotes {
     if (this.rateMax <= 0 || this.rateWindowMs <= 0) return true;
     const now = this.now();
     const cutoff = now - this.rateWindowMs;
-    const recent = (this.userHits.get(userId) ?? []).filter((t) => t > cutoff);
+    const prev = this.userHits.get(userId);
+    const recent = prev ? prev.filter((t) => t > cutoff) : [];
+    if (prev !== undefined) this.userHits.delete(userId);
     if (recent.length >= this.rateMax) {
       this.userHits.set(userId, recent);
       return false;
     }
     recent.push(now);
     this.userHits.set(userId, recent);
-    if (this.userHits.size > 500) {
+    if (this.userHits.size > this.rateMaxKeys) {
       for (const [k, ts] of this.userHits) {
         if (ts.every((t) => t <= cutoff)) this.userHits.delete(k);
+      }
+      while (this.userHits.size > this.rateMaxKeys) {
+        this.userHits.delete(this.userHits.keys().next().value!);
       }
     }
     return true;

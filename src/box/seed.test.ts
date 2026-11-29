@@ -506,4 +506,59 @@ describe('seed script behavior fixes', () => {
     }, { product: 'bronze dagger' });
     expect(smithRes).toContain('smelted 1 bronze bars, smithed 1x bronze dagger');
   });
+
+  test('F-013: safeWaypoints routes around Draynor Dark Wizard and Jail Guard hazard zone', () => {
+    const distToSeg = (p: helpers.HelperPoint, a: helpers.HelperPoint, b: helpers.HelperPoint) => {
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq === 0) return Math.hypot(p.x - a.x, p.z - a.z);
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq));
+      return Math.hypot(p.x - (a.x + t * dx), p.z - (a.z + t * dz));
+    };
+    const minHazardClearance = (from: helpers.HelperPoint, route: helpers.HelperPoint[]) => {
+      let prev = from;
+      let min = Infinity;
+      for (const pt of route) {
+        min = Math.min(
+          min,
+          distToSeg({ x: 3084, z: 3236 }, prev, pt),
+          distToSeg({ x: 3109, z: 3237 }, prev, pt),
+        );
+        prev = pt;
+      }
+      return min;
+    };
+
+    // Gerrant's (3014, 3224) <-> Draynor Bank (3092, 3243) routes north (z=3255) / west of 3075
+    const gToBank = helpers.safeWaypoints({ x: 3014, z: 3224 }, { x: 3092, z: 3243 });
+    expect(gToBank.length).toBeGreaterThan(1);
+    expect(gToBank.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(minHazardClearance({ x: 3014, z: 3224 }, gToBank)).toBeGreaterThanOrEqual(10);
+
+    const bankToG = helpers.safeWaypoints({ x: 3092, z: 3243 }, { x: 3014, z: 3224 });
+    expect(bankToG.length).toBeGreaterThan(1);
+    expect(bankToG.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(minHazardClearance({ x: 3092, z: 3243 }, bankToG)).toBeGreaterThanOrEqual(10);
+
+    // Draynor fishing (3087, 3230) <-> north road (3100, 3256) exits west of 3075 then north at z=3255
+    const fishToNorth = helpers.safeWaypoints({ x: 3087, z: 3230 }, { x: 3100, z: 3256 });
+    expect(fishToNorth.length).toBeGreaterThan(1);
+    expect(fishToNorth[0]!.x).toBeLessThan(3075);
+    expect(fishToNorth.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(distToSeg({ x: 3084, z: 3236 }, { x: 3087, z: 3230 }, fishToNorth[0]!)).toBeGreaterThanOrEqual(6);
+    expect(minHazardClearance(fishToNorth[0]!, fishToNorth.slice(1))).toBeGreaterThanOrEqual(12);
+
+    const northToFish = helpers.safeWaypoints({ x: 3100, z: 3256 }, { x: 3087, z: 3230 });
+    expect(northToFish.length).toBeGreaterThan(1);
+    expect(northToFish.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+
+    // Draynor bank (3092, 3243) <-> east of jail (3130, 3240) stays at z=3255 across jail guard zone
+    const bankToEast = helpers.safeWaypoints({ x: 3092, z: 3243 }, { x: 3130, z: 3240 });
+    expect(bankToEast.length).toBeGreaterThan(1);
+    expect(minHazardClearance({ x: 3092, z: 3243 }, bankToEast)).toBeGreaterThanOrEqual(10);
+
+    // Non-hazard west-side routes (e.g. Gerrant's -> south of Falador) stay direct
+    expect(helpers.safeWaypoints({ x: 3014, z: 3224 }, { x: 3014, z: 3300 })).toEqual([{ x: 3014, z: 3300 }]);
+  });
 });

@@ -195,4 +195,33 @@ describe('QueueVotes', () => {
     expect(await restarted.onReaction(up('m11', 'u2'))).toBe(true);
     expect(order).toEqual([11, 10]);
   });
+
+  test('F-029: evicts oldest tracked rate-limit keys when active users exceed rateLimitMaxKeys', async () => {
+    const order = [10, 11, 12];
+    const msgs: Record<string, number> = { m10: 10, m11: 11, m12: 12 };
+    let mayTalkCalls = 0;
+    const v = new QueueVotes({
+      requestFor: (m) => msgs[m] ?? null,
+      mayTalk: () => { mayTalkCalls++; return false; },
+      waitingOrder: () => order,
+      setOrder: () => {},
+      now: () => 1_000,
+      rateLimitMax: 1,
+      rateLimitWindowMs: 10_000,
+      rateLimitMaxKeys: 2,
+      log: () => {},
+    });
+
+    await v.onReaction(up('m11', 'u1')); // tracked: [u1]
+    await v.onReaction(up('m11', 'u1')); // u1 throttled
+    expect(mayTalkCalls).toBe(1);
+
+    await v.onReaction(up('m11', 'u2')); // tracked: [u1, u2]
+    await v.onReaction(up('m11', 'u3')); // exceeds maxKeys 2 -> evicts u1, tracked: [u2, u3]
+    expect(mayTalkCalls).toBe(3);
+
+    // u1 was evicted, so u1 can reach mayTalk again.
+    await v.onReaction(up('m11', 'u1'));
+    expect(mayTalkCalls).toBe(4);
+  });
 });

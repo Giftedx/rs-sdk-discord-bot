@@ -187,6 +187,15 @@ const toInstruction = (r: Raw): InstructionRow => ({
   usd: r.usd as number,
 });
 
+const toEvent = (r: Raw): EventRow => ({
+  id: r.id as number,
+  guild: (r.guild as string | null) ?? null,
+  type: r.type as string,
+  text: r.text as string,
+  data: parseJson(r.data),
+  time: r.time as number,
+});
+
 const parseJson = (s: unknown): unknown => {
   if (typeof s !== 'string') return null;
   try { return JSON.parse(s); } catch { return null; }
@@ -384,7 +393,13 @@ export function openDb(path: string, now: () => number = Date.now) {
       const rows = (guild === undefined
         ? db.query('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(limit)
         : db.query('SELECT * FROM events WHERE guild = ? ORDER BY id DESC LIMIT ?').all(guild, limit)) as Raw[];
-      return rows.map(r => ({ id: r.id as number, guild: (r.guild as string | null) ?? null, type: r.type as string, text: r.text as string, data: parseJson(r.data), time: r.time as number }));
+      return rows.map(toEvent);
+    },
+    lastVisibleEvent(guild: string, excludeTypes: readonly string[] = []): EventRow | null {
+      const r = (excludeTypes.length > 0
+        ? db.query(`SELECT * FROM events WHERE guild = ? AND type NOT IN (${excludeTypes.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`).get(guild, ...excludeTypes)
+        : db.query('SELECT * FROM events WHERE guild = ? ORDER BY id DESC LIMIT 1').get(guild)) as Raw | null;
+      return r ? toEvent(r) : null;
     },
 
     // The last thing of a kind that the bot saw, such as the bank. One row per guild and key.

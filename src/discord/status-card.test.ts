@@ -380,4 +380,115 @@ describe('secrets and cuts on the card', () => {
     expect(ch.edits.at(-1)!.msg.content).not.toContain('rotated-tok-9999');
     expect(ch.edits.at(-1)!.msg.content).toContain('<secret>');
   });
+
+  test('F-024: clears warnOnce keys on subsequent success for fetch, view, edit-retry, edit, and send', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    const logs: string[] = [];
+    let failFetch = true;
+    let failView = false;
+    let failSend = false;
+    let step = 's1';
+    ch.fetchPinned = async () => {
+      if (failFetch) throw new Error('fetch down');
+      return ch.pinned;
+    };
+    const origSend = ch.send.bind(ch);
+    ch.send = async (msg) => {
+      if (failSend) throw new Error('send down');
+      return origSend(msg);
+    };
+    const card = new StatusCard({
+      channel: ch,
+      view: () => {
+        if (failView) throw new Error('view broken');
+        return { ...view, step };
+      },
+      secrets: [],
+      timers,
+      log: (l) => logs.push(l),
+    });
+
+    // fetch: fail twice (logs once), succeed, fail again -> logs a second time.
+    await card.init();
+    await card.update();
+    expect(logs.filter((l) => l.includes('cannot read pinned messages'))).toHaveLength(1);
+    failFetch = false;
+
+    // view: fail twice (logs once), succeed -> clears 'view'.
+    failView = true;
+    await card.update();
+    await card.update();
+    expect(logs.filter((l) => l.includes('cannot build the view'))).toHaveLength(1);
+    failView = false;
+
+    // send: fail twice (logs once), succeed -> clears 'send'.
+    failSend = true;
+    await card.update();
+    await card.update();
+    expect(logs.filter((l) => l.includes('send failed'))).toHaveLength(1);
+    failSend = false;
+    await card.update();
+    expect(ch.sent).toHaveLength(1);
+
+    // view fails again after prior view success -> logs again.
+    failView = true;
+    await card.update();
+    expect(logs.filter((l) => l.includes('cannot build the view'))).toHaveLength(2);
+    failView = false;
+
+    // edit-retry: fail twice (logs once), succeed -> clears 'edit-retry', fail again -> logs again.
+    step = 's2';
+    ch.editError = new Error('503');
+    await card.update();
+    await card.update();
+    expect(logs.filter((l) => l.includes('the next edit tries again'))).toHaveLength(1);
+    ch.editError = null;
+    await card.update();
+    step = 's3';
+    ch.editError = new Error('503');
+    await card.update();
+    expect(logs.filter((l) => l.includes('the next edit tries again'))).toHaveLength(2);
+    ch.editError = null;
+
+    // edit (card gone): fail -> sends m2 -> edit m2 succeeds (clears 'edit') -> fail again -> logs again.
+    step = 's4';
+    ch.editFails = true;
+    await card.update();
+    expect(logs.filter((l) => l.includes('the card is gone'))).toHaveLength(1);
+    ch.editFails = false;
+    step = 's5';
+    await card.update();
+    step = 's6';
+    ch.editFails = true;
+    await card.update();
+    expect(logs.filter((l) => l.includes('the card is gone'))).toHaveLength(2);
+    ch.editFails = false;
+
+    // send fails again after prior send success -> logs again.
+    step = 's7';
+    ch.editFails = true;
+    failSend = true;
+    await card.update();
+    expect(logs.filter((l) => l.includes('send failed'))).toHaveLength(2);
+  });
+
+  test('F-026: omits whitespace-only and markdown-only button labels', () => {
+    const m = renderCard(
+      {
+        ...view,
+        buttons: [
+          { id: STATUS_ID, label: '  ***  ' },
+          { id: 'blank', label: '   \n\t  ' },
+          { id: 'md', label: '`` ** ``' },
+          { id: 'valid', label: '  Inventory  ' },
+        ],
+      },
+      [],
+    );
+    expect(m.buttons).toEqual([
+      { id: STATUS_ID, label: 'Status' },
+      { id: 'valid', label: 'Inventory' },
+    ]);
+  });
 });

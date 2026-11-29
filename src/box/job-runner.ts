@@ -14,9 +14,19 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, renameSync, r
 import { join, resolve } from 'node:path';
 import { redactSecrets, type SecretSource } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
-import { resolvePasswdIds, runBoxdJob } from './boxd';
+import {
+  BOX_ENV_NAMES,
+  DEFAULT_MAX_JOB_MS,
+  jobLimitMs,
+  MAX_JOB_MS,
+  readTail,
+  resolvePasswdIds,
+  runBoxdJob,
+} from './boxd';
 import type { JobCgroup, JobLimits } from './cgroup';
 import { validateJobCode } from './preflight';
+
+export { BOX_ENV_NAMES, DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS, readTail };
 
 export interface JobProxy {
   port: number;
@@ -51,16 +61,6 @@ export interface JobRunnerOptions {
   log?: (line: string) => void; // server log for internal runner warnings
   spawn?: typeof Bun.spawn;   // injectable for tests
 }
-
-export const BOX_ENV_NAMES = [
-  'BOT_USERNAME',
-  'PASSWORD',
-  'GATEWAY_URL',
-  'SHOW_CHAT',
-  'AUTO_LAUNCH_BROWSER',
-  'TELEMETRY',
-  'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
-];
 
 // The command of a job child. With a box user, sudo keeps only the listed variables and passes
 // TMPDIR as a sudo CLI assignment so glibc ld.so UNSECURE_ENVVARS does not strip it.
@@ -101,17 +101,6 @@ export interface JobResult {
   durationMs: number;
 }
 
-/** The hard ceiling of one job (AI_MAX_JOB_MIN at most 60). */
-export const MAX_JOB_MS = 60 * 60_000;
-/** The default limit of one job when the options give none. */
-export const DEFAULT_MAX_JOB_MS = 15 * 60_000;
-/** The time limit of one job: timeoutMs, at least 1 s and at most maxJobMs (itself at most MAX_JOB_MS). */
-export function jobLimitMs(timeoutMs: number, maxJobMs = DEFAULT_MAX_JOB_MS): number {
-  const safeMax = Number.isFinite(maxJobMs) ? maxJobMs : DEFAULT_MAX_JOB_MS;
-  const safeTimeout = Number.isFinite(timeoutMs) ? timeoutMs : 1_000;
-  const cap = Math.min(Math.max(safeMax, 1_000), MAX_JOB_MS);
-  return Math.min(Math.max(safeTimeout, 1_000), cap);
-}
 export const OUTPUT_TAIL_CHARS = 6_000;
 const KILL_GRACE_MS = 3_000;
 /** An abort with the reason 'shutdown' (the bot stops) kills the job after this short grace. */
@@ -226,41 +215,6 @@ export function tail(text: string, max = OUTPUT_TAIL_CHARS, alreadyCut = 0): str
   return cut === 0 ? text.toWellFormed() : `[... ${cut} characters cut ...]\n${text.slice(-max).toWellFormed()}`;
 }
 
-/**
- * Reads a stream and keeps only its last `keep` characters, so that a job that prints without
- * end cannot fill the memory of the bot. `dropped` counts the characters it did not keep. The
- * window must be much larger than OUTPUT_TAIL_CHARS: a secret cut at the start of the window
- * is then outside the final tail, and redactAll still sees every whole secret in the tail.
- */
-export async function readTail(
-  stream: ReadableStream<Uint8Array>,
-  keep = 64_000,
-  signal?: AbortSignal,
-): Promise<{ text: string; dropped: number }> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let dropped = 0;
-  const onAbort = () => { void reader.cancel().catch(() => {}); };
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      text += decoder.decode(value, { stream: !done });
-      if (text.length > keep * 2 || (done && text.length > keep)) {
-        dropped += text.length - keep;
-        text = text.slice(-keep).toWellFormed();
-      }
-      if (done) return { text: text.toWellFormed(), dropped };
-    }
-  } catch {
-    return { text: text.toWellFormed(), dropped };
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-}
-
 async function readBoundedText(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -299,7 +253,14 @@ export function redactAll(text: string, secrets: SecretSource): string {
 const CGROUP_PREFIXES = [
   '[job-runner] warning: cannot enter job cgroup ',
   '[job-runner] error: cannot enter job cgroup ',
+  '[rs-boxd] error: cannot enter job cgroup',
 ];
+
+function matchesRunnerWarningLine(line: string, prefix: string): boolean {
+  return prefix.endsWith(' ')
+    ? line.startsWith(prefix)
+    : line === prefix || line.startsWith(`${prefix} `);
+}
 
 /** Removes internal leading job-runner warnings/errors from stderr and forwards them to the server logger instead of AI output. */
 export function stripRunnerWarnings(
@@ -309,12 +270,11 @@ export function stripRunnerWarnings(
 ): string {
   if ((opts?.dropped ?? 0) > 0) return stderr;
   const expectedPrefixes = opts?.cgroupPath
-    ? CGROUP_PREFIXES.map(p => `${p}${opts.cgroupPath}`)
+    ? CGROUP_PREFIXES.map(p => (p.endsWith(' ') ? `${p}${opts.cgroupPath}` : `${p} ${opts.cgroupPath}`))
     : CGROUP_PREFIXES;
-  if (!expectedPrefixes.some(p => stderr.startsWith(p))) return stderr;
   const lines = stderr.split('\n');
   let i = 0;
-  while (i < lines.length && expectedPrefixes.some(p => lines[i]!.startsWith(p))) {
+  while (i < lines.length && expectedPrefixes.some(p => matchesRunnerWarningLine(lines[i]!, p))) {
     const line = opts?.secrets?.length ? redactAll(lines[i]!, opts.secrets) : lines[i]!;
     log(line);
     i++;

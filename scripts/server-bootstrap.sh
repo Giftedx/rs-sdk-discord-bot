@@ -280,6 +280,15 @@ check_protected() {
   fi
 }
 
+CHROME_DL_TMP=""
+CHROME_TMP_PROFILE=""
+CHROME_GL_TMP=""
+cleanup_chrome_temps() {
+  [ -z "${CHROME_DL_TMP:-}" ] || rm -rf -- "$CHROME_DL_TMP"
+  [ -z "${CHROME_TMP_PROFILE:-}" ] || rm -f -- "$CHROME_TMP_PROFILE"
+  [ -z "${CHROME_GL_TMP:-}" ] || rm -f -- "$CHROME_GL_TMP"
+}
+
 install_chrome() {
   echo "== protected Chrome for Testing $CHROME_VERSION"
   local grp dest_dir dest_bin marker
@@ -292,28 +301,27 @@ install_chrome() {
     find "$CHROME_ROOT" -maxdepth 1 -mindepth 1 -type d -name '.download.*' -exec rm -rf --one-file-system -- {} +
   fi
   install -d -o root -g "$grp" -m 750 "$CHROME_ROOT"
+  trap cleanup_chrome_temps EXIT
   if [ -f "$marker" ] && [ "$(cat "$marker")" = "$CHROME_ZIP_SHA256" ] && [ -x "$dest_bin" ]; then
     echo "copy is current: $dest_dir (from the archive with SHA-256 $CHROME_ZIP_SHA256)"
   else
-    chrome_dl_tmp=$(mktemp -d "$CHROME_ROOT/.download.XXXXXX")
-    trap 'rm -rf "${chrome_dl_tmp:-}"' EXIT
-    curl -fsSL --proto '=https' -o "$chrome_dl_tmp/chrome-linux64.zip" "$CHROME_ZIP_URL"
-    echo "$CHROME_ZIP_SHA256  $chrome_dl_tmp/chrome-linux64.zip" | sha256sum -c -
-    unzip -q "$chrome_dl_tmp/chrome-linux64.zip" -d "$chrome_dl_tmp/x"
-    if [ -n "$(find "$chrome_dl_tmp/x" -type l -print -quit)" ]; then
+    CHROME_DL_TMP=$(mktemp -d "$CHROME_ROOT/.download.XXXXXX")
+    curl -fsSL --proto '=https' -o "$CHROME_DL_TMP/chrome-linux64.zip" "$CHROME_ZIP_URL"
+    echo "$CHROME_ZIP_SHA256  $CHROME_DL_TMP/chrome-linux64.zip" | sha256sum -c -
+    unzip -q "$CHROME_DL_TMP/chrome-linux64.zip" -d "$CHROME_DL_TMP/x"
+    if [ -n "$(find "$CHROME_DL_TMP/x" -type l -print -quit)" ]; then
       echo "refusing to continue: the archive holds a symbolic link" >&2
       exit 1
     fi
-    if [ "$(ls -A "$chrome_dl_tmp/x")" != chrome-linux64 ]; then
+    if [ "$(ls -A "$CHROME_DL_TMP/x")" != chrome-linux64 ]; then
       echo "refusing to continue: the archive holds more than chrome-linux64/" >&2
       exit 1
     fi
     rm -rf "${CHROME_ROOT:?}/$CHROME_VERSION"
     install -d -o root -g root -m 755 "$CHROME_ROOT/$CHROME_VERSION"
-    mv "$chrome_dl_tmp/x/chrome-linux64" "$dest_dir"
-    rm -rf "$chrome_dl_tmp"
-    chrome_dl_tmp=""
-    trap - EXIT
+    mv "$CHROME_DL_TMP/x/chrome-linux64" "$dest_dir"
+    rm -rf "$CHROME_DL_TMP"
+    CHROME_DL_TMP=""
     echo "$CHROME_ZIP_SHA256" > "$marker"
     echo "extracted $CHROME_ZIP_URL to $dest_dir"
   fi
@@ -331,14 +339,14 @@ install_chrome() {
   sudo -u "$test_user" -H "$dest_bin" --version
 
   echo "== AppArmor profile $PROFILE_NAME"
-  local tmp_profile
-  tmp_profile=$(mktemp)
-  profile_text > "$tmp_profile"
-  if ! cmp -s "$tmp_profile" "$PROFILE_DEST"; then
-    install -o root -g root -m 644 "$tmp_profile" "$PROFILE_DEST"
+  CHROME_TMP_PROFILE=$(mktemp)
+  profile_text > "$CHROME_TMP_PROFILE"
+  if ! cmp -s "$CHROME_TMP_PROFILE" "$PROFILE_DEST"; then
+    install -o root -g root -m 644 "$CHROME_TMP_PROFILE" "$PROFILE_DEST"
     echo "installed $PROFILE_DEST"
   fi
-  rm -f "$tmp_profile"
+  rm -f "$CHROME_TMP_PROFILE"
+  CHROME_TMP_PROFILE=""
   sha256sum "$PROFILE_DEST"
   apparmor_parser -r "$PROFILE_DEST"
   # Read the whole output first: with pipefail, a grep that exits early can fail the pipe.
@@ -353,17 +361,15 @@ install_chrome() {
   as_app "rm -rf \$HOME/.cache/puppeteer && test ! -e \$HOME/.cache/puppeteer && echo 'no puppeteer cache in the home of $APP_USER'"
   as_app "printf 'RS_CHROME_PATH=%s\n' '$dest_bin' > $SERVER_ENV && chmod 640 $SERVER_ENV && cat $SERVER_ENV"
   if [ -e /etc/rs-gamelink/gamelink.env ]; then
-    local gl_tmp
-    gl_tmp=$(mktemp /etc/rs-gamelink/.gamelink.env.XXXXXX)
-    trap 'rm -f "${gl_tmp:-}"' EXIT
-    grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' /etc/rs-gamelink/gamelink.env > "$gl_tmp" || true
-    printf 'RS_CHROME_PATH=%s\n' "$dest_bin" >> "$gl_tmp"
-    chown root:rsgame "$gl_tmp" && chmod 640 "$gl_tmp"
-    mv -f "$gl_tmp" /etc/rs-gamelink/gamelink.env
-    gl_tmp=""
-    trap - EXIT
+    CHROME_GL_TMP=$(mktemp /etc/rs-gamelink/.gamelink.env.XXXXXX)
+    grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' /etc/rs-gamelink/gamelink.env > "$CHROME_GL_TMP" || true
+    printf 'RS_CHROME_PATH=%s\n' "$dest_bin" >> "$CHROME_GL_TMP"
+    chown root:rsgame "$CHROME_GL_TMP" && chmod 640 "$CHROME_GL_TMP"
+    mv -f "$CHROME_GL_TMP" /etc/rs-gamelink/gamelink.env
+    CHROME_GL_TMP=""
     echo "updated RS_CHROME_PATH in /etc/rs-gamelink/gamelink.env"
   fi
+  trap - EXIT
   local line="[ -f $SERVER_ENV ] && set -a && . $SERVER_ENV && set +a"
   if ! as_app "grep -qxF '$line' \$HOME/.profile"; then
     as_app "printf '%s\n' '$line' >> \$HOME/.profile"

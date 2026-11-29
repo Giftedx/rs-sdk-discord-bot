@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { compactApiReference, compactMessagesForOverflow, jobWentWell, knowledgeBlock, lookupApi, parseMaxJobMin, pruneOldToolResults, REVIEW_TEXT, REVIEW_TOOLS, runInstruction, toolContextChars, wrapXmlData, type AgentDeps } from './loop';
+import { join, resolve } from 'node:path';
+import { compactApiReference, compactMessagesForOverflow, jobWentWell, knowledgeBlock, lookupApi, parseMaxJobMin, pruneOldToolResults, REVIEW_TEXT, REVIEW_TOOLS, runInstruction, systemPrompt, toolContextChars, wrapXmlData, type AgentDeps } from './loop';
 import { createKnowledgePack, createStore, createWikiIndex } from './store';
 import { createSpendTracker } from './spend';
 
@@ -1043,5 +1043,77 @@ describe('Wave 1 hardening (A-01, A-02, A-05, A-06, A-07)', () => {
     const headers = hit.match(/^\[[^\]]+\]$/gm) ?? [];
     expect(headers.length).toBeLessThanOrEqual(3);
     expect(hit).toContain('[knowledge/woodcutting-axes.md]');
+  });
+});
+
+describe('Wave 1 ledger fixes (F-006, F-014, F-015)', () => {
+  test('F-006: compactApiReference splits only on unescaped pipes when > 10_500 chars and preserves API.md union signatures', () => {
+    const padding = Array.from({ length: 160 }, (_, i) => `| \`async padMethod${i}(x: number): Promise<void>\` | Padding description ${i}. |`).join('\n');
+    const unionApi = [
+      '# SDK API Reference',
+      '| Signature | Description |',
+      '|---|---|',
+      '| `async searchGE(query: string, side: \'buy\' \\| \'sell\' = \'buy\', timeout: number = 15_000): Promise<GEActionResult>` | Search the in-game catalogue in a free slot; returns acknowledged results. Extra sentence omitted. |',
+      '| `async chopTree(target?: NearbyLoc \\| string \\| RegExp): Promise<ChopTreeResult>` | Chop a tree and wait for logs to appear in inventory. |',
+      padding,
+    ].join('\n');
+    expect(unionApi.length).toBeGreaterThan(10_500);
+
+    const compacted = compactApiReference(unionApi);
+    expect(compacted).toContain("`async searchGE(query: string, side: 'buy' \\| 'sell' = 'buy', timeout: number = 15_000): Promise<GEActionResult>` | Search the in-game catalogue in a free slot; returns acknowledged results. |");
+    expect(compacted).toContain('`async chopTree(target?: NearbyLoc \\| string \\| RegExp): Promise<ChopTreeResult>` | Chop a tree and wait for logs to appear in inventory. |');
+
+    // Verify against actual vendor/rs-sdk/sdk/API.md
+    const realApi = readFileSync(resolve(import.meta.dir, '..', '..', 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
+    const realCompact = compactApiReference(realApi);
+    expect(realCompact).toContain("`async searchGE(query: string, side: 'buy' \\| 'sell' = 'buy', timeout: number = 15_000): Promise<GEActionResult>`");
+    expect(realCompact).toContain('`async chopTree(target?: NearbyLoc \\| string \\| RegExp): Promise<ChopTreeResult>`');
+    for (const line of realCompact.split('\n')) {
+      if (!line.startsWith('| `')) continue;
+      const cells = line.split(/(?<!\\)\|/);
+      expect(cells.length).toBe(4);
+      expect(cells[1]!.trim().endsWith('`')).toBe(true);
+    }
+  });
+
+  test('F-014: notes_write exposes confirm_shrink and enforces shrink/empty guard unless confirm_shrink is true', async () => {
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'notes_write', input: { text: 'tiny' } }]),
+      reply([{ type: 'tool_use', id: 't2', name: 'notes_write', input: { text: '   ' } }]),
+      reply([{ type: 'tool_use', id: 't3', name: 'notes_write', input: { text: 'tiny', confirm_shrink: true } }]),
+      reply([{ type: 'tool_use', id: 't4', name: 'finish', input: { summary: 'done' } }]),
+    ]);
+    d.store.writeNotes('long initial notes about Lumbridge, Draynor, and Varrock bank routes and skills');
+
+    const r = await runInstruction(d, 'update notes', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+
+    const tools = (calls[0] as { tools: { name: string; input_schema: { properties: Record<string, unknown> } }[] }).tools;
+    const notesWriteTool = tools.find(t => t.name === 'notes_write')!;
+    expect(notesWriteTool.input_schema.properties.confirm_shrink).toBeDefined();
+
+    const r1 = (calls[1] as { messages: { content: { is_error?: boolean; content: string }[] }[] }).messages.at(-1)!.content[0]!;
+    expect(r1.is_error).toBe(true);
+    expect(r1.content).toContain('allowShrink');
+
+    const r2 = (calls[2] as { messages: { content: { is_error?: boolean; content: string }[] }[] }).messages.at(-1)!.content[0]!;
+    expect(r2.is_error).toBe(true);
+    expect(r2.content).toContain('empty text');
+
+    const r3 = (calls[3] as { messages: { content: { is_error?: boolean; content: string }[] }[] }).messages.at(-1)!.content[0]!;
+    expect(r3.is_error).toBeUndefined();
+    expect(r3.content).toBe('Notes saved.');
+    expect(d.store.readNotes()).toBe('tiny');
+  });
+
+  test('F-015: systemPrompt lists safeWalkTo, safeWaypoints, SAFE_DESTINATIONS and mentions <orchestrator_alert>', () => {
+    const sys = systemPrompt('# API');
+    expect(sys).toContain('safeWalkTo');
+    expect(sys).toContain('safeWaypoints');
+    expect(sys).toContain('SAFE_DESTINATIONS');
+    expect(sys).toContain('<orchestrator_alert>');
+
+    const reviewSys = systemPrompt('# API', { wake: 'review' });
+    expect(reviewSys).toContain('<orchestrator_alert>');
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Browser } from 'puppeteer';
-import type { GameConfig } from '../bot/config';
+import type { GameConfig } from '../shared/game-config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { LocalGameLink } from './link';
 import { runGamelinkMain } from './main';

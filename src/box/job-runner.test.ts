@@ -104,6 +104,13 @@ describe('job runner helpers', () => {
     const errOut = stripRunnerWarnings('[job-runner] error: cannot enter job cgroup /cg/jobs/cgroup.procs\nboom\n', l => errLogs.push(l), { cgroupPath: '/cg/jobs/cgroup.procs' });
     expect(errLogs).toEqual(['[job-runner] error: cannot enter job cgroup /cg/jobs/cgroup.procs']);
     expect(errOut).toBe('boom\n');
+
+    const boxdLogs: string[] = [];
+    const boxdOut = stripRunnerWarnings('[rs-boxd] error: cannot enter job cgroup\nboom\n', l => boxdLogs.push(l));
+    expect(boxdLogs).toEqual(['[rs-boxd] error: cannot enter job cgroup']);
+    expect(boxdOut).toBe('boom\n');
+    const boxdSpoof = stripRunnerWarnings('[rs-boxd] error: cannot enter job cgroupspoof\nboom\n', l => boxdLogs.push(l));
+    expect(boxdSpoof).toBe('[rs-boxd] error: cannot enter job cgroupspoof\nboom\n');
   });
 });
 

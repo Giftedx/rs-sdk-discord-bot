@@ -183,12 +183,19 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(boxdSocketLines).toContain('ListenStream=/run/rs-boxd/boxd.sock');
   expect(boxdSocketLines).toContain('SocketGroup=rsbot');
   expect(boxdSocketLines).toContain('SocketMode=0660');
+  expect(boxdSocketLines).toContain('DirectoryMode=0755');
 
   const boxdSvcLines = lines(read('../../deploy/systemd/rs-boxd.service'));
   expect(boxdSvcLines).toContain('Delegate=yes');
   expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
   expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
+  expect(boxdSvcLines).toContain('RuntimeDirectoryMode=0755');
+  expect(boxdSvcLines).toContain('PrivateTmp=yes');
+  expect(boxdSvcLines).toContain('ProtectProc=invisible');
+  expect(boxdSvcLines).toContain('ProcSubset=pid');
+  expect(boxdSvcLines.find((x) => x.startsWith('InaccessiblePaths='))).toContain('-/dev/shm');
   expect(boxdSvcLines.some((x) => x.startsWith('PrivateNetwork='))).toBe(false);
+  expect(boxdSvcLines.some((x) => x.startsWith('NoNewPrivileges='))).toBe(false);
 
   const boxdDropInLines = lines(read('../../deploy/systemd/rs-discord-bot-boxd.conf'));
   for (const want of [

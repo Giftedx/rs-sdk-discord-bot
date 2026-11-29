@@ -560,4 +560,97 @@ describe('openLocalGameLink', () => {
     expect(forceKilled).toBe(true);
     await link.close();
   });
+
+  test('logout() sets tabStatus() to out_of_game and emits status only after gameTab.logout() settles, cleared on relog()', async () => {
+    let inGame = true;
+    let gateLogout = false;
+    let releaseLogout!: (ok: boolean) => void;
+    const steps: string[] = [];
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => inGame,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => { inGame = true; },
+          logout: () => {
+            steps.push('gameTab.logout:called');
+            if (!gateLogout) {
+              inGame = false;
+              steps.push('gameTab.logout:settled');
+              return Promise.resolve(true);
+            }
+            gateLogout = false;
+            return new Promise<boolean>(r => {
+              releaseLogout = ok => {
+                steps.push('gameTab.logout:settled');
+                if (ok) inGame = false;
+                r(ok);
+              };
+            });
+          },
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+
+    const observedStatuses: string[] = [];
+    const unsub = link.subscribe!(ev => {
+      if (ev.type === 'status') {
+        steps.push(`event:status:${g.tabStatus()}`);
+        observedStatuses.push(g.tabStatus());
+      }
+    });
+
+    gateLogout = true;
+    const logoutP = g.logout();
+    for (let i = 0; i < 40 && !steps.includes('gameTab.logout:called'); i++) await Bun.sleep(5);
+    expect(steps).toEqual(['gameTab.logout:called']);
+    expect(observedStatuses).toEqual([]);
+
+    releaseLogout(true);
+    expect(await logoutP).toBe(true);
+    expect(g.tabStatus()).toBe('out_of_game');
+    expect(steps).toEqual([
+      'gameTab.logout:called',
+      'gameTab.logout:settled',
+      'event:status:out_of_game',
+    ]);
+
+    // relog() clears post-logout status back to supervisor status ('starting').
+    await g.relog(1_000);
+    expect(g.tabStatus()).toBe('starting');
+
+    unsub();
+    await link.close();
+  });
 });

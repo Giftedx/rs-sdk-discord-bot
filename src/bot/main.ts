@@ -642,8 +642,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const alertSentAt = new Map<string, number>();
   const disconnectedSince = new Map<string, number>();
   const lastCardErrors = new Map<string, number>();
+  const lastAuthFailures = new Map<string, number>();
+  const lastProxyAuthFailures = new Map<string, number>();
   const prevPssBySocket = new Map<string, number>();
-  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
+  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
+  let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
   let lastHealthPollAt = 0;
   let healthPollInFlight = false;
 
@@ -659,10 +662,19 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     try {
       let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
       if (cfg.alertChannelId) {
-        if (alertChannelCache === undefined) {
-          alertChannelCache = (await discord.channels?.fetch?.(cfg.alertChannelId).catch(() => null)) as unknown as typeof alertChannelCache;
+        if (!alertChannelCache) {
+          alertChannelFetch ??= Promise.resolve(discord.channels?.fetch?.(cfg.alertChannelId))
+            .catch(() => null)
+            .then(fetched => {
+              const typed = (fetched ?? undefined) as typeof alertChannelCache | undefined;
+              if (typed) alertChannelCache = typed;
+              return typed;
+            })
+            .finally(() => { alertChannelFetch = null; });
+          ch = await alertChannelFetch;
+        } else {
+          ch = alertChannelCache;
         }
-        ch = alertChannelCache;
       } else {
         ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
       }
@@ -680,6 +692,18 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       for (const sock of gamelinkSockets) {
         const h = await fetchFn(sock, gamelinkToken);
         if (!h || lifecycle.isShuttingDown()) continue;
+        if (h.browser?.connected === false) {
+          void sendNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
+        } else if (h.browser?.connected === true) {
+          alertSentAt.delete(`browser:${sock}`);
+        }
+        if (typeof h.authFailures === 'number' && Number.isFinite(h.authFailures)) {
+          const prevAuth = lastAuthFailures.get(sock) ?? 0;
+          if (h.authFailures > prevAuth) {
+            void sendNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`);
+          }
+          lastAuthFailures.set(sock, h.authFailures);
+        }
         if (h.shm && h.shm.totalBytes > 0) {
           const ratio = h.shm.usedBytes / h.shm.totalBytes;
           if (ratio > SHM_ALERT_RATIO) {
@@ -697,9 +721,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         for (const [gName, gh] of Object.entries(h.guilds ?? {})) {
           const g = guildByName.get(gName);
           const parts: string[] = [];
+          if (h.browser?.connected === false) parts.push('browser down');
           if (typeof pss === 'number') parts.push(`PSS ${Math.round(pss)}MB`);
           if (h.shm && h.shm.totalBytes > 0) parts.push(`/dev/shm ${Math.round((h.shm.usedBytes / h.shm.totalBytes) * 100)}%`);
+          if (typeof h.authFailures === 'number' && h.authFailures > 0) parts.push(`authFailures ${h.authFailures}`);
           if (typeof gh.cardErrors === 'number' && gh.cardErrors > 0) parts.push(`cardErrors ${gh.cardErrors}`);
+          if (typeof gh.proxyAuthFailures === 'number' && gh.proxyAuthFailures > 0) parts.push(`proxyAuthFailures ${gh.proxyAuthFailures}`);
           healthSummaryByGuild.set(gName, parts.length > 0 ? parts.join(' · ') : 'ok');
           if (typeof gh.cardErrors === 'number') {
             const prevErrs = lastCardErrors.get(gName) ?? 0;
@@ -707,6 +734,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
               void sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g?.channelId);
             }
             lastCardErrors.set(gName, gh.cardErrors);
+          }
+          if (typeof gh.proxyAuthFailures === 'number' && Number.isFinite(gh.proxyAuthFailures)) {
+            const prevProxyAuth = lastProxyAuthFailures.get(gName) ?? 0;
+            if (gh.proxyAuthFailures > prevProxyAuth) {
+              void sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g?.channelId);
+            }
+            lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
           }
         }
       }

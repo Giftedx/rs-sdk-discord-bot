@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LocalGameLink, LocalGuildLink } from '../gamelink/link';
+import { openDb } from '../orchestrator/db';
 import type { Guild } from './guild';
 import { runBot, type BotMainDeps } from './main';
 
@@ -571,5 +572,106 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const err = await new Response(proc.stderr).text();
     expect(code).toBe(2);
     expect(err).toContain('DISCORD_TOKEN');
+  });
+
+  test('F-018 + F-019: alertChannelCache retries after transient fetch failure, and pollHealth alerts on browser disconnect, authFailures, and proxyAuthFailures', async () => {
+    let nowMs = 2_000_000;
+    let fetchAttempt = 0;
+    const alertMessages: string[] = [];
+    let getHealth: ((g: string) => string | null) | undefined;
+    let healthSnap: import('./main').GamelinkHealthSnapshot = {
+      authFailures: 0,
+      browser: { connected: false, pid: 100, processCount: 1, pssMb: 512 },
+      shm: { totalBytes: 1_000, freeBytes: 500, usedBytes: 500 },
+      guilds: { main: { cardErrors: 0, proxyAuthFailures: 0 } },
+    };
+
+    const ctx = makeDeps({
+      now: () => nowMs,
+      healthPollMs: 1_000,
+      openDb: () => openDb(':memory:'),
+      connectGameLink: async () => ({
+        guilds: new Map([['main', {
+          name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+          tabStatus: () => 'in_game' as const, tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          latestFrame: () => null, frame: async () => null, portrait: async () => null,
+          framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+          setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        }]]),
+        close: async () => {},
+      }),
+      fetchHealth: async () => healthSnap,
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        alertChannelId: '999999999999999999',
+      }),
+      readTokenFile: () => 'x'.repeat(32),
+      startGuild: async (sh, g) => {
+        getHealth = sh.getHealthSummary;
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          tabStatus: () => 'in_game', tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
+          refreshCard: () => {}, stop: async () => {},
+        };
+      },
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => {
+            if (id !== '999999999999999999') return null;
+            fetchAttempt++;
+            if (fetchAttempt === 1) throw new Error('transient Discord 503');
+            return { send: async (p: { content: string }) => { alertMessages.push(p.content); } };
+          },
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+
+    const handle = await runBot(ctx.deps);
+    // Poll 1: fetchAttempt === 1 fails -> alertChannelCache must NOT latch null; browser disconnect logged.
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(fetchAttempt).toBe(1);
+    expect(alertMessages).toHaveLength(0);
+    expect(getHealth?.('main')).toContain('browser down');
+
+    // Poll 2: authFailures and proxyAuthFailures increment -> new alert keys retry channels.fetch and succeed!
+    nowMs += 2_000;
+    healthSnap = {
+      authFailures: 2,
+      browser: { connected: true, pid: 100, processCount: 1, pssMb: 512 },
+      shm: { totalBytes: 1_000, freeBytes: 500, usedBytes: 500 },
+      guilds: { main: { cardErrors: 0, proxyAuthFailures: 3 } },
+    };
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(fetchAttempt).toBe(2);
+    expect(alertMessages.some(m => m.includes('Gamelink auth failures increased (0 -> 2)'))).toBe(true);
+    expect(alertMessages.some(m => m.includes('Proxy auth failures increased (0 -> 3)'))).toBe(true);
+    expect(getHealth?.('main')).toContain('authFailures 2');
+    expect(getHealth?.('main')).toContain('proxyAuthFailures 3');
+
+    // Poll 3: because browser connected === true cleared the browser alert key, a second disconnect alerts immediately.
+    nowMs += 2_000;
+    healthSnap = {
+      ...healthSnap,
+      browser: { connected: false, pid: 100, processCount: 1, pssMb: 512 },
+    };
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(fetchAttempt).toBe(2); // cached non-null channel reused without re-fetching
+    expect(alertMessages.some(m => m.includes('Browser disconnected'))).toBe(true);
+
+    await handle.shutdown(0);
   });
 });

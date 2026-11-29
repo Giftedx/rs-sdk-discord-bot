@@ -186,19 +186,21 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
       });
       return usd;
     },
-    /** Reserves `estUsd` against guild and global monthly caps while a call is in flight. Returns null when over cap. */
+    /** Reserves up to `estUsd` against guild and global monthly caps while a call is in flight. Returns null when over cap. */
     reserve(estUsd: number): BudgetReservation | null {
       const est = typeof estUsd === 'number' && Number.isFinite(estUsd) && estUsd > 0 ? estUsd : 0;
       const at = now();
       const own = ownSpent(at) + ownReserved();
       const glob = globalSpent(at) + globalReserved();
       if (own >= share || glob >= monthlyCapUsd) return null;
-      if (own + est > share || glob + est > monthlyCapUsd) return null;
+      const headroom = Math.min(share - own, monthlyCapUsd - glob);
+      if (headroom <= 0) return null;
+      const reserved = Math.min(est, headroom);
       const id = Symbol('budget-reservation');
-      reservations.set(id, { guild, usd: est });
+      reservations.set(id, { guild, usd: reserved });
       return {
         id,
-        usd: est,
+        usd: reserved,
         release() { reservations.delete(id); },
       };
     },

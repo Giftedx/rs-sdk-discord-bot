@@ -4,7 +4,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
-import { validateJobCode } from '../box/preflight';
+import { validateJobCode, type PreflightResult } from '../box/preflight';
 import { armourPages, foodPages } from './catalog';
 import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, type WieldRules } from './wield';
 
@@ -64,7 +64,7 @@ function writeAtomic(file: string, data: string): void {
 }
 
 export function formatScriptDescription(description: string): string {
-  return description.replace(/[\r\n]+/g, ' ').trim().slice(0, 200).toWellFormed();
+  return description.replace(/[\r\n\u2028\u2029]+/g, ' ').trim().slice(0, 200).toWellFormed();
 }
 
 export interface StoreOptions {
@@ -142,18 +142,21 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
       if (!existsSync(p)) throw new StoreError(`no script named ${name}`);
       return readFileSync(p, 'utf8');
     },
-    saveScript(name: string, description: string, body: string): void {
+    saveScript(name: string, description: string, body: string): PreflightResult {
       const target = scriptPath(name);
       if (body.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
+      const line = formatScriptDescription(description);
+      const source = `// ${line}\n${body}`;
+      let pf: PreflightResult;
       try {
-        validateJobCode(body);
+        pf = validateJobCode(source);
       } catch (err) {
         throw new StoreError(err instanceof Error ? err.message : String(err));
       }
-      const line = formatScriptDescription(description);
-      writeAtomic(target, `// ${line}\n${body}`);
+      writeAtomic(target, source);
       // New code has no good run yet.
       rmSync(metaPath(name), { force: true });
+      return pf;
     },
     deleteScript(name: string): void {
       rmSync(scriptPath(name), { force: true });

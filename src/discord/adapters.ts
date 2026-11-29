@@ -27,7 +27,7 @@ function silentFlags(silent: boolean | undefined) {
 }
 
 function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBuilder[] {
-  const list = pngs.filter((p): p is Uint8Array => p !== undefined);
+  const list = pngs.filter((p): p is Uint8Array => p !== undefined).slice(0, 10);
   return list.map((p, i) => new AttachmentBuilder(asBuffer(p), { name: i === 0 ? `${base}.png` : `${base}-${i + 1}.png` }));
 }
 
@@ -131,22 +131,27 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
-export function createReactionRateLimiter(max = 5, windowMs = 10_000, now: () => number = Date.now) {
+export function createReactionRateLimiter(max = 5, windowMs = 10_000, now: () => number = Date.now, maxTrackedKeys = 512) {
+  const cap = Math.max(1, maxTrackedKeys);
   const hits = new Map<string, number[]>();
   return (userId: string): boolean => {
     const t = now();
     const cutoff = t - windowMs;
     const prev = hits.get(userId);
     const list = prev ? prev.filter((x) => x > cutoff) : [];
+    if (prev !== undefined) hits.delete(userId);
     if (list.length >= max) {
       hits.set(userId, list);
       return false;
     }
     list.push(t);
     hits.set(userId, list);
-    if (hits.size > 512) {
+    if (hits.size > cap) {
       for (const [k, ts] of hits) {
         if (ts.every((x) => x <= cutoff)) hits.delete(k);
+      }
+      while (hits.size > cap) {
+        hits.delete(hits.keys().next().value!);
       }
     }
     return true;

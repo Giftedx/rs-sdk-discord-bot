@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createStore, loadKnowledge, searchKnowledge, StoreError } from './store';
+import { createStore, formatScriptDescription, loadKnowledge, searchKnowledge, StoreError } from './store';
 import { costUsd, createSpendTracker } from './spend';
 import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 
@@ -86,13 +86,21 @@ describe('store', () => {
     expect(() => s.restoreGoodScript('chop')).toThrow(StoreError);
   });
 
-  test('saveScript validates TS syntax and preflight rules, and waitReady awaits bodyReady', async () => {
+  test('saveScript validates TS syntax and preflight rules, strips U+2028/U+2029 in descriptions, and waitReady awaits bodyReady', async () => {
     let resolveReady!: (n: number) => void;
     const bodyReady = new Promise<number>(r => { resolveReady = r; });
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')), () => new Date(), { bodyReady });
 
     expect(() => s.saveScript('bad-syntax', 'Broken', 'return 1; }')).toThrow(StoreError);
     expect(() => s.saveScript('bad-trade', 'PvP', 'await bot.tradeWith("x");')).toThrow(StoreError);
+
+    expect(formatScriptDescription('line1\u2028line2\u2029line3\r\nline4')).toBe('line1 line2 line3 line4');
+    const pf = s.saveScript('sep-desc', 'Safe\u2028await bot.tradeWith("x");\u2029end', 'bot.chopTree();');
+    expect(pf.warnings.some(w => w.includes('bot.chopTree'))).toBe(true);
+    const saved = s.readScript('sep-desc');
+    expect(saved).not.toContain('\u2028');
+    expect(saved).not.toContain('\u2029');
+    expect(saved.split('\n')[0]).toBe('// Safe await bot.tradeWith("x"); end');
 
     expect(await s.waitReady(10)).toBe(0);
     resolveReady(42);

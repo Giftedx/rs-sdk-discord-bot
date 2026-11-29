@@ -329,8 +329,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const b = budget.status();
     const cur = executorRef.current();
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
-    const recent = db.recentEvents(10, g.name);
-    const lastVisibleEvent = recent.find(x => x.type !== 'item_gain' && x.type !== 'wake_skipped');
+    const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
     // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
     // Row 2: [GE] [Nearby] [Adventure Log ↗] [Gallery ↗]
     const buttons: CardButton[] = [
@@ -365,7 +364,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       frame: link.latestFrame()?.png ?? null,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
       xpSamples: xpSamples(),
-      lastEvent: cardLastEvent(recent, secretList, 90, allAccounts, true),
+      lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
       lastEventAt: lastVisibleEvent?.time,
       startedAt: cur?.startedAt,
       updatedAt: Date.now(),

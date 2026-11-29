@@ -17,7 +17,9 @@ function cleanup() {
 process.on('exit', cleanup);
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    cleanup();
-    process.exit(sig === 'SIGINT' ? 130 : 143);
+    if (process.listenerCount(sig) === 1) {
+      cleanup();
+      process.exit(sig === 'SIGINT' ? 130 : 143);
+    }
   });
 }

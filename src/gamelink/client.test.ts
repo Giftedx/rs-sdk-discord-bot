@@ -346,4 +346,64 @@ describe('gamelink client', () => {
 
     await client.close();
   });
+
+  test('SSE loop backs off and recovers after transient 429 and 503 responses', async () => {
+    const sock = makeSock();
+    let sseAttempts = 0;
+    let stateAt = 1;
+    const encoder = new TextEncoder();
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          sseAttempts++;
+          if (sseAttempts === 1) return new Response('too many', { status: 429 });
+          if (sseAttempts === 2) return new Response('unavailable', { status: 503 });
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(': connected\n\n'));
+              setTimeout(() => {
+                stateAt = 99;
+                try {
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'state', guild: 'main', at: 500 })}\n\n`));
+                } catch {}
+              }, 15);
+            },
+          });
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+        }
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt,
+          });
+        }
+        if (path.endsWith('/state')) {
+          return Response.json({ state: { seq: stateAt }, ageMs: 1 });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const events: Array<{ guild: string; kind: string }> = [];
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000,
+      sseBackoffMs: 15,
+      onEvent: (guild, kind) => events.push({ guild, kind }),
+    });
+    const g = client.guilds.get('main')!;
+    for (let i = 0; i < 60 && (events.length < 1 || (g.state()?.state as { seq?: number } | undefined)?.seq !== 99); i++) {
+      await Bun.sleep(15);
+    }
+    expect(sseAttempts).toBeGreaterThanOrEqual(3);
+    expect(events).toEqual([{ guild: 'main', kind: 'state' }]);
+    expect(g.state()?.state).toEqual({ seq: 99 });
+
+    await client.close();
+  });
 });

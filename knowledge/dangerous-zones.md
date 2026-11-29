@@ -8,7 +8,7 @@ The generated wiki pages list several hazardous NPCs as `Aggressive: No` because
 
 | Threat | Combat | Hunt mode | Where | Safe avoidance |
 |--------|--------|-----------|-------|----------------|
-| Dark wizard (`bearded_dark_wizard` / `young_dark_wizard`) | 20 / 7 | `ranged` (range 5 / 3, casts Earth/Water Strike) | South Varrock stone circle (~3225, 3374), south of Lumbridge/Draynor path (~3220, 3220) | Route around the stone circle when entering Varrock from the south; stay north of `z = 3240` when walking between Lumbridge cows and Draynor Bank (3092, 3243). |
+| Dark wizard (`bearded_dark_wizard` / `young_dark_wizard`) | 20 / 7 | `ranged` (range 5 / 3, casts Earth/Water Strike) | South Varrock stone circle (~3225, 3374), south of Lumbridge/Draynor path (3084, 3236) | Route around the stone circle when entering Varrock from the south; stay north of `z = 3240` when walking between Lumbridge cows and Draynor Bank (3092, 3243). |
 | Jail guard | 26 | `aggressive` | Draynor Village jail (~3109, 3237) | Stay north of the jail building when travelling to/from Draynor Village. |
 | Draynor Manor dead trees | — | Zone timer (1 dmg / 5 ticks) | Manor courtyard (`0_48_52_40_8` area) | Do not idle next to the dead trees outside Draynor Manor. |
 | Highwayman | 5 | `ranged` (range 5, attacks on sight) | South of Falador (~3007, 3273), west of Edgeville (~3110, 3295) | Bring food or run past if low combat. |

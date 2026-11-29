@@ -129,7 +129,8 @@ export function renderCard(
   const cap = (s: string | null | undefined, n = 200) => {
     if (!s) return s ?? null;
     const clean = sanitizeDiscordText(s, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
-    const flat = clean.replace(/\s+/g, ' ').replace(/[*`]/g, '');
+    const flat = clean.replace(/\s+/g, ' ').replace(/[*`]/g, '').trim();
+    if (!flat) return '';
     const cps = Array.from(flat.toWellFormed());
     return cps.length > n ? `${cps.slice(0, Math.max(0, n - 1)).join('')}…` : cps.join('');
   };
@@ -206,6 +207,7 @@ export class StatusCard {
       const old = pinned.find((m) => m.content.includes(CARD_MARKER));
       if (old) this.id = old.id;
       this.lookupFailed = false;
+      this.warned.delete('fetch');
       return true;
     } catch (err) {
       this.lookupFailed = true;
@@ -288,6 +290,7 @@ export class StatusCard {
     try {
       rawView = await this.o.view();
       semantic = renderCard({ ...rawView, updatedAt: undefined }, this.o.secrets, names, embedNames);
+      this.warned.delete('view');
     } catch (err) {
       this.warnOnce('view', `status card: cannot build the view: ${errText(err)}`);
       return;
@@ -306,6 +309,8 @@ export class StatusCard {
       const keepAttachment = this.lastContent !== null && msg.frame === this.lastFrameRef;
       try {
         await this.o.channel.edit(this.id, msg, keepAttachment ? { keepAttachment: true } : undefined);
+        this.warned.delete('edit-retry');
+        this.warned.delete('edit');
         this.lastContent = msg.content;
         this.lastSemanticContent = semantic.content;
         this.lastButtonsKey = buttonsKey;
@@ -330,6 +335,7 @@ export class StatusCard {
     }
     try {
       this.id = await this.o.channel.send(msg);
+      this.warned.delete('send');
       this.lastContent = msg.content;
       this.lastSemanticContent = semantic.content;
       this.lastButtonsKey = buttonsKey;

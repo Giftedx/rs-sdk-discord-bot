@@ -137,7 +137,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function errorText(v: unknown, password: string): string {
   let t = typeof v === 'string' ? v : 'unknown error';
-  if (password) t = t.replace(new RegExp(escapeRe(password), 'gi'), '[redacted]');
+  if (password.length >= 4) t = t.replace(new RegExp(escapeRe(password), 'gi'), '[redacted]');
   return t.replace(/[\r\n]+/g, ' ').slice(0, 200);
 }
 
@@ -709,11 +709,13 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       lastConnected = null;
       const ws = upstream;
       if (ws) {
+        const wasReady = upstreamReady;
         upstream = null;
         upstreamReady = false;
         clearUpstreamTimer();
         clearInFlight();
         notifyIdle();
+        if (wasReady) notifyStatus();
         try { ws.close(); } catch { /* already closed */ }
       }
       log('reconnect to the gateway requested');

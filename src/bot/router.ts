@@ -17,7 +17,7 @@ import { questionParts } from './answer';
 import type { BotConfig, GuildConfig } from './config';
 import { STOP_BTN_PREFIX, type RunningInstruction } from './executor';
 import {
-  ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, hasVisible, type CardRequest,
+  ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, DEFAULT_MAX_QUEUED_PER_USER, hasVisible, type CardRequest,
 } from './helpers';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
@@ -61,35 +61,6 @@ const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-/**
- * Short-TTL positive/negative role check cache to avoid fetching guild members on every reaction.
- */
-export function createRoleCheckCache(
-  fetchAndCheck: (userId: string) => Promise<{ cacheable: boolean; allowed: boolean }>,
-  ttlMs = ROLE_CACHE_TTL_MS,
-  now: () => number = Date.now,
-  maxEntries = 1_024,
-) {
-  const cache = new Map<string, { allowed: boolean; at: number }>();
-  return async (userId: string): Promise<boolean> => {
-    const ts = now();
-    const hit = cache.get(userId);
-    if (hit && ts - hit.at < ttlMs) return hit.allowed;
-    if (cache.size >= 256) {
-      for (const [k, v] of cache) {
-        if (ts - v.at >= ttlMs) cache.delete(k);
-      }
-    }
-    const res = await fetchAndCheck(userId);
-    if (res.cacheable) {
-      cache.delete(userId);
-      cache.set(userId, { allowed: res.allowed, at: ts });
-      while (cache.size > maxEntries) cache.delete(cache.keys().next().value as string);
-    }
-    return res.allowed;
-  };
-}
 
 export interface GuildRouterOptions {
   cfg: BotConfig;
@@ -155,7 +126,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
   const cancelReactLimit = createRateLimit(5, 10_000);
   const guildQuestionSemaphore = createSemaphore(2);
-  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId: string; expiresAt: number }>();
+  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
   let confirmSeq = 0;
 
   function allowed(member: RoleCheckMember): boolean {
@@ -367,12 +338,41 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     return id;
   }
 
+  function createDestructiveConfirm(req: {
+    userId: string;
+    author: string;
+    text: string;
+    messageId?: string;
+  }): { content: string; components: [ActionRowBuilder<ButtonBuilder>] } | null {
+    if (!cfg.confirmDestructive || guildCfg.allowedRoleId !== null || !DESTRUCTIVE_RE.test(req.text)) {
+      return null;
+    }
+    const now = Date.now();
+    for (const [k, v] of pendingConfirms) if (v.expiresAt <= now) pendingConfirms.delete(k);
+    const token = `${++confirmSeq}`;
+    pendingConfirms.set(token, {
+      userId: req.userId,
+      author: req.author,
+      text: req.text,
+      ...(req.messageId ? { messageId: req.messageId } : {}),
+      expiresAt: now + CONFIRM_TTL_MS,
+    });
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    );
+    return {
+      content: clean(`Confirm potentially destructive request: "${req.text.slice(0, 140)}"?`),
+      components: [row],
+    };
+  }
+
   async function replyStatus(
     interaction: ButtonInteraction | ChatInputCommandInteraction,
     member: RoleCheckMember,
     userId: string | undefined,
   ): Promise<void> {
-    if (!allowed(member)) {
+    if (!allowed(member) && !canOperate(member)) {
       await interaction.reply({ content: 'You do not have the role that can see the status.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
@@ -444,21 +444,19 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       return;
     }
     const member = message.member as RoleCheckMember;
-    if (!allowed(member)) {
-      if (direct) await reply('You do not have the role that can talk to me.');
-      return;
-    }
+    const isAllowed = allowed(member);
+    const isOperator = canOperate(member);
 
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
-    if (direct && isUnambiguousStop(text)) {
+    if (direct && (isAllowed || isOperator) && isUnambiguousStop(text)) {
       await reply(stopCurrentWork().replyText);
       return;
     }
 
     // E4: Operator pause / resume direct command.
-    if (direct) {
+    if (direct && isOperator) {
       const pCmd = isPauseCommand(text);
-      if (pCmd && canOperate(member)) {
+      if (pCmd) {
         const nextPaused = pCmd === 'pause';
         db.setPaused(guildCfg.name, nextPaused);
         if (!nextPaused) opts.runNext();
@@ -466,6 +464,11 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         await reply(nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.');
         return;
       }
+    }
+
+    if (!isAllowed) {
+      if (direct) await reply('You do not have the role that can talk to me.');
+      return;
     }
 
     if (budget.overCap()) {
@@ -532,12 +535,12 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         return;
       }
       if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
-      const kind = cfg.cards ? (addr.card !== undefined ? addr.card : pickInfoCard(text)) : null;
+      const kind = addr.card !== undefined ? addr.card : pickInfoCard(text);
       const info = kind ? infoCard(kind) : null;
       const [answer, png] = await guildQuestionSemaphore.acquire(() =>
         Promise.all([
           answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
-          info && !budget.overCap()
+          cfg.cards && info && !budget.overCap()
             ? opts.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
                 log(`${info.req.kind} card not drawn: ${errText(err)}`);
                 return null;
@@ -562,24 +565,10 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       return;
     }
 
-    if (cfg.confirmDestructive && guildCfg.allowedRoleId === null && DESTRUCTIVE_RE.test(ok.text)) {
-      const now = Date.now();
-      for (const [k, v] of pendingConfirms) if (v.expiresAt <= now) pendingConfirms.delete(k);
-      const token = `${++confirmSeq}`;
-      pendingConfirms.set(token, {
-        userId: message.author.id,
-        author,
-        text: ok.text,
-        messageId: message.id,
-        expiresAt: now + CONFIRM_TTL_MS,
-      });
-      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
-        new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-      );
+    const confirmPrompt = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
+    if (confirmPrompt) {
       await message.reply({
-        content: clean(`Confirm potentially destructive request: "${ok.text.slice(0, 140)}"?`),
-        components: [row],
+        ...confirmPrompt,
         allowedMentions: { parse: [], repliedUser: false },
       }).catch(() => {});
       return;
@@ -696,11 +685,6 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         await interaction.reply({ content: 'That instruction is no longer running.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      const isRequester = Boolean(userId && cur.row.userId !== null && cur.row.userId === userId);
-      if (!isRequester && !canOperate(member)) {
-        await interaction.reply({ content: 'Only the requester or an operator can stop that instruction.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
       cur.abort.abort('user');
       await interaction.reply({ content: 'Stopping what I was doing.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
@@ -744,6 +728,14 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       }
       if (budget.overCap()) {
         await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      if (db.countWaiting(guildCfg.name) >= cfg.queueMax) {
+        await interaction.reply({ content: ADMIT_TEXT.full, flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      if (db.countWaitingByUser(guildCfg.name, pending.userId) >= DEFAULT_MAX_QUEUED_PER_USER) {
+        await interaction.reply({ content: ADMIT_TEXT.user_limit, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       enqueueAndRun(pending.author, pending.text, pending.userId, pending.messageId);
@@ -808,6 +800,11 @@ export function createGuildRouter(opts: GuildRouterOptions) {
         const ok = admit(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
         if (!ok.ok) {
           await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const confirmPrompt = createDestructiveConfirm({ userId: uid, author, text: ok.text });
+        if (confirmPrompt) {
+          await interaction.reply({ ...confirmPrompt, flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
         const id = enqueueAndRun(author, ok.text, uid);

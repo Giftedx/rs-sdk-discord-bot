@@ -5,7 +5,8 @@
 // Usage, as the bot user in the repository root:
 //   BOX_USER=rsbox bun scripts/box-check.ts
 // stdout gets one JSON line. Exit code 0 when every check passed.
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJobRunner } from '../src/box/job-runner';
 import { ROOT } from './run-helpers';
@@ -17,10 +18,10 @@ if (process.platform !== 'linux' || !boxUser) {
 }
 
 // A stand-in repository root with a runner that only calls the job body.
-const fakeRoot = join(ROOT, 'data', 'box-check');
-rmSync(fakeRoot, { recursive: true, force: true });
+const fakeRoot = mkdtempSync(join(tmpdir(), 'box-check-'));
+chmodSync(fakeRoot, 0o711);
 mkdirSync(join(fakeRoot, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
-for (const d of [fakeRoot, join(fakeRoot, 'vendor'), join(fakeRoot, 'vendor', 'rs-sdk'), join(fakeRoot, 'vendor', 'rs-sdk', 'sdk')]) chmodSync(d, 0o755);
+for (const d of [join(fakeRoot, 'vendor'), join(fakeRoot, 'vendor', 'rs-sdk'), join(fakeRoot, 'vendor', 'rs-sdk', 'sdk')]) chmodSync(d, 0o755);
 writeFileSync(join(fakeRoot, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'),
   'export async function runScript(fn: any) { const r = await fn({ bot: {}, sdk: {} }); console.log("RESULT " + JSON.stringify(r)); }\n', { mode: 0o644 });
 

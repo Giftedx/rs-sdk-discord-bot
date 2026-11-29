@@ -211,4 +211,42 @@ describe('IconCache', () => {
     // Caller-budget abort did not poison failedAt: a subsequent get() with normal timeout succeeds.
     expect(await c.get(1)).toStartWith('data:image/png;base64,');
   });
+
+  test('F-023: does not poison failedAt when body ReadableStream stalls and is aborted by budgetMs', async () => {
+    let calls = 0;
+    const fn: FetchLike = async () => {
+      calls++;
+      if (calls === 1) {
+        return {
+          ok: true,
+          headers: { get: (n) => (n === 'content-type' ? 'image/png' : null) },
+          body: new ReadableStream<Uint8Array>({
+            start() {
+              // Stalls indefinitely after headers resolve.
+            },
+          }),
+          arrayBuffer: async () => { throw new Error('should stream'); },
+        };
+      }
+      return {
+        ok: true,
+        headers: { get: (n) => (n === 'content-type' ? 'image/png' : null) },
+        arrayBuffer: async () => PNG.slice().buffer,
+      };
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn, timeoutMs: 3_000 });
+    const out = await c.getMany([1], { budgetMs: 25 });
+    expect(out).toEqual({});
+    expect(calls).toBe(1);
+
+    expect(await c.get(1)).toStartWith('data:image/png;base64,');
+    expect(calls).toBe(2);
+  });
+
+  test('F-027: accepts uppercase or parameter-suffixed image/png Content-Type headers', async () => {
+    const f = fakeFetch((url) => (url.includes('/1.png') ? { type: 'IMAGE/PNG' } : { type: '  Image/Png; charset=utf-8 ' }));
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn });
+    expect(await c.get(1)).toStartWith('data:image/png;base64,');
+    expect(await c.get(2)).toStartWith('data:image/png;base64,');
+  });
 });

@@ -806,6 +806,157 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
   });
 }, 30_000);
 
+test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-ins, symlinks, and unit/apparmor ownership and modes', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('repo/scripts'), { recursive: true });
+    mkdirSync(p('repo/deploy/systemd'), { recursive: true });
+    mkdirSync(p('repo/deploy/apparmor'), { recursive: true });
+    mkdirSync(p('sbin'));
+    mkdirSync(p('systemd'));
+    writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
+    writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
+    writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    const splitUnits: Record<string, string> = {
+      'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
+      'rs-gamelink.service': '[Unit]\nDescription=test\n',
+      'rsbox-egress.service': '[Unit]\nDescription=box egress\n',
+      'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
+      'rsbox-egress-watch.timer': '[Timer]\nOnUnitActiveSec=5min\n',
+      'rsgame-egress.service': '[Unit]\nDescription=game egress\n',
+      'rsgame-egress.timer': '[Timer]\nOnUnitActiveSec=1h\n',
+      'rs-alert@.service': '[Unit]\nDescription=alert\n',
+      'rs-backup.service': '[Unit]\nDescription=backup\n',
+      'rs-backup.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-revision-check.service': '[Unit]\nDescription=rev\n',
+      'rs-revision-check.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-restore-test.service': '[Unit]\nDescription=restore\n',
+      'rs-restore-test.timer': '[Timer]\nOnCalendar=weekly\n',
+    };
+    for (const [name, content] of Object.entries(splitUnits)) {
+      writeFileSync(p(`repo/deploy/systemd/${name}`), content);
+      writeFileSync(p(`systemd/${name}`), content);
+    }
+    writeFileSync(p('repo/deploy/systemd/rs-discord-bot-single.service'), '[Unit]\nDescription=single\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.service'), '[Unit]\nDescription=boxd\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.socket'), '[Socket]\nListenStream=/run/rs-boxd/boxd.sock\n');
+    writeFileSync(p('repo/deploy/systemd/rs-discord-bot-boxd.conf'), '[Service]\nNoNewPrivileges=yes\n');
+    writeFileSync(p('repo/deploy/systemd/ufw-rs-egress.conf'), '[Service]\nExecStartPost=-/usr/bin/systemctl reload\n');
+    writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
+
+    writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
+    writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
+    writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
+    writeFileSync(p('apparmor'), 'profile {}\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
+    chmodSync(p('bin/bun-stub'), 0o755);
+    stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else echo "root 0 644"; fi');
+    stub(p, 'systemd-analyze', 'shift; printf "%s\\n" "$@" >"$VERIFY_LOG"; exit 0');
+
+    const env = (extra: Record<string, string> = {}) => ({
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
+      APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
+      BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'), VERIFY_LOG: p('verify.log'),
+      ...extra,
+    });
+
+    // Optional rs-boxd.socket and drop-ins absent -> pass.
+    expect(run([script('server-deploy-check.sh')], env()).code).toBe(0);
+
+    // Install rs-boxd.socket + rs-boxd.service + both optional drop-ins -> pass and verify includes socket.
+    writeFileSync(p('systemd/rs-boxd.service'), '[Unit]\nDescription=boxd\n');
+    writeFileSync(p('systemd/rs-boxd.socket'), '[Socket]\nListenStream=/run/rs-boxd/boxd.sock\n');
+    mkdirSync(p('systemd/rs-discord-bot.service.d'), { recursive: true });
+    mkdirSync(p('systemd/ufw.service.d'), { recursive: true });
+    writeFileSync(p('systemd/rs-discord-bot.service.d/boxd.conf'), '[Service]\nNoNewPrivileges=yes\n');
+    writeFileSync(p('systemd/ufw.service.d/rs-egress.conf'), '[Service]\nExecStartPost=-/usr/bin/systemctl reload\n');
+
+    const withBoxd = run([script('server-deploy-check.sh')], env());
+    expect(withBoxd.code).toBe(0);
+    expect(withBoxd.out).toContain('ok     unit:rs-boxd.socket');
+    expect(withBoxd.out).toContain('ok     dropin:rs-discord-bot.service.d/boxd.conf');
+    expect(withBoxd.out).toContain('ok     dropin:ufw.service.d/rs-egress.conf');
+    const verified = readFileSync(p('verify.log'), 'utf8');
+    expect(verified).toContain(p('systemd/rs-boxd.socket'));
+    expect(verified).toContain(p('systemd/rs-boxd.service'));
+
+    // Drifted rs-boxd.socket and drifted optional drop-in fail.
+    writeFileSync(p('systemd/rs-boxd.socket'), '[Socket]\nListenStream=/tmp/wrong.sock\n');
+    const badSock = run([script('server-deploy-check.sh')], env());
+    expect(badSock.code).toBe(1);
+    expect(badSock.out).toContain('DRIFT unit:rs-boxd.socket');
+    writeFileSync(p('systemd/rs-boxd.socket'), '[Socket]\nListenStream=/run/rs-boxd/boxd.sock\n');
+
+    writeFileSync(p('systemd/ufw.service.d/rs-egress.conf'), '[Service]\nExecStartPost=/bin/false\n');
+    const badDropin = run([script('server-deploy-check.sh')], env());
+    expect(badDropin.code).toBe(1);
+    expect(badDropin.out).toContain('DRIFT dropin:ufw.service.d/rs-egress.conf');
+    writeFileSync(p('systemd/ufw.service.d/rs-egress.conf'), '[Service]\nExecStartPost=-/usr/bin/systemctl reload\n');
+
+    // Non-root or unsafe mode on apparmor, installed unit, and drop-in fail.
+    for (const target of [p('apparmor'), p('systemd/rsbox-egress.service'), p('systemd/rs-discord-bot.service.d/boxd.conf')]) {
+      const r = run([script('server-deploy-check.sh')], env({ BAD_STAT_PATH: target, BAD_STAT_OUT: 'rsbot 1000 664' }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain('must be root');
+      expect(r.out).toContain('unsafe mode 664');
+    }
+
+    // Symlink on apparmor, installed unit, and drop-in fail.
+    expect(run(['-c', 'rm -f apparmor && ln -s repo/deploy/apparmor/rsbot-chrome-for-testing apparmor'], {}, dir).code).toBe(0);
+    const aaLink = run([script('server-deploy-check.sh')], env());
+    expect(aaLink.code).toBe(1);
+    expect(aaLink.out).toContain('must be a regular non-symlink file');
+    expect(run(['-c', 'rm -f apparmor && cp repo/deploy/apparmor/rsbot-chrome-for-testing apparmor'], {}, dir).code).toBe(0);
+
+    expect(run(['-c', 'rm -f systemd/rsbox-egress.service && ln -s ../repo/deploy/systemd/rsbox-egress.service systemd/rsbox-egress.service'], {}, dir).code).toBe(0);
+    const unitLink = run([script('server-deploy-check.sh')], env());
+    expect(unitLink.code).toBe(1);
+    expect(unitLink.out).toContain('must be a regular non-symlink file');
+    expect(run(['-c', 'rm -f systemd/rsbox-egress.service && cp repo/deploy/systemd/rsbox-egress.service systemd/rsbox-egress.service'], {}, dir).code).toBe(0);
+
+    expect(run(['-c', 'rm -f systemd/rs-discord-bot.service.d/boxd.conf && ln -s ../../repo/deploy/systemd/rs-discord-bot-boxd.conf systemd/rs-discord-bot.service.d/boxd.conf'], {}, dir).code).toBe(0);
+    const dropLink = run([script('server-deploy-check.sh')], env());
+    expect(dropLink.code).toBe(1);
+    expect(dropLink.out).toContain('must be a regular non-symlink file');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('dotenv parsers in server scripts agree on quotes, CR, inline comments, and export prefixes', () => {
+  withDir(p => {
+    const cases: Array<{ name: string; content: string; expected: string }> = [
+      { name: 'double quoted + comment', content: 'RS_CHROME_PATH="/opt/chrome/a b" # comment\n', expected: '/opt/chrome/a b' },
+      { name: 'single quoted + hash', content: "RS_CHROME_PATH='/opt/chrome/a#b' # trailing\n", expected: '/opt/chrome/a#b' },
+      { name: 'unquoted + spaces + comment', content: 'RS_CHROME_PATH=  /opt/chrome/plain   # inline\n', expected: '/opt/chrome/plain' },
+      { name: 'export prefix + CRLF', content: 'export RS_CHROME_PATH="/opt/chrome/exp"\r\n', expected: '/opt/chrome/exp' },
+      { name: 'export unquoted + CRLF', content: 'export   RS_CHROME_PATH=/opt/chrome/exp2 # note\r\n', expected: '/opt/chrome/exp2' },
+      { name: 'comment-only unquoted', content: 'RS_CHROME_PATH=#not-a-path\n', expected: '' },
+      { name: 'last wins', content: 'RS_CHROME_PATH=/first\nRS_CHROME_PATH="/second"\n', expected: '/second' },
+    ];
+    for (const c of cases) {
+      writeFileSync(p('test.env'), c.content);
+      const harness = [
+        'set -euo pipefail',
+        'f="$1"',
+        `eval "$(sed -n '/^read_env_file() {/,/^}/p' "${script('server-firewall.sh')}")"`,
+        'v_fw="$(read_env_file "$f" RS_CHROME_PATH)"',
+        `eval "$(sed -n '/^read_env() {/,/^}/p' "${script('server-chrome-prune.sh')}")"`,
+        'v_prune="$(read_env "$f")"',
+        'ENV_FILE="$f"',
+        `eval "$(sed -n '/^read_env() {/,/^}/p' "${script('server-alert.sh')}")"`,
+        'v_alert="$(read_env RS_CHROME_PATH)"',
+        `eval "$(sed -n '/^read_env() {/,/^}/p' "${script('server-revision-check.sh')}")"`,
+        'v_rev="$(read_env RS_CHROME_PATH "$f")"',
+        'printf "%s\\n%s\\n%s\\n%s\\n" "$v_fw" "$v_prune" "$v_alert" "$v_rev"',
+      ].join('\n');
+      const r = run(['-c', harness, '_', p('test.env')], {});
+      expect(r.code).toBe(0);
+      expect(r.out).toBe(`${c.expected}\n${c.expected}\n${c.expected}\n${c.expected}\n`);
+    }
+  });
+}, 30_000);
+
 test.skipIf(!bash)('dev-stack cleans stale pids, rejects invalid options, and stops recorded pids', () => {
   withDir(p => {
     mkdirSync(p('raw'));

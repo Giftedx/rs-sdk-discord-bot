@@ -19,12 +19,15 @@ const BLOCKED_BOT_METHODS = [
 const BLOCKED_SDK_METHODS = [
   'sendInteractPlayer',
   'sendSpellOnPlayer',
+  'sendSpellOnTarget',
   'sendTradeRequest',
   'sendOfferItem',
   'sendRetractItem',
   'sendAcceptTrade',
   'sendDeclineTrade',
 ];
+
+const BLOCKED_METHOD_SET = new Set([...BLOCKED_BOT_METHODS, ...BLOCKED_SDK_METHODS]);
 
 const SYNC_BOT_METHODS = new Set(['getEquipment', 'findEquippedItem']);
 
@@ -43,17 +46,24 @@ function stripCode(code: string, keepStrings = false): string {
   let i = 0;
   let canStartRegex = true;
   let inTemplate = false;
+  let templateBuf = '';
+  const templateInterpStack: boolean[] = [];
   const templateBraceStack: number[] = [];
 
   while (i < code.length) {
     if (inTemplate) {
       const c = code[i]!;
+      const hadInterp = templateInterpStack[templateInterpStack.length - 1] ?? false;
       if (c === '\\' && i + 1 < code.length) {
         if (keepStrings) out += c + code[i + 1]!;
+        else if (!hadInterp) templateBuf += c + code[i + 1]!;
         i += 2;
         continue;
       }
       if (c === '`') {
+        templateInterpStack.pop();
+        if (!keepStrings && !hadInterp && BLOCKED_METHOD_SET.has(templateBuf)) out += templateBuf;
+        templateBuf = '';
         out += '`';
         i++;
         inTemplate = false;
@@ -61,6 +71,8 @@ function stripCode(code: string, keepStrings = false): string {
         continue;
       }
       if (c === '$' && code[i + 1] === '{') {
+        templateInterpStack[templateInterpStack.length - 1] = true;
+        templateBuf = '';
         out += '${';
         i += 2;
         templateBraceStack.push(1);
@@ -69,6 +81,7 @@ function stripCode(code: string, keepStrings = false): string {
         continue;
       }
       if (keepStrings) out += c;
+      else if (!hadInterp) templateBuf += c;
       i++;
       continue;
     }
@@ -142,7 +155,8 @@ function stripCode(code: string, keepStrings = false): string {
         i++;
         if (c === quote) break;
       }
-      out += keepStrings ? lit : `${quote}${quote}`;
+      const inner = lit.length >= 2 && lit.endsWith(quote) ? lit.slice(1, -1) : '';
+      out += keepStrings || BLOCKED_METHOD_SET.has(inner) ? lit : `${quote}${quote}`;
       canStartRegex = false;
       continue;
     }
@@ -151,6 +165,8 @@ function stripCode(code: string, keepStrings = false): string {
       out += '`';
       i++;
       inTemplate = true;
+      templateInterpStack.push(false);
+      templateBuf = '';
       continue;
     }
     if (templateBraceStack.length > 0) {
@@ -221,12 +237,82 @@ function stripCode(code: string, keepStrings = false): string {
 }
 
 const BLOCKED_CALL_RE = new RegExp(
-  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\s*(?:\\?\\.)?\\s*\\(`,
+  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\s*(?:\\?\\.)?\\s*\\(` +
+  `|\\b(?:bot\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_BOT_METHODS.join('|')})['"\`]\\s*\\]|sdk\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_SDK_METHODS.join('|')})['"\`]\\s*\\])`,
   'g',
 );
 
-const COMMAND_CHAT_SAY_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendSay|say)\s*\(\s*(['"`])\s*::/;
-const COMMAND_CHAT_PM_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendPrivateMessage|dm)\s*\([^,]+,\s*(['"`])\s*::/;
+const COMMAND_CHAT_SAY_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendSay|say)\s*(?:\?\.)?\s*\(\s*(['"`])\s*::/;
+const PM_CALL_START_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendPrivateMessage|dm)\s*(?:\?\.)?\s*\(/g;
+const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/;
+
+function hasPmCommandInjection(code: string): boolean {
+  for (const m of code.matchAll(PM_CALL_START_RE)) {
+    let i = m.index! + m[0].length;
+    let depth = 0;
+    let inQuote: string | null = null;
+    const templateBraceStack: number[] = [];
+    while (i < code.length) {
+      const ch = code[i]!;
+      if (inQuote) {
+        if (ch === '\\' && i + 1 < code.length) {
+          i += 2;
+          continue;
+        }
+        if (inQuote === '`' && ch === '$' && code[i + 1] === '{') {
+          templateBraceStack.push(1);
+          inQuote = null;
+          depth++;
+          i += 2;
+          continue;
+        }
+        if (ch === inQuote) inQuote = null;
+        i++;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        inQuote = ch;
+        i++;
+        continue;
+      }
+      if (ch === '{' && templateBraceStack.length > 0) {
+        templateBraceStack[templateBraceStack.length - 1]!++;
+        depth++;
+        i++;
+        continue;
+      }
+      if (ch === '}' && templateBraceStack.length > 0) {
+        const nextDepth = templateBraceStack[templateBraceStack.length - 1]! - 1;
+        depth--;
+        i++;
+        if (nextDepth === 0) {
+          templateBraceStack.pop();
+          inQuote = '`';
+        } else {
+          templateBraceStack[templateBraceStack.length - 1] = nextDepth;
+        }
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {
+        depth++;
+        i++;
+        continue;
+      }
+      if (ch === ')' || ch === ']' || ch === '}') {
+        if (depth === 0) break;
+        depth--;
+        i++;
+        continue;
+      }
+      if (ch === ',' && depth === 0) {
+        if (/^\s*(['"`])\s*::/.test(code.slice(i + 1))) return true;
+        break;
+      }
+      i++;
+    }
+  }
+  return false;
+}
 
 /**
  * Runs static preflight checks on AI job code.
@@ -246,12 +332,12 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 2. Client command injection via chat ('::...')
-  if (COMMAND_CHAT_SAY_RE.test(noCommentsKeepStrings) || COMMAND_CHAT_PM_RE.test(noCommentsKeepStrings)) {
+  if (COMMAND_CHAT_SAY_RE.test(noCommentsKeepStrings) || hasPmCommandInjection(noCommentsKeepStrings)) {
     errors.push('Chat messages starting with "::" are blocked client commands.');
   }
 
   // 3. Unbounded infinite loop without deadline or exit statement
-  if (/\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/.test(noCommentsOrStrings)) {
+  if (INFINITE_LOOP_RE.test(noCommentsOrStrings)) {
     const hasExit = /\b(?:break|return|throw|Date\.now|deadline|MAX_MS|timeout)\b/.test(noCommentsOrStrings);
     if (!hasExit) {
       errors.push('Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition.');

@@ -437,10 +437,28 @@ function fakeLockFs(pid: number, running: number[]) {
 }
 
 describe('gamelink lock file', () => {
-  const path = lockPathFor(join('run', 'gamelink', 'gl.sock'));
+  const path = lockPathFor(join('run', 'gamelink', 'gamelink.sock'));
 
-  test('sits beside the socket', () => {
+  test('sits beside the socket and derives its name from the socket filename', () => {
     expect(path).toBe(join('run', 'gamelink', 'gamelink.lock'));
+    expect(lockPathFor(join('run', 'rs-gamelink', 'alpha.sock'))).toBe(join('run', 'rs-gamelink', 'alpha.lock'));
+    expect(lockPathFor(join('run', 'rs-gamelink', 'alpha'))).toBe(join('run', 'rs-gamelink', 'alpha.lock'));
+  });
+
+  test('multiple socket instances in the same directory hold distinct locks concurrently', () => {
+    const fs = fakeLockFs(100, [100, 200, 300]);
+    const alphaLock = lockPathFor(join('run', 'rs-gamelink', 'alpha.sock'));
+    const betaLock = lockPathFor(join('run', 'rs-gamelink', 'beta.sock'));
+    const releaseAlpha = acquireLock(alphaLock, fs.deps);
+    const releaseBeta = acquireLock(betaLock, { ...fs.deps, pid: 200 });
+    expect(fs.files.get(alphaLock)).toBe('100\n');
+    expect(fs.files.get(betaLock)).toBe('200\n');
+    expect(() => acquireLock(alphaLock, { ...fs.deps, pid: 300 })).toThrow(LockError);
+    releaseAlpha();
+    expect(fs.files.has(alphaLock)).toBe(false);
+    expect(fs.files.get(betaLock)).toBe('200\n');
+    releaseBeta();
+    expect(fs.files.has(betaLock)).toBe(false);
   });
 
   test('a second gamelink refuses to start while the first runs; release frees the lock', () => {

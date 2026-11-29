@@ -170,6 +170,19 @@ describe('orchestrator db', () => {
     expect(db.recentEvents(10, 'g1').length).toBe(1);
   });
 
+  test('F-031: lastVisibleEvent finds newest non-excluded event past 10+ item_gain/wake_skipped rows', () => {
+    const db = openDb(':memory:');
+    db.addEvent('g1', 'level_up', 'Woodcutting level 50', { kind: 'level_up' });
+    db.addEvent('g2', 'death', 'other guild death');
+    for (let i = 0; i < 12; i++) db.addEvent('g1', 'item_gain', `Logs ${i}`);
+    for (let i = 0; i < 3; i++) db.addEvent('g1', 'wake_skipped', 'No wake');
+    const vis = db.lastVisibleEvent('g1', ['item_gain', 'wake_skipped']);
+    expect(vis).not.toBeNull();
+    expect(vis!.type).toBe('level_up');
+    expect(vis!.text).toBe('Woodcutting level 50');
+    expect(db.lastVisibleEvent('g-empty', ['item_gain', 'wake_skipped'])).toBeNull();
+  });
+
   test('snapshots: latest and prune', () => {
     const db = openDb(':memory:');
     db.addSnapshot('g1', { hp: 10 }, 100);

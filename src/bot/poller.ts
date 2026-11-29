@@ -202,8 +202,10 @@ export function createGuildPoller(
       jobId: runner.currentJobId(),
       hasWaiting: db.countWaiting(guildName) > 0,
       dueTimers: db.dueTimers(guildName, now).map(t => ({ id: t.id, note: t.note })),
-      budgetOk: !paused && bStatus.canWake,
+      budgetOk: bStatus.canWake,
+      paused,
       lastReviewAt: opts.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
+      wrappingUp: opts.isWrappingUp?.(),
     });
     for (const a of actions) {
       if (a.type === 'abort_job') {

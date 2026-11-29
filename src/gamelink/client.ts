@@ -340,34 +340,34 @@ function startSseLoop(
         const ct = res.headers.get('content-type') ?? '';
         if (!res.ok || !ct.includes('text/event-stream') || !res.body) {
           await res.body?.cancel().catch(() => {});
-          return;
-        }
-        attempt = 0;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (!sseCtrl.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split(/\r?\n\r?\n/);
-          buffer = frames.pop() ?? '';
-          for (const frame of frames) {
-            for (const line of frame.split(/\r?\n/)) {
-              if (!line.startsWith('data:')) continue;
-              const raw = line.slice(5).trim();
-              if (!raw) continue;
-              try {
-                const ev = JSON.parse(raw) as { guild?: unknown; type?: unknown };
-                if (typeof ev.guild === 'string' && typeof ev.type === 'string') {
-                  refreshes.get(ev.guild)?.();
-                  try { opts.onEvent?.(ev.guild, ev.type); } catch { /* ignore listener error */ }
-                }
-              } catch { /* ignore malformed SSE payload */ }
+        } else {
+          attempt = 0;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (!sseCtrl.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = frames.pop() ?? '';
+            for (const frame of frames) {
+              for (const line of frame.split(/\r?\n/)) {
+                if (!line.startsWith('data:')) continue;
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                try {
+                  const ev = JSON.parse(raw) as { guild?: unknown; type?: unknown };
+                  if (typeof ev.guild === 'string' && typeof ev.type === 'string') {
+                    refreshes.get(ev.guild)?.();
+                    try { opts.onEvent?.(ev.guild, ev.type); } catch { /* ignore listener error */ }
+                  }
+                } catch { /* ignore malformed SSE payload */ }
+              }
             }
           }
+          await reader.cancel().catch(() => {});
         }
-        await reader.cancel().catch(() => {});
       } catch {
         if (sseCtrl.signal.aborted) return;
       }

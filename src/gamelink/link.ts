@@ -366,6 +366,8 @@ async function startLocalGuild(
   const store = frames!;
   let closing: Promise<void> | null = null;
   let epoch = 0;
+  let postLogoutStatus: TabStatus | null = null;
+  const currentTabStatus = (): TabStatus => postLogoutStatus ?? supervisor.status();
   let currentBootToken = bootToken;
   let frameInFlight: Promise<Uint8Array | null> | null = null;
   let onDemandFrame: StoredFrame | null = null;
@@ -376,7 +378,7 @@ async function startLocalGuild(
     if (f && now() - f.at < FRAME_FRESH_MS) return f.png;
     if (store.disabled) return null;
     if (!store.active && onDemandFrame && now() - onDemandFrame.at < FRAME_FRESH_MS) return onDemandFrame.png;
-    if (supervisor.status() !== 'in_game') return f?.png ?? null;
+    if (currentTabStatus() !== 'in_game') return f?.png ?? null;
     if (frameInFlight) return frameInFlight;
     frameInFlight = (async () => {
       try {
@@ -402,7 +404,7 @@ async function startLocalGuild(
     serverHost: g.game.serverHost,
     proxyPort: prx.port,
     get bootToken() { return currentBootToken; },
-    tabStatus: () => supervisor.status(),
+    tabStatus: currentTabStatus,
     tabReason: () => supervisor.reason(),
     proxyStatus: () => prx.status(),
     auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {} },
@@ -425,7 +427,7 @@ async function startLocalGuild(
     latestFrame: () => store.latest(),
     frame,
     async portrait() {
-      if (supervisor.status() !== 'in_game' || store.disabled) return null;
+      if (currentTabStatus() !== 'in_game' || store.disabled) return null;
       if (portraitInFlight) return portraitInFlight;
       portraitInFlight = (async () => {
         try {
@@ -461,12 +463,14 @@ async function startLocalGuild(
       return cards.draw(kind, data, resolved && isCardFrame(resolved) ? resolved : null);
     },
     async logout() {
-      epoch++;
+      const myEpoch = ++epoch;
       onDemandFrame = null;
       store.stop();
       await supervisor.stop();
+      const out = await gameTab.logout().catch(() => false);
+      if (out && epoch === myEpoch && !closing) postLogoutStatus = 'out_of_game';
       emitEvent('status');
-      return gameTab.logout().catch(() => false);
+      return out;
     },
     async relog(firstLoginDelayMs) {
       if (closing) return false;
@@ -476,6 +480,7 @@ async function startLocalGuild(
       const out = await gameTab.logout().catch(() => false);
       if (closing || epoch !== myEpoch) return out;
       // A new supervisor also clears a refused login; its first login waits reloginDelayMs (or staggered delay).
+      postLogoutStatus = null;
       supervisor = makeSupervisor(firstLoginDelayMs ?? reloginDelayMs());
       sup = supervisor;
       supervisor.start();

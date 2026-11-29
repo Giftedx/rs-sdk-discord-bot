@@ -134,3 +134,67 @@ test('validates optionIndex and locId bounds across action types', () => {
     expect(p.check({ type: 'clickDialogOption', optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 });
+
+test('validates amount, count dialog, tab, prayer, walkTo coords, slots, spellComponent, and searchGE bounds', () => {
+  const p = createActionPolicy();
+
+  for (const type of ['bankDeposit', 'bankWithdraw']) {
+    for (const ok of [-1, 1, 5, 10, 100, 2147483647]) {
+      expect(p.check({ type, slot: 0, amount: ok }, on).allow).toBe(true);
+    }
+    for (const bad of [undefined, 0, -2, -2147483649, 2147483648, 1.5, '10', Number.NaN, Infinity, null]) {
+      expect(p.check({ type, slot: 0, amount: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    }
+  }
+
+  for (const ok of [-2147483648, -1, 0, 1, 2147483647]) {
+    expect(p.check({ type: 'submitCountDialog', value: ok }, on).allow).toBe(true);
+  }
+  for (const bad of [undefined, -2147483649, 2147483648, 1.5, '5', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'submitCountDialog', value: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  for (let tab = 0; tab <= 13; tab++) {
+    expect(p.check({ type: 'setTab', tabIndex: tab }, on).allow).toBe(true);
+  }
+  for (const bad of [undefined, -1, 14, 1.5, '3', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'setTab', tabIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  for (let prayer = 0; prayer <= 14; prayer++) {
+    expect(p.check({ type: 'togglePrayer', prayerIndex: prayer }, on).allow).toBe(true);
+  }
+  for (const bad of [undefined, -1, 15, 1.5, '0', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'togglePrayer', prayerIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200 }, on).allow).toBe(true);
+  for (const bad of [1.5, Number.NaN, Infinity, -Infinity, '3200', null]) {
+    expect(p.check({ type: 'walkTo', x: bad, z: 3200 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'walkTo', x: 3200, z: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'dropItem', slot: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'bankWithdraw', slot: 100, amount: 1 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useItemOnItem', sourceSlot: 0, targetSlot: 27 }, on).allow).toBe(true);
+  for (const bad of [-1, 65536, 1.5, '0', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'dropItem', slot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnItem', sourceSlot: bad, targetSlot: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnItem', sourceSlot: 1, targetSlot: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'spellOnNpc', spellComponent: 1152 }, on).allow).toBe(true);
+  expect(p.check({ type: 'spellOnLoc', locId: 100, spellComponent: 1152 }, on).allow).toBe(true);
+  for (const bad of [-1, 65536, 1.5, '1152', Number.NaN, Infinity, null]) {
+    expect(p.check({ type: 'spellOnNpc', spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnItem', slot: 0, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnGroundItem', spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnLoc', locId: 100, spellComponent: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  expect(p.check({ type: 'searchGE', query: '' }, on).allow).toBe(true);
+  expect(p.check({ type: 'searchGE', query: 'a'.repeat(48) }, on).allow).toBe(true);
+  for (const bad of [undefined, 123, null, 'a'.repeat(49)]) {
+    expect(p.check({ type: 'searchGE', query: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});

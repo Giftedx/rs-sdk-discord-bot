@@ -17,14 +17,6 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
   return n;
 }
 
-/** One value that changes when XP, position or inventory changes. */
-export function progressKey(s: CompactState): string {
-  let xp = 0;
-  for (const k of Object.values(s.skills)) xp += k.xp;
-  const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
-  return `${xp}|${s.x},${s.z},${s.plane ?? s.level ?? 0}|${inv}`;
-}
-
 function nonPosKey(s: CompactState): string {
   let xp = 0;
   for (const k of Object.values(s.skills)) xp += k.xp;
@@ -113,6 +105,8 @@ export interface WakeInput {
   dueTimers: DueTimer[];
   /** False when the budget allows no new wake (month cap or daily allowance). */
   budgetOk: boolean;
+  /** True when the guild is paused by an operator. */
+  paused?: boolean;
   /** When the last review wake was queued, from the database, so a restart does not repeat it. */
   lastReviewAt?: number | null;
   /** True when the running instruction is on a cap-ending / wrap-up turn and cannot react to an abort. */
@@ -139,7 +133,6 @@ interface GuildState {
   pendingDeathWake: { text: string; at: number } | null;
   jobWasRunning: boolean;
   lastJobId: number | null;
-  progress: string | null;
   nonPosProgress: string | null;
   posRing: { x: number; z: number }[];
   progressAt: number;
@@ -168,7 +161,6 @@ export function createWakeScheduler(options: WakeOptions = {}) {
         pendingDeathWake: null,
         jobWasRunning: false,
         lastJobId: null,
-        progress: null,
         nonPosProgress: null,
         posRing: [],
         progressAt: now,
@@ -248,18 +240,15 @@ export function createWakeScheduler(options: WakeOptions = {}) {
 
       // Watchdog: a job that makes no XP/inventory/plane progress and stays inside a <=4-tile pacing box for watchdogMs is stopped.
       if (input.jobRunning) {
-        const key = state ? progressKey(state) : null;
         const npKey = state ? nonPosKey(state) : null;
         const jobChanged = !g.jobWasRunning
           || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
         if (jobChanged) {
-          g.progress = key;
           g.nonPosProgress = npKey;
           g.posRing = state ? [{ x: state.x, z: state.z }] : [];
           g.progressAt = now;
         } else if (state && npKey !== null) {
           if (npKey !== g.nonPosProgress) {
-            g.progress = key;
             g.nonPosProgress = npKey;
             g.posRing = [{ x: state.x, z: state.z }];
             g.progressAt = now;
@@ -267,7 +256,6 @@ export function createWakeScheduler(options: WakeOptions = {}) {
             g.posRing.push({ x: state.x, z: state.z });
             if (g.posRing.length > MAX_POS_RING) g.posRing.shift();
             if (posBoxSpan(g.posRing) > PACING_BOX_TILES) {
-              g.progress = key;
               g.posRing = [{ x: state.x, z: state.z }];
               g.progressAt = now;
             } else if (now - g.progressAt >= o.watchdogMs) {
@@ -289,6 +277,13 @@ export function createWakeScheduler(options: WakeOptions = {}) {
 
       const fired = state ? triggers(g, state, now) : [];
       if (state) g.prev = state;
+
+      const wakeBlockReason = (kind: TriggerKind): string | null => {
+        if (input.paused) return `No wake for "${kind}": the bot is paused.`;
+        if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;
+        if (!canRateWake(g, now)) return `No wake for "${kind}": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`;
+        return null;
+      };
 
       let started = false;
       for (const t of fired) {
@@ -316,11 +311,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
           actions.push({ type: 'event', event: t.kind, text: t.text });
           continue;
         }
-        const blockReason = !input.budgetOk
-          ? `No wake for "${t.kind}": the budget allows no wake.`
-          : !canRateWake(g, now)
-            ? `No wake for "${t.kind}": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`
-            : null;
+        const blockReason = wakeBlockReason(t.kind);
         if (blockReason !== null) {
           if (t.kind === 'low_hp') {
             if (g.lastLowHpSkipAt === null || now - g.lastLowHpSkipAt >= LOW_HP_SKIP_COOLDOWN_MS) {
@@ -345,11 +336,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       if (!started && !input.instructionRunning && g.pendingDeathWake !== null) {
         const pending = g.pendingDeathWake;
         g.pendingDeathWake = null;
-        const blockReason = !input.budgetOk
-          ? 'No wake for "death": the budget allows no wake.'
-          : !canRateWake(g, now)
-            ? `No wake for "death": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`
-            : null;
+        const blockReason = wakeBlockReason('death');
         if (blockReason !== null) {
           actions.push({ type: 'event', event: 'wake_skipped', text: blockReason });
         } else {
@@ -359,7 +346,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
         }
       }
 
-      if (started || input.instructionRunning || !input.budgetOk) return actions;
+      if (started || input.instructionRunning || input.paused || !input.budgetOk) return actions;
 
       // A waiting request runs first: guild.ts starts it on each tick. No wake jumps ahead of it.
       if (input.hasWaiting) return actions;

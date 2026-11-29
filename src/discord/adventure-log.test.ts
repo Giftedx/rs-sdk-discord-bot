@@ -416,4 +416,38 @@ describe('item gains and batches', () => {
     expect(adv.queued).toBe(0);
     expect(logs.some(l => l.includes('HTTP 400'))).toBe(true);
   });
+
+  test('F-026: add() skips empty/whitespace-only lines and drain() continues after HTTP 400 batch drop', async () => {
+    const sent: string[] = [];
+    const logs: string[] = [];
+    const host: LogThreadHost = {
+      async findThread() {
+        return {
+          id: 'th-1',
+          async send(content) {
+            if (content.includes('BAD_BATCH')) throw Object.assign(new Error('Invalid Form Body'), { status: 400 });
+            sent.push(content);
+            return `msg-${sent.length}`;
+          },
+        };
+      },
+      async createThread() { throw new Error('unused'); },
+    };
+    const timers = new FakeTimers();
+    const adv = new AdventureLog({ host, secrets: [], timers, log: l => logs.push(l) });
+
+    adv.add('');
+    adv.add('   \n\t  ');
+    expect(adv.queued).toBe(0);
+
+    // Queue enough lines to span multiple batches: batch 1 (7*280+6 = 1966 chars) fails with 400, batch 2 succeeds.
+    const goodLine = `GOOD_SECOND_BATCH_${'y'.repeat(30)}`;
+    for (let i = 0; i < 7; i++) adv.add(`BAD_BATCH ${'x'.repeat(270)}`);
+    adv.add(goodLine);
+    await adv.drain();
+
+    expect(adv.queued).toBe(0);
+    expect(logs.some(l => l.includes('HTTP 400'))).toBe(true);
+    expect(sent).toEqual([goodLine]);
+  });
 });

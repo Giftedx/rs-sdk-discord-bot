@@ -27,4 +27,4 @@ All 18 free-to-play quests yield **39 Quest Points** in total.
 ## Notes
 
 - **Quest Point gates**: **12 QP** for Black Knights' Fortress; **32 QP** to enter the Champions' Guild and start Dragon Slayer.
-- **Easy early QP for 32 QP**: Romeo & Juliet (5), Goblin Diplomacy (5), Ernest the Chicken (4), Prince Ali Rescue (3), Demon Slayer (3), Cook's Assistant (1), Sheep Shearer (1), Doric's Quest (1), Imp Catcher (1), The Restless Ghost (1), Witch's Potion (1), Rune Mysteries (1), Pirate's Treasure (2), Vampire Slayer (3) = 33 QP without co-op Shield of Arrav.
+- **Easy early QP for 32 QP**: Romeo & Juliet (5), Goblin Diplomacy (5), Ernest the Chicken (4), Prince Ali Rescue (3), Demon Slayer (3), Cook's Assistant (1), Sheep Shearer (1), Doric's Quest (1), Imp Catcher (1), The Restless Ghost (1), Witch's Potion (1), Rune Mysteries (1), Pirate's Treasure (2), Vampire Slayer (3) = 32 QP without co-op Shield of Arrav.

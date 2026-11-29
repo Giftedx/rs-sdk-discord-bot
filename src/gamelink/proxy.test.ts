@@ -34,6 +34,7 @@ interface SetupOptions {
   directReprobeReconnects?: number;
   now?: () => number;
   log?: (line: string) => void;
+  onStatusChange?: () => void;
   timers?: ProxyTimers;
   // Called with the fake gateway URL: the relay and the direct URL of the proxy.
   urls?: (gwUrl: string) => { upstreamUrl: string; directUpstreamUrl: string | null };
@@ -48,7 +49,7 @@ async function setup(o: SetupOptions = {}): Promise<{ gw: FakeGateway; proxy: Pr
     reconnectDelayMs: o.reconnectDelayMs ?? (() => 20), handshakeTimeoutMs: o.handshakeTimeoutMs,
     upstreamHandshakeTimeoutMs: o.upstreamHandshakeTimeoutMs, staleMs: o.staleMs,
     maxReconnectDelayMs: o.maxReconnectDelayMs, directReprobeMs: o.directReprobeMs,
-    directReprobeReconnects: o.directReprobeReconnects, now: o.now, log: o.log, timers: o.timers,
+    directReprobeReconnects: o.directReprobeReconnects, now: o.now, log: o.log, onStatusChange: o.onStatusChange, timers: o.timers,
   });
   cleanups.push(() => proxy.stop());
   if (o.rejectPassword || o.silent) await waitFor(() => gw.connectCount >= 1);
@@ -229,11 +230,18 @@ test('falls back to the relay gateway after a failed direct connect', async () =
   expect(lines).toContain('gamelink proxy: connected to the gateway (relay)');
 });
 
-test('reconnect() drops the gateway socket and connects again at once', async () => {
-  const { gw, proxy } = await setup({ reconnectDelayMs: () => 60_000 });
+test('reconnect() drops the gateway socket, notifies status change, and connects again at once', async () => {
+  const states: boolean[] = [];
+  let proxy!: ProxyHandle;
+  const setupRes = await setup({ reconnectDelayMs: () => 60_000, onStatusChange: () => { if (proxy) states.push(proxy.status().connected); } });
+  const gw = setupRes.gw;
+  proxy = setupRes.proxy;
   const box = await connectBox(proxy.port);
+  states.length = 0;
   proxy.reconnect();
+  expect(states).toEqual([false]);
   await waitFor(() => gw.connectCount === 2 && proxy.upstreamConnected());
+  expect(states).toEqual([false, true]);
   expect(proxy.status()).toMatchObject({ connected: true, reconnects: 1, gateway: 'relay' });
   expect(box.isClosed()).toBe(false);
 });
@@ -432,6 +440,18 @@ test('the log redacts the password in a gateway error text', async () => {
   await waitFor(() => proxy.status().lastError !== null);
   expect(proxy.status().lastError).toBe('the gateway refused the login: bad password [redacted] line2');
   for (const l of lines) expect(l).not.toContain('real-pw');
+});
+
+test('passwords shorter than 4 chars do not mangle gateway error text', async () => {
+  const gw = await startFakeGateway({ rejectPassword: true, rejectError: 'unexpected proxy error' });
+  cleanups.push(() => gw.stop());
+  const proxy = await startProxy({
+    upstreamUrl: gw.url, account: 'abc123', password: 'x', bootToken: 'tok',
+    listenPort: 0, policy: createActionPolicy(), reconnectDelayMs: () => 60_000,
+  });
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => proxy.status().lastError !== null);
+  expect(proxy.status().lastError).toBe('the gateway refused the login: unexpected proxy error');
 });
 
 test('closes a gateway socket that gives no sdk_connected within the handshake timeout and reconnects', async () => {

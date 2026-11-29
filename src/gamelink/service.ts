@@ -12,7 +12,6 @@
 //   POST /guilds/:name/logout
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
 import { browserCompanions, readTreesPss } from '../measure/proc';
 import { createPidAlive } from './browser-profile';
@@ -139,8 +138,9 @@ export const defaultLockDeps = (rt: DefaultLockRuntime = {}): LockDeps => {
   };
 };
 
-/** The lock file of gamelink, beside its socket. */
-export const lockPathFor = (socketPath: string) => join(dirname(socketPath), 'gamelink.lock');
+/** The lock file of gamelink, derived from its socket path. */
+export const lockPathFor = (socketPath: string) =>
+  socketPath.endsWith('.sock') ? `${socketPath.slice(0, -5)}.lock` : `${socketPath}.lock`;
 
 /** Takes the lock file, so that a second gamelink refuses to start. A lock whose pid does not run
  *  is stale and is taken over. Returns the release function. */

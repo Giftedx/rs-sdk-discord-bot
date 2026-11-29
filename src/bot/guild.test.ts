@@ -12,10 +12,10 @@ import { createWakeScheduler } from '../orchestrator/wakes';
 import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
-import { createKeyedLock } from './helpers';
+import { ADMIT_TEXT, createKeyedLock, DEFAULT_MAX_QUEUED_PER_USER } from './helpers';
 import {
-  BANK_BTN_ID, CANCEL_BTN_PREFIX, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID,
-  isCancelEmoji, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, EQUIPMENT_BTN_ID,
+  GE_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -1249,7 +1249,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const stopCustomId = (workMsg!.components as { components: { data: { custom_id?: string } }[] }[])[0]!.components[0]!.data.custom_id;
     expect(stopCustomId).toBe(`${STOP_BTN_PREFIX}${rowId}`);
 
-    // Unrelated non-operator user cannot stop it.
+    // Open-channel allowed user can click [Stop] just like /stop and chat stop.
     const stopReplies: { content: string }[] = [];
     await guild.onButton({
       customId: stopCustomId!,
@@ -1257,16 +1257,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       user: { id: 'stranger' },
       reply: async (p: { content: string }) => { stopReplies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(stopReplies[0]!.content).toContain('requester or an operator');
-
-    // Requester CAN stop it.
-    await guild.onButton({
-      customId: stopCustomId!,
-      member: { roles: [] },
-      user: { id: 'u-owner' },
-      reply: async (p: { content: string }) => { stopReplies.push(p); },
-    } as unknown as ButtonInteraction);
-    expect(stopReplies[1]!.content).toContain('Stopping');
+    expect(stopReplies[0]!.content).toContain('Stopping');
     releaseRun();
     const editDeadline = Date.now() + 1_000;
     while (!channelEdits.some(e => e.content.startsWith('**Stopped**')) && Date.now() < editDeadline) {
@@ -1385,6 +1376,307 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     resumeResolve();
     await inWrapUp;
     expect(channelSent.some(m => m.content.includes('**Done**') || true)).toBe(true);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-008: final instruction in [cap - $0.05, cap) dead-zone executes and crosses overCap() cleanly', async () => {
+    let betaCalls = 0;
+    const { sh, gCfg, db, discord, channelSent } = makeFixture({
+      monthlyCapUsd: 1.0,
+      betaCreate: async () => {
+        betaCalls++;
+        return {
+          content: [{ type: 'text', text: 'Final call finished.' }],
+          usage: { input_tokens: 10_000, output_tokens: 2_000 },
+          stop_reason: 'end_turn',
+          model: 'claude-sonnet-5-5',
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    db.recordSpend({
+      guild: gCfg.name, instructionId: null, model: 'claude-sonnet-5-5',
+      inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+      usd: 0.96, time: Date.now(),
+    });
+    const id = db.enqueueInstruction(gCfg.name, 'alice', 'cook fish', 'instruction', { userId: 'u1' });
+    guild.tick();
+    const deadline = Date.now() + 1_000;
+    while (db.getInstruction(id)?.status !== 'done' && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    expect(betaCalls).toBe(1);
+    expect(db.getInstruction(id)?.status).toBe('done');
+    expect(channelSent.some(m => m.content.includes('monthly spend cap reached'))).toBe(false);
+
+    // Subsequent instruction is blocked as overCap rather than entering a start-then-fail loop.
+    const id2 = db.enqueueInstruction(gCfg.name, 'alice', 'second call', 'instruction', { userId: 'u1' });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(betaCalls).toBe(1);
+    expect(db.getInstruction(id2)?.status).toBe('waiting');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-009: /queue enforces confirmDestructive and Confirm button re-checks queue & per-user limits', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      confirmDestructive: true,
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+
+    const cmdReplies: { content?: string; flags?: number; components?: { components: { data: { custom_id?: string } }[] }[] }[] = [];
+    const mkQueueCmd = (uid: string, str: string) => ({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: uid, username: uid },
+      options: { getString: () => str, getBoolean: () => null, getInteger: () => null },
+      reply: async (p: typeof cmdReplies[number]) => { cmdReplies.push(p); },
+    }) as unknown as ChatInputCommandInteraction;
+
+    // 1. /queue with destructive text prompts ephemerally instead of enqueuing directly.
+    await guild.onCommand(mkQueueCmd('u1', 'drop all items'));
+    expect(db.countWaiting(gCfg.name)).toBe(0);
+    const firstReply = cmdReplies.at(-1)!;
+    expect(firstReply.flags).toBe(MessageFlags.Ephemeral);
+    expect(firstReply.content).toContain('Confirm potentially destructive request');
+    const confirmId1 = firstReply.components![0]!.components.find(c => c.data.custom_id?.startsWith(CONFIRM_INST_PREFIX))!.data.custom_id!;
+    expect(firstReply.components![0]!.components.some(c => c.data.custom_id?.startsWith(CANCEL_INST_PREFIX))).toBe(true);
+
+    // Clicking Confirm immediately (within 30s userCooldownMs) succeeds and enqueues.
+    const btnUpdates: { content?: string; components?: unknown[] }[] = [];
+    const btnReplies: { content?: string; flags?: number }[] = [];
+    await guild.onButton({
+      customId: confirmId1,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      update: async (p: { content?: string; components?: unknown[] }) => { btnUpdates.push(p); },
+      reply: async (p: { content?: string; flags?: number }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(db.countWaiting(gCfg.name)).toBe(1);
+    expect(btnUpdates.at(-1)?.content).toContain('Confirmed and queued: drop all items');
+
+    // 2. Stage another confirmation for u2, then fill user_limit before u2 clicks Confirm.
+    await guild.onCommand(mkQueueCmd('u2', 'alch rune platebody'));
+    const confirmId2 = cmdReplies.at(-1)!.components![0]!.components[0]!.data.custom_id!;
+    for (let i = 0; i < DEFAULT_MAX_QUEUED_PER_USER; i++) {
+      db.enqueueInstruction(gCfg.name, 'u2', `filler-${i}`, 'instruction', { userId: 'u2' });
+    }
+    const beforeUserLimit = db.countWaiting(gCfg.name);
+    await guild.onButton({
+      customId: confirmId2,
+      member: { roles: [] },
+      user: { id: 'u2' },
+      reply: async (p: { content?: string; flags?: number }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(btnReplies.at(-1)?.content).toBe(ADMIT_TEXT.user_limit);
+    expect(db.countWaiting(gCfg.name)).toBe(beforeUserLimit);
+
+    // 3. Stage confirmation for u3, then fill queueMax before u3 clicks Confirm.
+    await guild.onCommand(mkQueueCmd('u3', 'destroy clue'));
+    const confirmId3 = cmdReplies.at(-1)!.components![0]!.components[0]!.data.custom_id!;
+    while (db.countWaiting(gCfg.name) < sh.cfg.queueMax) {
+      db.enqueueInstruction(gCfg.name, 'u4', 'fill', 'instruction', { userId: 'u4' });
+    }
+    await guild.onButton({
+      customId: confirmId3,
+      member: { roles: [] },
+      user: { id: 'u3' },
+      reply: async (p: { content?: string; flags?: number }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(btnReplies.at(-1)?.content).toBe(ADMIT_TEXT.full);
+    expect(db.countWaiting(gCfg.name)).toBe(sh.cfg.queueMax);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-016 + F-017: operator without allowedRoleId can use /status, [Status], and chat pause/resume/stop, and [Stop] matches /stop auth', async () => {
+    const roleAllowed = '111111111111111111';
+    const roleOp = '222222222222222222';
+    let releaseAgent!: () => void;
+    let smallCalls = 0;
+    const { sh, gCfg, db, discord, channelSent } = makeFixture({
+      allowedRoleId: roleAllowed,
+      operatorRoleId: roleOp,
+      anthropicCreate: async () => {
+        smallCalls++;
+        return {
+          content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+      betaCreate: async (_p, reqOpts) => {
+        await new Promise<void>((res, rej) => {
+          releaseAgent = res;
+          reqOpts?.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+        });
+        return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const opMember = { roles: [roleOp] };
+    const allowedMember = { roles: [roleAllowed] };
+    const outsiderMember = { roles: [] as string[] };
+
+    // F-016: operator without allowedRoleId succeeds on /status and [Status] button.
+    const statusReplies: { content?: string; components?: { components: { data: { custom_id?: string } }[] }[] }[] = [];
+    await guild.onCommand({
+      commandName: 'status',
+      member: opMember,
+      user: { id: 'op1', username: 'op1' },
+      options: {},
+      reply: async (p: typeof statusReplies[number]) => { statusReplies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+    expect(statusReplies.at(-1)?.content).toContain('**Now:**');
+    expect(statusReplies.at(-1)?.components?.[0]?.components.some(b => b.data.custom_id === PAUSE_BTN_ID)).toBe(true);
+
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: opMember,
+      user: { id: 'op1' },
+      reply: async (p: typeof statusReplies[number]) => { statusReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(statusReplies.at(-1)?.content).toContain('**Now:**');
+
+    // F-016: operator without allowedRoleId can pause, resume, and stop via direct chat, while normal instructions/questions are rejected.
+    const msgReplies: string[] = [];
+    const sendChat = (id: string, member: { roles: string[] }, text: string, direct = true) =>
+      guild.onMessage({
+        id,
+        channel: {},
+        author: { id: 'op1', username: 'op1' },
+        member: { displayName: 'op1', ...member },
+        react: async () => {},
+        reply: async (p: { content: string }) => { msgReplies.push(p.content); },
+      } as unknown as Parameters<typeof guild.onMessage>[0], text, direct, async () => [], 'bot');
+
+    await sendChat('m-op-pause', opMember, 'pause');
+    expect(guild.isPaused()).toBe(true);
+    expect(msgReplies.at(-1)).toContain('Bot paused');
+
+    await sendChat('m-op-resume', opMember, 'resume');
+    expect(guild.isPaused()).toBe(false);
+    expect(msgReplies.at(-1)).toBe('Bot resumed.');
+
+    await sendChat('m-op-stop', opMember, 'stop!');
+    expect(msgReplies.at(-1)).toBe('I am not doing anything right now.');
+
+    await sendChat('m-op-instr', opMember, 'chop oak trees');
+    expect(msgReplies.at(-1)).toBe('You do not have the role that can talk to me.');
+    await sendChat('m-op-q', opMember, 'what level am I?');
+    expect(msgReplies.at(-1)).toBe('You do not have the role that can talk to me.');
+    expect(smallCalls).toBe(0);
+
+    // F-017: in role-gated channel, outsider cannot click [Stop], while allowed teammate CAN stop an autonomous (userId: null) job.
+    const autoRowId = db.enqueueInstruction(gCfg.name, 'trigger', 'low hp wake', 'trigger');
+    guild.tick();
+    await new Promise(r => setTimeout(r, 20));
+    const workMsg = channelSent.find(m => m.content.startsWith('**Working on**'));
+    expect(workMsg).toBeDefined();
+    const stopCustomId = `${STOP_BTN_PREFIX}${autoRowId}`;
+
+    const stopBtnReplies: { content: string }[] = [];
+    await guild.onButton({
+      customId: stopCustomId,
+      member: outsiderMember,
+      user: { id: 'outsider' },
+      reply: async (p: { content: string }) => { stopBtnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(stopBtnReplies.at(-1)?.content).toBe('You do not have permission to stop that.');
+
+    await guild.onButton({
+      customId: stopCustomId,
+      member: allowedMember,
+      user: { id: 'teammate' },
+      reply: async (p: { content: string }) => { stopBtnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(stopBtnReplies.at(-1)?.content).toBe('Stopping what I was doing.');
+    releaseAgent();
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-030 + F-031 + F-032: paused wake reason, StatusCard Last past 10+ item_gain rows, and DISCORD_CARDS=0 infoCard facts', async () => {
+    const promptsSeen: string[] = [];
+    let drawCalls = 0;
+    const { sh, gCfg, db, discord, channelEdits, setState } = makeFixture({
+      cards: false,
+      stateSnapshot: {
+        at: Date.now(),
+        state: {
+          ...SAMPLE_STATE,
+          player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10 },
+        },
+      },
+      drawCard: async () => { drawCalls++; return new Uint8Array([1, 2, 3]); },
+      anthropicCreate: async params => {
+        const msgs = params.messages as { content: string }[];
+        const userTxt = msgs.map(m => m.content).join('\n');
+        promptsSeen.push(userTxt);
+        if (userTxt.includes('<new_message>')) {
+          return {
+            content: [{ type: 'text', text: '{"to_bot":true,"kind":"question"}' }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'end_turn',
+            model: 'claude-haiku-5-5',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'You have 500 Coins.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // F-030: paused guild with healthy budget emits "the bot is paused." instead of blaming budget.
+    guild.setPaused(true);
+    guild.tick();
+    setState({
+      at: Date.now(),
+      state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 0, maxHp: 10 } },
+    });
+    guild.tick();
+    const skipped = db.recentEvents(5, gCfg.name).find(e => e.type === 'wake_skipped');
+    expect(skipped?.text).toBe('No wake for "death": the bot is paused.');
+
+    // F-031: StatusCard "Last:" survives 15 item_gain rows after a level_up event.
+    db.addEvent(gCfg.name, 'level_up', 'Attack level 6 (was 5).', { kind: 'level_up', skill: 'Attack', from: 5, level: 6 });
+    for (let i = 0; i < 15; i++) db.addEvent(gCfg.name, 'item_gain', `Got 1 x Bones (${i}).`);
+    guild.refreshCard();
+    await new Promise(r => setTimeout(r, 20));
+    expect(channelEdits.some(e => e.content.includes('Attack level 6 (was 5).'))).toBe(true);
+
+    // F-032: DISCORD_CARDS=0 still supplies bankText facts to answerQuestion without drawing a PNG.
+    db.setSeen(gCfg.name, 'bank', { items: [{ id: 995, name: 'Coins', count: 500 }] }, Date.now());
+    const qReplies: { content: string; files?: unknown[] }[] = [];
+    await guild.onMessage({
+      id: 'm-bank-q',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string; files?: unknown[] }) => { qReplies.push(p); },
+    } as unknown as Parameters<typeof guild.onMessage>[0], "what's in the bank?", true, async () => [], 'bot');
+    expect(drawCalls).toBe(0);
+    expect(qReplies.at(-1)?.files ?? []).toHaveLength(0);
+    expect(promptsSeen.some(p => p.includes('Coins') && p.includes('500'))).toBe(true);
 
     await guild.stop();
     db.close();

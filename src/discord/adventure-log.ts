@@ -112,7 +112,7 @@ export class AdventureLog {
   private dropped = 0;
   private failures = 0;
   private sending = false;
-  private inflight: Promise<boolean> | null = null;
+  private inflight: Promise<'sent' | 'dropped' | 'failed'> | null = null;
   private warned = false;
   private readonly batchMs: number;
   private readonly maxQueue: number;
@@ -162,7 +162,7 @@ export class AdventureLog {
     this.flushItems();
     while (this.queue.length > 0 || this.inflight) {
       if (this.inflight) await this.inflight;
-      else if (!(await this.flush())) break;
+      else if ((await this.flushBatch()) === 'failed') break;
     }
   }
 
@@ -171,7 +171,8 @@ export class AdventureLog {
     const names = this.o.names ?? [];
     const embedNames = this.o.embedNames ?? names.length > 0;
     const cleanText = sanitizeDiscordText(line, this.o.secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
-    const flat = cleanText.toWellFormed().replace(/\s*\n\s*/g, ' ');
+    const flat = cleanText.toWellFormed().replace(/\s*\n\s*/g, ' ').trim();
+    if (!flat) return;
     const cps = Array.from(flat);
     const clean = cps.length > LINE_MAX ? `${cps.slice(0, LINE_MAX - 1).join('')}…` : flat;
     this.queue.push(clean);
@@ -205,15 +206,19 @@ export class AdventureLog {
   }
 
   /** Sends or appends one batch with as many queued lines as fit. Lines that do not fit wait for the next batch. */
-  flush(): Promise<boolean> {
+  async flush(): Promise<boolean> {
+    return (await this.flushBatch()) === 'sent';
+  }
+
+  private flushBatch(): Promise<'sent' | 'dropped' | 'failed'> {
     if (this.timer !== null) {
       this.o.timers.clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.sending || this.queue.length === 0) return Promise.resolve(false);
+    if (this.sending || this.queue.length === 0) return Promise.resolve('failed');
     this.sending = true;
-    let run!: Promise<boolean>;
-    run = (async (): Promise<boolean> => {
+    let run!: Promise<'sent' | 'dropped' | 'failed'>;
+    run = (async (): Promise<'sent' | 'dropped' | 'failed'> => {
       const now = this.o.timers.now();
       const reportedDrops = this.dropped;
       const head = reportedDrops > 0 ? [`(${reportedDrops} older lines were dropped)`] : [];
@@ -256,14 +261,14 @@ export class AdventureLog {
         this.dropped = Math.max(0, this.dropped - reportedDrops);
         this.failures = 0;
         this.warned = false;
-        return true;
+        return 'sent';
       } catch (err) {
         if (isHttp400(err)) {
           // Drop permanently rejected payloads rather than retrying an invalid HTTP 400 batch forever.
           this.dropped = Math.max(0, this.dropped - reportedDrops);
           this.last = null;
           this.o.log(`adventure log: dropped invalid batch (HTTP 400): ${errText(err)}`);
-          return false;
+          return 'dropped';
         }
         this.failures++;
         this.queue.unshift(...batch);
@@ -271,7 +276,7 @@ export class AdventureLog {
         this.last = null;
         if (!this.warned) this.o.log(`adventure log: send failed: ${errText(err)}`);
         this.warned = true;
-        return false;
+        return 'failed';
       } finally {
         // A failed send waits for the backoff interval, so a broken thread does not cause a fast retry loop.
         this.lastSent = this.o.timers.now();

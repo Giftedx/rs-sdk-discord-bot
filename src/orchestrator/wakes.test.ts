@@ -399,4 +399,20 @@ describe('daily notes review wake', () => {
     expect(t.tick(input({ now: 6 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3211, z: 3200 }) }))).toEqual([]);
     expect(t.tick(input({ now: 9 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3212, z: 3200 }) })).some(a => a.type === 'abort_job')).toBe(true);
   });
+
+  test('F-030: paused guild emits "the bot is paused." instead of blaming budget', () => {
+    const w = createWakeScheduler();
+    w.tick(input({ now: 0, paused: true, budgetOk: true, state: st({ hp: 40 }) }));
+    const onDeath = w.tick(input({ now: 1_000, paused: true, budgetOk: true, state: st({ hp: 0 }) }));
+    expect(onDeath).toEqual([
+      { type: 'event', event: 'death', text: 'The player died (HP 0).' },
+      { type: 'event', event: 'wake_skipped', text: 'No wake for "death": the bot is paused.' },
+    ]);
+    // Full inventory, due timers, and review do not wake while paused.
+    expect(w.tick(input({
+      now: 2_000, paused: true, budgetOk: true,
+      state: st({ hp: 40, slots: 28 }),
+      dueTimers: [{ id: 1, note: 'ping' }],
+    }))).toEqual([]);
+  });
 });

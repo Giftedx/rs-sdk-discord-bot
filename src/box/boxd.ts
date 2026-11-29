@@ -9,11 +9,17 @@ import { prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
 
 export const DEFAULT_BOXD_SOCKET = '/run/rs-boxd/boxd.sock';
 export const BOXD_MAX_FILE_BLOCKS = 65_536; // 32 MB in 512-byte blocks
-const DEFAULT_MAX_JOB_MS = 60 * 60_000;
+/** The hard ceiling of one job (AI_MAX_JOB_MIN at most 60). */
+export const MAX_JOB_MS = 60 * 60_000;
+/** The default limit of one job when the options give none. */
+export const DEFAULT_MAX_JOB_MS = 15 * 60_000;
 const KILL_GRACE_MS = 3_000;
 const SHUTDOWN_GRACE_MS = 500;
+const PKILL_REAP_DELAY_MS = 25;
+const MAX_SERVER_LINE_BYTES = 256 * 1024;
+const MAX_CLIENT_LINE_BYTES = 512 * 1024;
 
-const ALLOWED_CLIENT_ENV = new Set([
+export const BOX_ENV_NAMES = [
   'BOT_USERNAME',
   'PASSWORD',
   'GATEWAY_URL',
@@ -21,7 +27,9 @@ const ALLOWED_CLIENT_ENV = new Set([
   'AUTO_LAUNCH_BROWSER',
   'TELEMETRY',
   'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
-]);
+];
+
+const ALLOWED_CLIENT_ENV = new Set(BOX_ENV_NAMES);
 
 export interface BoxdRunRequest {
   type: 'run';
@@ -62,6 +70,7 @@ export interface BoxdServerOptions {
   boxUser?: string | null;
   boxUid?: number;
   boxGid?: number;
+  passwdPath?: string;
   allowedRoot?: string;
   cgroup?: JobCgroup;
   defaultLimits?: JobLimits;
@@ -69,14 +78,18 @@ export interface BoxdServerOptions {
   fileSizeBlocks?: number;
   killGraceMs?: number;
   shutdownGraceMs?: number;
+  pkillSleepMs?: number;
   spawn?: typeof Bun.spawn;
+  spawnSync?: typeof Bun.spawnSync;
   log?: (line: string) => void;
 }
 
-function clampJobMs(timeoutMs: number, maxJobMs = DEFAULT_MAX_JOB_MS): number {
-  const safeMax = Math.min(Math.max(Number.isFinite(maxJobMs) ? maxJobMs : DEFAULT_MAX_JOB_MS, 1_000), DEFAULT_MAX_JOB_MS);
+/** The time limit of one job: timeoutMs, at least 1 s and at most maxJobMs (itself at most MAX_JOB_MS). */
+export function jobLimitMs(timeoutMs: number, maxJobMs = DEFAULT_MAX_JOB_MS): number {
+  const safeMax = Number.isFinite(maxJobMs) ? maxJobMs : DEFAULT_MAX_JOB_MS;
   const safeTimeout = Number.isFinite(timeoutMs) ? timeoutMs : 1_000;
-  return Math.min(Math.max(safeTimeout, 1_000), safeMax);
+  const cap = Math.min(Math.max(safeMax, 1_000), MAX_JOB_MS);
+  return Math.min(Math.max(safeTimeout, 1_000), cap);
 }
 
 /** Resolves UID and GID for a local Unix user directly from /etc/passwd (never via NSS/dbus). */
@@ -98,7 +111,13 @@ export function resolvePasswdIds(username: string, passwdPath = '/etc/passwd'): 
   return null;
 }
 
-async function readTailBounded(
+/**
+ * Reads a stream and keeps only its last `keep` characters, so that a job that prints without
+ * end cannot fill the memory of the bot. `dropped` counts the characters it did not keep. The
+ * window must be much larger than OUTPUT_TAIL_CHARS: a secret cut at the start of the window
+ * is then outside the final tail, and redactAll still sees every whole secret in the tail.
+ */
+export async function readTail(
   stream: ReadableStream<Uint8Array>,
   keep = 64_000,
   signal?: AbortSignal,
@@ -127,20 +146,47 @@ async function readTailBounded(
   }
 }
 
+function exceedsByteLimit(text: string, maxBytes: number): boolean {
+  if (text.length > maxBytes) return true;
+  if (text.length * 3 <= maxBytes) return false;
+  return Buffer.byteLength(text, 'utf8') > maxBytes;
+}
+
+function writeGateOkAndClose(child: { stdin?: unknown }): void {
+  const sin = child.stdin as { write?: (data: string) => unknown; end?: () => unknown } | undefined;
+  if (!sin) return;
+  try {
+    sin.write?.('ok\n');
+    void Promise.resolve(sin.end?.()).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function closeChildStdin(child: { stdin?: unknown }): void {
+  const sin = child.stdin as { end?: () => unknown; destroy?: () => unknown } | undefined;
+  if (!sin) return;
+  try {
+    void Promise.resolve(sin.end?.()).catch(() => {});
+  } catch { /* ignore */ }
+  try {
+    sin.destroy?.();
+  } catch { /* ignore */ }
+}
+
 export function buildBoxdChildCommand(opts: {
   bunPath: string;
   file: string;
   cgroupProcsPath?: string;
+  waitForCgroupGate?: boolean;
   fileSizeBlocks?: number;
   useShellWrapper?: boolean;
 }): string[] {
   const blocks = opts.fileSizeBlocks ?? BOXD_MAX_FILE_BLOCKS;
   const bunCmd = [opts.bunPath, '--smol', '--no-env-file', opts.file];
-  if (opts.cgroupProcsPath) {
+  if (opts.waitForCgroupGate || opts.cgroupProcsPath) {
     return [
       '/bin/sh', '-c',
-      `cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[rs-boxd] error: cannot enter job cgroup $cg" >&2; exit 125; }; ulimit -f ${blocks}; exec "$@"`,
-      'rs-boxd-cg', opts.cgroupProcsPath, ...bunCmd,
+      `read _gate <&0 || { echo "[rs-boxd] error: cannot enter job cgroup" >&2; exit 125; }; ulimit -f ${blocks}; exec "$@"`,
+      'rs-boxd-cg', ...bunCmd,
     ];
   }
   if (opts.useShellWrapper) {
@@ -171,17 +217,22 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
   const tmpBaseDir = opts.tmpBaseDir ?? join(tmpdir(), 'rs-boxd-tmp');
   const bunPath = opts.bunPath ?? process.execPath;
   const spawn = opts.spawn ?? Bun.spawn;
+  const spawnSync = opts.spawnSync ?? Bun.spawnSync;
+  const pkillSleepMs = opts.pkillSleepMs ?? PKILL_REAP_DELAY_MS;
   const log = opts.log ?? console.error;
   const killGraceMs = opts.killGraceMs ?? KILL_GRACE_MS;
   const shutdownGraceMs = opts.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
 
   let uid = opts.boxUid;
   let gid = opts.boxGid;
-  if (opts.boxUser && (uid === undefined || gid === undefined) && process.platform === 'linux') {
-    const ids = resolvePasswdIds(opts.boxUser);
+  if (opts.boxUser && (uid === undefined || gid === undefined) && (process.platform === 'linux' || opts.passwdPath !== undefined)) {
+    const ids = resolvePasswdIds(opts.boxUser, opts.passwdPath);
     if (ids) {
       uid = uid ?? ids.uid;
       gid = gid ?? ids.gid;
+    }
+    if (uid === undefined || gid === undefined) {
+      throw new Error(`Cannot resolve UID/GID for box user ${JSON.stringify(opts.boxUser)} (fail-closed)`);
     }
   }
 
@@ -210,6 +261,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
 
     try {
       mkdirSync(tmpBaseDir, { recursive: true });
+      if (process.platform === 'linux') chmodSync(tmpBaseDir, 0o755);
       mkdirSync(jobTmpDir, { recursive: true });
       if (uid !== undefined && gid !== undefined && process.platform === 'linux') {
         try {
@@ -267,28 +319,44 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         return;
       }
 
-      const cgroupProcsPath = subCgroup ? join(subCgroup.path, 'cgroup.procs') : undefined;
       const useShellWrapper = process.platform !== 'win32' || Boolean(opts.spawn && opts.boxUser);
       const cmd = buildBoxdChildCommand({
         bunPath,
         file: req.file,
-        cgroupProcsPath,
+        waitForCgroupGate: Boolean(subCgroup),
         fileSizeBlocks: opts.fileSizeBlocks,
         useShellWrapper,
       });
 
       const started = Date.now();
-      const timeoutMs = clampJobMs(req.timeoutMs, opts.maxJobMs);
+      const timeoutMs = jobLimitMs(req.timeoutMs, opts.maxJobMs !== undefined && Number.isFinite(opts.maxJobMs) ? opts.maxJobMs : MAX_JOB_MS);
       const spawnOpts: Parameters<typeof Bun.spawn>[1] = {
         cwd: req.cwd,
         env,
-        stdin: 'ignore',
+        stdin: subCgroup ? 'pipe' : 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',
         ...(uid !== undefined && gid !== undefined && process.platform === 'linux' ? { uid, gid } : {}),
       };
 
       const child = spawn(cmd, spawnOpts);
+      if (subCgroup) {
+        const added = subCgroup.addProcess(child.pid);
+        if (!added.ok) {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          closeChildStdin(child);
+          const kr = subCgroup.killAll();
+          if (!kr.ok || subCgroup.pids().length > 0) {
+            keepStuckCgroup = true;
+          }
+          sendLine(socket, {
+            type: 'error',
+            message: `Cannot admit job to cgroup (fail-closed): ${added.reason}`,
+          });
+          return;
+        }
+        writeGateOkAndClose(child);
+      }
       sendLine(socket, { type: 'started', pid: child.pid });
 
       let timedOut = false;
@@ -311,9 +379,9 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       const killProcessGroupOrUid = () => {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
         if (subCgroup) subCgroup.killAll();
-        if (uid !== undefined && process.platform === 'linux') {
+        if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
           try {
-            Bun.spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+            spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
           } catch { /* ignore */ }
         }
       };
@@ -333,9 +401,9 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
 
       const stopChild = (graceMs = killGraceMs) => {
         try { child.kill('SIGTERM'); } catch { /* ignore */ }
-        if (uid !== undefined && process.platform === 'linux') {
+        if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
           try {
-            Bun.spawnSync(['/usr/bin/pkill', '-TERM', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+            spawnSync(['/usr/bin/pkill', '-TERM', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
           } catch { /* ignore */ }
         }
         const target = Date.now() + graceMs;
@@ -358,8 +426,8 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       }, timeoutMs + 15_000);
 
       const pipeAc = new AbortController();
-      const outPromise = readTailBounded(child.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
-      const errPromise = readTailBounded(child.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
+      const outPromise = readTail(child.stdout as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
+      const errPromise = readTail(child.stderr as ReadableStream<Uint8Array>, 64_000, pipeAc.signal).catch(() => ({ text: '', dropped: 0 }));
 
       const exitOutcome = await Promise.race([
         child.exited.then(() => { exited = true; return 'exited' as const; }),
@@ -379,12 +447,38 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           keepStuckCgroup = true;
         }
       }
-      if (uid !== undefined && process.platform === 'linux') {
-        let pkillAlive = false;
+      if (uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)) {
+        let pkillAlive = true;
         for (let i = 0; i < 5; i++) {
-          const pk = Bun.spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
-          if (pk.exitCode !== 0) { pkillAlive = false; break; }
+          let pk: ReturnType<typeof Bun.spawnSync>;
+          try {
+            pk = spawnSync(['/usr/bin/pkill', '-KILL', '-u', String(uid)], {
+              stdin: 'ignore',
+              stdout: 'ignore',
+              stderr: 'pipe',
+            });
+          } catch (pkErr) {
+            log(`[rs-boxd] critical: pkill -KILL -u ${uid} spawn failed: ${pkErr instanceof Error ? pkErr.message : String(pkErr)}`);
+            pkillAlive = true;
+            break;
+          }
+          const pkStderr = pk.stderr
+            ? (typeof pk.stderr === 'string' ? pk.stderr : Buffer.from(pk.stderr).toString('utf8')).trim()
+            : '';
+          if (pk.exitCode === 1 && pkStderr === '') {
+            pkillAlive = false;
+            break;
+          }
+          if (pk.exitCode === 0) {
+            pkillAlive = true;
+            if (i < 4 && pkillSleepMs > 0) {
+              await new Promise<void>(r => setTimeout(r, pkillSleepMs));
+            }
+            continue;
+          }
+          log(`[rs-boxd] critical: pkill -KILL -u ${uid} failed (exit ${pk.exitCode})${pkStderr ? `: ${pkStderr}` : ''}`);
           pkillAlive = true;
+          break;
         }
         if (pkillAlive) killOk = false;
       }
@@ -438,6 +532,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       server = createServer(socket => {
         let buf = '';
         let started = false;
+        let overflowed = false;
         const abortState: { aborted: boolean; reason?: string; onAbort?: (reason?: string) => void } = { aborted: false };
         const triggerAbort = (reason?: string) => {
           if (abortState.aborted) return;
@@ -445,12 +540,33 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           abortState.reason = reason;
           abortState.onAbort?.(reason);
         };
+        const rejectOversized = () => {
+          if (overflowed) return;
+          overflowed = true;
+          buf = '';
+          socket.pause();
+          const payload = `${JSON.stringify({ type: 'error', message: 'Request line exceeds maximum length' })}\n`;
+          if (!socket.destroyed && socket.writable) {
+            socket.write(payload, () => {
+              if (!socket.destroyed) socket.destroy();
+            });
+            setTimeout(() => { if (!socket.destroyed) socket.destroy(); }, 50).unref();
+          } else {
+            socket.destroy();
+          }
+        };
 
         socket.on('data', chunk => {
+          if (overflowed) return;
           buf += chunk.toString('utf8');
           let nl = buf.indexOf('\n');
           while (nl >= 0) {
-            const line = buf.slice(0, nl).trim();
+            const rawLine = buf.slice(0, nl);
+            if (exceedsByteLimit(rawLine, MAX_SERVER_LINE_BYTES)) {
+              rejectOversized();
+              return;
+            }
+            const line = rawLine.trim();
             buf = buf.slice(nl + 1);
             if (line) {
               let msg: BoxdRequest;
@@ -481,6 +597,9 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
               }
             }
             nl = buf.indexOf('\n');
+          }
+          if (exceedsByteLimit(buf, MAX_SERVER_LINE_BYTES)) {
+            rejectOversized();
           }
         });
         socket.on('close', () => triggerAbort('disconnect'));
@@ -574,7 +693,13 @@ export async function runBoxdJob(
       buf += chunk.toString('utf8');
       let nl = buf.indexOf('\n');
       while (nl >= 0) {
-        const line = buf.slice(0, nl).trim();
+        const rawLine = buf.slice(0, nl);
+        if (exceedsByteLimit(rawLine, MAX_CLIENT_LINE_BYTES)) {
+          buf = '';
+          fail(new Error('Response line from rs-boxd exceeds maximum length'));
+          return;
+        }
+        const line = rawLine.trim();
         buf = buf.slice(nl + 1);
         if (line) {
           let msg: BoxdResponse;
@@ -596,6 +721,10 @@ export async function runBoxdJob(
           }
         }
         nl = buf.indexOf('\n');
+      }
+      if (exceedsByteLimit(buf, MAX_CLIENT_LINE_BYTES)) {
+        buf = '';
+        fail(new Error('Response line from rs-boxd exceeds maximum length'));
       }
     });
     socket.on('error', err => fail(err));

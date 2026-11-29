@@ -53,6 +53,20 @@ export function isAlive(sdk: Pick<HelperSdk, 'getState'>, startLifeId?: number):
   return true;
 }
 
+function distToSegment(p: HelperPoint, a: HelperPoint, b: HelperPoint): number {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq === 0) return Math.hypot(p.x - a.x, p.z - a.z);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.z - (a.z + t * dz));
+}
+
+function passesNearDraynorHazard(from: HelperPoint, to: HelperPoint): boolean {
+  return distToSegment({ x: 3084, z: 3236 }, from, to) <= 16
+    || distToSegment({ x: 3109, z: 3237 }, from, to) <= 16;
+}
+
 /**
  * Returns safe waypoints between `from` and `to` that route around known F2P aggressive
  * NPC hazard zones (Draynor Dark Wizards / jail guards, Varrock South Gate Dark Wizards).
@@ -67,6 +81,37 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   // Draynor / Port Sarim -> Lumbridge / East
   if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3280) {
     return [{ x: 3150, z: 3250 }, { x: 3230, z: 3270 }, to];
+  }
+
+  // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north (z=3255) / west of 3075 around Dark Wizards (3084, 3236) & Jail Guards (3109, 3237)
+  if (from.x <= 3150 && to.x <= 3150 && (from.z < 3250 || to.z < 3250) && passesNearDraynorHazard(from, to)) {
+    const waypoints: HelperPoint[] = [];
+    const southWestPocket = (p: HelperPoint) => p.z < 3238 && p.x >= 3075 && p.x <= 3100;
+    const clampNorthX = (x: number) => Math.min(Math.max(x, 3075), 3128);
+
+    if (southWestPocket(from)) {
+      waypoints.push({ x: 3072, z: Math.min(from.z, 3230) });
+      if (to.x >= 3075 || to.z >= 3250) waypoints.push({ x: 3072, z: 3255 });
+    } else if (from.x >= 3075 && from.z < 3250) {
+      waypoints.push({ x: clampNorthX(from.x), z: 3255 });
+      if (to.x < 3075) waypoints.push({ x: 3072, z: 3255 });
+    } else if (from.x < 3075 && from.z < 3250 && !southWestPocket(to)) {
+      waypoints.push({ x: 3072, z: 3255 });
+    }
+
+    if (southWestPocket(to)) {
+      if (!(from.x < 3075 && from.z < 3250) && !southWestPocket(from)) {
+        waypoints.push({ x: 3072, z: 3255 });
+      }
+      waypoints.push({ x: 3072, z: Math.min(to.z, 3230) });
+    } else if (to.x >= 3075 && to.z < 3250) {
+      waypoints.push({ x: clampNorthX(to.x), z: 3255 });
+    } else if (to.x < 3075 && to.z < 3250 && from.x >= 3075 && !southWestPocket(from)) {
+      waypoints.push({ x: 3072, z: 3255 });
+    }
+
+    waypoints.push(to);
+    return waypoints.filter((pt, idx) => idx === 0 || pt.x !== waypoints[idx - 1]!.x || pt.z !== waypoints[idx - 1]!.z);
   }
 
   // South (Lumbridge / Draynor) -> Varrock / Edgeville (avoid Varrock South Gate Dark Wizards at ~3225, 3368)

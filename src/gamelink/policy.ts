@@ -31,6 +31,8 @@ const OPTION_REQUIRED_TYPES: ReadonlySet<string> = new Set(['interactNpc', 'inte
 // Actions whose Client.ts handler defaults optionIndex = 1 (clickInterfaceIop / clickEquipmentSlot).
 const OPTION_OPTIONAL_TYPES: ReadonlySet<string> = new Set(['clickComponentWithOption', 'useEquipmentItem']);
 const LOC_TYPES: ReadonlySet<string> = new Set(['interactLoc', 'useItemOnLoc', 'spellOnLoc']);
+const SPELL_TYPES: ReadonlySet<string> = new Set(['spellOnNpc', 'spellOnItem', 'spellOnGroundItem', 'spellOnLoc']);
+const BANK_TYPES: ReadonlySet<string> = new Set(['bankDeposit', 'bankWithdraw']);
 
 const CHAT_TYPES: ReadonlySet<string> = new Set(['say', 'privateMessage']);
 const WINDOW_MS = 60_000;
@@ -38,6 +40,9 @@ const WINDOW_MS = 60_000;
 const deny = (reason: Exclude<Verdict, { allow: true }>['reason']): Verdict => ({ allow: false, reason });
 
 const isUint16 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
+const isFiniteInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
+const isInt32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -0x80000000 && v <= 0x7fffffff;
+const isBankAmount = (v: unknown): v is number => v === -1 || (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 0x7fffffff);
 const isOption1To5 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5;
 
 export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMinute?: number } = {}): ActionPolicy {
@@ -49,7 +54,11 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
   return {
     check(action, ctx) {
       if (typeof action !== 'object' || action === null) return deny('malformed');
-      const { type, message, componentId, interfaceId, ticks, radius, optionIndex, locId } = action as {
+      const {
+        type, message, componentId, interfaceId, ticks, radius, optionIndex, locId,
+        amount, value, tabIndex, prayerIndex, x, z, slot, sourceSlot, targetSlot,
+        spellComponent, query,
+      } = action as {
         type?: unknown;
         message?: unknown;
         componentId?: unknown;
@@ -58,6 +67,17 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
         radius?: unknown;
         optionIndex?: unknown;
         locId?: unknown;
+        amount?: unknown;
+        value?: unknown;
+        tabIndex?: unknown;
+        prayerIndex?: unknown;
+        x?: unknown;
+        z?: unknown;
+        slot?: unknown;
+        sourceSlot?: unknown;
+        targetSlot?: unknown;
+        spellComponent?: unknown;
+        query?: unknown;
       };
       if (typeof type !== 'string') return deny('malformed');
       if (!ctx.jobActive) return deny('no_job');
@@ -83,6 +103,19 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
       if (SCAN_TYPES.has(type) && radius !== undefined) {
         if (typeof radius !== 'number' || !Number.isInteger(radius) || radius < 1 || radius > 104) return deny('malformed');
       }
+      if (type === 'walkTo') {
+        if (x !== undefined && !isFiniteInt(x)) return deny('malformed');
+        if (z !== undefined && !isFiniteInt(z)) return deny('malformed');
+      }
+      if (slot !== undefined && !isUint16(slot)) return deny('malformed');
+      if (sourceSlot !== undefined && !isUint16(sourceSlot)) return deny('malformed');
+      if (targetSlot !== undefined && !isUint16(targetSlot)) return deny('malformed');
+      if (SPELL_TYPES.has(type) && spellComponent !== undefined && !isUint16(spellComponent)) return deny('malformed');
+      if (BANK_TYPES.has(type) && !isBankAmount(amount)) return deny('malformed');
+      if (type === 'submitCountDialog' && !isInt32(value)) return deny('malformed');
+      if (type === 'setTab' && (!isFiniteInt(tabIndex) || tabIndex < 0 || tabIndex > 13)) return deny('malformed');
+      if (type === 'togglePrayer' && (!isFiniteInt(prayerIndex) || prayerIndex < 0 || prayerIndex > 14)) return deny('malformed');
+      if (type === 'searchGE' && (typeof query !== 'string' || query.length > 48)) return deny('malformed');
       const isChat = CHAT_TYPES.has(type);
       if (isChat) {
         if (typeof message !== 'string') return deny('malformed');

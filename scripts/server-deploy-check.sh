@@ -45,10 +45,10 @@ compare_sha() {
   fi
 }
 
-check_root_bin() {
-  local label="$1" path="$2" info owner uid mode
+check_root_file() {
+  local label="$1" path="$2" missing_kind="${3:-file}" info owner uid mode ok=1
   if [ ! -e "$path" ] && [ ! -L "$path" ]; then
-    fail_msg "$label: missing binary/script $path"
+    fail_msg "$label: missing $missing_kind $path"
     return 0
   fi
   if [ -L "$path" ] || [ ! -f "$path" ]; then
@@ -63,6 +63,7 @@ check_root_bin() {
   fi
   if [ "$owner" != root ] && [ "$uid" != 0 ]; then
     fail_msg "$label: $path is owned by $owner (uid $uid), must be root"
+    ok=0
   fi
   if ! [[ "$mode" =~ ^[0-7]+$ ]]; then
     fail_msg "$label: unexpected mode '$mode' on $path"
@@ -70,26 +71,37 @@ check_root_bin() {
   fi
   if (( (8#$mode & 022) != 0 )) || (( (8#$mode & 06000) != 0 )); then
     fail_msg "$label: $path has unsafe mode $mode (must not be group/world writable or setuid/setgid)"
+    ok=0
   fi
-  if [ "$owner" = root ] || [ "$uid" = 0 ]; then
-    if (( (8#$mode & 022) == 0 )) && (( (8#$mode & 06000) == 0 )); then
-      say "ok     perm:$label (root mode $mode)"
-    fi
+  if [ "$ok" -eq 1 ]; then
+    say "ok     perm:$label (root mode $mode)"
+  fi
+}
+
+check_optional_dropin() {
+  local label="$1" installed="$2" repo="$3"
+  [ -e "$installed" ] || [ -L "$installed" ] || return 0
+  check_root_file "$label" "$installed" "drop-in"
+  if [ -f "$installed" ] && [ ! -L "$installed" ]; then
+    compare_sha "$label" "$installed" "$repo"
   fi
 }
 
 compare_sha "rs-server-firewall" "$SBIN_DIR/rs-server-firewall" "$APP_DIR/scripts/server-firewall.sh"
 compare_sha "rs-server-backup" "$SBIN_DIR/rs-server-backup" "$APP_DIR/scripts/server-backup.sh"
 compare_sha "rs-server-restore-test" "$SBIN_DIR/rs-server-restore-test" "$APP_DIR/scripts/server-restore-test.sh"
-compare_sha "apparmor" "$APPARMOR_FILE" "$APP_DIR/deploy/apparmor/rsbot-chrome-for-testing"
+check_root_file "apparmor" "$APPARMOR_FILE" "installed file"
+if [ -f "$APPARMOR_FILE" ] && [ ! -L "$APPARMOR_FILE" ]; then
+  compare_sha "apparmor" "$APPARMOR_FILE" "$APP_DIR/deploy/apparmor/rsbot-chrome-for-testing"
+fi
 
 for f in "$SBIN_DIR"/rs-server-*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   name="${f##*/}"
-  check_root_bin "$name" "$f"
+  check_root_file "$name" "$f" "binary/script"
 done
 
-check_root_bin "bun" "$BUN_BIN"
+check_root_file "bun" "$BUN_BIN" "binary/script"
 if [ -x "$BUN_BIN" ] && [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
   want_bun="$(grep -E '^BUN_VERSION=' "$APP_DIR/scripts/server-bootstrap.sh" | head -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
   got_bun="$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
@@ -149,15 +161,15 @@ elif [ "$mode" = single ]; then
 fi
 
 for req in "${required_units[@]}"; do
-  if [ ! -f "$SYSTEMD_DIR/$req" ]; then
+  if [ ! -e "$SYSTEMD_DIR/$req" ] && [ ! -L "$SYSTEMD_DIR/$req" ]; then
     fail_msg "unit:$req: missing required $mode-mode unit in $SYSTEMD_DIR"
   fi
 done
 
-for repo_unit in "$APP_DIR/deploy/systemd"/rs*.service "$APP_DIR/deploy/systemd"/rs*.timer; do
+for repo_unit in "$APP_DIR/deploy/systemd"/rs*.service "$APP_DIR/deploy/systemd"/rs*.timer "$APP_DIR/deploy/systemd"/rs*.socket; do
   [ -e "$repo_unit" ] || continue
   name="${repo_unit##*/}"
-  if [ ! -e "$SYSTEMD_DIR/$name" ] && [ -z "${optional_for_mode[$name]:-}" ]; then
+  if [ ! -e "$SYSTEMD_DIR/$name" ] && [ ! -L "$SYSTEMD_DIR/$name" ] && [ -z "${optional_for_mode[$name]:-}" ]; then
     # Avoid double-reporting if already caught in required_units loop.
     already=0
     for req in "${required_units[@]}"; do
@@ -170,16 +182,20 @@ for repo_unit in "$APP_DIR/deploy/systemd"/rs*.service "$APP_DIR/deploy/systemd"
 done
 
 declare -a verify_units=()
-for installed in "$SYSTEMD_DIR"/rs*.service "$SYSTEMD_DIR"/rs*.timer; do
-  [ -e "$installed" ] || continue
-  [ -f "$installed" ] || continue
+for installed in "$SYSTEMD_DIR"/rs*.service "$SYSTEMD_DIR"/rs*.timer "$SYSTEMD_DIR"/rs*.socket; do
+  [ -e "$installed" ] || [ -L "$installed" ] || continue
   name="${installed##*/}"
+  check_root_file "unit:$name" "$installed" "unit"
+  [ -f "$installed" ] && [ ! -L "$installed" ] || continue
   compare_sha "unit:$name" "$installed" "$APP_DIR/deploy/systemd/$name"
   case "$name" in
     *@*.service) ;;
-    *.service) verify_units+=("$installed") ;;
+    *.service|*.socket) verify_units+=("$installed") ;;
   esac
 done
+
+check_optional_dropin "dropin:rs-discord-bot.service.d/boxd.conf" "$SYSTEMD_DIR/rs-discord-bot.service.d/boxd.conf" "$APP_DIR/deploy/systemd/rs-discord-bot-boxd.conf"
+check_optional_dropin "dropin:ufw.service.d/rs-egress.conf" "$SYSTEMD_DIR/ufw.service.d/rs-egress.conf" "$APP_DIR/deploy/systemd/ufw-rs-egress.conf"
 
 if [ "${#verify_units[@]}" -eq 0 ]; then
   fail_msg "units: no rs*.service files installed in $SYSTEMD_DIR"

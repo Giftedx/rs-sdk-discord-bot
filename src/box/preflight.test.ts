@@ -34,4 +34,36 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(() => validateJobCode('await bot?.trade("x");')).toThrow(/Blocked PvP\/trade/);
     expect(() => validateJobCode('await bot.trade("x");', { preflight: false })).not.toThrow();
   });
+
+  test('F-011: blocks sendSpellOnTarget and bracket access to blocked bot/sdk methods without false positives in strings', () => {
+    expect(preflightJobCode('await sdk.sendSpellOnTarget(p, 1152);').errors.some(e => e.includes('sendSpellOnTarget'))).toBe(true);
+    expect(preflightJobCode("await bot['tradeWith']('bob');").errors.some(e => e.includes("bot['tradeWith']"))).toBe(true);
+    expect(preflightJobCode('await bot["attackPlayer"]("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode('await bot[`castSpellOnPlayer`]("x", 1);').errors.some(e => e.includes('castSpellOnPlayer'))).toBe(true);
+    expect(preflightJobCode("await bot?.['trade']?.('bob');").errors.some(e => e.includes('trade'))).toBe(true);
+    expect(preflightJobCode("await sdk['sendSpellOnPlayer'](1, 1152);").errors.some(e => e.includes('sendSpellOnPlayer'))).toBe(true);
+    expect(preflightJobCode('await sdk?.["sendSpellOnTarget"](p, 1152);').errors.some(e => e.includes('sendSpellOnTarget'))).toBe(true);
+    expect(preflightJobCode('const msg = "bot[\'tradeWith\'](\'bob\')"; const t = `sdk[\'sendSpellOnTarget\'](p, 1)`; return msg + t;').errors).toEqual([]);
+  });
+
+  test('F-011: catches while(1), do-while(true), for(;true;) without breaking loops with exit conditions', () => {
+    expect(preflightJobCode('while (1) { await bot.chopTree(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('do { await bot.chopTree(); } while (true);').errors).toHaveLength(1);
+    expect(preflightJobCode('for (;true;) { await bot.chopTree(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('for (let i = 0; ; i++) { await bot.chopTree(); }').errors).toHaveLength(1);
+
+    expect(preflightJobCode('do { if (await bot.chopTree()) break; } while (true);').errors).toEqual([]);
+    expect(preflightJobCode('while (1) { if (Date.now() > end) return; }').errors).toEqual([]);
+    expect(preflightJobCode('for (;true;) { if (timeout) throw new Error("stop"); }').errors).toEqual([]);
+    expect(preflightJobCode('for (let i = 0; i < 10; i++) { await bot.chopTree(); }').errors).toEqual([]);
+  });
+
+  test('F-011: catches "::" command injection in PM second arg even when first arg contains commas', () => {
+    expect(preflightJobCode('await sdk.dm(pickTarget(a, b), "::pickup 995");').errors).toHaveLength(1);
+    expect(preflightJobCode("await sdk.sendPrivateMessage('a,b', '::noclip');").errors).toHaveLength(1);
+    expect(preflightJobCode('await sdk.dm(`${a}, ${b}`, `::tele 3222 3218`);').errors).toHaveLength(1);
+
+    expect(preflightJobCode('await sdk.dm(pickTarget(a, b), "hello ::friend");').errors).toEqual([]);
+    expect(preflightJobCode('await sdk.dm("::alice", "hello");').errors).toEqual([]);
+  });
 });

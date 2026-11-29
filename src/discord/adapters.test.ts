@@ -194,6 +194,23 @@ describe('postChannel', () => {
     expect(sent[0]!.flags).toBe(MessageFlags.SuppressNotifications);
     expect((sent[0]!.files as AttachmentBuilder[]).map((f) => f.name)).toEqual(['card.png', 'card-2.png', 'card-3.png']);
   });
+
+  test('F-029: pngFiles caps attachments to 10 per message', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const channel = {
+      send: async (payload: Record<string, unknown>) => {
+        sent.push(payload);
+      },
+    } as unknown as TextChannel;
+
+    const pc = postChannel(channel);
+    const extra = Array.from({ length: 12 }, (_, i) => new Uint8Array([i + 2]));
+    await pc.send('many', new Uint8Array([1]), { extra });
+    const files = sent[0]!.files as AttachmentBuilder[];
+    expect(files).toHaveLength(10);
+    expect(files[0]!.name).toBe('card.png');
+    expect(files[9]!.name).toBe('card-10.png');
+  });
 });
 
 describe('reactionInput', () => {
@@ -258,5 +275,20 @@ describe('reactionInput', () => {
     now += 5_001;
     expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
     expect(fetches).toBe(3);
+  });
+
+  test('F-029: createReactionRateLimiter evicts oldest tracked users when exceeding maxTrackedKeys', () => {
+    let now = 1_000;
+    const allow = createReactionRateLimiter(1, 10_000, () => now, 3);
+    expect(allow('u1')).toBe(true);
+    expect(allow('u1')).toBe(false); // u1 is at limit
+    expect(allow('u2')).toBe(true);
+    expect(allow('u3')).toBe(true);
+    // Refresh u1 so u2 becomes the oldest tracked key, then add u4 -> u2 is evicted.
+    expect(allow('u1')).toBe(false);
+    expect(allow('u4')).toBe(true);
+    // u1 is still rate-limited; u2 was evicted so u2 is allowed again.
+    expect(allow('u1')).toBe(false);
+    expect(allow('u2')).toBe(true);
   });
 });

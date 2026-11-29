@@ -177,13 +177,24 @@ describe('budget', () => {
 
     const r1 = a.reserve(0.6);
     expect(r1).not.toBeNull();
-    // Second concurrent call on guild a would exceed guild share (0.6 + 0.6 > 1.0).
+    // Second concurrent call on guild a clamps to remaining guild share (1.0 - 0.6 = 0.4).
+    const r1Clamp = a.reserve(0.6);
+    expect(r1Clamp).not.toBeNull();
+    expect(r1Clamp!.usd).toBeCloseTo(0.4, 6);
+    // Third call on guild a finds zero headroom and returns null.
     expect(a.reserve(0.6)).toBeNull();
+    a.release(r1Clamp);
+
     // Guild b can reserve 0.8 (global 0.6 + 0.8 = 1.4 <= 1.5).
     const r2 = b.reserve(0.8);
     expect(r2).not.toBeNull();
-    // Another 0.2 on guild b would exceed global cap (1.4 + 0.2 > 1.5).
+    // Next call on guild b clamps to remaining global headroom (1.5 - 1.4 = 0.1).
+    const r2Clamp = b.reserve(0.2);
+    expect(r2Clamp).not.toBeNull();
+    expect(r2Clamp!.usd).toBeCloseTo(0.1, 6);
+    // Once global cap is saturated, further reserve returns null.
     expect(b.reserve(0.2)).toBeNull();
+    b.release(r2Clamp);
 
     // Releasing frees capacity idempotently.
     a.release(r1);
@@ -191,5 +202,34 @@ describe('budget', () => {
     expect(a.reserve(0.6)).not.toBeNull();
     r2!.release();
     expect(b.reserve(0.2)).not.toBeNull();
+  });
+
+  test('F-008: reserve() clamps inside [cap - $0.05, cap) dead-zone so final call executes and crosses overCap()', () => {
+    const db = openDb(':memory:');
+    const now = () => d('2026-11-30T12:00:00Z');
+    const b = createBudget(db, 1.0, { now, guild: 'g1' });
+    db.recordSpend({
+      guild: 'g1', instructionId: null, model: 'claude-sonnet-5-5',
+      inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+      usd: 0.96, time: now().getTime(),
+    });
+    expect(b.overCap()).toBe(false);
+    // est = 0.05 exceeds remaining 0.04, so reserve() clamps to 0.04 instead of returning null.
+    const r = b.reserve(0.05);
+    expect(r).not.toBeNull();
+    expect(r!.usd).toBeCloseTo(0.04, 6);
+    expect(b.overCap()).toBe(true);
+    expect(b.reserve(0.05)).toBeNull();
+    b.release(r);
+    // Actual spend from the final call crosses cap.
+    b.add('claude-opus-5-5', { input_tokens: 10_000, output_tokens: 5_000 });
+    expect(b.overCap()).toBe(true);
+    expect(b.reserve(0.01)).toBeNull();
+    // est === 0 keeps reserving 0 while headroom > 0.
+    const db2 = openDb(':memory:');
+    const b2 = createBudget(db2, 1.0, { now, guild: 'g2' });
+    const zero = b2.reserve(0);
+    expect(zero).not.toBeNull();
+    expect(zero!.usd).toBe(0);
   });
 });

@@ -9,13 +9,26 @@ export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: 
   arrayBuffer(): Promise<ArrayBuffer>;
 }>;
 
-async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | null> {
+async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array | null> {
+  if (signal?.aborted) throw signal.reason ?? new Error('aborted');
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          void reader.cancel().catch(() => {});
+          reject(signal.reason ?? new Error('aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+  abortPromise?.catch(() => {});
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await (abortPromise ? Promise.race([reader.read(), abortPromise]) : reader.read());
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted');
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -31,9 +44,12 @@ async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number): 
       offset += c.byteLength;
     }
     return out;
-  } catch {
+  } catch (err) {
     await reader.cancel().catch(() => {});
+    if (signal?.aborted) throw err;
     return null;
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -190,7 +206,7 @@ export class IconCache {
         await res.body?.cancel().catch(() => {});
         return this.fail(id);
       }
-      const type = res.headers.get('content-type') ?? '';
+      const type = (res.headers.get('content-type') ?? '').trim().toLowerCase();
       if (!type.startsWith('image/png')) {
         await res.body?.cancel().catch(() => {});
         return this.fail(id);
@@ -203,7 +219,8 @@ export class IconCache {
           return this.fail(id);
         }
       }
-      const bytes = res.body ? await readLimited(res.body, this.maxBytes) : new Uint8Array(await res.arrayBuffer());
+      const bytes = res.body ? await readLimited(res.body, this.maxBytes, ctrl.signal) : new Uint8Array(await res.arrayBuffer());
+      if (timedOut && !poisonOnAbort) return null;
       if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);
       const url = `data:image/png;base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')}`;
       this.failedAt.delete(id);
