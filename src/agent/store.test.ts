@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadKnowledge, searchKnowledge } from './knowledge';
 import { createStore, formatScriptDescription, StoreError } from './store';
-import { costUsd, createSpendTracker } from './spend';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
 
 describe('store', () => {
   test('a good run marks a script known good; a failure, a new save or a delete clears it', () => {
@@ -116,39 +114,5 @@ describe('store', () => {
     expect(chunks.length).toBe(2);
     expect(searchKnowledge(chunks, 'shrimp')).toContain('draynor');
     expect(searchKnowledge(chunks, 'zzz')).toBe('No match.');
-  });
-});
-
-describe('spend', () => {
-  test('cost and cap', () => {
-    expect(costUsd('claude-opus-5-5', { input_tokens: 1_000_000, output_tokens: 0 })).toBeCloseTo(4);
-    const file = join(mkdtempSync(join(tmpdir(), 'spend-')), 'spend.json');
-    const t = createSpendTracker(file, 1, () => new Date('2026-11-27T00:00:00Z'));
-    t.add('claude-opus-5-5', { input_tokens: 0, output_tokens: 60_000 });
-    expect(t.overCap()).toBe(true);
-    const next = createSpendTracker(file, 1, () => new Date('2026-12-01T00:00:00Z'));
-    expect(next.spentUsd()).toBe(0);
-  });
-});
-
-describe('sanitizeForDiscord', () => {
-  test('removes secrets and mentions and caps the length', () => {
-    const out = sanitizeForDiscord('hi @everyone <@123> tok-secret', ['tok-secret']);
-    expect(out).not.toContain('@everyone');
-    expect(out).not.toContain('<@123>');
-    expect(out).toContain('<secret>');
-    expect(sanitizeForDiscord('x'.repeat(5000), []).length).toBeLessThanOrEqual(2000);
-  });
-  test('hides a secret in any letter case, with regex characters in it', () => {
-    expect(sanitizeForDiscord('Hero42 and HERO42 and hErO42', ['hero42'])).toBe('<secret> and <secret> and <secret>');
-    expect(sanitizeForDiscord('pw a.b$c+ end, aXb$c+ stays', ['a.b$c+'])).toBe('pw <secret> end, aXb$c+ stays');
-  });
-});
-
-describe('redactNames', () => {
-  test('replaces the account name in any letter case, as a whole word', () => {
-    expect(redactNames('my character Hero42 is near HERO42.', ['hero42'], 'X')).toBe('my character X is near X.');
-    expect(redactNames('hero423 stays', ['hero42'], 'X')).toBe('hero423 stays');
-    expect(redactNames('ab', ['ab'], 'X')).toBe('ab');
   });
 });

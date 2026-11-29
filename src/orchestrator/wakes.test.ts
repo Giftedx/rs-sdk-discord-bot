@@ -85,7 +85,10 @@ describe('wake scheduler', () => {
     const w = createWakeScheduler();
     w.tick(input({ state: st({ hp: 20, inCombat: true }) }));
     const a = w.tick(input({ now: 5000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
-    expect(a.find(x => x.type === 'wake')).toMatchObject({ trigger: 'death' });
+    expect(a.find(x => x.type === 'wake')).toMatchObject({
+      trigger: 'death',
+      text: 'The account respawned at the spawn point after combat. It probably died.',
+    });
   });
 
   test('a walk to the spawn point with no combat is not a death', () => {
@@ -404,7 +407,7 @@ describe('daily notes review wake', () => {
     w.tick(input({ now: 0, paused: true, budgetOk: true, state: st({ hp: 40 }) }));
     const onDeath = w.tick(input({ now: 1_000, paused: true, budgetOk: true, state: st({ hp: 0 }) }));
     expect(onDeath).toEqual([
-      { type: 'event', event: 'death', text: 'The player died (HP 0).' },
+      { type: 'event', event: 'death', text: 'The account died (HP 0).' },
       { type: 'event', event: 'wake_skipped', text: 'No wake for "death": the bot is paused.' },
     ]);
     // Full inventory, due timers, and review do not wake while paused.

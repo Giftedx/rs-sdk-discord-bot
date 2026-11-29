@@ -41,10 +41,10 @@ function ownKnowledgeFiles(rootDir: string): string[] {
 
 const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me', 'my', 'the', 'and', 'for', 'how', 'who', 'what', 'where', 'which', 'can', 'get', 'buy', 'sell', 'sells', 'find', 'with', 'from', 'are', 'any', 'does', 'near', 'best', 'its', 'you', 'there']);
 // A plural is cut so that "axes" finds "axe" and "bodies" finds "body".
-const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
+export const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
   : t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
 // Lower case words without stop words. When only stop words remain, all words stay.
-function queryTerms(query: string): string[] {
+export function queryTerms(query: string): string[] {
   const words = query.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 1);
   const kept = words.filter(t => !STOP_WORDS.has(t));
   return [...new Set(kept.length ? kept : words)];

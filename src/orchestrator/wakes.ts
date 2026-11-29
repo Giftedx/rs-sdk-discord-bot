@@ -2,12 +2,12 @@
 // with the newest compact state, the queue facts and the clock, and carries out the actions.
 // A job end needs no rule here: the agent loop already waits for the job.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import type { WakeKind } from '../agent/loop';
 import { compactState, detectDeath, type CompactState } from '../events/compact';
 
 export { compactState, type CompactState };
+export type { WakeKind };
 
-/** Why this run started. Timer and trigger wakes have no human author. */
-export type WakeKind = 'instruction' | 'timer' | 'trigger' | 'trigger_urgent' | 'review';
 /** Every wake kind, for a check of the wake column of the queue. */
 export const WAKE_KINDS: readonly WakeKind[] = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'];
 /** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
@@ -206,8 +206,8 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       out.push({
         kind: 'death',
         text: death.reason === 'respawn'
-          ? 'The player respawned at the spawn point after combat. It probably died.'
-          : 'The player died (HP 0).',
+          ? 'The account respawned at the spawn point after combat. It probably died.'
+          : 'The account died (HP 0).',
       });
       return out;
     }
