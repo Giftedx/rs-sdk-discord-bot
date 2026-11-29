@@ -75,7 +75,7 @@ For each instruction, the bot posts a **Working on** message with a **Stop** but
 
 ### Output channels and status card
 
-- **Status card.** One pinned message per guild shows the persisted goal (`guild_state.goal`), the current step, HP, queue length, spend, and a recent frame. While an instruction runs, the bot edits it every 15 seconds. It includes 9 buttons across two rows (cap `MAX_CARD_BUTTONS = 10`): Row 1 has **Status**, **Skills**, **Inventory**, **Equipment**, and **Bank**. Row 2 has **GE**, **Nearby**, **Adventure Log ↗**, and **Gallery ↗**. Clicking **Status** opens an ephemeral drawn status card plus the active task, goal, queue, up to 10 pending timers, spend, game state, and operator controls.
+- **Status card.** One pinned message per guild shows the persisted goal (`guild_state.goal`), the current step, HP, queue length, spend, and a recent frame. While an instruction runs, the bot edits it every 15 seconds. It includes 9 buttons across two rows (cap `MAX_CARD_BUTTONS = 10`): Row 1 has **Status**, **Skills**, **Inventory**, **Equipment**, and **Bank**. Row 2 has **GE**, **Nearby**, **Adventure Log ↗**, and **Gallery ↗**. Clicking **Status** opens an ephemeral drawn status card plus the active instruction, goal, queue, up to 10 pending timers, spend, game state, and operator controls.
 - **Adventure log.** The `DISCORD_LOG_THREAD` thread posts first-person lines ("I reached Attack 20.", "I finished a request for Sam ...") for level-ups, item gains, deaths, receipts, wakes, and `post` tool calls. Item gains within 60 seconds batch into one line, and consecutive lines within 2 minutes append to the previous message.
 - **Gallery.** The `DISCORD_GALLERY_THREAD` thread posts a close portrait or game frame for each death (attaching up to 3 buffered frames as a strip) and each skill milestone (`MILESTONE_LEVELS`), up to 6 posts per hour.
 - **Main-channel posts.** Level milestones (merged within 60 seconds), deaths, and the daily recap post to the main channel with a drawn card (`src/cards/` renders 15 card kinds in a 2004 stone-panel style). `DISCORD_POSTS_PER_HOUR` caps milestone and death posts (`0` disables them). The daily recap at `DISCORD_RECAP_HOUR_UTC` is exempt from that hourly cap (`exemptCap = true`) and includes a 24-hour XP chart.
@@ -84,7 +84,7 @@ For each instruction, the bot posts a **Working on** message with a **Stop** but
 
 - **Wakes.** The bot wakes the AI without a human message for scheduled timers (1 to 1440 minutes, up to 10 pending timers per guild), HP below 30% (`trigger_urgent`), death (`trigger_urgent`), stuck jobs (`WATCHDOG_MINUTES`), full inventory (28 of 28 slots, at most once in 30 minutes when idle), and the daily notes review (`NOTES_REVIEW_HOUR_UTC`). Each guild allows at most 6 timer and trigger wakes per hour while the daily spend allowance has room.
 - **Crash recovery.** The queue lives in SQLite. A clean stop (`SIGTERM` or `SIGINT`) resumes the current instruction on restart. After 3 unclean restarts on one instruction, the bot marks it stopped to prevent crash loops.
-- **Built-in protections and starter knowledge.** Every job loads `src/box/protections.ts`. It eats food at 40% HP or below, and flees 10 tiles at 25% HP or below with no food. A job can disable them with `protections.off()`. On startup, the bot copies the 9 seed scripts from `seed/` (`skip-tutorial`, `walk-to`, `bank-deposit-all`, `chop-and-bank`, `fish-and-cook`, `mine-and-bank`, `kill-chickens`, `restock-tools`, `smelt-and-smith`) into each guild without overwriting existing scripts. The AI can search the 11 files in `knowledge/`, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/`, and generated tables (`src/agent/catalog.ts`, `src/agent/wield.ts`).
+- **Built-in protections and starter knowledge.** Every job loads `src/box/protections.ts`. It eats food at 40% HP or below, and flees 10 tiles at 25% HP or below with no food. A job can disable them with `protections.off()`. On startup, `src/agent/seed.ts` copies the starter seed scripts from `seed/` into each guild without overwriting existing scripts. The AI can search `knowledge/` (`src/agent/knowledge.ts`), `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/`, and generated tables (`src/agent/catalog.ts`, `src/agent/wield.ts`).
 
 ## Settings reference
 
@@ -128,6 +128,7 @@ For each instruction, the bot posts a **Working on** message with a **Stop** but
 | `BOX_USER` | yes, or next row | | Unix user for job isolation (`sudo` or `rs-boxd`). |
 | `BOXD_SOCKET` | | unset | Unix socket path for `rs-boxd` (for example `/run/rs-boxd/boxd.sock`). |
 | `BOXD_TMP_DIR` | | `/run/rs-boxd/tmp` | Base directory for per-job temporary directories inside `rs-boxd` (`src/box/boxd.ts`). |
+| `BOXD_ALLOWED_ROOT` | | `rs-boxd` working directory | Root directory containment for `rs-boxd` (`src/box/boxd.ts`, `/opt/rs-discord-bot` in systemd); rejects `file` or `cwd` paths outside it. |
 | `BOT_ALLOW_UNSANDBOXED` | | | `1` allows startup without `BOX_USER`. Local development only. |
 | `BOX_BUN_PATH` | | `/usr/local/bin/bun` | Bun binary executed by `BOX_USER`. |
 | `JOB_MEMORY_MB` | | `1024` | Job cgroup memory limit in MB when `Delegate=yes` (64 to 65536). |
@@ -180,19 +181,10 @@ Guilds that share a `boxUser` run jobs one at a time because the runner kills al
 ## Limits of this version
 
 - Without `BOX_USER`, AI-written code can read the bot's secrets. Even with `BOX_USER`, cgroup limits require `Delegate=yes` and network limits require the firewall script ([security.md](security.md)).
-- On a real Discord server, live runs covered the status card, card posts, adventure log, questions, and tasks. Daily recap, gallery, slash commands, operator controls, and queue votes have unit tests only ([roadmap.md](roadmap.md)).
+- On a real Discord server, live runs covered the status card, card posts, adventure log, questions, and instructions. Daily recap, gallery, slash commands, operator controls, and queue votes have unit tests only ([roadmap.md](roadmap.md)).
 - Hourly wake counts, trigger state, and hourly post/gallery counts live in memory and reset on restart. Events, persisted goals (`guild_state.goal`), queue votes (`queue_votes`), and script telemetry (`script_stats`) persist in SQLite.
 - All guilds in one bot instance share one `RS_SERVER_HOST`.
 
 ## Production deployment
 
-Production setup, systemd units, firewalls, and operational scripts live in [deploy-server.md](deploy-server.md):
-
-### The box user
-See [deploy-server.md#the-box-user](deploy-server.md#the-box-user).
-
-### Split mode
-See [deploy-server.md#split-mode](deploy-server.md#split-mode).
-
-### Deploy scripts
-See [deploy-server.md#deploy-scripts](deploy-server.md#deploy-scripts).
+Production setup, `BOX_USER` isolation, split mode, systemd units, firewalls, and operational deploy scripts live in [deploy-server.md](deploy-server.md).

@@ -54,6 +54,10 @@ _Avoid_: session token, auth key, password
 The isolated process boundary that holds the game password and owns the game tab, card tab, picture rig, and proxy.
 _Avoid_: bridge, backend, game service
 
+**Split mode**:
+The deployment topology in which the bot, gamelink, and box run as separate OS-isolated processes so no single process holds all secrets.
+_Avoid_: multi-process mode, distributed mode
+
 **Game tab**:
 The headless Chromium tab that keeps the bot page open and signed in for an account.
 _Avoid_: browser, client window, game view
@@ -119,6 +123,10 @@ _Avoid_: dashboard, pinned post, embed
 **Adventure log**:
 The dedicated Discord thread that records one formatted line per game event.
 _Avoid_: event log, audit thread, feed
+
+**Gallery**:
+The dedicated Discord thread that displays captured frames or portraits for deaths and skill milestones.
+_Avoid_: media thread, screenshot channel
 
 **Event**:
 A typed progress milestone detected by comparing consecutive state snapshots, such as a level-up or death.

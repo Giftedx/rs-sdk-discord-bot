@@ -12,52 +12,13 @@ Each section has a mark:
 
 **Built.** People in one Discord channel direct an AI in plain words. The AI plays one shared game account on an rs-sdk game server. Each Discord server gets its own account and its own channel.
 
-The goal is a bot that is fun to watch and that plays well without help. People must see what the AI does. The AI has the abilities that help it stay on task: saved scripts, notes, timers, game knowledge, and recovery from a stuck state.
+The goal is a bot that is fun to watch and that plays well without help. People must see what the AI does. The AI has the abilities that help it stay focused on an instruction: saved scripts, notes, timers, game knowledge, and recovery from a stuck state.
 
 The operator is the person who runs a deployment. The operator needs the agreement of the person who runs the game server. See "Be a good guest on the demo world" in the [README](../README.md).
 
 ## 2. Terms
 
-All documents of this project use these terms with these meanings.
-
-| Term | Meaning |
-|---|---|
-| the bot | The Discord bot (`src/bot/main.ts`). It runs as the Unix user `rsbot`. |
-| account | The one game account that a Discord server shares. |
-| bot page | The page `/bot` of an rs-sdk game server. It holds the rs-sdk browser client. |
-| game tab | The bot page in headless Chromium. It stays logged in. |
-| gateway | The rs-sdk service that connects SDK code to a game tab. |
-| control connection | The one connection per account through which the gateway accepts actions. |
-| gamelink | The process that holds the game password. It runs the game tab and the proxy. |
-| proxy | The part between AI-written code and the gateway. It holds the game password. |
-| action policy | The allow list of game actions that the proxy passes. |
-| box | Where AI-written code runs: one job at a time, as the Unix user `BOX_USER`, through `sudo` or socket-activated `rs-boxd`. It holds no secret. |
-| box stand-in | `scripts/box-standin.ts`, the child process that the measurement scripts start in place of a job. |
-| boot token | A random value that the proxy accepts from the box in place of the game password. It rotates on proxy start and after every job (`rotateBootToken()`). |
-| job | One run of AI-written code in the box. |
-| orchestrator | The part of the bot that talks to Discord and to the AI API, keeps the queue and starts the jobs. |
-| state message | One `sdk_state` message: the game state that the game tab sends through the gateway. |
-| state tap | The copy of each state message that the proxy gives to a callback of its host process. The orchestrator reads it. |
-| frame | One picture of the game from the game tab. |
-| local stack | An rs-sdk game server on your own machine. `scripts/dev-stack.sh` starts and stops it. |
-| demo world | The public rs-sdk game server `rs-sdk.maxbittker.com`. |
-| remote game server | Any rs-sdk game server that is not the local stack. The demo world is one. |
-| proxy proof | The script `scripts/proxy-proof.ts` and its run. |
-| template script | `scripts/proof-script.ts`, a copy of the rs-sdk script template. The proxy proof runs it. |
-| Chromium, Chrome | Chromium is the browser engine. Chrome for Testing is the build of it that puppeteer downloads. These documents say Chromium for the sandbox and the behaviour, and Chrome for the binary and its path. |
-| guild | One Discord server that has the bot. |
-| instruction | A request that a Discord user gives to the AI. |
-| saved script | A TypeScript file that the AI wrote and kept for reuse. |
-| seed script | A saved script that the project supplies at the start. |
-| notes | The memory files that the AI reads and edits. |
-| knowledge pack | Read-only game reference files that the AI can search. |
-| event | One typed record of progress, such as a level-up or a death. |
-| picture rig | The code in gamelink that makes frames from the game tab. |
-| drawn card | A picture that the card tab draws from data and icons. It is not a frame. |
-| card tab | A second Chromium tab that draws each drawn card. |
-| status card | One pinned Discord message that shows the current state of the account. |
-| adventure log | One Discord thread that gets one line for each event. |
-| wake | One turn of the AI: a short loop of API calls and tool results. It ends when the AI starts a job or stops calling tools. |
+All project documents use the canonical vocabulary in [GLOSSARY.md](../GLOSSARY.md).
 
 ## 3. Goals, non-goals and anti-goals
 
@@ -182,7 +143,7 @@ In split mode, one gamelink process (`src/gamelink/main.ts`, user `rsgame`) serv
 
 ### 5.3 Box
 
-**Partly built.** The job runner (`src/box/job-runner.ts`) runs each job as `BOX_USER` through `sudo` (or without `sudo` via socket-activated `rs-boxd` at `BOXD_SOCKET`), with static TypeScript syntax and preflight checks (`validateJobCode()` in `src/box/preflight.ts`), safe walking helpers (`src/box/helpers.ts`), and the built-in protections (`src/box/protections.ts`) at the top of each job: at HP 40% or less the job eats the food that heals most; at 25% or less with no food it runs 10 tiles away from the attacker, at most once every 4 s. `protections.off()` turns them off. With `Delegate=yes`, the bot creates a shared `jobs` cgroup plus per-guild and per-job sub-cgroups (`src/box/cgroup.ts`) with memory, process, and CPU limits, entering the cgroup and setting `ulimit -f 65536` in a `/bin/sh` wrapper before `exec`ing `sudo` (failing closed with `exit 125` if cgroup entry fails, and reaping via `cgroup.kill` polling). `scripts/server-firewall.sh` limits the network of the box user to the proxy port. The 9 seed scripts in `seed/` (`skip-tutorial`, `walk-to`, `bank-deposit-all`, `chop-and-bank`, `fish-and-cook`, `mine-and-bank`, `kill-chickens`, `restock-tools`, `smelt-and-smith`) go into the saved scripts of each guild at the start. Known SDK issue on the local stack: `bot.mineRock` can return "rejected" while the mining goes on; `mine-and-bank` waits for the ore.
+**Partly built.** The job runner (`src/box/job-runner.ts`) runs each job as `BOX_USER` through `sudo` (or without `sudo` via socket-activated `rs-boxd` at `BOXD_SOCKET`), with static TypeScript syntax and preflight checks (`validateJobCode()` in `src/box/preflight.ts`), safe walking helpers (`src/box/helpers.ts`), and the built-in protections (`src/box/protections.ts`) at the top of each job: at HP 40% or less the job eats the food that heals most; at 25% or less with no food it runs 10 tiles away from the attacker, at most once every 4 s. `protections.off()` turns them off. With `Delegate=yes`, the bot creates a shared `jobs` cgroup plus per-guild and per-job sub-cgroups (`src/box/cgroup.ts`) with memory, process, and CPU limits, entering the cgroup and setting `ulimit -f 65536` in a `/bin/sh` wrapper before `exec`ing `sudo` (failing closed with `exit 125` if cgroup entry fails, and reaping via `cgroup.kill` polling). `scripts/server-firewall.sh` limits the network of the box user to the proxy port. Starter seed scripts in `seed/` (`src/agent/seed.ts`) go into the saved scripts of each guild at the start. Known SDK issue on the local stack: `bot.mineRock` can return "rejected" while the mining goes on; `mine-and-bank` waits for the ore.
 
 Each job runs Bun with the rs-sdk `sdk/` code, and its gateway URL points at the proxy. A job holds no secret and does not have the game password. `scripts/box-standin.ts` stands in for a job in the measurement scripts.
 
@@ -207,7 +168,7 @@ The AI does not run all day. The orchestrator makes a wake only for one of these
 
 The orchestrator reads the triggers from the game state. It does not trust the output of the box for them. If the queue is empty, the account waits and the bot spends nothing.
 
-A long task runs as a saved script in a job. The AI wakes only when the job ends or a trigger fires. This is the main control on cost.
+A long instruction runs as a saved script in a job. The AI wakes only when the job ends or a trigger fires. This is the main control on cost.
 
 Tools of the AI:
 
@@ -215,7 +176,7 @@ Tools of the AI:
 |---|---|
 | `run_code`, `run_script` | Start a job in the box, from new code or from a saved script. |
 | `save_script`, `list_scripts`, `read_script`, `delete_script` | Manage saved scripts. |
-| `search_knowledge`, `read_knowledge` | Search the knowledge pack (`knowledge/` 11 pages, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/` titles, and generated item/weapon/armour/food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`), and read a full knowledge or wiki page or heading section. |
+| `search_knowledge`, `read_knowledge` | Search the knowledge pack (`knowledge/`, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/` titles, and generated item/weapon/armour/food pages from `src/agent/knowledge.ts`, `src/agent/catalog.ts`, and `src/agent/wield.ts`), and read a full knowledge or wiki page or heading section. |
 | `lookup_api` | Look up rs-sdk method details and `Result`/`State` TypeScript types from the full SDK API reference. |
 | `notes_read`, `notes_write`, `notes_search` | Read, edit and search the notes. `notes_search` also searches `diary.md`. |
 | `diary_append` | Add one dated line to `diary.md` (the last 200 lines are kept). The last 10 lines and the fixed `personality.md` go before each wake. |
@@ -243,20 +204,20 @@ The policy refuses:
 - `interactPlayer` and `spellOnPlayer`, the actions for a direct attack on a player and a direct trade with a player.
 - A `say` or `privateMessage` text that starts with `::`. The client sends such a text as a command.
 - `clickComponent` and `clickComponentWithOption` with `componentId === 2458` (`LOGOUT_COMPONENT`), and `useInventoryItem` with `interfaceId === 2458`.
-- Out-of-range parameters: `wait.ticks` outside integer `1..100`; `scanNearbyLocs`/`scanGroundItems` `radius` outside integer `1..104`; missing or out-of-range `optionIndex` (`1..5` required for `interactNpc`/`interactLoc`/`useInventoryItem`/`interactGroundItem`, optional `1..5` for `clickComponentWithOption`/`useEquipmentItem`, optional `0..65535` for `clickDialogOption`); `locId` outside `0..65535` (`MAX_LOC_ID`) for `interactLoc`/`useItemOnLoc`/`spellOnLoc`; `walkTo` `x`/`z` (when present) outside safe integers; `slot`/`sourceSlot`/`targetSlot` (when present) outside `0..65535`; `spellComponent` (when present on `spellOnNpc`/`spellOnItem`/`spellOnGroundItem`/`spellOnLoc`) outside `0..65535`; `bankDeposit`/`bankWithdraw` `amount` outside `-1` or integer `1..2147483647`; `submitCountDialog` `value` outside signed 32-bit integer `-2147483648..2147483647`; `setTab` `tabIndex` outside integer `0..13`; `togglePrayer` `prayerIndex` outside integer `0..14`; and `searchGE` `query` non-string or longer than `48` characters.
+- Out-of-range or malformed structural parameters (`wait.ticks`, `scan*` `radius`, `optionIndex`, `locId`, `walkTo` coordinates, item/equipment slots, `spellComponent`, `bankDeposit`/`bankWithdraw` `amount`, `submitCountDialog` `value`, `setTab` `tabIndex`, `togglePrayer` `prayerIndex`, and `searchGE` `query`); `src/gamelink/policy.ts` is the canonical source for every field bound.
 - Every action while the job flag is off.
 - `say` and `privateMessage` above 6 messages per minute (`chat_rate`), and all actions above 300 per minute (`action_rate`).
 - In addition, `proxy.ts` caps box WebSocket connections (`MAX_BOX_CONNECTIONS = 16`, `MAX_UNAUTHED_CONNECTIONS = 4`) and tracked in-flight actions (`MAX_IN_FLIGHT = 256`), and clamps finite `actionTimeoutMs` to `1_000..60_000` ms.
 
-Stated limits: the policy checks the action type, the structural bounds above, `::` prefix, logout component/interface, and action/chat rates. It does not inspect economic or spatial intent, such as a sale of items at a low price or walking into a dangerous area. [security.md](security.md) lists what the policy cannot refuse, and has the whole security model.
+Stated limits: the policy checks the action type, the structural bounds in `src/gamelink/policy.ts`, `::` prefix, logout component/interface, and action/chat rates. It does not inspect economic or spatial intent, such as a sale of items at a low price or walking into a dangerous area. [security.md](security.md) lists what the policy cannot refuse, and has the whole security model.
 
 ## 8. Discord behaviour
 
-**Built** (`src/discord/`, `src/bot/router.ts`, wired in `src/bot/guild.ts`): the 2-row status card (9 wired buttons, cap `MAX_CARD_BUTTONS = 10`: **Status**, **Skills**, **Inventory**, **Equipment**, **Bank**, **GE**, **Nearby**, **Adventure Log ↗**, **Gallery ↗**), the adventure log thread, the gallery thread (including 3-frame death strips), the posts in the main channel with drawn cards, the daily recap, persisted queue votes, the `[Stop]` button on `Working on` messages, slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`), operator controls (`pause`/`resume` and `[Cancel]`/`❌`), and the receipt card on the message of each instruction. All text goes through `sanitizeForDiscord` with no pings. The pinned card, the posts with cards, the adventure log, questions and tasks ran live on a real Discord server. The daily recap, the gallery, slash commands, operator controls, and the queue votes have unit tests only.
+**Built** (`src/discord/`, `src/bot/router.ts`, wired in `src/bot/guild.ts`): the 2-row status card (9 wired buttons, cap `MAX_CARD_BUTTONS = 10`: **Status**, **Skills**, **Inventory**, **Equipment**, **Bank**, **GE**, **Nearby**, **Adventure Log ↗**, **Gallery ↗**), the adventure log thread, the gallery thread (including 3-frame death strips), the posts in the main channel with drawn cards, the daily recap, persisted queue votes, the `[Stop]` button on `Working on` messages, slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`), operator controls (`pause`/`resume` and `[Cancel]`/`❌`), and the receipt card on the message of each instruction. All text goes through `sanitizeForDiscord` with no pings. The pinned card, the posts with cards, the adventure log, questions and instructions ran live on a real Discord server. The daily recap, the gallery, slash commands, operator controls, and the queue votes have unit tests only.
 
 People interact through plain words, slash commands, reactions, and status-card buttons across the channel, status card, adventure log, gallery, and main posts:
 
-- **Requests.** People talk to the bot in plain words, with or without an @mention, or use `/queue`. A small model decides if a message talks to the bot, and if it is a request, a question or "stop". The bot confirms a request with a reaction. One request runs at a time, and the others wait in a queue with a size limit (`QUEUE_MAX`, plus `DEFAULT_MAX_QUEUED_PER_USER = 2` per user). A request has a time limit and a spend limit. When `DISCORD_CONFIRM_DESTRUCTIVE=1`, requests matching destructive verbs require an interactive button confirmation before queueing. "Stop that" in plain words, `/stop`, or clicking **Stop** on the `Working on` message ends the current request and kills its job.
+- **Requests.** People talk to the bot in plain words, with or without an @mention, or use `/queue`. A small model decides if a message talks to the bot, and if it is a request, a question or "stop". The bot confirms a request with a reaction. One request runs at a time, and the others wait in a queue with a size limit (`QUEUE_MAX`, plus `DEFAULT_MAX_QUEUED_PER_USER = 2` per user). A request has a time limit and a spend limit. When `DISCORD_CONFIRM_DESTRUCTIVE=1`, requests matching destructive verbs in open channels (`allowedRoleId === null`) require an interactive button confirmation before queueing. Any `allowed` channel member (or operator) can end the current request and kill its job with "stop that" in plain words, `/stop`, or clicking **Stop** on the `Working on` message.
 - **Operator controls.** Members with `DISCORD_OPERATOR_ROLE_ID` (or per-guild `operatorRoleId`, falling back to `ManageGuild`/`Administrator` for allowed members) can pause/resume the guild (`pause`/`resume`, `/pause`, or the **Pause**/**Resume** button in the ephemeral `/status` / **Status** reply) and cancel any waiting instruction (`[Cancel]` buttons, `/cancel`, or `❌`/`✖️` reactions; requesters can also cancel their own waiting rows).
 - **Status card.** One pinned message per guild. It shows a frame, the persisted goal, the current step, the HP, the queue (with `👍` vote counts) and the budget. Row 1 provides `[Status] [Skills] [Inventory] [Equipment] [Bank]` and Row 2 provides `[GE] [Nearby] [Adventure Log ↗] [Gallery ↗]`. While an instruction runs, the bot edits it every 15 s.
 - **Adventure log.** One thread. Each event is one line, made from a template with no wake. The bot sends each line with no ping.
