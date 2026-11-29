@@ -141,14 +141,16 @@ export function prepareJobTmpDir(
     return;
   }
   const ids = resolvePasswdIds(boxUser, deps?.passwdPath);
-  if (ids) {
-    try {
-      (deps?.chown ?? chownSync)(jobTmpDir, -1, ids.gid);
-      chmod(jobTmpDir, 0o770);
-      return;
-    } catch {
-      /* fall through to sticky-bit fallback when rsbot lacks supplementary group */
-    }
+  if (!ids) {
+    chmod(jobTmpDir, 0o1777);
+    return;
+  }
+  try {
+    (deps?.chown ?? chownSync)(jobTmpDir, -1, ids.gid);
+    chmod(jobTmpDir, 0o770);
+    return;
+  } catch {
+    /* fall through to sticky-bit fallback when rsbot lacks supplementary group */
   }
   chmod(jobTmpDir, 0o1777);
   if (deps?.warnState) {

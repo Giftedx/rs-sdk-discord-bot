@@ -869,6 +869,17 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(chmodFallback).toEqual([0o1777, 0o1777]);
     expect(warns.length).toBe(1);
     expect(warns[0]).toContain('01777 fallback');
+
+    const missingWarns: string[] = [];
+    const missingChmod: number[] = [];
+    prepareJobTmpDir(join(root, 'job-missing-user'), 'nonexistent-box', l => missingWarns.push(l), {
+      platform: 'linux',
+      passwdPath: passwd,
+      chmod: (_p, mode) => { missingChmod.push(mode); },
+      warnState: { warned: false },
+    });
+    expect(missingChmod).toEqual([0o1777]);
+    expect(missingWarns).toEqual([]);
   });
 
   test('B-09: job-runner executes via boxdSocket without sudo and propagates lockout', async () => {
