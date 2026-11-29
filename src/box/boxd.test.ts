@@ -344,8 +344,8 @@ describe('rs-boxd', () => {
       const srv = createBoxdServer({
         socketPath: sock,
         tmpBaseDir: join(dir, `tmp-${Math.random().toString(36).slice(2)}`),
-        boxUid: 1005,
-        boxGid: 1006,
+        boxUid: process.getuid?.() ?? 1005,
+        boxGid: process.getgid?.() ?? 1006,
         pkillSleepMs: 5,
         spawn: (() => ({
           pid: 5555,
