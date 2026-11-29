@@ -87,6 +87,8 @@ describe('job runner helpers', () => {
     expect(() => wrapJobCode('await sdk.sendSay("::bank");', '/r/runner.ts', 5_000)).toThrow(/blocked client commands/);
     expect(() => wrapJobCode('while (true) { await sdk.waitForTicks(1); }', '/r/runner.ts', 5_000)).toThrow(/Infinite loop/);
     expect(() => wrapJobCode('while (true) { if (Date.now() > deadline) break; }', '/r/runner.ts', 5_000)).not.toThrow();
+    expect(() => wrapJobCode('const re = /[\'"]/; await bot.tradeWith("someone");', '/r/runner.ts', 5_000)).toThrow(/Blocked PvP\/trade/);
+    expect(() => wrapJobCode('const re = /[\'"`]\\/x/; const y = 10 / 2; return re.test("a") ? y : 0;', '/r/runner.ts', 5_000)).not.toThrow();
   });
 
   test('stripRunnerWarnings logs cgroup warning/error and omits it from AI stderr', () => {
@@ -496,4 +498,86 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(next.aborted).toBe(true);
     expect(runner.isLockedOut()).toBe(false);
   }, 15_000);
+
+  test('O8: prewarm() populates transpilerCacheDir cleanly and fails safe when runner or dir is missing', async () => {
+    const emptyRoot = mkdtempSync(join(tmpdir(), 'jobroot-empty-'));
+    const noRunner = createJobRunner({
+      rootDir: emptyRoot,
+      scratchDir: join(emptyRoot, 'jobs'),
+      transpilerCacheDir: join(emptyRoot, 'jobs', '.bun-cache'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+    });
+    expect(await noRunner.prewarm()).toBe(false);
+
+    const root = fakeRootWithHelpers();
+    const cacheDir = join(root, 'jobs', '.bun-cache');
+    let seenCacheEnv: string | undefined;
+    const seenJobEnvs: (string | undefined)[] = [];
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'jobs'),
+      transpilerCacheDir: cacheDir,
+      boxUser: 'rsbox',
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: ((cmd: string[], spawnOpts: { env?: Record<string, string> }) => {
+        if (cmd.includes('-e')) {
+          seenCacheEnv = spawnOpts?.env?.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
+          writeFileSync(join(cacheDir, 'entry.bin'), 'warmed');
+          return { exited: Promise.resolve(0) } as never;
+        }
+        if (cmd.includes('/usr/bin/pkill')) {
+          return {
+            pid: 2,
+            exitCode: 1,
+            exited: Promise.resolve(1),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        seenJobEnvs.push(spawnOpts?.env?.BUN_RUNTIME_TRANSPILER_CACHE_PATH);
+        return {
+          pid: 1,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as never;
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    expect(await runner.prewarm()).toBe(true);
+    expect(seenCacheEnv).toBe(cacheDir);
+    expect(existsSync(join(cacheDir, 'entry.bin'))).toBe(true);
+
+    // Subsequent boxUser job receives warmed cache path while it exists.
+    await runner.run('return 1;', 5_000);
+    expect(seenJobEnvs[0]).toBe(cacheDir);
+
+    // If cacheDir disappears, job runner safely falls back to '0' instead of passing a missing dir.
+    const { rmSync } = await import('node:fs');
+    rmSync(cacheDir, { recursive: true, force: true });
+    await runner.run('return 2;', 5_000);
+    expect(seenJobEnvs[1]).toBe('0');
+
+    // If prewarm spawn fails, prewarm returns false without throwing.
+    const failingRunner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'jobs2'),
+      transpilerCacheDir: join(root, 'jobs2', '.bun-cache'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: (() => ({ exited: Promise.resolve(1) })) as unknown as typeof Bun.spawn,
+    });
+    expect(await failingRunner.prewarm()).toBe(false);
+  });
 });

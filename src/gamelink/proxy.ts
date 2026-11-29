@@ -93,7 +93,11 @@ export function rebuildAction(
   synthesizeId: () => string = () => `proxy-${++nextSynthActionId}`,
 ): Record<string, unknown> {
   const rawId = msg.actionId;
-  const actionId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId : synthesizeId();
+  const actionId = typeof rawId === 'string' && rawId.trim().length > 0
+    ? rawId
+    : typeof rawId === 'number' && Number.isFinite(rawId)
+      ? String(rawId)
+      : synthesizeId();
   const out: Record<string, unknown> = { type: 'sdk_action', action: msg.action, actionId };
   if (typeof msg.actionTimeoutMs === 'number' && Number.isFinite(msg.actionTimeoutMs)) {
     out.actionTimeoutMs = Math.min(ACTION_TIMEOUT_MAX_MS, Math.max(ACTION_TIMEOUT_MIN_MS, Math.round(msg.actionTimeoutMs)));

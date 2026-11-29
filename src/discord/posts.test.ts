@@ -360,4 +360,21 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(got[0]!.png).toEqual(new Uint8Array([10]));
     expect(got[0]!.extra).toHaveLength(3);
   });
+
+  test('C9: dynamic SecretSource function redacts rotated secrets after construction', async () => {
+    const timers = new FakeTimers(T0);
+    const sent: string[] = [];
+    let tok = 'initial-tok-1111';
+    const posts = new MainPosts({
+      channel: { send: async (c) => void sent.push(c) },
+      secrets: () => [tok],
+      timers,
+      log: () => {},
+      mergeWindowSec: 0,
+    });
+    tok = 'rotated-tok-9999';
+    expect(await posts.onEvent({ kind: 'instruction_done', instruction: 'say rotated-tok-9999', outcome: 'done' })).toBe(true);
+    expect(sent[0]).not.toContain('rotated-tok-9999');
+    expect(sent[0]).toContain('<secret>');
+  });
 });

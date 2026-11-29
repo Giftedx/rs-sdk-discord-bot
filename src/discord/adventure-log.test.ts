@@ -363,4 +363,18 @@ describe('item gains and batches', () => {
     for (const l of lines) expect(l.length).toBeLessThanOrEqual(280);
     expect(lines.join(' ')).toContain('1 x Item number 0');
   });
+
+  test('C9: dynamic SecretSource function redacts secrets rotated after construction and before flush', async () => {
+    const host = new FakeHost();
+    const timers = new FakeTimers();
+    let tok = 'initial-tok-1111';
+    const log = new AdventureLog({ host, secrets: () => [tok], timers, log: () => {} });
+    log.add('queued before rotation: rotated-tok-9999');
+    tok = 'rotated-tok-9999';
+    log.add('queued after rotation: rotated-tok-9999');
+    await log.drain();
+    const joined = host.messages.join('\n');
+    expect(joined).not.toContain('rotated-tok-9999');
+    expect(joined).toContain('<secret>');
+  });
 });

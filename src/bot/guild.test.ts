@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import { ChannelType, type ButtonInteraction, type Client, type TextChannel } from 'discord.js';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JobCgroup } from '../box/cgroup';
@@ -59,9 +59,10 @@ function makeFixture(opts: {
   frame?: () => Promise<Uint8Array | null>;
   drawCard?: (kind: string, data: unknown, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
   waitIdle?: (ms: number) => Promise<boolean>;
+  stopWaitMs?: number;
   onWorkSend?: (payload: { content: string }) => Promise<{ id: string; edit: (p: { content: string }) => Promise<unknown> }>;
   anthropicCreate?: (params: Record<string, unknown>) => Promise<unknown>;
-  betaCreate?: (params: Record<string, unknown>) => Promise<unknown>;
+  betaCreate?: (params: Record<string, unknown>, reqOpts?: { signal?: AbortSignal }) => Promise<unknown>;
 } = {}) {
   const root = makeTmp();
   const dataDir = join(root, 'data');
@@ -87,6 +88,10 @@ function makeFixture(opts: {
   let framesOn = false;
   let bootToken = opts.bootToken ?? 'boot-token-1234';
   const gallerySent: { content: string; png?: Uint8Array }[] = [];
+  const logSent: { content: string }[] = [];
+  const logEdits: { content: string }[] = [];
+  const channelSent: { content: string }[] = [];
+  const channelEdits: { id: string; content: string }[] = [];
   const logs: string[] = [];
 
   const guildLink: GuildLink = {
@@ -152,6 +157,7 @@ function makeFixture(opts: {
     log: l => logs.push(l),
     wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: null }),
     withLock: createKeyedLock(),
+    ...(opts.stopWaitMs !== undefined ? { stopWaitMs: opts.stopWaitMs } : {}),
   };
 
   const sentCardIds: string[] = [];
@@ -167,7 +173,10 @@ function makeFixture(opts: {
     },
     messages: {
       fetchPins: async () => ({ items: [], hasMore: false }),
-      edit: async () => {},
+      edit: async (id: string, payload: { content?: string }) => {
+        if (payload.content) channelEdits.push({ id, content: payload.content });
+      },
+      pin: async () => {},
     },
     threads: {
       fetchActive: async () => ({ threads: { values: () => [], find: () => undefined } }),
@@ -177,16 +186,23 @@ function makeFixture(opts: {
         send: async (p: { content: string; files?: { attachment: Uint8Array }[] }) => {
           if (opt.name === cfg.galleryThreadName) {
             gallerySent.push({ content: p.content, png: p.files?.[0]?.attachment });
+          } else if (opt.name === cfg.logThreadName) {
+            logSent.push({ content: p.content });
           }
           return { id: 't-msg-1' };
         },
-        messages: { edit: async () => {} },
+        messages: {
+          edit: async (_id: string, p: { content?: string }) => {
+            if (opt.name === cfg.logThreadName && p.content) logEdits.push({ content: p.content });
+          },
+        },
       }),
     },
     send: async (payload: { content?: string }) => {
       if (payload.content?.startsWith('**Working on**') && opts.onWorkSend) {
         return opts.onWorkSend({ content: payload.content });
       }
+      if (payload.content) channelSent.push({ content: payload.content });
       const id = `msg-${sentCardIds.length + 1}`;
       sentCardIds.push(id);
       return { id, edit: async () => {} };
@@ -200,7 +216,7 @@ function makeFixture(opts: {
   } as unknown as Client;
 
   return {
-    sh, gCfg, db, discord, channel, logs, gallerySent,
+    sh, gCfg, db, discord, channel, logs, gallerySent, logSent, logEdits, channelSent, channelEdits,
     setState: (next: { state: unknown; at: number } | null) => { currentState = next; },
     setBootToken: (next: string) => { bootToken = next; },
   };
@@ -650,23 +666,27 @@ describe('Wave 2 bot behaviors in guild', () => {
     db.close();
   });
 
-  test('O6 + O5: split mode uses frame:"latest" for receipt without calling link.frame() and stops frames before drawCard', async () => {
+  test('O6 + O5: split mode uses frame:"latest" for receipt without calling link.frame(), stops frames before drawCard, and poller tick does not restart frames during wrap-up', async () => {
     const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
     let frameCalls = 0;
-    const drawCalls: { kind: string; frame: unknown; framesActiveDuringDraw: boolean }[] = [];
+    const drawCalls: { kind: string; frame: unknown; framesActiveDuringDraw: boolean; framesActiveAfterTick: boolean }[] = [];
     let guildLinkRef!: GuildLink;
+    let guildRef!: Awaited<ReturnType<typeof startGuild>>;
     const { sh, gCfg, db, discord } = makeFixture({
       cards: true,
       gamelinkSocket: '/run/rs-gamelink/gamelink.sock',
       latestFrame: () => ({ at: Date.now(), png: validPng }),
       frame: async () => { frameCalls++; return validPng; },
       drawCard: async (kind, _data, frame) => {
-        drawCalls.push({ kind, frame, framesActiveDuringDraw: guildLinkRef.framesActive() });
+        const beforeTick = guildLinkRef.framesActive();
+        guildRef.tick();
+        drawCalls.push({ kind, frame, framesActiveDuringDraw: beforeTick, framesActiveAfterTick: guildLinkRef.framesActive() });
         return validPng;
       },
     });
     guildLinkRef = sh.link.guilds.get(gCfg.name)!;
     const guild = await startGuild(sh, gCfg);
+    guildRef = guild;
     db.enqueueInstruction(gCfg.name, 'alice', 'chop trees');
     await guild.attach(discord, () => {});
     await new Promise(r => setTimeout(r, 30));
@@ -676,12 +696,13 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(drawCalls[0]!.kind).toBe('instruction_receipt');
     expect(drawCalls[0]!.frame).toBe('latest');
     expect(drawCalls[0]!.framesActiveDuringDraw).toBe(false);
+    expect(drawCalls[0]!.framesActiveAfterTick).toBe(false);
 
     await guild.stop();
     db.close();
   });
 
-  test('C11: attach calls onFatal on non-GuildText channel and stop requeues timed-out agent instruction', async () => {
+  test('C11: attach calls onFatal on non-GuildText channel', async () => {
     const fatalReasons: string[] = [];
     const { sh, gCfg, db } = makeFixture();
     const badDiscord = {
@@ -691,6 +712,40 @@ describe('Wave 2 bot behaviors in guild', () => {
     await guild1.attach(badDiscord, why => fatalReasons.push(why));
     expect(fatalReasons).toEqual(['channel is not a text channel']);
     await guild1.stop();
+    db.close();
+  });
+
+  test('I15: stop() requeues active agent instruction when STOP_WAIT_MS times out', async () => {
+    let agentEntered!: () => void;
+    const entered = new Promise<void>(r => { agentEntered = r; });
+    let releaseAgent!: () => void;
+    const hang = new Promise<void>(r => { releaseAgent = r; });
+
+    const { sh, gCfg, db, discord, logs } = makeFixture({
+      stopWaitMs: 25,
+      betaCreate: async () => {
+        agentEntered();
+        await hang;
+        return {
+          content: [{ type: 'text', text: 'Done late.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-sonnet-5-5',
+        };
+      },
+    });
+    const rowId = db.enqueueInstruction(gCfg.name, 'alice', 'stuck agent instruction');
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    await entered;
+
+    await guild.stop();
+    expect(logs.some(l => l.includes('the instruction did not end in time; it runs again after the restart'))).toBe(true);
+    const waiting = db.listQueue(gCfg.name).find(r => r.id === rowId);
+    expect(waiting?.status).toBe('waiting');
+
+    releaseAgent();
+    await new Promise(r => setTimeout(r, 20));
     db.close();
   });
 
@@ -806,6 +861,138 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(db.listTimers(gCfg.name)).toEqual([]);
 
     await guild.stop();
+    db.close();
+  });
+
+  test('E2: run_script({ name, args }) forwards args through executor to runner.run', async () => {
+    const toolOutputs: string[] = [];
+    let callNum = 0;
+    const { sh, gCfg, db, discord } = makeFixture({
+      betaCreate: async params => {
+        callNum++;
+        if (callNum === 1) {
+          return {
+            content: [{
+              type: 'tool_use',
+              id: 'tu_save',
+              name: 'save_script',
+              input: { name: 'echo-args', description: 'return args', code: 'return JSON.stringify(args);' },
+            }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'tool_use',
+            model: 'claude-sonnet-5-5',
+          };
+        }
+        if (callNum === 2) {
+          return {
+            content: [{
+              type: 'tool_use',
+              id: 'tu_run',
+              name: 'run_script',
+              input: { name: 'echo-args', args: { target: 'oak', count: 3 } },
+            }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'tool_use',
+            model: 'claude-sonnet-5-5',
+          };
+        }
+        const msgs = params.messages as { role: string; content: unknown }[];
+        toolOutputs.push(JSON.stringify(msgs.at(-1)));
+        return {
+          content: [{ type: 'text', text: 'Script ran with args.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-sonnet-5-5',
+        };
+      },
+    });
+    // Minimal runner + protections in sh.root so runner.run executes the real wrapped script with args.
+    mkdirSync(join(sh.root, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
+    writeFileSync(
+      join(sh.root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'),
+      'export async function runScript(fn: any) { const r = await fn({ bot: {}, sdk: {} }); console.log("Result: " + r); }\n',
+    );
+    mkdirSync(join(sh.root, 'src', 'box'), { recursive: true });
+    copyFileSync(join(import.meta.dir, '..', 'box', 'protections.ts'), join(sh.root, 'src', 'box', 'protections.ts'));
+
+    db.enqueueInstruction(gCfg.name, 'alice', 'run echo-args');
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const deadline = Date.now() + 5_000;
+    while (toolOutputs.length === 0 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 20));
+    }
+
+    expect(toolOutputs).toHaveLength(1);
+    expect(toolOutputs[0]).toContain('Result: {\\"target\\":\\"oak\\",\\"count\\":3}');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('C9: rotated bootToken after attach() is redacted across StatusCard, AdventureLog, Gallery, and MainPosts', async () => {
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    let rotated = 'rotated-boot-tok-999';
+    const { sh, gCfg, db, discord, setBootToken, setState, channelSent, channelEdits, gallerySent, logSent, logEdits } = makeFixture({
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+      frame: async () => validPng,
+      betaCreate: async () => ({
+        content: [{ type: 'text', text: `Finished with ${rotated}` }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-sonnet-5-5',
+      }),
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // Rotate bootToken AFTER attach() has constructed StatusCard, AdventureLog, Gallery, MainPosts.
+    setBootToken(rotated);
+
+    // 1. Trigger StatusCard update + AdventureLog entry via an instruction containing the rotated token.
+    db.enqueueInstruction(gCfg.name, 'alice', `test ${rotated}`);
+    guild.tick();
+    await new Promise(r => setTimeout(r, 40));
+
+    // 2. Trigger a death event via poller ticks (killer contains rotated token) -> hits Gallery, MainPosts, AdventureLog.
+    setState({
+      at: Date.now(),
+      state: {
+        ...SAMPLE_STATE,
+        tick: 101,
+        player: { ...SAMPLE_STATE.player, hp: 0, isDead: true },
+        nearbyNpcs: [{ index: 7, name: `Npc ${rotated}`, combatLevel: 50, distance: 1 }],
+        combatEvents: [{ type: 'damage_taken', sourceType: 'npc', sourceIndex: 7, tick: 101 }],
+      },
+    });
+    guild.tick();
+    setState({
+      at: Date.now(),
+      state: { ...SAMPLE_STATE, tick: 102, player: { ...SAMPLE_STATE.player, hp: 10, isDead: false } },
+    });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 40));
+
+    // Flush AdventureLog drain on stop.
+    await guild.stop();
+
+    const statusOutputs = [...channelSent, ...channelEdits].map(m => m.content).join('\n');
+    expect(statusOutputs).toContain('[status card]');
+    expect(statusOutputs).toContain('The account died. Probably killed by Npc <secret>.');
+    expect(statusOutputs).not.toContain(rotated);
+
+    expect(channelSent.map(m => m.content).join('\n')).toContain('The account died. Probably killed by Npc <secret>.');
+    expect(channelSent.map(m => m.content).join('\n')).not.toContain(rotated);
+
+    expect(gallerySent.length).toBeGreaterThan(0);
+    expect(gallerySent.map(g => g.content).join('\n')).toContain('I died. Probably killed by Npc <secret>');
+    expect(gallerySent.map(g => g.content).join('\n')).not.toContain(rotated);
+
+    const advLogOutputs = [...logSent, ...logEdits].map(l => l.content).join('\n');
+    expect(advLogOutputs).toContain('I finished a request for alice (no_tools: Finished with <secret>): test <secret>');
+    expect(advLogOutputs).toContain('I died. Probably killed by Npc <secret>');
+    expect(advLogOutputs).not.toContain(rotated);
+
     db.close();
   });
 });

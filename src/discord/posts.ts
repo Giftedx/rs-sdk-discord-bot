@@ -3,7 +3,7 @@
 import { xpChartData } from '../cards/xp-chart';
 import type { XpChartCard } from '../cards/templates';
 import { eventText, type GameEvent } from '../events/diff';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import type { SkillSample } from './status-card';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
@@ -36,7 +36,7 @@ type LevelUp = Extract<GameEvent, { kind: 'level_up' }>;
 
 export interface MainPostsOptions {
   channel: PostChannel;
-  secrets: string[];
+  secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
   /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */

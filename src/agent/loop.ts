@@ -46,7 +46,7 @@ export interface AgentDeps {
   /** When set, the AI gets escalate: the rest of the instruction uses this model. */
   escalationModel?: string;
   /** A compact context block for the first message, such as a game state summary and the queue. */
-  wakeContext?(): string;
+  wakeContext?(opts?: { includeQueue?: boolean }): string;
   /** The wall-clock limit of one instruction in ms. Undefined means no limit. */
   maxInstructionMs?: number;
   /** The clock in ms. Default Date.now. */
@@ -215,12 +215,40 @@ export function firstMessage(instruction: string, user: string, wake: WakeKind, 
 export const DIARY_LINES_IN_CONTEXT = 10;
 const MAX_WAKE_CONTEXT = 4_000;
 
-/** Strips waiting Discord queue entries from wakeContext during review wakes. */
+function findLastMatchIndex(haystack: string, re: RegExp): number {
+  let last = -1;
+  for (const m of haystack.matchAll(re)) last = m.index ?? -1;
+  return last;
+}
+
+/** Strips waiting Discord queue entries from wakeContext during review wakes while preserving Timers and later sections. */
 function omitQueueFromContext(text: string): string {
-  return text
-    .replace(/(?:^|\s)Queue:[\s\S]*?(?=\s+(?:Game tab:|HP |No fresh|Position |Inventory |The budget )|$)/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const qMatch = /(?:^|\s)Queue:/i.exec(text);
+  if (!qMatch) return text.replace(/\s+/g, ' ').trim();
+  const prefix = text.slice(0, qMatch.index).trim();
+  const rest = text.slice(qMatch.index);
+
+  let anchorIdx = findLastMatchIndex(rest, /(?:^|\s)Game tab:\s*(?:in_game|out_of_game|reloading|login_refused)\b/gi);
+  if (anchorIdx < 0) anchorIdx = findLastMatchIndex(rest, /(?:^|\s)Game tab:/gi);
+  if (anchorIdx < 0) {
+    for (const re of [
+      /(?:^|\s)(?:HP \d+\/\d+\.|No fresh game state\.)/gi,
+      /(?:^|\s)Position -?\d+/gi,
+      /(?:^|\s)Inventory \d+\/28\./gi,
+      /(?:^|\s)The budget is low:/gi,
+    ]) {
+      const idx = findLastMatchIndex(rest, re);
+      if (idx >= 0) { anchorIdx = idx; break; }
+    }
+  }
+
+  const beforeAnchor = anchorIdx >= 0 ? rest.slice(0, anchorIdx) : rest;
+  let timersIdx = findLastMatchIndex(beforeAnchor, /(?:^|\s)Timers:\s*#\d+\s+at\s+\d{2}:\d{2}\s+UTC\b/gi);
+  if (timersIdx < 0) timersIdx = findLastMatchIndex(beforeAnchor, /\nTimers:/gi);
+
+  const tailStart = timersIdx >= 0 ? timersIdx : anchorIdx;
+  const suffix = tailStart >= 0 ? rest.slice(tailStart).trim() : '';
+  return [prefix, suffix].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 }
 
 /** The context block of the first message: the last diary lines and deps.wakeContext (without queue on review wakes). */
@@ -228,9 +256,10 @@ export function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>,
   const parts: string[] = [];
   const diary = deps.store.diaryTail(DIARY_LINES_IN_CONTEXT);
   if (diary.length) parts.push(`Your last diary lines:\n${wrapXmlData('untrusted_diary', diary.join('\n'))}`);
+  const includeQueue = wake !== 'review';
   let extra = '';
-  try { extra = deps.wakeContext?.().trim() ?? ''; } catch (err) { extra = `(The context is not available: ${err instanceof Error ? err.message : String(err)})`; }
-  if (wake === 'review' && extra) extra = omitQueueFromContext(extra);
+  try { extra = deps.wakeContext?.({ includeQueue }).trim() ?? ''; } catch (err) { extra = `(The context is not available: ${err instanceof Error ? err.message : String(err)})`; }
+  if (!includeQueue && extra) extra = omitQueueFromContext(extra);
   if (extra) parts.push(`Context now:\n${wrapXmlData('untrusted_wake_context', extra.slice(0, MAX_WAKE_CONTEXT).toWellFormed())}`);
   return parts.join('\n\n');
 }

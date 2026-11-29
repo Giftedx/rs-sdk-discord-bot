@@ -323,4 +323,31 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await handle.shutdown(0);
     await done;
   });
+
+  test('I9: bound-awaits waitKnowledgeReady(knowledge, 2_000) before starting guilds', async () => {
+    let bodyResolved = false;
+    let bodyReadyWhenGuildStarted = false;
+    const ctx = makeDeps({
+      createKnowledgePack: () => ({
+        learnings: [],
+        wiki: [],
+        bodyReady: new Promise<number>(resolve => {
+          setTimeout(() => { bodyResolved = true; resolve(12); }, 15);
+        }),
+      }) as never,
+      startGuild: async (sh, g) => {
+        bodyReadyWhenGuildStarted = bodyResolved;
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+        } as never;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    expect(bodyReadyWhenGuildStarted).toBe(true);
+    expect(ctx.logs.some(l => l.includes('wiki body index ready: 12 item and shop pages'))).toBe(true);
+    await handle.shutdown(0);
+  });
 });

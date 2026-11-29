@@ -261,10 +261,13 @@ export function wakeContextText(v: {
   inventoryUsed: number | null;
   routineOnly: boolean;
   timers?: { id: number; due: number; note: string }[];
+  includeQueue?: boolean;
 }): string {
   return [
     `Goal: ${v.goal ?? 'none set'}.`,
-    `Queue: ${v.queue.length === 0 ? 'empty' : `${v.queue.length} waiting, next: ${v.queue[0]!.slice(0, 200)}`}.`,
+    ...(v.includeQueue !== false
+      ? [`Queue: ${v.queue.length === 0 ? 'empty' : `${v.queue.length} waiting, next: ${v.queue[0]!.slice(0, 200)}`}.`]
+      : []),
     ...(v.timers && v.timers.length > 0
       ? [`Timers: ${v.timers.slice(0, 5).map(t => `#${t.id} at ${new Date(t.due).toISOString().slice(11, 16)} UTC (${t.note.replace(/\s+/g, ' ').slice(0, 60)})`).join('; ')}.`]
       : []),

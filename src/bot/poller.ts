@@ -30,6 +30,7 @@ export interface GuildPollerOptions {
   hasChannel: () => boolean;
   hasCurrent: () => boolean;
   isAgentRunning: () => boolean;
+  isWrappingUp?: () => boolean;
   abortCurrentJob: (reason: string) => void;
   addWakeEvent: (event: string, text: string) => void;
   runNext: (budgetStatus?: BudgetStatus) => void;
@@ -167,8 +168,9 @@ export function createGuildPoller(
         }
       }
     }
-    if (opts.hasCurrent() && inGame && !opts.frames.active) opts.frames.start();
-    if ((!opts.hasCurrent() || !inGame) && opts.frames.active) opts.frames.stop();
+    const wantFrames = opts.hasCurrent() && inGame && !(opts.isWrappingUp?.() ?? false);
+    if (wantFrames && !opts.frames.active) opts.frames.start();
+    if (!wantFrames && opts.frames.active) opts.frames.stop();
     opts.runNext(bStatus);
   }
 

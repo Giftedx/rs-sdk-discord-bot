@@ -51,6 +51,7 @@ export interface Shared {
   wakes: WakeScheduler;
   withLock: ReturnType<typeof createKeyedLock>;
   cardSemaphore?: ReturnType<typeof createSemaphore>;
+  stopWaitMs?: number;
 }
 
 const STATE_FRESH_MS = 30_000;
@@ -103,6 +104,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const runner = createJobRunner({
     rootDir: sh.root,
     scratchDir: join(g.dataDir, 'jobs'),
+    transpilerCacheDir: join(g.dataDir, 'jobs', '.bun-cache'),
+    prewarmCache: true,
     account: link.account,
     get bootToken() { return link.bootToken; },
     secrets: sh.secrets,
@@ -193,6 +196,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     hasChannel: () => channel !== null,
     hasCurrent: () => executorRef.current() !== null,
     isAgentRunning: () => executorRef.current()?.agent === true,
+    isWrappingUp: () => executorRef.current()?.framesStopped === true,
     abortCurrentJob: reason => { executorRef.current()?.job?.abort(reason); },
     addWakeEvent: (event, text) => { db.addEvent(g.name, event, text); advLog?.add(text); },
     runNext: bStatus => executorRef.runNext(bStatus),
@@ -258,6 +262,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     setLastReceipt: r => { lastReceipt = r; },
     addAdvLog: text => advLog?.add(text),
     isStopping: () => stopping,
+    ...(sh.stopWaitMs !== undefined ? { stopWaitMs: sh.stopWaitMs } : {}),
   });
 
   const xpSamples = (): SkillSample[] =>
@@ -344,7 +349,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         if (galT) galleryThreadInfo = { id: galT.id, url: urlOf(galT) };
       } catch { /* optional thread discovery */ }
 
-      const dynamicSecrets = { get secrets() { return secretList(); }, names: allAccounts, embedNames: true };
+      const dynamicSecrets = { secrets: secretList, names: allAccounts, embedNames: true };
       const sc = new StatusCard({ channel: cardChannel(ch), view, ...dynamicSecrets, timers: realTimers, log });
       await sc.init().catch(err => log(`status card failed: ${errText(err)}`));
       if (stopping) { sc.stop(); return; }

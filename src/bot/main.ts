@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Client, Events, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { createKnowledgePack } from '../agent/store';
+import { createKnowledgePack, waitKnowledgeReady } from '../agent/store';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { reactionInput } from '../discord/adapters';
 import { isThumbsUp } from '../discord/queue-votes';
@@ -273,7 +273,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
 
       const knowledge = (deps.createKnowledgePack ?? createKnowledgePack)(root);
-      void knowledge.bodyReady?.then(n => log(`wiki body index ready: ${n} item and shop pages`));
+      const readyCount = await waitKnowledgeReady(knowledge, 2_000);
+      if (readyCount > 0) log(`wiki body index ready: ${readyCount} item and shop pages`);
+      else if (knowledge.bodyReady) {
+        void knowledge.bodyReady.then(n => { if (n > 0) log(`wiki body index ready: ${n} item and shop pages`); });
+      }
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       const apiReference = deps.readApiReference
         ? deps.readApiReference(root)
         : readFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');

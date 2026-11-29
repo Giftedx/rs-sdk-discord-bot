@@ -1,5 +1,5 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
@@ -75,7 +75,7 @@ export interface CardChannel {
 export interface StatusCardOptions {
   channel: CardChannel;
   view: () => CardView | Promise<CardView>;
-  secrets: string[];
+  secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
   /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
@@ -120,7 +120,7 @@ const tsRel = (ms: number | undefined): string | null =>
 
 export function renderCard(
   v: CardView,
-  secrets: string[],
+  secrets: SecretSource,
   names: string[] = [],
   embedNames = names.length > 0,
 ): CardMessage {

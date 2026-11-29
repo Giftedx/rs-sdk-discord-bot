@@ -33,6 +33,7 @@ export interface RunningInstruction {
   abort: AbortController;
   job: ReturnType<typeof jobSignal> | null;
   agent: boolean;
+  framesStopped: boolean;
   startedAt: number;
 }
 
@@ -66,6 +67,7 @@ export interface GuildExecutorOptions {
   setLastReceipt: (r: Receipt) => void;
   addAdvLog: (text: string) => void;
   isStopping: () => boolean;
+  stopWaitMs?: number;
 }
 
 export function createGuildExecutor(opts: GuildExecutorOptions) {
@@ -73,12 +75,13 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
   let current: RunningInstruction | null = null;
   let inFlight: Promise<void> | null = null;
 
-  function wakeContext(): string {
+  function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
     const s = opts.freshState();
     const p = s?.player;
     return wakeContextText({
       goal: opts.getGoal(),
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
+      includeQueue: ctxOpts?.includeQueue ?? true,
       timers: db.listTimers(guildCfg.name),
       tab: tabLine(link.tabStatus(), link.tabReason()),
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
@@ -95,7 +98,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
       { signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]) },
     ),
-    runJob: async (code, timeoutMs, signal) => {
+    runJob: async (code, timeoutMs, signal, options) => {
       const js = jobSignal(signal);
       if (current) current.job = js;
       try {
@@ -104,7 +107,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
             const why = js.reason();
             return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
           }
-          const r = await runner.run(code, timeoutMs, js.signal);
+          const r = await runner.run(code, timeoutMs, js.signal, options);
           const why = js.reason();
           return why ? { ...r, stopReason: why } : r;
         }, js.signal);
@@ -162,7 +165,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
   async function runOne(row: InstructionRow, ch: TextChannel): Promise<void> {
     const abort = new AbortController();
     const startedAt = Date.now();
-    const cur: RunningInstruction = { row, abort, job: null, agent: true, startedAt };
+    const cur: RunningInstruction = { row, abort, job: null, agent: true, framesStopped: false, startedAt };
     current = cur;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
@@ -256,6 +259,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
 
       const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: row.text, outcome: result.summary };
       if (cfg.cards && opts.splitMode && latestValid) {
+        cur.framesStopped = true;
         link.stopFrames();
         receiptPng = await opts.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
         if (receiptPng) {
@@ -265,6 +269,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
         }
       } else {
         shot = (await link.frame()) ?? result.lastFrame;
+        cur.framesStopped = true;
         link.stopFrames();
         const view = shot && isCardFrame(shot) ? shot : null;
         if (cfg.cards) {
@@ -318,7 +323,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
     const running = inFlight;
     if (!running) return;
     let t: ReturnType<typeof setTimeout> | undefined;
-    const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), STOP_WAIT_MS); })]);
+    const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), opts.stopWaitMs ?? STOP_WAIT_MS); })]);
     clearTimeout(t);
     if (!ended) {
       log('the instruction did not end in time; it runs again after the restart');

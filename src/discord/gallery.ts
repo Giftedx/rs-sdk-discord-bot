@@ -1,6 +1,6 @@
 // A thread with the frame (or the portrait) of each level milestone and each death. No pings, a cap per hour.
 import type { GameEvent } from '../events/diff';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { logLine, type LogThread, type LogThreadHost } from './adventure-log';
 import { isMilestone, MILESTONE_LEVELS } from './posts';
 import { errText, type Logger, type Timers } from './types';
@@ -11,7 +11,7 @@ const HOUR = 3_600_000;
 
 export interface GalleryOptions {
   host: LogThreadHost;
-  secrets: string[];
+  secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
   /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */

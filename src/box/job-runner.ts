@@ -307,11 +307,22 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const logErr = opts.log ?? console.error;
   let killChain: Promise<unknown> = Promise.resolve();
 
+  const chmodCacheTree = (dir: string): void => {
+    chmodSync(dir, 0o755);
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name);
+      if (ent.isDirectory()) chmodCacheTree(p);
+      else if (ent.isFile()) chmodSync(p, 0o644);
+    }
+  };
+
   const prewarm = async (): Promise<boolean> => {
+    warmedCacheDir = null;
     if (!existsSync(runnerPath)) return false;
     const cacheDir = opts.transpilerCacheDir ?? join(opts.scratchDir, '.transpiler-cache');
     try {
-      mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(cacheDir, { recursive: true, mode: 0o755 });
+      chmodSync(cacheDir, 0o755);
       const imports = [
         `import ${JSON.stringify(runnerPath.replace(/\\/g, '/'))};`,
         ...(protectionsPath && existsSync(protectionsPath) ? [`import ${JSON.stringify(protectionsPath.replace(/\\/g, '/'))};`] : []),
@@ -325,16 +336,12 @@ export function createJobRunner(opts: JobRunnerOptions) {
         env: { ...jobChildEnv({ account: opts.account, bootToken: opts.bootToken, proxyPort: opts.proxy.port, secrets: opts.secrets }), BUN_RUNTIME_TRANSPILER_CACHE_PATH: cacheDir },
       });
       const code = await p.exited;
-      if (code !== 0) return false;
-      if (opts.boxUser) {
-        chmodSync(cacheDir, 0o755);
-        for (const ent of readdirSync(cacheDir, { withFileTypes: true })) {
-          if (ent.isFile()) chmodSync(join(cacheDir, ent.name), 0o644);
-        }
-      }
+      if (code !== 0 || !existsSync(cacheDir)) return false;
+      chmodCacheTree(cacheDir);
       warmedCacheDir = cacheDir;
       return true;
     } catch {
+      warmedCacheDir = null;
       return false;
     }
   };
@@ -464,9 +471,12 @@ export function createJobRunner(opts: JobRunnerOptions) {
           secrets: opts.secrets,
           tmpDir: jobTmpDir,
         });
+        const activeCache = warmedCacheDir && existsSync(warmedCacheDir) ? warmedCacheDir : null;
         if (opts.boxUser) {
           env.PATH = '/usr/bin:/bin';
-          env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = warmedCacheDir ?? '0';
+          env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = activeCache ?? '0';
+        } else if (activeCache) {
+          env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = activeCache;
         }
         if (signal?.aborted) {
           return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };

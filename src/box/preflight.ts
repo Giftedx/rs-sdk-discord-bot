@@ -28,13 +28,19 @@ const BLOCKED_SDK_METHODS = [
 
 const SYNC_BOT_METHODS = new Set(['getEquipment', 'findEquippedItem']);
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'in', 'instanceof',
+  'new', 'await', 'yield', 'else', 'do', 'of', 'export', 'default',
+]);
+
 /**
- * Strips comments and optionally string/template contents so static pattern checks do not
- * trip on comments or unrelated string literals.
+ * Strips comments and optionally string/template contents (while respecting /regex/ literals
+ * including character classes) so static pattern checks do not trip on comments, regexes, or strings.
  */
 function stripCode(code: string, keepStrings = false): string {
   let out = '';
   let i = 0;
+  let canStartRegex = true;
   while (i < code.length) {
     const ch = code[i]!;
     const next = code[i + 1];
@@ -51,6 +57,43 @@ function stripCode(code: string, keepStrings = false): string {
       i += 2;
       out += ' ';
       continue;
+    }
+    // Regex literal when '/' starts an expression (not division)
+    if (ch === '/' && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < code.length) {
+        const c = code[j]!;
+        if (c === '\n' || c === '\r') break;
+        if (c === '\\' && j + 1 < code.length) {
+          j += 2;
+          continue;
+        }
+        if (c === '[') {
+          inClass = true;
+          j++;
+          continue;
+        }
+        if (c === ']' && inClass) {
+          inClass = false;
+          j++;
+          continue;
+        }
+        if (c === '/' && !inClass) {
+          j++;
+          while (j < code.length && /[a-z]/i.test(code[j]!)) j++;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        out += keepStrings ? code.slice(i, j) : '/(?:)/';
+        i = j;
+        canStartRegex = false;
+        continue;
+      }
     }
     // Single, double, or template string
     if (ch === "'" || ch === '"' || ch === '`') {
@@ -69,8 +112,48 @@ function stripCode(code: string, keepStrings = false): string {
         if (c === quote) break;
       }
       out += keepStrings ? lit : `${quote}${quote}`;
+      canStartRegex = false;
       continue;
     }
+    if (/\s/.test(ch)) {
+      out += ch;
+      i++;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      while (i < code.length && /[A-Za-z0-9_$]/.test(code[i]!)) i++;
+      const word = code.slice(start, i);
+      out += word;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      const start = i;
+      while (i < code.length && /[0-9a-zA-Z._]/.test(code[i]!)) i++;
+      out += code.slice(start, i);
+      canStartRegex = false;
+      continue;
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      out += ch + next;
+      i += 2;
+      canStartRegex = false;
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      out += ch;
+      i++;
+      canStartRegex = false;
+      continue;
+    }
+    if (ch === '.' && code[i + 1] === '.' && code[i + 2] === '.') {
+      out += '...';
+      i += 3;
+      canStartRegex = true;
+      continue;
+    }
+    canStartRegex = ch !== '.';
     out += ch;
     i++;
   }

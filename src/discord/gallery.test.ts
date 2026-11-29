@@ -116,4 +116,20 @@ describe('Gallery', () => {
     expect(results.filter(Boolean)).toHaveLength(6);
     expect(host.sent).toHaveLength(6);
   });
+
+  test('C9: dynamic SecretSource function redacts rotated secrets after construction', async () => {
+    const host = new Host();
+    let tok = 'initial-tok-1111';
+    const g = new Gallery({
+      host,
+      secrets: () => [tok],
+      timers: new FakeTimers(0),
+      log: () => {},
+      frame: async () => PNG,
+    });
+    tok = 'rotated-tok-9999';
+    expect(await g.onEvent({ kind: 'death', killer: 'mob rotated-tok-9999' })).toBe(true);
+    expect(host.sent[0]!.content).not.toContain('rotated-tok-9999');
+    expect(host.sent[0]!.content).toContain('<secret>');
+  });
 });

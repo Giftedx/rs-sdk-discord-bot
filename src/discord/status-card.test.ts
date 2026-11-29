@@ -330,4 +330,24 @@ describe('secrets and cuts on the card', () => {
     expect(m.buttons[1]!.url).toBe('https://discord.com/channels/1/2');
     expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk']);
   });
+
+  test('C9: dynamic SecretSource function redacts rotated secrets after construction', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    let tok = 'initial-tok-1111';
+    let step = 'running';
+    const card = new StatusCard({
+      channel: ch,
+      view: () => ({ ...view, step }),
+      secrets: () => [tok],
+      timers,
+      log: () => {},
+    });
+    await card.init();
+    tok = 'rotated-tok-9999';
+    step = 'failed with rotated-tok-9999';
+    await card.update();
+    expect(ch.edits.at(-1)!.msg.content).not.toContain('rotated-tok-9999');
+    expect(ch.edits.at(-1)!.msg.content).toContain('<secret>');
+  });
 });

@@ -1,7 +1,7 @@
 // One thread that gets one line per event. Lines are batched: at most one message per batch interval.
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
-import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
+import { DISCORD_MAX, redactSecrets, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { cardIsGone } from './status-card';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
@@ -37,7 +37,7 @@ export interface LogThreadHost {
 
 export interface AdventureLogOptions {
   host: LogThreadHost;
-  secrets: string[];
+  secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
   names?: string[];
   /** Strip embedded occurrences of names too. Defaults to true when names is non-empty. */
@@ -210,11 +210,11 @@ export class AdventureLog {
         size += l.length + (batch.length + head.length > 0 ? 1 : 0);
         batch.push(l);
       }
-      const text = [...head, ...batch].join('\n');
+      const text = redactSecrets([...head, ...batch].join('\n'), this.o.secrets);
       try {
         this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));
         if (append && this.thread.edit) {
-          const content = `${last!.content}\n${text}`;
+          const content = redactSecrets(`${last!.content}\n${text}`, this.o.secrets);
           try {
             await this.thread.edit(last!.id, content);
             this.last = { id: last!.id, content, at: last!.at };

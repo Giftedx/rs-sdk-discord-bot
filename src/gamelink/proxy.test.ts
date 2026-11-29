@@ -155,15 +155,19 @@ test('forwards an allowed action unchanged while a job runs', async () => {
   expect(gw.received[1]).toEqual({ type: 'sdk_action', actionId: 'a1', action: { type: 'walkTo', x: 3200, z: 3200 }, actionTimeoutMs: 1000 });
 });
 
-test('rebuildAction keeps type, action, valid actionId and clamped actionTimeoutMs only', () => {
+test('rebuildAction keeps type, action, valid actionId (including finite numbers) and clamped actionTimeoutMs only', () => {
   expect(rebuildAction({ type: 'sdk_action', username: 'other', actionId: 'act-1', action: { type: 'walkTo' }, actionTimeoutMs: 5, extra: { big: 1 } }))
     .toEqual({ type: 'sdk_action', actionId: 'act-1', action: { type: 'walkTo' }, actionTimeoutMs: 1_000 });
   expect(rebuildAction({ type: 'sdk_action', actionId: 'act-2', action: { type: 'walkTo' }, actionTimeoutMs: 120_000 }))
     .toEqual({ type: 'sdk_action', actionId: 'act-2', action: { type: 'walkTo' }, actionTimeoutMs: 60_000 });
   expect(rebuildAction({ type: 'sdk_action', actionId: 7, action: { type: 'say' }, actionTimeoutMs: 'bad' }, () => 'synth-1'))
-    .toEqual({ type: 'sdk_action', actionId: 'synth-1', action: { type: 'say' } });
-  expect(rebuildAction({ type: 'sdk_action', action: { type: 'say' }, actionTimeoutMs: Number.NaN }, () => 'synth-2'))
+    .toEqual({ type: 'sdk_action', actionId: '7', action: { type: 'say' } });
+  expect(rebuildAction({ type: 'sdk_action', actionId: Number.NaN, action: { type: 'say' } }, () => 'synth-2'))
     .toEqual({ type: 'sdk_action', actionId: 'synth-2', action: { type: 'say' } });
+  expect(rebuildAction({ type: 'sdk_action', actionId: '   ', action: { type: 'say' }, actionTimeoutMs: Number.NaN }, () => 'synth-3'))
+    .toEqual({ type: 'sdk_action', actionId: 'synth-3', action: { type: 'say' } });
+  expect(rebuildAction({ type: 'sdk_action', action: { type: 'say' }, actionTimeoutMs: Number.NaN }, () => 'synth-4'))
+    .toEqual({ type: 'sdk_action', actionId: 'synth-4', action: { type: 'say' } });
 });
 
 test('maps the gateway pre-emption text, so the box SDK keeps its reconnects', async () => {

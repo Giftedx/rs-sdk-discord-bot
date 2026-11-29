@@ -177,6 +177,13 @@ describe('wakeContextText', () => {
       goal: 'cook', queue: [], timers: [{ id: 7, due: Date.UTC(2026, 10, 27, 14, 30), note: 'check fish' }],
       tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false,
     })).toContain('Timers: #7 at 14:30 UTC (check fish).');
+    const reviewCtx = wakeContextText({
+      goal: 'cook', queue: ['secret queue instruction'], timers: [{ id: 7, due: Date.UTC(2026, 10, 27, 14, 30), note: 'check fish' }],
+      tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false, includeQueue: false,
+    });
+    expect(reviewCtx).not.toContain('Queue:');
+    expect(reviewCtx).not.toContain('secret queue instruction');
+    expect(reviewCtx).toContain('Timers: #7 at 14:30 UTC (check fish).');
   });
 });
 
