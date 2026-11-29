@@ -83,11 +83,9 @@ compare_sha "rs-server-backup" "$SBIN_DIR/rs-server-backup" "$APP_DIR/scripts/se
 compare_sha "rs-server-restore-test" "$SBIN_DIR/rs-server-restore-test" "$APP_DIR/scripts/server-restore-test.sh"
 compare_sha "apparmor" "$APPARMOR_FILE" "$APP_DIR/deploy/apparmor/rsbot-chrome-for-testing"
 
-declare -A checked_bins=()
 for f in "$SBIN_DIR"/rs-server-*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   name="${f##*/}"
-  checked_bins["$f"]=1
   check_root_bin "$name" "$f"
 done
 
@@ -104,13 +102,13 @@ if [ -x "$BUN_BIN" ] && [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
   fi
 fi
 
-mode=unknown
+mode='unknown'
 if [ -e "$SYSTEMD_DIR/rs-discord-bot.service" ] && [ -e "$SYSTEMD_DIR/rs-discord-bot-single.service" ]; then
   fail_msg "units: both split (rs-discord-bot.service) and single (rs-discord-bot-single.service) units are installed"
 elif [ -e "$SYSTEMD_DIR/rs-discord-bot.service" ]; then
-  mode=split
+  mode='split'
 elif [ -e "$SYSTEMD_DIR/rs-discord-bot-single.service" ]; then
-  mode=single
+  mode='single'
 else
   fail_msg "units: neither rs-discord-bot.service nor rs-discord-bot-single.service is installed in $SYSTEMD_DIR"
 fi
