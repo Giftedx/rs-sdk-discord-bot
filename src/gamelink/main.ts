@@ -1,7 +1,7 @@
 // The gamelink process: the game parts of every guild (browser, game tab, supervisor, proxy, frame
 // store, card tab) behind an authenticated Unix socket (service.ts). It holds the game passwords
 // and Chromium. It needs no Discord token and no API key. Start: bun src/gamelink/main.ts
-// (docs/running-the-bot.md, "Split mode"). On SIGTERM it logs every account out of the game.
+// (docs/deploy-server.md#split-mode). On SIGTERM it logs every account out of the game.
 // Operator signals: SIGHUP logs every tab out and in again; SIGUSR1 reconnects every proxy to the
 // gateway. A lock file beside the socket stops a second gamelink.
 import { existsSync, lstatSync, rmSync } from 'node:fs';

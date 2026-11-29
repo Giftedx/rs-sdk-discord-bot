@@ -10,14 +10,14 @@
 //   POST /guilds/:name/card           {"kind", "data"}: PNG of a drawn card
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
 import { browserCompanions, readTreesPss } from '../measure/proc';
 import { errText } from '../shared/runtime';
 import { createPidAlive } from './browser-profile';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GameLinkEvent, type GuildLink } from './link';
-import { createAuditLimiter } from './proxy';
+import { createAuditLimiter, sha256Digest, tokenDigestEquals } from './proxy';
 
 export interface HealthDeps {
   browserConnected?: () => boolean | null;
@@ -172,11 +172,9 @@ export function acquireLock(path: string, deps: LockDeps = defaultLockDeps()): (
   }
   throw new LockError(`the lock ${path} cannot be taken`);
 }
-const digest = (s: string) => createHash('sha256').update(s).digest();
-
 export function checkAuth(header: string | null, tokenDigest: Buffer): boolean {
   if (!header || !header.startsWith('Bearer ')) return false;
-  return timingSafeEqual(digest(header.slice(7)), tokenDigest);
+  return tokenDigestEquals(header.slice(7), tokenDigest);
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -492,7 +490,7 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
 
 export function serveGameLink(opts: ServiceOptions): ServiceHandle {
   const log = opts.log ?? (() => {});
-  const tokenDigest = digest(opts.token);
+  const tokenDigest = sha256Digest(opts.token);
   const health = opts.health ?? {};
   const nowFn = health.now ?? Date.now;
   const startedAtMs = health.startedAtMs ?? nowFn();

@@ -55,12 +55,13 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
     check(action, ctx) {
       if (typeof action !== 'object' || action === null) return deny('malformed');
       const {
-        type, message, componentId, interfaceId, ticks, radius, optionIndex, locId,
-        amount, value, tabIndex, prayerIndex, x, z, slot, sourceSlot, targetSlot,
+        type, message, targetName, componentId, interfaceId, ticks, radius, optionIndex, locId,
+        amount, value, tabIndex, prayerIndex, x, z, slot, itemSlot, sourceSlot, targetSlot,
         spellComponent, query,
       } = action as {
         type?: unknown;
         message?: unknown;
+        targetName?: unknown;
         componentId?: unknown;
         interfaceId?: unknown;
         ticks?: unknown;
@@ -74,6 +75,7 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
         x?: unknown;
         z?: unknown;
         slot?: unknown;
+        itemSlot?: unknown;
         sourceSlot?: unknown;
         targetSlot?: unknown;
         spellComponent?: unknown;
@@ -108,6 +110,7 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
         if (z !== undefined && !isFiniteInt(z)) return deny('malformed');
       }
       if (slot !== undefined && !isUint16(slot)) return deny('malformed');
+      if (itemSlot !== undefined && !isUint16(itemSlot)) return deny('malformed');
       if (sourceSlot !== undefined && !isUint16(sourceSlot)) return deny('malformed');
       if (targetSlot !== undefined && !isUint16(targetSlot)) return deny('malformed');
       if (SPELL_TYPES.has(type) && spellComponent !== undefined && !isUint16(spellComponent)) return deny('malformed');
@@ -119,6 +122,7 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
       const isChat = CHAT_TYPES.has(type);
       if (isChat) {
         if (typeof message !== 'string') return deny('malformed');
+        if (type === 'privateMessage' && typeof targetName !== 'string') return deny('malformed');
         if (message.trimStart().startsWith('::')) return deny('client_command');
         chatTimes = chatTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
         if (chatTimes.length >= limit) return deny('chat_rate');

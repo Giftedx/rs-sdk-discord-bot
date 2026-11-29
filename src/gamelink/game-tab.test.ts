@@ -450,12 +450,14 @@ describe('game tab', () => {
     });
 
     test('inGame() bounds hanging applyFramerateIfInGame() evaluate with evalDeadlineMs', async () => {
-      let evalCalls = 0;
+      let framerateAttempted = false;
       const { browser: b } = mockBrowser({
-        evaluate: async () => {
-          evalCalls++;
-          if (evalCalls === 1) return true; // inGame check passes
-          return new Promise(() => {}); // applyFramerate hangs
+        evaluate: async (fn: (...args: unknown[]) => unknown) => {
+          if (fn.toString().includes('setTargetedFramerate')) {
+            framerateAttempted = true;
+            return new Promise(() => {}); // applyFramerate hangs
+          }
+          return true; // inGame check passes
         },
       });
       const t = await openGameTab({
@@ -469,8 +471,31 @@ describe('game tab', () => {
       });
       const t0 = Date.now();
       expect(await t.inGame()).toBe(true);
-      expect(Date.now() - t0).toBeLessThan(300);
-      expect(evalCalls).toBe(2);
+      expect(Date.now() - t0).toBeLessThan(200);
+      expect(framerateAttempted).toBe(true);
+    });
+
+    test('selfCheck(), inGame(), loginMessage(), and keepAlive() honor evalDeadlineMs', async () => {
+      const { browser: b } = mockBrowser({
+        evaluate: () => new Promise(() => {}),
+      });
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+        evalDeadlineMs: 40,
+      });
+      const t0 = Date.now();
+      await Promise.all([
+        expect(t.selfCheck()).rejects.toThrow(/selfCheck timed out/),
+        expect(t.inGame()).rejects.toThrow(/inGame check timed out/),
+        expect(t.loginMessage()).resolves.toBeNull(),
+        expect(t.keepAlive()).rejects.toThrow(/keepAlive timed out/),
+      ]);
+      expect(Date.now() - t0).toBeLessThan(200);
     });
 
     test('reload() recreates a closed or crashed page and re-applies CDP + worker hooks', async () => {

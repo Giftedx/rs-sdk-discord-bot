@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import puppeteer, { type Browser, type LaunchOptions, type Page } from 'puppeteer';
 import { parseChromePath } from '../shared/config';
+import { errText } from '../shared/runtime';
 import { LOGOUT_COMPONENT } from './policy';
 
 export const CHROMIUM_ARGS: readonly string[] = [
@@ -122,7 +123,7 @@ export function browserLaunchOptions(
   try {
     executablePath = parseChromePath(opts.executablePath ?? deps.env.RS_CHROME_PATH);
   } catch (err) {
-    throw new ChromePathError(err instanceof Error ? err.message : String(err));
+    throw new ChromePathError(errText(err));
   }
   if (executablePath !== null && !deps.fileExists(executablePath)) {
     throw new ChromePathError(`The Chrome binary ${executablePath} (RS_CHROME_PATH) does not exist.`);
@@ -318,7 +319,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       const size = await withDeadline(page.evaluate(() => {
         const c = document.getElementById('canvas');
         return c instanceof HTMLCanvasElement ? { w: c.width, h: c.height } : null;
-      }), EVAL_DEADLINE_MS, 'selfCheck timed out');
+      }), evalDeadlineMs, 'selfCheck timed out');
       if (!size || size.w !== CANVAS_WIDTH || size.h !== CANVAS_HEIGHT) {
         throw new RigCheckError(
           `The canvas must be #canvas at ${CANVAS_WIDTH}x${CANVAS_HEIGHT}. Found: ${size ? `${size.w}x${size.h}` : 'none'}.`,
@@ -331,7 +332,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         // The map is loaded only at sceneState 2; ingame is true already while it loads (docs/design.md section 4).
         const gc = (window as unknown as { gameClient?: { ingame?: unknown; sceneState?: unknown } }).gameClient;
         return gc?.ingame === true && gc.sceneState === 2;
-      }), EVAL_DEADLINE_MS, 'inGame check timed out');
+      }), evalDeadlineMs, 'inGame check timed out');
       if (ready && !fpsApplied) await applyFramerateIfInGame();
       return ready;
     },
@@ -342,7 +343,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         if (!gc) return null;
         const part = (v: unknown) => (typeof v === 'string' ? v.slice(0, 200) : '');
         return `${part(gc.loginMes1)} ${part(gc.loginMes2)}`.trim();
-      }), EVAL_DEADLINE_MS, 'loginMessage timed out').catch(() => null);
+      }), evalDeadlineMs, 'loginMessage timed out').catch(() => null);
       return text ? text : null;
     },
 
@@ -356,7 +357,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       await withDeadline(page.evaluate(() => {
         const gc = (window as unknown as { gameClient?: { idleTimer?: unknown } }).gameClient;
         if (gc && typeof gc.idleTimer === 'number') gc.idleTimer = performance.now();
-      }), EVAL_DEADLINE_MS, 'keepAlive timed out');
+      }), evalDeadlineMs, 'keepAlive timed out');
     },
 
     async reload(reloadOpts) {

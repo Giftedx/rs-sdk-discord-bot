@@ -504,7 +504,13 @@ function maskedTextFrame(text: string): Buffer {
 
 test('a box that stops reading gets no more state, and the proxy does not buffer it', async () => {
   const lines: string[] = [];
-  const { gw, proxy } = await setup({ log: l => lines.push(l) });
+  let burstDrained = false;
+  const { gw, proxy } = await setup({
+    log: l => lines.push(l),
+    onState: s => {
+      if ((s as { drained?: unknown } | null)?.drained === true) burstDrained = true;
+    },
+  });
   const sock = netConnect(proxy.port, '127.0.0.1');
   cleanups.push(() => { sock.destroy(); });
   await new Promise<void>(r => sock.once('connect', () => r()));
@@ -519,6 +525,9 @@ test('a box that stops reading gets no more state, and the proxy does not buffer
     if (i % 20 === 0) await Bun.sleep(5);
   }
   await waitFor(() => lines.some(l => l.includes('dropping state')), 5000);
+  // Drain any burst sdk_state frames still in flight on gw -> proxy before connecting next.
+  gw.send({ type: 'sdk_state', state: { drained: true } });
+  await waitFor(() => burstDrained, 5000);
   expect(proxy.upstreamConnected()).toBe(true);
   // Replacing the stalled box resets droppingState so the new box does not inherit backpressure state.
   const next = await connectBox(proxy.port);
@@ -526,6 +535,44 @@ test('a box that stops reading gets no more state, and the proxy does not buffer
   await waitFor(() => next.msgs.length > 1);
   expect(next.msgs[1]).toEqual({ type: 'sdk_state', state: { fresh: true } });
   expect(lines.some(l => l.includes('state relay resumed'))).toBe(false);
+}, 15_000);
+
+test('resumes state relay and logs drain recovery once stalled box resumes reading', async () => {
+  const lines: string[] = [];
+  let burstDrained = false;
+  const { gw, proxy } = await setup({
+    log: l => lines.push(l),
+    onState: s => {
+      if ((s as { drained?: unknown } | null)?.drained === true) burstDrained = true;
+    },
+  });
+  const sock = netConnect(proxy.port, '127.0.0.1');
+  cleanups.push(() => { sock.destroy(); });
+  await new Promise<void>(r => sock.once('connect', () => r()));
+  sock.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+  await new Promise<void>(r => sock.once('data', () => r()));
+  sock.write(maskedTextFrame(JSON.stringify({ type: 'sdk_connect', username: 'abc123', password: 'tok' })));
+  await Bun.sleep(50);
+  sock.pause();
+  const big = 'x'.repeat(60_000);
+  for (let i = 0; i < 400 && !lines.some(l => l.includes('dropping state')); i++) {
+    gw.send({ type: 'sdk_state', state: { pad: big, i } });
+    if (i % 20 === 0) await Bun.sleep(5);
+  }
+  await waitFor(() => lines.some(l => l.includes('dropping state')), 5000);
+  gw.send({ type: 'sdk_state', state: { drained: true } });
+  await waitFor(() => burstDrained, 5000);
+
+  let drainedText = '';
+  sock.on('data', chunk => { drainedText += chunk.toString('utf8'); });
+  sock.resume();
+  for (let k = 0; k < 50 && !lines.some(l => l.includes('box buffer drained, state relay resumed')); k++) {
+    await Bun.sleep(20);
+    gw.send({ type: 'sdk_state', state: { recoveryProbe: k } });
+  }
+  expect(lines).toContain('gamelink proxy: box buffer drained, state relay resumed');
+  gw.send({ type: 'sdk_state', state: { afterResume: true } });
+  await waitFor(() => drainedText.includes('"afterResume":true'), 5000);
 }, 15_000);
 
 test('sendLimited drops state above the box buffer limit and still sends other messages', () => {
@@ -648,7 +695,7 @@ test('caps in-flight tracking at MAX_IN_FLIGHT by evicting oldest entries', asyn
   expect(proxy.actionsInFlight()).toBe(MAX_IN_FLIGHT);
 });
 
-test('synthesizes non-empty string actionIds for falsy actionIds (0 and "") so waitIdle clears cleanly', async () => {
+test('normalizes numeric actionId 0 to "0" and synthesizes non-empty string for "" so waitIdle clears cleanly', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);
   proxy.setJobActive(true);
@@ -657,11 +704,10 @@ test('synthesizes non-empty string actionIds for falsy actionIds (0 and "") so w
   await waitFor(() => gw.received.length >= 3);
   const id1 = gw.received[1].actionId;
   const id2 = gw.received[2].actionId;
-  expect(typeof id1).toBe('string');
+  expect(id1).toBe('0');
   expect(typeof id2).toBe('string');
-  expect(id1.length).toBeGreaterThan(0);
   expect(id2.length).toBeGreaterThan(0);
-  expect(id1).not.toBe(id2);
+  expect(id2).not.toBe(id1);
   await Bun.sleep(20);
   expect(proxy.actionsInFlight()).toBe(2);
   gw.send({ type: 'sdk_action_result', actionId: id1, result: { success: true, message: 'ok' } });

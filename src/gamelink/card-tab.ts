@@ -1,4 +1,5 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
+import { asBuffer } from '../shared/runtime';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { loadSkillSheets, SKILL_CELL, SKILL_CELLS, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
@@ -137,7 +138,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       lastViewport.set(activePage, { width, height: maxHeight });
     }
     const view = frame && kind === 'instruction_receipt'
-      ? `data:image/png;base64,${Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64')}`
+      ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
       : null;
     const content = await activePage.evaluate(
       (k, d, i, v) => (window as unknown as { renderCard(k: string, d: unknown, i: unknown, v: string | null): Promise<number> }).renderCard(k, d, i, v),
