@@ -117,16 +117,25 @@ export interface GeSeen { offers: GeOffer[] }
 
 export function bankSeen(s: InfoState): BankSeen | null {
   if (!s.bank?.isOpen) return null;
-  return { items: s.bank.items.filter(it => it.name && it.count > 0).map(item) };
+  return { items: s.bank.items.filter(it => hasVisible(it.name) && it.count > 0).map(item) };
 }
 
 export function geSeen(s: InfoState): GeSeen | null {
   if (!s.ge?.isOpen) return null;
   return {
-    offers: s.ge.offers.slice(0, 8).map(o => ({
-      id: o.item, name: o.name, side: o.side, quantity: Math.max(1, o.quantity), price: Math.max(0, o.price),
-      filled: Math.min(Math.max(0, o.filled), Math.max(1, o.quantity)), state: o.state,
-    })),
+    offers: s.ge.offers.filter(o => hasVisible(o.name)).slice(0, 8).map(o => {
+      const id = validId(o.item);
+      const quantity = clampInt(o.quantity, 1, 2_147_483_647, 1);
+      return {
+        ...(id !== undefined ? { id } : {}),
+        name: o.name,
+        side: o.side === 'sell' ? 'sell' : 'buy',
+        quantity,
+        price: clampInt(o.price, 0, 2_147_483_647, 0),
+        filled: clampInt(o.filled, 0, quantity, 0),
+        state: o.state === 'completed' || o.state === 'cancelled' ? o.state : 'open',
+      };
+    }),
   };
 }
 
@@ -172,17 +181,26 @@ export const SHOP_CARD_ITEMS = 40;
 export function shopSeen(s: InfoState): ShopSeen | null {
   if (!s.shop?.isOpen) return null;
   return {
-    title: s.shop.title || 'Shop',
-    items: s.shop.shopItems.filter(it => it.name).slice(0, SHOP_CARD_ITEMS).map(it => ({ id: it.id, name: it.name, count: Math.max(0, it.count), price: Math.max(0, it.buyPrice) })),
+    title: hasVisible(s.shop.title) ? s.shop.title : 'Shop',
+    items: s.shop.shopItems.filter(it => hasVisible(it.name)).slice(0, SHOP_CARD_ITEMS).map(it => {
+      const id = validId(it.id);
+      return {
+        ...(id !== undefined ? { id } : {}),
+        name: it.name,
+        count: clampInt(it.count, 0, 2_147_483_647, 0),
+        price: clampInt(it.buyPrice, 0, 2_147_483_647, 0),
+      };
+    }),
   };
 }
 
 export function tradeSeen(s: InfoState): TradeSeen | null {
   const t = s.trade;
-  if (!t?.isOpen || !t.partner) return null;
+  if (!t?.isOpen || !t.partner || !hasVisible(t.partner)) return null;
   return {
     partner: t.partner, screen: t.screen === 'confirm' ? 'confirm' : 'offer',
-    mine: t.myOffer.filter(it => it.name).slice(0, 28).map(item), theirs: t.theirOffer.filter(it => it.name).slice(0, 28).map(item),
+    mine: t.myOffer.filter(it => hasVisible(it.name)).slice(0, 28).map(item),
+    theirs: t.theirOffer.filter(it => hasVisible(it.name)).slice(0, 28).map(item),
     myAccepted: t.myAccepted, theirAccepted: t.partnerAccepted,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil, createAdmission, createDeathEnricher, createItemIdBook, createKeyedLock, createRateLimit, jobSignal, mentionsBot, receiptChanges, receiptEvent,
+  buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil, createAdmission, createDeathEnricher, createItemIdBook, createKeyedLock, createRateLimit, createShutdownLifecycle, jobSignal, mentionsBot, receiptChanges, receiptEvent,
   scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
 } from './helpers';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
@@ -383,6 +383,24 @@ describe('secrets and cuts', () => {
     expect(sanitizeForDiscord('abcdefghij', [], 5)).toBe('abcde');
   });
 
+  test('receiptEvent cleans secrets and account names before slicing across cut boundaries', () => {
+    const secret = 'sk-secret-boundary-token';
+    const account = 'hero42acct';
+    const clean = (t: string) => sanitizeDiscordText(t, [secret], [account], 'my character', undefined, true);
+    // Place the secret and account name straddling indices 200 and 300.
+    const instr = `${'a'.repeat(192)}${secret} trailing ${account}`;
+    const outcome = `${'b'.repeat(292)}${account} and ${secret}`;
+    const ev = receiptEvent(instr, outcome, clean);
+    expect(ev.kind).toBe('instruction_done');
+    if (ev.kind !== 'instruction_done') throw new Error('unexpected kind');
+    expect(ev.instruction.length).toBeLessThanOrEqual(200);
+    expect(ev.outcome.length).toBeLessThanOrEqual(300);
+    expect(ev.instruction).not.toContain('sk-secret');
+    expect(ev.instruction).not.toContain('hero42');
+    expect(ev.outcome).not.toContain('hero42');
+    expect(ev.outcome).not.toContain('sk-secret');
+  });
+
   test('receiptChanges and createDeathEnricher account for worn equipment', () => {
     const before = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
     const after = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
@@ -406,6 +424,73 @@ describe('gamelinkWaitReason', () => {
   test('keeps the message of other errors', () => {
     expect(gamelinkWaitReason(new Error('HTTP 503'), sock)).toBe('HTTP 503');
     expect(gamelinkWaitReason('odd', sock)).toBe('odd');
+  });
+});
+
+describe('createShutdownLifecycle', () => {
+  test('aborts startup signal and waits for startup cleanup before closing link and exiting', async () => {
+    const events: string[] = [];
+    const exits: number[] = [];
+    let releaseStartup!: () => void;
+    const startupCleaned = new Promise<void>(r => { releaseStartup = r; });
+
+    const lifecycle = createShutdownLifecycle({
+      capMs: 5_000,
+      cleanup: async () => {
+        events.push('cleanup:start');
+        if (link) { await link.close(); }
+        events.push('cleanup:end');
+      },
+      exit: code => { exits.push(code); events.push(`exit:${code}`); },
+    });
+
+    let link: { close: () => Promise<void> } | null = null;
+    const startPromise = (async () => {
+      const sig = lifecycle.startupSignal;
+      expect(sig.aborted).toBe(false);
+      await new Promise<void>(r => { sig.addEventListener('abort', () => r(), { once: true }); });
+      events.push('startup:aborted');
+      await startupCleaned;
+      events.push('startup:cleaned');
+      throw new Error('aborted');
+    })();
+    void lifecycle.trackStartup(startPromise, l => { link = l; }).catch(() => {});
+
+    const shutting = lifecycle.shutdown(0);
+    // Repeated shutdown call returns the same promise and preserves exit code 0.
+    expect(lifecycle.shutdown(1)).toBe(shutting);
+    expect(lifecycle.startupSignal.aborted).toBe(true);
+    await Promise.resolve();
+    expect(exits).toEqual([]);
+    expect(events).toEqual(['startup:aborted']);
+
+    releaseStartup();
+    await shutting;
+    expect(exits).toEqual([0]);
+    expect(events).toEqual(['startup:aborted', 'startup:cleaned', 'cleanup:start', 'cleanup:end', 'exit:0']);
+  });
+
+  test('closes link when startup resolves concurrently with shutdown', async () => {
+    const events: string[] = [];
+    const exits: number[] = [];
+    let link: { close: () => Promise<void> } | null = null;
+    let resolveStart!: (v: { close: () => Promise<void> }) => void;
+    const startPromise = new Promise<{ close: () => Promise<void> }>(r => { resolveStart = r; });
+
+    const lifecycle = createShutdownLifecycle({
+      capMs: 5_000,
+      cleanup: async () => {
+        await link?.close();
+      },
+      exit: code => { exits.push(code); events.push(`exit:${code}`); },
+    });
+
+    void lifecycle.trackStartup(startPromise, l => { link = l; });
+    const shutting = lifecycle.shutdown(0);
+    resolveStart({ close: async () => { events.push('link:closed'); } });
+    await shutting;
+    expect(exits).toEqual([0]);
+    expect(events).toEqual(['link:closed', 'exit:0']);
   });
 });
 
