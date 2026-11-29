@@ -15,7 +15,7 @@ const single = read('../../deploy/systemd/rs-discord-bot-single.service');
 const BOX_LIMITS = [
   'ProtectProc=invisible',
   'ProcSubset=pid',
-  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve -/run/dbus',
+  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus',
   'ProtectSystem=strict',
 ];
 // For a unit with User=, each of these sets NoNewPrivileges=yes (systemd.exec(5)), and then

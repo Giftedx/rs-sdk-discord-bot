@@ -52,8 +52,9 @@ PrivateTmp=yes
 ProtectProc=invisible
 ProcSubset=pid
 # The "-" prefix: no error when the path does not exist (e.g. a server without systemd-resolved).
-# Blocking /run/systemd/resolve and /run/dbus stops rsbox from bypassing RSBOX-EGRESS over Unix sockets.
-InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve -/run/dbus
+# Blocking the resolved Varlink sockets and /run/dbus stops rsbox from bypassing RSBOX-EGRESS over
+# Unix sockets while leaving /run/systemd/resolve/stub-resolv.conf readable for /etc/resolv.conf.
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus
 # All of the file system is read-only, except the paths below (and /dev, /proc, /sys).
 # /sys stays writable for the job cgroups of Delegate=yes. /run/sudo: sudo can keep its
 # time stamps there.
