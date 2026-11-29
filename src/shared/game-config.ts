@@ -144,7 +144,7 @@ export function parseGuildsFile(
   env: Record<string, string | undefined>,
   dataDir: string,
   defaultBoxUser: string | null,
-  requirePassword = true,
+  requirePassword: boolean | ((guildName: string) => boolean) = true,
 ): GuildConfig[] {
   let raw: unknown;
   try {
@@ -189,13 +189,14 @@ export function parseGuildsFile(
       gamelinkSocket = absPath(`${at}: gamelinkSocket`, e.gamelinkSocket);
     }
     let game: Config;
+    const needPassword = typeof requirePassword === 'function' ? requirePassword(name) : requirePassword;
     try {
       game = loadConfig({
         ...env,
         RS_ACCOUNT: typeof e.account === 'string' ? e.account : '',
         RS_PASSWORD: env[passwordEnv] ?? '',
         PROXY_PORT: String(basePort + i),
-      }, { requirePassword });
+      }, { requirePassword: needPassword });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new ConfigError(`${at}: ${msg.replace('RS_ACCOUNT', 'account').replace('RS_PASSWORD', 'the variable named by passwordEnv')}`);
@@ -224,17 +225,28 @@ export function loadGameConfig(
   env: Record<string, string | undefined>,
   rootDir: string,
   readFile: (path: string) => string = p => readFileSync(p, 'utf8'),
+  guildFilter?: string,
 ): GameConfig {
   const tokenFile = env.GAMELINK_TOKEN_FILE ?? '';
   if (tokenFile === '') throw new ConfigError('GAMELINK_TOKEN_FILE must be set');
+  const selectedGuild = (guildFilter ?? env.GAMELINK_GUILD)?.trim() || undefined;
   let guilds: { name: string; game: Config }[];
   if (env.GUILDS_FILE) {
     // The data directory and the box users are settings of the bot; gamelink does not use them.
-    guilds = parseGuildsFile(readGuildsFile(env, rootDir, readFile), env, rootDir, null).map(g => ({ name: g.name, game: g.game }));
+    const requirePassword = selectedGuild ? (name: string) => name === selectedGuild : true;
+    guilds = parseGuildsFile(readGuildsFile(env, rootDir, readFile), env, rootDir, null, requirePassword)
+      .map(g => ({ name: g.name, game: g.game }));
   } else {
     const game = loadConfig(env);
     checkDemo(game, env);
     guilds = [{ name: 'main', game }];
+  }
+  if (selectedGuild) {
+    const matched = guilds.filter(g => g.name === selectedGuild);
+    if (matched.length === 0) {
+      throw new ConfigError(`unknown GAMELINK_GUILD "${selectedGuild}" (configured: ${guilds.map(g => g.name).join(', ')})`);
+    }
+    guilds = matched;
   }
   return {
     guilds,

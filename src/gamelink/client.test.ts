@@ -406,4 +406,102 @@ describe('gamelink client', () => {
 
     await client.close();
   });
+
+  test('SSE onEvent fires only after triggerPoll() refreshes cached status and state (including pendingRefresh)', async () => {
+    const sock = makeSock();
+    let statusCalls = 0;
+    let tab: 'starting' | 'in_game' = 'starting';
+    let stateAt = 1;
+    let releaseStalePoll!: () => void;
+    const stalePollGate = new Promise<void>(r => { releaseStalePoll = r; });
+    let releaseRefreshState!: () => void;
+    const refreshStateGate = new Promise<void>(r => { releaseRefreshState = r; });
+    let sendSse!: (payload: Record<string, unknown>) => void;
+    const encoder = new TextEncoder();
+
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(': connected\n\n'));
+              sendSse = payload => {
+                try {
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                } catch {}
+              };
+            },
+          });
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+        }
+        if (path.endsWith('/status')) {
+          statusCalls++;
+          // Status call #3 is the periodic poll already in flight before the SSE event arrives.
+          if (statusCalls === 3) {
+            const staleTab = tab;
+            const staleStateAt = stateAt;
+            await stalePollGate;
+            return Response.json({
+              account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+              tab: staleTab, tabReason: null, actionsInFlight: 0,
+              proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+              inGame: staleTab === 'in_game', framesActive: false, frameAt: null, stateAt: staleStateAt,
+            });
+          }
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab, tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: tab === 'in_game', framesActive: false, frameAt: null, stateAt,
+          });
+        }
+        if (path.endsWith('/state')) {
+          if (stateAt === 2) await refreshStateGate;
+          return Response.json({ state: { seq: stateAt }, ageMs: 1 });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const snapshots: Array<{ guild: string; kind: string; tab: string; state: unknown }> = [];
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 25,
+      onEvent: (guild, kind) => {
+        const gl = client.guilds.get(guild)!;
+        snapshots.push({ guild, kind, tab: gl.tabStatus(), state: gl.state()?.state });
+      },
+    });
+    const g = client.guilds.get('main')!;
+    expect(g.tabStatus()).toBe('starting');
+    expect(g.state()?.state).toEqual({ seq: 1 });
+
+    // Wait until periodic poll #3 is blocked in flight with pre-event stale state, and SSE is connected.
+    for (let i = 0; i < 60 && (statusCalls < 3 || !sendSse); i++) await Bun.sleep(10);
+    expect(statusCalls).toBe(3);
+
+    // Server advances and emits SSE event while poll #3 is still in flight -> queues pendingRefresh.
+    tab = 'in_game';
+    stateAt = 2;
+    sendSse({ type: 'status', guild: 'main', at: 100 });
+    await Bun.sleep(20);
+    expect(snapshots).toHaveLength(0);
+
+    // Release stale poll #3: onEvent must still wait for the queued pendingRefresh poll to finish /state.
+    releaseStalePoll();
+    await Bun.sleep(20);
+    expect(snapshots).toHaveLength(0);
+
+    // Release /state for the queued pendingRefresh poll: onEvent sees updated tabStatus() and state().
+    releaseRefreshState();
+    for (let i = 0; i < 60 && snapshots.length < 1; i++) await Bun.sleep(10);
+    expect(snapshots).toEqual([
+      { guild: 'main', kind: 'status', tab: 'in_game', state: { seq: 2 } },
+    ]);
+
+    await client.close();
+  });
 });

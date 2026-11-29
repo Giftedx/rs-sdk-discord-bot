@@ -7,7 +7,7 @@
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadGameConfig, type GameConfig } from '../shared/game-config';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import type { ProfiledBrowser } from './browser-profile';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink, type LocalLinkOptions } from './link';
 import { sdNotify, startWatchdog, type WatchdogHandle } from './sd-notify';
@@ -46,16 +46,17 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
 
   let token = '';
   let cfg: GameConfig;
+  const env = deps.env ?? process.env;
+  const guildFilter = env.GAMELINK_GUILD?.trim();
   try {
     if (deps.loadConfig) {
       const loaded = deps.loadConfig();
       cfg = loaded.cfg;
       token = loaded.token;
     } else {
-      cfg = loadGameConfig(deps.env ?? process.env, ROOT);
+      cfg = loadGameConfig(env, ROOT, undefined, guildFilter);
       token = readTokenFile(cfg.tokenFile);
     }
-    const guildFilter = (deps.env ?? process.env).GAMELINK_GUILD?.trim();
     if (guildFilter) {
       const matched = cfg.guilds.filter(g => g.name === guildFilter);
       if (matched.length === 0) {
@@ -71,10 +72,9 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
 
   const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(s => s.length >= 4);
   const accounts = cfg.guilds.map(g => g.game.account.name);
-  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const log = (line: string) => {
-    let out = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
-    for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
+    const clean = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
+    const out = clean.split('<account>').map(part => redactSecrets(part, accounts, { replacement: '<account>' })).join('<account>');
     writeErr(out);
   };
 

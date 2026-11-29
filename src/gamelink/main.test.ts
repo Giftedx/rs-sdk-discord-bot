@@ -1,10 +1,19 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import type { GameConfig } from '../shared/game-config';
+import { ConfigError } from '../shared/config';
+import { loadGameConfig, type GameConfig } from '../shared/game-config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { LocalGameLink } from './link';
 import { runGamelinkMain } from './main';
 import { sdNotify, startWatchdog } from './sd-notify';
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 function makeCfg(): GameConfig {
   return {
@@ -230,5 +239,84 @@ describe('runGamelinkMain', () => {
     });
     expect(exits).toEqual([2]);
     expect(errs.some(e => e.includes('GAMELINK_GUILD') && e.includes('missing'))).toBe(true);
+  });
+
+  test('loadGameConfig with GAMELINK_GUILD=alt requires only alt password while validating all guilds', async () => {
+    const guildsJson = JSON.stringify([
+      { name: 'main', channelId: '123456789012345678', allowEveryone: true, account: 'mainacct', passwordEnv: 'PW_MAIN' },
+      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'altacct', passwordEnv: 'PW_ALT' },
+    ]);
+    const baseEnv = {
+      RS_SERVER_HOST: 'game.example.org',
+      GUILDS_FILE: '/etc/rs-discord-bot/guilds.json',
+      GAMELINK_TOKEN_FILE: '/etc/rs-gamelink/token',
+      GAMELINK_GUILD: 'alt',
+    };
+
+    const cfg = loadGameConfig({ ...baseEnv, PW_ALT: 'altsecret1' }, '/r', () => guildsJson);
+    expect(cfg.guilds.map(g => g.name)).toEqual(['alt']);
+    expect(cfg.guilds[0]!.game.account.name).toBe('altacct');
+    expect(cfg.guilds[0]!.game.account.password).toBe('altsecret1');
+    expect(cfg.guilds[0]!.game.proxyPort).toBe(7791);
+
+    expect(() => loadGameConfig(baseEnv, '/r', () => guildsJson)).toThrow(ConfigError);
+    expect(() => loadGameConfig({ ...baseEnv, GAMELINK_GUILD: 'missing' }, '/r', () => guildsJson)).toThrow(ConfigError);
+
+    const dupGuildsJson = JSON.stringify([
+      { name: 'main', channelId: '123456789012345678', allowEveryone: true, account: 'sameacct', passwordEnv: 'PW_MAIN' },
+      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'sameacct', passwordEnv: 'PW_ALT' },
+    ]);
+    expect(() => loadGameConfig({ ...baseEnv, PW_ALT: 'altsecret1' }, '/r', () => dupGuildsJson)).toThrow(ConfigError);
+
+    const dir = mkdtempSync(join(tmpdir(), 'gl-main-cfg-'));
+    tempDirs.push(dir);
+    const guildsPath = join(dir, 'guilds.json');
+    const tokenPath = join(dir, 'token');
+    writeFileSync(guildsPath, guildsJson);
+    writeFileSync(tokenPath, 't'.repeat(40));
+
+    let opened: string[] = [];
+    const exits: number[] = [];
+    await runGamelinkMain({
+      env: {
+        RS_SERVER_HOST: 'game.example.org',
+        GUILDS_FILE: guildsPath,
+        GAMELINK_TOKEN_FILE: tokenPath,
+        GAMELINK_SOCKET: join(dir, 'gl.sock'),
+        GAMELINK_GUILD: 'alt',
+        PW_ALT: 'altsecret1',
+      },
+      acquireLock: () => () => {},
+      openLink: async opts => {
+        opened = opts.guilds.map(g => g.name);
+        return { guilds: new Map(), close: async () => {} } as unknown as LocalGameLink;
+      },
+      serve: () => ({ stop: async () => {} }),
+      notify: () => true,
+      startWatchdog: () => ({ stop: () => {} }),
+      exit: code => { exits.push(code); },
+      writeErr: () => {},
+      registerSignals: () => () => {},
+    });
+    expect(exits).toEqual([]);
+    expect(opened).toEqual(['alt']);
+  });
+
+  test('log redacts account names and embedded variants without corrupting <account> placeholder', async () => {
+    const logs: string[] = [];
+    const cfg = makeCfg();
+    cfg.guilds[0]!.game.account.name = 'acco';
+    await runGamelinkMain({
+      loadConfig: () => ({ cfg, token: 't'.repeat(40) }),
+      acquireLock: () => { throw new Error('lock held for acco and acco_1'); },
+      exit: () => {},
+      writeErr: line => { logs.push(line); },
+      registerSignals: () => () => {},
+    });
+    const line = logs.find(l => l.includes('start refused:'));
+    expect(line).toBeDefined();
+    expect(line).toContain('<account> and <account>_1');
+    expect(line).not.toContain('<<');
+    expect(line).not.toContain('<account>unt');
   });
 });

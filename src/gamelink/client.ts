@@ -75,7 +75,7 @@ const bytesOf = async (res: Response): Promise<Uint8Array | null> => {
   return new Uint8Array(await res.arrayBuffer());
 };
 
-async function connectGuild(opts: ClientOptions, name: string, account: string, signal?: AbortSignal): Promise<{ link: GuildLink; refresh: () => void }> {
+async function connectGuild(opts: ClientOptions, name: string, account: string, signal?: AbortSignal): Promise<{ link: GuildLink; refresh: () => Promise<void> }> {
   if (signal?.aborted) throw new GameLinkError('aborted');
   const errText = (err: unknown) => gamelinkWaitReason(err, opts.socketPath);
   const req = requester(opts);
@@ -154,22 +154,38 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
   await poll(signal);
   let busy = false;
   let pendingRefresh = false;
-  const triggerPoll = () => {
-    if (closed) return;
-    if (busy) {
-      pendingRefresh = true;
-      return;
-    }
+  let queuedPoll: { promise: Promise<void>; resolve: () => void } | null = null;
+  const runPoll = (resolveQueued?: () => void): Promise<void> => {
     busy = true;
-    void poll().finally(() => {
+    return poll().finally(() => {
       busy = false;
+      resolveQueued?.();
       if (pendingRefresh && !closed) {
         pendingRefresh = false;
-        triggerPoll();
+        const next = queuedPoll;
+        queuedPoll = null;
+        void runPoll(next?.resolve);
+      } else if (queuedPoll) {
+        const next = queuedPoll;
+        queuedPoll = null;
+        next.resolve();
       }
     });
   };
-  const timer = setInterval(triggerPoll, pollMs);
+  const triggerPoll = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (busy) {
+      pendingRefresh = true;
+      if (!queuedPoll) {
+        let resolve!: () => void;
+        const promise = new Promise<void>(r => { resolve = r; });
+        queuedPoll = { promise, resolve };
+      }
+      return queuedPoll.promise;
+    }
+    return runPoll();
+  };
+  const timer = setInterval(() => void triggerPoll(), pollMs);
 
   const stale = () => Date.now() - statusAt > staleMs;
   const post = (path: string, body?: unknown, timeoutOverrideMs?: number, reqSig?: AbortSignal) =>
@@ -320,7 +336,7 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 
 function startSseLoop(
   opts: ClientOptions,
-  refreshes: ReadonlyMap<string, () => void>,
+  refreshes: ReadonlyMap<string, () => Promise<void>>,
   sseCtrl: AbortController,
 ): Promise<void> {
   const baseBackoffMs = opts.sseBackoffMs ?? 500;
@@ -359,8 +375,14 @@ function startSseLoop(
                 try {
                   const ev = JSON.parse(raw) as { guild?: unknown; type?: unknown };
                   if (typeof ev.guild === 'string' && typeof ev.type === 'string') {
-                    refreshes.get(ev.guild)?.();
-                    try { opts.onEvent?.(ev.guild, ev.type); } catch { /* ignore listener error */ }
+                    const guild = ev.guild;
+                    const type = ev.type;
+                    const refresh = refreshes.get(guild);
+                    const ready = refresh ? refresh().catch(() => {}) : Promise.resolve();
+                    void ready.then(() => {
+                      if (sseCtrl.signal.aborted) return;
+                      try { opts.onEvent?.(guild, type); } catch { /* ignore listener error */ }
+                    });
                   }
                 } catch { /* ignore malformed SSE payload */ }
               }
@@ -383,7 +405,7 @@ export async function connectGameLink(opts: ClientOptions, signal?: AbortSignal)
   const sig = signal ?? opts.signal;
   if (sig?.aborted) throw new GameLinkError('aborted');
   const guilds = new Map<string, GuildLink>();
-  const refreshes = new Map<string, () => void>();
+  const refreshes = new Map<string, () => Promise<void>>();
   try {
     for (const g of opts.guilds) {
       const conn = await connectGuild(opts, g.name, g.account, sig);
