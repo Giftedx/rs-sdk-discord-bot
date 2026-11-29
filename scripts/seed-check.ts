@@ -18,11 +18,15 @@ import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helper
 
 const log = (line: string) => console.error(`[seed-check] ${line}`);
 const config = loadModeConfig('local');
+const seedMs = Number(process.env.SEED_CHECK_MS ?? 60_000);
+if (!Number.isFinite(seedMs) || seedMs < 1_000) {
+  console.error(`seed-check: invalid SEED_CHECK_MS (${process.env.SEED_CHECK_MS}); must be >= 1000`);
+  process.exit(2);
+}
 const bootToken = newBootToken();
 const dataDir = mkdtempSync(join(tmpdir(), 'seed-check-'));
 chmodSync(dataDir, 0o711);
 mkdirSync(RAW, { recursive: true });
-const seedMs = Number(process.env.SEED_CHECK_MS ?? 60_000);
 const only = (process.env.SEED_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);
 // skip-tutorial first: the other scripts need a player off the tutorial island.
 const ORDER = ['skip-tutorial', 'walk-to', 'bank-deposit-all'];
@@ -72,7 +76,7 @@ try {
     const r = await runner.run(body, seedMs + 150_000);
     const line = { script: seed.name, exitCode: r.exitCode, timedOut: r.timedOut, seconds: Math.round(r.durationMs / 1000), result: resultLine(r.output) };
     writeFileSync(join(RAW, `seed-check-${seed.name}.txt`), r.output);
-    if (r.exitCode !== 0) {
+    if (r.exitCode !== 0 || r.timedOut || r.output.includes('── Error ──')) {
       failed++;
       log(`${seed.name} output tail:\n${r.output.slice(-1500)}`);
     }

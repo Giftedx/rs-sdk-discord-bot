@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { bestFood, fleeTarget, startProtections, type ProtectionSdk } from './protections';
+import { bestFood, fleeTarget, startProtections, type ProtectionSdk, type Protections } from './protections';
 
 const item = (slot: number, name: string, eat = true) => ({
   slot, id: slot, name, count: 1, optionsWithIndex: eat ? [{ text: 'Eat', opIndex: 1 }] : [{ text: 'Use', opIndex: 1 }],
@@ -36,10 +36,15 @@ function rig(state: ReturnType<typeof player>, inventory: ReturnType<typeof item
 }
 
 describe('protections', () => {
-  test('bestFood picks the food that heals the most and skips items without Eat', () => {
+  test('bestFood picks the food that heals the most, allows Drink for FOOD_HEAL items, and skips other Drink items', () => {
     expect(bestFood([item(0, 'Shrimps'), item(1, 'Lobster'), item(2, 'Bones', false)])?.name).toBe('Lobster');
     expect(bestFood([item(0, 'Bones', false)])).toBeNull();
     expect(bestFood([item(0, 'Strange fruit'), item(1, 'Shrimps')])?.name).toBe('Shrimps');
+    const drinkItem = (slot: number, name: string) => ({
+      slot, id: slot + 100, name, count: 1, optionsWithIndex: [{ text: 'Drink', opIndex: 1 }],
+    });
+    expect(bestFood([drinkItem(0, 'Strength potion(4)'), drinkItem(1, 'Jug of wine')])?.name).toBe('Jug of wine');
+    expect(bestFood([drinkItem(0, 'Beer')])).toBeNull();
   });
 
   test('fleeTarget walks away from the attacker', () => {
@@ -119,5 +124,139 @@ describe('protections', () => {
     await p.tick();
     expect(walks.length).toBe(1);
     expect(p.status().flees).toBe(1);
+  });
+
+  test('detects ranged/magic attacker via lastDamageTick within 8 ticks and widens fallback search to distance <= 10', async () => {
+    const wizard = { kind: 'npc', index: 9, name: 'Dark wizard', x: 3192, z: 3200, distance: 8, inCombat: true };
+    const st = {
+      tick: 100,
+      player: { ...player(2, 10), combat: { inCombat: false, targetIndex: -1, targetType: 'none' as const, lastDamageTick: 92 } },
+    };
+    const walks: [number, number][] = [];
+    const logs: string[] = [];
+    const sdk = {
+      getState: () => st,
+      getInventory: () => [],
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [wizard],
+      sendWalk: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, {
+      log: l => logs.push(l), setTimer: () => 1, clearTimer: () => {},
+    });
+    await p.tick();
+    expect(walks).toEqual([[3210, 3200]]);
+    expect(logs.some(l => l.includes('Dark wizard'))).toBe(true);
+
+    // Older than 8 ticks: does not flee when not inCombat.
+    st.tick = 101;
+    const walksOld: [number, number][] = [];
+    const p2 = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, {
+      ...sdk, sendWalk: async (x: number, z: number) => { walksOld.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk, {
+      log: () => {}, setTimer: () => 1, clearTimer: () => {},
+    });
+    await p2.tick();
+    expect(walksOld).toEqual([]);
+  });
+
+  test('re-checks enabled after eatFood and puts failed food on 5s cooldown, resetting noFoodShown when food reappears', async () => {
+    const inv = [item(0, 'Lobster'), item(1, 'Shrimps')];
+    const logs: string[] = [];
+    const eaten: string[] = [];
+    const walks: [number, number][] = [];
+    let t = 0;
+    const st = player(3, 10);
+    const sdk = {
+      getState: () => ({ tick: 10, player: st }),
+      getInventory: () => inv,
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => {
+        const it = f as { name: string };
+        eaten.push(it.name);
+        if (it.name === 'Lobster') return { success: false, hpGained: 0, message: 'busy' };
+        return { success: true, hpGained: 3, message: '' };
+      },
+    }, sdk, { log: l => logs.push(l), now: () => t, setTimer: () => 1, clearTimer: () => {} });
+
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+    expect(logs.at(-1)).toContain('failed to eat Lobster (busy)');
+    await p.tick();
+    expect(eaten).toEqual(['Lobster', 'Shrimps']);
+    expect(p.status().eats).toBe(1);
+    t += 5_001;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster', 'Shrimps', 'Lobster']);
+
+    // noFoodShown resets when food reappears.
+    const saved = inv.splice(0, inv.length);
+    st.hp = 2;
+    await p.tick();
+    expect(logs.filter(l => l.includes('and no food')).length).toBe(1);
+    inv.push(saved[1]!); // Shrimps reappear
+    await p.tick();
+    inv.splice(0, inv.length);
+    await p.tick();
+    expect(logs.filter(l => l.includes('and no food')).length).toBe(2);
+
+    // Calling off() while eatFood is awaiting skips eat counting and fleeing.
+    inv.push(item(0, 'Shrimps'));
+    const walksBefore = walks.length;
+    let offDuringEat!: Protections;
+    const pOff = startProtections({
+      eatFood: async () => { offDuringEat.off(); return { success: false, hpGained: 0, message: 'cancelled' }; },
+    }, sdk, { log: () => {}, setTimer: () => 1, clearTimer: () => {} });
+    offDuringEat = pOff;
+    await pOff.tick();
+    expect(pOff.status().eats).toBe(0);
+    expect(walks.length).toBe(walksBefore); // did not flee after off()
+  });
+
+  test('tries rotated fallback flee angles when primary fails and only sets lastFleeAt after a successful walk', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+    const attempts: [number, number][] = [];
+    let allowThird = false;
+    let t = 0;
+    const sdk = {
+      getState: () => ({ tick: 10, player: player(2, 10) }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async (x: number, z: number) => {
+        attempts.push([x, z]);
+        if (allowThird && attempts.length >= 3) return { success: true };
+        return { success: false, message: 'blocked' };
+      },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, {
+      log: () => {}, now: () => t, setTimer: () => 1, clearTimer: () => {},
+    });
+
+    // All walks fail: tries primary + 4 rotated angles (5 total), flees stays 0, lastFleeAt not set.
+    await p.tick();
+    expect(attempts).toEqual([
+      [3210, 3200],
+      [3204, 3204],
+      [3204, 3196],
+      [3200, 3206],
+      [3200, 3194],
+    ]);
+    expect(p.status().flees).toBe(0);
+
+    // Since lastFleeAt wasn't set, next tick at same timestamp retries immediately.
+    attempts.length = 0;
+    allowThird = true;
+    await p.tick();
+    expect(attempts.length).toBe(3);
+    expect(p.status().flees).toBe(1);
+    // Now on cooldown.
+    attempts.length = 0;
+    await p.tick();
+    expect(attempts.length).toBe(0);
   });
 });

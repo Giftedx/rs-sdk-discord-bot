@@ -59,6 +59,26 @@ let browser: Browser | null = null;
 let tab: GameTab | null = null;
 let exitCode = 1;
 let prov: Provenance | null = null;
+let cleanupPromise: Promise<void> | null = null;
+
+function cleanup(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    await tab?.close().catch(() => {});
+    if (browser) {
+      const proc = browser.process();
+      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
+      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    }
+  })();
+  return cleanupPromise;
+}
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    log(`${sig}: stopping`);
+    void cleanup().finally(() => process.exit(130));
+  });
+}
 
 const botPath = new URL(config.botPageUrl).pathname;
 
@@ -234,12 +254,7 @@ try {
   log(`failed: ${error instanceof Error ? redact(error.message) : 'unknown error'}`);
   exitCode = 1;
 } finally {
-  await tab?.close().catch(() => {});
-  if (browser) {
-    const proc = browser.process();
-    await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
-    if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-  }
+  await cleanup();
   log(`console lines: ${consolePath}`);
 }
 process.exit(exitCode);

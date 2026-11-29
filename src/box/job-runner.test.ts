@@ -31,6 +31,13 @@ describe('job runner helpers', () => {
     expect(src).toContain('finally { protections.stop(); }');
   });
 
+  test('wrapJobCode rejects brace-escapes with an Error', () => {
+    expect(() => wrapJobCode('return 1; }', '/r/runner.ts', 1_000)).toThrow();
+    expect(() => wrapJobCode('return 1; } finally {', '/r/runner.ts', 1_000, '/r/prot.ts')).toThrow();
+    expect(() => wrapJobCode('}\nconsole.log(1);\n{', '/r/runner.ts', 1_000, '/r/prot.ts')).toThrow();
+    expect(() => wrapJobCode('}); console.log(1); ({', '/r/runner.ts', 1_000, '/r/prot.ts')).toThrow();
+  });
+
   test('the job environment holds the boot token and no secret', () => {
     const env = jobChildEnv({ account: 'abc', bootToken: 'tok', proxyPort: 7790, secrets: ['gamepass123'] });
     expect(env.PASSWORD).toBe('tok');
@@ -55,7 +62,7 @@ describe('job runner helpers', () => {
     const cmd = jobCommand({ boxUser: 'rsbox', cgroupProcsPath: cgPath }, '/j.ts');
     expect(cmd.slice(0, 5)).toEqual([
       '/bin/sh', '-c',
-      'cg="$1"; shift; echo $$ > "$cg" 2>/dev/null || echo "[job-runner] warning: cannot enter job cgroup $cg" >&2; exec "$@"',
+      'cg="$1"; shift; echo $$ > "$cg" || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
       'rs-job-cg', cgPath,
     ]);
     expect(cmd.slice(5, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox']);
@@ -67,12 +74,16 @@ describe('job runner helpers', () => {
     expect(tail('x'.repeat(10), 4)).toContain('6 characters cut');
   });
 
-  test('stripRunnerWarnings logs cgroup warning and omits it from AI stderr', () => {
+  test('stripRunnerWarnings logs cgroup warning/error and omits it from AI stderr', () => {
     const logged: string[] = [];
     const out = stripRunnerWarnings('[job-runner] warning: cannot enter job cgroup /sys/fs/cgroup/jobs/cgroup.procs\nreal error\n', l => logged.push(l));
     expect(logged).toEqual(['[job-runner] warning: cannot enter job cgroup /sys/fs/cgroup/jobs/cgroup.procs']);
     expect(out).toBe('real error\n');
     expect(stripRunnerWarnings('[job-runner] warning: cannot enter job cgroup /x\n', l => logged.push(l)).trim()).toBe('');
+    const errLogs: string[] = [];
+    const errOut = stripRunnerWarnings('[job-runner] error: cannot enter job cgroup /cg/jobs/cgroup.procs\nboom\n', l => errLogs.push(l), { cgroupPath: '/cg/jobs/cgroup.procs' });
+    expect(errLogs).toEqual(['[job-runner] error: cannot enter job cgroup /cg/jobs/cgroup.procs']);
+    expect(errOut).toBe('boom\n');
   });
 });
 
@@ -143,6 +154,42 @@ describe('job runner', () => {
     expect(SHUTDOWN_GRACE_MS).toBeLessThan(1_000);
     expect(r.durationMs).toBeLessThan(2_800);
     expect(runner.isRunning()).toBe(false);
+  });
+
+  test('clears job flag even if setJobActive(true) rejects, clears idempotently on abort, and redacts snapshotted bootToken', async () => {
+    const root = fakeRoot();
+    const flags: boolean[] = [];
+    const failingRunner = createJobRunner({
+      rootDir: root, scratchDir: join(root, 'scratch1'), account: 'abc', bootToken: 'boot-token-1234',
+      secrets: [],
+      proxy: {
+        port: 1,
+        setJobActive: async a => {
+          flags.push(a);
+          if (a) throw new Error('proxy down');
+        },
+      },
+    });
+    await expect(failingRunner.run('return 1;', 10_000)).rejects.toThrow('proxy down');
+    expect(flags).toEqual([true, false]);
+    expect(failingRunner.isRunning()).toBe(false);
+
+    const abortFlags: boolean[] = [];
+    const opts = {
+      rootDir: root, scratchDir: join(root, 'scratch2'), account: 'abc', bootToken: 'initial-boot-token',
+      secrets: [], proxy: { port: 1, setJobActive: (a: boolean) => { abortFlags.push(a); } },
+    };
+    const runner = createJobRunner(opts);
+    const ac = new AbortController();
+    setTimeout(() => {
+      opts.bootToken = 'mutated-boot-token';
+      ac.abort();
+    }, 200);
+    const r = await runner.run('console.log("mutated-boot-token"); await new Promise(r => setTimeout(r, 30_000));', 60_000, ac.signal);
+    expect(r.aborted).toBe(true);
+    expect(abortFlags).toEqual([true, false]);
+    expect(r.output).not.toContain('initial-boot-token');
+    expect(r.output).not.toContain('mutated-boot-token');
   });
 });
 

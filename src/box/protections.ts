@@ -11,7 +11,7 @@ export interface ProtectionBot {
 }
 
 export interface ProtectionSdk {
-  getState(): { player: PlayerState | null } | null;
+  getState(): { tick?: number; player: PlayerState | null } | null;
   getInventory(): InventoryItem[];
   getNearbyNpc(index: number): NearbyNpc | null;
   getNearbyNpcs(): NearbyNpc[];
@@ -53,13 +53,23 @@ export const FOOD_HEAL: Record<string, number> = {
   'cooked karambwan': 18, 'plain omelette': 3, potato: 1, onion: 1, cabbage: 1,
 };
 
-const canEat = (item: InventoryItem) => item.optionsWithIndex.some(o => /^eat$/i.test(o.text));
+const FOOD_FAIL_COOLDOWN_MS = 5_000;
+const RECENT_DAMAGE_TICKS = 8;
+const FALLBACK_FLEE_ANGLES = [Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
+const FALLBACK_FLEE_TILES = 6;
 
-export function bestFood(items: InventoryItem[]): InventoryItem | null {
+const canConsume = (item: InventoryItem): boolean => {
+  if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;
+  const key = item.name.toLowerCase();
+  return Object.hasOwn(FOOD_HEAL, key) && item.optionsWithIndex.some(o => /^drink$/i.test(o.text));
+};
+
+export function bestFood(items: InventoryItem[], excludeIds?: ReadonlySet<number>): InventoryItem | null {
   let best: InventoryItem | null = null;
   let bestHeal = -1;
   for (const item of items) {
-    if (!canEat(item)) continue;
+    if (excludeIds?.has(item.id)) continue;
+    if (!canConsume(item)) continue;
     const key = item.name.toLowerCase();
     const heal = Object.hasOwn(FOOD_HEAL, key) ? FOOD_HEAL[key]! : 1;
     if (heal > bestHeal) { best = item; bestHeal = heal; }
@@ -67,23 +77,59 @@ export function bestFood(items: InventoryItem[]): InventoryItem | null {
   return best;
 }
 
-// The NPC that fights the player: our own target, else the nearest NPC in combat next to us.
-export function findAttacker(player: PlayerState, sdk: Pick<ProtectionSdk, 'getNearbyNpc' | 'getNearbyNpcs'>): NearbyNpc | null {
+export function isRecentlyDamaged(player: PlayerState, currentTick?: number): boolean {
+  const last = player.combat?.lastDamageTick;
+  if (typeof currentTick !== 'number' || typeof last !== 'number' || last < 0) return false;
+  const age = currentTick - last;
+  return age >= 0 && age <= RECENT_DAMAGE_TICKS;
+}
+
+// The NPC that fights the player: our own target, else the nearest NPC in combat (wider range if recently hit).
+export function findAttacker(
+  player: PlayerState,
+  sdk: Pick<ProtectionSdk, 'getNearbyNpc' | 'getNearbyNpcs'>,
+  currentTick?: number,
+): NearbyNpc | null {
   if (player.combat?.targetType === 'npc' && player.combat.targetIndex >= 0) {
     const npc = sdk.getNearbyNpc(player.combat.targetIndex);
     if (npc) return npc;
   }
-  const close = sdk.getNearbyNpcs().filter(n => n.inCombat && n.distance <= 2).sort((a, b) => a.distance - b.distance);
+  const maxDist = isRecentlyDamaged(player, currentTick) ? 10 : 2;
+  const close = sdk.getNearbyNpcs().filter(n => n.inCombat && n.distance <= maxDist).sort((a, b) => a.distance - b.distance);
   return close[0] ?? null;
 }
 
-// A tile `tiles` away from the attacker, on the line from the attacker through the player.
-export function fleeTarget(player: { worldX: number; worldZ: number }, attacker: { x: number; z: number } | null, tiles: number): { x: number; z: number } {
+function fleeUnitVector(player: { worldX: number; worldZ: number }, attacker: { x: number; z: number } | null): { ux: number; uz: number } {
   let dx = attacker ? player.worldX - attacker.x : 1;
   let dz = attacker ? player.worldZ - attacker.z : 0;
   if (dx === 0 && dz === 0) dx = 1;
   const len = Math.hypot(dx, dz);
-  return { x: Math.round(player.worldX + (dx / len) * tiles), z: Math.round(player.worldZ + (dz / len) * tiles) };
+  return { ux: dx / len, uz: dz / len };
+}
+
+// A tile `tiles` away from the attacker, on the line from the attacker through the player.
+export function fleeTarget(player: { worldX: number; worldZ: number }, attacker: { x: number; z: number } | null, tiles: number): { x: number; z: number } {
+  const { ux, uz } = fleeUnitVector(player, attacker);
+  return { x: Math.round(player.worldX + ux * tiles), z: Math.round(player.worldZ + uz * tiles) };
+}
+
+function fleeCandidates(player: { worldX: number; worldZ: number }, attacker: { x: number; z: number } | null, tiles: number): { x: number; z: number }[] {
+  const primary = fleeTarget(player, attacker, tiles);
+  const { ux, uz } = fleeUnitVector(player, attacker);
+  const out = [primary];
+  const seen = new Set([`${primary.x},${primary.z}`]);
+  for (const angle of FALLBACK_FLEE_ANGLES) {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const x = Math.round(player.worldX + (ux * c - uz * s) * FALLBACK_FLEE_TILES);
+    const z = Math.round(player.worldZ + (ux * s + uz * c) * FALLBACK_FLEE_TILES);
+    const key = `${x},${z}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ x, z });
+    }
+  }
+  return out;
 }
 
 export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: ProtectionOptions = {}): Protections {
@@ -104,36 +150,63 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
   let flees = 0;
   let lastFleeAt = -Infinity;
   let noFoodShown = false;
+  const failedFoodUntil = new Map<number, number>();
+
+  const activeFailedIds = (t: number): Set<number> => {
+    for (const [id, until] of failedFoodUntil) {
+      if (until <= t) failedFoodUntil.delete(id);
+    }
+    return new Set(failedFoodUntil.keys());
+  };
 
   const tick = async () => {
     if (!enabled || busy) return;
     busy = true;
     try {
-      const player = sdk.getState()?.player;
+      const state = sdk.getState();
+      const player = state?.player;
       if (!player || player.isDead || !(player.maxHp > 0)) return;
+      const excluded = activeFailedIds(now());
       const pct = player.hp / player.maxHp;
-      if (pct > eatAt) return;
-      const food = bestFood(sdk.getInventory());
+      if (pct > eatAt) {
+        if (bestFood(sdk.getInventory(), excluded)) noFoodShown = false;
+        return;
+      }
+      const food = bestFood(sdk.getInventory(), excluded);
       if (food) {
+        noFoodShown = false;
         const r = await bot.eatFood(food);
-        if (r.success) eats++;
-        log(`[protections] HP ${player.hp}/${player.maxHp}: ate ${food.name} (${r.success ? `+${r.hpGained}` : r.message})`);
-        if (r.success || pct > fleeAt) return;
+        if (!enabled) return;
+        if (r.success) {
+          eats++;
+          log(`[protections] HP ${player.hp}/${player.maxHp}: ate ${food.name} (+${r.hpGained})`);
+          return;
+        }
+        failedFoodUntil.set(food.id, now() + FOOD_FAIL_COOLDOWN_MS);
+        log(`[protections] HP ${player.hp}/${player.maxHp}: failed to eat ${food.name} (${r.message})`);
+        if (pct > fleeAt) return;
       }
       if (pct > fleeAt) return;
       if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
       if (now() - lastFleeAt < fleeEveryMs) return;
-      const attacker = findAttacker(player, sdk);
-      if (!attacker && !player.combat?.inCombat) return;
-      lastFleeAt = now();
-      const to = fleeTarget(player, attacker, fleeTiles);
-      const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
-      if (walkRes && typeof walkRes === 'object' && 'success' in walkRes && !walkRes.success) {
-        log(`[protections] HP ${player.hp}/${player.maxHp}: flee failed (${walkRes.message ?? 'walk rejected'})`);
+      const recentlyDamaged = isRecentlyDamaged(player, state?.tick);
+      const attacker = findAttacker(player, sdk, state?.tick);
+      if (!attacker && !player.combat?.inCombat && !recentlyDamaged) return;
+      let lastFailMsg = 'walk rejected';
+      for (const to of fleeCandidates(player, attacker, fleeTiles)) {
+        if (!enabled) return;
+        const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
+        if (!enabled) return;
+        if (walkRes && typeof walkRes === 'object' && 'success' in walkRes && !walkRes.success) {
+          lastFailMsg = walkRes.message ?? 'walk rejected';
+          continue;
+        }
+        lastFleeAt = now();
+        flees++;
+        log(`[protections] HP ${player.hp}/${player.maxHp}: ran from ${attacker?.name ?? 'combat'} to (${to.x}, ${to.z})`);
         return;
       }
-      flees++;
-      log(`[protections] HP ${player.hp}/${player.maxHp}: ran from ${attacker?.name ?? 'combat'} to (${to.x}, ${to.z})`);
+      log(`[protections] HP ${player.hp}/${player.maxHp}: flee failed (${lastFailMsg})`);
     } catch (err) {
       if (!errorShown) {
         errorShown = true;

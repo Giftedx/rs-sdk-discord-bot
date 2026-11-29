@@ -39,30 +39,32 @@ const tryRead = (path: string) => `try { return 'READ ' + require('node:fs').rea
 const checks: Record<string, boolean> = {};
 const outputs: Record<string, string> = {};
 
-const who = await runner.run(`return require('node:os').userInfo().username + ' ' + process.env.PASSWORD + ' ' + (process.env.RS_PASSWORD ?? 'none');`, 30_000);
-outputs.who = who.output.trim();
-checks.runsAsBoxUser = who.output.includes(`RESULT "${boxUser} <secret> none"`) || who.output.includes(`RESULT "${boxUser} `);
-checks.noGamePasswordInEnv = who.output.includes(' none"');
+try {
+  const who = await runner.run(`return require('node:os').userInfo().username + ' ' + process.env.PASSWORD + ' ' + (process.env.RS_PASSWORD ?? 'none');`, 30_000);
+  outputs.who = who.output.trim();
+  checks.runsAsBoxUser = who.output.includes(`RESULT "${boxUser} <secret> none"`);
+  checks.noGamePasswordInEnv = who.output.includes(' none"');
 
-if (secretFile) {
-  const s = await runner.run(tryRead(secretFile), 30_000);
-  outputs.secretFile = s.output.trim();
-  checks.cannotReadSecretFile = s.output.includes('DENIED');
+  if (secretFile) {
+    const s = await runner.run(tryRead(secretFile), 30_000);
+    outputs.secretFile = s.output.trim();
+    checks.cannotReadSecretFile = s.output.includes('DENIED');
+  }
+  const env = await runner.run(tryRead(`/proc/${process.pid}/environ`), 30_000);
+  outputs.botEnviron = env.output.trim();
+  checks.cannotReadBotEnviron = env.output.includes('DENIED');
+  const code = await runner.run(tryRead(join(ROOT, 'package.json')), 30_000);
+  outputs.code = code.output.trim();
+  checks.canReadCode = code.output.includes('READ ');
+
+  // A job that leaves a process behind. After the job, no process of the box user may stay.
+  await runner.run(`Bun.spawn(['sleep', '120'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref(); return 'left a sleeper';`, 30_000);
+  const ps = Bun.spawnSync(['pgrep', '-u', boxUser]);
+  checks.noProcessAfterJob = ps.exitCode === 1;
+  outputs.pgrep = new TextDecoder().decode(ps.stdout).trim();
+  checks.flagOnlyDuringJobs = flags.length > 0 && flags.every((f, i) => f === (i % 2 === 0));
+} finally {
+  rmSync(fakeRoot, { recursive: true, force: true });
 }
-const env = await runner.run(tryRead(`/proc/${process.pid}/environ`), 30_000);
-outputs.botEnviron = env.output.trim();
-checks.cannotReadBotEnviron = env.output.includes('DENIED');
-const code = await runner.run(tryRead(join(ROOT, 'package.json')), 30_000);
-outputs.code = code.output.trim();
-checks.canReadCode = code.output.includes('READ ');
-
-// A job that leaves a process behind. After the job, no process of the box user may stay.
-await runner.run(`Bun.spawn(['sleep', '120'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref(); return 'left a sleeper';`, 30_000);
-const ps = Bun.spawnSync(['pgrep', '-u', boxUser]);
-checks.noProcessAfterJob = ps.exitCode === 1;
-outputs.pgrep = new TextDecoder().decode(ps.stdout).trim();
-checks.flagOnlyDuringJobs = flags.length > 0 && flags.every((f, i) => f === (i % 2 === 0));
-
-rmSync(fakeRoot, { recursive: true, force: true });
 console.log(JSON.stringify({ checks, outputs }));
 process.exit(Object.values(checks).every(Boolean) ? 0 : 1);

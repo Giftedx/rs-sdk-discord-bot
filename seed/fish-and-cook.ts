@@ -13,21 +13,25 @@ if (!sdk.findInventoryItem(/small fishing net/i)) return "no small fishing net i
 if (sdk.getInventory().length >= 28 && count(/^raw /i) === 0) return 'inventory is full: run bank-deposit-all first';
 while (Date.now() < deadline && rounds < MAX_ROUNDS) {
   if (!sdk.getState()?.player) break;
-  const wSpot = await bot.walkTo(SPOT.x, SPOT.z);
-  if (!wSpot.success) { console.log(`walk spot: ${wSpot.message}`); break; }
-  let idle = 0;
-  while (Date.now() < deadline && sdk.getInventory().length < 28 && idle < 5) {
-    const spot = sdk.getState()?.nearbyNpcs
-      .filter(n => /fishing\s*spot/i.test(n.name) && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
-      .sort((a, b) => a.distance - b.distance)[0];
-    if (!spot) { idle++; await sdk.waitForTicks(3); continue; }
-    const before = count(/^raw /i);
-    const r = await bot.interactNpc(spot, /^net$/i);
-    if (!r.success) { idle++; continue; }
-    await sdk.waitForCondition(s => s.inventory.filter(i => /^raw /i.test(i.name)).length > before || s.dialog.isOpen, 20_000).catch(() => null);
-    await bot.dismissBlockingUI();
-    const got = count(/^raw /i) - before;
-    if (got > 0) { caught += got; idle = 0; } else idle++;
+  if (sdk.getInventory().length >= 28) {
+    if (count(/^raw /i) === 0) break;
+  } else {
+    const wSpot = await bot.walkTo(SPOT.x, SPOT.z);
+    if (!wSpot.success) { console.log(`walk spot: ${wSpot.message}`); break; }
+    let idle = 0;
+    while (Date.now() < deadline && sdk.getInventory().length < 28 && idle < 5) {
+      const spot = sdk.getState()?.nearbyNpcs
+        .filter(n => /fishing\s*spot/i.test(n.name) && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
+        .sort((a, b) => a.distance - b.distance)[0];
+      if (!spot) { idle++; await sdk.waitForTicks(3); continue; }
+      const before = count(/^raw /i);
+      const r = await bot.interactNpc(spot, /^net$/i);
+      if (!r.success) { idle++; continue; }
+      await sdk.waitForCondition(s => s.inventory.filter(i => /^raw /i.test(i.name)).length > before || s.dialog.isOpen, 20_000).catch(() => null);
+      await bot.dismissBlockingUI();
+      const got = count(/^raw /i) - before;
+      if (got > 0) { caught += got; idle = 0; } else idle++;
+    }
   }
   if (count(/^raw /i) === 0) break;
 
@@ -38,14 +42,22 @@ while (Date.now() < deadline && rounds < MAX_ROUNDS) {
     const source = sdk.findNearbyLoc(/^(range|fireplace|fire|cooking pot)$/i);
     const raw = sdk.findInventoryItem(/^raw /i);
     if (!source || !raw) break;
-    const before = count(/^raw /i);
+    const beforeRaw = count(/^raw /i);
+    const beforeBurnt = count(/^burnt /i);
     const r = await bot.useItemOnLoc(raw, source);
     if (!r.success) { console.log(`cook: ${r.message}`); break; }
-    await sdk.waitForCondition(s => s.inventory.filter(i => /^raw /i.test(i.name)).length < before || s.dialog.isOpen, 10_000).catch(() => null);
+    await sdk.waitForCondition(s => s.inventory.filter(i => /^raw /i.test(i.name)).length < beforeRaw || s.dialog.isOpen, 10_000).catch(() => null);
     await bot.dismissBlockingUI();
-    cooked += Math.max(0, before - count(/^raw /i));
+    const rawUsed = Math.max(0, beforeRaw - count(/^raw /i));
+    const newlyBurnt = Math.max(0, count(/^burnt /i) - beforeBurnt);
+    cooked += Math.max(0, rawUsed - newlyBurnt);
   }
-  if (count(/^burnt /i) > 0) await bot.dropItem(/^burnt /i);
+  for (let d = 0; d < 28 && Date.now() < deadline; d++) {
+    const burnt = sdk.findInventoryItem(/^burnt /i);
+    if (!burnt) break;
+    const dr = await bot.dropItem(burnt, -1);
+    if (!dr.success) { console.log(`drop burnt: ${dr.message}`); break; }
+  }
   rounds++;
 }
 return `caught ${caught}, cooked ${cooked} (burnt ones dropped), ${count(/^shrimps$/i)} shrimps held after ${rounds} rounds`;

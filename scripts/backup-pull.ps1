@@ -8,21 +8,45 @@ param(
   [Parameter(Mandatory)] [string] $Server,
   [Parameter(Mandatory)] [string] $KeyPath,
   [Parameter(Mandatory)] [string] $Destination,
-  [int] $Keep = 30
+  [ValidateRange(1, 10000)] [int] $Keep = 30
 )
 $ErrorActionPreference = 'Stop'
-$ssh = @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', $Server)
-$name = (& ssh @ssh 'sudo ls -1t /var/backups/rs-discord-bot/ | head -n 1').Trim()
+$ssh = @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server)
+$nameOut = (& ssh @ssh 'sudo ls -1t /var/backups/rs-discord-bot/ | head -n 1')
+if ($LASTEXITCODE -ne 0) { throw "Failed to list backups on the server (ssh exit $LASTEXITCODE)." }
+$name = "$nameOut".Trim()
 if ($name -notmatch '^rs-discord-bot-[0-9TZ]+\.tar\.gz$') { throw "No backup found on the server (got '$name')." }
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 $target = Join-Path $Destination $name
 if (Test-Path $target) { Write-Output "Already here: $target"; exit 0 }
 $tmp = "$target.part"
-# Binary-safe copy: cmd's > keeps the bytes as they are.
-cmd /c "ssh -i `"$KeyPath`" -o BatchMode=yes -o IdentitiesOnly=yes $Server `"sudo cat /var/backups/rs-discord-bot/$name`" > `"$tmp`""
-if ($LASTEXITCODE -ne 0) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw "Copy failed." }
-$remoteSize = [int64](& ssh @ssh "sudo stat -c %s /var/backups/rs-discord-bot/$name").Trim()
-if ((Get-Item $tmp).Length -ne $remoteSize) { Remove-Item -Force $tmp; throw "Size differs from the server copy." }
+# Binary-safe copy without shell quoting.
+$psi = [System.Diagnostics.ProcessStartInfo]::new('ssh')
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+foreach ($arg in @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server, "sudo cat /var/backups/rs-discord-bot/$name")) {
+  [void]$psi.ArgumentList.Add($arg)
+}
+$proc = [System.Diagnostics.Process]::Start($psi)
+try {
+  $fs = [System.IO.FileStream]::new($tmp, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+  try {
+    $proc.StandardOutput.BaseStream.CopyTo($fs)
+  } finally {
+    $fs.Dispose()
+  }
+  $proc.WaitForExit()
+  if ($proc.ExitCode -ne 0) { throw "Copy failed (ssh exit $($proc.ExitCode))." }
+} catch {
+  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  throw
+} finally {
+  $proc.Dispose()
+}
+$remoteSizeOut = (& ssh @ssh "sudo stat -c %s /var/backups/rs-discord-bot/$name")
+if ($LASTEXITCODE -ne 0) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw "Failed to stat remote backup (ssh exit $LASTEXITCODE)." }
+$remoteSize = [int64]("$remoteSizeOut".Trim())
+if ((Get-Item $tmp).Length -ne $remoteSize) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw "Size differs from the server copy." }
 Move-Item -Force $tmp $target
 Get-ChildItem $Destination -Filter 'rs-discord-bot-*.tar.gz' | Sort-Object Name -Descending | Select-Object -Skip $Keep | Remove-Item -Force
 Write-Output "Copied $name ($remoteSize bytes) to $Destination"
