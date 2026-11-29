@@ -29,7 +29,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig, GuildConfig } from './config';
 import { createGuildExecutor } from './executor';
 import {
-  cardFor, cardLastEvent, cardView, createItemIdBook, createSemaphore, retryBackoff, tabLine,
+  capCodePoints, cardFor, cardLastEvent, cardView, createItemIdBook, createSemaphore, retryBackoff, tabLine,
   type createKeyedLock, type Receipt,
 } from './helpers';
 import { bankSeen, geSeen, shopSeen, tradeSeen } from './info-cards';
@@ -350,12 +350,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       queueLength: waiting.length,
       queuePreview: waiting.slice(0, 3).map(r => {
+        const safeText = clean(r.text);
         const votes = db.countQueueVotes(r.id);
-        if (votes <= 0) return r.text;
+        if (votes <= 0) return safeText;
         const badge = ` (👍 ${votes})`;
         const maxText = Math.max(8, 49 - badge.length);
-        const txt = r.text.length > maxText ? `${r.text.slice(0, maxText - 1)}…` : r.text;
-        return `${txt}${badge}`;
+        return `${capCodePoints(safeText, maxText)}${badge}`;
       }),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),

@@ -674,4 +674,146 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
     await handle.shutdown(0);
   });
+
+  test('F-017: cold-start loadHistory on role-gated channel resolves null members without GuildMembers intent', async () => {
+    const { discordClientOptions } = await import('./client-options');
+    const { GatewayIntentBits } = await import('discord.js');
+    const intents = discordClientOptions(true).intents as number[];
+    expect(intents).not.toContain(GatewayIntentBits.GuildMembers);
+
+    let historyFetchCalls = 0;
+    const memberFetchIds: string[] = [];
+    const seenHistories: unknown[][] = [];
+    const ctx = makeDeps({
+      onGuildMsg: async (_t, _d, loadHistory) => {
+        seenHistories.push(await loadHistory());
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const client = ctx.clients[0]!;
+
+    const channelObj = {
+      id: '123456789012345678',
+      messages: {
+        fetch: async () => {
+          historyFetchCalls++;
+          return new Map([
+            ['13', { id: '13', author: { id: 'u-gone', username: 'gone', bot: false }, member: null, content: 'user left guild' }],
+            ['12', { id: '12', author: { id: 'u-bad', username: 'bad', bot: false }, member: null, content: 'unauth before restart' }],
+            ['11', { id: '11', author: { id: 'u-alice', username: 'alice', bot: false }, member: null, content: 'second pre-restart line' }],
+            ['10', { id: '10', author: { id: 'other-bot', username: 'mee6', bot: true }, member: null, content: 'other bot noise' }],
+            ['9', { id: '9', author: { id: 'u-alice', username: 'alice', bot: false }, member: null, content: 'first pre-restart line' }],
+          ]);
+        },
+      },
+    };
+    const membersMap: Record<string, { displayName: string; roles: string[] }> = {
+      'u-alice': { displayName: 'Alice', roles: ['role-ok'] },
+      'u-bad': { displayName: 'Bad', roles: [] },
+    };
+    const mkMsg = (over: Record<string, unknown>) => ({
+      channelId: '123456789012345678',
+      channel: channelObj,
+      attachments: new Map(),
+      guild: {
+        members: {
+          me: { roles: { botRole: null } },
+          fetch: async (arg: string | { user: string; cache?: boolean }) => {
+            const id = typeof arg === 'string' ? arg : arg.user;
+            memberFetchIds.push(id);
+            const m = membersMap[id];
+            if (!m) throw new Error('Unknown Member');
+            return m;
+          },
+        },
+      },
+      mentions: { everyone: false, users: new Map(), roles: new Map(), repliedUser: null },
+      reference: null,
+      reply: async () => {},
+      ...over,
+    });
+
+    client.emit(Events.MessageCreate, mkMsg({
+      id: '14',
+      author: { id: 'u-caller', username: 'caller', bot: false },
+      member: { displayName: 'Caller', roles: ['role-ok'] },
+      content: 'what did alice say?',
+    }));
+    await new Promise(r => setTimeout(r, 20));
+
+    expect(historyFetchCalls).toBe(1);
+    // Unique non-bot missing-member author IDs fetched once per author in batch.
+    expect(memberFetchIds.sort()).toEqual(['u-alice', 'u-bad', 'u-gone']);
+    expect(seenHistories).toHaveLength(1);
+    expect(seenHistories[0]).toEqual([
+      { author: 'Alice', isBot: false, text: 'first pre-restart line' },
+      { author: 'Alice', isBot: false, text: 'second pre-restart line' },
+    ]);
+
+    await handle.shutdown(0);
+  });
+
+  test('F-020: sendNotice truncates alert payloads >= 2000 chars before prepending warning prefix', async () => {
+    const alertMessages: string[] = [];
+    const ctx = makeDeps({
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        alertChannelId: '999999999999999999',
+      }),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'login_refused',
+        tabReason: () => 'x'.repeat(2_500),
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+        onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
+        refreshCard: () => {}, stop: async () => {},
+      }),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? { send: async (p: { content: string }) => { alertMessages.push(p.content); } }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(1);
+    expect(alertMessages[0]!.startsWith('⚠️ ')).toBe(true);
+    expect(alertMessages[0]!.length).toBeLessThanOrEqual(2_000);
+    expect(alertMessages[0]!.endsWith('[... cut ...]')).toBe(true);
+    await handle.shutdown(0);
+  });
+
+  test('F-003: log() with account.name = "acco" redacts acco and acco_1 without corrupting <account>', async () => {
+    const baseCfg = makeDeps().deps;
+    const ctx = makeDeps({
+      loadConfig: (e, r) => {
+        const cfg = baseCfg.loadConfig!(e, r);
+        return {
+          ...cfg,
+          game: { ...cfg.game, account: { ...cfg.game.account, name: 'acco' } },
+          guilds: cfg.guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, name: 'acco' } } })),
+        };
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    ctx.signals().onUncaught(new Error('failed for acco and acco_1'));
+    await new Promise(r => setTimeout(r, 20));
+
+    const logLine = ctx.logs.find(l => l.includes('uncaught exception:'));
+    expect(logLine).toBeDefined();
+    expect(logLine).toContain('failed for <account> and <secret>_1');
+    expect(logLine).not.toContain('<<');
+    expect(logLine).not.toContain('<account>unt>');
+    expect(logLine!.toLowerCase().replaceAll('<account>', '')).not.toContain('acco');
+    await handle.shutdown(0);
+  });
 });

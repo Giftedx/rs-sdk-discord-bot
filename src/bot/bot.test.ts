@@ -166,6 +166,12 @@ describe('GUILDS_FILE', () => {
     expect(split.guilds[0]!.game.account.password).toBe('');
     expect(() => loadBotConfig({ ...base, DISCORD_OPERATOR_ROLE_ID: 'bad' }, '/r')).toThrow(/DISCORD_OPERATOR_ROLE_ID/);
     expect(() => loadBotConfig({ ...base, BOXD_SOCKET: 'relative.sock' }, '/r')).toThrow(/BOXD_SOCKET/);
+    expect(() => loadBotConfig(env, '/r', () => JSON.stringify(perSocket))).toThrow(
+      /GAMELINK_TOKEN_FILE must be set when gamelinkSocket is used in GUILDS_FILE/,
+    );
+    expect(() => loadBotConfig(env, '/r', () => JSON.stringify([entries[0], perSocket[1]]))).toThrow(
+      /GAMELINK_TOKEN_FILE must be set when gamelinkSocket is used in GUILDS_FILE/,
+    );
   });
 });
 

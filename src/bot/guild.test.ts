@@ -1609,6 +1609,318 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     db.close();
   });
 
+  test('F-019: operator without allowedRoleId can click CARD_BUTTON_IDS ephemerally while outsiders are rejected', async () => {
+    const roleAllowed = '111111111111111111';
+    const roleOp = '222222222222222222';
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const drawn: string[] = [];
+    const { sh, gCfg, db, discord } = makeFixture({
+      cards: true,
+      allowedRoleId: roleAllowed,
+      operatorRoleId: roleOp,
+      stateSnapshot: {
+        at: Date.now(),
+        state: {
+          ...SAMPLE_STATE,
+          bank: { isOpen: true, items: [{ id: 995, name: 'Coins', count: 500 }] },
+        },
+      },
+      drawCard: async kind => { drawn.push(kind); return validPng; },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const opMember = { roles: [roleOp] };
+    const outsiderMember = { roles: [] as string[] };
+
+    for (const id of [SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID, NEARBY_BTN_ID]) {
+      const edits: { files?: unknown[]; content?: string }[] = [];
+      let deferredFlags: number | undefined;
+      await guild.onButton({
+        customId: id,
+        member: opMember,
+        user: { id: `op-${id}` },
+        deferReply: async (p: { flags?: number }) => { deferredFlags = p.flags; },
+        editReply: async (p: { files?: unknown[]; content?: string }) => { edits.push(p); },
+        reply: async () => {},
+      } as unknown as ButtonInteraction);
+      expect(deferredFlags).toBe(MessageFlags.Ephemeral);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]!.files).toHaveLength(1);
+    }
+    expect(drawn).toEqual(['skills', 'inventory', 'equipment', 'bank', 'nearby']);
+
+    const rejected: { content?: string; flags?: number }[] = [];
+    await guild.onButton({
+      customId: SKILLS_BTN_ID,
+      member: outsiderMember,
+      user: { id: 'outsider-1' },
+      reply: async (p: { content?: string; flags?: number }) => { rejected.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.flags).toBe(MessageFlags.Ephemeral);
+    expect(rejected[0]!.content).toBe('You do not have the role that can see that.');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('F-016: two guilds with distinct boxUser sharing cfg.boxdSocket serialize runJob calls through withLock', async () => {
+    const root = makeTmp();
+    const dataDir = join(root, 'data');
+    const boxdSocket = join(root, 'boxd.sock');
+    const guildsList = [
+      { name: 'alpha', channelId: '323456789012345678', allowEveryone: true, account: 'acca', passwordEnv: 'PW_ALPHA', boxUser: 'rsbox1' },
+      { name: 'beta', channelId: '523456789012345678', allowEveryone: true, account: 'accb', passwordEnv: 'PW_BETA', boxUser: 'rsbox2' },
+    ];
+    const cfg = loadBotConfig({
+      RS_SERVER_HOST: 'game.example.org',
+      DISCORD_TOKEN: 'tok-secret-value',
+      DISCORD_CHANNEL_ID: '123456789012345678',
+      DISCORD_ALLOW_EVERYONE: '1',
+      DISCORD_CARDS: '0',
+      GUILDS_FILE: 'guilds.json',
+      PW_ALPHA: 'secretA',
+      PW_BETA: 'secretB',
+      DATA_DIR: dataDir,
+      BOXD_SOCKET: boxdSocket,
+    }, root, () => JSON.stringify(guildsList));
+
+    mkdirSync(join(root, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'), 'export async function runScript() {}\n');
+    mkdirSync(join(root, 'src', 'box'), { recursive: true });
+    copyFileSync(join(import.meta.dir, '..', 'box', 'protections.ts'), join(root, 'src', 'box', 'protections.ts'));
+
+    const db = openDb(':memory:');
+    const baseLock = createKeyedLock();
+    const lockKeys: string[] = [];
+    const withLock: ReturnType<typeof createKeyedLock> = (key, fn, signal) => {
+      lockKeys.push(key);
+      return baseLock(key, fn, signal);
+    };
+
+    let activeJobs = 0;
+    let maxActiveJobs = 0;
+    const order: string[] = [];
+    let alphaJobEntered!: () => void;
+    const alphaEnteredPromise = new Promise<void>(r => { alphaJobEntered = r; });
+    let releaseAlphaJob!: () => void;
+    const alphaJobGate = new Promise<void>(r => { releaseAlphaJob = r; });
+
+    const makeLinkFor = (gCfg: typeof cfg.guilds[number]): GuildLink => ({
+      name: gCfg.name,
+      account: gCfg.game.account.name,
+      proxyPort: 0,
+      bootToken: `boot-${gCfg.name}`,
+      tabStatus: () => 'in_game',
+      tabReason: () => null,
+      proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+      latestFrame: () => null,
+      frame: async () => null,
+      portrait: async () => null,
+      framesActive: () => false,
+      startFrames: () => {},
+      stopFrames: () => {},
+      setJobActive: async active => {
+        if (!active) return;
+        activeJobs++;
+        maxActiveJobs = Math.max(maxActiveJobs, activeJobs);
+        order.push(`${gCfg.name}:start`);
+        if (gCfg.name === 'alpha') {
+          alphaJobEntered();
+          await alphaJobGate;
+        }
+        activeJobs--;
+        order.push(`${gCfg.name}:end`);
+      },
+      actionsInFlight: () => 0,
+      waitIdle: async () => true,
+      drawCard: async () => null,
+      logout: async () => true,
+      close: async () => {},
+      state: () => null,
+    });
+
+    const link: GameLink = {
+      guilds: new Map(cfg.guilds.map(g => [g.name, makeLinkFor(g)])),
+      close: async () => {},
+    };
+
+    const callCounts = new Map<string, number>();
+    const anthropic = {
+      messages: { create: async () => ({ content: [{ type: 'text', text: '{"to_bot":false}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: cfg.smallModel }) },
+      beta: {
+        messages: {
+          create: async (params: { system?: unknown; messages?: { content: string }[] }) => {
+            const text = JSON.stringify(params.messages ?? []);
+            const which = text.includes('job-beta') ? 'beta' : 'alpha';
+            const n = (callCounts.get(which) ?? 0) + 1;
+            callCounts.set(which, n);
+            if (n === 1) {
+              return {
+                content: [{ type: 'tool_use', id: `tu_${which}`, name: 'run_code', input: { code: 'return 1;' } }],
+                usage: { input_tokens: 1, output_tokens: 1 },
+                stop_reason: 'tool_use',
+                model: cfg.model,
+              };
+            }
+            return {
+              content: [{ type: 'text', text: `Done ${which}` }],
+              usage: { input_tokens: 1, output_tokens: 1 },
+              stop_reason: 'end_turn',
+              model: cfg.model,
+            };
+          },
+        },
+      },
+    } as unknown as Anthropic;
+
+    const sh: Shared = {
+      cfg,
+      root,
+      link,
+      anthropic,
+      db,
+      cgroup: null,
+      knowledge: [],
+      apiReference: '',
+      secrets: [],
+      accounts: cfg.guilds.map(g => g.game.account.name),
+      log: () => {},
+      wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: null }),
+      withLock,
+    };
+
+    const mkChannel = (gCfg: typeof cfg.guilds[number]) => ({
+      id: gCfg.channelId,
+      guildId: 'guild-1',
+      type: ChannelType.GuildText,
+      client: { user: { id: 'bot-1' } },
+      guild: { members: { fetch: async () => null } },
+      messages: { fetchPins: async () => ({ items: [], hasMore: false }), edit: async () => {}, pin: async () => {} },
+      threads: {
+        fetchActive: async () => ({ threads: { values: () => [].values(), find: () => undefined } }),
+        fetchArchived: async () => ({ threads: { size: 0, find: () => undefined, last: () => undefined }, hasMore: false }),
+        create: async () => ({ id: 't-1', send: async () => ({ id: 'tm-1' }), messages: { edit: async () => {} } }),
+      },
+      send: async () => ({ id: 'm-1', edit: async () => {} }),
+    }) as unknown as TextChannel;
+
+    const channels = new Map(cfg.guilds.map(g => [g.channelId, mkChannel(g)]));
+    const discord = { channels: { fetch: async (id: string) => channels.get(id) ?? null } } as unknown as Client;
+
+    const guildAlpha = await startGuild(sh, cfg.guilds[0]!);
+    const guildBeta = await startGuild(sh, cfg.guilds[1]!);
+    await guildAlpha.attach(discord, () => {});
+    await guildBeta.attach(discord, () => {});
+
+    const rowAlpha = db.enqueueInstruction('alpha', 'alice', 'job-alpha');
+    guildAlpha.tick();
+    await alphaEnteredPromise;
+
+    const rowBeta = db.enqueueInstruction('beta', 'bob', 'job-beta');
+    guildBeta.tick();
+    // Allow beta to reach withLock and wait on alpha's boxd lock.
+    await new Promise(r => setTimeout(r, 40));
+    expect(order).toEqual(['alpha:start']);
+    expect(maxActiveJobs).toBe(1);
+
+    releaseAlphaJob();
+    const deadline = Date.now() + 3_000;
+    while ((db.getInstruction(rowAlpha)?.status !== 'done' || db.getInstruction(rowBeta)?.status !== 'done') && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+
+    expect(lockKeys).toEqual([`boxd:${boxdSocket}`, `boxd:${boxdSocket}`]);
+    expect(maxActiveJobs).toBe(1);
+    expect(order).toEqual(['alpha:start', 'alpha:end', 'beta:start', 'beta:end']);
+
+    await guildAlpha.stop();
+    await guildBeta.stop();
+    db.close();
+  });
+
+  test('F-018: cleans secrets and account names before slicing at queuePreview (~40), confirmDestructive (~140), and Working on/Done (~250)', async () => {
+    const secret = 'sk-secret-boundary-token';
+    const account = 'hero42acct';
+    const { sh, gCfg, db, discord, channelSent, channelEdits } = makeFixture({
+      cards: false,
+      confirmDestructive: true,
+      secrets: [secret],
+      account,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+      betaCreate: async () => ({
+        content: [{ type: 'text', text: 'Done!' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-sonnet-5-5',
+      }),
+    });
+
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // 1. confirmDestructive boundary around char 140 (including emoji surrogate pair at boundary).
+    const confirmReplies: { content: string }[] = [];
+    const destructivePrompt = `drop ${'a'.repeat(126)}😀${secret} ${account}`;
+    await guild.onMessage({
+      id: 'm-confirm-boundary',
+      channel: {},
+      author: { id: 'u-confirm', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { confirmReplies.push(p); },
+    } as unknown as Parameters<typeof guild.onMessage>[0], destructivePrompt, true, async () => [], 'bot');
+    expect(confirmReplies).toHaveLength(1);
+    const confirmText = confirmReplies[0]!.content;
+    expect(confirmText).toContain('Confirm potentially destructive request:');
+    expect(confirmText.isWellFormed()).toBe(true);
+    expect(confirmText).not.toContain('sk-secret');
+    expect(confirmText).not.toContain('hero42');
+
+    // 2. queuePreview boundary around char 40 when votes > 0.
+    guild.setPaused(true);
+    const q1 = db.enqueueInstruction(gCfg.name, 'alice', `${'q'.repeat(34)}${secret}`, 'instruction', { userId: 'u1' });
+    const q2 = db.enqueueInstruction(gCfg.name, 'bob', `${'r'.repeat(35)}😀${account}`, 'instruction', { userId: 'u2' });
+    db.addQueueVote(q1, 'voter-1');
+    db.addQueueVote(q2, 'voter-2');
+    guild.refreshCard();
+    await new Promise(r => setTimeout(r, 25));
+    const cardOutput = [...channelSent, ...channelEdits].map(m => m.content).filter(c => c.includes('↳ Next:')).at(-1) ?? '';
+    expect(cardOutput).toContain('(👍 1)');
+    expect(cardOutput.isWellFormed()).toBe(true);
+    expect(cardOutput).not.toContain('sk-secret');
+    expect(cardOutput).not.toContain('hero42');
+    db.cancelWaiting(q1);
+    db.cancelWaiting(q2);
+
+    // 3. Working on / Done header boundary around char 250.
+    guild.setPaused(false);
+    const longRow = `${'w'.repeat(242)}${secret} ${account}`;
+    const rowId = db.enqueueInstruction(gCfg.name, 'alice', longRow, 'instruction', { userId: 'u1' });
+    guild.tick();
+    const deadline = Date.now() + 1_000;
+    while (db.getInstruction(rowId)?.status !== 'done' && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const workMsg = channelSent.find(m => m.content.startsWith('**Working on**'));
+    const doneEdit = channelEdits.find(e => e.content.startsWith('**Done**'));
+    expect(workMsg).toBeDefined();
+    expect(doneEdit).toBeDefined();
+    expect(workMsg!.content).not.toContain('sk-secret');
+    expect(workMsg!.content).not.toContain('hero42');
+    expect(doneEdit!.content).not.toContain('sk-secret');
+    expect(doneEdit!.content).not.toContain('hero42');
+
+    await guild.stop();
+    db.close();
+  });
+
   test('F-030 + F-031 + F-032: paused wake reason, StatusCard Last past 10+ item_gain rows, and DISCORD_CARDS=0 infoCard facts', async () => {
     const promptsSeen: string[] = [];
     let drawCalls = 0;

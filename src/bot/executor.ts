@@ -16,7 +16,7 @@ import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig, GuildConfig } from './config';
 import {
-  buildReceipt, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
+  buildReceipt, capCodePoints, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
   scriptFromProgress, tabLine, wakeContextText, type CardRequest, type createKeyedLock, type createSemaphore, type Receipt,
 } from './helpers';
 import { showCardKind, type InfoKind, type InfoState } from './info-cards';
@@ -31,12 +31,8 @@ export const STOP_BTN_PREFIX = 'stop_current:';
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string => {
-  const flat = s.replace(/\s+/g, ' ').trim();
-  if (flat.length <= max) return flat;
-  const cps = Array.from(flat.toWellFormed());
-  return cps.length > max ? `${cps.slice(0, Math.max(0, max - 1)).join('')}…` : cps.join('');
-};
+const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
+  capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
 const totalSkillXp = (s: BotWorldState | null): number => {
   if (!s?.skills) return 0;
@@ -163,7 +159,12 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       const startXp = scriptTracker.startXp;
       let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
       try {
-        result = await opts.withLock(guildCfg.boxUser ? `box:${guildCfg.boxUser}` : `guild:${guildCfg.name}`, async (): Promise<AgentJobResult> => {
+        const lockKey = cfg.boxdSocket
+          ? `boxd:${cfg.boxdSocket}`
+          : guildCfg.boxUser
+            ? `box:${guildCfg.boxUser}`
+            : `guild:${guildCfg.name}`;
+        result = await opts.withLock(lockKey, async (): Promise<AgentJobResult> => {
           if (js.signal.aborted) {
             const why = js.reason();
             return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
@@ -257,7 +258,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
 
       const lines: string[] = [];
       const from = wake === 'instruction' ? `from ${row.user}` : `${wake} wake`;
-      const safeRowText = capHeaderText(row.text);
+      const safeRowText = capHeaderText(clean(row.text));
       const header = `**Working on** (${from}): ${safeRowText}`;
       const body = () => clean(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
       const stopComponents = [

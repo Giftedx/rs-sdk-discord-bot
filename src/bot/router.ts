@@ -17,7 +17,8 @@ import { questionParts } from './answer';
 import type { BotConfig, GuildConfig } from './config';
 import { STOP_BTN_PREFIX, type RunningInstruction } from './executor';
 import {
-  ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, DEFAULT_MAX_QUEUED_PER_USER, hasVisible, type CardRequest,
+  ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, DEFAULT_MAX_QUEUED_PER_USER, hasVisible, sliceCodePoints,
+  type CardRequest,
 } from './helpers';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
@@ -361,8 +362,9 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     );
+    const preview = sliceCodePoints(clean(req.text), 140);
     return {
-      content: clean(`Confirm potentially destructive request: "${req.text.slice(0, 140)}"?`),
+      content: clean(`Confirm potentially destructive request: "${preview}"?`),
       components: [row],
     };
   }
@@ -618,7 +620,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
 
     if (CARD_BUTTON_IDS.has(interaction.customId as InfoKind)) {
       const cardKind = interaction.customId as InfoKind;
-      if (!allowed(member)) {
+      if (!allowed(member) && !canOperate(member)) {
         await interaction.reply({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }

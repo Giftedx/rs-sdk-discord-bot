@@ -15,7 +15,7 @@ import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb, type OrchestratorDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient } from './addressee';
 import { discordClientOptions } from './client-options';
@@ -195,7 +195,6 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     env.ANTHROPIC_API_KEY ?? '', env.ANTHROPIC_AUTH_TOKEN ?? '',
   ].filter(s => s.length >= 4);
   const accounts = cfg.guilds.map(g => g.game.account.name);
-  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   let link: GameLink | null = null;
   const allSecrets = (): string[] => {
@@ -203,9 +202,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     return tokens.length > 0 ? [...baseSecrets, ...tokens] : baseSecrets;
   };
   const log = (line: string) => {
-    let out = sanitizeDiscordText(`[bot ${new Date(nowFn()).toISOString()}] ${line}`, allSecrets, accounts, '<account>', undefined, true);
-    for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
-    writeErr(out);
+    writeErr(sanitizeDiscordText(`[bot ${new Date(nowFn()).toISOString()}] ${line}`, allSecrets, accounts, '<account>', undefined, true));
   };
 
   mkdirSync(cfg.dataDir, { recursive: true });
@@ -381,16 +378,36 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           if (!p) {
             p = (async () => {
               const before = await message.channel.messages.fetch({ limit: HISTORY_LINES * 2, before: message.id }).catch(() => null);
-              const seeded = before
-                ? [...before.values()].reverse().map(m => ({
-                    id: m.id,
-                    author: m.member?.displayName ?? m.author.username,
-                    isBot: m.author.id === botId,
-                    otherBot: m.author.bot && m.author.id !== botId,
-                    member: (m.member ?? null) as RoleCheckMember,
-                    text: m.content,
-                  }))
-                : [];
+              const raw = before ? [...before.values()].reverse() : [];
+              const resolvedMembers = new Map<string, RoleCheckMember>();
+              const membersMgr = message.guild?.members ?? ('guild' in message.channel ? message.channel.guild?.members : undefined);
+              if (!g.allowed(null) && membersMgr && typeof membersMgr.fetch === 'function') {
+                const missingIds = [...new Set(
+                  raw
+                    .filter(m => !m.author.bot && m.author.id !== botId && !m.member && Boolean(m.author.id))
+                    .map(m => m.author.id),
+                )];
+                await Promise.all(
+                  missingIds.map(async authorId => {
+                    const member = authorId === message.author.id && message.member
+                      ? (message.member as RoleCheckMember)
+                      : ((await membersMgr.fetch({ user: authorId, cache: false }).catch(() => null)) as RoleCheckMember);
+                    resolvedMembers.set(authorId, member ?? null);
+                  }),
+                );
+              }
+              const seeded = raw.map(m => {
+                const resolved = (m.member ?? resolvedMembers.get(m.author.id) ?? null) as RoleCheckMember;
+                const displayName = (resolved as { displayName?: string } | null)?.displayName;
+                return {
+                  id: m.id,
+                  author: displayName ?? m.author.username,
+                  isBot: m.author.id === botId,
+                  otherBot: m.author.bot && m.author.id !== botId,
+                  member: resolved,
+                  text: m.content,
+                };
+              });
               historyBuffer.seed(message.channelId, seeded);
             })().finally(() => { inflightSeeds.delete(message.channelId); });
             inflightSeeds.set(message.channelId, p);
@@ -655,7 +672,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     const prev = alertSentAt.get(key);
     if (prev !== undefined && now - prev < ALERT_COOLDOWN_MS) return;
     alertSentAt.set(key, now);
-    const safe = sanitizeDiscordText(text, allSecrets, accounts, '<account>', undefined, true);
+    const noticePrefix = '⚠️ ';
+    const safe = sanitizeDiscordText(text, allSecrets, accounts, '<account>', DISCORD_MAX - noticePrefix.length, true);
     log(`ALERT ${safe}`);
     const targetId = cfg.alertChannelId ?? guildChannelId;
     if (!targetId) return;
@@ -679,7 +697,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
       }
       if (ch && typeof ch.send === 'function') {
-        await ch.send({ content: `⚠️ ${safe}`, allowedMentions: { parse: [] } }).catch(() => {});
+        await ch.send({ content: `${noticePrefix}${safe}`, allowedMentions: { parse: [] } }).catch(() => {});
       }
     } catch { /* ignore notice send error */ }
   };

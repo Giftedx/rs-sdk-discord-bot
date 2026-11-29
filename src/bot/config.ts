@@ -123,6 +123,9 @@ export function loadBotConfig(
         throw new ConfigError('GAMELINK_SOCKET must be set when GAMELINK_TOKEN_FILE is set');
       }
     }
+    if (!gamelink && guilds.some(g => Boolean(g.gamelinkSocket))) {
+      throw new ConfigError('GAMELINK_TOKEN_FILE must be set when gamelinkSocket is used in GUILDS_FILE');
+    }
   } else {
     const game = loadConfig(env, { requirePassword });
     checkDemo(game, env);
