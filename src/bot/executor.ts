@@ -2,8 +2,9 @@
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
 import type Anthropic from '@anthropic-ai/sdk';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
-import { runInstruction, WAKE_KINDS, type AgentDeps, type AgentJobResult, type InstructionResult, type WakeKind } from '../agent/loop';
-import type { KnowledgeChunk, KnowledgePack, Store } from '../agent/store';
+import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
+import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
+import type { Store } from '../agent/store';
 import type { JobRunner } from '../box/job-runner';
 import { isCardFrame } from '../cards/templates';
 import type { CardSubject } from '../discord/posts';
@@ -13,6 +14,7 @@ import { FRAME_FRESH_MS, type GuildLink } from '../gamelink/link';
 import type { Budget, BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import { WAKE_KINDS, type WakeKind } from '../orchestrator/wakes';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig, GuildConfig } from './config';
 import {

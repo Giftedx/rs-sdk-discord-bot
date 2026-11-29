@@ -2,7 +2,7 @@
 // is "// description", the rest is the body of an async function with bot and sdk).
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { formatScriptDescription, SCRIPT_NAME } from '../agent/store';
+import { formatScriptDescription, SCRIPT_NAME } from './store';
 
 export interface SeedStore {
   listScripts(): { name: string }[];

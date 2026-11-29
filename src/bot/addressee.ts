@@ -1,7 +1,7 @@
 // Decides whether a channel message talks to the bot, and what kind of message it is.
 // People talk normally in the channel: to the bot, and to each other about the bot. A small
 // model reads the message with the recent lines before it and answers in JSON.
-import { wrapXmlData } from '../agent/loop';
+import { wrapXmlData } from '../shared/sanitize';
 import { INFO_KINDS, type InfoKind } from './info-cards';
 
 export type MessageKind = 'instruction' | 'question' | 'stop' | 'none';

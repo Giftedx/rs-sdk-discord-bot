@@ -1,7 +1,6 @@
 // Settings of the Discord bot. Error messages name the variable only, never a value.
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { parseMaxJobMin } from '../agent/loop';
 import { parseNotesReviewHour } from '../orchestrator/wakes';
 import { ConfigError, loadConfig, type Config } from '../shared/config';
 import {
@@ -220,4 +219,14 @@ export function parseLevels(raw: string | undefined): number[] | null {
     throw new ConfigError('MILESTONE_LEVELS must be skill levels from 2 to 99, split by commas');
   }
   return [...new Set(levels.map(Number))].sort((a, b) => a - b);
+}
+
+const DEFAULT_MAX_JOB_MIN = 15;
+const MAX_JOB_MIN = 60;
+/** AI_MAX_JOB_MIN: a whole number of minutes, 1..60, default 15. Throws on a bad value. */
+function parseMaxJobMin(value: string | undefined): number {
+  if (value === undefined || value.trim() === '') return DEFAULT_MAX_JOB_MIN;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_JOB_MIN) throw new Error(`AI_MAX_JOB_MIN must be a whole number from 1 to ${MAX_JOB_MIN}`);
+  return n;
 }

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { REVIEW_TEXT } from '../agent/loop';
-import { compactState, createWakeScheduler, FULL_INVENTORY_TEXT, parseNotesReviewHour, reviewWindowStart, type CompactState, type WakeInput } from './wakes';
+import { compactState, createWakeScheduler, FULL_INVENTORY_TEXT, parseNotesReviewHour, REVIEW_TEXT, reviewWindowStart, type CompactState, type WakeInput } from './wakes';
 
 const MIN = 60_000;
 

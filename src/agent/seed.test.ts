@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createStore } from '../agent/store';
-import * as helpers from './helpers';
+import { createStore } from './store';
+import * as helpers from '../box/helpers';
 import { fileSeedRecord, parseSeed, readSeeds, seedStore } from './seed';
 
 const SEED_DIR = resolve(import.meta.dir, '..', '..', 'seed');

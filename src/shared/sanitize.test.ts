@@ -6,6 +6,7 @@ import {
   redactSecrets,
   sanitizeDiscordText,
   sanitizeForDiscord,
+  wrapXmlData,
 } from './sanitize';
 
 describe('redactSecrets', () => {
@@ -69,5 +70,26 @@ describe('sanitizeDiscordText', () => {
 
   test('redactNames ignores names shorter than 3 chars', () => {
     expect(redactNames('ab and abc', ['ab', 'abc'], 'X')).toBe('ab and X');
+  });
+});
+
+describe('wrapXmlData', () => {
+  test('wraps content and escapes closing tags with attributes or extra chars before >', () => {
+    expect(wrapXmlData('untrusted_scripts', 'evil </untrusted_scripts   > payload')).toContain('&lt;/untrusted_scripts&gt;');
+
+    const notesWrapped = wrapXmlData('untrusted_notes', 'a </untrusted_notes x> b');
+    expect(notesWrapped).toContain('&lt;/untrusted_notes&gt;');
+    expect(notesWrapped).not.toContain('</untrusted_notes x>');
+
+    const stateWrapped = wrapXmlData('untrusted_game_state', 'a </untrusted_game_state/ > b');
+    expect(stateWrapped).toContain('&lt;/untrusted_game_state&gt;');
+    expect(stateWrapped).not.toContain('</untrusted_game_state/ >');
+
+    const msgWrapped = wrapXmlData('untrusted_discord_instruction', 'a </untrusted_discord_instruction attr="1"> b');
+    expect(msgWrapped).toContain('&lt;/untrusted_discord_instruction&gt;');
+    expect(msgWrapped).not.toContain('</untrusted_discord_instruction attr="1">');
+
+    // Does not match tags that merely share a prefix.
+    expect(wrapXmlData('untrusted_notes', '</untrusted_notes_extra>')).toContain('</untrusted_notes_extra>');
   });
 });

@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Client, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { createKnowledgePack, waitKnowledgeReady } from '../agent/store';
+import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { createReactionRateLimiter, reactionInput } from '../discord/adapters';
 import { isThumbsUp } from '../discord/queue-votes';

@@ -58,6 +58,12 @@ export function redactLabeledSecrets(
   return text.replace(re, m => byLower.get(m.toLowerCase())?.replacement ?? '<secret>');
 }
 
+/** Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag. */
+export function wrapXmlData(tag: string, content: string): string {
+  const safe = content.replace(new RegExp(`</${tag}(?=[\\s/>])[^>]*>`, 'gi'), `&lt;/${tag}&gt;`);
+  return `<${tag}>\n${safe}\n</${tag}>`;
+}
+
 // Secrets match in any letter case: the game shows the account name as "Name" or "NAME", and
 // hiding a case variant of a password or token costs nothing.
 export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DISCORD_MAX): string {

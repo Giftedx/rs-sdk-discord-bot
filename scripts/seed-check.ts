@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJobRunner } from '../src/box/job-runner';
-import { readSeeds } from '../src/box/seed';
+import { readSeeds } from '../src/agent/seed';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { createActionPolicy } from '../src/gamelink/policy';

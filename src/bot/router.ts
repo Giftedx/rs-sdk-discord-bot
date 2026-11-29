@@ -5,7 +5,7 @@ import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message, type TextChannel,
 } from 'discord.js';
-import { searchKnowledge, type KnowledgeChunk, type KnowledgePack } from '../agent/store';
+import { searchKnowledge, type KnowledgeChunk, type KnowledgePack } from '../agent/knowledge';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
 import { STATUS_ID, type StatusCard } from '../discord/status-card';
 import type { GuildLink } from '../gamelink/link';
