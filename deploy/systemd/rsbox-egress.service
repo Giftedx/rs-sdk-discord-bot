@@ -5,7 +5,7 @@
 #   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
 # If PROXY_PORT in secrets/bot.env is not 7790, change the port below too.
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
-# /opt/rs-discord-bot, which rsbot can write. docs/running-the-bot.md, "Deploy scripts", shows
+# /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
 # how to install the copy. Install it again after each change to the script.
 # After=ufw.service: at boot, ufw adds its OUTPUT jumps first, and this unit then inserts
 # its jump above them. ExecReload= re-applies the rule without restarting units that

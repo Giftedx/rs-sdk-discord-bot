@@ -1,11 +1,28 @@
 // Helpers shared by the scripts that run a game tab, the proxy and a box child.
 
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadConfig, type Config } from '../src/shared/config';
 
 export const ROOT = resolve(dirname(import.meta.path), '..');
 export const RAW = join(ROOT, 'measurements', 'raw');
+
+// Create a job-readable scratch directory (mode 0711 so the box user can traverse into jobs).
+// When BOXD_SOCKET is set, place it under <root>/data so rs-boxd's allowedRoot accepts it.
+export function createScratchDir(
+  prefix: string,
+  env: Record<string, string | undefined> = process.env,
+  root: string = ROOT,
+  fallbackTmp: string = tmpdir(),
+): string {
+  const boxdSocket = env.BOXD_SOCKET?.trim() || '';
+  const parent = boxdSocket ? join(root, 'data') : fallbackTmp;
+  if (boxdSocket) mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, boxdSocket ? `.${prefix}-` : `${prefix}-`));
+  chmodSync(dir, 0o711);
+  return dir;
+}
 
 export type Mode = 'local' | 'demo';
 

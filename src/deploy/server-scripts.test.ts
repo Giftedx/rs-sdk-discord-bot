@@ -1093,3 +1093,294 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     expect(singleRes.code).toBe(0);
   });
 }, 30_000);
+
+test.skipIf(!bash)('server-backup resolves custom DATA_DIR, rejects traversal/non-dir, and restores cleanly', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/custom-data'));
+    mkdirSync(p('abs-data'));
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    writeFileSync(p('app/secrets/bot.env'), 'DATA_DIR=custom-data\n');
+    writeFileSync(p('app/custom-data/notes.md'), 'custom notes\n');
+    const db1 = new Database(join(dir, 'app', 'custom-data', 'bot.sqlite'));
+    db1.run('CREATE TABLE t (v INTEGER)');
+    db1.run('INSERT INTO t (v) VALUES (99)');
+    db1.close();
+
+    const db2 = new Database(join(dir, 'abs-data', 'bot.sqlite'));
+    db2.run('CREATE TABLE t (v INTEGER)');
+    db2.run('INSERT INTO t (v) VALUES (123)');
+    db2.close();
+
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+    stub(p, 'chown', 'exit 0');
+    stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+
+    const baseEnv = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: 'app',
+      BACKUP_DIR: 'bk',
+      TMPDIR: 't',
+      GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3',
+      BUN: fwd(process.execPath),
+    };
+
+    // Relative DATA_DIR from ENV_FILE backs up into archive data/ and passes restore test.
+    const relRun = run([script('server-backup.sh')], baseEnv, dir);
+    expect(relRun.code).toBe(0);
+    expect(relRun.out).toContain('database data/bot.sqlite: VACUUM INTO (bun:sqlite)');
+    const newestRel = run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz | sort | tail -n 1'], {}, dir).out.trim();
+    const relContents = run(['-c', `tar -tzf "${newestRel}"`], {}, dir).out;
+    expect(relContents).toContain('data/notes.md');
+    expect(relContents).toContain('data/bot.sqlite');
+    const rtRel = run([script('server-restore-test.sh'), newestRel], baseEnv, dir);
+    expect(rtRel.code).toBe(0);
+    expect(rtRel.out).toContain('restore test passed');
+    mkdirSync(p('ext-rel'));
+    expect(run(['-c', `tar -xzf "${newestRel}" -C ext-rel`], {}, dir).code).toBe(0);
+    const checkDb1 = new Database(join(dir, 'ext-rel', 'data', 'bot.sqlite'), { readonly: true });
+    expect((checkDb1.query('SELECT v FROM t').get() as { v: number }).v).toBe(99);
+    checkDb1.close();
+
+    // Absolute DATA_DIR from env overrides ENV_FILE.
+    const absRun = run([script('server-backup.sh')], { ...baseEnv, DATA_DIR: p('abs-data') }, dir);
+    expect(absRun.code).toBe(0);
+    const newestAbs = run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz | sort | tail -n 1'], {}, dir).out.trim();
+    const rtAbs = run([script('server-restore-test.sh'), newestAbs], baseEnv, dir);
+    expect(rtAbs.code).toBe(0);
+    mkdirSync(p('ext-abs'));
+    expect(run(['-c', `tar -xzf "${newestAbs}" -C ext-abs`], {}, dir).code).toBe(0);
+    const checkDb2 = new Database(join(dir, 'ext-abs', 'data', 'bot.sqlite'), { readonly: true });
+    expect((checkDb2.query('SELECT v FROM t').get() as { v: number }).v).toBe(123);
+    checkDb2.close();
+
+    // Rejects '..' traversal, missing directory, and symlink DATA_DIR.
+    const trav = run([script('server-backup.sh')], { ...baseEnv, DATA_DIR: '../escape' }, dir);
+    expect(trav.code).toBe(1);
+    expect(trav.out).toContain("must not contain '..'");
+
+    const missing = run([script('server-backup.sh')], { ...baseEnv, DATA_DIR: 'no-such-dir' }, dir);
+    expect(missing.code).toBe(1);
+    expect(missing.out).toContain('not a real directory');
+
+    expect(run(['-c', 'ln -s custom-data app/link-data'], {}, dir).code).toBe(0);
+    const sym = run([script('server-backup.sh')], { ...baseEnv, DATA_DIR: 'link-data' }, dir);
+    expect(sym.code).toBe(1);
+    expect(sym.out).toContain('not a real directory');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-backup fails non-zero when bot.sqlite is a symlink, while allowing empty pre-first-boot data/', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data'));
+    mkdirSync(p('bk'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+    stub(p, 'chown', 'exit 0');
+    stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+
+    const env = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: 'app',
+      BACKUP_DIR: 'bk',
+      GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3',
+      BUN: fwd(process.execPath),
+    };
+
+    // Fresh pre-first-boot empty data/ without bot.sqlite still succeeds.
+    const emptyOk = run([script('server-backup.sh')], env, dir);
+    expect(emptyOk.code).toBe(0);
+
+    // Symlink bot.sqlite in data/ must fail non-zero instead of silently omitting DB.
+    expect(run(['-c', 'ln -s ../secrets/bot.env app/data/bot.sqlite'], {}, dir).code).toBe(0);
+    const symFail = run([script('server-backup.sh')], env, dir);
+    expect(symFail.code).toBe(1);
+    expect(symFail.out).toContain('data/bot.sqlite is not a regular file');
+
+    // Multi-guild symlink data/alpha/bot.sqlite must also fail non-zero.
+    expect(run(['-c', 'rm -f app/data/bot.sqlite && mkdir -p app/data/alpha && ln -s /etc/passwd app/data/alpha/bot.sqlite'], {}, dir).code).toBe(0);
+    const guildSymFail = run([script('server-backup.sh')], env, dir);
+    expect(guildSymFail.code).toBe(1);
+    expect(guildSymFail.out).toContain('data/alpha/bot.sqlite is not a regular file');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-firewall parses multi-user BOX_USERS and extracts explicit URL ports in game_ports()', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'id', [
+      'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; exit 0; fi',
+      'case "${2:-$1}" in rsbox1|rsbox2|rsbox3|rsgame) echo 1001; exit 0 ;; esac',
+      'exit 1',
+    ].join('\n'));
+
+    const multi = run([script('server-firewall.sh'), 'egress', '7790'], fwEnv(p, { BOX_USERS: 'rsbox1,rsbox2 rsbox3' }));
+    expect(multi.code).toBe(0);
+    const multiLog = readFileSync(p('log'), 'utf8');
+    for (const user of ['rsbox1', 'rsbox2', 'rsbox3']) {
+      expect(multiLog).toContain(`iptables -w -I OUTPUT 1 -m owner --uid-owner ${user} -j RSBOX-EGRESS\n`);
+      expect(multiLog).toContain(`ip6tables -w -I OUTPUT 1 -m owner --uid-owner ${user} -j RSBOX-EGRESS6\n`);
+    }
+
+    const badUser = run([script('server-firewall.sh'), 'egress', '7790'], fwEnv(p, { BOX_USERS: 'rsbox1,BAD!' }));
+    expect(badUser.code).toBe(1);
+    expect(badUser.out).toContain('not a user name');
+
+    writeFileSync(p('log'), '');
+    writeFileSync(p('gamelink.env'), [
+      'RS_SERVER_HOST=game.example.org',
+      'RS_GATEWAY_URL=wss://game.example.org:8443/ws',
+      'RS_BOT_PAGE_URL=https://game.example.org:9443/bot?world=1',
+    ].join('\n') + '\n');
+    const ports = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p));
+    expect(ports.code).toBe(0);
+    const portsLog = readFileSync(p('log'), 'utf8');
+    expect(portsLog).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443,9443 -j ACCEPT\n');
+    expect(portsLog).toContain('-A RSGAME-EGRESS6 -d 2001:db8::5/128 -p tcp -m multiport --dports 443,7443,8443,9443 -j ACCEPT\n');
+
+    // Standard :443 in URL is not duplicated in --dports.
+    writeFileSync(p('log'), '');
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=game.example.org\nRS_GATEWAY_URL=wss://game.example.org:443/ws\n');
+    const dedup = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p));
+    expect(dedup.code).toBe(0);
+    expect(readFileSync(p('log'), 'utf8')).toContain('--dports 443,7443 -j ACCEPT');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_chrome handle permissions and symlink-in-zip rejection', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app'));
+    mkdirSync(p('home'), { recursive: true });
+    mkdirSync(p('apparmor'), { recursive: true });
+    writeFileSync(p('home/.profile'), '');
+    writeFileSync(p('fake-chrome.zip'), 'stub-chrome-zip');
+    const zipSha = new Bun.CryptoHasher('sha256').update(readFileSync(join(dir, 'fake-chrome.zip'))).digest('hex');
+
+    stub(p, 'id', '[ "$1" = -u ] && [ "$#" -eq 1 ] && echo 0 && exit 0; echo 1000; exit 0');
+    stub(p, 'getent', 'exit 0');
+    stub(p, 'chown', 'exit 0');
+    stub(p, 'install', [
+      'dir=0; mode=""; args=()',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in',
+      '    -d) dir=1; shift ;;',
+      '    -o|-g) shift 2 ;;',
+      '    -m) mode="$2"; shift 2 ;;',
+      '    *) args+=("$1"); shift ;;',
+      '  esac',
+      'done',
+      'if [ "$dir" -eq 1 ]; then',
+      '  mkdir -p "${args[@]}"',
+      '  [ -n "$mode" ] && chmod "$mode" "${args[@]}"',
+      'else',
+      '  cp "${args[@]}"',
+      '  [ -n "$mode" ] && chmod "$mode" "${args[${#args[@]}-1]}"',
+      'fi',
+    ].join('\n'));
+    stub(p, 'apparmor_parser', 'exit 0');
+    stub(p, 'aa-status', 'echo "   rsbot-chrome-for-testing"');
+    stub(p, 'sysctl', 'echo "kernel.apparmor_restrict_unprivileged_userns = 1"');
+    stub(p, 'curl', 'out=""; while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift 2; continue; fi; shift; done; cp "$ZIP_SRC" "$out"');
+    stub(p, 'sudo', [
+      'if [ "$1" = -u ]; then shift 2; fi',
+      'if [ "${1:-}" = -H ]; then shift; fi',
+      'if [ "${1:-}" = test ] && [ "${2:-}" = -w ]; then [ "${WRITABLE_PATH:-}" = "$3" ]; exit $?; fi',
+      'exec "$@"',
+    ].join('\n'));
+    stub(p, 'unzip', [
+      'dest=""',
+      'while [ $# -gt 0 ]; do if [ "$1" = -d ]; then dest="$2"; shift 2; continue; fi; shift; done',
+      'mkdir -p "$dest/chrome-linux64"',
+      'printf "#!/bin/sh\\necho Chrome 158\\n" > "$dest/chrome-linux64/chrome"',
+      'chmod 755 "$dest/chrome-linux64/chrome"',
+      'if [ "${ZIP_SYMLINK:-}" = 1 ]; then ln -s /etc/passwd "$dest/chrome-linux64/badlink"; fi',
+      'if [ "${ZIP_EXTRA:-}" = 1 ]; then mkdir -p "$dest/extra"; fi',
+    ].join('\n'));
+    const realFind = Bun.which('find') ?? '/usr/bin/find';
+    stub(p, 'find', [
+      `real_find=${JSON.stringify(realFind)}`,
+      'case " $* " in',
+      '  *" -user root "*)',
+      '    case " $* " in',
+      '      *" -maxdepth 0 "*) "$real_find" "$1" -maxdepth 0 \\( ! -type d -o -perm /027 -o -perm /6000 \\) -print ;;',
+      '      *) "$real_find" "$1" -mindepth 1 \\( -type l -o -perm /022 -o -perm /6000 \\) -print ;;',
+      '    esac',
+      '    ;;',
+      '  *) exec "$real_find" "$@" ;;',
+      'esac',
+    ].join('\n'));
+
+    // Extract function/variable definitions from server-bootstrap.sh without executing top-level phase dispatch.
+    const harness = [
+      'set -euo pipefail',
+      `sed -e '/^phase=/,/^as_app()/ { /^as_app()/!d; }' -e '/^case "\\$phase" in/,$d' "${script('server-bootstrap.sh')}" > "$LIB_SH"`,
+      'source "$LIB_SH"',
+      'APP_DIR="$TEST_APP"',
+      'CHROME_ROOT="$TEST_CHROME"',
+      'PROFILE_DEST="$TEST_AA/$PROFILE_NAME"',
+      'SERVER_ENV="$APP_DIR/server.env"',
+      'CHROME_ZIP_SHA256="$TEST_ZIP_SHA"',
+      'as_app() { bash -lc "$1"; }',
+      'eval "$TEST_CMD"',
+    ].join('\n');
+
+    const baseEnv = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      HOME: p('home'),
+      LIB_SH: p('bootstrap-lib.sh'),
+      TEST_APP: p('app'),
+      TEST_CHROME: p('chrome'),
+      TEST_AA: p('apparmor'),
+      TEST_ZIP_SHA: zipSha,
+      ZIP_SRC: p('fake-chrome.zip'),
+    };
+
+    // chrome_group defaults to rsbot when /etc/rs-gamelink/gamelink.env is absent, and honours CHROME_GROUP.
+    const grpDefault = run(['-c', harness], { ...baseEnv, CHROME_GROUP: '', TEST_CMD: 'chrome_group' });
+    expect(grpDefault.code).toBe(0);
+    expect(grpDefault.out).toBe('rsbot');
+    const grpOverride = run(['-c', harness], { ...baseEnv, CHROME_GROUP: 'rsgame', TEST_CMD: 'chrome_group' });
+    expect(grpOverride.code).toBe(0);
+    expect(grpOverride.out).toBe('rsgame');
+
+    // install_chrome succeeds cleanly and writes profile + server.env + .profile entry.
+    const ok = run(['-c', harness], { ...baseEnv, CHROME_GROUP: 'rsbot', TEST_CMD: 'install_chrome' });
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('chrome done');
+    expect(readFileSync(p('app/server.env'), 'utf8')).toContain(`RS_CHROME_PATH=${p('chrome')}/`);
+    expect(existsSync(p('apparmor/rsbot-chrome-for-testing'))).toBe(true);
+
+    // check_protected rejects writable parent path and symlinks inside CHROME_ROOT.
+    const writable = run(['-c', harness], {
+      ...baseEnv, CHROME_GROUP: 'rsbot', WRITABLE_PATH: p('chrome'),
+      TEST_CMD: 'check_protected "$CHROME_ROOT/$CHROME_VERSION/chrome-linux64/chrome" rsbot',
+    });
+    expect(writable.code).toBe(1);
+    expect(writable.out).toContain('writable by rsbot');
+
+    expect(run(['-c', `ln -s /etc/passwd "${p('chrome')}/sym"`], {}).code).toBe(0);
+    const symLoose = run(['-c', harness], {
+      ...baseEnv, CHROME_GROUP: 'rsbot',
+      TEST_CMD: 'check_protected "$CHROME_ROOT/$CHROME_VERSION/chrome-linux64/chrome" rsbot',
+    });
+    expect(symLoose.code).toBe(1);
+    expect(symLoose.out).toContain('symbolic link');
+    rmSync(p('chrome/sym'));
+
+    // Symlink in downloaded chrome zip is rejected before moving into CHROME_ROOT.
+    rmSync(p('chrome'), { recursive: true, force: true });
+    const zipSym = run(['-c', harness], { ...baseEnv, CHROME_GROUP: 'rsbot', ZIP_SYMLINK: '1', TEST_CMD: 'install_chrome' });
+    expect(zipSym.code).toBe(1);
+    expect(zipSym.out).toContain('the archive holds a symbolic link');
+  });
+}, 30_000);

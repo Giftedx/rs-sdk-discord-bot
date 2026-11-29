@@ -1,5 +1,5 @@
 # systemd unit of gamelink: the game parts of the bot (browser, game tabs, supervisor, proxies,
-# frame store, card tab) as their own user. docs/running-the-bot.md, "Split mode", says how to
+# frame store, card tab) as their own user. docs/deploy-server.md#split-mode says how to
 # install it. It holds the game passwords and Chromium. It never gets the Discord token or the API key.
 # It loads:
 #   /etc/rs-gamelink/account.env   RS_ACCOUNT, RS_PASSWORD (or the passwordEnv variables of GUILDS_FILE)

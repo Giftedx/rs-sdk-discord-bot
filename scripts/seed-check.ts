@@ -4,8 +4,7 @@
 // Optional: SEED_CHECK_MS (default 60000), SEED_ONLY=name,name, SEED_DIR (default seed/).
 // The full output of each job goes to measurements/raw/seed-check-<name>.txt.
 // stdout gets one JSON line per script and one summary line. Exit code 0 when every job exited 0.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createJobRunner } from '../src/box/job-runner';
 import { readSeeds } from '../src/agent/seed';
@@ -14,7 +13,7 @@ import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
 import { createSupervisor, type Supervisor } from '../src/gamelink/supervisor';
-import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helpers';
+import { RAW, ROOT, createScratchDir, loadModeConfig, makeRedact, newBootToken, waitUntil } from './run-helpers';
 
 const log = (line: string) => console.error(`[seed-check] ${line}`);
 const config = loadModeConfig('local');
@@ -24,11 +23,8 @@ if (!Number.isFinite(seedMs) || seedMs < 1_000) {
   process.exit(2);
 }
 const bootToken = newBootToken();
-const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
-const dataParent = boxdSocket ? join(ROOT, 'data') : tmpdir();
-if (boxdSocket) mkdirSync(dataParent, { recursive: true });
-const dataDir = mkdtempSync(join(dataParent, boxdSocket ? '.seed-check-' : 'seed-check-'));
-chmodSync(dataDir, 0o711);
+const redact = makeRedact(bootToken, config.account.password);
+const dataDir = createScratchDir('seed-check');
 mkdirSync(RAW, { recursive: true });
 const only = (process.env.SEED_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);
 // skip-tutorial first: the other scripts need a player off the tutorial island.
@@ -111,7 +107,7 @@ try {
   exitCode = failed === 0 ? 0 : 1;
   await tab.logout().catch(() => false);
 } catch (err) {
-  log(`failed: ${err instanceof Error ? err.message : String(err)}`);
+  log(`failed: ${redact(err instanceof Error ? err.message : String(err))}`);
 } finally {
   await cleanup();
 }

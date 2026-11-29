@@ -29,8 +29,9 @@ const STATE_MARKER = '── State ──';
 
 const log = (line: string) => console.error(`[proxy-proof] ${line}`);
 
-const mode = parseMode(process.argv[2]);
-if (!mode) {
+const args = process.argv.slice(2);
+const mode = parseMode(args[0]);
+if (!mode || args.length !== 1) {
   console.error('usage: bun scripts/proxy-proof.ts local|demo');
   process.exit(2);
 }

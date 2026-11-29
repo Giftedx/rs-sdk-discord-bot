@@ -14,12 +14,13 @@ BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"
 BUN="${BUN:-/usr/local/bin/bun}"
 AGE_BIN="${AGE:-age}"
 BACKUP_AGE_IDENTITY="${BACKUP_AGE_IDENTITY:-}"
-DB_REL=data/bot.sqlite
+DB_REL="${DB_REL:-data/bot.sqlite}"
 
 die() { echo "rs-restore-test: $*" >&2; exit 1; }
 say() { echo "rs-restore-test: $*"; }
 
 [ "$#" -le 1 ] || { echo "usage: $0 [ARCHIVE]" >&2; exit 2; }
+[[ "$DB_REL" != /* && ! "$DB_REL" =~ (^|/)\.\.(/|$) ]] || die "DB_REL '$DB_REL' must be a relative path without '..'"
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
 
 archive="${1:-}"
