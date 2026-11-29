@@ -259,4 +259,104 @@ describe('protections', () => {
     await p.tick();
     expect(attempts.length).toBe(0);
   });
+
+  test('loops over remaining edible items at <= fleeAt before declaring no food / fleeing', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+    const inv = [item(0, 'Lobster'), item(1, 'Trout'), item(2, 'Shrimps')];
+    const eaten: string[] = [];
+    const walks: [number, number][] = [];
+    const logs: string[] = [];
+    const sdk = {
+      getState: () => ({ tick: 10, player: player(2, 10) }),
+      getInventory: () => inv,
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => {
+        const name = (f as { name: string }).name;
+        eaten.push(name);
+        if (name === 'Shrimps') return { success: true, hpGained: 3, message: '' };
+        return { success: false, hpGained: 0, message: 'cant eat' };
+      },
+    }, sdk, { log: l => logs.push(l), setTimer: () => 1, clearTimer: () => {} });
+
+    await p.tick();
+    expect(eaten).toEqual(['Lobster', 'Trout', 'Shrimps']);
+    expect(p.status().eats).toBe(1);
+    expect(walks).toEqual([]);
+    expect(logs.some(l => l.includes('and no food'))).toBe(false);
+  });
+
+  test('skips out-of-combat auto-eat when bank/shop/dialog is open, but still eats in combat', async () => {
+    const eaten: string[] = [];
+    let inCombat = false;
+    let bankOpen = true;
+    const sdk = {
+      getState: () => ({
+        tick: 10,
+        player: { ...player(3, 10), combat: { inCombat, targetIndex: -1, targetType: 'none' as const, lastDamageTick: -1 } },
+        bank: { isOpen: bankOpen },
+      }),
+      getInventory: () => [item(0, 'Shrimps')],
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async () => ({ success: true }),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 3, message: '' }; },
+    }, sdk, { log: () => {}, setTimer: () => 1, clearTimer: () => {} });
+
+    await p.tick();
+    expect(eaten).toEqual([]);
+
+    inCombat = true;
+    await p.tick();
+    expect(eaten).toEqual(['Shrimps']);
+  });
+
+  test('verifies tile movement after sendWalk and exposes fleeing, signal, and onFlee', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+    const st = player(2, 10);
+    const attempts: [number, number][] = [];
+    let fleeEvents = 0;
+    const sdk = {
+      getState: () => ({ tick: 10, player: st }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async (x: number, z: number) => {
+        attempts.push([x, z]);
+        // Primary tile is blocked (worldX stays 3200); second candidate moves the player!
+        if (attempts.length >= 2) st.worldX = x;
+        return { success: true };
+      },
+      waitForTicks: async () => {},
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, {
+      log: () => {},
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onFlee: () => { fleeEvents++; },
+    });
+    let listenerCalled = 0;
+    p.onFlee(() => { listenerCalled++; });
+    expect(p.fleeing).toBe(false);
+    expect(p.signal.aborted).toBe(false);
+
+    await p.tick();
+    expect(attempts.length).toBe(2);
+    expect(p.status().flees).toBe(1);
+    expect(p.fleeing).toBe(true);
+    expect(p.signal.aborted).toBe(true);
+    expect(fleeEvents).toBeGreaterThanOrEqual(1);
+    expect(listenerCalled).toBeGreaterThanOrEqual(1);
+
+    // Recovering HP resets fleeing and issues a fresh non-aborted signal.
+    st.hp = 9;
+    await p.tick();
+    expect(p.fleeing).toBe(false);
+    expect(p.signal.aborted).toBe(false);
+  });
 });

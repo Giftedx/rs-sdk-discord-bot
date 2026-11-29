@@ -279,4 +279,124 @@ describe('seed script behavior fixes', () => {
     // Final trip ends at Varrock West bank (3185, 3436) without walking back to mine.
     expect(walks.at(-1)).toEqual([3185, 3436]);
   });
+
+  test('bank-deposit-all uses safe north waypoints to Draynor, supports F2P banks and args.keep', async () => {
+    const walks: [number, number][] = [];
+    const inv = [
+      { slot: 0, id: 1, name: 'Bronze axe' },
+      { slot: 1, id: 2, name: 'Oak logs' },
+      { slot: 2, id: 3, name: 'Lobsters' },
+    ];
+    const deposited: string[] = [];
+    const bot = {
+      walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+      openBank: async () => ({ success: true }),
+      closeBank: async () => ({ success: true }),
+      depositItem: async (it: { id: number; name: string }) => {
+        deposited.push(it.name);
+        const idx = inv.findIndex(x => x.id === it.id);
+        if (idx >= 0) inv.splice(idx, 1);
+        return { success: true };
+      },
+    };
+    const sdk = {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218 } }),
+      getInventory: () => inv,
+    };
+    await runSeed('bank-deposit-all', bot, sdk);
+    expect(walks).toEqual([[3230, 3270], [3150, 3250], [3092, 3243]]);
+    expect(walks.slice(0, 2).every(([, z]) => z >= 3250)).toBe(true);
+
+    // Near Falador West picks Falador West instead of Draynor, and args.keep preserves Lobsters.
+    walks.length = 0;
+    deposited.length = 0;
+    const inv2 = [
+      { slot: 0, id: 1, name: 'Bronze axe' },
+      { slot: 1, id: 2, name: 'Oak logs' },
+      { slot: 2, id: 3, name: 'Lobsters' },
+    ];
+    const seed = readSeeds(SEED_DIR).find(s => s.name === 'bank-deposit-all')!;
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown) => Promise<string>;
+    const res = await fn(bot, { getState: () => ({ player: { worldX: 2950, worldZ: 3370 } }), getInventory: () => inv2 }, { keep: 'lobsters|axe' });
+    expect(walks).toEqual([[2946, 3368]]);
+    expect(res).toContain('Falador West bank');
+    expect(deposited).toEqual(['Oak logs']);
+  });
+
+  test('walk-to reads args.place', async () => {
+    const walks: [number, number][] = [];
+    const seed = readSeeds(SEED_DIR).find(s => s.name === 'walk-to')!;
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown) => Promise<string>;
+    const res = await fn(
+      { walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; } },
+      { getState: () => ({ player: { worldX: 3185, worldZ: 3436 } }) },
+      { place: 'varrock west bank' },
+    );
+    expect(walks).toEqual([[3185, 3436]]);
+    expect(res).toContain('at varrock west bank');
+  });
+
+  test('chop-and-bank and fish-and-cook detect startLifeId respawn death and anchovies count', async () => {
+    let lifeId = 1;
+    const inv = [{ slot: 0, id: 1, name: 'Bronze axe' }];
+    const resChop = await runSeed('chop-and-bank', {
+      walkTo: async () => ({ success: true }),
+      chopTree: async () => { lifeId = 2; return { success: false, message: 'died' }; },
+    }, {
+      getState: () => ({ player: { worldX: 3195, worldZ: 3220, isDead: false, lifeId, combat: { inCombat: false } } }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+    });
+    expect(resChop).toContain('lost player state or died');
+
+    let fishLife = 1;
+    const fishInv: { slot: number; id: number; name: string }[] = [
+      { slot: 0, id: 10, name: 'Small fishing net' },
+      { slot: 1, id: 41, name: 'Anchovies' },
+    ];
+    const resFish = await runSeed('fish-and-cook', {
+      walkTo: async () => ({ success: true }),
+      interactNpc: async () => { fishLife = 2; return { success: true }; },
+      dismissBlockingUI: async () => {},
+    }, {
+      getState: () => ({
+        player: { worldX: 3087, worldZ: 3230, isDead: false, lifeId: fishLife },
+        nearbyNpcs: [{ name: 'Fishing spot', distance: 1, optionsWithIndex: [{ text: 'Net', opIndex: 1 }] }],
+      }),
+      getInventory: () => fishInv,
+      findInventoryItem: (re: RegExp) => fishInv.find(i => re.test(i.name)) ?? null,
+      waitForCondition: async () => true,
+    });
+    expect(resFish).toContain('lost player state or died');
+
+    // Anchovies are counted in fish-and-cook summary when cooked.
+    const fishDoneInv = [
+      { slot: 0, id: 10, name: 'Small fishing net' },
+      { slot: 1, id: 21, name: 'Raw anchovies' },
+    ];
+    const resAnch = await runSeed('fish-and-cook', {
+      walkTo: async () => ({ success: true }),
+      interactNpc: async () => ({ success: true }),
+      dismissBlockingUI: async () => {},
+      useItemOnLoc: async () => {
+        fishDoneInv.splice(1, 1, { slot: 1, id: 41, name: 'Anchovies' });
+        return { success: true };
+      },
+      dropItem: async () => ({ success: true }),
+    }, {
+      getState: () => ({
+        player: { worldX: 3087, worldZ: 3230, isDead: false, lifeId: 1 },
+        nearbyNpcs: [{ name: 'Fishing spot', distance: 1, optionsWithIndex: [{ text: 'Net', opIndex: 1 }] }],
+      }),
+      getInventory: () => fishDoneInv,
+      findInventoryItem: (re: RegExp) => fishDoneInv.find(i => re.test(i.name)) ?? null,
+      findNearbyLoc: () => ({ name: 'Fireplace' }),
+      waitForTicks: async () => {},
+      waitForCondition: async () => true,
+    });
+    expect(resAnch).toContain('1 shrimps/anchovies held');
+  });
 });

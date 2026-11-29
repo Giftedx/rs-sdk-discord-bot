@@ -58,6 +58,19 @@ describe('store', () => {
     expect(s.readNotes()).toBe('bank is east');
   });
 
+  test('saveScript validates TS syntax and preflight rules, and waitReady awaits bodyReady', async () => {
+    let resolveReady!: (n: number) => void;
+    const bodyReady = new Promise<number>(r => { resolveReady = r; });
+    const s = createStore(mkdtempSync(join(tmpdir(), 'store-')), () => new Date(), { bodyReady });
+
+    expect(() => s.saveScript('bad-syntax', 'Broken', 'return 1; }')).toThrow(StoreError);
+    expect(() => s.saveScript('bad-trade', 'PvP', 'await bot.tradeWith("x");')).toThrow(StoreError);
+
+    expect(await s.waitReady(10)).toBe(0);
+    resolveReady(42);
+    expect(await s.waitReady(500)).toBe(42);
+  });
+
   test('knowledge search finds the best section', () => {
     const dir = mkdtempSync(join(tmpdir(), 'know-'));
     const f = join(dir, 'fishing.md');

@@ -238,3 +238,73 @@ test('prepareJobCgroup falls back to required controllers when enabling cpu fail
   expect(r2.value.controllers).toEqual(['memory', 'pids']);
   expect(readFileSync(join(own, 'cgroup.subtree_control'), 'utf8')).toBe('memory pids');
 });
+
+test('setLimits returns all errors joined when multiple limits fail', () => {
+  fakeTree('memory pids', '');
+  const r = prepareJobCgroup({ root, selfCgroupFile });
+  if (!r.ok) throw new Error(r.reason);
+  const jobs = r.value;
+  mkdirSync(join(jobs.path, 'memory.max'));
+  mkdirSync(join(jobs.path, 'pids.max'));
+  const res = jobs.setLimits({ memoryBytes: 1024, pids: 32, cpu: { quotaUs: 10_000, periodUs: 100_000 } });
+  expect(res.ok).toBe(false);
+  if (!res.ok) {
+    expect(res.reason).toContain('memory.max');
+    expect(res.reason).toContain('pids.max');
+    expect(res.reason).toContain('cpu controller is not delegated');
+  }
+});
+
+test('createJobCgroup creates isolated sub-cgroup, supports remove, and fallback killAll handles reap delay and EPERM', () => {
+  fakeTree();
+  let procsClearedOnReap = false;
+  let subProcsPath = '';
+  let sleepCalls = 0;
+  const r = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: pid => {
+      if (pid === 77) {
+        // Simulate kernel reap delay: still present right after kill, gone during reap poll.
+        return;
+      }
+      if (pid === 88) {
+        const err = new Error('EPERM') as NodeJS.ErrnoException;
+        err.code = 'EPERM';
+        throw err;
+      }
+    },
+    sleepSync: () => {
+      sleepCalls++;
+      if (!procsClearedOnReap && subProcsPath) {
+        procsClearedOnReap = true;
+        writeFileSync(subProcsPath, '');
+      }
+    },
+  });
+  if (!r.ok) throw new Error(r.reason);
+  const jobs = r.value;
+  writeFileSync(join(jobs.path, 'cgroup.subtree_control'), '');
+  const sub = jobs.createJobCgroup('job-1');
+  if (!sub.ok) throw new Error(sub.reason);
+  expect(sub.value.path).toBe(join(jobs.path, 'job-1'));
+  expect(jobs.createJobCgroup('../escape').ok).toBe(false);
+
+  subProcsPath = join(sub.value.path, 'cgroup.procs');
+  writeFileSync(subProcsPath, '77\n');
+  // Cannot remove while a process is still present.
+  expect(sub.value.remove().ok).toBe(false);
+  expect(sub.value.killAll()).toEqual({ ok: true });
+  expect(sleepCalls).toBeGreaterThan(0);
+  expect(sub.value.remove()).toEqual({ ok: true });
+  expect(existsSync(sub.value.path)).toBe(false);
+
+  // EPERM reports clear error message for cross-UID processes.
+  const sub2 = jobs.createJobCgroup('job-2');
+  if (!sub2.ok) throw new Error(sub2.reason);
+  subProcsPath = join(sub2.value.path, 'cgroup.procs');
+  writeFileSync(subProcsPath, '88\n');
+  const kr = sub2.value.killAll();
+  expect(kr.ok).toBe(false);
+  if (!kr.ok) expect(kr.reason).toContain('EPERM');
+});

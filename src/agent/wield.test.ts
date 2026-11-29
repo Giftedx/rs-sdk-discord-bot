@@ -63,6 +63,18 @@ describe('wield rules', () => {
     expect(stab.text).not.toContain('Pickaxe handle');
   });
 
+  test('meleeWeaponPages includes fast speed-4 DPS weapon alongside slower max-hit weapon', () => {
+    const o = (name: string, slash: number, str: number, rate: string) =>
+      ({ name, wearpos: 'righthand', category: 'weapon_slash', params: { slashattack: String(slash), strengthbonus: String(str), attackrate: rate }, file: '/s/melee/swords.obj' });
+    const objs = new Map([
+      ['rune_2h_sword', o('Rune 2h sword', 69, 70, '7')],
+      ['rune_scimitar', o('Rune scimitar', 45, 44, '4')],
+    ]);
+    const rules = new Map([['rune_2h_sword', 'Attack 40'], ['rune_scimitar', 'Attack 40']]);
+    const slash = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-slash.md')!;
+    expect(slash.text).toContain('Rune 2h sword (+69 slash, +70 strength, speed 7; needs Attack 40). Fast (speed 4): Rune scimitar (+45 slash, +44 str)');
+  });
+
   test('weaponCatalogPages: one page per metal and per type, poisoned copies once, arrows need a bow', () => {
     const w = (name: string, category: string, params: Record<string, string>, wearpos = 'righthand') => ({ name, wearpos, category, params, file: '/s/x.obj' });
     const objs = new Map([

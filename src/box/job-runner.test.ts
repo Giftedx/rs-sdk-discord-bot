@@ -70,8 +70,23 @@ describe('job runner helpers', () => {
   });
 
   test('redactAll and tail', () => {
-    expect(redactAll('a sekret b', ['sekret'])).toBe('a <secret> b');
+    expect(redactAll('a sekret b SEKRET c', ['sek', 'sekret'])).toBe('a <secret> b <secret> c');
     expect(tail('x'.repeat(10), 4)).toContain('6 characters cut');
+    expect(tail(`${'a'.repeat(10)}😀`, 5).isWellFormed()).toBe(true);
+  });
+
+  test('wrapJobCode injects args, helpers, and preflight checks', () => {
+    const src = wrapJobCode('return args.place;', '/r/runner.ts', 5_000, undefined, {
+      helpersPath: 'C:\\r\\helpers.ts',
+      args: { place: 'draynor bank' },
+    });
+    expect(src).toContain('import * as helpers from "C:/r/helpers.ts";');
+    expect(src).toContain('Object.freeze({"place":"draynor bank"})');
+
+    expect(() => wrapJobCode('await bot.tradeWith("someone");', '/r/runner.ts', 5_000)).toThrow(/Blocked PvP\/trade/);
+    expect(() => wrapJobCode('await sdk.sendSay("::bank");', '/r/runner.ts', 5_000)).toThrow(/blocked client commands/);
+    expect(() => wrapJobCode('while (true) { await sdk.waitForTicks(1); }', '/r/runner.ts', 5_000)).toThrow(/Infinite loop/);
+    expect(() => wrapJobCode('while (true) { if (Date.now() > deadline) break; }', '/r/runner.ts', 5_000)).not.toThrow();
   });
 
   test('stripRunnerWarnings logs cgroup warning/error and omits it from AI stderr', () => {
@@ -305,4 +320,180 @@ describe('readTail', () => {
     expect(logs).toEqual(['[job-runner] warning: cannot enter job cgroup /cg/jobs/cgroup.procs <secret>']);
     expect(out).toBe('user output\n[job-runner] warning: cannot enter job cgroup spoof');
   });
+
+  test('readTail preserves well-formed UTF-16 across surrogate boundaries', async () => {
+    const chunk = `${'a'.repeat(59)}😀`;
+    const r = await readTail(streamOf([chunk]), 20);
+    expect(r.text.isWellFormed()).toBe(true);
+  });
+});
+
+describe('job runner hardening (C6, C12, E2)', () => {
+  function fakeRootWithHelpers(): string {
+    const root = mkdtempSync(join(tmpdir(), 'jobhard-'));
+    mkdirSync(join(root, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'),
+      'export async function runScript(fn: any) { console.log("pw=" + process.env.PASSWORD + " tmp=" + (process.env.TMPDIR ?? "")); const r = await fn({ bot: {}, sdk: {} }); console.log("result=" + r); }\n');
+    mkdirSync(join(root, 'src', 'box'), { recursive: true });
+    copyFileSync(join(import.meta.dir, 'protections.ts'), join(root, 'src', 'box', 'protections.ts'));
+    copyFileSync(join(import.meta.dir, 'helpers.ts'), join(root, 'src', 'box', 'helpers.ts'));
+    return root;
+  }
+
+  test('uses refreshed bootToken returned by setJobActive(true), injects args/helpers, and isolates TMPDIR', async () => {
+    const root = fakeRootWithHelpers();
+    const scratch = join(root, 'scratch');
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: scratch,
+      account: 'abc',
+      bootToken: 'old-boot-token',
+      secrets: [],
+      proxy: {
+        port: 1,
+        setJobActive: async active => (active ? { bootToken: 'fresh-rotated-token' } : undefined),
+      },
+    });
+    const r = await runner.run('return `${args.place}:${typeof helpers.walkRoute}`;', 10_000, undefined, { args: { place: 'varrock' } });
+    expect(r.exitCode).toBe(0);
+    expect(r.output).toContain('result=varrock:function');
+    expect(r.output).toContain('pw=<secret>');
+    expect(r.output).not.toContain('fresh-rotated-token');
+    expect(r.output).not.toContain('old-boot-token');
+    expect(r.output).toContain('tmp=');
+    // Job TMPDIR was cleaned up after exit.
+    expect(existsSync(join(scratch, 'tmp-1'))).toBe(false);
+  });
+
+  test('logs critical failure, triggers cgroup kill fallback, and locks fail-closed when sudo pkill exits 1 with stderr', async () => {
+    const root = fakeRootWithHelpers();
+    const logs: string[] = [];
+    let cgroupKills = 0;
+    const subCg = {
+      path: join(root, 'cg', 'job-1'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => { cgroupKills++; return { ok: true as const }; },
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => ({ ok: true as const }),
+    };
+    const parentCg = {
+      path: join(root, 'cg'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => { cgroupKills++; return { ok: true as const }; },
+      createJobCgroup: () => { mkdirSync(subCg.path, { recursive: true }); return { ok: true as const, value: subCg }; },
+      remove: () => ({ ok: true as const }),
+    };
+    const encoder = new TextEncoder();
+    const spawn: typeof Bun.spawn = ((cmd: string[], spawnOpts: any) => {
+      if (cmd.includes('/usr/bin/pkill')) {
+        const stderr = new ReadableStream<Uint8Array>({
+          start(c) { c.enqueue(encoder.encode('sudo: a password is required\n')); c.close(); },
+        });
+        return { pid: 99991, exited: Promise.resolve(1), exitCode: 1, stderr, kill: () => {} } as unknown as ReturnType<typeof Bun.spawn>;
+      }
+      const file = cmd.at(-1)!;
+      return Bun.spawn([process.execPath, '--smol', '--no-env-file', file], spawnOpts);
+    }) as typeof Bun.spawn;
+
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+      boxUser: 'rsbox',
+      cgroup: parentCg,
+      log: line => logs.push(line),
+      spawn,
+    });
+    await runner.run('return 1;', 10_000);
+    expect(logs.some(l => l.includes('critical: box pkill -KILL failed (exit 1): sudo: a password is required'))).toBe(true);
+    expect(cgroupKills).toBeGreaterThanOrEqual(2);
+    expect(runner.isLockedOut()).toBe(true);
+    await expect(runner.run('return 2;', 10_000)).rejects.toThrow(/fail-closed/i);
+  });
+
+  test('locks runner fail-closed when job ends stuck with processes still alive', async () => {
+    const root = fakeRootWithHelpers();
+    const logs: string[] = [];
+    let alive = true;
+    const subCg = {
+      path: join(root, 'cg', 'job-1'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => (alive ? [55555] : []),
+      killAll: () => (alive ? { ok: false as const, reason: 'still alive' } : { ok: true as const }),
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => ({ ok: true as const }),
+    };
+    const parentCg = {
+      path: join(root, 'cg'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => { mkdirSync(subCg.path, { recursive: true }); return { ok: true as const, value: subCg }; },
+      remove: () => ({ ok: true as const }),
+    };
+    let stuckTrigger!: () => void;
+    // Simulate a job that refuses to exit during abort + kill sweeps:
+    // Use real short timeouts by stubbing setTimeout? No, run with a child whose exited never resolves and kill sweeps take ~5s?
+    // Wait: keep test fast by hooking global setTimeout? Even simpler: let's keep standard spawn where exited resolves slowly only after we want,
+    // wait - runKillSweeps uses 5 x 1000ms sleeps (~5s), or we can verify with a 5.5s test!
+    // Wait: let's check if 5.5s is fine — yes, test timeout is default 5000ms in bun test unless specified! Pass { timeout: 15_000 }?
+    // Actually we can skip long 5s wait if we only run once, OR pass 15_000 timeout to test().
+    const spawn: typeof Bun.spawn = ((_cmd: string[]) => {
+      const stdout = new ReadableStream<Uint8Array>({ start() {} });
+      const stderr = new ReadableStream<Uint8Array>({ start() {} });
+      return {
+        pid: 55555,
+        stdout,
+        stderr,
+        exitCode: null,
+        exited: new Promise<number>(r => { stuckTrigger = () => r(137); }),
+        kill: () => {},
+      } as unknown as ReturnType<typeof Bun.spawn>;
+    }) as typeof Bun.spawn;
+
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+      cgroup: parentCg,
+      log: line => logs.push(line),
+      spawn,
+    });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort('shutdown'), 20);
+    const res = await runner.run('return 1;', 10_000, ac.signal);
+    expect(res.aborted).toBe(true);
+    expect(runner.isLockedOut()).toBe(true);
+    await expect(runner.run('return 2;', 10_000)).rejects.toThrow(/fail-closed/i);
+
+    // Once stuck processes finally die, the lockout clears on the next run.
+    alive = false;
+    stuckTrigger?.();
+    const spawn2 = ((cmd: string[], spawnOpts: any) => Bun.spawn(cmd, spawnOpts)) as typeof Bun.spawn;
+    expect(runner.isLockedOut()).toBe(true);
+    // Re-running with still-mocked spawn would use old spawn, so verify lockout checks stuckCgroup and clears!
+    // Calling run() clears lockout then fails only if spawn hangs, so test with alive=false and let's just observe it tries to run (no lockout error):
+    void spawn2;
+    const ac2 = new AbortController();
+    ac2.abort();
+    const next = await runner.run('return 3;', 10_000, ac2.signal);
+    expect(next.aborted).toBe(true);
+    expect(runner.isLockedOut()).toBe(false);
+  }, 15_000);
 });

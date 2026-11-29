@@ -1,27 +1,81 @@
-// Cleans text before it goes to Discord. Text from the AI, the box and the game is untrusted.
+// Cleans text before it goes to Discord or AI context. Text from the AI, the box and the game is untrusted.
 export const DISCORD_MAX = 2_000;
+export const DEFAULT_MIN_SECRET_LENGTH = 4;
+
+export type SecretSource = readonly string[] | (() => readonly string[]);
+
+export interface SecretRule {
+  secret: string;
+  replacement?: string;
+}
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Resolves a static array or dynamic secret provider into non-empty secret strings. */
+export function resolveSecrets(secrets: SecretSource): string[] {
+  const raw = typeof secrets === 'function' ? secrets() : secrets;
+  return raw.filter((s): s is string => typeof s === 'string' && s.length > 0);
+}
+
+/**
+ * Redacts secrets longest-first, deduplicated, and case-insensitively in a single pass so
+ * shorter secrets cannot partially strip longer ones or re-match replacement markers.
+ */
+export function redactSecrets(
+  text: string,
+  secrets: SecretSource,
+  opts?: { minLength?: number; replacement?: string },
+): string {
+  const minLength = opts?.minLength ?? DEFAULT_MIN_SECRET_LENGTH;
+  const replacement = opts?.replacement ?? '<secret>';
+  const ordered = [...new Set(resolveSecrets(secrets).filter(s => s.length >= minLength))]
+    .sort((a, b) => b.length - a.length);
+  if (ordered.length === 0) return text;
+  const re = new RegExp(ordered.map(escapeRe).join('|'), 'gi');
+  return text.replace(re, replacement);
+}
+
+/**
+ * Redacts secrets longest-first, deduplicated, and case-insensitively with per-secret
+ * replacement labels (e.g. `<boot token>` vs `<game password>`).
+ */
+export function redactLabeledSecrets(
+  text: string,
+  rules: readonly SecretRule[],
+  minLength = DEFAULT_MIN_SECRET_LENGTH,
+): string {
+  const byLower = new Map<string, { secret: string; replacement: string }>();
+  for (const r of rules) {
+    if (typeof r.secret !== 'string' || r.secret.length < minLength) continue;
+    const key = r.secret.toLowerCase();
+    if (!byLower.has(key)) {
+      byLower.set(key, { secret: r.secret, replacement: r.replacement ?? '<secret>' });
+    }
+  }
+  if (byLower.size === 0) return text;
+  const ordered = [...byLower.values()].sort((a, b) => b.secret.length - a.secret.length);
+  const re = new RegExp(ordered.map(r => escapeRe(r.secret)).join('|'), 'gi');
+  return text.replace(re, m => byLower.get(m.toLowerCase())?.replacement ?? '<secret>');
+}
+
 // Secrets match in any letter case: the game shows the account name as "Name" or "NAME", and
 // hiding a case variant of a password or token costs nothing.
-export function sanitizeForDiscord(text: string, secrets: string[], max = DISCORD_MAX): string {
-  let out = text;
-  // Sort longest-first and deduplicate so a shorter secret cannot partially strip a longer one.
-  const ordered = [...new Set(secrets.filter(s => s.length >= 4))].sort((a, b) => b.length - a.length);
-  for (const s of ordered) out = out.replace(new RegExp(escapeRe(s), 'gi'), '<secret>');
+export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DISCORD_MAX): string {
+  let out = redactSecrets(text, secrets);
   // Break mass mentions and user, role and channel mentions with a zero-width space.
-  out = out.replace(/@(everyone|here)/gi, '@​$1');
-  out = out.replace(/<(@[!&]?|#)(\d+)>/g, '<​$1$2>');
+  out = out.replace(/@(everyone|here)/gi, '@\u200b$1');
+  out = out.replace(/<(@[!&]?|#)(\d+)>/g, '<\u200b$1$2>');
   if (out.length > max) {
-    out = max <= 15 ? out.slice(0, Math.max(0, max)) : `${out.slice(0, max - 15)}\n[... cut ...]`;
+    out = max <= 15
+      ? out.slice(0, Math.max(0, max)).toWellFormed()
+      : `${out.slice(0, max - 15).toWellFormed()}\n[... cut ...]`;
   }
   return out;
 }
 
 // Replaces each name in any letter case, as a whole word. The game shows the account name with
 // a capital letter, so a plain match would miss it.
-export function redactNames(text: string, names: string[], replacement: string): string {
+export function redactNames(text: string, names: readonly string[], replacement: string): string {
   let out = text;
   for (const n of names) {
     // Account names match ^[a-z0-9]{1,12}$ (src/shared/config.ts), so they need no escape.
@@ -35,13 +89,13 @@ export function redactNames(text: string, names: string[], replacement: string):
 /**
  * Redacts literal secrets longest-first BEFORE whole-word name replacement (so a short account
  * name like "ant" cannot mutate an API key like "sk-ant-..." before secret matching runs).
- * Optionally strips embedded account substrings (`embedNames`) afterward so forms like `bot_1`
- * never leak while standalone occurrences still read as `replacement`.
+ * Optionally strips embedded account substrings (`embedNames`, >= 3 chars) afterward so forms
+ * like `bot_1` never leak while standalone occurrences still read as `replacement`.
  */
 export function sanitizeDiscordText(
   text: string,
-  secrets: string[],
-  names: string[] = [],
+  secrets: SecretSource,
+  names: readonly string[] = [],
   replacement = 'my character',
   max = DISCORD_MAX,
   embedNames = false,
@@ -50,7 +104,17 @@ export function sanitizeDiscordText(
   let out = sanitizeForDiscord(text, secrets, Number.MAX_SAFE_INTEGER);
   // Second pass: replace standalone account names cleanly.
   out = redactNames(out, names, replacement);
-  // Third pass (when requested): strip any remaining embedded account substrings and truncate.
-  const finalSecrets = embedNames ? [...secrets, ...names] : secrets;
-  return sanitizeForDiscord(out, finalSecrets, max);
+  // Third pass (when requested): strip any remaining embedded account substrings (>= 3 chars)
+  // without corrupting `replacement` itself, then re-sanitize mentions and truncate.
+  if (embedNames && names.length > 0) {
+    const validNames = names.filter(n => n.length >= 3 && /^[a-z0-9]+$/i.test(n));
+    if (validNames.length > 0) {
+      if (replacement && validNames.some(n => replacement.toLowerCase().includes(n.toLowerCase()))) {
+        out = out.split(replacement).map(part => redactSecrets(part, validNames, { minLength: 3 })).join(replacement);
+      } else {
+        out = redactSecrets(out, validNames, { minLength: 3 });
+      }
+    }
+  }
+  return sanitizeForDiscord(out, secrets, max);
 }

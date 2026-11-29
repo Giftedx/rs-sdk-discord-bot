@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { costUsd, createSpendTracker } from './spend';
@@ -7,10 +7,13 @@ import { costUsd, createSpendTracker } from './spend';
 const u = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
 
 describe('costUsd', () => {
-  test('the default models have a price, and an unknown model counts at the highest price', () => {
+  test('the default models and Claude 4.x models have a price, and an unknown model counts at the highest price', () => {
     expect(costUsd('claude-haiku-5-5', u)).toBeCloseTo(0.6);
     expect(costUsd('claude-sonnet-5-5', u)).toBeCloseTo(12);
     expect(costUsd('claude-opus-5-5', u)).toBeCloseTo(24);
+    expect(costUsd('claude-opus-4-6', u)).toBeCloseTo(30);
+    expect(costUsd('claude-sonnet-4-6-20260201', u)).toBeCloseTo(18);
+    expect(costUsd('claude-haiku-4-5', u)).toBeCloseTo(6);
     expect(costUsd('some-new-model', u)).toBeCloseTo(48);
   });
   test('dated snapshot model IDs match their base model family pricing', () => {
@@ -20,17 +23,52 @@ describe('costUsd', () => {
     expect(costUsd('claude-haiku-5-5-extra-2026', u)).toBeCloseTo(0.6);
     expect(costUsd('claude-haiku-9-9', u)).toBeCloseTo(48);
   });
-  test('cache reads and writes', () => {
-    expect(costUsd('claude-sonnet-5-5', { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000 })).toBeCloseTo(0.1 + 2.5);
+  test('cache reads and 5m/1h writes', () => {
+    expect(costUsd('claude-sonnet-5-5', {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_input_tokens: 1_000_000,
+      cache_creation_input_tokens: 1_000_000,
+    })).toBeCloseTo(0.1 + 2.5);
+
+    // 1h cache creation is billed at 2x input; 5m cache creation at 1.25x input.
+    expect(costUsd('claude-sonnet-5-5', {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_creation_input_tokens: 1_500_000,
+      cache_creation: { ephemeral_1h_input_tokens: 1_000_000, ephemeral_5m_input_tokens: 500_000 },
+    })).toBeCloseTo(4 + 1.25);
+
+    expect(costUsd('claude-sonnet-5-5', {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+    })).toBeCloseTo(4);
   });
-  test('ignores non-finite or negative token counts and corrupted spend JSON', () => {
+  test('surfaces corrupt spend JSON and cleans up .tmp on rename failure', () => {
     expect(costUsd('claude-sonnet-5-5', { input_tokens: Number.NaN, output_tokens: -5 })).toBe(0);
     const dir = mkdtempSync(join(tmpdir(), 'spend-'));
     const f = join(dir, 'spend.json');
+    const logs: string[] = [];
+    const corruptEvents: string[] = [];
     writeFileSync(f, JSON.stringify({ month: '2026-11', usd: Number.NaN }));
-    const tracker = createSpendTracker(f, 10, () => new Date('2026-11-15T00:00:00Z'));
+    const tracker = createSpendTracker(f, 10, () => new Date('2026-11-15T00:00:00Z'), {
+      log: l => logs.push(l),
+      onCorrupt: r => corruptEvents.push(r),
+    });
     expect(tracker.spentUsd()).toBe(0);
+    expect(tracker.corruptError()).toContain('invalid schema');
+    expect(corruptEvents.length).toBe(1);
+    expect(logs.some(l => l.includes('corrupt spend file'))).toBe(true);
     tracker.add('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 0 });
     expect(JSON.parse(readFileSync(f, 'utf8')).usd).toBeCloseTo(2);
+
+    // Rename failure when target is a directory cleans up the temporary file.
+    const badTarget = join(dir, 'spend-dir');
+    mkdirSync(badTarget);
+    const badTracker = createSpendTracker(badTarget, 10, () => new Date('2026-11-15T00:00:00Z'), { log: () => {} });
+    expect(() => badTracker.add('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 0 })).toThrow();
+    expect(readdirSync(dir).some(name => name.includes('.tmp.'))).toBe(false);
+    expect(existsSync(`${badTarget}.tmp.${process.pid}`)).toBe(false);
   });
 });

@@ -10,12 +10,30 @@ export interface ProtectionBot {
   eatFood(target?: InventoryItem | string | RegExp): Promise<{ success: boolean; hpGained: number; message: string }>;
 }
 
+export interface ProtectionState {
+  tick?: number;
+  player: PlayerState | null;
+  bank?: { isOpen?: boolean } | null;
+  shop?: { isOpen?: boolean } | null;
+  dialog?: { isOpen?: boolean } | null;
+  interface?: { isOpen?: boolean } | null;
+  modalOpen?: boolean;
+}
+
 export interface ProtectionSdk {
-  getState(): { tick?: number; player: PlayerState | null } | null;
+  getState(): ProtectionState | null;
   getInventory(): InventoryItem[];
   getNearbyNpc(index: number): NearbyNpc | null;
   getNearbyNpcs(): NearbyNpc[];
   sendWalk(x: number, z: number, running?: boolean): Promise<{ success: boolean; message?: string }>;
+  waitForTicks?(ticks?: number): Promise<unknown>;
+}
+
+export interface FleeEventInfo {
+  attacker: NearbyNpc | null;
+  to: { x: number; z: number };
+  hp: number;
+  maxHp: number;
 }
 
 export interface ProtectionOptions {
@@ -24,6 +42,7 @@ export interface ProtectionOptions {
   fleeAtPct?: number;         // 0..1
   fleeTiles?: number;
   fleeEveryMs?: number;       // minimum time between two flee walks
+  onFlee?: (info: FleeEventInfo) => void;
   log?: (line: string) => void;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -36,6 +55,9 @@ export interface Protections {
   stop(): void;               // the runner calls this when the job ends
   status(): { enabled: boolean; eats: number; flees: number };
   tick(): Promise<void>;      // one check; the timer calls it
+  readonly fleeing: boolean;
+  readonly signal: AbortSignal;
+  onFlee(listener: (info: FleeEventInfo) => void): () => void;
 }
 
 // Hitpoints that a food item restores. A food that is not in this table counts as 1.
@@ -132,6 +154,9 @@ function fleeCandidates(player: { worldX: number; worldZ: number }, attacker: { 
   return out;
 }
 
+const isUiBlocking = (state: ProtectionState): boolean =>
+  !!(state.bank?.isOpen || state.shop?.isOpen || state.dialog?.isOpen || state.interface?.isOpen || state.modalOpen);
+
 export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: ProtectionOptions = {}): Protections {
   const intervalMs = opts.intervalMs ?? 600;
   const eatAt = opts.eatAtPct ?? 0.4;
@@ -150,7 +175,26 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
   let flees = 0;
   let lastFleeAt = -Infinity;
   let noFoodShown = false;
+  let fleeingState = false;
+  let fleeController = new AbortController();
   const failedFoodUntil = new Map<number, number>();
+  const fleeListeners = new Set<(info: FleeEventInfo) => void>();
+
+  const resetFleeState = () => {
+    fleeingState = false;
+    if (fleeController.signal.aborted) fleeController = new AbortController();
+  };
+
+  const notifyFlee = (info: FleeEventInfo) => {
+    fleeingState = true;
+    if (!fleeController.signal.aborted) fleeController.abort('fleeing');
+    if (opts.onFlee) {
+      try { opts.onFlee(info); } catch { /* listener errors must not break protections */ }
+    }
+    for (const fn of fleeListeners) {
+      try { fn(info); } catch { /* listener errors must not break protections */ }
+    }
+  };
 
   const activeFailedIds = (t: number): Set<number> => {
     for (const [id, until] of failedFoodUntil) {
@@ -165,41 +209,78 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
     try {
       const state = sdk.getState();
       const player = state?.player;
-      if (!player || player.isDead || !(player.maxHp > 0)) return;
+      if (!player || player.isDead || !(player.maxHp > 0)) {
+        resetFleeState();
+        return;
+      }
+      const inCombat = !!player.combat?.inCombat;
+      const recentlyDamaged = isRecentlyDamaged(player, state?.tick);
+      if (!inCombat && !recentlyDamaged && state && isUiBlocking(state)) {
+        return;
+      }
+
       const excluded = activeFailedIds(now());
       const pct = player.hp / player.maxHp;
       if (pct > eatAt) {
+        resetFleeState();
         if (bestFood(sdk.getInventory(), excluded)) noFoodShown = false;
         return;
       }
-      const food = bestFood(sdk.getInventory(), excluded);
-      if (food) {
+
+      // At emergency HP (<= fleeAt), try all remaining non-excluded edible items before declaring no food / fleeing.
+      // Between fleeAt and eatAt, try one item per tick so failed food enters cooldown without spamming eatFood.
+      let attemptedFood = false;
+      for (;;) {
+        const food = bestFood(sdk.getInventory(), excluded);
+        if (!food) break;
+        attemptedFood = true;
         noFoodShown = false;
         const r = await bot.eatFood(food);
         if (!enabled) return;
         if (r.success) {
           eats++;
+          resetFleeState();
           log(`[protections] HP ${player.hp}/${player.maxHp}: ate ${food.name} (+${r.hpGained})`);
           return;
         }
         failedFoodUntil.set(food.id, now() + FOOD_FAIL_COOLDOWN_MS);
+        excluded.add(food.id);
         log(`[protections] HP ${player.hp}/${player.maxHp}: failed to eat ${food.name} (${r.message})`);
         if (pct > fleeAt) return;
       }
+
       if (pct > fleeAt) return;
-      if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
+      if (!attemptedFood || !bestFood(sdk.getInventory(), excluded)) {
+        if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
+      }
       if (now() - lastFleeAt < fleeEveryMs) return;
-      const recentlyDamaged = isRecentlyDamaged(player, state?.tick);
       const attacker = findAttacker(player, sdk, state?.tick);
-      if (!attacker && !player.combat?.inCombat && !recentlyDamaged) return;
+      if (!attacker && !inCombat && !recentlyDamaged) return;
       let lastFailMsg = 'walk rejected';
       for (const to of fleeCandidates(player, attacker, fleeTiles)) {
         if (!enabled) return;
+        notifyFlee({ attacker, to, hp: player.hp, maxHp: player.maxHp });
+        const startX = player.worldX;
+        const startZ = player.worldZ;
+        const startTick = state?.tick;
         const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
         if (!enabled) return;
         if (walkRes && typeof walkRes === 'object' && 'success' in walkRes && !walkRes.success) {
           lastFailMsg = walkRes.message ?? 'walk rejected';
           continue;
+        }
+        let after = sdk.getState();
+        if (after?.player && after.player.worldX === startX && after.player.worldZ === startZ && sdk.waitForTicks) {
+          await sdk.waitForTicks(2).catch(() => {});
+          if (!enabled) return;
+          after = sdk.getState();
+        }
+        if (after?.player && after.player.worldX === startX && after.player.worldZ === startZ) {
+          const tickAdvanced = typeof startTick === 'number' && typeof after.tick === 'number' && after.tick > startTick;
+          if (sdk.waitForTicks || tickAdvanced) {
+            lastFailMsg = 'no tile movement';
+            continue;
+          }
         }
         lastFleeAt = now();
         flees++;
@@ -221,10 +302,16 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
   const stop = () => { if (handle !== null) { clearTimer(handle); handle = null; } };
 
   return {
-    off: () => { enabled = false; },
+    off: () => { enabled = false; resetFleeState(); },
     on: () => { enabled = true; },
-    stop: () => { enabled = false; stop(); },
+    stop: () => { enabled = false; resetFleeState(); stop(); },
     status: () => ({ enabled, eats, flees }),
     tick,
+    get fleeing() { return fleeingState; },
+    get signal() { return fleeController.signal; },
+    onFlee(listener) {
+      fleeListeners.add(listener);
+      return () => { fleeListeners.delete(listener); };
+    },
   };
 }

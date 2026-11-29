@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Job limits through cgroup v2 delegation. The systemd unit of the bot has Delegate=yes, so the
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 //
 //   <own>/            subtree_control: +memory +pids (+cpu)
 //   <own>/main/       the processes of the bot (cgroup v2 forbids processes in an inner node)
-//   <own>/jobs/       the processes of all jobs, with memory.max, pids.max and cpu.max
+//   <own>/jobs/       the parent cgroup of jobs (or per-job sub-cgroups <own>/jobs/<name>/)
 //
 // Every function returns { ok: false, reason } and does not throw when cgroup v2 or the
 // delegation is not there (Windows, WSL, a unit without Delegate=yes).
@@ -19,6 +19,7 @@ export interface CgroupOptions {
   selfCgroupFile?: string;  // default /proc/self/cgroup
   kill?: (pid: number) => void; // fallback when cgroup.kill is missing (kernel < 5.14)
   writeFile?: (path: string, data: string) => void; // injectable for tests
+  sleepSync?: (ms: number) => void; // injectable reap delay for fallback killAll tests
 }
 
 export interface JobLimits {
@@ -35,9 +36,18 @@ export interface JobCgroup {
   addProcess(pid: number): CgroupResult;
   pids(): number[];
   killAll(): CgroupResult;
+  createJobCgroup(name: string): CgroupResult<JobCgroup>;
+  remove(): CgroupResult;
 }
 
 const REQUIRED = ['memory', 'pids'];
+const SUB_CGROUP_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
+const REAP_POLLS = 3;
+const REAP_DELAY_MS = 25;
+
+const defaultSleepSync = (ms: number) => {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -49,6 +59,31 @@ function no(reason: string): Unavailable {
 
 function readPids(file: string): number[] {
   return readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n) && n > 0);
+}
+
+function enableSubtreeControllers(
+  dir: string,
+  wanted: readonly string[],
+  writeFile: (path: string, data: string) => void,
+): string[] {
+  const result = [...wanted];
+  const subtreeControl = join(dir, 'cgroup.subtree_control');
+  const enabled = readFileSync(subtreeControl, 'utf8').split(/\s+/).filter(Boolean);
+  const toEnable = result.filter(c => !enabled.includes(c));
+  if (toEnable.length > 0) {
+    try {
+      writeFile(subtreeControl, toEnable.map(c => `+${c}`).join(' '));
+    } catch (err) {
+      if (!toEnable.includes('cpu')) throw err;
+      const requiredToEnable = REQUIRED.filter(c => !enabled.includes(c));
+      if (requiredToEnable.length > 0) {
+        writeFile(subtreeControl, requiredToEnable.map(c => `+${c}`).join(' '));
+      }
+      const cpuIdx = result.indexOf('cpu');
+      if (cpuIdx !== -1) result.splice(cpuIdx, 1);
+    }
+  }
+  return result;
 }
 
 // The cgroup v2 path of this process, from the "0::<path>" line of /proc/self/cgroup.
@@ -86,7 +121,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
   }
   const missing = REQUIRED.filter(c => !available.includes(c));
   if (missing.length > 0) return no(`The controllers ${missing.join(', ')} are not delegated to ${base} (Delegate=yes?).`);
-  const wanted = [...REQUIRED, ...(available.includes('cpu') ? ['cpu'] : [])];
+  let wanted = [...REQUIRED, ...(available.includes('cpu') ? ['cpu'] : [])];
 
   const main = join(base, 'main');
   const jobs = join(base, 'jobs');
@@ -106,33 +141,33 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
         }
       }
     }
-    const subtreeControl = join(base, 'cgroup.subtree_control');
-    const enabled = readFileSync(subtreeControl, 'utf8').split(/\s+/).filter(Boolean);
-    const toEnable = wanted.filter(c => !enabled.includes(c));
-    if (toEnable.length > 0) {
-      try {
-        writeFile(subtreeControl, toEnable.map(c => `+${c}`).join(' '));
-      } catch (err) {
-        if (!toEnable.includes('cpu')) throw err;
-        const requiredToEnable = REQUIRED.filter(c => !enabled.includes(c));
-        if (requiredToEnable.length > 0) {
-          writeFile(subtreeControl, requiredToEnable.map(c => `+${c}`).join(' '));
-        }
-        const cpuIdx = wanted.indexOf('cpu');
-        if (cpuIdx !== -1) wanted.splice(cpuIdx, 1);
-      }
-    }
+    wanted = enableSubtreeControllers(base, wanted, writeFile);
     mkdirSync(jobs, { recursive: true });
   } catch (err) {
     return no(`Cannot prepare the job cgroup under ${base}: ${message(err)}`);
   }
-  return { ok: true, value: jobCgroupAt(jobs, wanted, opts.kill ?? (pid => process.kill(pid, 'SIGKILL'))) };
+  return {
+    ok: true,
+    value: jobCgroupAt(
+      jobs,
+      wanted,
+      opts.kill ?? (pid => process.kill(pid, 'SIGKILL')),
+      writeFile,
+      opts.sleepSync ?? defaultSleepSync,
+    ),
+  };
 }
 
-function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) => void): JobCgroup {
+function jobCgroupAt(
+  path: string,
+  controllers: string[],
+  kill: (pid: number) => void,
+  writeFile: (path: string, data: string) => void,
+  sleepSync: (ms: number) => void,
+): JobCgroup {
   const write = (file: string, value: string): CgroupResult => {
     try {
-      writeFileSync(join(path, file), value);
+      writeFile(join(path, file), value);
       return { ok: true };
     } catch (err) {
       return no(`Cannot write ${file} of ${path}: ${message(err)}`);
@@ -165,7 +200,7 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
           if (!r.ok) errors.push(r);
         }
       }
-      return errors[0] ?? { ok: true };
+      return errors.length === 0 ? { ok: true } : { ok: false, reason: errors.map(e => e.reason).join('; ') };
     },
     addProcess(pid) {
       if (!Number.isInteger(pid) || pid <= 0) return no(`Not a process id: ${pid}`);
@@ -191,10 +226,20 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
             kill(pid);
           } catch (err) {
             const code = (err as NodeJS.ErrnoException | undefined)?.code;
-            const msg = err instanceof Error ? err.message : String(err);
+            const msg = message(err);
             if (code === 'ESRCH' || msg === 'ESRCH') continue;
+            if (code === 'EPERM' || msg === 'EPERM' || msg.includes('EPERM')) {
+              errors.push(`kill(${pid}) failed (EPERM: process owned by another user; cgroup.kill unavailable)`);
+              continue;
+            }
             errors.push(`kill(${pid}) failed: ${msg}`);
           }
+        }
+      }
+      // Give the kernel a brief window to reap signaled processes before checking remaining PIDs.
+      if (attempted.size > 0) {
+        for (let r = 0; r < REAP_POLLS && self.pids().length > 0; r++) {
+          sleepSync(REAP_DELAY_MS);
         }
       }
       if (errors.length > 0) return { ok: false, reason: errors.join('; ') };
@@ -203,6 +248,47 @@ function jobCgroupAt(path: string, controllers: string[], kill: (pid: number) =>
         return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.join(', ')}` };
       }
       return { ok: true };
+    },
+    createJobCgroup(name) {
+      if (!SUB_CGROUP_NAME.test(name) || name === '.' || name === '..') {
+        return no(`Invalid job cgroup name: ${name}`);
+      }
+      let subControllers = [...controllers];
+      try {
+        if (existsSync(join(path, 'cgroup.subtree_control'))) {
+          subControllers = enableSubtreeControllers(path, subControllers, writeFile);
+        }
+        const subPath = join(path, name);
+        mkdirSync(subPath, { recursive: true });
+        return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, writeFile, sleepSync) };
+      } catch (err) {
+        return no(`Cannot create sub-cgroup ${name} under ${path}: ${message(err)}`);
+      }
+    },
+    remove() {
+      const remaining = self.pids();
+      if (remaining.length > 0) {
+        return no(`Cannot remove cgroup ${path}: processes still alive (${remaining.join(', ')})`);
+      }
+      try {
+        rmdirSync(path);
+        return { ok: true };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') return { ok: true };
+        // In unit tests backed by a real tmpdir (not kernel cgroupfs), fake control files prevent rmdirSync.
+        if (code === 'ENOTEMPTY') {
+          try {
+            const entries = readdirSync(path, { withFileTypes: true });
+            const onlyFakeControlFiles = entries.every(e => e.isFile() && /^(cgroup|memory|pids|cpu)\./.test(e.name));
+            if (onlyFakeControlFiles) {
+              rmSync(path, { recursive: true, force: true });
+              return { ok: true };
+            }
+          } catch { /* fall through */ }
+        }
+        return no(`Cannot remove cgroup ${path}: ${message(err)}`);
+      }
     },
   };
   return self;

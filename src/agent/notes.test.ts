@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createKnowledgePack, createStore, createWikiIndex, DEFAULT_PERSONALITY, formatScriptDescription, loadWikiBodies, MAX_DIARY_LINES, searchKnowledge, StoreError, wikiBodyText, wikiHeadingText } from './store';
+import { createKnowledgePack, createStore, createWikiIndex, DEFAULT_PERSONALITY, formatScriptDescription, loadWikiBodies, MAX_DIARY_LINES, readKnowledgeSection, searchKnowledge, StoreError, waitKnowledgeReady, wikiBodyText, wikiHeadingText } from './store';
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 
@@ -231,5 +231,43 @@ describe('wiki body index', () => {
       { source: 'learnings/b.md', text: 'Use an axe and a sword.' },
     ];
     expect(searchKnowledge(chunks, 'axe axes')).toBe(searchKnowledge(chunks, 'axe'));
+  });
+
+  test('searchNotes uses word boundaries + stemming and searchKnowledge selects matching ## sections on long wiki pages', async () => {
+    const s = createStore(tmp('stem-'));
+    s.writeNotes('before the store opens\nbring a bronze axe\ndeposit iron ore');
+    // "ore" must not false-match "before" or "store"; "axes" must match "axe".
+    const oreHits = s.searchNotes('ore');
+    expect(oreHits).toContain('deposit iron ore');
+    expect(oreHits).not.toContain('before');
+    expect(oreHits).not.toContain('store');
+    expect(s.searchNotes('axes')).toContain('bronze axe');
+
+    const longPage = [
+      '# Crafting',
+      'Crafting turns raw materials into items.',
+      '## Gems',
+      'Cut gems.\n' + 'Gem row details here.\n'.repeat(80),
+      '## Glassmaking',
+      'Use molten glass with a glassblowing pipe to craft beer glasses and orbs.',
+      '## Crafting Guild',
+      'Requires level 40 Crafting and a brown apron.',
+    ].join('\n');
+    const pages = [{ source: 'wiki/skills/crafting.md', file: '/w/crafting.md', headings: wikiHeadingText(longPage) }];
+    const wiki = createWikiIndex(pages, () => longPage);
+    const pack = { learnings: [], wiki, bodyReady: Promise.resolve(1) };
+    expect(await waitKnowledgeReady(pack, 500)).toBe(1);
+    const out = searchKnowledge(pack, 'crafting guild', 3, 1_500);
+    expect(out).toContain('# Crafting');
+    expect(out).toContain('## Crafting Guild');
+    expect(out).toContain('brown apron');
+    expect(out).toContain('[... truncated ...]');
+    expect(out.length).toBeLessThanOrEqual(1_600);
+
+    // readKnowledgeSection reads a targeted section or full page cleanly.
+    const sec = readKnowledgeSection(pack, 'wiki/skills/crafting.md', 'glassmaking');
+    expect(sec).toContain('## Glassmaking');
+    expect(sec).toContain('glassblowing pipe');
+    expect(sec).not.toContain('brown apron');
   });
 });

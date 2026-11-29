@@ -1,5 +1,6 @@
-// Walk to a named place (edit PLACE; the table lists the names); opens gates and retries
+// Walk to a named place (pass args: { place } or edit PLACE; the table lists the names); opens gates and retries
 const PLACE = 'lumbridge';
+const place = typeof args !== 'undefined' && typeof args?.place === 'string' && args.place.trim() ? args.place.trim() : PLACE;
 const MAX_MS = 5 * 60_000;
 const MAX_TRIES = 4;
 const PLACES: Record<string, { x: number; z: number }> = {
@@ -18,17 +19,17 @@ const PLACES: Record<string, { x: number; z: number }> = {
   'barbarian village fishing': { x: 3110, z: 3434 },
   'al kharid toll gate': { x: 3268, z: 3228 },
 };
-const target = PLACES[PLACE.toLowerCase()];
-if (!target) return `unknown place ${PLACE}; known: ${Object.keys(PLACES).join(', ')}`;
+const target = PLACES[place.toLowerCase()];
+if (!target) return `unknown place ${place}; known: ${Object.keys(PLACES).join(', ')}`;
 const deadline = Date.now() + MAX_MS;
 const distance = () => { const p = sdk.getState()?.player; return p ? Math.hypot(p.worldX - target.x, p.worldZ - target.z) : Infinity; };
 let last = '';
 for (let i = 1; i <= MAX_TRIES && Date.now() < deadline; i++) {
   const r = await bot.walkTo(target.x, target.z, 3, { timeout: Math.min(180_000, Math.max(5_000, deadline - Date.now())) });
   last = r.message ?? '';
-  if (r.success || distance() <= 4) return `at ${PLACE} (${target.x}, ${target.z}) after ${i} tries`;
+  if (r.success || distance() <= 4) return `at ${place} (${target.x}, ${target.z}) after ${i} tries`;
   const gate = sdk.findNearbyLoc(/^(gate|door|large door)$/i, { withOption: /^open$/i });
   if (gate) await bot.openDoor(gate);
   await sdk.waitForTicks(2);
 }
-return `not at ${PLACE}: ${Math.round(distance())} tiles away; last walk: ${last}`;
+return `not at ${place}: ${Math.round(distance())} tiles away; last walk: ${last}`;

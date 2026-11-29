@@ -54,9 +54,11 @@ while (Date.now() < deadline && trips < MAX_TRIPS) {
   if (!toBankOk) break;
   const open = await bot.openBank();
   if (!open.success) { console.log(`bank: ${open.message}`); break; }
-  await bot.depositItem(/^(copper ore|tin ore)$/i, -1);
+  const dep = await bot.depositItem(/^(copper ore|tin ore)$/i, -1);
+  if (!dep.success) console.log(`deposit ore: ${dep.message}`);
   banked += before - oreHeld();
   await bot.closeBank();
+  if (!dep.success && oreHeld() >= before) break;
   trips++;
   if (sdk.getInventory().length >= 28) return `inventory is full of other items: run bank-deposit-all; mined ${mined}, banked ${banked}`;
   if (trips < MAX_TRIPS && Date.now() < deadline) {

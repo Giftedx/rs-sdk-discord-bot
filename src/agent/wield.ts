@@ -246,13 +246,28 @@ export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: Map<string
   return STYLES.map(({ key, title }) => {
     // One entry per tier; tiers with the same answer merge into one range ("Attack 40 to 59").
     const rows: { from: number; to: number | null; text: string }[] = [];
+    const speedOf = (w: typeof weapons[number]) => Number(w.o.params.attackrate ?? '4') || 4;
     TIERS.forEach((t, i) => {
       const can = weapons.filter(w => w.attack <= t && num(w.o, key) > 0)
         .sort((a, b) => num(b.o, key) - num(a.o, key) || num(b.o, 'strengthbonus') - num(a.o, 'strengthbonus'));
       const best = can[0];
       if (!best) return;
       const free = can.find(w => w.o.members !== 'yes');
-      const text = free && free !== best ? `${label(best, key)}. Free: ${label(free, key)}` : label(best, key);
+      let text = free && free !== best ? `${label(best, key)}. Free: ${label(free, key)}` : label(best, key);
+      // Include speed <= 4 (higher DPS) option when the top raw-bonus weapon is slower (e.g., 2h/battleaxe).
+      if (speedOf(best) > 4) {
+        const fastPool = can.filter(w => speedOf(w) <= 4);
+        const fastBest = fastPool[0];
+        if (fastBest) {
+          const fastFree = fastPool.find(w => w.o.members !== 'yes');
+          const fastStat = key === 'strengthbonus' ? '' : `+${num(fastBest.o, key)} ${key.replace('attack', '')}, `;
+          const fastCore = `${fastBest.o.name} (${fastStat}+${num(fastBest.o, 'strengthbonus')} str${fastBest.o.members === 'yes' ? ', members' : ''})`;
+          const freeNote = fastFree && fastFree !== fastBest
+            ? `; free: ${fastFree.o.name} (${key === 'strengthbonus' ? '' : `+${num(fastFree.o, key)} ${key.replace('attack', '')}, `}+${num(fastFree.o, 'strengthbonus')} str)`
+            : '';
+          text += `. Fast (speed ${speedOf(fastBest)}): ${fastCore}${freeNote}`;
+        }
+      }
       const to = i + 1 < TIERS.length ? TIERS[i + 1]! - 1 : null;
       const last = rows[rows.length - 1];
       if (last && last.text === text) last.to = to;
@@ -262,7 +277,7 @@ export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: Map<string
     return {
       source: `knowledge/best-melee-weapon-${title.split(' ')[0]}.md`,
       text: [`## Best melee weapon for ${title} at each Attack level`, '',
-        `From the server configs. Higher bonus is better. Speed: ticks per attack, lower is faster. No "members" tag means free.`, '',
+        `From the server configs. Speed: ticks/attack (lower is faster; speed 4 scimitars/swords beat speed 6-7 2h/battleaxes in DPS). No "members" tag means free.`, '',
         ...lines].join('\n'),
     };
   });

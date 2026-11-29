@@ -1,9 +1,10 @@
 // Files that the AI keeps between restarts: saved scripts, notes, the diary and the
 // personality. Read-only knowledge: the rs-sdk learnings, the rs-sdk wiki and the SDK API
 // reference.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
+import { preflightJobCode } from '../box/preflight';
 import { armourPages, foodPages } from './catalog';
 import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, type WieldRules } from './wield';
 
@@ -23,6 +24,8 @@ You talk about the game as your own life ("I chopped some logs"), but you never 
 
 export class StoreError extends Error {}
 
+const scriptTranspiler = new Bun.Transpiler({ loader: 'ts' });
+
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The UTC stamp of a diary line: YYYY-MM-DD HH:MM. */
 export const diaryStamp = (d: Date) =>
@@ -30,10 +33,31 @@ export const diaryStamp = (d: Date) =>
 
 const readText = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
+/** Reads only the first line of a file (bounded to 1 KB) without loading large script bodies. */
+function readFirstLine(file: string): string {
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(512);
+    let out = '';
+    for (let total = 0; total < 1024;) {
+      const n = readSync(fd, buf, 0, buf.length, total);
+      if (n <= 0) break;
+      total += n;
+      const chunk = buf.toString('utf8', 0, n);
+      const nl = chunk.indexOf('\n');
+      if (nl >= 0) return (out + chunk.slice(0, nl)).replace(/\r$/, '');
+      out += chunk;
+    }
+    return out.replace(/\r$/, '');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function writeAtomic(file: string, data: string): void {
   const tmp = `${file}.tmp.${process.pid}`;
   try {
-    writeFileSync(tmp, data);
+    writeFileSync(tmp, data, { mode: 0o600 });
     renameSync(tmp, file);
   } catch (err) {
     try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
@@ -45,13 +69,17 @@ export function formatScriptDescription(description: string): string {
   return description.replace(/[\r\n]+/g, ' ').trim().slice(0, 200).toWellFormed();
 }
 
-export function createStore(dataDir: string, now: () => Date = () => new Date()) {
+export interface StoreOptions {
+  bodyReady?: Promise<number>;
+}
+
+export function createStore(dataDir: string, now: () => Date = () => new Date(), opts: StoreOptions = {}) {
   const scriptsDir = join(dataDir, 'scripts');
   const notesFile = join(dataDir, 'notes.md');
   const diaryFile = join(dataDir, 'diary.md');
   const personalityFile = join(dataDir, 'personality.md');
   mkdirSync(scriptsDir, { recursive: true });
-  if (!existsSync(personalityFile)) writeFileSync(personalityFile, DEFAULT_PERSONALITY);
+  if (!existsSync(personalityFile)) writeFileSync(personalityFile, DEFAULT_PERSONALITY, { mode: 0o600 });
 
   const scriptPath = (name: string) => {
     if (!SCRIPT_NAME.test(name)) throw new StoreError('script name must match ^[a-z0-9][a-z0-9_-]{0,39}$');
@@ -65,14 +93,25 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   const diaryLines = () => readText(diaryFile).split('\n').filter(l => l.trim());
 
   return {
+    async waitReady(timeoutMs = 5_000): Promise<number> {
+      if (!opts.bodyReady) return 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          opts.bodyReady,
+          new Promise<number>(resolve => { timer = setTimeout(() => resolve(0), timeoutMs); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     listScripts(): { name: string; description: string; knownGoodAt?: number }[] {
       return readdirSync(scriptsDir, { withFileTypes: true })
         .filter(e => e.isFile() && e.name.endsWith('.ts') && SCRIPT_NAME.test(basename(e.name, '.ts')))
         .map(e => e.name)
         .sort()
         .map(f => {
-          const text = readFileSync(join(scriptsDir, f), 'utf8');
-          const first = text.split('\n', 1)[0] ?? '';
+          const first = readFirstLine(join(scriptsDir, f));
           const name = basename(f, '.ts');
           const at = readMeta(name).knownGoodAt;
           return { name, description: first.startsWith('//') ? first.slice(2).trim() : '', ...(typeof at === 'number' ? { knownGoodAt: at } : {}) };
@@ -90,9 +129,21 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       return readFileSync(p, 'utf8');
     },
     saveScript(name: string, description: string, body: string): void {
+      const target = scriptPath(name);
       if (body.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
+      try {
+        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\n${body}\n}`);
+        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\ntry {\n${body}\n} finally {}\n}`);
+        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\nif (true) {\n${body}\n} else {}\n}`);
+      } catch (err) {
+        throw new StoreError(`Invalid script code: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const pf = preflightJobCode(body);
+      if (pf.errors.length > 0) {
+        throw new StoreError(`Invalid script code: ${pf.errors.join(' ')}`);
+      }
       const line = formatScriptDescription(description);
-      writeAtomic(scriptPath(name), `// ${line}\n${body}`);
+      writeAtomic(target, `// ${line}\n${body}`);
       // New code has no good run yet.
       rmSync(metaPath(name), { force: true });
     },
@@ -123,16 +174,20 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     diaryTail(n = 10): string[] {
       return n > 0 ? diaryLines().slice(-n) : [];
     },
-    /** Plain-text search over notes.md and diary.md. Each hit shows file:line. */
+    /** Word-boundary + stemmed search over notes.md and diary.md. Each hit shows file:line. */
     searchNotes(query: string, limit = 10): string {
-      const terms = queryTerms(query);
+      const terms = [...new Set(queryTerms(query).map(stem))];
       if (terms.length === 0) return 'Give some search words.';
       const hits: { at: string; line: string; score: number; order: number }[] = [];
       let order = 0;
       for (const [name, text] of [['notes.md', readText(notesFile)], ['diary.md', readText(diaryFile)]] as const) {
         text.split('\n').forEach((line, i) => {
-          const lower = line.toLowerCase();
-          const score = terms.filter(t => lower.includes(t)).length;
+          const words = line.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+          const stems = words.map(stem);
+          let score = 0;
+          for (const t of terms) {
+            if (words.some((w, idx) => stems[idx] === t || (t.length >= 4 && w.startsWith(t)))) score++;
+          }
           if (score > 0) hits.push({ at: `${name}:${i + 1}`, line: line.trim().slice(0, 300).toWellFormed(), score, order: order++ });
         });
       }
@@ -261,6 +316,7 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       else if (list[list.length - 1] !== i) list.push(i);
     }
   };
+  const bySource = new Map(entries.map(e => [e.source, e.file]));
   pages.forEach((p, i) => { if (p.body) addBody(i, p.body); if (p.headings) addHeadings(i, p.headings); });
   return {
     size: entries.length,
@@ -270,6 +326,13 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
     addBody(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addBody(i, text); },
     /** Adds the heading words (see wikiHeadingText) of page number i, in the order of `pages`. */
     addHeadings(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addHeadings(i, text); },
+    /** Reads one wiki page by its source path (e.g. "wiki/skills/crafting.md"). */
+    get(source: string): string | null {
+      const file = bySource.get(source);
+      if (!file) return null;
+      try { return read(file); } catch { return null; }
+    },
+    sources(): string[] { return entries.map(e => e.source); },
     /** The best pages for the query, most specific first. */
     search(query: string, limit = 3): KnowledgeChunk[] {
       let terms = [...new Set(queryTerms(query).map(stem))];
@@ -391,24 +454,144 @@ function chunkWords(c: KnowledgeChunk): { words: string[]; stems: string[] } {
   return w;
 }
 
+const TRUNCATED_SUFFIX = '\n[... truncated ...]';
+
+function attachWieldNote(source: string, text: string, wield: WieldRules): string {
+  const rule = wield[source];
+  if (!rule) return text;
+  // The note goes after the title line, so that the character limit never cuts it.
+  const cut = text.indexOf('\n');
+  const note = wieldNote(rule, text);
+  // A checkout on Windows can have CRLF line ends: keep the title line without its "\r".
+  return cut < 0 ? `${text}\n\n${note}` : `${text.slice(0, cut).replace(/\r$/, '')}\n\n${note}\n${text.slice(cut + 1)}`;
+}
+
+function clipText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= TRUNCATED_SUFFIX.length) return text.slice(0, Math.max(0, maxChars)).toWellFormed();
+  return `${text.slice(0, maxChars - TRUNCATED_SUFFIX.length).toWellFormed()}${TRUNCATED_SUFFIX}`;
+}
+
+/**
+ * Splits a wiki page by `## ` headings and returns `# title` (+ optional `> Server code:` note)
+ * followed by the highest-scoring section(s) that fit within `maxChars`.
+ */
+function selectWikiSections(text: string, stemmedTerms: string[], maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const lines = text.split(/\r?\n/);
+  const firstH2 = lines.findIndex(l => /^## /.test(l));
+  if (firstH2 < 0) return clipText(text, maxChars);
+
+  const headerLines: string[] = [];
+  const introLines: string[] = [];
+  for (let i = 0; i < firstH2; i++) {
+    const l = lines[i]!;
+    if (headerLines.length === 0 || l.startsWith('> Server code:') || (headerLines.length === 1 && l === '')) {
+      headerLines.push(l);
+    } else {
+      introLines.push(l);
+    }
+  }
+  const header = headerLines.join('\n').trimEnd();
+
+  const sections: { index: number; heading: string; body: string }[] = [];
+  if (introLines.some(l => l.trim())) {
+    sections.push({ index: 0, heading: '', body: introLines.join('\n').trim() });
+  }
+  let curHeading = '';
+  let curBody: string[] = [];
+  const flush = () => {
+    if (curHeading || curBody.length > 0) {
+      sections.push({ index: sections.length, heading: curHeading, body: [curHeading, ...curBody].join('\n').trim() });
+      curHeading = '';
+      curBody = [];
+    }
+  };
+  for (let i = firstH2; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (/^## /.test(l)) {
+      flush();
+      curHeading = l;
+    } else {
+      curBody.push(l);
+    }
+  }
+  flush();
+
+  const scoreSection = (sec: { heading: string; body: string }): number => {
+    const hWords = textWords(sec.heading);
+    const bWords = textWords(sec.body);
+    let score = 0;
+    for (const t of stemmedTerms) {
+      if (hWords.some(w => w === t || (t.length >= 4 && w.startsWith(t)))) score += 5;
+      if (bWords.some(w => w === t || (t.length >= 4 && w.startsWith(t)))) score += 1;
+    }
+    return score;
+  };
+
+  const ranked = sections
+    .map(s => ({ ...s, score: scoreSection(s) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+
+  const budget = Math.max(0, maxChars - TRUNCATED_SUFFIX.length);
+  const picked: typeof ranked = [];
+  let used = header.length;
+  for (const s of ranked) {
+    const added = (used > 0 ? 2 : 0) + s.body.length;
+    if (used + added <= budget) {
+      picked.push(s);
+      used += added;
+    }
+  }
+
+  if (picked.length === 0 && ranked[0]) {
+    const combined = header ? `${header}\n\n${ranked[0].body}` : ranked[0].body;
+    return clipText(combined, maxChars);
+  }
+
+  picked.sort((a, b) => a.index - b.index);
+  const assembled = [header, ...picked.map(s => s.body)].filter(Boolean).join('\n\n');
+  if (picked.length < sections.length) return `${assembled}${TRUNCATED_SUFFIX}`;
+  return clipText(assembled, maxChars);
+}
+
+/** Awaits the background wiki body/heading index up to `timeoutMs`. */
+export async function waitKnowledgeReady(knowledge: KnowledgeChunk[] | KnowledgePack, timeoutMs = 5_000): Promise<number> {
+  if (!isPack(knowledge) || !knowledge.bodyReady) return 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      knowledge.bodyReady,
+      new Promise<number>(resolve => { timer = setTimeout(() => resolve(0), timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface KnowledgeSearchOptions {
+  minScore?: number;
+}
+
 /** Searches the learnings and, for a pack, the wiki. Each result starts with its source path. */
-export function searchKnowledge(knowledge: KnowledgeChunk[] | KnowledgePack, query: string, limit = 5, maxChars = 1_500): string {
+export function searchKnowledge(
+  knowledge: KnowledgeChunk[] | KnowledgePack,
+  query: string,
+  limit = 5,
+  maxChars = 1_500,
+  opts: KnowledgeSearchOptions = {},
+): string {
   const terms = queryTerms(query);
   if (terms.length === 0) return 'Give some search words.';
   const chunks = isPack(knowledge) ? knowledge.learnings : knowledge;
   const wield = isPack(knowledge) ? knowledge.wield ?? {} : {};
+  const stemmed = [...new Set(terms.map(stem))];
   const wiki = (isPack(knowledge) ? knowledge.wiki.search(query, Math.min(3, limit)) : []).map(r => {
-    const rule = wield[r.source];
-    if (!rule) return r;
-    // The note goes after the title line, so that the character limit never cuts it.
-    const cut = r.text.indexOf('\n');
-    const note = wieldNote(rule, r.text);
-    // A checkout on Windows can have CRLF line ends: keep the title line without its "\r".
-    return { ...r, text: cut < 0 ? `${r.text}\n\n${note}` : `${r.text.slice(0, cut).replace(/\r$/, '')}\n\n${note}\n${r.text.slice(cut + 1)}` };
+    const withWield = attachWieldNote(r.source, r.text, wield);
+    return { ...r, text: selectWikiSections(withWield, stemmed, maxChars) };
   });
   // A term counts as a whole word, or its plural: "ore" finds "ores" but not "before" or "store".
   // A term of 4 or more letters also counts at the start of a word: "walk" finds "walking".
-  const stemmed = [...new Set(terms.map(stem))];
   const counts = chunks.map(c => {
     const { words, stems } = chunkWords(c);
     return stemmed.map(t => {
@@ -422,6 +605,8 @@ export function searchKnowledge(knowledge: KnowledgeChunk[] | KnowledgePack, que
   // Repeats of one term add less and less (BM25 with k1 = 1.2): 11 times "ore" is not 11 times one "ore".
   // A term in the file name ("walk" in walking.md, "sword" in weapons-sword.md) adds a fixed bonus,
   // as a page title does: many pages mention swords, but one page is about them.
+  const minScore = opts.minScore ?? 0;
+  const learningSlots = wiki.length === 0 && opts.minScore ? limit : Math.max(limit - wiki.length, opts.minScore ? 1 : 2);
   const scored = chunks
     .map((c, i) => {
       const fileWords = textWords(basename(c.source, '.md'));
@@ -437,10 +622,84 @@ export function searchKnowledge(knowledge: KnowledgeChunk[] | KnowledgePack, que
       // At least 0.5: a part past 7 must stay findable.
       return { c, score: score * Math.max(0.5, 1 - 0.08 * (part - 1)) };
     })
-    .filter(s => s.score > 0)
+    .filter(s => s.score > minScore)
     .sort((a, b) => b.score - a.score)
-    .slice(0, Math.max(limit - wiki.length, 2));
-  const results = [...wiki, ...scored.map(s => s.c)];
+    .slice(0, learningSlots);
+  const results = [...wiki, ...scored.map(s => ({ ...s.c, text: clipText(s.c.text, maxChars) }))];
   if (results.length === 0) return 'No match.';
-  return results.map(r => `[${r.source}]\n${r.text.slice(0, maxChars).toWellFormed()}`).join('\n\n---\n\n');
+  return results.map(r => `[${r.source}]\n${r.text}`).join('\n\n---\n\n');
+}
+
+/** Reads a full knowledge or wiki page (or a matching heading section) by source path. */
+export function readKnowledgeSection(
+  knowledge: KnowledgeChunk[] | KnowledgePack,
+  source: string,
+  section?: string,
+  maxChars = 4_000,
+): string {
+  const cleanSource = source.trim().replace(/^\[|\]$/g, '');
+  if (!cleanSource) return 'Provide a knowledge source path (e.g. "wiki/skills/crafting.md").';
+
+  let fullText: string | null = null;
+  if (isPack(knowledge)) {
+    const wikiPage = knowledge.wiki.get?.(cleanSource) ?? null;
+    if (wikiPage !== null) {
+      fullText = attachWieldNote(cleanSource, wikiPage, knowledge.wield ?? {});
+    } else {
+      const matching = knowledge.learnings.filter(c => c.source === cleanSource);
+      if (matching.length > 0) fullText = matching.map(c => c.text).join('\n\n');
+    }
+  } else {
+    const matching = knowledge.filter(c => c.source === cleanSource);
+    if (matching.length > 0) fullText = matching.map(c => c.text).join('\n\n');
+  }
+
+  if (fullText === null) {
+    return `No knowledge page named "${cleanSource}". Use search_knowledge to find exact source paths.`;
+  }
+
+  const wanted = section?.trim().toLowerCase();
+  if (wanted) {
+    const lines = fullText.split(/\r?\n/);
+    const matches: string[] = [];
+    let capture = false;
+    let captureLevel = 0;
+    let buf: string[] = [];
+    const flush = () => {
+      if (buf.length > 0) {
+        matches.push(buf.join('\n').trim());
+        buf = [];
+      }
+    };
+    for (const l of lines) {
+      const h = /^(#{1,3})\s+(.+)$/.exec(l);
+      if (h) {
+        const lvl = h[1]!.length;
+        const title = h[2]!.toLowerCase();
+        if (title.includes(wanted)) {
+          flush();
+          capture = true;
+          captureLevel = lvl;
+          buf.push(l);
+          continue;
+        }
+        if (capture && lvl <= captureLevel) {
+          flush();
+          capture = false;
+        }
+      }
+      if (capture) buf.push(l);
+    }
+    flush();
+    if (matches.length === 0) {
+      const headings = lines.filter(l => /^#{1,3}\s+/.test(l)).join(', ');
+      return `No section matching "${section}" in ${cleanSource}. Available headings: ${headings || '(none)'}`;
+    }
+    return `[${cleanSource}]\n${clipText(matches.join('\n\n'), maxChars)}`;
+  }
+
+  if (fullText.length <= maxChars) return `[${cleanSource}]\n${fullText}`;
+  const headings = fullText.split(/\r?\n/).filter(l => /^##\s+/.test(l)).map(l => l.replace(/^##\s+/, ''));
+  const hint = headings.length ? `\nSections: ${headings.join(', ')}` : '';
+  return `[${cleanSource}]\n${clipText(fullText, Math.max(100, maxChars - hint.length))}${hint}`;
 }

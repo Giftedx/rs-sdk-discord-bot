@@ -77,7 +77,7 @@ export function fileSeedRecord(path: string): SeedRecord {
       data[name] = hash;
       const tmp = `${path}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify(data, null, 1));
+        writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
         renameSync(tmp, path);
       } catch (err) {
         rmSync(tmp, { force: true });
