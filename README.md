@@ -75,7 +75,7 @@ The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBi
 - **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (26 Linux-only server-script tests skip on Windows).
 - **Runtime and credentials:** Git, [Bun](https://bun.sh) 1.4.5, a Discord bot token with **Message Content Intent** enabled, and an Anthropic API key.
 - **Server resources:** In the [reference benchmark](docs/measurements.md), one account used about 1.1 GB RAM and 67% of one CPU core on a 4 vCPU / 8 GB server.
-- **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) exist in code (`886` tests pass, `26` Linux-only skip on Windows, and browser tests pass). [docs/roadmap.md](docs/roadmap.md) separates live features from features verified only in tests.
+- **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) exist in code (`900` tests pass, `26` Linux-only skip on Windows, and browser tests pass). [docs/roadmap.md](docs/roadmap.md) separates live features from features verified only in tests.
 
 ## Try it
 
