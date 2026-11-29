@@ -2,11 +2,39 @@
 // (GET /sprite/item/{id}.png, the same origin that serves the webclient). They stay in memory
 // only: the repo holds no game art.
 
-export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{
+export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: RequestRedirect }) => Promise<{
   ok: boolean;
   headers: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
   arrayBuffer(): Promise<ArrayBuffer>;
 }>;
+
+async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | null> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 export interface IconCacheOptions {
   // Origin of the game host, for example "http://localhost:8888". Without it, cards have no icons.
@@ -96,12 +124,17 @@ export class IconCache {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     try {
-      const res = await this.fetchFn(itemIconUrl(this.origin!, id), { signal: ctrl.signal });
+      const res = await this.fetchFn(itemIconUrl(this.origin!, id), { signal: ctrl.signal, redirect: 'error' });
       if (!res.ok) return this.fail(id);
       const type = res.headers.get('content-type') ?? '';
       if (!type.startsWith('image/png')) return this.fail(id);
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);
+      const len = res.headers.get('content-length');
+      if (len !== null) {
+        const n = Number(len);
+        if (Number.isFinite(n) && n > this.maxBytes) return this.fail(id);
+      }
+      const bytes = res.body ? await readLimited(res.body, this.maxBytes) : new Uint8Array(await res.arrayBuffer());
+      if (!bytes || bytes.length > this.maxBytes || !isPng(bytes)) return this.fail(id);
       const url = `data:image/png;base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')}`;
       this.failedAt.delete(id);
       this.hits.set(id, url);

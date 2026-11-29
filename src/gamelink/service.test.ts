@@ -266,6 +266,12 @@ describe('gamelink lock file', () => {
       expect(() => acquireLock(p, { pid: process.pid + 1, alive: () => true, create: (f, t) => writeFileSync(f, t, { flag: 'wx' }), read: f => readFileSync(f, 'utf8'), remove: f => rmSync(f, { force: true }) })).toThrow(LockError);
       release();
       expect(existsSync(p)).toBe(false);
+      // Stale lock takeover cleans up cleanly with real defaultLockDeps (no leftover .reclaim dir).
+      writeFileSync(p, '99999999\n');
+      const release2 = acquireLock(p);
+      expect(existsSync(`${p}.reclaim`)).toBe(false);
+      release2();
+      expect(existsSync(p)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

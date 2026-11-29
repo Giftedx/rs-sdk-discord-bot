@@ -611,3 +611,18 @@ test('caps in-flight tracking at MAX_IN_FLIGHT by evicting oldest entries', asyn
   await Bun.sleep(20);
   expect(proxy.actionsInFlight()).toBe(MAX_IN_FLIGHT);
 });
+
+test('treats falsy actionIds (0 and "") as anonymous so waitIdle clears cleanly', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify(action('walkTo', 0 as unknown as string)));
+  box.ws.send(JSON.stringify(action('walkTo', '')));
+  await waitFor(() => gw.received.length >= 3);
+  await Bun.sleep(20);
+  expect(proxy.actionsInFlight()).toBe(2);
+  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
+  gw.send({ type: 'sdk_action_result', result: { success: true, message: 'ok' } });
+  expect(await proxy.waitIdle(2_000)).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+});

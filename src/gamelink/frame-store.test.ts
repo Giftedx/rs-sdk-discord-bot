@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createFrameStore, type FrameTimers } from './frame-store';
+import { RigCheckError, TabNotReadyError } from './game-tab';
 
 function fakeTimers() {
   const state = { fn: null as null | (() => void), ms: 0, cleared: 0 };
@@ -147,4 +148,28 @@ test('checkRig passes without a selfCheck and when it succeeds', async () => {
   expect(await ok.checkRig()).toBe(true);
   ok.start();
   expect(ok.active).toBe(true);
+});
+
+test('transient checkRig errors can retry, while RigCheckError disables and clears frames', async () => {
+  const { timers } = fakeTimers();
+  let calls = 0;
+  const s = createFrameStore({
+    source: {
+      frame: async () => png(1),
+      selfCheck: async () => {
+        calls++;
+        if (calls === 1) throw new TabNotReadyError('Execution context was destroyed');
+        if (calls === 2) throw new RigCheckError('wrong canvas size');
+      },
+    },
+    timers,
+  });
+  s.start();
+  await flush();
+  expect(s.latest()).not.toBeNull();
+  expect(await s.checkRig()).toBe(false);
+  expect(s.disabled).toBe(false);
+  expect(await s.checkRig()).toBe(false);
+  expect(s.disabled).toBe(true);
+  expect(s.latest()).toBeNull();
 });

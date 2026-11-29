@@ -279,4 +279,46 @@ describe('card tab timeout recovery', () => {
     await ct.close();
     expect(closedPages).toContain(4);
   });
+
+  test('recovers on a fresh page after a non-timeout renderer error and ignores rejected req.continue', async () => {
+    let created = 0;
+    const reqHandlers: Array<(req: unknown) => void> = [];
+    const browser = {
+      async newPage() {
+        const idx = ++created;
+        let evalCount = 0;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on(ev: string, fn: (arg: unknown) => void) { if (ev === 'request') reqHandlers.push(fn); },
+          isClosed: () => false,
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async evaluate() {
+            evalCount++;
+            if (evalCount === 1) return true;
+            return 120;
+          },
+          screenshot: async () => {
+            if (idx === 1) throw new Error('Target crashed');
+            return new Uint8Array(ONE_PIXEL_PNG);
+          },
+          async close() {},
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { drawTimeoutMs: 50, skillSheets: sheets });
+    reqHandlers[0]?.({
+      isInterceptResolutionHandled: () => false,
+      url: () => 'about:blank',
+      continue: () => Promise.reject(new Error('Target closed')),
+      abort: () => Promise.reject(new Error('Target closed')),
+    });
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/Target crashed/);
+    const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(png[0]).toBe(0x89);
+    expect(created).toBe(2);
+    await ct.close();
+  });
 });

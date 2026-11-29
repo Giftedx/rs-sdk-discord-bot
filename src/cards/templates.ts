@@ -200,7 +200,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   inventory: { width: 236, height: 420 },
   bank: { width: 560, height: 520 },
   skills: { width: 560, height: 400 },
-  ge: { width: 560, height: 520 },
+  ge: { width: 560, height: 600 },
   shop: { width: 560, height: 560 },
   prayer: { width: 560, height: 340 },
   nearby: { width: 560, height: 620 },
@@ -668,23 +668,23 @@ export const CARD_PAGE_SCRIPT = `
   var DOT = ' \\u00b7 ';
 
   // The skill icons of the game client, cut from its sprite sheets by loadSkillIcons. By skill key.
-  var SKILL_IMG = {};
-  var SKILL_COLORS = {
+  var SKILL_IMG = Object.create(null);
+  var SKILL_COLORS = Object.assign(Object.create(null), {
     attack: '#e65a4f', strength: '#4fc46a', defence: '#5b8fe6', hitpoints: '#e8566f', ranged: '#9cc44f',
     prayer: '#efe6bf', magic: '#7a86f0', cooking: '#bb63d8', woodcutting: '#c08447', fletching: '#3fb3aa',
     fishing: '#5fb0ea', firemaking: '#f2903a', crafting: '#d2a273', smithing: '#a3a9b4', mining: '#b0937a',
     herblore: '#52c452', agility: '#6474e0', thieving: '#b073d4', runecraft: '#e0bb4c', slayer: '#c0504a',
     farming: '#78b544', construction: '#d0a878'
-  };
+  });
 
   function skillKey(name){ return String(name).toLowerCase().replace(/[^a-z]/g, ''); }
-  function skillColor(name){ return SKILL_COLORS[skillKey(name)] || '#9aa0aa'; }
+  function skillColor(name){ var c = SKILL_COLORS[skillKey(name)]; return typeof c === 'string' ? c : '#9aa0aa'; }
   function badge(name, size){
     var b = el('span','badge');
     b.style.setProperty('--sk', skillColor(name));
     b.style.width = size + 'px'; b.style.height = size + 'px';
     var src = SKILL_IMG[skillKey(name)];
-    if (src) b.appendChild(img(src, name));
+    if (typeof src === 'string' && src) b.appendChild(img(src, name));
     else { var ini = el('span','ini',String(name).charAt(0).toUpperCase()); ini.style.fontSize = Math.round(size * 0.55) + 'px'; b.appendChild(ini); }
     return b;
   }
@@ -1110,10 +1110,15 @@ export const CARD_PAGE_SCRIPT = `
     var svg = svgEl('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H });
     function X(i){ return L + (W - L - Rp) * i / (n - 1); }
     function Y(v){ return T + (H - B - T) * (1 - v / max); }
+    function axisVal(v){
+      if (v >= 1000000) return (v / 1000000).toFixed(v % 1000000 === 0 ? 0 : 1) + 'M';
+      if (v >= 10000) return (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + 'K';
+      return fmt(v);
+    }
     [0, 0.25, 0.5, 0.75, 1].forEach(function(f){
       var y = Y(max * f);
       svg.appendChild(svgEl('line', { x1: L, x2: W - Rp, y1: y, y2: y, stroke: f === 0 ? '#6e6352' : '#3e3529' }));
-      if (f === 0 || f === 0.5 || f === 1) { var t = svgEl('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }); t.textContent = fmt(Math.round(max * f)); svg.appendChild(t); }
+      if (f === 0 || f === 0.5 || f === 1) { var t = svgEl('text', { x: L - 8, y: y + 4, 'text-anchor': 'end' }); t.textContent = axisVal(Math.round(max * f)); svg.appendChild(t); }
     });
     d.labels.forEach(function(l, i){
       var last = i === n - 1;

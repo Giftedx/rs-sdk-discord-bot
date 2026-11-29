@@ -1,4 +1,8 @@
-import type { FrameMode } from './game-tab';
+import { TabNotReadyError, type FrameMode } from './game-tab';
+
+const isTransientRigError = (err: unknown) =>
+  err instanceof TabNotReadyError
+  || (err instanceof Error && /Execution context|Target closed|Session closed|Protocol error|Navigating/i.test(err.message));
 
 export interface FrameSource {
   frame(mode: FrameMode): Promise<Uint8Array>;
@@ -110,9 +114,16 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       if (rig) return rig;
       const check = opts.source.selfCheck;
       rig = !check ? Promise.resolve(true) : check.call(opts.source).then(() => true, (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isTransientRigError(err)) {
+          rig = null;
+          log(`frame store: rig check skipped: ${msg}`);
+          return false;
+        }
         disabled = true;
+        frames.length = 0;
         if (handle !== null) { timers.clearInterval(handle); handle = null; run++; }
-        log(`FRAMES OFF for this tab: the rig check failed: ${err instanceof Error ? err.message : String(err)}`);
+        log(`FRAMES OFF for this tab: the rig check failed: ${msg}`);
         return false;
       });
       return rig;

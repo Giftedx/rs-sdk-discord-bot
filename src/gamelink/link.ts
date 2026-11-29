@@ -122,7 +122,8 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   const first = opts.guilds[0]!.game;
   const pb: ProfiledBrowser = await launchBrowserWithProfile(first.chromePath ? { executablePath: first.chromePath } : {});
   opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : 'WARNING: /dev/shm is missing; the browser profile is on disk');
-  pb.onGone(() => { opts.log('the browser stopped by itself'); opts.onBrowserGone?.(); });
+  let started = false;
+  pb.onGone(() => { opts.log('the browser stopped by itself'); if (started) opts.onBrowserGone?.(); });
   let cards: CardTab | null = null;
   const guilds = new Map<string, LocalGuildLink>();
   const closeAll = async () => {
@@ -148,6 +149,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
     await closeAll();
     throw err;
   }
+  started = true;
   let closed = false;
   return {
     guilds,
@@ -213,12 +215,18 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
   const prx = proxy;
   const store = frames!;
   let closed = false;
+  let epoch = 0;
 
   async function frame(): Promise<Uint8Array | null> {
     const f = store.latest();
     if (f && Date.now() - f.at < FRAME_FRESH_MS) return f.png;
     if (supervisor.status() !== 'in_game' || store.disabled) return f?.png ?? null;
-    return gameTab.frame('view').catch(() => f?.png ?? null);
+    try {
+      const png = await gameTab.frame('view');
+      return (await gameTab.inGame().catch(() => false)) ? png : (f?.png ?? null);
+    } catch {
+      return f?.png ?? null;
+    }
   }
 
   return {
@@ -233,8 +241,13 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
     latestFrame: () => store.latest(),
     frame,
     async portrait() {
-      if (supervisor.status() !== 'in_game') return null;
-      return gameTab.frame('portrait').catch(() => null);
+      if (supervisor.status() !== 'in_game' || store.disabled) return null;
+      try {
+        const png = await gameTab.frame('portrait');
+        return (await gameTab.inGame().catch(() => false)) ? png : null;
+      } catch {
+        return null;
+      }
     },
     framesActive: () => store.active,
     startFrames: () => store.start(),
@@ -247,14 +260,16 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
       return cards.draw(kind, data, frame && isCardFrame(frame) ? frame : null);
     },
     async logout() {
+      epoch++;
       await supervisor.stop();
       return gameTab.logout().catch(() => false);
     },
     async relog() {
       if (closed) return false;
+      const myEpoch = ++epoch;
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
-      if (closed) return out;
+      if (closed || epoch !== myEpoch) return out;
       // A new supervisor also clears a refused login; its first login waits reloginDelayMs.
       supervisor = makeSupervisor(reloginDelayMs());
       sup = supervisor;
@@ -265,6 +280,7 @@ async function startLocalGuild(pb: ProfiledBrowser, cards: CardTab | null, g: Lo
     async close() {
       if (closed) return;
       closed = true;
+      epoch++;
       store.stop();
       await stopParts();
     },

@@ -113,12 +113,16 @@ describe('game tab', () => {
 
   test('buildBotUrl encodes values and adds fps and minimal', () => {
     expect(buildBotUrl('https://h/bot', 'abc123', 'p&w', 15)).toBe('https://h/bot?bot=abc123&password=p%26w&fps=15&minimal');
+    expect(buildBotUrl('https://h/bot?v=1', 'abc123', 'pw', 15)).toBe('https://h/bot?v=1&bot=abc123&password=pw&fps=15&minimal');
   });
 
-  test('blockScreenshotUpload enables the network domain and sets the block list', async () => {
+  test('blockScreenshotUpload enables the network domain with zero buffers and sets the block list', async () => {
     const sent: [string, unknown][] = [];
     await blockScreenshotUpload({ send: async (m, p) => { sent.push([m, p]); return {}; } });
-    expect(sent).toEqual([['Network.enable', undefined], ['Network.setBlockedURLs', { urls: [...SCREENSHOT_BLOCK_URLS] }]]);
+    expect(sent).toEqual([
+      ['Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }],
+      ['Network.setBlockedURLs', { urls: [...SCREENSHOT_BLOCK_URLS] }],
+    ]);
   });
 
   test('portraitRect is a square centred on the game view, inside it', () => {
