@@ -12,6 +12,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+  throw "Destination exists and is a file, not a directory ($Destination)."
+}
+
 # Refuse to place secret backups inside a git working tree.
 $checkDir = [System.IO.Path]::GetFullPath($Destination)
 while ($checkDir) {

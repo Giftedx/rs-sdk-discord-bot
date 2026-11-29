@@ -33,7 +33,10 @@ import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helper
 const log = (line: string) => console.error(`[bot-smoke] ${line}`);
 const config = loadModeConfig('local');
 const bootToken = newBootToken();
-const dataDir = mkdtempSync(join(tmpdir(), 'bot-smoke-'));
+const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
+const dataParent = boxdSocket ? join(ROOT, 'data') : tmpdir();
+if (boxdSocket) mkdirSync(dataParent, { recursive: true });
+const dataDir = mkdtempSync(join(dataParent, boxdSocket ? '.bot-smoke-' : 'bot-smoke-'));
 // The box user must reach the job files under dataDir.
 chmodSync(dataDir, 0o711);
 mkdirSync(RAW, { recursive: true });
@@ -200,8 +203,12 @@ try {
     writeFileSync(secretFile, 'probe-secret-value', { mode: 0o600 });
     const probe = await runner.run(`const f = await Bun.file(${JSON.stringify(secretFile)}).text().catch(e => 'DENIED ' + e.code); return f;`, 30_000, shutdownAc.signal);
     checks.boxCannotReadBotFile = /DENIED/.test(probe.output) && !probe.output.includes('probe-secret-value');
-    const env = await runner.run(`return require('node:fs').readFileSync('/proc/${process.pid}/environ', 'utf8').length > 0 ? 'READ' : 'EMPTY';`, 30_000, shutdownAc.signal).catch(() => null);
-    checks.boxCannotReadParentEnv = env !== null && /EACCES|permission denied/i.test(env.output);
+    const env = await runner.run(
+      `try { return require('node:fs').readFileSync('/proc/${process.pid}/environ', 'utf8').length > 0 ? 'READ' : 'EMPTY'; } catch (e) { return 'DENIED ' + ((e && (e as { code?: string }).code) || String(e)); }`,
+      30_000,
+      shutdownAc.signal,
+    ).catch(() => null);
+    checks.boxCannotReadParentEnv = env !== null && /DENIED (?:EACCES|EPERM|ENOENT)/.test(env.output) && !env.output.includes('READ');
   }
 
   checks.logout = await t.logout();

@@ -24,7 +24,10 @@ if (!Number.isFinite(seedMs) || seedMs < 1_000) {
   process.exit(2);
 }
 const bootToken = newBootToken();
-const dataDir = mkdtempSync(join(tmpdir(), 'seed-check-'));
+const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
+const dataParent = boxdSocket ? join(ROOT, 'data') : tmpdir();
+if (boxdSocket) mkdirSync(dataParent, { recursive: true });
+const dataDir = mkdtempSync(join(dataParent, boxdSocket ? '.seed-check-' : 'seed-check-'));
 chmodSync(dataDir, 0o711);
 mkdirSync(RAW, { recursive: true });
 const only = (process.env.SEED_ONLY ?? '').split(',').map(s => s.trim()).filter(Boolean);

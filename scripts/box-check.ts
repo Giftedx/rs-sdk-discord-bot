@@ -17,8 +17,11 @@ if (process.platform !== 'linux' || !boxUser) {
   process.exit(2);
 }
 
+const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
+const tmpRoot = boxdSocket ? join(ROOT, 'data') : tmpdir();
+if (boxdSocket) mkdirSync(tmpRoot, { recursive: true });
 // A stand-in repository root with a runner that only calls the job body.
-const fakeRoot = mkdtempSync(join(tmpdir(), 'box-check-'));
+const fakeRoot = mkdtempSync(join(tmpRoot, boxdSocket ? '.box-check-' : 'box-check-'));
 chmodSync(fakeRoot, 0o711);
 mkdirSync(join(fakeRoot, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });
 for (const d of [join(fakeRoot, 'vendor'), join(fakeRoot, 'vendor', 'rs-sdk'), join(fakeRoot, 'vendor', 'rs-sdk', 'sdk')]) chmodSync(d, 0o755);
@@ -48,7 +51,10 @@ try {
 
   const tmp = await runner.run(`return process.env.TMPDIR ?? '';`, 30_000);
   outputs.tmpDir = tmp.output.trim();
-  checks.tmpDirIsolated = tmp.output.includes(`RESULT "${join(fakeRoot, 'jobs', 'tmp-')}`);
+  const boxdTmpDir = process.env.BOXD_TMP_DIR?.trim() || '/run/rs-boxd/tmp';
+  const expectedTmpPrefix = boxdSocket ? join(boxdTmpDir, 'job-') : join(fakeRoot, 'jobs', 'tmp-');
+  checks.tmpDirIsolated = tmp.output.includes(`RESULT "${expectedTmpPrefix}`)
+    && (!boxdSocket || (!tmp.output.includes(fakeRoot) && !tmp.output.includes(secretsDir)));
 
   if (secretFile) {
     const s = await runner.run(tryRead(secretFile), 30_000);

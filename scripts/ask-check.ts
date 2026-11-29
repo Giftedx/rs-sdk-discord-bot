@@ -11,8 +11,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createKnowledgePack, searchKnowledge } from '../src/agent/store';
-import { addresseePrompt, parseAddressee, type ChannelLine } from '../src/bot/addressee';
-import { questionPrompt } from '../src/bot/answer';
+import { addresseeParts, parseAddressee, type ChannelLine } from '../src/bot/addressee';
+import { questionParts } from '../src/bot/answer';
 
 const ROOT = join(import.meta.dir, '..');
 const model = process.env.SMALL_MODEL || 'claude-haiku-5-5';
@@ -44,19 +44,27 @@ const client = new Anthropic();
 const knowledge = createKnowledgePack(ROOT);
 await knowledge.bodyReady;
 
-async function small(prompt: string): Promise<string> {
-  const r = await client.messages.create({ model, max_tokens: 2_000, output_config: { effort: 'low' }, messages: [{ role: 'user', content: prompt }] } as never);
-  return (r as { content: { type: string; text?: string }[] }).content.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim();
+async function small(prompt: { system: string; user: string }, maxTokens = 512): Promise<string> {
+  const r = await client.messages.create({
+    model,
+    max_tokens: maxTokens,
+    output_config: { effort: 'low' },
+    system: prompt.system,
+    messages: [{ role: 'user', content: prompt.user }],
+  } as never);
+  const res = r as { stop_reason?: string; content: { type: string; text?: string }[] };
+  if (res.stop_reason === 'refusal') return '';
+  return res.content.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim();
 }
 
 const history: ChannelLine[] = [];
 for (const l of lines) {
-  const addr = parseAddressee(await small(addresseePrompt({ botName: BOT, history, author: l.author, text: l.text, direct: false })), false);
+  const addr = parseAddressee(await small(addresseeParts({ botName: BOT, history, author: l.author, text: l.text, direct: false }), 256), false);
   console.log(`\n> ${l.author}: ${l.text}\n  sorted: ${addr.toBot ? addr.kind : 'not for the bot'}`);
   history.push({ author: l.author, isBot: false, text: l.text });
   if (addr.kind !== 'question') continue;
-  const found = searchKnowledge(knowledge, l.text.slice(0, 1_000));
-  const answer = await small(questionPrompt({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }));
+  const found = searchKnowledge(knowledge, l.text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 });
+  const answer = await small(questionParts({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }), 512);
   console.log(`  answer: ${answer.replace(/\s+/g, ' ')}`);
   history.push({ author: BOT, isBot: true, text: answer });
 }
