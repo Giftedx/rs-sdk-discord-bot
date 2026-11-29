@@ -26,6 +26,24 @@ describe('compactState', () => {
     expect(s).toEqual({ hp: 5, maxHp: 10, x: 3222, z: 3218, level: 0, inCombat: true, skills: { Attack: { level: 2, xp: 150 } }, inventory: { Coins: 15, Bread: 1 }, slots: 3 });
     expect(compactState({ inGame: false, player: null } as never)).toBeNull();
     expect(compactState(null)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 0, maxHp: 0, worldX: 3222, worldZ: 3218, level: 0 },
+      skills: [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }],
+      inventory: [],
+    } as never)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 3222, worldZ: 3218, level: 0 },
+      skills: [{ name: 'Stat18', level: 1, baseLevel: 1, experience: 0 }],
+      inventory: [],
+    } as never)).toBeNull();
+    expect(compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 3222, worldZ: 3218, level: 0 },
+      skills: [{ name: 'Attack', level: 0, baseLevel: 0, experience: 0 }],
+      inventory: [],
+    } as never)).toBeNull();
   });
 });
 
@@ -152,7 +170,12 @@ describe('client death signal', () => {
   });
 
   test('compactState keeps lastDeathTick', () => {
-    const s = compactState({ inGame: true, player: { hp: 1, maxHp: 1, worldX: 0, worldZ: 0, level: 0, combat: { inCombat: false }, lastDeathTick: 7 }, skills: [], inventory: [] } as never)!;
+    const s = compactState({
+      inGame: true,
+      player: { hp: 1, maxHp: 1, worldX: 0, worldZ: 0, level: 0, combat: { inCombat: false }, lastDeathTick: 7 },
+      skills: [{ name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 }],
+      inventory: [],
+    } as never)!;
     expect(s.deathTick).toBe(7);
   });
 });

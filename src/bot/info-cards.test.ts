@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { CardDataError, validateCardData } from '../cards/templates';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -232,5 +232,21 @@ describe('shop, prayer, nearby and trade cards', () => {
     expect(trade.mine).toEqual([{ name: 'Logs', count: 2_147_483_647 }]);
     expect(trade.theirs).toEqual([{ id: 995, name: 'Coins', count: 100 }]);
     expect(() => validateCardData('trade', tradeData(trade, 0))).not.toThrow();
+  });
+
+  test('statusCardData builds valid status card data or returns null when uninitialized', () => {
+    expect(statusCardData(state({ player: null }), 'chop')).toBeNull();
+    const s = statusCardData({
+      player: { combatLevel: 21, hp: 9, maxHp: 12 },
+      skills: [{ name: 'Attack', level: 5, baseLevel: 5, experience: 388 }, { name: 'Stat18', level: 1, baseLevel: 1, experience: 0 }],
+      inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
+      equipment: [],
+    }, 'Chop oaks');
+    expect(s).toEqual({
+      hp: 9, maxHp: 12, goal: 'Chop oaks',
+      skills: [{ name: 'Attack', level: 5, xp: 388 }],
+      items: [{ id: 1351, name: 'Bronze axe', count: 1 }],
+    });
+    expect(() => validateCardData('status', s)).not.toThrow();
   });
 });

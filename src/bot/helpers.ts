@@ -2,9 +2,10 @@
 import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill } from '../cards/templates';
 import { held, lostItems, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
 import type { CardSubject } from '../discord/posts';
-import type { CardView, SkillSample } from '../discord/status-card';
+import type { CardButton, CardView, SkillSample } from '../discord/status-card';
+import type { ChannelLine } from './addressee';
 import { MAX_INSTRUCTION_CHARS } from './queue';
-import { sanitizeDiscordText } from '../shared/sanitize';
+import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 
 // A lock per key. Guilds that share a box user share one key, because the job runner kills
 // every process of the box user after a job.
@@ -37,14 +38,17 @@ export function createKeyedLock() {
   };
 }
 
-export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' };
+export const DEFAULT_MAX_QUEUED_PER_USER = 2;
+
+export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_limit' };
 
 // The checks of a new instruction. The queue itself is in the database.
-export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number }) {
+export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number; maxPerUser?: number }) {
   const now = opts.now ?? Date.now;
   const maxTracked = opts.maxTrackedUsers ?? 4_096;
+  const maxPerUser = opts.maxPerUser ?? DEFAULT_MAX_QUEUED_PER_USER;
   const lastByUser = new Map<string, number>();
-  return (userId: string, text: string, waiting: number): AdmitResult => {
+  return (userId: string, text: string, waiting: number, userWaiting = 0): AdmitResult => {
     const t = text.trim();
     if (t === '') return { ok: false, reason: 'empty' };
     if (t.length > MAX_INSTRUCTION_CHARS) return { ok: false, reason: 'too_long' };
@@ -52,6 +56,7 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
     const last = lastByUser.get(userId);
     if (last !== undefined && ts - last < opts.userCooldownMs) return { ok: false, reason: 'cooldown' };
     if (waiting >= opts.max) return { ok: false, reason: 'full' };
+    if (userWaiting >= maxPerUser) return { ok: false, reason: 'user_limit' };
     // Prune expired cooldown entries once the map grows so unique callers cannot accumulate forever.
     if (lastByUser.size >= 256) {
       const cutoff = ts - opts.userCooldownMs;
@@ -71,6 +76,7 @@ export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], st
   cooldown: 'Wait a little before your next instruction.',
   empty: 'Give me an instruction.',
   too_long: 'That instruction is too long.',
+  user_limit: 'You already have enough requests waiting in the queue.',
 };
 
 export interface ViewInput {
@@ -89,6 +95,12 @@ export interface ViewInput {
   xpSamples?: SkillSample[];
   lastEvent?: string | null;
   script?: string | null;
+  queuePreview?: string[];
+  startedAt?: number;
+  lastEventAt?: number;
+  updatedAt?: number;
+  buttons?: CardButton[];
+  paused?: boolean;
 }
 
 /** The status of the game tab in one line, with the reason when the tab is out of the game. */
@@ -97,7 +109,9 @@ export function tabLine(status: string, reason: string | null | undefined): stri
 }
 
 export function cardView(v: ViewInput): CardView {
-  const note = v.tabStatus !== 'in_game' ? `game tab: ${tabLine(v.tabStatus, v.tabReason)}` : v.budgetNote ?? undefined;
+  const note = v.tabStatus !== 'in_game'
+    ? `game tab: ${tabLine(v.tabStatus, v.tabReason)}`
+    : (v.paused ? 'Paused by operator.' : v.budgetNote ?? undefined);
   return {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
@@ -111,6 +125,11 @@ export function cardView(v: ViewInput): CardView {
     ...(v.xpSamples && v.xpSamples.length > 1 ? { xpSamples: v.xpSamples } : {}),
     ...(v.lastEvent ? { lastEvent: v.lastEvent } : {}),
     ...(v.running && v.script ? { script: v.script } : {}),
+    ...(v.queuePreview && v.queuePreview.length > 0 ? { queuePreview: v.queuePreview } : {}),
+    ...(v.startedAt !== undefined ? { startedAt: v.startedAt } : {}),
+    ...(v.lastEventAt !== undefined ? { lastEventAt: v.lastEventAt } : {}),
+    ...(v.updatedAt !== undefined ? { updatedAt: v.updatedAt } : {}),
+    ...(v.buttons && v.buttons.length > 0 ? { buttons: v.buttons } : {}),
   };
 }
 
@@ -241,10 +260,14 @@ export function wakeContextText(v: {
   position: { x: number; z: number; plane: number } | null;
   inventoryUsed: number | null;
   routineOnly: boolean;
+  timers?: { id: number; due: number; note: string }[];
 }): string {
   return [
     `Goal: ${v.goal ?? 'none set'}.`,
     `Queue: ${v.queue.length === 0 ? 'empty' : `${v.queue.length} waiting, next: ${v.queue[0]!.slice(0, 200)}`}.`,
+    ...(v.timers && v.timers.length > 0
+      ? [`Timers: ${v.timers.slice(0, 5).map(t => `#${t.id} at ${new Date(t.due).toISOString().slice(11, 16)} UTC (${t.note.replace(/\s+/g, ' ').slice(0, 60)})`).join('; ')}.`]
+      : []),
     `Game tab: ${v.tab}.`,
     v.hp ? `HP ${v.hp.hp}/${v.hp.maxHp}.` : 'No fresh game state.',
     ...(v.position ? [`Position ${v.position.x}, ${v.position.z}, level ${v.position.plane}.`] : []),
@@ -319,18 +342,24 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
       return { kind: 'instruction_receipt', data: receipt.inventory ? { ...receipt, inventory: withId(receipt.inventory, idOf) } : receipt };
     case 'recap': {
       const r = subject.recap;
+      const totalXp = (r.xpBySkill ?? []).reduce((sum, x) => sum + Math.max(0, Math.round(x.xp)), 0);
+      const counts: { label: string; value: number }[] = [
+        { label: 'Level-ups', value: r.levelUps },
+        { label: 'Items', value: r.items },
+        ...(r.distinctItems !== undefined ? [{ label: 'Distinct loot', value: r.distinctItems }] : []),
+        ...(r.coins !== undefined && r.coins > 0 ? [{ label: 'Coins', value: r.coins }] : []),
+        { label: 'Deaths', value: r.deaths },
+        { label: 'Instructions', value: r.instructions },
+        { label: 'Total XP', value: totalXp },
+        ...(r.spendUsd !== null ? [{ label: 'Spend (cents)', value: Math.round(Math.max(0, r.spendUsd) * 100) }] : []),
+      ];
       return {
         kind: 'daily_recap',
         data: {
           // The recap counts the 24 hours before "at". The day of the last millisecond names that
           // period, so a recap at 00:00 UTC shows the day that just ended.
           date: new Date(at.getTime() - 1).toISOString().slice(0, 10),
-          counts: [
-            { label: 'Level-ups', value: r.levelUps },
-            { label: 'Items', value: r.items },
-            { label: 'Deaths', value: r.deaths },
-            { label: 'Instructions', value: r.instructions },
-          ],
+          counts: counts.slice(0, 8),
           ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill.slice(0, 12) } : {}),
         },
       };
@@ -450,7 +479,7 @@ export function createRateLimit(max: number, windowMs: number, now: () => number
 // The "Last:" line of the status card: the newest event that is not an item gain, short.
 // A finished request shows as "Finished: <request>", from the stored event data (its text holds the
 // whole summary).
-export function cardLastEvent(rows: { type: string; text: string; data?: unknown }[], secrets: string[] = [], max = 90, names: string[] = []): string | null {
+export function cardLastEvent(rows: { type: string; text: string; data?: unknown }[], secrets: SecretSource = [], max = 90, names: string[] = [], embedNames = true): string | null {
   const r = rows.find(x => x.type !== 'item_gain' && x.type !== 'wake_skipped');
   if (!r) return null;
   let raw = r.text;
@@ -460,7 +489,7 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
     raw = `${/^(finished|done)\b/i.test(outcome) ? 'Finished' : 'Ended'}: ${d.instruction}`;
   }
   // Hide the secrets first, then shorten: a cut through a secret would leave a part that no longer matches.
-  const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
+  const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
   const cut = t.slice(0, max - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
@@ -485,21 +514,132 @@ export async function retryBackoff<T>(
   }
 }
 
-// Retries fn until it works or the deadline passes. shouldRetry(err) false stops at once.
+// Retries fn until it works or the deadline passes. shouldRetry(err) false or signal abort stops at once.
 export async function retryUntil<T>(
   fn: () => Promise<T>,
-  opts: { deadlineMs: number; delayMs: number; shouldRetry: (err: unknown) => boolean; onRetry?: (err: unknown, n: number) => void; now?: () => number; sleep?: (ms: number) => Promise<void> },
+  opts: {
+    deadlineMs: number;
+    delayMs: number;
+    shouldRetry: (err: unknown) => boolean;
+    onRetry?: (err: unknown, n: number) => void;
+    now?: () => number;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
   const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+  const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    let onAbort: (() => void) | undefined;
+    const t = setTimeout(() => {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => { clearTimeout(t); resolve(); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+  const sleep = opts.sleep ?? defaultSleep;
   const end = now() + opts.deadlineMs;
   for (let n = 1; ; n++) {
+    if (opts.signal?.aborted) throw new Error('aborted');
     try {
       return await fn();
     } catch (err) {
-      if (!opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
+      if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
       opts.onRetry?.(err, n);
-      await sleep(opts.delayMs);
+      await sleep(opts.delayMs, opts.signal);
+      if (opts.signal?.aborted) throw err;
     }
   }
+}
+
+/** Bounds concurrent async work (e.g. Chromium card draws or small-model answers). */
+export function createSemaphore(max: number) {
+  const limit = Math.max(1, Math.floor(max));
+  let active = 0;
+  const waiters: (() => void)[] = [];
+  return {
+    active: () => active,
+    queued: () => waiters.length,
+    async acquire<T>(fn: () => Promise<T>): Promise<T> {
+      if (active >= limit) {
+        await new Promise<void>(resolve => waiters.push(resolve));
+      }
+      active++;
+      try {
+        return await fn();
+      } finally {
+        active--;
+        const next = waiters.shift();
+        if (next) next();
+      }
+    },
+  };
+}
+
+export interface BufferedChannelMessage<TMember = unknown> {
+  id: string;
+  author: string;
+  isBot: boolean;
+  otherBot: boolean;
+  member: TMember;
+  text: string;
+}
+
+/**
+ * Per-channel in-memory ring buffer for recent Discord lines.
+ * Seeded once from Discord REST on first miss so normal messages require no messages.fetch().
+ */
+export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxRetained = 24) {
+  const channels = new Map<string, { seeded: boolean; lines: BufferedChannelMessage<TMember>[] }>();
+  const ensure = (channelId: string) => {
+    let entry = channels.get(channelId);
+    if (!entry) {
+      entry = { seeded: false, lines: [] };
+      channels.set(channelId, entry);
+    }
+    return entry;
+  };
+  const trim = (lines: BufferedChannelMessage<TMember>[]) => {
+    if (lines.length > maxRetained) lines.splice(0, lines.length - maxRetained);
+  };
+  return {
+    isSeeded: (channelId: string) => channels.get(channelId)?.seeded === true,
+    push(channelId: string, msg: BufferedChannelMessage<TMember>): void {
+      const entry = ensure(channelId);
+      const idx = entry.lines.findIndex(m => m.id === msg.id);
+      if (idx >= 0) entry.lines[idx] = msg;
+      else entry.lines.push(msg);
+      trim(entry.lines);
+    },
+    update(channelId: string, id: string, text: string): void {
+      const entry = channels.get(channelId);
+      if (!entry) return;
+      const found = entry.lines.find(m => m.id === id);
+      if (found) found.text = text;
+    },
+    seed(channelId: string, initialOldestFirst: BufferedChannelMessage<TMember>[]): void {
+      const entry = ensure(channelId);
+      const byId = new Map<string, BufferedChannelMessage<TMember>>();
+      for (const m of initialOldestFirst) byId.set(m.id, m);
+      for (const m of entry.lines) byId.set(m.id, m);
+      entry.lines = [...byId.values()];
+      trim(entry.lines);
+      entry.seeded = true;
+    },
+    getBefore(channelId: string, beforeId: string, allowedMember: (m: TMember) => boolean): ChannelLine[] {
+      const entry = channels.get(channelId);
+      if (!entry) return [];
+      const out: ChannelLine[] = [];
+      for (const m of entry.lines) {
+        if (m.id === beforeId) break;
+        if (m.otherBot) continue;
+        if (!m.isBot && !allowedMember(m.member)) continue;
+        out.push({ author: m.author, isBot: m.isBot, text: m.text });
+      }
+      return out.slice(-limit);
+    },
+  };
 }

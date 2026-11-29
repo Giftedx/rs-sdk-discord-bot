@@ -143,4 +143,17 @@ describe('budget', () => {
     };
     expect(row).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 12 });
   });
+
+  test('supports per-guild monthlyCapUsd override while enforcing global cap', () => {
+    const db = openDb(':memory:');
+    const now = () => d('2026-11-30T12:00:00Z');
+    const a = createBudget(db, 10, { now, guild: 'a', guildCount: 2, guildCapUsd: 1 });
+    const b = createBudget(db, 10, { now, guild: 'b', guildCount: 2, guildCapUsd: 8 });
+    expect(a.capUsd).toBe(1);
+    expect(b.capUsd).toBe(8);
+    a.add('claude-opus-5-5', usage);
+    a.add('claude-opus-5-5', usage); // $1.20 > $1.00 guild cap
+    expect(a.overCap()).toBe(true);
+    expect(b.overCap()).toBe(false);
+  });
 });

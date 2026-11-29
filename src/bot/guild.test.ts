@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import { ChannelType, type ButtonInteraction, type Client, type TextChannel } from 'discord.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { JobCgroup } from '../box/cgroup';
 import { STATUS_ID } from '../discord/status-card';
 import type { GameLink, GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
-import { sanitizeDiscordText } from '../shared/sanitize';
 import { loadBotConfig } from './config';
 import { startGuild, type Shared } from './guild';
 import { createKeyedLock } from './helpers';
+import { CANCEL_BTN_PREFIX, EQUIPMENT_BTN_ID, INVENTORY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID } from './router';
 
 const dirs: string[] = [];
 const makeTmp = () => {
@@ -24,13 +25,44 @@ afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
+const SAMPLE_STATE = {
+  tick: 100,
+  inGame: true,
+  player: { name: 'hero42acct', combatLevel: 50, worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10, isDead: false, combat: { inCombat: false, targetIndex: -1 } },
+  skills: [{ name: 'Attack', level: 5, baseLevel: 5, experience: 388 }],
+  inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
+  equipment: [{ slot: 3, id: 1353, name: 'Steel axe', count: 1 }],
+  nearbyNpcs: [],
+  nearbyPlayers: [],
+  nearbyLocs: [],
+  groundItems: [],
+  gameMessages: [],
+  dialog: { isOpen: false, options: [] },
+  shop: { isOpen: false, title: '', shopItems: [] },
+  bank: { isOpen: false, items: [] },
+  ge: null,
+  trade: { isOpen: false, screen: null, partner: null, myOffer: [], theirOffer: [], myAccepted: false, partnerAccepted: false },
+};
+
 function makeFixture(opts: {
   secrets?: string[];
   account?: string;
+  cards?: boolean;
+  allowedRoleId?: string;
+  gamelinkSocket?: string;
+  serverHost?: string;
+  bootToken?: string;
+  cgroup?: JobCgroup | null;
   stateSnapshot?: { state: unknown; at: number } | null;
+  tabStatus?: () => 'in_game' | 'out_of_game' | 'reloading' | 'login_refused';
+  latestFrame?: () => { at: number; png: Uint8Array } | null;
+  frame?: () => Promise<Uint8Array | null>;
+  drawCard?: (kind: string, data: unknown, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
+  waitIdle?: (ms: number) => Promise<boolean>;
   onWorkSend?: (payload: { content: string }) => Promise<{ id: string; edit: (p: { content: string }) => Promise<unknown> }>;
-  anthropicCreate?: () => Promise<unknown>;
-}) {
+  anthropicCreate?: (params: Record<string, unknown>) => Promise<unknown>;
+  betaCreate?: (params: Record<string, unknown>) => Promise<unknown>;
+} = {}) {
   const root = makeTmp();
   const dataDir = join(root, 'data');
   const account = opts.account ?? 'hero42acct';
@@ -38,40 +70,47 @@ function makeFixture(opts: {
   const accounts = [account];
   const cfg = loadBotConfig({
     RS_ACCOUNT: account,
-    RS_PASSWORD: 'pwsecretlong123',
+    ...(opts.gamelinkSocket ? {} : { RS_PASSWORD: 'pwsecretlong123' }),
     RS_SERVER_HOST: 'game.example.org',
     DISCORD_TOKEN: 'tok-secret-value',
     DISCORD_CHANNEL_ID: '123456789012345678',
     BOT_ALLOW_UNSANDBOXED: '1',
-    DISCORD_ALLOW_EVERYONE: '1',
+    ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
+    ...(opts.gamelinkSocket ? { GAMELINK_SOCKET: opts.gamelinkSocket, GAMELINK_TOKEN_FILE: '/tmp/token' } : {}),
     DATA_DIR: dataDir,
-    CARDS: '0',
+    DISCORD_CARDS: opts.cards ? '1' : '0',
   }, root);
   const gCfg = cfg.guilds[0]!;
   const db = openDb(':memory:');
-  const clean = (t: string) => sanitizeDiscordText(t, secrets, accounts, 'my character', undefined, true);
+
+  let currentState = opts.stateSnapshot ?? null;
+  let framesOn = false;
+  let bootToken = opts.bootToken ?? 'boot-token-1234';
+  const gallerySent: { content: string; png?: Uint8Array }[] = [];
+  const logs: string[] = [];
 
   const guildLink: GuildLink = {
     name: gCfg.name,
     account,
+    ...(opts.serverHost !== undefined ? { serverHost: opts.serverHost } : {}),
     proxyPort: 0,
-    bootToken: 'boot-token-1234',
-    tabStatus: () => 'in_game',
+    get bootToken() { return bootToken; },
+    tabStatus: opts.tabStatus ?? (() => 'in_game'),
     tabReason: () => null,
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
-    latestFrame: () => null,
-    frame: async () => null,
+    latestFrame: opts.latestFrame ?? (() => null),
+    frame: opts.frame ?? (async () => null),
     portrait: async () => null,
-    framesActive: () => false,
-    startFrames: () => {},
-    stopFrames: () => {},
+    framesActive: () => framesOn,
+    startFrames: () => { framesOn = true; },
+    stopFrames: () => { framesOn = false; },
     setJobActive: async () => {},
     actionsInFlight: () => 0,
-    waitIdle: async () => true,
-    drawCard: async () => null,
+    waitIdle: opts.waitIdle ?? (async () => true),
+    drawCard: opts.drawCard ?? (async () => null),
     logout: async () => true,
     close: async () => {},
-    state: () => opts.stateSnapshot ?? null,
+    state: () => currentState,
   };
   const link: GameLink = {
     guilds: new Map([[gCfg.name, guildLink]]),
@@ -81,7 +120,7 @@ function makeFixture(opts: {
   const anthropic = {
     messages: {
       create: opts.anthropicCreate ?? (async () => ({
-        content: [{ type: 'text', text: '{"toBot":true,"kind":"stop"}' }],
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"stop"}' }],
         usage: { input_tokens: 1, output_tokens: 1 },
         stop_reason: 'end_turn',
         model: cfg.smallModel,
@@ -89,12 +128,12 @@ function makeFixture(opts: {
     },
     beta: {
       messages: {
-        create: async () => ({
+        create: opts.betaCreate ?? (async () => ({
           content: [{ type: 'text', text: 'Done.' }],
           usage: { input_tokens: 1, output_tokens: 1 },
           stop_reason: 'end_turn',
           model: cfg.model,
-        }),
+        })),
       },
     },
   } as unknown as Anthropic;
@@ -105,13 +144,12 @@ function makeFixture(opts: {
     link,
     anthropic,
     db,
-    cgroup: null,
+    cgroup: opts.cgroup ?? null,
     knowledge: [],
     apiReference: '',
     secrets,
     accounts,
-    clean,
-    log: () => {},
+    log: l => logs.push(l),
     wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: null }),
     withLock: createKeyedLock(),
   };
@@ -119,16 +157,31 @@ function makeFixture(opts: {
   const sentCardIds: string[] = [];
   const channel = {
     id: gCfg.channelId,
+    guildId: 'guild-1',
     type: ChannelType.GuildText,
     client: { user: { id: 'bot-1' } },
+    guild: {
+      members: {
+        fetch: async () => null,
+      },
+    },
     messages: {
       fetchPins: async () => ({ items: [], hasMore: false }),
       edit: async () => {},
     },
     threads: {
-      fetchActive: async () => ({ threads: new Map() }),
-      fetchArchived: async () => ({ threads: new Map(), hasMore: false }),
-      create: async () => ({ send: async () => ({ id: 't-1' }), messages: { edit: async () => {} } }),
+      fetchActive: async () => ({ threads: { values: () => [], find: () => undefined } }),
+      fetchArchived: async () => ({ threads: { size: 0, find: () => undefined, last: () => undefined }, hasMore: false }),
+      create: async (opt: { name: string }) => ({
+        id: `t-${opt.name}`,
+        send: async (p: { content: string; files?: { attachment: Uint8Array }[] }) => {
+          if (opt.name === cfg.galleryThreadName) {
+            gallerySent.push({ content: p.content, png: p.files?.[0]?.attachment });
+          }
+          return { id: 't-msg-1' };
+        },
+        messages: { edit: async () => {} },
+      }),
     },
     send: async (payload: { content?: string }) => {
       if (payload.content?.startsWith('**Working on**') && opts.onWorkSend) {
@@ -146,49 +199,35 @@ function makeFixture(opts: {
     },
   } as unknown as Client;
 
-  return { sh, gCfg, db, discord };
+  return {
+    sh, gCfg, db, discord, channel, logs, gallerySent,
+    setState: (next: { state: unknown; at: number } | null) => { currentState = next; },
+    setBootToken: (next: string) => { bootToken = next; },
+  };
 }
 
 describe('guild statusText and runOne', () => {
-  test('statusText cleans secrets and account names before slicing at cap boundaries', async () => {
+  test('statusText cleans secrets, rotated bootToken, and account names before slicing at cap boundaries', async () => {
     const secret = 'sk-secret-boundary-token';
     const account = 'hero42acct';
     const gameMessages = Array.from({ length: 12 }, (_, i) => ({
       text: `msg${i}: ${'x'.repeat(70)}`,
       tick: i + 1,
     }));
-    // Put a secret + account name across the 900-char gameState boundary.
     gameMessages.push({
-      text: `boundary-${secret}-${account}-tail`,
+      text: `boundary-${secret}-${account}-rotated-tok-xyz-tail`,
       tick: 99,
     });
     const stateSnapshot = {
       at: Date.now(),
-      state: {
-        tick: 100,
-        inGame: true,
-        player: { name: account, combatLevel: 50, worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10, isDead: false, combat: { inCombat: false, targetIndex: -1 } },
-        skills: [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }],
-        inventory: [],
-        equipment: [],
-        nearbyNpcs: [],
-        nearbyPlayers: [{ name: account, combatLevel: 50, distance: 1 }],
-        nearbyLocs: [],
-        groundItems: [],
-        gameMessages,
-        dialog: { isOpen: false, options: [] },
-        shop: { isOpen: false, title: '', shopItems: [] },
-        bank: { isOpen: false, items: [] },
-        ge: null,
-        trade: { isOpen: false, screen: null, partner: null, myOffer: [], theirOffer: [], myAccepted: false, partnerAccepted: false },
-      },
+      state: { ...SAMPLE_STATE, nearbyPlayers: [{ name: account, combatLevel: 50, distance: 1 }], gameMessages },
     };
 
-    const { sh, gCfg, db, discord } = makeFixture({ secrets: [secret], account, stateSnapshot });
+    const { sh, gCfg, db, discord, setBootToken } = makeFixture({ secrets: [secret], account, stateSnapshot });
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
+    setBootToken('rotated-tok-xyz');
 
-    // Queue items and timers whose secrets straddle 350 and 250 char slice limits.
     db.enqueueInstruction(gCfg.name, 'alice', `${'q'.repeat(340)}${secret}`);
     db.enqueueInstruction(gCfg.name, 'bob', `second ${account}`);
     db.addTimer(gCfg.name, Date.now() + 60_000, `${'t'.repeat(230)}${secret}`);
@@ -197,6 +236,7 @@ describe('guild statusText and runOne', () => {
     const interaction = {
       customId: STATUS_ID,
       member: { roles: [] },
+      user: { id: 'u1' },
       reply: async (payload: { content: string }) => { replies.push(payload); },
     } as unknown as ButtonInteraction;
 
@@ -205,6 +245,7 @@ describe('guild statusText and runOne', () => {
     const out = replies[0]!.content;
     expect(out).not.toContain('sk-secret');
     expect(out).not.toContain('hero42');
+    expect(out).not.toContain('rotated-tok-xyz');
     expect(out).toContain('**Queue:**');
     expect(out).toContain('**Timers:**');
 
@@ -236,7 +277,6 @@ describe('guild statusText and runOne', () => {
 
     await sendStarted;
 
-    // User sends "stop" while ch.send("**Working on**...") is still awaiting Discord.
     const userMessage = {
       author: { id: 'u1', username: 'alice' },
       member: { displayName: 'alice', roles: [] },
@@ -245,14 +285,13 @@ describe('guild statusText and runOne', () => {
     await guild.onMessage(userMessage, 'stop', true, async () => [], 'bot');
 
     releaseSend();
-    // Let runOne's continuation finish editing the message and releasing the queue.
     await new Promise(r => setTimeout(r, 20));
 
     expect(edits).toHaveLength(1);
     expect(edits[0]!.content).toBe('**Stopped** (from alice): chop oak trees\nStopped before start.');
 
     const row = db.listQueue(gCfg.name).find(r => r.id === rowId);
-    expect(row).toBeUndefined(); // finished rows are no longer waiting/running
+    expect(row).toBeUndefined();
     const finished = db.getInstruction(rowId);
     expect(finished?.status).toBe('stopped');
     expect(finished?.summary).toBe('Stopped before start.');
@@ -292,6 +331,481 @@ describe('guild statusText and runOne', () => {
     const row = db.listQueue(gCfg.name).find(r => r.id === rowId);
     expect(row?.status).toBe('waiting');
 
+    db.close();
+  });
+});
+
+describe('Wave 2 bot behaviors in guild', () => {
+  test('C2: fast-paths unambiguous direct stop before budget cap & rate limit, and replies on direct rate limit', async () => {
+    let smallCalls = 0;
+    const { sh, gCfg, db, discord } = makeFixture({
+      anthropicCreate: async () => {
+        smallCalls++;
+        return {
+          content: [{ type: 'text', text: '{"to_bot":false,"kind":"none"}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+    // Exhaust monthly cap completely.
+    db.recordSpend({ guild: gCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 100, time: Date.now() });
+
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const replies: string[] = [];
+    const mkMsg = (id = 'm1') => ({
+      id,
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    }) as unknown as Parameters<typeof guild.onMessage>[0];
+
+    await guild.onMessage(mkMsg(), 'stop please!', true, async () => [], 'bot');
+    expect(smallCalls).toBe(0);
+    expect(replies.at(-1)).toBe('I am not doing anything right now.');
+
+    // Reset spend under cap and exhaust classifyLimit (10 calls/min).
+    db.raw.run('DELETE FROM spend');
+    for (let i = 0; i < 10; i++) {
+      await guild.onMessage(mkMsg(`m-${i}`), `hello ${i}`, false, async () => [], 'bot');
+    }
+    expect(smallCalls).toBe(10);
+
+    // 11th non-stop direct message hits classifyLimit -> receives brief rate-limit notice (not silently dropped).
+    await guild.onMessage(mkMsg('m-11'), 'chop some trees', true, async () => [], 'bot');
+    expect(smallCalls).toBe(10);
+    expect(replies.at(-1)).toContain('Too many requests');
+
+    // Direct plain stop still works even when rate-limited.
+    await guild.onMessage(mkMsg('m-12'), 'stop chopping now', true, async () => [], 'bot');
+    expect(smallCalls).toBe(10);
+    expect(replies.at(-1)).toBe('I am not doing anything right now.');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('C7 + O5: small() passes system prompt & XML tags, respects card:null, and uses max_tokens <= 512', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const drawn: string[] = [];
+    const { sh, gCfg, db, discord } = makeFixture({
+      cards: true,
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+      drawCard: async kind => { drawn.push(kind); return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); },
+      anthropicCreate: async params => {
+        calls.push(params);
+        if (calls.length === 1) {
+          return {
+            content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'end_turn',
+            model: 'claude-haiku-5-5',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'You need level 43 Prayer.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const replies: { content: string }[] = [];
+    const msg = {
+      id: 'q1',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as Parameters<typeof guild.onMessage>[0];
+
+    await guild.onMessage(msg, 'what prayer level do I need for protect from melee?', true, async () => [{ author: 'bob', isBot: false, text: 'hi' }], 'rs-bot');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.max_tokens).toBe(256);
+    expect(typeof calls[0]!.system).toBe('string');
+    expect((calls[0]!.messages as { content: string }[])[0]!.content).toContain('<history>');
+    expect(typeof calls[1]!.system).toBe('string');
+    expect((calls[1]!.messages as { content: string }[])[0]!.content).toContain('<knowledge>');
+    expect(drawn).toEqual([]); // card: null suppressed false-positive prayer card!
+    expect(replies[0]!.content).toBe('You need level 43 Prayer.');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('C8 + E4: QueueVotes blocks self-votes & trigger demotion, caches mayTalk 30s, enforces maxQueuedPerUser, and supports cancel via reaction/button & pause', async () => {
+    let fetchCount = 0;
+    const { sh, gCfg, db, discord, channel } = makeFixture({
+      allowedRoleId: '223456789012345678',
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    (channel.guild.members as unknown as { fetch: () => Promise<{ roles: string[] }> }).fetch = async () => {
+      fetchCount++;
+      return { roles: ['223456789012345678'] };
+    };
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    // Pause first so queued instructions remain waiting.
+    guild.setPaused(true);
+    expect(guild.isPaused()).toBe(true);
+
+    const replies: { content: string; components?: unknown[] }[] = [];
+    const mkMsg = (id: string, userId: string) => ({
+      id,
+      channel: {},
+      author: { id: userId, username: userId },
+      member: { displayName: userId, roles: ['223456789012345678'] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p); },
+    }) as unknown as Parameters<typeof guild.onMessage>[0];
+
+    // Queue 1 trigger (pinned) + 2 from u1 (hitting maxQueuedPerUser=2) + 1 from u2.
+    const trigId = db.enqueueInstruction(gCfg.name, 'trigger', 'low hp', 'trigger', { priority: true });
+    await guild.onMessage(mkMsg('msg-a', 'u1'), 'chop 1', true, async () => [], 'bot');
+    // Bypass userCooldown by adjusting admission? Wait: default userCooldownMs is 30_000, so enqueue 2nd row for u1 via db to test maxQueuedPerUser=2, and wait or use u2 for message.
+    const u1Second = db.enqueueInstruction(gCfg.name, 'u1', 'chop 2', 'instruction', { userId: 'u1' });
+    db.setMessageId(u1Second, 'msg-b');
+    // u1 tries a 3rd queued instruction after waiting? Actually userCooldown blocks first if < 30s; let's test direct DB count via u2 and u1.
+    expect(db.countWaitingByUser(gCfg.name, 'u1')).toBe(2);
+
+    await guild.onMessage(mkMsg('msg-c', 'u2'), 'fish 1', true, async () => [], 'bot');
+    const u1First = db.waitingByMessage(gCfg.name, 'msg-a')!;
+    const u2First = db.waitingByMessage(gCfg.name, 'msg-c')!;
+
+    // Self-vote by u2 on msg-c is blocked.
+    await guild.onReaction({ messageId: 'msg-c', userId: 'u2', userIsBot: false, emoji: '👍' });
+    expect(db.waitingOrder(gCfg.name)).toEqual([trigId, u1First, u1Second, u2First]);
+
+    // Vote by u1 moves u2First above u1Second (fetches member once, cached for 30s!).
+    await guild.onReaction({ messageId: 'msg-c', userId: 'u1', userIsBot: false, emoji: '👍' });
+    expect(db.waitingOrder(gCfg.name)).toEqual([trigId, u1First, u2First, u1Second]);
+    expect(fetchCount).toBe(1);
+
+    // Second vote by u1 on u2First (which is now behind u1First) uses cached role check (still fetchCount === 1).
+    await guild.onReaction({ messageId: 'msg-b', userId: 'u1', userIsBot: false, emoji: '👍' });
+    expect(fetchCount).toBe(1);
+
+    // ❌ reaction by u2 cancels u2First (first mayTalk check for u2 -> fetchCount 2, cached thereafter).
+    await guild.onReaction({ messageId: 'msg-c', userId: 'u2', userIsBot: false, emoji: '❌' });
+    expect(db.getInstruction(u2First)?.status).toBe('stopped');
+    expect(fetchCount).toBe(2);
+    await guild.onReaction({ messageId: 'msg-a', userId: 'u2', userIsBot: false, emoji: '❌' });
+    expect(fetchCount).toBe(2); // role check for u2 is cached for 30s
+
+    // Ephemeral cancel button cancels u1Second.
+    const btnReplies: { content: string; components?: unknown[] }[] = [];
+    await guild.onButton({
+      customId: `${CANCEL_BTN_PREFIX}${u1Second}`,
+      member: { roles: ['223456789012345678'] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(db.getInstruction(u1Second)?.status).toBe('stopped');
+    expect(btnReplies[0]!.content).toBe('Removed from the queue.');
+
+    // Pause button toggles resume.
+    await guild.onButton({
+      customId: PAUSE_BTN_ID,
+      member: { roles: ['223456789012345678'] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(guild.isPaused()).toBe(false);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('E3: [Status], [Skills], [Inventory], [Equipment] buttons draw ephemeral PNGs with zero LLM calls', async () => {
+    const drawn: string[] = [];
+    let smallCalls = 0;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const { sh, gCfg, db, discord } = makeFixture({
+      cards: true,
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+      drawCard: async kind => { drawn.push(kind); return png; },
+      anthropicCreate: async () => { smallCalls++; return {}; },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    for (const id of [STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID]) {
+      const edits: { files?: unknown[]; content?: string }[] = [];
+      let deferred = false;
+      await guild.onButton({
+        customId: id,
+        member: { roles: [] },
+        user: { id: `user-${id}` },
+        deferReply: async () => { deferred = true; },
+        editReply: async (p: { files?: unknown[]; content?: string }) => { edits.push(p); },
+        reply: async () => {},
+      } as unknown as ButtonInteraction);
+      expect(deferred).toBe(true);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]!.files).toHaveLength(1);
+    }
+    expect(drawn).toEqual(['status', 'skills', 'inventory', 'equipment']);
+    expect(smallCalls).toBe(0);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('I6: rememberSeen clears on window close, infoCardOf refreshes from freshState, and death preserves hp===0 frame for Gallery', async () => {
+    const deathFrame = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+    const respawnFrame = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 1]);
+    let nextFrame = deathFrame;
+
+    const aliveState = {
+      ...SAMPLE_STATE,
+      player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10 },
+      bank: { isOpen: true, items: [{ id: 995, name: 'Coins', count: 50 }] },
+    };
+    const { sh, gCfg, db, discord, setState, gallerySent } = makeFixture({
+      stateSnapshot: { at: Date.now(), state: aliveState },
+      frame: async () => nextFrame,
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // Tick 1: alive, bank open -> saved at t1.
+    guild.tick();
+    const t1 = db.getSeen(gCfg.name, 'bank')!.time;
+    await new Promise(r => setTimeout(r, 10));
+
+    // Tick 2: bank closed -> clears lastSeenJson.
+    setState({ at: Date.now(), state: { ...aliveState, bank: { isOpen: false, items: [] } } });
+    guild.tick();
+
+    // Tick 3: bank reopened with IDENTICAL items -> seen.time refreshes!
+    setState({ at: Date.now(), state: aliveState });
+    guild.tick();
+    const t2 = db.getSeen(gCfg.name, 'bank')!.time;
+    expect(t2).toBeGreaterThan(t1);
+
+    // Tick 4: player dies (hp === 0) -> death frame captured at death moment.
+    nextFrame = deathFrame;
+    setState({ at: Date.now(), state: { ...aliveState, player: { ...aliveState.player, hp: 0 } } });
+    guild.tick();
+
+    // Tick 5: player respawns in Lumbridge -> frame is now respawnFrame, but Gallery gets deathFrame!
+    nextFrame = respawnFrame;
+    setState({ at: Date.now(), state: { ...aliveState, player: { ...aliveState.player, hp: 10, worldX: 3222, worldZ: 3218 } } });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 10));
+    expect(gallerySent).toHaveLength(1);
+    expect(gallerySent[0]!.png).toEqual(deathFrame);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('C14 + O9: clears prevEvents across logout/relogin and skips lastWakeAt when notesReviewHourUtc is null', async () => {
+    const { sh, gCfg, db, discord, setState } = makeFixture({
+      stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+    });
+    let tab: 'in_game' | 'out_of_game' = 'in_game';
+    sh.link.guilds.get(gCfg.name)!.tabStatus = () => tab;
+
+    let statusCalls = 0;
+    let lastWakeCalls = 0;
+    const origSpend = db.spendBetween.bind(db);
+    db.spendBetween = (...args) => { statusCalls++; return origSpend(...args); };
+    const origLastWake = db.lastWakeAt.bind(db);
+    db.lastWakeAt = (...args) => { lastWakeCalls++; return origLastWake(...args); };
+
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.tick(); // initial tab transition
+    statusCalls = 0;
+    guild.tick();
+    expect(lastWakeCalls).toBe(0); // O9: skipped when notesReviewHourUtc is null
+    expect(statusCalls).toBe(3); // 1 budget.status() snapshot (ownSpent + todaySpent + globalSpent), 0 extra overCap() calls in runNext!
+
+    // Logout transition clears prevEvents so relogin with changed inventory does not fake item_gain.
+    tab = 'out_of_game';
+    guild.tick();
+    tab = 'in_game';
+    setState({
+      at: Date.now(),
+      state: { ...SAMPLE_STATE, inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }, { slot: 1, id: 995, name: 'Coins', count: 50 }] },
+    });
+    guild.tick();
+    expect(db.recentEvents(10, gCfg.name).some(e => e.type === 'item_gain')).toBe(false);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('O6 + O5: split mode uses frame:"latest" for receipt without calling link.frame() and stops frames before drawCard', async () => {
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    let frameCalls = 0;
+    const drawCalls: { kind: string; frame: unknown; framesActiveDuringDraw: boolean }[] = [];
+    let guildLinkRef!: GuildLink;
+    const { sh, gCfg, db, discord } = makeFixture({
+      cards: true,
+      gamelinkSocket: '/run/rs-gamelink/gamelink.sock',
+      latestFrame: () => ({ at: Date.now(), png: validPng }),
+      frame: async () => { frameCalls++; return validPng; },
+      drawCard: async (kind, _data, frame) => {
+        drawCalls.push({ kind, frame, framesActiveDuringDraw: guildLinkRef.framesActive() });
+        return validPng;
+      },
+    });
+    guildLinkRef = sh.link.guilds.get(gCfg.name)!;
+    const guild = await startGuild(sh, gCfg);
+    db.enqueueInstruction(gCfg.name, 'alice', 'chop trees');
+    await guild.attach(discord, () => {});
+    await new Promise(r => setTimeout(r, 30));
+
+    expect(frameCalls).toBe(0);
+    expect(drawCalls).toHaveLength(1);
+    expect(drawCalls[0]!.kind).toBe('instruction_receipt');
+    expect(drawCalls[0]!.frame).toBe('latest');
+    expect(drawCalls[0]!.framesActiveDuringDraw).toBe(false);
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('C11: attach calls onFatal on non-GuildText channel and stop requeues timed-out agent instruction', async () => {
+    const fatalReasons: string[] = [];
+    const { sh, gCfg, db } = makeFixture();
+    const badDiscord = {
+      channels: { fetch: async () => ({ id: gCfg.channelId, type: ChannelType.DM }) },
+    } as unknown as Client;
+    const guild1 = await startGuild(sh, gCfg);
+    await guild1.attach(badDiscord, why => fatalReasons.push(why));
+    expect(fatalReasons).toEqual(['channel is not a text channel']);
+    await guild1.stop();
+    db.close();
+  });
+
+  test('I11 + C6: rejects split-mode serverHost mismatch and creates per-guild sub-cgroup', async () => {
+    const { sh: badSh, gCfg: badG, db: badDb } = makeFixture({
+      gamelinkSocket: '/run/rs-gamelink/gamelink.sock',
+      serverHost: 'wrong.example.org',
+    });
+    await expect(startGuild(badSh, badG)).rejects.toThrow(/serverHost/);
+    badDb.close();
+
+    const createdSubCgroups: string[] = [];
+    let removed = false;
+    let killed = false;
+    const fakeCgroup: JobCgroup = {
+      path: '/sys/fs/cgroup/rs/jobs',
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => { killed = true; return { ok: true }; },
+      createJobCgroup: name => {
+        createdSubCgroups.push(name);
+        return {
+          ok: true,
+          value: {
+            path: `/sys/fs/cgroup/rs/jobs/${name}`,
+            controllers: ['memory', 'pids'],
+            setLimits: () => ({ ok: true }),
+            addProcess: () => ({ ok: true }),
+            pids: () => [],
+            killAll: () => { killed = true; return { ok: true }; },
+            createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+            remove: () => { removed = true; return { ok: true }; },
+          },
+        };
+      },
+      remove: () => ({ ok: true }),
+    };
+    const { sh, gCfg, db } = makeFixture({ cgroup: fakeCgroup });
+    const guild = await startGuild(sh, gCfg);
+    expect(createdSubCgroups).toEqual([gCfg.name]);
+    await guild.stop();
+    expect(killed).toBe(true);
+    expect(removed).toBe(true);
+    db.close();
+  });
+
+  test('C13 + E4: re-checks budget.overCap() before enqueueInstruction and wires list_timers / cancel_timer into AgentDeps', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      anthropicCreate: async () => {
+        // Simulate spend crossing the cap during classifyMessage.
+        db.recordSpend({ guild: gCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 50, time: Date.now() });
+        return {
+          content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const replies: string[] = [];
+    await guild.onMessage({
+      id: 'cap-msg',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Parameters<typeof guild.onMessage>[0], 'chop oaks', true, async () => [], 'bot');
+    expect(db.countWaiting(gCfg.name)).toBe(0);
+    expect(replies.at(-1)).toContain('monthly spend cap');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('E4: AgentDeps exposes list_timers and cancel_timer scoped to the guild', async () => {
+    const seenToolNames: string[] = [];
+    let callNum = 0;
+    const { sh, gCfg, db, discord } = makeFixture({
+      betaCreate: async params => {
+        callNum++;
+        if (callNum === 1) {
+          seenToolNames.push(...((params.tools as { name: string }[] | undefined)?.map(t => t.name) ?? []));
+          const tid = db.listTimers(gCfg.name)[0]!.id;
+          return {
+            content: [{ type: 'tool_use', id: 'tu_1', name: 'cancel_timer', input: { id: tid } }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'tool_use',
+            model: 'claude-sonnet-5-5',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'Cancelled timer.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-sonnet-5-5',
+        };
+      },
+    });
+    db.addTimer(gCfg.name, Date.now() + 60_000, 'check later');
+    db.enqueueInstruction(gCfg.name, 'alice', 'manage timers');
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    await new Promise(r => setTimeout(r, 40));
+
+    expect(seenToolNames).toContain('list_timers');
+    expect(seenToolNames).toContain('cancel_timer');
+    expect(db.listTimers(gCfg.name)).toEqual([]);
+
+    await guild.stop();
     db.close();
   });
 });

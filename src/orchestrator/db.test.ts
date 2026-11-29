@@ -300,4 +300,31 @@ describe('orchestrator db: since queries', () => {
     expect(db.pruneOldSpend(300)).toBe(1);
     expect(db.spendBetween(0, 1000)).toBe(1);
   });
+
+  test('pins non-instruction wakes ahead of instructions, tracks userId, pause state, guild-scoped timers, and maintenance', () => {
+    const d = openDb(tmpFile());
+    const a = d.enqueueInstruction('g1', 'alice', 'first', 'instruction', { userId: 'u1' });
+    const b = d.enqueueInstruction('g1', 'alice', 'second', 'instruction', { userId: 'u1' });
+    const trig = d.enqueueInstruction('g1', 'trigger', 'low hp', 'trigger', { priority: true });
+    // Even if a caller passes an order trying to move instruction above trigger, trigger stays pinned first.
+    d.setWaitingOrder('g1', [a, trig, b]);
+    expect(d.waitingOrder('g1')).toEqual([trig, a, b]);
+    expect(d.countWaitingByUser('g1', 'u1')).toBe(2);
+    expect(d.getInstruction(a)?.userId).toBe('u1');
+
+    expect(d.isPaused('g1')).toBe(false);
+    d.setPaused('g1', true);
+    expect(d.isPaused('g1')).toBe(true);
+    expect(d.isPaused('g2')).toBe(false);
+    d.setPaused('g1', false);
+    expect(d.isPaused('g1')).toBe(false);
+
+    const t1 = d.addTimer('g1', 500, 't1');
+    const t2 = d.addTimer('g2', 500, 't2');
+    expect(d.deleteTimerForGuild('g1', t2)).toBe(false);
+    expect(d.deleteTimerForGuild('g1', t1)).toBe(true);
+
+    expect(() => d.maintenance()).not.toThrow();
+    d.close();
+  });
 });

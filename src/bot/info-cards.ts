@@ -1,11 +1,12 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, TradeCard } from '../cards/templates';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/templates';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from './helpers';
 
 export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
+export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade'];
 
 // The words that ask for each card. The first match wins, so the narrow kinds come first.
 const PICK: [InfoKind, RegExp][] = [
@@ -39,8 +40,8 @@ export function showCardKind(instruction: string): InfoKind | null {
 
 /** The parts of the game state that the cards read. */
 export interface InfoState {
-  player: { combatLevel: number } | null;
-  skills: { name: string; level: number; baseLevel: number }[];
+  player: { combatLevel: number; hp?: number; maxHp?: number } | null;
+  skills: { name: string; level: number; baseLevel: number; experience?: number }[];
   inventory: { slot: number; id: number; name: string; count: number }[];
   equipment: { slot: number; id: number; name: string; count: number }[];
   bank?: { isOpen: boolean; items: { id: number; name: string; count: number }[] };
@@ -239,5 +240,30 @@ export function nearbyData(s: InfoState): NearbyCard {
     })),
     players: nearest(s.nearbyPlayers?.filter(p => hasVisible(p.name))).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), distance: tiles(p.distance) })),
     items: nearest(s.groundItems?.filter(it => hasVisible(it.name))).map(it => ({ ...item(it), distance: tiles(it.distance) })),
+  };
+}
+
+/** Builds a StatusCard payload from live game state, or null when player/skills are not ready. */
+export function statusCardData(s: InfoState, goal: string): StatusCard | null {
+  const p = s.player;
+  if (!p || typeof p.maxHp !== 'number' || !Number.isFinite(p.maxHp) || p.maxHp < 1) return null;
+  const skills = s.skills
+    .filter(k => isRealSkill(k.name))
+    .slice(0, 24)
+    .map(k => ({
+      name: k.name,
+      level: clampInt(k.level, 1, 126, 1),
+      xp: clampInt(k.experience, 0, 200_000_000, 0),
+    }));
+  const items = s.inventory
+    .filter(it => hasVisible(it.name) && it.count >= 1)
+    .slice(0, 28)
+    .map(item);
+  return {
+    hp: clampInt(p.hp, 0, 255, 0),
+    maxHp: clampInt(p.maxHp, 1, 10_000, 1),
+    goal: hasVisible(goal) ? goal.slice(0, 200) : 'Waiting for an instruction.',
+    skills,
+    ...(items.length > 0 ? { items } : {}),
   };
 }

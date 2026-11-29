@@ -18,6 +18,7 @@ export interface GuildConfig {
   game: Config;
   dataDir: string;
   boxUser: string | null;
+  monthlyCapUsd?: number;
 }
 
 export interface JobLimitConfig {
@@ -122,8 +123,8 @@ export function loadGameConfig(
   }
   return {
     guilds,
-    idleGuard: env.GAMELINK_IDLE_GUARD !== '0',
-    cards: env.DISCORD_CARDS !== '0',
+    idleGuard: parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true),
+    cards: parseBoolFlag(env, 'DISCORD_CARDS', true),
     socketPath: absPath('GAMELINK_SOCKET', env.GAMELINK_SOCKET || DEFAULT_GAMELINK_SOCKET),
     tokenFile: absPath('GAMELINK_TOKEN_FILE', tokenFile),
   };
@@ -132,6 +133,16 @@ export function loadGameConfig(
 const SNOWFLAKE = /^\d{17,20}$/;
 const GUILD_NAME = /^[a-z0-9_-]{1,32}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+
+function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: true | false): boolean;
+function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: undefined): boolean | undefined;
+function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: boolean | undefined): boolean | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  if (raw === '1') return true;
+  if (raw === '0') return false;
+  throw new ConfigError(`${name} must be 0 or 1`);
+}
 
 function parseBoxUser(raw: string | undefined, name = 'BOX_USER'): string | null {
   if (!raw) return null;
@@ -170,7 +181,7 @@ function checkDemo(game: Config, env: Record<string, string | undefined>): void 
 
 interface GuildEntry {
   name?: unknown; channelId?: unknown; allowedRoleId?: unknown; allowEveryone?: unknown;
-  account?: unknown; passwordEnv?: unknown; dataSubdir?: unknown; boxUser?: unknown;
+  account?: unknown; passwordEnv?: unknown; dataSubdir?: unknown; boxUser?: unknown; monthlyCapUsd?: unknown;
 }
 
 // GUILDS_FILE holds a JSON list of guild entries. Passwords are never in the file: each entry
@@ -201,8 +212,16 @@ export function parseGuildsFile(
     if (!ENV_NAME.test(passwordEnv)) throw new ConfigError(`${at}: passwordEnv must be the name of an environment variable`);
     const dataSubdir = typeof e.dataSubdir === 'string' ? e.dataSubdir : name;
     if (!GUILD_NAME.test(dataSubdir)) throw new ConfigError(`${at}: dataSubdir must match ${GUILD_NAME.source}`);
+    if (dataSubdir === 'revision-changed') throw new ConfigError(`${at}: dataSubdir cannot be "revision-changed"`);
     if (e.boxUser !== undefined && typeof e.boxUser !== 'string') throw new ConfigError(`${at}: boxUser must be a string`);
     const boxUser = typeof e.boxUser === 'string' && e.boxUser !== '' ? parseBoxUser(e.boxUser, `${at}: boxUser`) : defaultBoxUser;
+    let monthlyCapUsd: number | undefined;
+    if (e.monthlyCapUsd !== undefined) {
+      if (typeof e.monthlyCapUsd !== 'number' || !Number.isFinite(e.monthlyCapUsd) || e.monthlyCapUsd < 0 || e.monthlyCapUsd > 10_000) {
+        throw new ConfigError(`${at}: monthlyCapUsd must be a number from 0 to 10000`);
+      }
+      monthlyCapUsd = e.monthlyCapUsd;
+    }
     let game: Config;
     try {
       game = loadConfig({
@@ -221,7 +240,10 @@ export function parseGuildsFile(
       if (seen[k].has(keys[k])) throw new ConfigError(`${at}: two guilds have the same ${k}`);
       seen[k].add(keys[k]);
     }
-    return { name, channelId, allowedRoleId: role, game, dataDir: resolve(dataDir, dataSubdir), boxUser };
+    return {
+      name, channelId, allowedRoleId: role, game, dataDir: resolve(dataDir, dataSubdir), boxUser,
+      ...(monthlyCapUsd !== undefined ? { monthlyCapUsd } : {}),
+    };
   });
 }
 
@@ -249,6 +271,8 @@ export function loadBotConfig(
   if (env.GAMELINK_SOCKET) {
     if (!env.GAMELINK_TOKEN_FILE) throw new ConfigError('GAMELINK_TOKEN_FILE must be set when GAMELINK_SOCKET is set');
     gamelink = { socketPath: absPath('GAMELINK_SOCKET', env.GAMELINK_SOCKET), tokenFile: absPath('GAMELINK_TOKEN_FILE', env.GAMELINK_TOKEN_FILE) };
+  } else if (env.GAMELINK_TOKEN_FILE) {
+    throw new ConfigError('GAMELINK_SOCKET must be set when GAMELINK_TOKEN_FILE is set');
   }
   const requirePassword = gamelink === null;
 
@@ -277,8 +301,10 @@ export function loadBotConfig(
   const galleryThreadName = env.DISCORD_GALLERY_THREAD || 'gallery';
   if (!/^[a-z0-9 _-]{1,64}$/i.test(galleryThreadName)) throw new ConfigError('DISCORD_GALLERY_THREAD must be 1 to 64 letters, digits, spaces, _ or -');
   if (galleryThreadName.toLowerCase() === logThreadName.toLowerCase()) throw new ConfigError('DISCORD_GALLERY_THREAD must differ from DISCORD_LOG_THREAD');
-  const silentRaw = env.DISCORD_SILENT;
-  if (silentRaw !== undefined && silentRaw !== '' && silentRaw !== '0' && silentRaw !== '1') throw new ConfigError('DISCORD_SILENT must be 0 or 1');
+  const suppressNotifications = parseBoolFlag(env, 'DISCORD_SILENT', undefined);
+  const readAll = parseBoolFlag(env, 'DISCORD_READ_ALL', true);
+  const idleGuard = parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true);
+  const cards = parseBoolFlag(env, 'DISCORD_CARDS', true);
   const asConfig = <T>(f: () => T): T => {
     try { return f(); } catch (err) { throw new ConfigError(err instanceof Error ? err.message : String(err)); }
   };
@@ -294,7 +320,7 @@ export function loadBotConfig(
     model,
     escalationModel,
     smallModel,
-    readAll: env.DISCORD_READ_ALL !== '0',
+    readAll,
     effort,
     maxTurns: int(env, 'AI_MAX_TURNS', 25, 1, 200),
     maxInstructionUsd: num(env, 'AI_MAX_INSTRUCTION_USD', 2, 0.01, 100),
@@ -303,7 +329,7 @@ export function loadBotConfig(
     spendResetDay: int(env, 'SPEND_RESET_DAY', 1, 1, 28),
     watchdogMs: num(env, 'WATCHDOG_MINUTES', 5, 1, 120) * 60_000,
     dataDir,
-    idleGuard: env.GAMELINK_IDLE_GUARD !== '0',
+    idleGuard,
     queueMax: int(env, 'QUEUE_MAX', 5, 1, 50),
     userCooldownMs: num(env, 'USER_COOLDOWN_S', 30, 0, 3_600) * 1000,
     boxUser,
@@ -318,10 +344,10 @@ export function loadBotConfig(
     recapHourUtc: recapRaw === undefined || recapRaw.trim() === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),
     logThreadName,
     galleryThreadName,
-    suppressNotifications: silentRaw === '1' ? true : silentRaw === '0' ? false : undefined,
+    suppressNotifications,
     maxJobMin,
     notesReviewHourUtc,
-    cards: env.DISCORD_CARDS !== '0',
+    cards,
     gamelink,
   };
 }

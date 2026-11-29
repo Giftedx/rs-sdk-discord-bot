@@ -30,6 +30,10 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, AI_MAX_JOB_MIN: '61' }, '/r')).toThrow(/AI_MAX_JOB_MIN/);
     expect(() => loadBotConfig({ ...base, NOTES_REVIEW_HOUR_UTC: '24' }, '/r')).toThrow(/NOTES_REVIEW_HOUR_UTC/);
     expect(() => loadBotConfig({ ...base, DISCORD_SILENT: 'yes' }, '/r')).toThrow(/DISCORD_SILENT/);
+    expect(() => loadBotConfig({ ...base, DISCORD_READ_ALL: 'true' }, '/r')).toThrow(/DISCORD_READ_ALL/);
+    expect(() => loadBotConfig({ ...base, GAMELINK_IDLE_GUARD: 'no' }, '/r')).toThrow(/GAMELINK_IDLE_GUARD/);
+    expect(() => loadBotConfig({ ...base, DISCORD_CARDS: '2' }, '/r')).toThrow(/DISCORD_CARDS/);
+    expect(() => loadBotConfig({ ...base, GAMELINK_TOKEN_FILE: '/etc/gl/token' }, '/r')).toThrow(/GAMELINK_SOCKET/);
     expect(() => loadBotConfig({ ...base, DISCORD_GALLERY_THREAD: 'adventure-log' }, '/r')).toThrow(/must differ/);
   });
   test('the demo world needs RS_ALLOW_DEMO=1', () => {
@@ -113,6 +117,9 @@ describe('GUILDS_FILE', () => {
     expect(() => load([{ ...entries[0], allowedRoleId: undefined }])).toThrow(/allowEveryone/);
     expect(() => load([{ ...entries[0], name: 'Bad Name' }])).toThrow(/name must match/);
     expect(() => load([{ ...entries[0], dataSubdir: '../x' }])).toThrow(/dataSubdir/);
+    expect(() => load([{ ...entries[0], dataSubdir: 'revision-changed' }])).toThrow(/revision-changed/);
+    expect(() => load([{ ...entries[0], monthlyCapUsd: -1 }])).toThrow(/monthlyCapUsd/);
+    expect(load([{ ...entries[0], monthlyCapUsd: 12.5 }]).guilds[0]!.monthlyCapUsd).toBe(12.5);
     expect(() => load([])).toThrow(/at least one/);
     expect(() => loadBotConfig(env, '/r', () => '{not json')).toThrow(/JSON list/);
     expect(() => loadBotConfig(env, '/r', () => { throw new Error('ENOENT'); })).toThrow(/cannot be read/);

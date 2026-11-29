@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { validateCardData } from '../cards/templates';
 import {
-  buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil, createAdmission, createDeathEnricher, createItemIdBook, createKeyedLock, createRateLimit, createShutdownLifecycle, jobSignal, mentionsBot, receiptChanges, receiptEvent,
+  buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil,
+  createAdmission, createChannelHistoryBuffer, createDeathEnricher, createItemIdBook,
+  createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle,
+  jobSignal, mentionsBot, receiptChanges, receiptEvent,
   scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
 } from './helpers';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
@@ -64,16 +68,17 @@ describe('createKeyedLock', () => {
 });
 
 describe('createAdmission', () => {
-  test('checks text, cooldown and queue length', () => {
+  test('checks text, cooldown, queue length, and per-user waiting limit', () => {
     let t = 0;
-    const admit = createAdmission({ max: 2, userCooldownMs: 1_000, now: () => t });
+    const admit = createAdmission({ max: 5, userCooldownMs: 1_000, now: () => t, maxPerUser: 2 });
     expect(admit('u', '  ', 0)).toEqual({ ok: false, reason: 'empty' });
     expect(admit('u', 'x'.repeat(1_001), 0)).toEqual({ ok: false, reason: 'too_long' });
-    expect(admit('u', ' chop ', 0)).toEqual({ ok: true, text: 'chop' });
-    expect(admit('u', 'again', 0)).toEqual({ ok: false, reason: 'cooldown' });
+    expect(admit('u', ' chop ', 0, 0)).toEqual({ ok: true, text: 'chop' });
+    expect(admit('u', 'again', 0, 1)).toEqual({ ok: false, reason: 'cooldown' });
     t = 2_000;
-    expect(admit('u', 'again', 2)).toEqual({ ok: false, reason: 'full' });
-    expect(admit('v', 'fish', 1)).toEqual({ ok: true, text: 'fish' });
+    expect(admit('u', 'again', 5, 1)).toEqual({ ok: false, reason: 'full' });
+    expect(admit('u', 'again', 2, 2)).toEqual({ ok: false, reason: 'user_limit' });
+    expect(admit('v', 'fish', 2, 0)).toEqual({ ok: true, text: 'fish' });
   });
 });
 
@@ -163,11 +168,15 @@ describe('scriptFromProgress', () => {
 });
 
 describe('wakeContextText', () => {
-  test('one short block with goal, queue, tab and state', () => {
+  test('one short block with goal, queue, tab, timers, and state', () => {
     expect(wakeContextText({ goal: null, queue: ['mine copper', 'bank'], tab: 'in_game', hp: { hp: 5, maxHp: 10 }, position: { x: 1, z: 2, plane: 0 }, inventoryUsed: 4, routineOnly: true }))
       .toBe('Goal: none set. Queue: 2 waiting, next: mine copper. Game tab: in_game. HP 5/10. Position 1, 2, level 0. Inventory 4/28. The budget is low: do only routine work, keep it short.');
     expect(wakeContextText({ goal: 'level 20', queue: [], tab: 'reloading', hp: null, position: null, inventoryUsed: null, routineOnly: false }))
       .toBe('Goal: level 20. Queue: empty. Game tab: reloading. No fresh game state.');
+    expect(wakeContextText({
+      goal: 'cook', queue: [], timers: [{ id: 7, due: Date.UTC(2026, 10, 27, 14, 30), note: 'check fish' }],
+      tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false,
+    })).toContain('Timers: #7 at 14:30 UTC (check fish).');
   });
 });
 
@@ -277,10 +286,25 @@ describe('cardFor', () => {
     const r = { instruction: 'chop', summary: 'ok', turns: 3, costUsd: 0.1 };
     expect(cardFor(e, null, r, at)).toEqual({ kind: 'instruction_receipt', data: r });
   });
-  test('recap and events without a card', () => {
-    const recap = { levelUps: 2, items: 5, deaths: 0, instructions: 1, spendUsd: null };
+  test('recap and events without a card; daily recap includes Total XP, Spend, distinct loot and coins', () => {
+    const recap = {
+      levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, spendUsd: 1.25,
+      xpBySkill: [{ skill: 'Woodcutting', xp: 4_000 }, { skill: 'Firemaking', xp: 500 }],
+    };
     const c = cardFor({ kind: 'recap', recap }, null, null, at);
     expect(c?.kind).toBe('daily_recap');
+    if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
+    expect(c.data.counts).toEqual([
+      { label: 'Level-ups', value: 2 },
+      { label: 'Items', value: 50 },
+      { label: 'Distinct loot', value: 4 },
+      { label: 'Coins', value: 1_200 },
+      { label: 'Deaths', value: 0 },
+      { label: 'Instructions', value: 1 },
+      { label: 'Total XP', value: 4_500 },
+      { label: 'Spend (cents)', value: 125 },
+    ]);
+    expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
     expect(cardFor({ kind: 'total_level', total: 50 }, null, null, at)).toBeNull();
   });
 });
@@ -505,5 +529,51 @@ describe('createItemIdBook', () => {
     expect(book.size()).toBe(2);
     book.learn([{ id: 4, name: 'b' }]);
     expect(book.get('b')).toBe(4);
+  });
+});
+
+describe('createSemaphore and createChannelHistoryBuffer and retryUntil abort', () => {
+  test('createSemaphore caps concurrent executions', async () => {
+    const sem = createSemaphore(2);
+    let running = 0;
+    let peak = 0;
+    await Promise.all(Array.from({ length: 6 }, () => sem.acquire(async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise(r => setTimeout(r, 10));
+      running--;
+    })));
+    expect(peak).toBe(2);
+    expect(sem.active()).toBe(0);
+  });
+
+  test('createChannelHistoryBuffer seeds once, updates edits, and filters bots and unauthorized members', () => {
+    const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
+    expect(buf.isSeeded('c1')).toBe(false);
+    buf.seed('c1', [
+      { id: '1', author: 'unauth', isBot: false, otherBot: false, member: { ok: false }, text: 'ignore me' },
+      { id: '2', author: 'otherbot', isBot: false, otherBot: true, member: { ok: true }, text: 'bot spam' },
+      { id: '3', author: 'alice', isBot: false, otherBot: false, member: { ok: true }, text: 'hi' },
+      { id: '4', author: 'rsbot', isBot: true, otherBot: false, member: { ok: false }, text: 'hello' },
+    ]);
+    expect(buf.isSeeded('c1')).toBe(true);
+    buf.push('c1', { id: '5', author: 'bob', isBot: false, otherBot: false, member: { ok: true }, text: 'cur' });
+    buf.update('c1', '4', 'hello edited');
+    expect(buf.getBefore('c1', '5', m => m.ok)).toEqual([
+      { author: 'alice', isBot: false, text: 'hi' },
+      { author: 'rsbot', isBot: true, text: 'hello edited' },
+    ]);
+  });
+
+  test('retryUntil stops immediately when signal aborts during sleep', async () => {
+    const ac = new AbortController();
+    let calls = 0;
+    const p = retryUntil(async () => {
+      calls++;
+      setTimeout(() => ac.abort(), 5);
+      throw new Error('not ready');
+    }, { deadlineMs: 30_000, delayMs: 5_000, shouldRetry: () => true, signal: ac.signal });
+    await expect(p).rejects.toThrow('not ready');
+    expect(calls).toBe(1);
   });
 });

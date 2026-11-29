@@ -127,11 +127,14 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   context?: () => SpendContext;
   guild?: string;
   guildCount?: number;
+  guildCapUsd?: number;
 } = {}) {
   const now = opts.now ?? (() => new Date());
   const guild = opts.guild ?? null;
   const context = opts.context ?? (() => ({ guild, instructionId: null }));
-  const share = guild === null ? monthlyCapUsd : monthlyCapUsd / Math.max(1, Math.round(opts.guildCount ?? 1));
+  const share = guild === null
+    ? monthlyCapUsd
+    : (opts.guildCapUsd !== undefined ? Math.max(0, opts.guildCapUsd) : monthlyCapUsd / Math.max(1, Math.round(opts.guildCount ?? 1)));
   const between = (from: number, to: number): number => db.spendBetween(from, to, guild);
   const period = (at: Date) => periodBounds(at, opts.resetDay);
   const globalSpent = (at: Date) => { const p = period(at); return db.spendBetween(p.start, p.end); };

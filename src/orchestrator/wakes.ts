@@ -30,12 +30,18 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
   return n;
 }
 
-/** The small state that the snapshots table holds. Null when the player is not in the game. */
+/** The small state that the snapshots table holds. Null when the player is not in the game or uninitialized. */
 export function compactState(s: BotWorldState | null | undefined): CompactState | null {
   if (!s || !s.inGame || !s.player) return null;
   const p = s.player;
+  if (!Number.isFinite(p.maxHp) || p.maxHp <= 0) return null;
   const skills: CompactState['skills'] = {};
-  for (const k of s.skills ?? []) if (isRealSkill(k.name)) skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  for (const k of s.skills ?? []) {
+    if (!isRealSkill(k.name)) continue;
+    if (!Number.isFinite(k.baseLevel) || k.baseLevel < 1 || !Number.isFinite(k.experience)) return null;
+    skills[k.name] = { level: k.baseLevel, xp: k.experience };
+  }
+  if (Object.keys(skills).length === 0) return null;
   const inventory: CompactState['inventory'] = {};
   for (const i of s.inventory ?? []) inventory[i.name] = (inventory[i.name] ?? 0) + i.count;
   const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, level: p.level, inCombat: !!p.combat?.inCombat, skills, inventory, slots: (s.inventory ?? []).length };
