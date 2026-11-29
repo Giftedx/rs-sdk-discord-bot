@@ -11,10 +11,10 @@ Import the specific domain file you need (for example `../events/diff` or `../ga
 `.dependency-cruiser.cjs` enforces these rules across `src/`:
 
 - **No cycles (`no-circular`)**: dependency cycles within or across domains are forbidden.
-- **Cards stay presentation-only (`no-cards-to-discord`)**: `src/cards/` must not import `src/discord/`.
-- **Box stays agent-free (`no-box-to-agent`)**: `src/box/` must not import `src/agent/`.
-- **Gamelink stays bot-free (`no-gamelink-to-bot`)**: `src/gamelink/` must not import `src/bot/`; `src/bot/` talks to `src/gamelink/` through the `GuildLink` / `GameLink` seam in `src/gamelink/link.ts`.
-- **Bottom layers stay pure (`no-shared-to-domains`, `no-events-to-domains`)**: `src/shared/` may import only within `src/shared/`; `src/events/` may import only within `src/events/` and `src/shared/`.
+- **Bottom layers stay pure (`no-shared-to-domains`, `no-events-to-domains`, `no-measure-to-domains`, `no-measure-prod-to-domains`)**: `src/shared/` may import only within `src/shared/`; `src/events/` and `src/measure/` may import only within themselves and `src/shared/` (`src/measure/` production code imports zero other domains).
+- **Leaf domains stay isolated (`no-cards-to-domains`, `no-box-to-domains`, `no-discord-to-domains`)**: `src/cards/` and `src/box/` may import only within themselves and `src/shared/`; `src/discord/` may import only within `src/discord/`, `src/cards/`, `src/events/`, and `src/shared/`.
+- **Gamelink split-mode isolation and entry-point seam (`no-gamelink-to-domains`, `bot-to-gamelink-entrypoints-only`)**: `src/gamelink/` may import only within `src/gamelink/`, `src/cards/`, `src/measure/`, and `src/shared/` (plus `src/testing/` in tests), enforcing ADR-0001 isolation from `bot`, `orchestrator`, `agent`, `box`, and `discord`. Production files in `src/bot/` may import `src/gamelink/` only through its entry points `src/gamelink/link.ts` and `src/gamelink/client.ts` (never internal modules).
+- **One-way agent and orchestrator layering (`no-agent-to-domains`, `no-orchestrator-to-domains`)**: `src/agent/` production code may import only within `src/agent/`, `src/box/`, and `src/shared/`; `src/orchestrator/` production code may import only within `src/orchestrator/`, `src/agent/`, `src/events/`, and `src/shared/`, enforcing one-way `orchestrator -> agent` layering.
 - **Test isolation (`no-non-tests-to-testing`, `no-non-tests-to-test-files`)**: production files must not import `src/testing/` or `*.test.ts`.
 
 ## Checking Boundaries
