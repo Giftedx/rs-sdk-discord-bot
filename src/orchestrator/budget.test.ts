@@ -95,7 +95,8 @@ describe('budget', () => {
     a.add('claude-opus-5-5', usage);
     expect(a.overCap()).toBe(true);
     expect(a.status()).toMatchObject({ blocked: 'month_cap', routineOnly: true });
-    expect(a.status().reason).toContain('share');
+    expect(a.status().reason).toContain('This guild used its monthly share');
+    expect(a.status().reason).not.toContain('server');
     // Guild b is untouched, but the global spend is $1.20 of $2: 60%.
     expect(b.status()).toMatchObject({ canWake: true, routineOnly: false, globalSpentUsd: expect.closeTo(1.2) });
     // Spend without a guild (for example a channel sort before routing) counts only globally.
@@ -231,5 +232,71 @@ describe('budget', () => {
     const zero = b2.reserve(0);
     expect(zero).not.toBeNull();
     expect(zero!.usd).toBe(0);
+  });
+
+  test('F-005: caches status/spend queries across repeated calls and invalidates immediately on recordSpend, pruneOldSpend, and day/period rollover', () => {
+    const db = openDb(':memory:');
+    let now = d('2026-11-15T12:00:00Z');
+    let spendQueries = 0;
+    const origSpendBetween = db.spendBetween.bind(db);
+    db.spendBetween = (...args) => { spendQueries++; return origSpendBetween(...args); };
+
+    const a = createBudget(db, 10, { now: () => now, guild: 'a', guildCount: 2 });
+    const b = createBudget(db, 10, { now: () => now, guild: 'b', guildCount: 2 });
+
+    // Initial status() queries ownPeriod, ownToday, globalPeriod once (3 queries).
+    expect(a.status()).toMatchObject({ periodSpentUsd: 0, todaySpentUsd: 0, globalSpentUsd: 0, canWake: true });
+    expect(spendQueries).toBe(3);
+
+    // Repeated poller.tick()-style calls without spend hit cache (0 additional queries).
+    spendQueries = 0;
+    expect(a.status()).toMatchObject({ periodSpentUsd: 0, todaySpentUsd: 0, globalSpentUsd: 0 });
+    expect(a.overCap()).toBe(false);
+    expect(a.spentUsd()).toBe(0);
+    expect(spendQueries).toBe(0);
+
+    // Live reservations are still reflected immediately with 0 DB queries.
+    const res = a.reserve(4.5);
+    expect(res).not.toBeNull();
+    expect(a.status().periodSpentUsd).toBeCloseTo(4.5);
+    expect(spendQueries).toBe(0);
+    a.release(res);
+    expect(a.status().periodSpentUsd).toBe(0);
+    expect(spendQueries).toBe(0);
+
+    // Direct db.recordSpend() invalidates cache immediately for affected budgets.
+    db.recordSpend({
+      guild: 'a', instructionId: null, model: 'm',
+      inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+      usd: 2.5, time: now.getTime(),
+    });
+    expect(a.status()).toMatchObject({ periodSpentUsd: 2.5, todaySpentUsd: 2.5, globalSpentUsd: 2.5 });
+    expect(spendQueries).toBe(3);
+
+    // Sibling guild's add() invalidates globalSpentUsd on guild a as well.
+    spendQueries = 0;
+    b.add('claude-opus-5-5', usage); // $0.60
+    expect(a.status().globalSpentUsd).toBeCloseTo(3.1);
+    expect(spendQueries).toBe(3);
+
+    // Day rollover invalidates todaySpentUsd without losing periodSpentUsd.
+    now = d('2026-11-16T00:00:01Z');
+    spendQueries = 0;
+    expect(a.status()).toMatchObject({ periodSpentUsd: 2.5, todaySpentUsd: 0, globalSpentUsd: expect.closeTo(3.1) });
+    expect(spendQueries).toBe(1); // only todaySpent re-queried
+
+    // pruneOldSpend() invalidates cached spend.
+    db.pruneOldSpend(now.getTime());
+    expect(a.status()).toMatchObject({ periodSpentUsd: 0, todaySpentUsd: 0, globalSpentUsd: 0 });
+
+    // Period rollover re-queries for the new billing period.
+    db.recordSpend({
+      guild: 'a', instructionId: null, model: 'm',
+      inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0,
+      usd: 1.0, time: d('2026-11-20T12:00:00Z').getTime(),
+    });
+    expect(a.spentUsd()).toBe(1.0);
+    now = d('2026-12-01T00:00:00Z');
+    expect(a.spentUsd()).toBe(0);
   });
 });

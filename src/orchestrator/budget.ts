@@ -77,7 +77,7 @@ export function budgetStatus(input: {
     reason = `The monthly spend cap ($${global.capUsd.toFixed(2)}) is reached.`;
   } else if (input.periodSpentUsd >= cap) {
     blocked = 'month_cap';
-    reason = `This server used its monthly share ($${cap.toFixed(2)}).`;
+    reason = `This guild used its monthly share ($${cap.toFixed(2)}).`;
   } else if (input.todaySpentUsd >= allowance) {
     blocked = 'day_allowance';
     reason = `Today used its allowance ($${allowance.toFixed(2)}). Wakes start again tomorrow (UTC).`;
@@ -155,8 +155,41 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   const reservations = getReservations(db);
   const between = (from: number, to: number): number => db.spendBetween(from, to, guild);
   const period = (at: Date) => periodBounds(at, opts.resetDay);
-  const globalSpent = (at: Date) => { const p = period(at); return db.spendBetween(p.start, p.end); };
-  const ownSpent = (at: Date) => { const p = period(at); return between(p.start, p.end); };
+  const spendVersion = (): number | null => (typeof db.spendVersion === 'function' ? db.spendVersion() : null);
+  let periodCache: { ver: number; start: number; end: number; own?: number; global?: number } | null = null;
+  let todayCache: { ver: number; start: number; end: number; own: number } | null = null;
+  const ensurePeriodCache = (ver: number, start: number, end: number) => {
+    if (!periodCache || periodCache.ver !== ver || periodCache.start !== start || periodCache.end !== end) {
+      periodCache = { ver, start, end };
+    }
+    return periodCache;
+  };
+  const ownSpent = (at: Date): number => {
+    const p = period(at);
+    const ver = spendVersion();
+    if (ver === null) return between(p.start, p.end);
+    const c = ensurePeriodCache(ver, p.start, p.end);
+    if (c.own === undefined) c.own = between(p.start, p.end);
+    return c.own;
+  };
+  const globalSpent = (at: Date): number => {
+    if (guild === null) return ownSpent(at);
+    const p = period(at);
+    const ver = spendVersion();
+    if (ver === null) return db.spendBetween(p.start, p.end);
+    const c = ensurePeriodCache(ver, p.start, p.end);
+    if (c.global === undefined) c.global = db.spendBetween(p.start, p.end);
+    return c.global;
+  };
+  const todaySpent = (at: Date): number => {
+    const d = dayBounds(at);
+    const ver = spendVersion();
+    if (ver === null) return between(d.start, d.end);
+    if (!todayCache || todayCache.ver !== ver || todayCache.start !== d.start || todayCache.end !== d.end) {
+      todayCache = { ver, start: d.start, end: d.end, own: between(d.start, d.end) };
+    }
+    return todayCache.own;
+  };
   const globalReserved = () => {
     let sum = 0;
     for (const r of reservations.values()) sum += r.usd;
@@ -215,13 +248,12 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
     },
     status(): BudgetStatus {
       const at = now();
-      const d = dayBounds(at);
       const ownRes = ownReserved();
       const globRes = globalReserved();
       return budgetStatus({
         monthlyCapUsd: share,
         periodSpentUsd: ownSpent(at) + ownRes,
-        todaySpentUsd: between(d.start, d.end) + ownRes,
+        todaySpentUsd: todaySpent(at) + ownRes,
         at,
         resetDay: opts.resetDay,
         guild,

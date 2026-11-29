@@ -64,7 +64,7 @@ describe('orchestrator db', () => {
     const a = openDb(file);
     expect(a.schemaVersion()).toBe(SCHEMA_VERSION);
     const indexes = (a.raw.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
-    for (const idx of ['snapshots_guild_time', 'events_guild_time', 'events_guild_id', 'spend_guild_time', 'instructions_guild_wake_created']) {
+    for (const idx of ['snapshots_guild_time', 'events_guild_time', 'events_guild_id', 'spend_guild_time', 'instructions_guild_wake_created', 'events_visible_guild_id', 'timers_guild_due']) {
       expect(indexes).toContain(idx);
     }
     expect(a.raw.query('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
@@ -180,7 +180,39 @@ describe('orchestrator db', () => {
     expect(vis).not.toBeNull();
     expect(vis!.type).toBe('level_up');
     expect(vis!.text).toBe('Woodcutting level 50');
+    expect(db.lastVisibleEvent('g1', ['wake_skipped', 'item_gain'])?.type).toBe('level_up');
+    expect(db.lastVisibleEvent('g1', ['level_up'])?.type).toBe('wake_skipped');
+    expect(db.lastVisibleEvent('g1')?.type).toBe('wake_skipped');
     expect(db.lastVisibleEvent('g-empty', ['item_gain', 'wake_skipped'])).toBeNull();
+  });
+
+  test('F-005: lastVisibleEvent and dueTimers use partial/guild indexes via EXPLAIN QUERY PLAN, and spendVersion tracks mutations', () => {
+    const db = openDb(':memory:');
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
+    const capturedSql: string[] = [];
+    const origQuery = db.raw.query.bind(db.raw);
+    db.raw.query = ((sql: string) => {
+      capturedSql.push(sql);
+      return origQuery(sql);
+    }) as typeof db.raw.query;
+
+    db.lastVisibleEvent('g1', ['item_gain', 'wake_skipped']);
+    const visibleSql = capturedSql.pop()!;
+    const visiblePlan = origQuery(`EXPLAIN QUERY PLAN ${visibleSql}`).all('g1') as { detail: string }[];
+    expect(visiblePlan.some(r => r.detail.includes('events_visible_guild_id'))).toBe(true);
+    expect(visiblePlan.some(r => r.detail.includes('events_guild_id'))).toBe(false);
+
+    db.dueTimers('g1', 1_000);
+    const timerSql = capturedSql.pop()!;
+    const timerPlan = origQuery(`EXPLAIN QUERY PLAN ${timerSql}`).all('g1', 1_000) as { detail: string }[];
+    expect(timerPlan.some(r => r.detail.includes('timers_guild_due'))).toBe(true);
+
+    const v0 = db.spendVersion();
+    db.recordSpend({ guild: 'g1', instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 1, time: 100 });
+    const v1 = db.spendVersion();
+    expect(v1).toBeGreaterThan(v0);
+    db.pruneOldSpend(200);
+    expect(db.spendVersion()).toBeGreaterThan(v1);
   });
 
   test('snapshots: latest and prune', () => {
@@ -361,10 +393,7 @@ describe('orchestrator db: since queries', () => {
     const trig = d.enqueueInstruction('g1', 'trigger', 'low hp', 'trigger');
     const urgent = d.enqueueInstruction('g1', 'trigger', 'death!', 'trigger_urgent');
     expect(d.nextWaiting('g1')!.id).toBe(urgent);
-    expect(d.waitingOrder('g1')).toEqual([timer, trig, instr, urgent].sort((a, b) => {
-      const p = (id: number) => (id === urgent ? 0 : id === instr ? 2 : 1);
-      return p(a) - p(b) || a - b;
-    }));
+    expect(d.waitingOrder('g1')).toEqual([urgent, timer, trig, instr]);
     d.setWaitingOrder('g1', [instr, trig, urgent, timer]);
     expect(d.waitingOrder('g1')).toEqual([urgent, trig, timer, instr]);
 

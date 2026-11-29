@@ -161,6 +161,9 @@ const MIGRATIONS: string[] = [
      last_run_at INTEGER,
      PRIMARY KEY (guild, name)
    );`,
+  // Partial index for lastVisibleEvent (skipping item_gain/wake_skipped scans) and per-guild timer index.
+  `CREATE INDEX IF NOT EXISTS events_visible_guild_id ON events (guild, id DESC) WHERE type NOT IN ('item_gain', 'wake_skipped');
+   CREATE INDEX IF NOT EXISTS timers_guild_due ON timers (guild, due, id);`,
 ];
 
 const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 ELSE 1 END";
@@ -201,6 +204,18 @@ const parseJson = (s: unknown): unknown => {
   try { return JSON.parse(s); } catch { return null; }
 };
 
+function isDefaultVisibleExclude(excludeTypes: readonly string[]): boolean {
+  if (excludeTypes.length < 2) return false;
+  let hasItemGain = false;
+  let hasWakeSkipped = false;
+  for (const t of excludeTypes) {
+    if (t === 'item_gain') hasItemGain = true;
+    else if (t === 'wake_skipped') hasWakeSkipped = true;
+    else return false;
+  }
+  return hasItemGain && hasWakeSkipped;
+}
+
 export function openDb(path: string, now: () => number = Date.now) {
   const db = new Database(path, { create: true, strict: true });
   db.exec('PRAGMA busy_timeout = 5000;');
@@ -209,6 +224,9 @@ export function openDb(path: string, now: () => number = Date.now) {
   }
   db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
   migrate(db);
+
+  let spendVer = 0;
+  const pausedCache = new Map<string, boolean>();
 
   return {
     raw: db,
@@ -287,11 +305,16 @@ export function openDb(path: string, now: () => number = Date.now) {
       return (db.query('SELECT COUNT(*) AS n FROM instructions WHERE guild = ? AND status = \'waiting\' AND user_id = ?').get(guild, userId) as { n: number }).n;
     },
     isPaused(guild: string): boolean {
+      const cached = pausedCache.get(guild);
+      if (cached !== undefined) return cached;
       const r = db.query('SELECT paused FROM guild_state WHERE guild = ?').get(guild) as { paused: number } | null;
-      return r?.paused === 1;
+      const paused = r?.paused === 1;
+      pausedCache.set(guild, paused);
+      return paused;
     },
     setPaused(guild: string, paused: boolean): void {
       db.query('INSERT INTO guild_state (guild, paused) VALUES (?, ?) ON CONFLICT (guild) DO UPDATE SET paused = excluded.paused').run(guild, paused ? 1 : 0);
+      pausedCache.set(guild, paused);
     },
     getGoal(guild: string): string | null {
       const r = db.query('SELECT goal FROM guild_state WHERE guild = ?').get(guild) as { goal: string | null } | null;
@@ -371,9 +394,12 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
 
     // Spend.
+    /** Monotonic counter incremented whenever spend rows are inserted or pruned, for coherent in-memory caches. */
+    spendVersion(): number { return spendVer; },
     recordSpend(row: Omit<SpendRow, 'time'> & { time?: number }): void {
       db.query('INSERT INTO spend (guild, instruction_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usd, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(row.guild, row.instructionId, row.model, row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.usd, row.time ?? now());
+      spendVer++;
     },
     /** Total USD of the rows with from <= time < to, optionally scoped to one guild. */
     spendBetween(from: number, to: number, guild?: string | null): number {
@@ -396,9 +422,12 @@ export function openDb(path: string, now: () => number = Date.now) {
       return rows.map(toEvent);
     },
     lastVisibleEvent(guild: string, excludeTypes: readonly string[] = []): EventRow | null {
-      const r = (excludeTypes.length > 0
-        ? db.query(`SELECT * FROM events WHERE guild = ? AND type NOT IN (${excludeTypes.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`).get(guild, ...excludeTypes)
-        : db.query('SELECT * FROM events WHERE guild = ? ORDER BY id DESC LIMIT 1').get(guild)) as Raw | null;
+      // Literal NOT IN matches the partial index predicate in SQLite's planner; bound params cannot.
+      const r = (isDefaultVisibleExclude(excludeTypes)
+        ? db.query("SELECT * FROM events WHERE guild = ? AND type NOT IN ('item_gain', 'wake_skipped') ORDER BY id DESC LIMIT 1").get(guild)
+        : excludeTypes.length > 0
+          ? db.query(`SELECT * FROM events WHERE guild = ? AND type NOT IN (${excludeTypes.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`).get(guild, ...excludeTypes)
+          : db.query('SELECT * FROM events WHERE guild = ? ORDER BY id DESC LIMIT 1').get(guild)) as Raw | null;
       return r ? toEvent(r) : null;
     },
 
@@ -459,7 +488,9 @@ export function openDb(path: string, now: () => number = Date.now) {
       })();
     },
     pruneOldSpend(before: number): number {
-      return db.query('DELETE FROM spend WHERE time < ?').run(before).changes;
+      const changes = db.query('DELETE FROM spend WHERE time < ?').run(before).changes;
+      if (changes > 0) spendVer++;
+      return changes;
     },
 
     // Timers.
