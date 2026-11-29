@@ -67,6 +67,10 @@ function passesNearDraynorHazard(from: HelperPoint, to: HelperPoint): boolean {
     || distToSegment({ x: 3109, z: 3237 }, from, to) <= 16;
 }
 
+function dedupeWaypoints(points: HelperPoint[]): HelperPoint[] {
+  return points.filter((pt, idx) => idx === 0 || pt.x !== points[idx - 1]!.x || pt.z !== points[idx - 1]!.z);
+}
+
 /**
  * Returns safe waypoints between `from` and `to` that route around known F2P aggressive
  * NPC hazard zones (Draynor Dark Wizards / jail guards, Varrock South Gate Dark Wizards).
@@ -75,12 +79,20 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   if (Math.hypot(to.x - from.x, to.z - from.z) <= 20) return [to];
 
   // Lumbridge / East -> Draynor / Port Sarim (stay north z >= 3250 to avoid Dark Wizards & jail guards)
-  if (from.x > 3150 && from.z < 3280 && to.x <= 3150 && to.z < 3280) {
-    return [{ x: 3230, z: 3270 }, { x: 3150, z: 3250 }, to];
+  if (from.x > 3150 && from.z < 3320 && to.x <= 3150 && to.z < 3280) {
+    return dedupeWaypoints([
+      { x: 3230, z: 3270 },
+      { x: 3150, z: 3250 },
+      ...safeWaypoints({ x: 3150, z: 3250 }, to),
+    ]);
   }
   // Draynor / Port Sarim -> Lumbridge / East
-  if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3280) {
-    return [{ x: 3150, z: 3250 }, { x: 3230, z: 3270 }, to];
+  if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3320) {
+    return dedupeWaypoints([
+      ...safeWaypoints(from, { x: 3150, z: 3250 }),
+      { x: 3230, z: 3270 },
+      to,
+    ]);
   }
 
   // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north (z=3255) / west of 3075 around Dark Wizards (3084, 3236) & Jail Guards (3109, 3237)
@@ -111,15 +123,28 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     }
 
     waypoints.push(to);
-    return waypoints.filter((pt, idx) => idx === 0 || pt.x !== waypoints[idx - 1]!.x || pt.z !== waypoints[idx - 1]!.z);
+    return dedupeWaypoints(waypoints);
   }
 
   // South (Lumbridge / Draynor) -> Varrock / Edgeville (avoid Varrock South Gate Dark Wizards at ~3225, 3368)
   if (from.z < 3320 && to.z >= 3350) {
     if (to.x >= 3265) {
       return from.x <= 3150
-        ? [{ x: 3150, z: 3250 }, { x: 3250, z: 3270 }, { x: 3275, z: 3325 }, to]
+        ? dedupeWaypoints([
+            ...safeWaypoints(from, { x: 3150, z: 3250 }),
+            { x: 3250, z: 3270 },
+            { x: 3275, z: 3325 },
+            to,
+          ])
         : [{ x: 3250, z: 3270 }, { x: 3275, z: 3325 }, to];
+    }
+    if (from.x <= 3150) {
+      return dedupeWaypoints([
+        ...safeWaypoints(from, { x: 3150, z: 3270 }),
+        { x: 3120, z: 3360 },
+        { x: 3175, z: 3415 },
+        to,
+      ]);
     }
     return from.x > 3155
       ? [{ x: 3230, z: 3270 }, { x: 3150, z: 3270 }, { x: 3120, z: 3360 }, { x: 3175, z: 3415 }, to]
@@ -130,8 +155,21 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   if (from.z >= 3350 && to.z < 3320) {
     if (from.x >= 3265) {
       return to.x <= 3150
-        ? [{ x: 3275, z: 3325 }, { x: 3250, z: 3270 }, { x: 3150, z: 3250 }, to]
+        ? dedupeWaypoints([
+            { x: 3275, z: 3325 },
+            { x: 3250, z: 3270 },
+            { x: 3150, z: 3250 },
+            ...safeWaypoints({ x: 3150, z: 3250 }, to),
+          ])
         : [{ x: 3275, z: 3325 }, { x: 3250, z: 3270 }, to];
+    }
+    if (to.x <= 3150) {
+      return dedupeWaypoints([
+        { x: 3175, z: 3415 },
+        { x: 3120, z: 3360 },
+        { x: 3150, z: 3270 },
+        ...safeWaypoints({ x: 3150, z: 3270 }, to),
+      ]);
     }
     return to.x > 3155
       ? [{ x: 3175, z: 3415 }, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, { x: 3230, z: 3270 }, to]

@@ -237,7 +237,7 @@ function stripCode(code: string, keepStrings = false): string {
 }
 
 const BLOCKED_CALL_RE = new RegExp(
-  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\s*(?:\\?\\.)?\\s*\\(` +
+  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\b` +
   `|\\b(?:bot\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_BOT_METHODS.join('|')})['"\`]\\s*\\]|sdk\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_SDK_METHODS.join('|')})['"\`]\\s*\\])`,
   'g',
 );
@@ -346,7 +346,25 @@ export function preflightJobCode(code: string): PreflightResult {
 
   // 4. Obvious unawaited async `bot.*` statement (warning only)
   const stmtRe = /(?:^|[;{}\n])\s*bot\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
+  const bracketStack: string[] = [];
+  let scanIdx = 0;
   for (const m of noCommentsOrStrings.matchAll(stmtRe)) {
+    const idx = m.index!;
+    while (scanIdx < idx) {
+      const ch = noCommentsOrStrings[scanIdx]!;
+      if (ch === '(' || ch === '[' || ch === '{') {
+        bracketStack.push(ch);
+      } else if (ch === ')' || ch === ']' || ch === '}') {
+        const expected = ch === ')' ? '(' : ch === ']' ? '[' : '{';
+        if (bracketStack.at(-1) === expected) bracketStack.pop();
+      }
+      scanIdx++;
+    }
+    if (noCommentsOrStrings[idx] === '\n') {
+      const top = bracketStack.at(-1);
+      if (top === '(' || top === '[') continue;
+      if (/\b(?:await|return)\s*$/.test(noCommentsOrStrings.slice(0, idx))) continue;
+    }
     const method = m[1]!;
     if (SYNC_BOT_METHODS.has(method)) continue;
     warnings.push(`bot.${method}() returns a Promise and appears unawaited.`);

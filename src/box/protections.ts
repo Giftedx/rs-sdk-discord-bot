@@ -256,26 +256,35 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
       if (now() - lastFleeAt < fleeEveryMs) return;
       const attacker = findAttacker(player, sdk, state?.tick);
       if (!attacker && !inCombat && !recentlyDamaged) return;
+      const candidates = fleeCandidates(player, attacker, fleeTiles);
+      notifyFlee({ attacker, to: candidates[0]!, hp: player.hp, maxHp: player.maxHp });
       let lastFailMsg = 'walk rejected';
-      for (const to of fleeCandidates(player, attacker, fleeTiles)) {
+      for (const to of candidates) {
         if (!enabled) return;
-        notifyFlee({ attacker, to, hp: player.hp, maxHp: player.maxHp });
         const startX = player.worldX;
         const startZ = player.worldZ;
         const startTick = state?.tick;
         const walkRes = await sdk.sendWalk(to.x, to.z, true) as { success?: boolean; message?: string } | undefined;
         if (!enabled) return;
+        let after = sdk.getState();
+        if (!after?.player || after.player.isDead) {
+          resetFleeState();
+          return;
+        }
         if (walkRes && typeof walkRes === 'object' && 'success' in walkRes && !walkRes.success) {
           lastFailMsg = walkRes.message ?? 'walk rejected';
           continue;
         }
-        let after = sdk.getState();
-        if (after?.player && after.player.worldX === startX && after.player.worldZ === startZ && sdk.waitForTicks) {
+        if (after.player.worldX === startX && after.player.worldZ === startZ && sdk.waitForTicks) {
           await sdk.waitForTicks(2).catch(() => {});
           if (!enabled) return;
           after = sdk.getState();
+          if (!after?.player || after.player.isDead) {
+            resetFleeState();
+            return;
+          }
         }
-        if (after?.player && after.player.worldX === startX && after.player.worldZ === startZ) {
+        if (after.player.worldX === startX && after.player.worldZ === startZ) {
           const tickAdvanced = typeof startTick === 'number' && typeof after.tick === 'number' && after.tick > startTick;
           if (sdk.waitForTicks || tickAdvanced) {
             lastFailMsg = 'no tile movement';

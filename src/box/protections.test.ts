@@ -350,13 +350,92 @@ describe('protections', () => {
     expect(p.status().flees).toBe(1);
     expect(p.fleeing).toBe(true);
     expect(p.signal.aborted).toBe(true);
-    expect(fleeEvents).toBeGreaterThanOrEqual(1);
-    expect(listenerCalled).toBeGreaterThanOrEqual(1);
+    expect(fleeEvents).toBe(1);
+    expect(listenerCalled).toBe(1);
 
     // Recovering HP resets fleeing and issues a fresh non-aborted signal.
     st.hp = 9;
     await p.tick();
     expect(p.fleeing).toBe(false);
     expect(p.signal.aborted).toBe(false);
+  });
+
+  test('F-009: emits onFlee once per flee attempt even when all 5 candidates fail', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+    let abortedBeforeFirstWalk = false;
+    let walks = 0;
+    let onFleeCount = 0;
+    let listenerCount = 0;
+    let p!: Protections;
+    const sdk = {
+      getState: () => ({ tick: 10, player: player(2, 10) }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async () => {
+        if (walks === 0) abortedBeforeFirstWalk = p.signal.aborted;
+        walks++;
+        return { success: false, message: 'blocked' };
+      },
+    } as unknown as ProtectionSdk;
+    p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, {
+      log: () => {},
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onFlee: () => { onFleeCount++; },
+    });
+    p.onFlee(() => { listenerCount++; });
+
+    await p.tick();
+    expect(abortedBeforeFirstWalk).toBe(true);
+    expect(walks).toBe(5);
+    expect(onFleeCount).toBe(1);
+    expect(listenerCount).toBe(1);
+    expect(p.status().flees).toBe(0);
+  });
+
+  test('F-009: returns early and resets flee state when player dies or disconnects during flee', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Goblin', x: 3199, z: 3200, distance: 1, inCombat: true };
+
+    // Case 1: player dies during waitForTicks(2) after sendWalk returns success
+    const stDead = player(2, 10);
+    const logsDead: string[] = [];
+    let walksDead = 0;
+    const sdkDead = {
+      getState: () => ({ tick: 10, player: stDead }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async () => { walksDead++; return { success: true }; },
+      waitForTicks: async () => { stDead.isDead = true; stDead.hp = 0; },
+    } as unknown as ProtectionSdk;
+    const pDead = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdkDead, {
+      log: l => logsDead.push(l), setTimer: () => 1, clearTimer: () => {},
+    });
+    await pDead.tick();
+    expect(walksDead).toBe(1);
+    expect(pDead.status().flees).toBe(0);
+    expect(pDead.fleeing).toBe(false);
+    expect(pDead.signal.aborted).toBe(false);
+    expect(logsDead.some(l => l.includes('ran from'))).toBe(false);
+
+    // Case 2: player disconnects (player: null) during failed sendWalk — stops without trying remaining candidates
+    let connected = true;
+    let walksDisc = 0;
+    const sdkDisc = {
+      getState: () => (connected ? { tick: 10, player: player(2, 10) } : { tick: 11, player: null }),
+      getInventory: () => [],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async () => { walksDisc++; connected = false; return { success: false, message: 'disconnected' }; },
+    } as unknown as ProtectionSdk;
+    const pDisc = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdkDisc, {
+      log: () => {}, setTimer: () => 1, clearTimer: () => {},
+    });
+    await pDisc.tick();
+    expect(walksDisc).toBe(1);
+    expect(pDisc.status().flees).toBe(0);
+    expect(pDisc.fleeing).toBe(false);
+    expect(pDisc.signal.aborted).toBe(false);
   });
 });

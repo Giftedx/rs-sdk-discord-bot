@@ -66,4 +66,38 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('await sdk.dm(pickTarget(a, b), "hello ::friend");').errors).toEqual([]);
     expect(preflightJobCode('await sdk.dm("::alice", "hello");').errors).toEqual([]);
   });
+
+  test('F-010: blocks non-call property references on blocked bot/sdk methods', () => {
+    expect(preflightJobCode('await bot.tradeWith.call(bot, "bob");').errors.some(e => e.includes('bot.tradeWith'))).toBe(true);
+    expect(preflightJobCode('await (bot.tradeWith)("bob");').errors.some(e => e.includes('bot.tradeWith'))).toBe(true);
+    expect(preflightJobCode('const f = bot.tradeWith; return f;').errors.some(e => e.includes('bot.tradeWith'))).toBe(true);
+    expect(preflightJobCode('const g = sdk?.sendSpellOnTarget; return g;').errors.some(e => e.includes('sdk?.sendSpellOnTarget'))).toBe(true);
+    expect(preflightJobCode('const h = bot["attackPlayer"]; return h;').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+
+    // Non-blocked prefix methods and string literals are still allowed.
+    expect(preflightJobCode('const ok = await bot.tradeHelper(); const s = "bot.tradeWith"; return ok + s;').errors).toEqual([]);
+  });
+
+  test('F-010: avoids unawaited-call warnings for multiline calls inside (/[/await/return while keeping real warnings', () => {
+    const promiseAll = preflightJobCode('await Promise.all([\n  bot.walkTo(3222, 3218),\n  bot.chopTree(),\n]);');
+    expect(promiseAll.warnings).toEqual([]);
+
+    const parenAwait = preflightJobCode('await (\n  bot.walkTo(3222, 3218)\n);');
+    expect(parenAwait.warnings).toEqual([]);
+
+    const newlineAfterAwait = preflightJobCode('await\n  bot.walkTo(3222, 3218);');
+    expect(newlineAfterAwait.warnings).toEqual([]);
+
+    const newlineAfterReturn = preflightJobCode('return\n  bot.walkTo(3222, 3218);');
+    expect(newlineAfterReturn.warnings).toEqual([]);
+
+    // Unawaited calls inside blocks (even nested inside Promise.all) or on statement lines still warn.
+    const nestedUnawaited = preflightJobCode(
+      'await Promise.all([\n  bot.walkTo(3222, 3218),\n  (async () => {\n    await bot.mineRock()\n    bot.chopTree()\n  })(),\n]);',
+    );
+    expect(nestedUnawaited.warnings).toEqual(['bot.chopTree() returns a Promise and appears unawaited.']);
+
+    const topLevelUnawaited = preflightJobCode('await bot.chopTree();\nbot.walkTo(3222, 3218);');
+    expect(topLevelUnawaited.warnings).toEqual(['bot.walkTo() returns a Promise and appears unawaited.']);
+  });
 });

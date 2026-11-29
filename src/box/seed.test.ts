@@ -229,7 +229,7 @@ describe('seed script behavior fixes', () => {
       ...bot,
       chopTree: async () => { chops++; return { success: false, message: 'fail' }; },
     }, sdk);
-    expect(walks.slice(0, 3)).toEqual([[3150, 3250], [3230, 3270], [3195, 3220]]);
+    expect(walks.slice(0, 4)).toEqual([[3092, 3255], [3150, 3250], [3230, 3270], [3195, 3220]]);
     expect(chops).toBe(5);
     expect(res).toContain('chopped 0 logs');
   });
@@ -304,8 +304,8 @@ describe('seed script behavior fixes', () => {
       getInventory: () => inv,
     };
     await runSeed('bank-deposit-all', bot, sdk);
-    expect(walks).toEqual([[3230, 3270], [3150, 3250], [3092, 3243]]);
-    expect(walks.slice(0, 2).every(([, z]) => z >= 3250)).toBe(true);
+    expect(walks).toEqual([[3230, 3270], [3150, 3250], [3092, 3255], [3092, 3243]]);
+    expect(walks.slice(0, 3).every(([, z]) => z >= 3250)).toBe(true);
 
     // Near Falador West picks Falador West instead of Draynor, and args.keep preserves Lobsters.
     walks.length = 0;
@@ -560,5 +560,70 @@ describe('seed script behavior fixes', () => {
 
     // Non-hazard west-side routes (e.g. Gerrant's -> south of Falador) stay direct
     expect(helpers.safeWaypoints({ x: 3014, z: 3224 }, { x: 3014, z: 3300 })).toEqual([{ x: 3014, z: 3300 }]);
+  });
+
+  test('F-006: cross-boundary east <-> Draynor/Port Sarim routes clear Dark Wizards and Jail Guards', () => {
+    const darkWizards = { x: 3084, z: 3236 };
+    const jailGuards = { x: 3109, z: 3237 };
+    const distToSeg = (p: helpers.HelperPoint, a: helpers.HelperPoint, b: helpers.HelperPoint) => {
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq === 0) return Math.hypot(p.x - a.x, p.z - a.z);
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq));
+      return Math.hypot(p.x - (a.x + t * dx), p.z - (a.z + t * dz));
+    };
+    const assertNoConsecutiveDuplicates = (pts: helpers.HelperPoint[]) => {
+      for (let i = 1; i < pts.length; i++) {
+        expect(pts[i]!.x === pts[i - 1]!.x && pts[i]!.z === pts[i - 1]!.z).toBe(false);
+      }
+    };
+
+    const eastOrigins = Object.entries(helpers.SAFE_DESTINATIONS)
+      .filter(([, pt]) => pt.x > 3150)
+      .map(([name, pt]) => ({ name, pt }));
+    expect(eastOrigins.some(e => e.name === 'lumbridge')).toBe(true);
+    expect(eastOrigins.some(e => e.name === 'se varrock mine')).toBe(true);
+
+    const westTargets = ['draynor bank', 'gerrants', 'draynor fishing'] as const;
+    for (const { pt: eastPt } of eastOrigins) {
+      for (const westName of westTargets) {
+        const westPt = helpers.SAFE_DESTINATIONS[westName]!;
+        for (const [from, to] of [[eastPt, westPt], [westPt, eastPt]] as const) {
+          const route = helpers.safeWaypoints(from, to);
+          assertNoConsecutiveDuplicates(route);
+          expect(route.length).toBeGreaterThan(1);
+
+          let prev = from;
+          for (const pt of route) {
+            const touchesFishingSpot =
+              westName === 'draynor fishing' &&
+              ((prev.x === westPt.x && prev.z === westPt.z) || (pt.x === westPt.x && pt.z === westPt.z));
+            const dwDist = distToSeg(darkWizards, prev, pt);
+            const jgDist = distToSeg(jailGuards, prev, pt);
+            expect(jgDist).toBeGreaterThanOrEqual(10);
+            if (touchesFishingSpot) {
+              // Draynor fishing spot (3087, 3230) itself is ~6.7 tiles from Dark Wizards; entry/exit leg goes via x < 3075.
+              expect(dwDist).toBeGreaterThanOrEqual(6);
+            } else {
+              expect(dwDist).toBeGreaterThanOrEqual(10);
+            }
+            prev = pt;
+          }
+        }
+      }
+    }
+
+    // Cross-boundary routes terminating at or starting from (3150, 3250) deduplicate consecutive waypoints.
+    const toBridge = helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3150, z: 3250 });
+    assertNoConsecutiveDuplicates(toBridge);
+    expect(toBridge).toEqual([{ x: 3230, z: 3270 }, { x: 3150, z: 3250 }]);
+
+    const fromBridge = helpers.safeWaypoints({ x: 3150, z: 3250 }, { x: 3222, z: 3218 });
+    assertNoConsecutiveDuplicates(fromBridge);
+    expect(fromBridge).toEqual([{ x: 3150, z: 3250 }, { x: 3230, z: 3270 }, { x: 3222, z: 3218 }]);
+
+    // Non-Draynor routes remain unchanged.
+    expect(helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3268, z: 3228 })).toEqual([{ x: 3268, z: 3228 }]);
   });
 });
