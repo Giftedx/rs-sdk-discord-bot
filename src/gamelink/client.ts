@@ -1,7 +1,7 @@
 // The bot side of the gamelink socket (service.ts). It implements GuildLink, so guild.ts does not
 // know which side runs the game parts. Status and state are polled and kept in a cache, so the
 // sync getters of GuildLink answer at once.
-import type { CardDataMap, CardKind } from '../cards/templates';
+import type { CardDataMap, CardKind } from '../cards/schema';
 import type { StoredFrame } from './frame-store';
 import type { GameLink, GuildLink } from './link';
 import { WAIT_IDLE_CAP_MS, type ProxyStatus } from './proxy';

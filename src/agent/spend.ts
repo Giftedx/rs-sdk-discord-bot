@@ -1,5 +1,6 @@
 // Records the API spend of each month in one JSON file, and refuses new work at the cap.
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { errText, writeAtomic } from '../shared/runtime';
 
 // USD per 1M tokens: input, output, cache read, cache write (1.25 x input for 5m, 2 x input for 1h).
 const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
@@ -107,7 +108,7 @@ export function createSpendTracker(
         recordCorrupt(`corrupt spend file ${file}: invalid schema; resetting to $0`);
       }
     } catch (err) {
-      recordCorrupt(`corrupt spend file ${file}: ${err instanceof Error ? err.message : String(err)}; resetting to $0`);
+      recordCorrupt(`corrupt spend file ${file}: ${errText(err)}; resetting to $0`);
     }
   }
   const roll = () => { const m = monthKey(now()); if (state.month !== m) state = { month: m, usd: 0 }; };
@@ -117,14 +118,7 @@ export function createSpendTracker(
       const c = costUsd(model, usage);
       if (!Number.isFinite(c) || c < 0) return 0;
       state.usd += c;
-      const tmp = `${file}.tmp.${process.pid}`;
-      try {
-        writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-        renameSync(tmp, file);
-      } catch (err) {
-        try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
-        throw err;
-      }
+      writeAtomic(file, JSON.stringify(state));
       return c;
     },
     spentUsd(): number { roll(); return state.usd; },

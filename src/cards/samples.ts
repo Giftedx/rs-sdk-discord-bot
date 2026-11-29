@@ -1,4 +1,4 @@
-import type { CardDataMap, CardKind } from './templates';
+import type { CardDataMap, CardKind } from './schema';
 
 // Sample data for tests and for previews of each card.
 const SKILLS = ['Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft'];

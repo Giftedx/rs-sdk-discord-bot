@@ -1,10 +1,10 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { loadSkillSheets, SKILL_CELL, SKILL_CELLS, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
+import { CARD_PAGE_HTML } from '../cards/renderer';
 import {
   CARD_DEVICE_SCALE,
   CARD_MIN_HEIGHT,
-  CARD_PAGE_HTML,
   CARD_SIZES,
   type CardDataMap,
   type CardKind,
@@ -12,7 +12,7 @@ import {
   isCardKind,
   CardDataError,
   validateCardData,
-} from '../cards/templates';
+} from '../cards/schema';
 
 export interface CardTabOptions extends IconCacheOptions {
   drawTimeoutMs?: number;

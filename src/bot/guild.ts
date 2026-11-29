@@ -10,12 +10,12 @@ import { createStore, type KnowledgeChunk, type KnowledgePack } from '../agent/s
 import type { JobCgroup, JobLimits } from '../box/cgroup';
 import { createJobRunner } from '../box/job-runner';
 import { fileSeedRecord, seedStore } from '../box/seed';
-import type { XpChartCard } from '../cards/templates';
+import type { SkillSample, XpChartCard } from '../cards/schema';
 import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
-import { StatusCard, XP_RATE_WINDOW_MS, type CardButton, type SkillSample } from '../discord/status-card';
+import { StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
 import { eventText, type GameEvent } from '../events/diff';
 import type { GameLink } from '../gamelink/link';
@@ -23,10 +23,12 @@ import { WAIT_IDLE_CAP_MS } from '../gamelink/proxy';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeScheduler } from '../orchestrator/wakes';
+import type { GuildConfig } from '../shared/game-config';
+import { bounded, errText } from '../shared/runtime';
 import { sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { BotConfig, GuildConfig } from './config';
+import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import {
   capCodePoints, cardFor, cardLastEvent, cardView, createItemIdBook, createSemaphore, retryBackoff, tabLine,
@@ -61,20 +63,6 @@ const STATE_FRESH_MS = 30_000;
 const SHUTDOWN_WAIT_IDLE_CAP_MS = 3_000;
 const SHUTDOWN_DRAIN_CAP_MS = 2_500;
 const ATTACH_RETRY_MS = [4_000, 8_000, 16_000, 32_000];
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-async function bounded<T>(work: Promise<T> | undefined, ms: number): Promise<T | undefined> {
-  if (!work) return undefined;
-  let t: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work.catch(() => undefined),
-      new Promise<undefined>(resolve => { t = setTimeout(() => resolve(undefined), ms); }),
-    ]);
-  } finally {
-    clearTimeout(t);
-  }
-}
 
 export type Guild = Awaited<ReturnType<typeof startGuild>>;
 

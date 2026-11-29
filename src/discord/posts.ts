@@ -1,11 +1,11 @@
 // Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
 // A hard limit caps milestone, death, and receipt posts per hour; the daily recap is exempt (exemptCap = true) and controlled by DISCORD_RECAP_HOUR_UTC.
+import type { SkillSample, XpChartCard } from '../cards/schema';
 import { xpChartData } from '../cards/xp-chart';
-import type { XpChartCard } from '../cards/templates';
 import { eventText, type GameEvent } from '../events/diff';
+import { errText } from '../shared/runtime';
 import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
-import type { SkillSample } from './status-card';
-import { errText, type Handle, type Logger, type Timers } from './types';
+import type { Handle, Logger, Timers } from './types';
 
 // The skill levels that get a post in the main channel. The demo world gives fast XP, so a post
 // every 10 levels floods the channel. Settable with MILESTONE_LEVELS.

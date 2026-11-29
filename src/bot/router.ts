@@ -11,10 +11,12 @@ import { STATUS_ID, type StatusCard } from '../discord/status-card';
 import type { GuildLink } from '../gamelink/link';
 import type { Budget } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import type { GuildConfig } from '../shared/game-config';
+import { asBuffer, errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
-import type { BotConfig, GuildConfig } from './config';
+import type { BotConfig } from './config';
 import { STOP_BTN_PREFIX, type RunningInstruction } from './executor';
 import {
   ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, DEFAULT_MAX_QUEUED_PER_USER, hasVisible, sliceCodePoints,
@@ -59,9 +61,6 @@ const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   const m = /^\s*(pause|resume)(?:\s+(?:bot|queue|wakes))?[!.]*\s*$/i.exec(text);
   return m ? (m[1]!.toLowerCase() as 'pause' | 'resume') : null;
 };
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 export interface GuildRouterOptions {
   cfg: BotConfig;

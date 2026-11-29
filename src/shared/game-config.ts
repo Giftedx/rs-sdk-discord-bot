@@ -1,12 +1,14 @@
 // Shared game & multi-guild configuration parser used by both bot and gamelink processes.
 // Error messages name the variable only, never a secret value.
 import { readFileSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
-import { ConfigError, loadConfig, type Config } from './config';
+import { resolve } from 'node:path';
+import {
+  absPath, access, checkDemo, ConfigError, int, loadConfig, parseBoolFlag,
+  parseBoxUser, parseOptionalSnowflake, readGuildsFile, SNOWFLAKE, type Config,
+} from './config';
+import { errText } from './runtime';
 
-export const DEMO_HOST = 'rs-sdk.maxbittker.com';
 export const DEFAULT_GAMELINK_SOCKET = '/run/rs-gamelink/gamelink.sock';
-export const SNOWFLAKE = /^\d{17,20}$/;
 export const GUILD_NAME = /^[a-z0-9_-]{1,32}$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 
@@ -36,91 +38,6 @@ export interface GameConfig {
   cards: boolean;
   socketPath: string;
   tokenFile: string;
-}
-
-export function absPath(name: string, raw: string): string {
-  if (!isAbsolute(raw)) throw new ConfigError(`${name} must be an absolute path`);
-  return raw;
-}
-
-export function readGuildsFile(
-  env: Record<string, string | undefined>,
-  rootDir: string,
-  readFile: (path: string) => string,
-): string {
-  const path = isAbsolute(env.GUILDS_FILE!) ? env.GUILDS_FILE! : resolve(rootDir, env.GUILDS_FILE!);
-  try {
-    return readFile(path);
-  } catch {
-    throw new ConfigError('GUILDS_FILE cannot be read');
-  }
-}
-
-export function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: true | false): boolean;
-export function parseBoolFlag(env: Record<string, string | undefined>, name: string, fallback: undefined): boolean | undefined;
-export function parseBoolFlag(
-  env: Record<string, string | undefined>,
-  name: string,
-  fallback: boolean | undefined,
-): boolean | undefined {
-  const raw = env[name];
-  if (raw === undefined || raw.trim() === '') return fallback;
-  if (raw === '1') return true;
-  if (raw === '0') return false;
-  throw new ConfigError(`${name} must be 0 or 1`);
-}
-
-export function parseBoxUser(raw: string | undefined, name = 'BOX_USER'): string | null {
-  if (!raw) return null;
-  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(raw)) throw new ConfigError(`${name} must be a Unix user name`);
-  return raw;
-}
-
-export function parseOptionalSnowflake(raw: unknown, name: string, label = 'Discord role ID'): string | null {
-  if (raw === undefined || raw === null || raw === '') return null;
-  if (typeof raw !== 'string' || !SNOWFLAKE.test(raw)) throw new ConfigError(`${name} must be a ${label}`);
-  return raw;
-}
-
-export function num(
-  env: Record<string, string | undefined>,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const raw = env[name];
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < min || n > max) throw new ConfigError(`${name} must be a number from ${min} to ${max}`);
-  return n;
-}
-
-export function int(
-  env: Record<string, string | undefined>,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const n = num(env, name, fallback, min, max);
-  if (!Number.isInteger(n)) throw new ConfigError(`${name} must be an integer from ${min} to ${max}`);
-  return n;
-}
-
-export function access(prefix: string, role: string | null | undefined, everyone: boolean): string | null {
-  const r = role || null;
-  if (r !== null && !SNOWFLAKE.test(r)) throw new ConfigError(`${prefix} must be a Discord role ID`);
-  if (r === null && !everyone) {
-    throw new ConfigError(`Set ${prefix}, or allow every member of the channel to give instructions (DISCORD_ALLOW_EVERYONE=1, or "allowEveryone": true in GUILDS_FILE).`);
-  }
-  return r;
-}
-
-export function checkDemo(game: Config, env: Record<string, string | undefined>): void {
-  if (game.serverHost === DEMO_HOST && env.RS_ALLOW_DEMO !== '1') {
-    throw new ConfigError('RS_SERVER_HOST is the rs-sdk demo world. Read "Be a good guest on the demo world" in README.md, then set RS_ALLOW_DEMO=1.');
-  }
 }
 
 interface GuildEntry {
@@ -198,7 +115,7 @@ export function parseGuildsFile(
         PROXY_PORT: String(basePort + i),
       }, { requirePassword: needPassword });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errText(err);
       throw new ConfigError(`${at}: ${msg.replace('RS_ACCOUNT', 'account').replace('RS_PASSWORD', 'the variable named by passwordEnv')}`);
     }
     checkDemo(game, env);

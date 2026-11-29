@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CardDataError, validateCardData } from '../cards/templates';
+import { CardDataError, validateCardData } from '../cards/schema';
 import {
   ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';

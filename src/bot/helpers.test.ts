@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { validateCardData } from '../cards/templates';
+import { validateCardData } from '../cards/schema';
 import {
   buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil,
   createAdmission, createChannelHistoryBuffer, createDeathEnricher, createItemIdBook,

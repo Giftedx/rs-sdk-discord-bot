@@ -1,8 +1,8 @@
 // Small pure parts of the bot wiring, kept here so that they have unit tests.
-import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill } from '../cards/templates';
+import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
 import { held, lostItems, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
 import type { CardSubject } from '../discord/posts';
-import type { CardButton, CardView, SkillSample } from '../discord/status-card';
+import type { CardButton, CardView } from '../discord/status-card';
 import type { ChannelLine } from './addressee';
 import { MAX_INSTRUCTION_CHARS } from './queue';
 import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
