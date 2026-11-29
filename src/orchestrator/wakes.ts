@@ -129,6 +129,7 @@ export type WakeAction =
 interface GuildState {
   prev: CompactState | null;
   lowHpArmed: boolean;
+  lastLowHpEventAt: number | null;
   lastLowHpSkipAt: number | null;
   lastCombatAt: number | null;
   lastDeathAt: number | null;
@@ -153,7 +154,7 @@ export function createWakeScheduler(options: WakeOptions = {}) {
   const get = (guild: string, now: number): GuildState => {
     let g = guilds.get(guild);
     if (!g) {
-      g = { prev: null, lowHpArmed: true, lastLowHpSkipAt: null, lastCombatAt: null, lastDeathAt: null, lastReportedDeathTick: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
+      g = { prev: null, lowHpArmed: true, lastLowHpEventAt: null, lastLowHpSkipAt: null, lastCombatAt: null, lastDeathAt: null, lastReportedDeathTick: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
       guilds.set(guild, g);
     }
     return g;
@@ -178,14 +179,17 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       g.lastDeathAt = now;
       if (s.deathTick !== undefined) g.lastReportedDeathTick = s.deathTick;
       g.lowHpArmed = true;
+      g.lastLowHpEventAt = null;
       out.push({ kind: 'death', text: zeroHp || clientDeath ? 'The player died (HP 0).' : 'The player respawned at the spawn point after combat. It probably died.' });
       return out;
     }
 
     if (s.maxHp > 0 && s.hp > 0) {
       const f = s.hp / s.maxHp;
-      if (f >= o.lowHpRearmFraction) g.lowHpArmed = true;
-      else if (f < o.lowHpFraction && g.lowHpArmed) {
+      if (f >= o.lowHpRearmFraction) {
+        g.lowHpArmed = true;
+        g.lastLowHpEventAt = null;
+      } else if (f < o.lowHpFraction && g.lowHpArmed) {
         out.push({ kind: 'low_hp', text: `HP is low: ${s.hp}/${s.maxHp}.` });
       }
     }
@@ -229,13 +233,19 @@ export function createWakeScheduler(options: WakeOptions = {}) {
       let started = false;
       for (const t of fired) {
         if (input.instructionRunning) {
-          actions.push({ type: 'event', event: t.kind, text: t.text });
           // The AI is awake. Stop the job so the loop reads the new state now.
           // Low HP out of combat stops nothing: the job may be the walk away from danger.
           const fighting = !!state?.inCombat || (g.lastCombatAt !== null && now - g.lastCombatAt < 10_000);
-          if (input.jobRunning && (t.kind === 'death' || fighting)) {
-            actions.push({ type: 'abort_job', reason: t.text });
-            if (t.kind === 'low_hp') g.lowHpArmed = false;
+          const willAbort = input.jobRunning && (t.kind === 'death' || fighting);
+          if (t.kind !== 'low_hp' || willAbort) {
+            actions.push({ type: 'event', event: t.kind, text: t.text });
+            if (willAbort) {
+              actions.push({ type: 'abort_job', reason: t.text });
+              if (t.kind === 'low_hp') g.lowHpArmed = false;
+            }
+          } else if (g.lastLowHpEventAt === null || now - g.lastLowHpEventAt >= LOW_HP_SKIP_COOLDOWN_MS) {
+            g.lastLowHpEventAt = now;
+            actions.push({ type: 'event', event: t.kind, text: t.text });
           }
           continue;
         }

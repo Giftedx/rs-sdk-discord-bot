@@ -277,13 +277,15 @@ export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES)
 }
 
 const MAX_OLD_TEXT_CHARS = 4_000;
+const COMPACT_OLD_TEXT_CHARS = 400;
+const OMITTED_TOOL_TEXT = '(older tool result omitted)';
 const KEEP_TOOL_TURNS = 2;
 const MAX_TOTAL_TOOL_CHARS = 60_000;
 
-const trimToolText = (s: string): string =>
-  s.length <= MAX_OLD_TEXT_CHARS
+const trimToolText = (s: string, maxChars = MAX_OLD_TEXT_CHARS, head = 1_500, tail = 1_000): string =>
+  s.length <= maxChars
     ? s
-    : `${s.slice(0, 1_500).toWellFormed()}\n[... ${s.length - 2_500} characters trimmed from earlier turn ...]\n${s.slice(-1_000).toWellFormed()}`;
+    : `${s.slice(0, head).toWellFormed()}\n[... ${s.length - head - tail} characters trimmed from earlier turn ...]\n${s.slice(-tail).toWellFormed()}`;
 
 function toolResultTextChars(messages: MessageParam[]): number {
   let total = 0;
@@ -305,30 +307,58 @@ function toolResultTextChars(messages: MessageParam[]): number {
   return total;
 }
 
-/** Trims oversized text in tool_result blocks older than the newest `keepTurns` turns once total tool-result text exceeds 60k chars. */
-export function pruneOldToolResults(messages: MessageParam[], keepTurns = KEEP_TOOL_TURNS): void {
-  if (toolResultTextChars(messages) <= MAX_TOTAL_TOOL_CHARS) return;
-  let turnsSeen = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]!;
-    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
-    const hasToolResult = m.content.some(b => (b as { type?: unknown }).type === 'tool_result');
-    if (!hasToolResult) continue;
-    turnsSeen++;
-    if (turnsSeen <= keepTurns) continue;
+function rewriteToolResultTexts(messages: MessageParam[], indices: number[], mapText: (s: string) => string | null): void {
+  for (const idx of indices) {
+    const m = messages[idx]!;
+    if (!Array.isArray(m.content)) continue;
     for (const raw of m.content) {
       const block = raw as { type?: unknown; content?: unknown };
       if (block.type !== 'tool_result') continue;
       if (typeof block.content === 'string') {
-        block.content = trimToolText(block.content);
+        const next = mapText(block.content);
+        if (next === null) return;
+        block.content = next;
       } else if (Array.isArray(block.content)) {
         for (const item of block.content) {
           const part = item as { type?: unknown; text?: unknown };
-          if (part.type === 'text' && typeof part.text === 'string') part.text = trimToolText(part.text);
+          if (part.type === 'text' && typeof part.text === 'string') {
+            const next = mapText(part.text);
+            if (next === null) return;
+            part.text = next;
+          }
         }
       }
     }
   }
+}
+
+/** Trims oversized or excess text in tool_result blocks older than the newest `keepTurns` turns once total tool-result text exceeds 60k chars. */
+export function pruneOldToolResults(messages: MessageParam[], keepTurns = KEEP_TOOL_TURNS): void {
+  let total = toolResultTextChars(messages);
+  if (total <= MAX_TOTAL_TOOL_CHARS) return;
+
+  const turnIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    if (m.content.some(b => (b as { type?: unknown }).type === 'tool_result')) turnIndices.push(i);
+  }
+  const keep = Math.max(0, keepTurns);
+  const oldIndices = turnIndices.slice(0, Math.max(0, turnIndices.length - keep));
+  if (oldIndices.length === 0) return;
+
+  const compactPass = (transform: (s: string) => string, stopWhenUnderBudget: boolean) => {
+    rewriteToolResultTexts(messages, oldIndices, s => {
+      if (stopWhenUnderBudget && total <= MAX_TOTAL_TOOL_CHARS) return null;
+      const next = transform(s);
+      total -= s.length - next.length;
+      return next;
+    });
+  };
+
+  compactPass(s => trimToolText(s), false);
+  if (total > MAX_TOTAL_TOOL_CHARS) compactPass(s => trimToolText(s, COMPACT_OLD_TEXT_CHARS, 150, 100), true);
+  if (total > MAX_TOTAL_TOOL_CHARS) compactPass(s => (s.length > OMITTED_TOOL_TEXT.length ? OMITTED_TOOL_TEXT : s), true);
 }
 
 export async function runInstruction(deps: AgentDeps, instruction: string, user: string, signal: AbortSignal, wake: WakeKind = 'instruction', options: RunOptions = {}): Promise<InstructionResult> {
