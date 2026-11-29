@@ -10,7 +10,8 @@ import {
   type TextChannel,
   type User,
 } from 'discord.js';
-import { cardChannel, createReactionRateLimiter, logThreadHost, postChannel, reactionInput } from './adapters';
+import { createRateLimit } from '../shared/concurrency';
+import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
 
 describe('cardChannel', () => {
   test('fetchPinned paginates and keeps only own messages', async () => {
@@ -256,7 +257,7 @@ describe('reactionInput', () => {
   test('D-04: enforces per-user.id rate limit BEFORE user.fetch()', async () => {
     let fetches = 0;
     let now = 1_000;
-    const allowUser = createReactionRateLimiter(2, 5_000, () => now);
+    const allowUser = createRateLimit(2, 5_000, () => now);
     const reaction = { message: { id: 'm1' }, emoji: { name: '👍' } } as unknown as MessageReaction;
     const partialUser = {
       id: 'spammer-1',
@@ -275,20 +276,5 @@ describe('reactionInput', () => {
     now += 5_001;
     expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
     expect(fetches).toBe(3);
-  });
-
-  test('F-029: createReactionRateLimiter evicts oldest tracked users when exceeding maxTrackedKeys', () => {
-    let now = 1_000;
-    const allow = createReactionRateLimiter(1, 10_000, () => now, 3);
-    expect(allow('u1')).toBe(true);
-    expect(allow('u1')).toBe(false); // u1 is at limit
-    expect(allow('u2')).toBe(true);
-    expect(allow('u3')).toBe(true);
-    // Refresh u1 so u2 becomes the oldest tracked key, then add u4 -> u2 is evicted.
-    expect(allow('u1')).toBe(false);
-    expect(allow('u4')).toBe(true);
-    // u1 is still rate-limited; u2 was evicted so u2 is allowed again.
-    expect(allow('u1')).toBe(false);
-    expect(allow('u2')).toBe(true);
   });
 });

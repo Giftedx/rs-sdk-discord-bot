@@ -6,6 +6,7 @@
 // gateway. A lock file beside the socket stops a second gamelink.
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { createShutdownLifecycle } from '../shared/concurrency';
 import { loadGameConfig, type GameConfig } from '../shared/game-config';
 import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import type { ProfiledBrowser } from './browser-profile';
@@ -83,68 +84,58 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
   let releaseLock: (() => void) | null = null;
   let service: ServiceHandle | null = null;
   let watchdog: WatchdogHandle | null = null;
-  let shuttingDown = false;
-  let shutdownPromise: Promise<void> | null = null;
   let unregister = () => {};
-  const startupAbort = new AbortController();
-  let startupDone: Promise<void> | null = null;
 
-  async function shutdown(code: number): Promise<void> {
-    if (shutdownPromise) return shutdownPromise;
-    shuttingDown = true;
-    notify('STOPPING=1');
-    startupAbort.abort();
-    watchdog?.stop();
-    watchdog = null;
-    unregister();
-    // A stop that hangs (a browser, a logout) must not keep the process alive.
-    const safetyTimer = setTimeout(() => {
-      void (async () => {
-        try {
-          if (activePb) {
-            await Promise.race([
-              (activePb.forceKill ? activePb.forceKill() : activePb.close()).catch(() => {}),
-              new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
-            ]);
-            try { activePb.profile.dispose(); } catch {}
-          } else if (link?.forceClose) {
-            await Promise.race([
-              link.forceClose().catch(() => {}),
-              new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
-            ]);
-          }
-        } catch {}
-        try { releaseLock?.(); } catch {}
-        try {
-          if (existsSync(cfg.socketPath) && lstatSync(cfg.socketPath).isSocket()) rmSync(cfg.socketPath, { force: true });
-        } catch {}
-        exit(code);
-      })();
-    }, safetyTimeoutMs);
-    safetyTimer.unref?.();
-
-    shutdownPromise = (async () => {
+  const lifecycle = createShutdownLifecycle({
+    capMs: safetyTimeoutMs,
+    capOnCapMs: Math.max(2_500, pbCloseSafetyMs + 500),
+    onShutdown: () => {
+      notify('STOPPING=1');
+      watchdog?.stop();
+      watchdog = null;
+      unregister();
       log('shutting down');
-      await startupDone?.catch(() => {});
+    },
+    // A stop that hangs (a browser, a logout) must not keep the process alive.
+    onCap: async () => {
+      try {
+        if (activePb) {
+          await Promise.race([
+            (activePb.forceKill ? activePb.forceKill() : activePb.close()).catch(() => {}),
+            new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
+          ]);
+          try { activePb.profile.dispose(); } catch {}
+        } else if (link?.forceClose) {
+          await Promise.race([
+            link.forceClose().catch(() => {}),
+            new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
+          ]);
+        }
+      } catch {}
+      try { releaseLock?.(); } catch {}
+      try {
+        if (existsSync(cfg.socketPath) && lstatSync(cfg.socketPath).isSocket()) rmSync(cfg.socketPath, { force: true });
+      } catch {}
+    },
+    cleanup: async () => {
       await service?.stop().catch(() => {});
       await link?.close().catch(err => log(`stop failed: ${errText(err)}`));
-      clearTimeout(safetyTimer);
       releaseLock?.();
-      exit(code);
-    })();
-    return shutdownPromise;
-  }
+    },
+    exit,
+  });
+  const shutdown = (code: number) => lifecycle.shutdown(code);
 
   let relogging = false;
   const onTerm = () => { void shutdown(0); };
   const onHup = () => {
-    if (!link || shuttingDown || relogging) return;
+    if (!link || lifecycle.isShuttingDown() || relogging) return;
     relogging = true;
     log('SIGHUP: every tab logs out and in again');
     void relogAll(link, log).finally(() => { relogging = false; });
   };
   const onUsr1 = () => {
-    if (!link || shuttingDown) return;
+    if (!link || lifecycle.isShuttingDown()) return;
     log('SIGUSR1: every proxy reconnects to the gateway');
     reconnectAll(link, log);
   };
@@ -187,20 +178,19 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
       idleGuard: cfg.idleGuard,
       cards: cfg.cards,
       log,
-      signal: startupAbort.signal,
+      signal: lifecycle.startupSignal,
       onBrowserGone: () => { void shutdown(1); },
       deps: { onBrowser: pb => { activePb = pb; } },
     });
-    startupDone = startPromise.then(l => { link = l; }, () => {});
-    link = await startPromise;
-    if (!shuttingDown) {
+    link = await lifecycle.trackStartup(startPromise, l => { link = l; });
+    if (!lifecycle.isShuttingDown()) {
       service = (deps.serve ?? serveGameLink)({ link, socketPath: cfg.socketPath, token, log });
       log(`listening on ${cfg.socketPath}`);
       notify('READY=1');
-      watchdog = (deps.startWatchdog ?? (onTick => startWatchdog({ onTick })))(() => !shuttingDown && link?.browserConnected?.() !== false);
+      watchdog = (deps.startWatchdog ?? (onTick => startWatchdog({ onTick })))(() => !lifecycle.isShuttingDown() && link?.browserConnected?.() !== false);
     }
   } catch (err) {
-    if (!shuttingDown) log(`start failed: ${errText(err)}`);
+    if (!lifecycle.isShuttingDown()) log(`start failed: ${errText(err)}`);
     await shutdown(1);
   }
   return { shutdown };

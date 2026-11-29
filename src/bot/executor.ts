@@ -1,25 +1,26 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
-import type Anthropic from '@anthropic-ai/sdk';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
 import { runInstruction, WAKE_KINDS, type AgentDeps, type AgentJobResult, type InstructionResult, type WakeKind } from '../agent/loop';
-import type { KnowledgeChunk, KnowledgePack, Store } from '../agent/store';
-import type { JobRunner } from '../box/job-runner';
+import type { Store } from '../agent/store';
 import { isCardFrame } from '../cards/templates';
 import type { CardSubject } from '../discord/posts';
-import { cardIsGone, type StatusCard } from '../discord/status-card';
-import { compactState as eventState, type GameEvent } from '../events/diff';
-import { FRAME_FRESH_MS, type GuildLink } from '../gamelink/link';
-import type { Budget, BudgetStatus } from '../orchestrator/budget';
+import { cardIsGone } from '../discord/status-card';
+import { compactState as eventState } from '../events/diff';
+import { FRAME_FRESH_MS } from '../gamelink/link';
+import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { BotConfig, GuildConfig } from './config';
+import type { GuildContext, RunningInstruction } from './guild-context';
 import {
-  buildReceipt, capCodePoints, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
-  scriptFromProgress, tabLine, wakeContextText, type CardRequest, type createKeyedLock, type createSemaphore, type Receipt,
+  buildReceipt, endedOf, jobSignal, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX,
+  scriptFromProgress, tabLine, wakeContextText,
 } from './helpers';
-import { showCardKind, type InfoKind, type InfoState } from './info-cards';
+import { showCardKind, type InfoState } from './info-cards';
+import { capCodePoints } from './text';
+
+export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
@@ -43,62 +44,15 @@ const totalSkillXp = (s: BotWorldState | null): number => {
   return sum;
 };
 
-export interface RunningInstruction {
-  row: InstructionRow;
-  abort: AbortController;
-  job: ReturnType<typeof jobSignal> | null;
-  agent: boolean;
-  framesStopped: boolean;
-  requeuedByShutdown: boolean;
-  startedAt: number;
-}
-
-export interface GuildExecutorOptions {
-  cfg: BotConfig;
-  guildCfg: GuildConfig;
-  splitMode: boolean;
-  db: OrchestratorDb;
-  budget: Budget;
-  runner: JobRunner;
-  link: GuildLink;
-  anthropic: Anthropic;
-  store: Store;
-  knowledge: KnowledgeChunk[] | KnowledgePack;
-  apiReference: string;
-  withLock: ReturnType<typeof createKeyedLock>;
-  cardSemaphore?: ReturnType<typeof createSemaphore>;
-  freshState: () => BotWorldState | null;
-  gameState: () => string;
-  rememberSeen: (s: InfoState) => void;
-  infoCard: (kind: InfoKind) => { req: CardRequest; facts: string } | null;
-  draw: (subject: CardSubject, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
-  emit: (e: GameEvent, ownMessage?: boolean, requester?: string) => void;
-  clean: (text: string) => string;
-  log: (line: string) => void;
-  getChannel: () => TextChannel | null;
-  getCard: () => StatusCard | null;
-  getGoal: () => string | null;
-  setGoal: (text: string) => void;
-  setStep: (text: string | null) => void;
-  setScript: (name: string | null) => void;
-  setLastReceipt: (r: Receipt) => void;
-  addAdvLog: (text: string) => void;
-  consumeAlerts?: () => string[];
-  clearAlerts?: () => void;
-  isStopping: () => boolean;
-  stopWaitMs?: number;
-}
-
-export function createGuildExecutor(opts: GuildExecutorOptions) {
-  const { cfg, guildCfg, db, budget, runner, link, clean, log } = opts;
-  let current: RunningInstruction | null = null;
+export function createGuildExecutor(ctx: GuildContext) {
+  const { cfg, guildCfg, db, budget, runner, link, clean, log } = ctx;
   let inFlight: Promise<void> | null = null;
 
   function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
-    const s = opts.freshState();
+    const s = ctx.freshState();
     const p = s?.player;
     return wakeContextText({
-      goal: opts.getGoal(),
+      goal: ctx.getGoal(),
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
       includeQueue: ctxOpts?.includeQueue ?? true,
       timers: db.listTimers(guildCfg.name),
@@ -111,9 +65,9 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
   }
 
   const telemetryStore: Store = {
-    ...opts.store,
+    ...ctx.store,
     listScripts() {
-      const base = opts.store.listScripts();
+      const base = ctx.store.listScripts();
       let statsMap = new Map<string, ReturnType<OrchestratorDb['listScriptStats']>[number]>();
       try {
         statsMap = new Map(db.listScriptStats(guildCfg.name).map(s => [s.name, s]));
@@ -143,7 +97,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       const reservation = budget.reserve?.(est);
       if (reservation === null) throw new Error('monthly spend cap reached');
       try {
-        return await opts.anthropic.beta.messages.create(
+        return await ctx.anthropic.beta.messages.create(
           { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
           { maxRetries: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]) },
         );
@@ -153,7 +107,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
     },
     runJob: async (code, timeoutMs, signal, options) => {
       const js = jobSignal(signal);
-      if (current) current.job = js;
+      if (ctx.current) ctx.current.job = js;
       const scriptName = scriptTracker.active;
       const startMs = scriptTracker.startMs || Date.now();
       const startXp = scriptTracker.startXp;
@@ -164,7 +118,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
           : guildCfg.boxUser
             ? `box:${guildCfg.boxUser}`
             : `guild:${guildCfg.name}`;
-        result = await opts.withLock(lockKey, async (): Promise<AgentJobResult> => {
+        result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
           if (js.signal.aborted) {
             const why = js.reason();
             return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
@@ -175,12 +129,12 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
         }, js.signal);
         return result;
       } finally {
-        if (current) current.job = null;
+        if (ctx.current) ctx.current.job = null;
         if (scriptName) {
           scriptTracker.active = null;
           const ok = !result.aborted && !result.timedOut && result.exitCode === 0;
           const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
-          const xpGained = Math.max(0, totalSkillXp(opts.freshState()) - startXp);
+          const xpGained = Math.max(0, totalSkillXp(ctx.freshState()) - startXp);
           try {
             db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
           } catch { /* ignore telemetry errors */ }
@@ -188,9 +142,9 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       }
     },
     store: telemetryStore,
-    knowledge: opts.knowledge,
-    apiReference: opts.apiReference,
-    gameState: opts.gameState,
+    knowledge: ctx.knowledge,
+    apiReference: ctx.apiReference,
+    gameState: ctx.gameState,
     frame: () => link.frame(),
     spend: budget,
     maxTurns: cfg.maxTurns,
@@ -200,7 +154,7 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
     wakeContext,
     onProgress,
     canEscalate: () => !budget.status().routineOnly,
-    ...(opts.consumeAlerts ? { consumeAlerts: opts.consumeAlerts } : {}),
+    consumeAlerts: () => ctx.pendingAlerts.splice(0),
     setTimer: (minutes, note) => {
       if (db.listTimers(guildCfg.name).length >= 10) throw new Error('at most 10 pending timers per guild');
       db.addTimer(guildCfg.name, Date.now() + minutes * 60_000, note);
@@ -214,21 +168,21 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       if (ok) log(`timer ${n} cancelled`);
       return ok;
     },
-    post: text => { opts.addAdvLog(text); },
-    setGoal: text => { opts.setGoal(text); void opts.getCard()?.update(); },
+    post: text => { ctx.advLog?.add(text); },
+    setGoal: text => { ctx.setGoal(text); void ctx.card?.update(); },
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
   });
 
   function runNext(budgetSnap?: BudgetStatus): void {
-    const ch = opts.getChannel();
+    const ch = ctx.channel;
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
-    if (opts.isStopping() || current || !ch || db.isPaused(guildCfg.name) || overCap) return;
+    if (ctx.stopping || ctx.current || !ch || db.isPaused(guildCfg.name) || overCap) return;
     const row = db.nextWaiting(guildCfg.name);
     if (!row || !db.startInstruction(row.id)) return;
     const p: Promise<void> = runOne(row, ch)
       .catch(err => {
         log(`instruction ${row.id} failed: ${errText(err)}`);
-        if (!opts.isStopping()) {
+        if (!ctx.stopping) {
           try { db.finishInstruction(row.id, 'stopped', `Error: ${errText(err)}`.slice(0, 2_000), 0); } catch { /* db is gone */ }
         }
       })
@@ -248,13 +202,13 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       requeuedByShutdown: false,
       startedAt,
     };
-    current = cur;
-    opts.clearAlerts?.();
+    ctx.current = cur;
+    ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
-      opts.setStep(null);
+      ctx.step = null;
 
       const lines: string[] = [];
       const from = wake === 'instruction' ? `from ${row.user}` : `${wake} wake`;
@@ -271,8 +225,8 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       ];
       const msg = await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
         .catch(err => { log(`send failed: ${errText(err)}`); return null; });
-      if (opts.isStopping() || abort.signal.aborted) {
-        if (abort.signal.reason === 'shutdown' || opts.isStopping()) {
+      if (ctx.stopping || abort.signal.aborted) {
+        if (abort.signal.reason === 'shutdown' || ctx.stopping) {
           if (!cur.requeuedByShutdown) {
             cur.requeuedByShutdown = true;
             try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
@@ -292,32 +246,32 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
 
       let pendingEdit: Promise<unknown> = Promise.resolve();
       const scheduleEdit = () => {
-        if (editTimer || !msg || opts.isStopping()) return;
+        if (editTimer || !msg || ctx.stopping) return;
         editTimer = setTimeout(() => {
           editTimer = null;
-          if (opts.isStopping()) return;
+          if (ctx.stopping) return;
           pendingEdit = msg.edit({ content: body(), allowedMentions: { parse: [] } }).catch(() => {});
         }, 3_000);
       };
 
       const models = modelsFor(budget.status(), cfg);
-      const startState = (() => { const s = opts.freshState(); return s ? eventState(s) : null; })();
+      const startState = (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })();
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
       if (link.tabStatus() === 'in_game') link.startFrames();
-      void opts.getCard()?.instructionStarted();
+      void ctx.card?.instructionStarted();
 
       const scriptTracker = { active: null as string | null, startMs: 0, startXp: 0 };
       const onProgress = (line: string) => {
         lines.push(line);
-        opts.setStep(line);
+        ctx.step = line;
         scheduleEdit();
         const sc = scriptFromProgress(line);
         if (sc !== undefined) {
-          opts.setScript(sc);
+          ctx.script = sc;
           if (typeof sc === 'string') {
             scriptTracker.active = sc;
             scriptTracker.startMs = Date.now();
-            scriptTracker.startXp = totalSkillXp(opts.freshState());
+            scriptTracker.startXp = totalSkillXp(ctx.freshState());
           } else {
             scriptTracker.active = null;
           }
@@ -330,12 +284,12 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
 
       cur.agent = false;
       clearTimeout(backstop);
-      opts.setScript(null);
+      ctx.script = null;
       if (editTimer) clearTimeout(editTimer);
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
       if (cur.requeuedByShutdown) return;
-      if (opts.isStopping() || (abort.signal.reason === 'shutdown' && result.stopReason === 'aborted')) {
+      if (ctx.stopping || (abort.signal.reason === 'shutdown' && result.stopReason === 'aborted')) {
         cur.requeuedByShutdown = true;
         try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
         log(`instruction ${row.id} runs again after the restart`);
@@ -343,11 +297,11 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       }
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
 
-      const fresh = opts.freshState();
-      if (fresh) opts.rememberSeen(fresh as unknown as InfoState);
+      const fresh = ctx.freshState();
+      if (fresh) ctx.rememberSeen(fresh as unknown as InfoState);
       const endState = fresh ? eventState(fresh) : null;
       const ended = endedOf(result.stopReason);
-      opts.setLastReceipt(buildReceipt({
+      ctx.lastReceipt = buildReceipt({
         by: wake === 'instruction' ? row.user : `${wake} wake`,
         ended,
         instruction: row.text,
@@ -356,9 +310,9 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
         costUsd: result.usd,
         durationMs: Date.now() - startedAt,
         changes: receiptChanges(startState, endState),
-      }, clean));
+      }, clean);
 
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
 
       // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
       // so PNG bytes do not round-trip through the bot process.
@@ -370,10 +324,10 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
       let viewEmbedded = false;
 
       const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: row.text, outcome: result.summary };
-      if (cfg.cards && opts.splitMode && latestValid) {
+      if (cfg.cards && ctx.splitMode && latestValid) {
         cur.framesStopped = true;
         link.stopFrames();
-        receiptPng = await opts.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+        receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
         if (receiptPng) {
           viewEmbedded = true;
         } else {
@@ -385,27 +339,26 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
         link.stopFrames();
         const view = shot && isCardFrame(shot) ? shot : null;
         if (cfg.cards) {
-          receiptPng = await opts.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+          receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
           if (receiptPng && view) viewEmbedded = true;
         }
       }
 
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
 
       if (receiptPng) files.push(new AttachmentBuilder(asBuffer(receiptPng), { name: 'receipt.png' }));
       if (!viewEmbedded && shot) files.push(new AttachmentBuilder(asBuffer(shot), { name: 'frame.png' }));
 
       const showKind = cfg.cards && wake === 'instruction' && ended === 'done' ? showCardKind(row.text) : null;
-      const shown = showKind ? opts.infoCard(showKind) : null;
+      const shown = showKind ? ctx.infoCard(showKind) : null;
       if (showKind && !shown) log(`${showKind} card: no data to draw`);
-      if (shown && !opts.isStopping()) {
-        const drawFn = () => link.drawCard(shown.req.kind, shown.req.data as never);
-        const infoPng = await (opts.cardSemaphore ? opts.cardSemaphore.acquire(drawFn) : drawFn())
+      if (shown && !ctx.stopping) {
+        const infoPng = await ctx.cardSemaphore.acquire(() => link.drawCard(shown.req.kind, shown.req.data as never))
           .catch(err => { log(`${shown.req.kind} card not drawn: ${errText(err)}`); return null; });
         if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: `${shown.req.kind}.png` }));
       }
 
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
 
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
@@ -418,46 +371,45 @@ export function createGuildExecutor(opts: GuildExecutorOptions) {
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`;
       const done = { content: clean(text), components: [], files, allowedMentions: { parse: [] as [] } };
       await pendingEdit;
-      if (opts.isStopping()) return;
+      if (ctx.stopping) return;
       if (msg) {
         await msg.edit(done).catch(err => (cardIsGone(err) ? ch.send(done).catch(() => {}) : log(`edit failed: ${errText(err)}`)));
       } else {
         await ch.send(done).catch(() => {});
       }
-      opts.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' ? row.user : undefined);
+      ctx.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' ? row.user : undefined);
     } finally {
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();
-      opts.clearAlerts?.();
-      opts.setScript(null);
-      current = null;
-      opts.setStep(null);
-      if (!opts.isStopping()) {
-        void opts.getCard()?.instructionEnded();
+      ctx.pendingAlerts.length = 0;
+      ctx.script = null;
+      ctx.current = null;
+      ctx.step = null;
+      if (!ctx.stopping) {
+        void ctx.card?.instructionEnded();
         runNext();
       }
     }
   }
 
   async function stopRunning(): Promise<void> {
-    current?.abort.abort('shutdown');
+    ctx.current?.abort.abort('shutdown');
     const running = inFlight;
     if (!running) return;
     let t: ReturnType<typeof setTimeout> | undefined;
-    const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), opts.stopWaitMs ?? STOP_WAIT_MS); })]);
+    const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), ctx.stopWaitMs ?? STOP_WAIT_MS); })]);
     clearTimeout(t);
     if (!ended) {
       log('the instruction did not end in time; it runs again after the restart');
-      if (current?.agent && !current.requeuedByShutdown) {
-        current.requeuedByShutdown = true;
-        try { db.requeueAfterShutdown(current.row.id); } catch { /* recovery requeues it */ }
+      if (ctx.current?.agent && !ctx.current.requeuedByShutdown) {
+        ctx.current.requeuedByShutdown = true;
+        try { db.requeueAfterShutdown(ctx.current.row.id); } catch { /* recovery requeues it */ }
       }
     }
   }
 
   return {
-    current: () => current,
     runNext,
     stopRunning,
   };

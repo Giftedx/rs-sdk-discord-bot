@@ -1,69 +1,28 @@
 import { describe, expect, test } from 'bun:test';
 import { validateCardData } from '../cards/templates';
-import {
-  buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil,
-  createAdmission, createChannelHistoryBuffer, createDeathEnricher, createItemIdBook,
-  createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle,
-  jobSignal, mentionsBot, receiptChanges, receiptEvent,
-  scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
-} from './helpers';
-import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import { gamelinkWaitReason } from '../gamelink/client';
+import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
+import {
+  buildReceipt, cardFor, cardLastEvent, cardView, createAdmission, createChannelHistoryBuffer,
+  createItemIdBook, endedOf, jobSignal, MAX_INSTRUCTION_CHARS, mentionsBot, receiptChanges,
+  receiptEvent, scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
+} from './helpers';
+import { capCodePoints, hasVisible, sliceCodePoints } from './text';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
 
-describe('createKeyedLock', () => {
-  test('one key runs one at a time; other keys run at once', async () => {
-    const withLock = createKeyedLock();
-    const order: string[] = [];
-    let release!: () => void;
-    const gate = new Promise<void>(r => { release = r; });
-    const a = withLock('box', async () => { order.push('a start'); await gate; order.push('a end'); });
-    const b = withLock('box', async () => { order.push('b'); });
-    const c = withLock('other', async () => { order.push('c'); });
-    await c;
-    expect(order).toEqual(['a start', 'c']);
-    release();
-    await Promise.all([a, b]);
-    expect(order).toEqual(['a start', 'c', 'a end', 'b']);
-  });
-  test('a failed holder releases the key', async () => {
-    const withLock = createKeyedLock();
-    // An abort ends the wait at once, and the order of the other waiters stays.
-    let open!: () => void;
-    const gate = new Promise<void>(r => { open = r; });
-    const order: string[] = [];
-    const first = withLock('w', async () => { await gate; order.push('first'); });
-    const ac = new AbortController();
-    const waiting = withLock('w', async () => { order.push(ac.signal.aborted ? 'aborted' : 'ran'); }, ac.signal);
-    const third = withLock('w', async () => { order.push('third'); });
-    ac.abort();
-    await waiting;
-    expect(order).toEqual(['aborted']);
-    open();
-    await Promise.all([first, third]);
-    expect(order).toEqual(['aborted', 'first', 'third']);
-    await expect(withLock('k', async () => { throw new Error('x'); })).rejects.toThrow('x');
-    expect(await withLock('k', async () => 7)).toBe(7);
+describe('text utilities', () => {
+  test('hasVisible rejects format-only and whitespace strings', () => {
+    expect(hasVisible('')).toBe(false);
+    expect(hasVisible(' \u200b\u200f ')).toBe(false);
+    expect(hasVisible('Bronze axe')).toBe(true);
   });
 
-  test('an aborted last waiter does not let a new caller pass the holder', async () => {
-    const withLock = createKeyedLock();
-    const order: string[] = [];
-    let open!: () => void;
-    const gate = new Promise<void>(r => { open = r; });
-    const holder = withLock('w', async () => { await gate; order.push('holder end'); });
-    const ac = new AbortController();
-    const waiting = withLock('w', async () => { order.push('aborted'); }, ac.signal);
-    ac.abort();
-    await waiting;
-    const late = withLock('w', async () => { order.push('late'); });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(order).toEqual(['aborted']);
-    open();
-    await Promise.all([holder, late]);
-    expect(order).toEqual(['aborted', 'holder end', 'late']);
+  test('sliceCodePoints and capCodePoints preserve surrogate pairs', () => {
+    expect(sliceCodePoints('a😀b', 2)).toBe('a😀');
+    expect(sliceCodePoints('abc', 0)).toBe('');
+    expect(capCodePoints('a😀bc', 3)).toBe('a😀…');
+    expect(capCodePoints('abc', 3)).toBe('abc');
   });
 });
 
@@ -72,7 +31,7 @@ describe('createAdmission', () => {
     let t = 0;
     const admit = createAdmission({ max: 5, userCooldownMs: 1_000, now: () => t, maxPerUser: 2 });
     expect(admit('u', '  ', 0)).toEqual({ ok: false, reason: 'empty' });
-    expect(admit('u', 'x'.repeat(1_001), 0)).toEqual({ ok: false, reason: 'too_long' });
+    expect(admit('u', 'x'.repeat(MAX_INSTRUCTION_CHARS + 1), 0)).toEqual({ ok: false, reason: 'too_long' });
     expect(admit('u', ' chop ', 0, 0)).toEqual({ ok: true, text: 'chop' });
     expect(admit('u', 'again', 0, 1)).toEqual({ ok: false, reason: 'cooldown' });
     t = 2_000;
@@ -122,7 +81,7 @@ describe('tabLine', () => {
 });
 
 describe('receiptChanges', () => {
-  test('lists the skills that gained xp and the items whose count changed', () => {
+  test('lists the skills that gained xp and the items whose count changed, including worn equipment', () => {
     const before = { ...state, skills: { Woodcutting: { level: 10, xp: 1200 }, Attack: { level: 1, xp: 0 } }, inventory: { 'Bronze axe': 1, Coins: 5 } };
     const after = { ...state, skills: { Woodcutting: { level: 11, xp: 1400 }, Attack: { level: 1, xp: 0 } }, inventory: { 'Bronze axe': 1, Logs: 7 } };
     expect(receiptChanges(before, after)).toEqual({
@@ -130,32 +89,10 @@ describe('receiptChanges', () => {
       inventory: [{ name: 'Logs', before: 0, after: 7 }, { name: 'Coins', before: 5, after: 0 }],
     });
     expect(receiptChanges(null, after)).toEqual({ skills: [], inventory: [] });
-  });
-});
 
-describe('createDeathEnricher', () => {
-  const alive = { ...state, hp: 8, inCombat: true, inventory: { 'Bronze axe': 1, Logs: 3 } };
-  test('a death at hp 0 waits for the respawn, then lists the lost items and the killer', () => {
-    const enrich = createDeathEnricher();
-    expect(enrich([], alive, 'Giant rat')).toEqual([]);
-    expect(enrich([{ kind: 'death' }], { ...alive, hp: 0 }, undefined)).toEqual([]);
-    expect(enrich([], { ...alive, hp: 10, inventory: { 'Bronze axe': 1 } }, undefined))
-      .toEqual([{ kind: 'death', killer: 'Giant rat', lost: [{ name: 'Logs', count: 3 }] }]);
-  });
-  test('a death found at the respawn is enriched at once; other events pass', () => {
-    const enrich = createDeathEnricher();
-    enrich([], alive, undefined);
-    const gain = { kind: 'item_gain' as const, items: [{ name: 'Coins', count: 1 }] };
-    expect(enrich([{ kind: 'death' }, gain], { ...alive, hp: 10, inventory: { Coins: 1 } }, undefined))
-      .toEqual([{ kind: 'death', lost: [{ name: 'Bronze axe', count: 1 }, { name: 'Logs', count: 3 }] }, gain]);
-  });
-  test('without a respawn the death posts after holdMs, with no lost items', () => {
-    let t = 0;
-    const enrich = createDeathEnricher({ holdMs: 1_000, now: () => t });
-    enrich([], alive, 'Goblin');
-    expect(enrich([{ kind: 'death' }], { ...alive, hp: 0 }, undefined)).toEqual([]);
-    t = 1_000;
-    expect(enrich([], { ...alive, hp: 0 }, undefined)).toEqual([{ kind: 'death', killer: 'Goblin' }]);
+    const eqBefore = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
+    const eqAfter = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
+    expect(receiptChanges(eqBefore, eqAfter).inventory).toEqual([]);
   });
 });
 
@@ -194,22 +131,6 @@ describe('takeRevisionFlag', () => {
     expect(takeRevisionFlag('/x/revision-changed', fs)).toBe('2026-11-27T10:00Z aaa bbb');
     expect(removed).toEqual(['/x/revision-changed']);
     expect(takeRevisionFlag('/x/none', { read: () => { throw new Error('ENOENT'); }, remove: () => {} })).toBeNull();
-  });
-});
-
-describe('retryBackoff', () => {
-  test('tries delaysMs.length + 1 times with the given waits, then throws', async () => {
-    const waits: number[] = [];
-    let calls = 0;
-    const p = retryBackoff(async () => { calls++; throw new Error(`no ${calls}`); }, { delaysMs: [1, 2, 4], sleep: async ms => { waits.push(ms); } });
-    await expect(p).rejects.toThrow('no 4');
-    expect([calls, waits]).toEqual([4, [1, 2, 4]]);
-  });
-  test('returns the first success', async () => {
-    let calls = 0;
-    const tries: number[] = [];
-    const v = await retryBackoff(async () => { if (++calls < 3) throw new Error('x'); return 'ok'; }, { delaysMs: [5, 5, 5, 5], sleep: async () => {}, onRetry: (_e, n) => tries.push(n) });
-    expect([v, calls, tries]).toEqual(['ok', 3, [1, 2]]);
   });
 });
 
@@ -357,16 +278,6 @@ describe('mentions', () => {
   });
 });
 
-describe('createRateLimit', () => {
-  test('allows max per window, per key', () => {
-    let t = 0;
-    const allow = createRateLimit(2, 60_000, () => t);
-    expect([allow('a'), allow('a'), allow('a'), allow('b')]).toEqual([true, true, false, true]);
-    t = 61_000;
-    expect(allow('a')).toBe(true);
-  });
-});
-
 describe('cardLastEvent', () => {
   test('skips item gains, shortens a finished request, cuts long text at a word', () => {
     expect(cardLastEvent([{ type: 'item_gain', text: 'Got 1 x Logs.' }, { type: 'level_up', text: 'Woodcutting level 62 (was 61).' }])).toBe('Woodcutting level 62 (was 61).');
@@ -376,20 +287,6 @@ describe('cardLastEvent', () => {
     expect(long.length).toBeLessThanOrEqual(90);
     expect(long.endsWith('…')).toBe(true);
     expect(cardLastEvent([{ type: 'item_gain', text: 'x' }])).toBeNull();
-  });
-});
-
-describe('retryUntil', () => {
-  test('retries until it works, stops on a final error, and gives up at the deadline', async () => {
-    let t = 0;
-    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
-    let calls = 0;
-    expect(await retryUntil(async () => { if (++calls < 3) throw new Error('down'); return 'ok'; }, { deadlineMs: 60_000, delayMs: 2_000, shouldRetry: () => true, ...clock })).toBe('ok');
-    expect(calls).toBe(3);
-    await expect(retryUntil(async () => { throw new Error('bad token'); }, { deadlineMs: 60_000, delayMs: 2_000, shouldRetry: () => false, ...clock })).rejects.toThrow('bad token');
-    t = 0; calls = 0;
-    await expect(retryUntil(async () => { calls++; throw new Error('down'); }, { deadlineMs: 10_000, delayMs: 2_000, shouldRetry: () => true, ...clock })).rejects.toThrow('down');
-    expect(calls).toBe(6);
   });
 });
 
@@ -418,7 +315,6 @@ describe('secrets and cuts', () => {
     const secret = 'sk-secret-boundary-token';
     const account = 'hero42acct';
     const clean = (t: string) => sanitizeDiscordText(t, [secret], [account], 'my character', undefined, true);
-    // Place the secret and account name straddling indices 200 and 300.
     const instr = `${'a'.repeat(192)}${secret} trailing ${account}`;
     const outcome = `${'b'.repeat(292)}${account} and ${secret}`;
     const ev = receiptEvent(instr, outcome, clean);
@@ -430,16 +326,6 @@ describe('secrets and cuts', () => {
     expect(ev.instruction).not.toContain('hero42');
     expect(ev.outcome).not.toContain('hero42');
     expect(ev.outcome).not.toContain('sk-secret');
-  });
-
-  test('receiptChanges and createDeathEnricher account for worn equipment', () => {
-    const before = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
-    const after = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
-    expect(receiptChanges(before, after).inventory).toEqual([]);
-    const enrich = createDeathEnricher();
-    enrich([], { ...before, hp: 8 }, 'Goblin');
-    expect(enrich([{ kind: 'death' }], { ...before, hp: 10, inventory: {}, equipment: {} }, undefined))
-      .toEqual([{ kind: 'death', killer: 'Goblin', lost: [{ name: 'Bronze axe', count: 1 }, { name: 'Logs', count: 2 }] }]);
   });
 });
 
@@ -458,73 +344,6 @@ describe('gamelinkWaitReason', () => {
   });
 });
 
-describe('createShutdownLifecycle', () => {
-  test('aborts startup signal and waits for startup cleanup before closing link and exiting', async () => {
-    const events: string[] = [];
-    const exits: number[] = [];
-    let releaseStartup!: () => void;
-    const startupCleaned = new Promise<void>(r => { releaseStartup = r; });
-
-    const lifecycle = createShutdownLifecycle({
-      capMs: 5_000,
-      cleanup: async () => {
-        events.push('cleanup:start');
-        if (link) { await link.close(); }
-        events.push('cleanup:end');
-      },
-      exit: code => { exits.push(code); events.push(`exit:${code}`); },
-    });
-
-    let link: { close: () => Promise<void> } | null = null;
-    const startPromise = (async () => {
-      const sig = lifecycle.startupSignal;
-      expect(sig.aborted).toBe(false);
-      await new Promise<void>(r => { sig.addEventListener('abort', () => r(), { once: true }); });
-      events.push('startup:aborted');
-      await startupCleaned;
-      events.push('startup:cleaned');
-      throw new Error('aborted');
-    })();
-    void lifecycle.trackStartup(startPromise, l => { link = l; }).catch(() => {});
-
-    const shutting = lifecycle.shutdown(0);
-    // Repeated shutdown call returns the same promise and preserves exit code 0.
-    expect(lifecycle.shutdown(1)).toBe(shutting);
-    expect(lifecycle.startupSignal.aborted).toBe(true);
-    await Promise.resolve();
-    expect(exits).toEqual([]);
-    expect(events).toEqual(['startup:aborted']);
-
-    releaseStartup();
-    await shutting;
-    expect(exits).toEqual([0]);
-    expect(events).toEqual(['startup:aborted', 'startup:cleaned', 'cleanup:start', 'cleanup:end', 'exit:0']);
-  });
-
-  test('closes link when startup resolves concurrently with shutdown', async () => {
-    const events: string[] = [];
-    const exits: number[] = [];
-    let link: { close: () => Promise<void> } | null = null;
-    let resolveStart!: (v: { close: () => Promise<void> }) => void;
-    const startPromise = new Promise<{ close: () => Promise<void> }>(r => { resolveStart = r; });
-
-    const lifecycle = createShutdownLifecycle({
-      capMs: 5_000,
-      cleanup: async () => {
-        await link?.close();
-      },
-      exit: code => { exits.push(code); events.push(`exit:${code}`); },
-    });
-
-    void lifecycle.trackStartup(startPromise, l => { link = l; });
-    const shutting = lifecycle.shutdown(0);
-    resolveStart({ close: async () => { events.push('link:closed'); } });
-    await shutting;
-    expect(exits).toEqual([0]);
-    expect(events).toEqual(['link:closed', 'exit:0']);
-  });
-});
-
 describe('createItemIdBook', () => {
   test('keeps the newest id per name and drops the oldest name past the limit', () => {
     const book = createItemIdBook(2);
@@ -539,22 +358,8 @@ describe('createItemIdBook', () => {
   });
 });
 
-describe('createSemaphore and createChannelHistoryBuffer and retryUntil abort', () => {
-  test('createSemaphore caps concurrent executions', async () => {
-    const sem = createSemaphore(2);
-    let running = 0;
-    let peak = 0;
-    await Promise.all(Array.from({ length: 6 }, () => sem.acquire(async () => {
-      running++;
-      peak = Math.max(peak, running);
-      await new Promise(r => setTimeout(r, 10));
-      running--;
-    })));
-    expect(peak).toBe(2);
-    expect(sem.active()).toBe(0);
-  });
-
-  test('createChannelHistoryBuffer seeds once, updates edits, and filters bots and unauthorized members', () => {
+describe('createChannelHistoryBuffer', () => {
+  test('seeds once, updates edits, removes deleted lines, and filters bots and unauthorized members', () => {
     const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
     expect(buf.isSeeded('c1')).toBe(false);
     buf.seed('c1', [
@@ -570,65 +375,11 @@ describe('createSemaphore and createChannelHistoryBuffer and retryUntil abort', 
       { author: 'alice', isBot: false, text: 'hi' },
       { author: 'rsbot', isBot: true, text: 'hello edited' },
     ]);
-  });
 
-  test('retryUntil stops immediately when signal aborts during sleep', async () => {
-    const ac = new AbortController();
-    let calls = 0;
-    const p = retryUntil(async () => {
-      calls++;
-      setTimeout(() => ac.abort(), 5);
-      throw new Error('not ready');
-    }, { deadlineMs: 30_000, delayMs: 5_000, shouldRetry: () => true, signal: ac.signal });
-    await expect(p).rejects.toThrow('not ready');
-    expect(calls).toBe(1);
-  });
-
-  test('D-03 + D-06 + D-07 + D-08: semaphore queue cap, history remove, death flushAndReset, retryBackoff abort, and async bounded onCap', async () => {
-    const sem = createSemaphore(1, 1);
-    let releaseFirst!: () => void;
-    const p1 = sem.acquire(() => new Promise<void>(r => { releaseFirst = r; }));
-    const p2 = sem.acquire(async () => 'second');
-    await expect(sem.acquire(async () => 'overflow')).rejects.toThrow(/queue full/);
-    releaseFirst();
-    await p1;
-    expect(await p2).toBe('second');
-
-    const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
-    buf.push('c1', { id: '1', author: 'a', isBot: false, otherBot: false, member: { ok: true }, text: 'one' });
-    buf.push('c1', { id: '2', author: 'b', isBot: false, otherBot: false, member: { ok: true }, text: 'two' });
-    buf.remove('c1', '1');
-    expect(buf.getBefore('c1', '9', m => m.ok)).toEqual([{ author: 'b', isBot: false, text: 'two' }]);
-
-    const enrich = createDeathEnricher();
-    const s0 = { hp: 10, maxHp: 10, x: 3200, z: 3200, plane: 0, inCombat: true, skills: {}, inventory: { Shark: 1 } };
-    const sDead = { ...s0, hp: 0 };
-    expect(enrich([{ kind: 'death' }], sDead, 'Goblin')).toEqual([]);
-    expect(enrich.flushAndReset()).toEqual([{ kind: 'death', killer: 'Goblin' }]);
-    expect(enrich.flushAndReset()).toEqual([]);
-
-    const ac = new AbortController();
-    let tries = 0;
-    await expect(retryBackoff(async () => {
-      tries++;
-      setTimeout(() => ac.abort(), 5);
-      throw new Error('fail');
-    }, { delaysMs: [5_000, 5_000], signal: ac.signal })).rejects.toThrow('fail');
-    expect(tries).toBe(1);
-
-    const events: string[] = [];
-    const lc = createShutdownLifecycle({
-      capMs: 10,
-      capOnCapMs: 500,
-      cleanup: () => new Promise<void>(() => {}),
-      onCap: async () => {
-        await new Promise(r => setTimeout(r, 15));
-        events.push('onCap:done');
-      },
-      exit: code => { events.push(`exit:${code}`); },
-    });
-    void lc.shutdown(1);
-    await new Promise(r => setTimeout(r, 60));
-    expect(events).toEqual(['onCap:done', 'exit:1']);
+    const buf2 = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
+    buf2.push('c1', { id: '1', author: 'a', isBot: false, otherBot: false, member: { ok: true }, text: 'one' });
+    buf2.push('c1', { id: '2', author: 'b', isBot: false, otherBot: false, member: { ok: true }, text: 'two' });
+    buf2.remove('c1', '1');
+    expect(buf2.getBefore('c1', '9', m => m.ok)).toEqual([{ author: 'b', isBot: false, text: 'two' }]);
   });
 });

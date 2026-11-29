@@ -14,6 +14,7 @@ import {
   type ThreadChannel,
   type User,
 } from 'discord.js';
+import { createRateLimit } from '../shared/concurrency';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
@@ -131,34 +132,7 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
-export function createReactionRateLimiter(max = 5, windowMs = 10_000, now: () => number = Date.now, maxTrackedKeys = 512) {
-  const cap = Math.max(1, maxTrackedKeys);
-  const hits = new Map<string, number[]>();
-  return (userId: string): boolean => {
-    const t = now();
-    const cutoff = t - windowMs;
-    const prev = hits.get(userId);
-    const list = prev ? prev.filter((x) => x > cutoff) : [];
-    if (prev !== undefined) hits.delete(userId);
-    if (list.length >= max) {
-      hits.set(userId, list);
-      return false;
-    }
-    list.push(t);
-    hits.set(userId, list);
-    if (hits.size > cap) {
-      for (const [k, ts] of hits) {
-        if (ts.every((x) => x <= cutoff)) hits.delete(k);
-      }
-      while (hits.size > cap) {
-        hits.delete(hits.keys().next().value!);
-      }
-    }
-    return true;
-  };
-}
-
-const defaultReactionLimiter = createReactionRateLimiter();
+const defaultReactionLimiter = createRateLimit(5, 10_000, Date.now, 512);
 
 export interface ReactionInputOptions {
   shouldCheckUser?: (messageId: string, emoji: string | null) => boolean;

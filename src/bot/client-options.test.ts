@@ -3,8 +3,9 @@ import { GatewayIntentBits, Partials } from 'discord.js';
 import { IconCache } from '../cards/icons';
 import { FakeTimers } from '../discord/fake-timers';
 import { MainPosts, MAX_IN_MEMORY_EVENTS } from '../discord/posts';
+import { createRateLimit } from '../shared/concurrency';
 import { DISCORD_CACHE_LIMITS, DISCORD_SWEEPERS, discordClientOptions } from './client-options';
-import { createAdmission, createRateLimit } from './helpers';
+import { createAdmission } from './helpers';
 
 describe('discordClientOptions', () => {
   test('enables bounded caches, sweepers, and expected intents/partials', () => {

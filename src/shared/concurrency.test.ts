@@ -1,0 +1,244 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  createKeyedLock,
+  createRateLimit,
+  createSemaphore,
+  createShutdownLifecycle,
+  retryBackoff,
+  retryUntil,
+} from './concurrency';
+
+describe('createKeyedLock', () => {
+  test('one key runs one at a time; other keys run at once', async () => {
+    const withLock = createKeyedLock();
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const a = withLock('box', async () => { order.push('a start'); await gate; order.push('a end'); });
+    const b = withLock('box', async () => { order.push('b'); });
+    const c = withLock('other', async () => { order.push('c'); });
+    await c;
+    expect(order).toEqual(['a start', 'c']);
+    release();
+    await Promise.all([a, b]);
+    expect(order).toEqual(['a start', 'c', 'a end', 'b']);
+  });
+
+  test('a failed holder releases the key and an abort preserves waiter ordering', async () => {
+    const withLock = createKeyedLock();
+    let open!: () => void;
+    const gate = new Promise<void>(r => { open = r; });
+    const order: string[] = [];
+    const first = withLock('w', async () => { await gate; order.push('first'); });
+    const ac = new AbortController();
+    const waiting = withLock('w', async () => { order.push(ac.signal.aborted ? 'aborted' : 'ran'); }, ac.signal);
+    const third = withLock('w', async () => { order.push('third'); });
+    ac.abort();
+    await waiting;
+    expect(order).toEqual(['aborted']);
+    open();
+    await Promise.all([first, third]);
+    expect(order).toEqual(['aborted', 'first', 'third']);
+    await expect(withLock('k', async () => { throw new Error('x'); })).rejects.toThrow('x');
+    expect(await withLock('k', async () => 7)).toBe(7);
+  });
+
+  test('an aborted last waiter does not let a new caller pass the holder', async () => {
+    const withLock = createKeyedLock();
+    const order: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>(r => { open = r; });
+    const holder = withLock('w', async () => { await gate; order.push('holder end'); });
+    const ac = new AbortController();
+    const waiting = withLock('w', async () => { order.push('aborted'); }, ac.signal);
+    ac.abort();
+    await waiting;
+    const late = withLock('w', async () => { order.push('late'); });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['aborted']);
+    open();
+    await Promise.all([holder, late]);
+    expect(order).toEqual(['aborted', 'holder end', 'late']);
+  });
+});
+
+describe('createSemaphore', () => {
+  test('caps concurrent executions and enforces queue cap', async () => {
+    const sem = createSemaphore(2);
+    let running = 0;
+    let peak = 0;
+    await Promise.all(Array.from({ length: 6 }, () => sem.acquire(async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise(r => setTimeout(r, 10));
+      running--;
+    })));
+    expect(peak).toBe(2);
+    expect(sem.active()).toBe(0);
+
+    const bounded = createSemaphore(1, 1);
+    let releaseFirst!: () => void;
+    const p1 = bounded.acquire(() => new Promise<void>(r => { releaseFirst = r; }));
+    const p2 = bounded.acquire(async () => 'second');
+    expect(bounded.queued()).toBe(1);
+    await expect(bounded.acquire(async () => 'overflow')).rejects.toThrow(/queue full/);
+    releaseFirst();
+    await p1;
+    expect(await p2).toBe('second');
+  });
+});
+
+describe('createRateLimit', () => {
+  test('allows max per window, per key, evicts expired buckets, and bounds tracked keys', () => {
+    let t = 0;
+    const allow = createRateLimit(2, 60_000, () => t);
+    expect([allow('a'), allow('a'), allow('a'), allow('b')]).toEqual([true, true, false, true]);
+    t = 61_000;
+    expect(allow('a')).toBe(true);
+
+    let now = 1_000;
+    const lru = createRateLimit(1, 10_000, () => now, 3);
+    expect(lru('u1')).toBe(true);
+    expect(lru('u1')).toBe(false);
+    expect(lru('u2')).toBe(true);
+    expect(lru('u3')).toBe(true);
+    // Refresh u1 so u2 becomes the oldest tracked key, then add u4 -> u2 is evicted.
+    expect(lru('u1')).toBe(false);
+    expect(lru('u4')).toBe(true);
+    expect(lru('u1')).toBe(false);
+    expect(lru('u2')).toBe(true);
+  });
+});
+
+describe('retryBackoff', () => {
+  test('tries delaysMs.length + 1 times with the given waits, then throws', async () => {
+    const waits: number[] = [];
+    let calls = 0;
+    const p = retryBackoff(async () => { calls++; throw new Error(`no ${calls}`); }, { delaysMs: [1, 2, 4], sleep: async ms => { waits.push(ms); } });
+    await expect(p).rejects.toThrow('no 4');
+    expect([calls, waits]).toEqual([4, [1, 2, 4]]);
+  });
+
+  test('returns the first success and stops immediately on abort', async () => {
+    let calls = 0;
+    const tries: number[] = [];
+    const v = await retryBackoff(async () => { if (++calls < 3) throw new Error('x'); return 'ok'; }, { delaysMs: [5, 5, 5, 5], sleep: async () => {}, onRetry: (_e, n) => tries.push(n) });
+    expect([v, calls, tries]).toEqual(['ok', 3, [1, 2]]);
+
+    const ac = new AbortController();
+    let abortedTries = 0;
+    await expect(retryBackoff(async () => {
+      abortedTries++;
+      setTimeout(() => ac.abort(), 5);
+      throw new Error('fail');
+    }, { delaysMs: [5_000, 5_000], signal: ac.signal })).rejects.toThrow('fail');
+    expect(abortedTries).toBe(1);
+  });
+});
+
+describe('retryUntil', () => {
+  test('retries until it works, stops on non-retryable errors, gives up at deadline, and aborts during sleep', async () => {
+    let t = 0;
+    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+    let calls = 0;
+    expect(await retryUntil(async () => { if (++calls < 3) throw new Error('down'); return 'ok'; }, { deadlineMs: 60_000, delayMs: 2_000, shouldRetry: () => true, ...clock })).toBe('ok');
+    expect(calls).toBe(3);
+    await expect(retryUntil(async () => { throw new Error('bad token'); }, { deadlineMs: 60_000, delayMs: 2_000, shouldRetry: () => false, ...clock })).rejects.toThrow('bad token');
+    t = 0; calls = 0;
+    await expect(retryUntil(async () => { calls++; throw new Error('down'); }, { deadlineMs: 10_000, delayMs: 2_000, shouldRetry: () => true, ...clock })).rejects.toThrow('down');
+    expect(calls).toBe(6);
+
+    const ac = new AbortController();
+    let abortCalls = 0;
+    const p = retryUntil(async () => {
+      abortCalls++;
+      setTimeout(() => ac.abort(), 5);
+      throw new Error('not ready');
+    }, { deadlineMs: 30_000, delayMs: 5_000, shouldRetry: () => true, signal: ac.signal });
+    await expect(p).rejects.toThrow('not ready');
+    expect(abortCalls).toBe(1);
+  });
+});
+
+describe('createShutdownLifecycle', () => {
+  test('aborts startup signal and waits for startup cleanup before closing link and exiting', async () => {
+    const events: string[] = [];
+    const exits: number[] = [];
+    let releaseStartup!: () => void;
+    const startupCleaned = new Promise<void>(r => { releaseStartup = r; });
+
+    const lifecycle = createShutdownLifecycle({
+      capMs: 5_000,
+      cleanup: async () => {
+        events.push('cleanup:start');
+        if (link) { await link.close(); }
+        events.push('cleanup:end');
+      },
+      exit: code => { exits.push(code); events.push(`exit:${code}`); },
+    });
+
+    let link: { close: () => Promise<void> } | null = null;
+    const startPromise = (async () => {
+      const sig = lifecycle.startupSignal;
+      expect(sig.aborted).toBe(false);
+      await new Promise<void>(r => { sig.addEventListener('abort', () => r(), { once: true }); });
+      events.push('startup:aborted');
+      await startupCleaned;
+      events.push('startup:cleaned');
+      throw new Error('aborted');
+    })();
+    void lifecycle.trackStartup(startPromise, l => { link = l; }).catch(() => {});
+
+    const shutting = lifecycle.shutdown(0);
+    // Repeated shutdown call returns the same promise and preserves exit code 0.
+    expect(lifecycle.shutdown(1)).toBe(shutting);
+    expect(lifecycle.startupSignal.aborted).toBe(true);
+    await Promise.resolve();
+    expect(exits).toEqual([]);
+    expect(events).toEqual(['startup:aborted']);
+
+    releaseStartup();
+    await shutting;
+    expect(exits).toEqual([0]);
+    expect(events).toEqual(['startup:aborted', 'startup:cleaned', 'cleanup:start', 'cleanup:end', 'exit:0']);
+  });
+
+  test('closes link when startup resolves concurrently with shutdown and runs bounded async onCap', async () => {
+    const events: string[] = [];
+    const exits: number[] = [];
+    let link: { close: () => Promise<void> } | null = null;
+    let resolveStart!: (v: { close: () => Promise<void> }) => void;
+    const startPromise = new Promise<{ close: () => Promise<void> }>(r => { resolveStart = r; });
+
+    const lifecycle = createShutdownLifecycle({
+      capMs: 5_000,
+      cleanup: async () => {
+        await link?.close();
+      },
+      exit: code => { exits.push(code); events.push(`exit:${code}`); },
+    });
+
+    void lifecycle.trackStartup(startPromise, l => { link = l; });
+    const shutting = lifecycle.shutdown(0);
+    resolveStart({ close: async () => { events.push('link:closed'); } });
+    await shutting;
+    expect(exits).toEqual([0]);
+    expect(events).toEqual(['link:closed', 'exit:0']);
+
+    const capEvents: string[] = [];
+    const lc = createShutdownLifecycle({
+      capMs: 10,
+      capOnCapMs: 500,
+      cleanup: () => new Promise<void>(() => {}),
+      onCap: async () => {
+        await new Promise(r => setTimeout(r, 15));
+        capEvents.push('onCap:done');
+      },
+      exit: code => { capEvents.push(`exit:${code}`); },
+    });
+    void lc.shutdown(1);
+    await new Promise(r => setTimeout(r, 60));
+    expect(capEvents).toEqual(['onCap:done', 'exit:1']);
+  });
+});

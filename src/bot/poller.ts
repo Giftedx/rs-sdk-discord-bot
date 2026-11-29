@@ -1,44 +1,11 @@
 // Per-guild state polling tick: state snapshots, event diffing, death-frame preservation,
 // seen-window tracking, wake scheduling, and frame capture lifecycle.
 import { compactState, type CompactState } from '../events/compact';
-import { diffStates, guessKiller, type GameEvent } from '../events/diff';
-import type { Budget, BudgetStatus } from '../orchestrator/budget';
-import type { OrchestratorDb } from '../orchestrator/db';
-import type { WakeScheduler } from '../orchestrator/wakes';
-import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import { createDeathEnricher } from './helpers';
-import type { InfoState } from './info-cards';
+import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
+import type { GuildContext } from './guild-context';
+import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
 const SNAPSHOT_MS = 30_000;
-
-export interface GuildPollerOptions {
-  guildName: string;
-  db: OrchestratorDb;
-  wakes: WakeScheduler;
-  budget: Budget;
-  runner: { isRunning(): boolean; currentJobId(): number | null };
-  notesReviewHourUtc: number | null;
-  freshState: () => BotWorldState | null;
-  tabStatus: () => string;
-  tabReason: () => string | null;
-  frames: { readonly active: boolean; start(): void; stop(): void; latest?: () => { at: number; png: Uint8Array } | null };
-  captureDeathFrame: () => Promise<Uint8Array | null>;
-  itemIds: { learn(items: readonly { id: number; name: string }[]): void };
-  emit: (e: GameEvent, ownMessage?: boolean, requester?: string, deathFrame?: Promise<Uint8Array | null> | null) => void;
-  log: (line: string) => void;
-  onTabChange: (tab: string) => void;
-  isStopping: () => boolean;
-  hasChannel: () => boolean;
-  hasCurrent: () => boolean;
-  isAgentRunning: () => boolean;
-  isWrappingUp?: () => boolean;
-  abortCurrentJob: (reason: string) => void;
-  addWakeEvent: (event: string, text: string) => void;
-  pushAlert?: (alert: string) => void;
-  onBufferedFrame?: (at: number, png: Uint8Array) => void;
-  runNext: (budgetStatus?: BudgetStatus) => void;
-  now?: () => number;
-}
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
 
@@ -50,17 +17,10 @@ function bankCountMap(items: readonly { name: string; count: number }[]): Map<st
   return m;
 }
 
-export function createGuildPoller(
-  opts: GuildPollerOptions,
-  seenFns: {
-    bankSeen: (s: InfoState) => unknown;
-    geSeen: (s: InfoState) => unknown;
-    shopSeen: (s: InfoState) => unknown;
-    tradeSeen: (s: InfoState) => unknown;
-  },
-) {
-  const { guildName, db, wakes, budget, runner, log } = opts;
-  const nowFn = opts.now ?? Date.now;
+export function createGuildPoller(ctx: GuildContext) {
+  const { cfg, guildCfg, db, wakes, budget, runner, link, log } = ctx;
+  const guildName = guildCfg.name;
+  const nowFn = ctx.now ?? Date.now;
   const enrichDeaths = createDeathEnricher();
   const lastSeenJson: Record<SeenKey, string> = { bank: '', ge: '', shop: '', trade: '' };
   let prevEvents: CompactState | null = null;
@@ -76,10 +36,10 @@ export function createGuildPoller(
    */
   function rememberSeen(s: InfoState): void {
     const parts: [SeenKey, unknown][] = [
-      ['bank', seenFns.bankSeen(s)],
-      ['ge', seenFns.geSeen(s)],
-      ['shop', seenFns.shopSeen(s)],
-      ['trade', seenFns.tradeSeen(s)],
+      ['bank', bankSeen(s)],
+      ['ge', geSeen(s)],
+      ['shop', shopSeen(s)],
+      ['trade', tradeSeen(s)],
     ];
     for (const [key, value] of parts) {
       if (!value) {
@@ -106,7 +66,7 @@ export function createGuildPoller(
       for (const e of flushed) {
         const df = pendingDeathFrame;
         pendingDeathFrame = null;
-        opts.emit(e, false, undefined, df);
+        ctx.emit(e, false, undefined, df);
       }
     } else {
       pendingDeathFrame = null;
@@ -114,36 +74,39 @@ export function createGuildPoller(
   }
 
   function tick(): void {
-    if (opts.isStopping()) return;
+    if (ctx.stopping) return;
     const now = nowFn();
-    const tab = opts.tabStatus();
+    const tab = link.tabStatus();
     const inGame = tab === 'in_game';
 
     if (tab !== lastTab) {
       // A refused login stops reloads in gamelink. The bot does not retry; the server log has the alert.
       if (tab === 'login_refused') {
-        const reason = opts.tabReason() ?? 'no reason given';
+        const reason = link.tabReason() ?? 'no reason given';
         log(`ALERT game login refused: ${reason}. Fix the account settings and restart gamelink.`);
-        if (opts.hasCurrent()) opts.pushAlert?.(`Game login refused: ${reason}`);
+        if (ctx.current) ctx.pushAlert(`Game login refused: ${reason}`);
       }
       // Clear prevEvents across logout/relogin transitions so stale pre-logout state cannot diff falsely.
-      if (lastTab === 'in_game' || !inGame) flushSession(opts.hasChannel());
+      if (lastTab === 'in_game' || !inGame) flushSession(ctx.channel !== null);
       lastTab = tab;
-      opts.onTabChange(tab);
+      void ctx.card?.update();
     } else if (!inGame) {
-      flushSession(opts.hasChannel());
+      flushSession(ctx.channel !== null);
     }
 
     // Wait until attach() sets the channel so early events and wakes are never dropped silently.
-    if (!opts.hasChannel()) return;
+    if (ctx.channel === null) return;
 
-    const latest = opts.frames.latest?.();
+    const latest = link.latestFrame();
     if (latest && latest.at !== lastBufferedFrameAt) {
       lastBufferedFrameAt = latest.at;
-      opts.onBufferedFrame?.(latest.at, latest.png);
+      if (!ctx.recentFrames.some(f => f.at === latest.at)) {
+        ctx.recentFrames.push({ at: latest.at, png: latest.png });
+        if (ctx.recentFrames.length > 3) ctx.recentFrames.splice(0, ctx.recentFrames.length - 3);
+      }
     }
 
-    const state = opts.freshState();
+    const state = ctx.freshState();
     const cs = inGame && state ? compactState(state) : null;
     if (cs && now - lastSnapshotAt >= SNAPSHOT_MS) {
       db.addSnapshot(guildName, cs);
@@ -151,8 +114,8 @@ export function createGuildPoller(
     }
 
     if (cs && state) {
-      opts.itemIds.learn(state.inventory);
-      if (state.equipment) opts.itemIds.learn(state.equipment);
+      ctx.itemIds.learn(state.inventory);
+      if (state.equipment) ctx.itemIds.learn(state.equipment);
       rememberSeen(state as unknown as InfoState);
 
       let bankDelta: Record<string, number> | undefined;
@@ -173,18 +136,20 @@ export function createGuildPoller(
       const enriched = enrichDeaths(rawEvents, cs, guessKiller(state));
       // When hp === 0 defers death enrichment until respawn, capture the death-moment frame now.
       if (rawEvents.some(e => e.kind === 'death') && !enriched.some(e => e.kind === 'death')) {
-        pendingDeathFrame = opts.captureDeathFrame();
+        pendingDeathFrame = link.frame()
+          .then(f => f ?? link.latestFrame()?.png ?? null)
+          .catch(() => link.latestFrame()?.png ?? null);
       }
       for (const e of enriched) {
         if (e.kind === 'death') {
           const df = pendingDeathFrame;
           pendingDeathFrame = null;
-          opts.emit(e, false, undefined, df);
-          if (opts.hasCurrent()) {
-            opts.pushAlert?.(`Player died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
+          ctx.emit(e, false, undefined, df);
+          if (ctx.current) {
+            ctx.pushAlert(`Player died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
           }
         } else {
-          opts.emit(e);
+          ctx.emit(e);
         }
       }
       prevEvents = cs;
@@ -197,26 +162,29 @@ export function createGuildPoller(
       guild: guildName,
       now,
       state: cs,
-      instructionRunning: opts.hasCurrent(),
+      instructionRunning: ctx.current !== null,
       jobRunning: runner.isRunning(),
       jobId: runner.currentJobId(),
       hasWaiting: db.countWaiting(guildName) > 0,
       dueTimers: db.dueTimers(guildName, now).map(t => ({ id: t.id, note: t.note })),
       budgetOk: bStatus.canWake,
       paused,
-      lastReviewAt: opts.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
-      wrappingUp: opts.isWrappingUp?.(),
+      lastReviewAt: cfg.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
+      wrappingUp: ctx.current?.framesStopped === true,
     });
     for (const a of actions) {
       if (a.type === 'abort_job') {
         log(`job stopped: ${a.reason}`);
-        opts.abortCurrentJob(a.reason);
-        if (opts.hasCurrent()) opts.pushAlert?.(`Job stopped: ${a.reason}`);
+        ctx.current?.job?.abort(a.reason);
+        if (ctx.current) ctx.pushAlert(`Job stopped: ${a.reason}`);
       } else if (a.type === 'event') {
         // The events diff (src/events/diff.ts) already reports a death: keep one line per death.
-        if (a.event !== 'death') opts.addWakeEvent(a.event, a.text);
-        if (opts.hasCurrent() && (a.event === 'low_hp' || a.event === 'inventory_full')) {
-          opts.pushAlert?.(a.text);
+        if (a.event !== 'death') {
+          db.addEvent(guildName, a.event, a.text);
+          ctx.advLog?.add(a.text);
+        }
+        if (ctx.current && (a.event === 'low_hp' || a.event === 'inventory_full')) {
+          ctx.pushAlert(a.text);
         }
       } else if (a.type === 'wake') {
         if (a.timerId !== undefined) {
@@ -229,10 +197,10 @@ export function createGuildPoller(
         }
       }
     }
-    const wantFrames = opts.hasCurrent() && inGame && !(opts.isWrappingUp?.() ?? false);
-    if (wantFrames && !opts.frames.active) opts.frames.start();
-    if (!wantFrames && opts.frames.active) opts.frames.stop();
-    opts.runNext(bStatus);
+    const wantFrames = ctx.current !== null && inGame && !ctx.current.framesStopped;
+    if (wantFrames && !link.framesActive()) link.startFrames();
+    if (!wantFrames && link.framesActive()) link.stopFrames();
+    ctx.runNext(bStatus);
   }
 
   return {
