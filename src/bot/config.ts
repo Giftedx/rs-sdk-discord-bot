@@ -141,7 +141,7 @@ function parseBoxUser(raw: string | undefined, name = 'BOX_USER'): string | null
 
 function num(env: Record<string, string | undefined>, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name];
-  if (raw === undefined || raw === '') return fallback;
+  if (raw === undefined || raw.trim() === '') return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n) || n < min || n > max) throw new ConfigError(`${name} must be a number from ${min} to ${max}`);
   return n;
@@ -307,7 +307,7 @@ export function loadBotConfig(
     queueMax: int(env, 'QUEUE_MAX', 5, 1, 50),
     userCooldownMs: num(env, 'USER_COOLDOWN_S', 30, 0, 3_600) * 1000,
     boxUser,
-    boxBunPath: env.BOX_BUN_PATH || '/usr/local/bin/bun',
+    boxBunPath: absPath('BOX_BUN_PATH', env.BOX_BUN_PATH || '/usr/local/bin/bun'),
     jobLimits: {
       memoryBytes: int(env, 'JOB_MEMORY_MB', 1024, 64, 65_536) * 1024 * 1024,
       pids: int(env, 'JOB_PIDS', 256, 16, 32_768),
@@ -315,7 +315,7 @@ export function loadBotConfig(
     },
     postsPerHour: int(env, 'DISCORD_POSTS_PER_HOUR', 4, 0, 60),
     milestoneLevels: parseLevels(env.MILESTONE_LEVELS),
-    recapHourUtc: recapRaw === undefined || recapRaw === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),
+    recapHourUtc: recapRaw === undefined || recapRaw.trim() === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),
     logThreadName,
     galleryThreadName,
     suppressNotifications: silentRaw === '1' ? true : silentRaw === '0' ? false : undefined,

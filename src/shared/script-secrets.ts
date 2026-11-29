@@ -11,10 +11,12 @@ export function newBootToken(): string {
 // A password shorter than 4 characters (such as the local dummy "x") is not replaced:
 // replacing it would change ordinary words in the output and hide the result.
 const MIN_REDACTED_PASSWORD_LENGTH = 4;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function makeRedact(bootToken: string, password: string): (text: string) => string {
+  const pwRe = password.length >= MIN_REDACTED_PASSWORD_LENGTH ? new RegExp(escapeRe(password), 'gi') : null;
   return text => {
-    let result = text.split(bootToken).join('<boot token>');
-    if (password.length >= MIN_REDACTED_PASSWORD_LENGTH) result = result.split(password).join('<game password>');
+    let result = bootToken.length >= MIN_REDACTED_PASSWORD_LENGTH ? text.split(bootToken).join('<boot token>') : text;
+    if (pwRe) result = result.replace(pwRe, '<game password>');
     return result;
   };
 }
@@ -30,7 +32,7 @@ export function boxChildCommand(script: string): string[] {
 export function boxChildEnv(opts: { account: string; bootToken: string; proxyPort: number; password: string }): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
-    HOME: process.env.HOME ?? '',
+    HOME: process.env.HOME ?? process.env.USERPROFILE ?? '',
     BOT_USERNAME: opts.account,
     PASSWORD: opts.bootToken,
     GATEWAY_URL: `ws://127.0.0.1:${opts.proxyPort}`,
@@ -38,6 +40,9 @@ export function boxChildEnv(opts: { account: string; bootToken: string; proxyPor
     AUTO_LAUNCH_BROWSER: 'false',
     TELEMETRY: 'false',
   };
-  if (Object.values(env).some(v => v === opts.password)) throw new Error('the game password is in the child environment');
+  if (process.platform === 'win32' && process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT;
+  if (opts.password.length > 0 && Object.values(env).some(v => v === opts.password)) {
+    throw new Error('the game password is in the child environment');
+  }
   return env;
 }

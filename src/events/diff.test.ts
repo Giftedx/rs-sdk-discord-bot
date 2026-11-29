@@ -191,4 +191,12 @@ describe('death details', () => {
     const b = snap({ skills: { Attack: { level: 9, xp: 900 }, Woodcutting: { level: 1, xp: 0 } } });
     expect(diffStates(a, b)).toEqual([]);
   });
+
+  test('ignores login snapshots with uninitialized level 0 and non-combat plane changes', () => {
+    const uninit = snap({ skills: { Attack: { level: 0, xp: 0 }, Woodcutting: { level: 0, xp: 0 } } });
+    const loaded = snap({ skills: { Attack: { level: 15, xp: 2400 }, Woodcutting: { level: 10, xp: 1200 } } });
+    expect(diffStates(uninit, loaded)).toEqual([]);
+    expect(diffStates(snap({ hp: 8, plane: 0, inCombat: false }), snap({ hp: 10, plane: 2 }))).toEqual([]);
+    expect(diffStates(snap({ hp: 8, plane: 0, inCombat: true }), snap({ hp: 10, plane: 2 }))).toEqual([{ kind: 'death' }]);
+  });
 });

@@ -60,12 +60,15 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
 
   for (const [name, k] of Object.entries(next.skills)) {
     const before = prev.skills[name];
-    if (before && k.level > before.level) out.push({ kind: 'level_up', skill: name, from: before.level, level: k.level });
+    if (before && before.level >= 1 && k.level > before.level) {
+      out.push({ kind: 'level_up', skill: name, from: before.level, level: k.level });
+    }
   }
-  // A missing or mismatched skill list in either snapshot gives a false total, so require equal skill count.
-  const prevSkillCount = Object.keys(prev.skills).length;
+  // A missing or mismatched skill list in either snapshot gives a false total, so require equal skill count
+  // and initialized skills (>= 1) so initial baseLevel=0 snapshots at login cannot emit fake milestones.
+  const prevSkills = Object.values(prev.skills);
   const nextSkillCount = Object.keys(next.skills).length;
-  if (prevSkillCount > 0 && prevSkillCount === nextSkillCount) {
+  if (prevSkills.length > 0 && prevSkills.length === nextSkillCount && prevSkills.every(s => s.level >= 1)) {
     const a = totalLevel(prev);
     const b = totalLevel(next);
     if (Math.floor(b / TOTAL_LEVEL_STEP) > Math.floor(a / TOTAL_LEVEL_STEP)) {
@@ -78,7 +81,8 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
   if (prev.deathTick !== undefined && next.deathTick !== undefined) {
     if (next.deathTick !== null && next.deathTick !== prev.deathTick) out.push({ kind: 'death' });
   } else {
-  const jump = Math.max(Math.abs(next.x - prev.x), Math.abs(next.z - prev.z)) >= DEATH_JUMP_TILES || next.plane !== prev.plane;
+  const horizontalJump = Math.max(Math.abs(next.x - prev.x), Math.abs(next.z - prev.z)) >= DEATH_JUMP_TILES;
+  const jump = horizontalJump || (next.plane !== prev.plane && prev.inCombat);
   const diedNow = next.hp === 0 && prev.hp > 0;
   // prev.hp === 0 means the death was already reported on the snapshot before.
   const respawned = prev.hp > 0 && prev.hp < prev.maxHp && next.hp === next.maxHp && next.maxHp > 0 && jump;
@@ -99,7 +103,7 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
 }
 
 /** The inventory and the equipment together, by name. */
-function held(s: CompactState, withEquipment: boolean): Record<string, number> {
+export function held(s: CompactState, withEquipment: boolean): Record<string, number> {
   const out = { ...s.inventory };
   if (withEquipment) for (const [name, n] of Object.entries(s.equipment ?? {})) out[name] = (out[name] ?? 0) + n;
   return out;

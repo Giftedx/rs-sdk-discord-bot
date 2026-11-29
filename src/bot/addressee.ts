@@ -54,24 +54,37 @@ export function addresseePrompt(input: AddresseeInput): string {
   ].join('\n');
 }
 
-export function parseAddressee(raw: string, direct: boolean): Addressee {
+function parseAddresseeRaw(raw: string, direct: boolean): { result: Addressee; parsed: boolean } {
   const fallback: Addressee = direct ? { toBot: true, kind: 'instruction' } : { toBot: false, kind: 'none' };
-  const match = /\{[^{}]*\}/.exec(raw);
-  if (!match) return fallback;
-  let v: unknown;
-  try { v = JSON.parse(match[0]); } catch { return fallback; }
-  if (typeof v !== 'object' || v === null) return fallback;
-  const o = v as { to_bot?: unknown; kind?: unknown };
-  const kind = KINDS.includes(o.kind as MessageKind) ? (o.kind as MessageKind) : null;
-  const toBot = direct || o.to_bot === true;
-  if (!toBot) return { toBot: false, kind: 'none' };
-  if (kind === null || kind === 'none') return { toBot: true, kind: direct ? 'instruction' : 'question' };
-  return { toBot: true, kind };
+  const matches = [...raw.matchAll(/\{[^{}]*\}/g)];
+  for (let i = matches.length - 1; i >= 0; i--) {
+    let v: unknown;
+    try { v = JSON.parse(matches[i]![0]); } catch { continue; }
+    if (typeof v !== 'object' || v === null) continue;
+    const o = v as { to_bot?: unknown; kind?: unknown };
+    const kind = KINDS.includes(o.kind as MessageKind) ? (o.kind as MessageKind) : null;
+    if (typeof o.to_bot !== 'boolean' && kind === null) continue;
+    const toBot = direct || o.to_bot === true;
+    if (!toBot) return { result: { toBot: false, kind: 'none' }, parsed: true };
+    if (kind === null || kind === 'none') return { result: { toBot: true, kind: direct ? 'instruction' : 'question' }, parsed: true };
+    return { result: { toBot: true, kind }, parsed: true };
+  }
+  return { result: fallback, parsed: false };
+}
+
+export function parseAddressee(raw: string, direct: boolean): Addressee {
+  return parseAddresseeRaw(raw, direct).result;
 }
 
 export async function classifyMessage(input: AddresseeInput, ask: (prompt: string) => Promise<string>, log?: (line: string) => void): Promise<Addressee> {
   try {
-    return parseAddressee(await ask(addresseePrompt(input)), input.direct);
+    const raw = await ask(addresseePrompt(input));
+    const { result, parsed } = parseAddresseeRaw(raw, input.direct);
+    if (!parsed) {
+      log?.('message sort failed: unparseable model reply');
+      return { ...result, failed: true };
+    }
+    return result;
   } catch (err) {
     log?.(`message sort failed: ${err instanceof Error ? err.message : String(err)}`);
     return { ...parseAddressee('', input.direct), failed: true };

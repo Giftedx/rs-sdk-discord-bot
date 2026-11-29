@@ -1,5 +1,5 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
@@ -83,7 +83,8 @@ export function renderCard(v: CardView, secrets: string[], names: string[] = [])
   // Hide the secrets first, then cut: a cut through a secret would leave a part that no longer matches.
   const cap = (s: string | null | undefined, n = 200) => {
     if (!s) return s ?? null;
-    const r = sanitizeForDiscord(redactNames(s, names, 'my character'), secrets, Number.MAX_SAFE_INTEGER);
+    const flat = s.replace(/\s+/g, ' ').replace(/[*`]/g, '');
+    const r = sanitizeDiscordText(flat, secrets, names, 'my character', Number.MAX_SAFE_INTEGER);
     return r.length > n ? `${r.slice(0, n - 1)}…` : r;
   };
   const lines = [`**Status** ${CARD_MARKER}`];
@@ -106,7 +107,7 @@ export function renderCard(v: CardView, secrets: string[], names: string[] = [])
   if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
   const buttons: CardMessage['buttons'] = [{ id: STATUS_ID, label: 'Status' }];
   return {
-    content: sanitizeForDiscord(redactNames(lines.join('\n'), names, 'my character'), secrets),
+    content: sanitizeDiscordText(lines.join('\n'), secrets, names),
     frame: v.frame,
     buttons,
   };
@@ -117,6 +118,8 @@ export class StatusCard {
   private timer: Handle | null = null;
   private busy: Promise<void> | null = null;
   private again = false;
+  private lookupFailed = false;
+  private stopped = false;
   private warned = new Set<string>();
   private readonly intervalMs: number;
 
@@ -128,21 +131,31 @@ export class StatusCard {
     return this.id;
   }
 
+  private async resolvePinnedId(): Promise<boolean> {
+    try {
+      const pinned = await this.o.channel.fetchPinned();
+      const old = pinned.find((m) => m.content.includes(CARD_MARKER));
+      if (old) this.id = old.id;
+      this.lookupFailed = false;
+      return true;
+    } catch (err) {
+      this.lookupFailed = true;
+      this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
+      return false;
+    }
+  }
+
   /** Finds the card of an earlier run by its marker, or sends and pins a new card. */
   init(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.busy) {
       this.again = true;
       return this.busy;
     }
     this.busy = (async () => {
-      try {
-        const pinned = await this.o.channel.fetchPinned();
-        const old = pinned.find((m) => m.content.includes(CARD_MARKER));
-        if (old) this.id = old.id;
-      } catch (err) {
-        this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
-      }
+      if (!(await this.resolvePinnedId())) return;
       do {
+        if (this.stopped) break;
         this.again = false;
         await this.write();
       } while (this.again);
@@ -153,6 +166,7 @@ export class StatusCard {
   }
 
   instructionStarted(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.timer === null) this.timer = this.o.timers.setInterval(() => void this.update(), this.intervalMs);
     return this.update();
   }
@@ -167,19 +181,27 @@ export class StatusCard {
     this.timer = null;
   }
 
+  stop(): void {
+    this.stopped = true;
+    this.stopTimer();
+  }
+
   get ticking(): boolean {
     return this.timer !== null;
   }
 
   /** Edits the card now. A call during an edit runs once more after it, never in parallel. */
   update(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.busy) {
       this.again = true;
       return this.busy;
     }
     this.busy = (async () => {
       do {
+        if (this.stopped) break;
         this.again = false;
+        if (!this.id && this.lookupFailed && !(await this.resolvePinnedId())) break;
         await this.write();
       } while (this.again);
     })().finally(() => {

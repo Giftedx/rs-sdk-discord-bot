@@ -54,15 +54,20 @@ export class QueueVotes {
       // Reserve the vote before the await, so that two quick reactions of one member count once.
       seen.add(r.userId);
       this.votes.set(id, seen);
-      let ok = false;
-      try { ok = await this.o.mayTalk(r.userId); } finally { if (!ok) seen.delete(r.userId); }
-      if (!ok) return false;
-      // Read the order again: it can change while mayTalk waits.
-      const now = this.o.waitingOrder();
-      const next = moveUpOne(now, id);
-      if (next.every((x, i) => x === now[i])) return false;
-      this.o.setOrder(next);
-      return true;
+      let applied = false;
+      try {
+        const ok = await this.o.mayTalk(r.userId);
+        if (!ok) return false;
+        // Read the order again: it can change while mayTalk waits.
+        const now = this.o.waitingOrder();
+        const next = moveUpOne(now, id);
+        if (next.every((x, i) => x === now[i])) return false;
+        this.o.setOrder(next);
+        applied = true;
+        return true;
+      } finally {
+        if (!applied) seen.delete(r.userId);
+      }
     } catch (err) {
       this.o.log(`queue vote failed: ${errText(err)}`);
       return false;

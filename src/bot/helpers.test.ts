@@ -3,7 +3,7 @@ import {
   buildReceipt, endedOf, cardFor, retryBackoff, cardLastEvent, cardView, retryUntil, createAdmission, createDeathEnricher, createItemIdBook, createKeyedLock, createRateLimit, jobSignal, mentionsBot, receiptChanges, receiptEvent,
   scriptFromProgress, stripMentions, tabLine, takeRevisionFlag, wakeContextText,
 } from './helpers';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import { gamelinkWaitReason } from '../gamelink/client';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
@@ -322,6 +322,7 @@ describe('mentions', () => {
   test('stripMentions removes user and role mentions', () => {
     expect(stripMentions('<@&123> help')).toBe('help');
     expect(stripMentions('<@!12> <@34> chop trees')).toBe('chop trees');
+    expect(stripMentions('<@!12> tell <@99> stop', ['12', '55'])).toBe('tell <@99> stop');
   });
 });
 
@@ -368,6 +369,28 @@ describe('secrets and cuts', () => {
     const out = cardLastEvent([{ type: 'death', text }], [secret])!;
     expect(out).not.toContain('hunter2');
     expect(cardLastEvent([{ type: 'death', text: 'abc died' }], [], 90, ['abc'])).toBe('my character died');
+  });
+
+  test('sanitizeDiscordText redacts secrets longest-first before account names and hides embedded names', () => {
+    const apiKey = 'sk-ant-api03-SUPERSECRETKEY';
+    const out = sanitizeDiscordText(`key=${apiKey} short=pass long=pass1234 bot=ant other=mybot_2`, [apiKey, 'pass', 'pass1234'], ['ant', 'mybot'], 'my character', 2_000, true);
+    expect(out).not.toContain('SUPERSECRETKEY');
+    expect(out).not.toContain('pass1234');
+    expect(out).not.toContain('1234');
+    expect(out).toContain('key=<secret>');
+    expect(out).toContain('bot=my character');
+    expect(out).not.toContain('mybot_2');
+    expect(sanitizeForDiscord('abcdefghij', [], 5)).toBe('abcde');
+  });
+
+  test('receiptChanges and createDeathEnricher account for worn equipment', () => {
+    const before = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
+    const after = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
+    expect(receiptChanges(before, after).inventory).toEqual([]);
+    const enrich = createDeathEnricher();
+    enrich([], { ...before, hp: 8 }, 'Goblin');
+    expect(enrich([{ kind: 'death' }], { ...before, hp: 10, inventory: {}, equipment: {} }, undefined))
+      .toEqual([{ kind: 'death', killer: 'Goblin', lost: [{ name: 'Bronze axe', count: 1 }, { name: 'Logs', count: 2 }] }]);
   });
 });
 

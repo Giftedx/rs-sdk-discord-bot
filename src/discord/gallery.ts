@@ -1,6 +1,6 @@
 // A thread with the frame (or the portrait) of each level milestone and each death. No pings, a cap per hour.
 import type { GameEvent } from '../events/diff';
-import { redactNames, sanitizeForDiscord } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { logLine, type LogThread, type LogThreadHost } from './adventure-log';
 import { isMilestone, MILESTONE_LEVELS } from './posts';
 import { errText, type Logger, type Timers } from './types';
@@ -53,6 +53,7 @@ export class Gallery {
     }
     const slot = { at: now };
     this.sent.push(slot);
+    let pendingThread: Promise<LogThread> | null = null;
     try {
       const png = (await this.o.frame().catch(() => null)) ?? (await this.o.portrait?.().catch(() => null)) ?? null;
       if (!png) {
@@ -62,12 +63,13 @@ export class Gallery {
       }
       const name = this.o.name ?? GALLERY_THREAD_NAME;
       this.thread ??= this.o.host.findThread(name).then(t => t ?? this.o.host.createThread(name));
-      const thread = await this.thread;
-      const text = sanitizeForDiscord(redactNames(logLine(e), this.o.names ?? [], 'my character'), this.o.secrets);
+      pendingThread = this.thread;
+      const thread = await pendingThread;
+      const text = sanitizeDiscordText(logLine(e), this.o.secrets, this.o.names ?? []);
       await thread.send(text, { png, silent: this.o.silent ?? true });
       return true;
     } catch (err) {
-      this.thread = null;
+      if (pendingThread && this.thread === pendingThread) this.thread = null;
       this.o.log(`gallery: send failed: ${errText(err)}`);
       return false;
     }

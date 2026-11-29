@@ -6,7 +6,7 @@
 // gateway. A lock file beside the socket stops a second gamelink.
 import { dirname, resolve } from 'node:path';
 import { loadGameConfig } from '../bot/config';
-import { sanitizeForDiscord, redactNames } from '../shared/sanitize';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink } from './link';
 import { acquireLock, lockPathFor, serveGameLink, type ServiceHandle } from './service';
 
@@ -26,9 +26,10 @@ const cfg = (() => {
 })();
 const secrets = [...cfg.guilds.map(g => g.game.account.password), token].filter(s => s.length >= 4);
 const accounts = cfg.guilds.map(g => g.game.account.name);
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const log = (line: string) => {
-  let out = sanitizeForDiscord(redactNames(`[gamelink ${new Date().toISOString()}] ${line}`, accounts, '<account>'), secrets);
-  for (const a of accounts) if (a.length >= 4) out = out.split(a).join('<account>');
+  let out = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
+  for (const a of accounts) if (a.length >= 4) out = out.replace(new RegExp(escapeRe(a), 'gi'), '<account>');
   console.error(out);
 };
 

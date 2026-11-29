@@ -50,8 +50,17 @@ export function cardChannel(channel: TextChannel): CardChannel {
   return {
     async fetchPinned() {
       const own = channel.client.user?.id;
-      const pins = await channel.messages.fetchPins();
-      return pins.items.map((p) => p.message).filter((m) => m.author.id === own).map((m) => ({ id: m.id, content: m.content }));
+      const out: { id: string; content: string }[] = [];
+      let before: Date | undefined;
+      for (let page = 0; page < 5; page++) {
+        const pins = await channel.messages.fetchPins({ limit: 50, ...(before ? { before } : {}) });
+        for (const p of pins.items) {
+          if (p.message.author.id === own) out.push({ id: p.message.id, content: p.message.content });
+        }
+        if (!pins.hasMore || pins.items.length === 0) break;
+        before = pins.items[pins.items.length - 1]!.pinnedAt;
+      }
+      return out;
     },
     async send(msg) {
       const m = await channel.send(cardPayload(msg) as MessageCreateOptions);
@@ -83,13 +92,13 @@ export function logThreadHost(channel: TextChannel): LogThreadHost {
   return {
     async findThread(name) {
       const active = await channel.threads.fetchActive();
-      let t = active.threads.find((x) => x.name === name && x.parentId === channel.id);
+      let t = active.threads.find((x) => x.name === name && x.parentId === channel.id && !x.locked);
       if (!t) {
         // The archived threads come in pages. Read up to 10 pages of 100.
         let before: ThreadChannel | undefined;
         for (let page = 0; page < 10 && !t; page++) {
           const archived = await channel.threads.fetchArchived({ type: 'public', limit: 100, ...(before ? { before } : {}) });
-          t = archived.threads.find((x) => x.name === name);
+          t = archived.threads.find((x) => x.name === name && !x.locked);
           if (!archived.hasMore || archived.threads.size === 0) break;
           before = archived.threads.last();
         }
@@ -112,15 +121,18 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
-/** Maps a messageReactionAdd event to the input of QueueVotes.onReaction. Fetches partials; null when that fails. */
+/** Maps a messageReactionAdd event to the input of QueueVotes.onReaction without fetching the message. */
 export async function reactionInput(
   reaction: MessageReaction | PartialMessageReaction,
   user: User | PartialUser,
+  shouldCheckUser?: (messageId: string, emoji: string | null) => boolean,
 ): Promise<ReactionInput | null> {
   try {
-    const r = reaction.partial ? await reaction.fetch() : reaction;
+    const messageId = reaction.message.id;
+    const emoji = reaction.emoji.name;
+    if (shouldCheckUser && !shouldCheckUser(messageId, emoji)) return null;
     const u = user.partial ? await user.fetch() : user;
-    return { messageId: r.message.id, userId: u.id, userIsBot: u.bot, emoji: r.emoji.name };
+    return { messageId, userId: u.id, userIsBot: u.bot, emoji };
   } catch {
     return null;
   }

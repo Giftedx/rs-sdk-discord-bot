@@ -19,6 +19,7 @@ describe('parseAddressee', () => {
   });
   test('for the bot with no kind counts as a question', () => {
     expect(parseAddressee('{"to_bot": true}', false)).toEqual({ toBot: true, kind: 'question' });
+    expect(parseAddressee('note {x} then {"to_bot": true, "kind": "stop"}', false)).toEqual({ toBot: true, kind: 'stop' });
   });
 });
 
@@ -33,6 +34,7 @@ describe('classifyMessage', () => {
     expect(await classifyMessage(input, async () => { throw new Error('down'); }, l => logged.push(l))).toEqual({ toBot: false, kind: 'none', failed: true });
     expect(logged).toEqual(['message sort failed: down']);
     expect(await classifyMessage({ ...input, direct: true }, async () => { throw new Error('down'); })).toEqual({ toBot: true, kind: 'instruction', failed: true });
+    expect(await classifyMessage({ ...input, direct: true }, async () => '')).toEqual({ toBot: true, kind: 'instruction', failed: true });
   });
   test('a plain stop word', () => {
     expect(['stop', '  Stop please', 'CANCEL that', 'halt!'].map(isPlainStop)).toEqual([true, true, true, true]);
