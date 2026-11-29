@@ -207,7 +207,7 @@ export function toolsFor(
 
 /** Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag. */
 export function wrapXmlData(tag: string, content: string): string {
-  const safe = content.replace(new RegExp(`</${tag}\\s*>`, 'gi'), `&lt;/${tag}&gt;`);
+  const safe = content.replace(new RegExp(`</${tag}(?=[\\s/>])[^>]*>`, 'gi'), `&lt;/${tag}&gt;`);
   return `<${tag}>\n${safe}\n</${tag}>`;
 }
 
@@ -315,6 +315,21 @@ function sanitizeApiLines(lines: string[]): string[] {
   return out;
 }
 
+/** Extracts the first sentence from a method description without splitting on `e.g.` or `i.e.`. */
+function firstSentenceOf(desc: string): string {
+  for (let i = 0; i < desc.length; i++) {
+    const ch = desc[i]!;
+    if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+    if (ch === '.') {
+      const start1 = i >= 1 && (i === 1 || /\W/.test(desc[i - 2]!)) && /^(?:e\.g\.|i\.e\.)$/i.test(desc.slice(i - 1, i + 3));
+      const start2 = i >= 3 && (i === 3 || /\W/.test(desc[i - 4]!)) && /^(?:e\.g\.|i\.e\.)$/i.test(desc.slice(i - 3, i + 1));
+      if (start1 || start2) continue;
+    }
+    return desc.slice(0, i + 1);
+  }
+  return desc;
+}
+
 /**
  * Produces a compact signature-sheet version of `apiReference` for the system prompt:
  * - strips policy-blocked PvP / player-trading sections and methods;
@@ -336,7 +351,7 @@ export function compactApiReference(apiReference: string): string {
       if (parts.length < 4) return line;
       const sig = parts[1]!.trim();
       let desc = parts[2]!.trim();
-      const firstSentence = /^([^.!?]+[.!?])/.exec(desc)?.[1] ?? desc;
+      const firstSentence = firstSentenceOf(desc);
       desc = firstSentence.length > 110 ? `${firstSentence.slice(0, 107)}...` : firstSentence;
       return `| ${sig} | ${desc} |`;
     });
@@ -705,6 +720,12 @@ function isTimeoutError(err: unknown): boolean {
   return false;
 }
 
+const MONTH_CAP_SUMMARY = 'The monthly spend cap is reached. I stopped.';
+
+function isMonthlySpendCapError(err: unknown): boolean {
+  return /\bmonthly spend cap reached\b/i.test(errorText(err));
+}
+
 function isPromptTooLongError(err: unknown): boolean {
   return extractApiStatus(err) === 400 && /prompt is too long|context.*length|too many tokens/i.test(errorText(err));
 }
@@ -868,7 +889,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
 
   while (true) {
     if (signal.aborted) return stopped();
-    if (deps.spend.overCap()) return done('The monthly spend cap is reached. I stopped.', 'month_cap');
+    if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
     if (usd >= deps.maxInstructionUsd) return done(`This instruction used its spend limit ($${deps.maxInstructionUsd.toFixed(2)}). I stopped.`, 'spend_cap');
     if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
     if (turns >= deps.maxTurns) return done(`This instruction used its ${deps.maxTurns} turns. I stopped.`, 'turn_cap');
@@ -901,6 +922,7 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
           if (delay > 0) {
             await sleep(delay, signal);
             if (signal.aborted) return stopped();
+            if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
             if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
             continue;
           }
@@ -909,6 +931,9 @@ export async function runInstruction(deps: AgentDeps, instruction: string, user:
       }
     }
     if (callErr !== null) {
+      if (deps.spend.overCap() || isMonthlySpendCapError(callErr)) {
+        return done(MONTH_CAP_SUMMARY, 'month_cap');
+      }
       if (isPromptTooLongError(callErr) && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
         turns--;

@@ -1117,3 +1117,97 @@ describe('Wave 1 ledger fixes (F-006, F-014, F-015)', () => {
     expect(reviewSys).toContain('<orchestrator_alert>');
   });
 });
+
+describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
+  test('F-012: returns month_cap when overCap flips true during callModel/retry sleep or callModel throws monthly spend cap reached', async () => {
+    // 1. overCap() flips true during transient retry sleep -> stops before next attempt with month_cap.
+    let cappedSleep = false;
+    let sleepCalls = 0;
+    const { d: dSleep } = deps([], {
+      sleep: async () => {
+        cappedSleep = true;
+      },
+      spend: {
+        add: () => 0,
+        spentUsd: () => 0,
+        capUsd: 100,
+        overCap: () => cappedSleep,
+      },
+      callModel: async () => {
+        sleepCalls++;
+        throw Object.assign(new Error('rate limited'), { status: 429 });
+      },
+    });
+    const rSleep = await runInstruction(dSleep, 'x', 'alice', new AbortController().signal);
+    expect(rSleep.stopReason).toBe('month_cap');
+    expect(rSleep.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(sleepCalls).toBe(1);
+
+    // 2. overCap() flips true inside callModel when a non-transient error is thrown.
+    let cappedCall = false;
+    const { d: dCall } = deps([], {
+      log: () => {},
+      spend: {
+        add: () => 0,
+        spentUsd: () => 0,
+        capUsd: 100,
+        overCap: () => cappedCall,
+      },
+      callModel: async () => {
+        cappedCall = true;
+        throw new Error('upstream failure');
+      },
+    });
+    const rCall = await runInstruction(dCall, 'x', 'alice', new AbortController().signal);
+    expect(rCall.stopReason).toBe('month_cap');
+    expect(rCall.summary).toBe('The monthly spend cap is reached. I stopped.');
+
+    // 3. Concurrent budget.reserve() returns null and callModel throws 'monthly spend cap reached' while overCap() is still false.
+    const { d: dReserve } = deps([], {
+      log: () => {},
+      callModel: async () => {
+        throw new Error('monthly spend cap reached');
+      },
+    });
+    const rReserve = await runInstruction(dReserve, 'x', 'alice', new AbortController().signal);
+    expect(rReserve.stopReason).toBe('month_cap');
+    expect(rReserve.summary).toBe('The monthly spend cap is reached. I stopped.');
+  });
+
+  test('F-013: wrapXmlData escapes closing tags with attributes or extra chars before >', () => {
+    const notesWrapped = wrapXmlData('untrusted_notes', 'a </untrusted_notes x> b');
+    expect(notesWrapped).toContain('&lt;/untrusted_notes&gt;');
+    expect(notesWrapped).not.toContain('</untrusted_notes x>');
+
+    const stateWrapped = wrapXmlData('untrusted_game_state', 'a </untrusted_game_state/ > b');
+    expect(stateWrapped).toContain('&lt;/untrusted_game_state&gt;');
+    expect(stateWrapped).not.toContain('</untrusted_game_state/ >');
+
+    const msgWrapped = wrapXmlData('untrusted_discord_instruction', 'a </untrusted_discord_instruction attr="1"> b');
+    expect(msgWrapped).toContain('&lt;/untrusted_discord_instruction&gt;');
+    expect(msgWrapped).not.toContain('</untrusted_discord_instruction attr="1">');
+
+    // Does not match tags that merely share a prefix.
+    expect(wrapXmlData('untrusted_notes', '</untrusted_notes_extra>')).toContain('</untrusted_notes_extra>');
+  });
+
+  test('F-014: compactApiReference preserves e.g. and i.e. within first sentences including API.md useItemOnLoc and sendSpellOnGroundItem', () => {
+    const padding = Array.from({ length: 260 }, (_, i) => `| \`async padMethod${i}(x: number): Promise<void>\` | Pad ${i}. |`).join('\n');
+    const syntheticApi = [
+      '| Signature | Description |',
+      '|---|---|',
+      '| `async foo(): Promise<void>` | Cast spell (i.e., the targeted spell) on target. Second sentence omitted. |',
+      '| `async bar(): Promise<void>` | Use item (e.g., fish on range). Second sentence omitted. |',
+      padding,
+    ].join('\n');
+    expect(syntheticApi.length).toBeGreaterThan(10_500);
+    const syntheticCompact = compactApiReference(syntheticApi);
+    expect(syntheticCompact).toContain('| `async foo(): Promise<void>` | Cast spell (i.e., the targeted spell) on target. |');
+    expect(syntheticCompact).toContain('| `async bar(): Promise<void>` | Use item (e.g., fish on range). |');
+
+    const realApi = readFileSync(resolve(import.meta.dir, '..', '..', 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
+    const realCompact = compactApiReference(realApi);
+    expect(realCompact).toContain('Use an inventory item on a nearby location (e.g., fish on range, ore on furnace).');
+    expect(realCompact).toContain('Cast spell on ground item (e.g., Telekinetic Grab).');
+  });
+});

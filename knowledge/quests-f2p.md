@@ -22,7 +22,7 @@ All 18 free-to-play quests yield **39 Quest Points** in total.
 | Demon Slayer | 3 | Defeat lv 27 Delrith | Gypsy Aris, Varrock square | Silverlight |
 | Vampire Slayer | 3 | Defeat lv 34 Count Draynor | Morgan, Draynor Village | 4,825 Attack XP |
 | Black Knights' Fortress | 3 | **12 Quest Points** | Sir Amik Varze, Falador castle (3rd floor) | 2,500 gp |
-| Dragon Slayer | 2 | **32 Quest Points**, 33 Magic (or Wizard's Mind Bomb), defeat lv 83 Elvarg | Guildmaster, Champions' Guild (south of Varrock) | 18,650 Strength XP, 18,650 Defence XP, Rune platebody & Green d'hide body unlock |
+| Dragon Slayer | 2 | **32 Quest Points**, 33 Magic (or Wizard's Mind Bomb, or 10,000 gp for Wormbrain's map piece), defeat lv 83 Elvarg | Guildmaster, Champions' Guild (south of Varrock) | 18,650 Strength XP, 18,650 Defence XP, Rune platebody & Green d'hide body unlock |
 
 ## Notes
 

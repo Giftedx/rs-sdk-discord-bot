@@ -18,5 +18,5 @@ The generated wiki pages list several hazardous NPCs as `Aggressive: No` because
 ## Dungeons, bosses, and Wilderness
 
 - **Asgarnian Ice Dungeon** (south of Port Sarim): Ice Warriors (level 57) and Ice Giants (level 53) are near the blurite rocks; carry food and run past if doing The Knight's Sword.
-- **Karamja Volcano / Crandor**: Lesser Demons (level 82) guard the dungeon; **Elvarg** (level 83) requires an **Anti-dragon shield** (and Protect from Magic does not replace it safely without high HP/food).
+- **Karamja Volcano / Crandor**: Lesser Demons (level 82) guard the dungeon; **Elvarg** (level 83) requires a **Dragonfire shield** (and Protect from Magic does not replace it safely without high HP/food).
 - **Wilderness**: Begins at `z >= 3520` on the surface (`z >= 9920` in Edgeville Dungeon), with a warning trigger at `z >= 3512` / `9912`. Wilderness level increases by 1 every 8 tiles north. PvP combat is enabled and a skulled death loses all carried items (1 kept only with Protect Item).
