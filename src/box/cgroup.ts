@@ -214,7 +214,18 @@ function jobCgroupAt(
       }
     },
     killAll() {
-      if (existsSync(join(path, 'cgroup.kill'))) return write('cgroup.kill', '1');
+      if (existsSync(join(path, 'cgroup.kill'))) {
+        const wr = write('cgroup.kill', '1');
+        if (!wr.ok) return wr;
+        for (let r = 0; r < REAP_POLLS && self.pids().length > 0; r++) {
+          sleepSync(REAP_DELAY_MS);
+        }
+        const remaining = self.pids();
+        if (remaining.length > 0) {
+          return { ok: false, reason: `Processes still in ${path} after cgroup.kill: ${remaining.join(', ')}` };
+        }
+        return { ok: true };
+      }
       const attempted = new Set<number>();
       const errors: string[] = [];
       for (let pass = 0; pass < 5; pass++) {

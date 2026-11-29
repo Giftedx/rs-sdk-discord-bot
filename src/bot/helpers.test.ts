@@ -309,7 +309,7 @@ describe('cardFor', () => {
       { label: 'Deaths', value: 0 },
       { label: 'Instructions', value: 1 },
       { label: 'Total XP', value: 4_500 },
-      { label: 'Spend (cents)', value: 125 },
+      { label: 'Spend', value: 125, display: '$1.25' },
     ]);
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
     expect(cardFor({ kind: 'total_level', total: 50 }, null, null, at)).toBeNull();
@@ -582,5 +582,53 @@ describe('createSemaphore and createChannelHistoryBuffer and retryUntil abort', 
     }, { deadlineMs: 30_000, delayMs: 5_000, shouldRetry: () => true, signal: ac.signal });
     await expect(p).rejects.toThrow('not ready');
     expect(calls).toBe(1);
+  });
+
+  test('D-03 + D-06 + D-07 + D-08: semaphore queue cap, history remove, death flushAndReset, retryBackoff abort, and async bounded onCap', async () => {
+    const sem = createSemaphore(1, 1);
+    let releaseFirst!: () => void;
+    const p1 = sem.acquire(() => new Promise<void>(r => { releaseFirst = r; }));
+    const p2 = sem.acquire(async () => 'second');
+    await expect(sem.acquire(async () => 'overflow')).rejects.toThrow(/queue full/);
+    releaseFirst();
+    await p1;
+    expect(await p2).toBe('second');
+
+    const buf = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);
+    buf.push('c1', { id: '1', author: 'a', isBot: false, otherBot: false, member: { ok: true }, text: 'one' });
+    buf.push('c1', { id: '2', author: 'b', isBot: false, otherBot: false, member: { ok: true }, text: 'two' });
+    buf.remove('c1', '1');
+    expect(buf.getBefore('c1', '9', m => m.ok)).toEqual([{ author: 'b', isBot: false, text: 'two' }]);
+
+    const enrich = createDeathEnricher();
+    const s0 = { hp: 10, maxHp: 10, x: 3200, z: 3200, plane: 0, inCombat: true, skills: {}, inventory: { Shark: 1 } };
+    const sDead = { ...s0, hp: 0 };
+    expect(enrich([{ kind: 'death' }], sDead, 'Goblin')).toEqual([]);
+    expect(enrich.flushAndReset()).toEqual([{ kind: 'death', killer: 'Goblin' }]);
+    expect(enrich.flushAndReset()).toEqual([]);
+
+    const ac = new AbortController();
+    let tries = 0;
+    await expect(retryBackoff(async () => {
+      tries++;
+      setTimeout(() => ac.abort(), 5);
+      throw new Error('fail');
+    }, { delaysMs: [5_000, 5_000], signal: ac.signal })).rejects.toThrow('fail');
+    expect(tries).toBe(1);
+
+    const events: string[] = [];
+    const lc = createShutdownLifecycle({
+      capMs: 10,
+      capOnCapMs: 500,
+      cleanup: () => new Promise<void>(() => {}),
+      onCap: async () => {
+        await new Promise(r => setTimeout(r, 15));
+        events.push('onCap:done');
+      },
+      exit: code => { events.push(`exit:${code}`); },
+    });
+    void lc.shutdown(1);
+    await new Promise(r => setTimeout(r, 60));
+    expect(events).toEqual(['onCap:done', 'exit:1']);
   });
 });

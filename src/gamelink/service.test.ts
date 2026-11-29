@@ -52,9 +52,9 @@ function fakeGuild() {
 
 describe('gamelink socket: long requests', () => {
   // Bun's default idleTimeout (10 s) cuts slow requests unless configured.
-  // The service defaults idleTimeout to SERVICE_IDLE_TIMEOUT_S (>= 30) and allows injecting idleTimeoutS.
+  // The service defaults idleTimeout to SERVICE_IDLE_TIMEOUT_S (>= 50) and allows injecting idleTimeoutS.
   test('a slow handler survives when within idleTimeoutS and times out past it', async () => {
-    expect(SERVICE_IDLE_TIMEOUT_S).toBeGreaterThanOrEqual(30);
+    expect(SERVICE_IDLE_TIMEOUT_S).toBeGreaterThanOrEqual(50);
     expect(SERVICE_IDLE_TIMEOUT_S).toBeLessThanOrEqual(255);
     const dir = mkdtempSync(join(tmpdir(), 'gamelink-slow-'));
     const sockOk = join(dir, 'ok.sock');
@@ -234,6 +234,156 @@ describe('gamelink socket', () => {
     expect(body.guilds.main!.cardsDrawn).toBeGreaterThanOrEqual(1);
     expect(body.guilds.main!.cardErrors).toBeGreaterThanOrEqual(1);
     expect(body.guilds.main!.framesServed).toBeGreaterThanOrEqual(1);
+  });
+
+  test('GET /state serves GuildLink.rawState() directly without calling state()', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-rawstate-'));
+    const sock2 = join(dir2, 'gl.sock');
+    let stateCalls = 0;
+    const rawGuild: GuildLink = {
+      ...g,
+      rawState: () => ({ json: '{"hp":42,"raw":true}', at: Date.now() - 50 }),
+      state: () => { stateCalls++; return null; },
+    };
+    const svc2 = serveGameLink({ link: { guilds: new Map([['main', rawGuild]]), close: async () => {} }, socketPath: sock2, token: TOKEN });
+    try {
+      const res = await fetch('http://gamelink/guilds/main/state', {
+        unix: sock2,
+        headers: { authorization: `Bearer ${TOKEN}` },
+      } as RequestInit);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toStartWith('{"state":{"hp":42,"raw":true},"ageMs":');
+      expect(stateCalls).toBe(0);
+    } finally {
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  test('health caches /proc stats for 3s TTL, skips cardsDrawn on null card, and exposes authFailures & policyDenials', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-health-'));
+    const sock2 = join(dir2, 'gl.sock');
+    let nowMs = 10_000;
+    let procCalls = 0;
+    const logs: string[] = [];
+    const nullCardGuild: GuildLink = {
+      ...g,
+      drawCard: async () => null,
+      auditStats: () => ({ authFailures: 3, policyDenials: { no_job: 4 } }),
+    };
+    const svc2 = serveGameLink({
+      link: { guilds: new Map([['main', nullCardGuild]]), browserPid: () => 4242, close: async () => {} },
+      socketPath: sock2,
+      token: TOKEN,
+      log: line => logs.push(line),
+      auditLogCooldownMs: 5_000,
+      health: {
+        now: () => nowMs,
+        readProcStats: () => { procCalls++; return { processCount: 5, pssMb: 120 }; },
+      },
+    });
+    try {
+      // Null card returns 204 and must NOT increment cardsDrawn.
+      const cardRes = await fetch('http://gamelink/guilds/main/card', {
+        unix: sock2,
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'death', data: {} }),
+      } as RequestInit);
+      expect(cardRes.status).toBe(204);
+
+      // Two unauthorized requests within cooldown -> authFailures=2, 1 audit log, no leaked secret.
+      for (let i = 0; i < 2; i++) {
+        const unauth = await fetch('http://gamelink/health', {
+          unix: sock2,
+          headers: { authorization: 'Bearer wrong-secret-token-value' },
+        } as RequestInit);
+        expect(unauth.status).toBe(401);
+      }
+
+      // 2 health calls within 3s -> readProcStats called once.
+      const h1 = await (await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit)).json() as {
+        authFailures: number;
+        browser: { processCount: number | null; pssMb: number | null };
+        guilds: Record<string, { cardsDrawn: number; proxyAuthFailures: number; policyDenials: Record<string, number> }>;
+      };
+      nowMs += 1_000;
+      await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit);
+      expect(procCalls).toBe(1);
+
+      // Past 3s TTL -> readProcStats called again.
+      nowMs += 3_000;
+      await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit);
+      expect(procCalls).toBe(2);
+
+      expect(h1.authFailures).toBe(2);
+      expect(h1.browser.processCount).toBe(5);
+      expect(h1.browser.pssMb).toBe(120);
+      expect(h1.guilds.main!.cardsDrawn).toBe(0);
+      expect(h1.guilds.main!.proxyAuthFailures).toBe(3);
+      expect(h1.guilds.main!.policyDenials).toEqual({ no_job: 4 });
+      expect(logs.filter(l => l.includes('audit: socket auth failed'))).toHaveLength(1);
+      for (const l of logs) {
+        expect(l).not.toContain('wrong-secret-token-value');
+        expect(l).not.toContain(TOKEN);
+      }
+    } finally {
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  test('GET /events requires Bearer auth, sends keepalive, and pushes SSE events over Unix socket', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-sse-'));
+    const sock2 = join(dir2, 'gl.sock');
+    let emitEvent!: (ev: { type: 'status' | 'state' | 'frame'; guild: string; at: number }) => void;
+    const svc2 = serveGameLink({
+      link: {
+        guilds: new Map([['main', g]]),
+        subscribe: cb => { emitEvent = cb; return () => {}; },
+        close: async () => {},
+      },
+      socketPath: sock2,
+      token: TOKEN,
+      sseKeepaliveMs: 30,
+    });
+    const ac = new AbortController();
+    try {
+      const unauth = await fetch('http://gamelink/events', { unix: sock2 } as RequestInit);
+      expect(unauth.status).toBe(401);
+
+      const res = await fetch('http://gamelink/events', {
+        unix: sock2,
+        headers: { authorization: `Bearer ${TOKEN}` },
+        signal: ac.signal,
+      } as RequestInit);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let collected = '';
+      // Wait for keepalive and then push a state event.
+      await Bun.sleep(50);
+      emitEvent({ type: 'state', guild: 'main', at: 12345 });
+      for (let i = 0; i < 20; i++) {
+        const { done, value } = await Promise.race([
+          reader.read(),
+          Bun.sleep(300).then(() => ({ done: true, value: undefined })),
+        ]);
+        if (value) collected += decoder.decode(value, { stream: true });
+        if (collected.includes(': keepalive') && collected.includes('"type":"state"')) break;
+        if (done) break;
+      }
+      expect(collected).toContain(': keepalive');
+      expect(collected).toContain('data: {"type":"state","guild":"main","at":12345}');
+      ac.abort();
+    } finally {
+      ac.abort();
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
   });
 });
 

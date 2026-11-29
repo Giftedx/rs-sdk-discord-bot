@@ -33,7 +33,7 @@ You ask in plain words, such as "get 40 fishing". An AI writes the code that pla
 4. A checker (the "proxy") sits between the box and the game. It passes only allowed actions, and it adds the game password itself.
 5. The bot reads the game state and posts the results.
 
-A thumbs-up on a waiting request moves it up the queue. "Stop that" ends the current request. There are no commands to learn.
+A thumbs-up on a waiting request moves it up the queue, and slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`) plus status-card buttons are available alongside plain-language requests. "Stop that" or clicking **Stop** ends the current request.
 
 The bot runs 24 hours a day on one small server. [docs/design.md](docs/design.md) has the full design.
 

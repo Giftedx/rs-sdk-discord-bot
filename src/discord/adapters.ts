@@ -32,20 +32,22 @@ function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBui
 }
 
 function cardPayload(msg: CardMessage, keepAttachment = false) {
-  const components = msg.buttons.length > 0
-    ? [
-        new ActionRowBuilder<ButtonBuilder>().addComponents(
-          msg.buttons.slice(0, 5).map((b) =>
-            b.url
-              ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
-              : new ButtonBuilder()
-                  .setCustomId(b.id)
-                  .setLabel(b.label)
-                  .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
-          ),
+  const capped = msg.buttons.slice(0, 10);
+  const components: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let i = 0; i < capped.length; i += 5) {
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        capped.slice(i, i + 5).map((b) =>
+          b.url
+            ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
+            : new ButtonBuilder()
+                .setCustomId(b.id)
+                .setLabel(b.label)
+                .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
         ),
-      ]
-    : [];
+      ),
+    );
+  }
   const files = !keepAttachment && msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
   return { content: msg.content, components, files, allowedMentions: NO_PINGS };
 }
@@ -81,10 +83,13 @@ export function cardChannel(channel: TextChannel): CardChannel {
   };
 }
 
-function logThread(t: ThreadChannel): LogThread {
+function logThread(t: ThreadChannel, channel: TextChannel): LogThread {
+  const url = t.url ?? (channel.guildId ? `https://discord.com/channels/${channel.guildId}/${t.id}` : null);
   return {
+    id: t.id,
+    url,
     async send(content, opts) {
-      const m = await t.send({ content, files: pngFiles([opts?.png], 'frame'), allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
+      const m = await t.send({ content, files: pngFiles([opts?.png, ...(opts?.extra ?? [])], 'frame'), allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
       return m.id;
     },
     async edit(id, content) {
@@ -103,16 +108,16 @@ export function logThreadHost(channel: TextChannel): LogThreadHost {
         let before: ThreadChannel | undefined;
         for (let page = 0; page < 10 && !t; page++) {
           const archived = await channel.threads.fetchArchived({ type: 'public', limit: 100, ...(before ? { before } : {}) });
-          t = archived.threads.find((x) => x.name === name && !x.locked);
+          t = archived.threads.find((x) => x.name === name && (!x.parentId || x.parentId === channel.id) && !x.locked);
           if (!archived.hasMore || archived.threads.size === 0) break;
           before = archived.threads.last();
         }
       }
-      return t ? logThread(t) : null;
+      return t ? logThread(t, channel) : null;
     },
     async createThread(name) {
       const t = await channel.threads.create({ name, autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek });
-      return logThread(t);
+      return logThread(t, channel);
     },
   };
 }
@@ -126,16 +131,50 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
+export function createReactionRateLimiter(max = 5, windowMs = 10_000, now: () => number = Date.now) {
+  const hits = new Map<string, number[]>();
+  return (userId: string): boolean => {
+    const t = now();
+    const cutoff = t - windowMs;
+    const prev = hits.get(userId);
+    const list = prev ? prev.filter((x) => x > cutoff) : [];
+    if (list.length >= max) {
+      hits.set(userId, list);
+      return false;
+    }
+    list.push(t);
+    hits.set(userId, list);
+    if (hits.size > 512) {
+      for (const [k, ts] of hits) {
+        if (ts.every((x) => x <= cutoff)) hits.delete(k);
+      }
+    }
+    return true;
+  };
+}
+
+const defaultReactionLimiter = createReactionRateLimiter();
+
+export interface ReactionInputOptions {
+  shouldCheckUser?: (messageId: string, emoji: string | null) => boolean;
+  allowUser?: (userId: string) => boolean;
+}
+
 /** Maps a messageReactionAdd event to the input of QueueVotes.onReaction without fetching the message. */
 export async function reactionInput(
   reaction: MessageReaction | PartialMessageReaction,
   user: User | PartialUser,
-  shouldCheckUser?: (messageId: string, emoji: string | null) => boolean,
+  shouldCheckUserOrOpts?: ((messageId: string, emoji: string | null) => boolean) | ReactionInputOptions,
 ): Promise<ReactionInput | null> {
   try {
     const messageId = reaction.message.id;
     const emoji = reaction.emoji.name;
-    if (shouldCheckUser && !shouldCheckUser(messageId, emoji)) return null;
+    const opts = typeof shouldCheckUserOrOpts === 'function'
+      ? { shouldCheckUser: shouldCheckUserOrOpts }
+      : (shouldCheckUserOrOpts ?? {});
+    if (opts.shouldCheckUser && !opts.shouldCheckUser(messageId, emoji)) return null;
+    const allow = opts.allowUser ?? defaultReactionLimiter;
+    if (typeof user.id === 'string' && user.id.length > 0 && !allow(user.id)) return null;
     const u = user.partial ? await user.fetch() : user;
     return { messageId, userId: u.id, userIsBot: u.bot, emoji };
   } catch {

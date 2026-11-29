@@ -132,4 +132,35 @@ describe('Gallery', () => {
     expect(host.sent[0]!.content).not.toContain('rotated-tok-9999');
     expect(host.sent[0]!.content).toContain('<secret>');
   });
+
+  test('D-04 + D-08 + D-09: supports frameOverride, extraFrames multi-attach, and onThreadResolved', async () => {
+    const sent: { content: string; opts?: ThreadSendOptions }[] = [];
+    const resolved: { id: string; url: string | null }[] = [];
+    const thread: LogThread = {
+      id: 'gal-9',
+      url: 'https://discord.com/channels/1/gal-9',
+      send: async (content, opts) => { sent.push({ content, opts }); return 'm1'; },
+    };
+    const host: LogThreadHost = {
+      findThread: async () => thread,
+      createThread: async () => thread,
+    };
+    let fallbackCalled = 0;
+    const g = new Gallery({
+      host,
+      secrets: [],
+      timers: new FakeTimers(0),
+      log: () => {},
+      frame: async () => { fallbackCalled++; return PNG; },
+      onThreadResolved: info => resolved.push(info),
+    });
+    const override = new Uint8Array([7, 7, 7]);
+    const extra1 = new Uint8Array([5, 5]);
+    const extra2 = new Uint8Array([6, 6]);
+    expect(await g.onEvent({ kind: 'death' }, Promise.resolve(override), [extra1, extra2])).toBe(true);
+    expect(fallbackCalled).toBe(0);
+    expect(resolved).toEqual([{ id: 'gal-9', url: 'https://discord.com/channels/1/gal-9' }]);
+    expect(sent[0]!.opts?.png).toEqual(override);
+    expect(sent[0]!.opts?.extra).toEqual([extra1, extra2]);
+  });
 });

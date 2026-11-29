@@ -25,13 +25,13 @@ while ($checkDir) {
 
 $ssh = @('-i', $KeyPath, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '--', $Server)
 $remoteListCmd = @'
-bash -o pipefail -c 'sudo find /var/backups/rs-discord-bot -maxdepth 1 -type f -name "rs-discord-bot-*.tar.gz" -printf "%f\n" | sort | tail -n 1'
+bash -o pipefail -c 'sudo find /var/backups/rs-discord-bot -maxdepth 1 -type f \( -name "rs-discord-bot-*.tar.gz" -o -name "rs-discord-bot-*.tar.gz.age" \) -printf "%f\n" | sort | tail -n 1'
 '@
 $nameOut = (& ssh @ssh $remoteListCmd)
 if ($LASTEXITCODE -ne 0) { throw "Failed to list backups on the server (ssh exit $LASTEXITCODE)." }
 $name = "$nameOut".Trim()
-if ($name -notmatch '^rs-discord-bot-[0-9TZ]+\.tar\.gz$') { throw "No backup found on the server (got '$name')." }
-New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+if ($name -notmatch '^rs-discord-bot-[0-9TZ]+\.tar\.gz(\.age)?$') { throw "No backup found on the server (got '$name')." }
+if (-not (Test-Path -LiteralPath $Destination)) { [void][System.IO.Directory]::CreateDirectory($Destination) }
 
 # Restrict NTFS ACLs on $Destination to the current user only.
 $acl = Get-Acl -LiteralPath $Destination
@@ -48,7 +48,7 @@ $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
 Set-Acl -LiteralPath $Destination -AclObject $acl
 
 $target = Join-Path $Destination $name
-if (Test-Path $target) { Write-Output "Already here: $target"; exit 0 }
+if (Test-Path -LiteralPath $target) { Write-Output "Already here: $target"; exit 0 }
 $tmp = "$target.part"
 # Binary-safe copy without shell quoting.
 $psi = [System.Diagnostics.ProcessStartInfo]::new('ssh')
@@ -68,21 +68,21 @@ try {
   $proc.WaitForExit()
   if ($proc.ExitCode -ne 0) { throw "Copy failed (ssh exit $($proc.ExitCode))." }
 } catch {
-  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
   throw
 } finally {
   $proc.Dispose()
 }
 $remoteHashOut = (& ssh @ssh "bash -o pipefail -c 'sudo sha256sum /var/backups/rs-discord-bot/$name'")
-if ($LASTEXITCODE -ne 0) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw "Failed to hash remote backup (ssh exit $LASTEXITCODE)." }
-if ("$remoteHashOut".Trim() -notmatch '^([0-9a-fA-F]{64})\s') { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw "Invalid remote sha256sum output." }
+if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw "Failed to hash remote backup (ssh exit $LASTEXITCODE)." }
+if ("$remoteHashOut".Trim() -notmatch '^([0-9a-fA-F]{64})\s') { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw "Invalid remote sha256sum output." }
 $remoteHash = $Matches[1].ToLowerInvariant()
 $localHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($localHash -ne $remoteHash) {
-  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
   throw "SHA-256 differs from the server copy (local $localHash != remote $remoteHash)."
 }
 $size = (Get-Item -LiteralPath $tmp).Length
-Move-Item -Force $tmp $target
-Get-ChildItem $Destination -Filter 'rs-discord-bot-*.tar.gz' | Sort-Object Name -Descending | Select-Object -Skip $Keep | Remove-Item -Force
+Move-Item -LiteralPath $tmp -Destination $target -Force
+Get-ChildItem -LiteralPath $Destination -File -Filter 'rs-discord-bot-*.tar.gz*' | Where-Object { $_.Name -match '^rs-discord-bot-[0-9TZ]+\.tar\.gz(\.age)?$' } | Sort-Object Name -Descending | Select-Object -Skip $Keep | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
 Write-Output "Copied $name ($size bytes, sha256 $localHash) to $Destination"

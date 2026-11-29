@@ -377,4 +377,19 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent[0]).not.toContain('rotated-tok-9999');
     expect(sent[0]).toContain('<secret>');
   });
+
+  test('D-08: posts daily recap on XP-only days with zero discrete events', async () => {
+    const timers = new FakeTimers(T0);
+    const sent: string[] = [];
+    const posts = new MainPosts({
+      channel: { send: async (c) => void sent.push(c) },
+      secrets: [],
+      timers,
+      log: () => {},
+      eventsSince: () => [],
+      xpGainedSince: () => ({ Woodcutting: 1_200 }),
+    });
+    expect(await posts.postRecap()).toBe(true);
+    expect(sent[0]).toContain('Last 24 hours:');
+  });
 });

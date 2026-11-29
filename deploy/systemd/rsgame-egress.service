@@ -1,5 +1,6 @@
-# Egress rules of the game user: rsgame can reach only loopback, DNS and ports 443 and 7443 of
-# the game host (scripts/server-firewall.sh, "Game egress"). The addresses of the game host can
+# Egress rules of the game user: rsgame can reach only DNS (including loopback resolvers such as
+# 127.0.0.53), ESTABLISHED,RELATED replies, and ports 443 and 7443 of the game host (arbitrary NEW
+# loopback connections are rejected; scripts/server-firewall.sh, "Game egress"). The addresses of the game host can
 # change, so rsgame-egress.timer runs this unit again each hour; a refresh keeps the open
 # connections. iptables rules do not persist over a reboot; this unit adds them at boot.
 # Install:
@@ -18,9 +19,11 @@ OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 # The game host comes from RS_SERVER_HOST in /etc/rs-gamelink/gamelink.env (else the default).
 Environment=GAME_USER=rsgame
 ExecStart=/usr/local/sbin/rs-server-firewall game-egress-refresh
+ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh
 
 [Install]
 WantedBy=multi-user.target

@@ -1,5 +1,5 @@
 // Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
-// A hard limit caps all of them per hour, the recap included.
+// A hard limit caps milestone, death, and receipt posts per hour; the daily recap is exempt (exemptCap = true) and controlled by DISCORD_RECAP_HOUR_UTC.
 import { xpChartData } from '../cards/xp-chart';
 import type { XpChartCard } from '../cards/templates';
 import { eventText, type GameEvent } from '../events/diff';
@@ -370,10 +370,10 @@ export class MainPosts {
     return r;
   }
 
-  /** Posts the recap, or nothing on a day with no events. Exempt from the hourly event burst cap. */
+  /** Posts the recap, or nothing on a day with no events or XP. Exempt from the hourly event burst cap. */
   postRecap(): Promise<boolean> {
     const recap = this.recap();
-    if (recap.events === 0) {
+    if (recap.events === 0 && (recap.xpBySkill?.length ?? 0) === 0) {
       this.o.log('posts: no events in the last 24 hours, recap skipped');
       return Promise.resolve(false);
     }

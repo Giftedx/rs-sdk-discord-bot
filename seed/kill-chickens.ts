@@ -11,16 +11,16 @@ const startLifeId = startPlayer.lifeId;
 let kills = 0;
 let misses = 0;
 
-const w = await bot.walkTo(COOP.x, COOP.z);
-if (!w.success) {
+const w = await helpers.safeWalkTo(bot, sdk, COOP, { deadline, startLifeId });
+if (w === 'failed') {
   const gate = sdk.findNearbyLoc(/^gate$/i, { withOption: /^open$/i });
   if (gate) await bot.openDoor(gate);
-  const w2 = await bot.walkTo(COOP.x, COOP.z);
-  if (!w2.success) console.log(`walk: ${w2.message}`);
+  const w2 = await helpers.safeWalkTo(bot, sdk, COOP, { deadline, startLifeId });
+  if (w2 !== 'ok') console.log(`walk: ${w2}`);
 }
 while (Date.now() < deadline && kills < MAX_KILLS && misses < 6) {
-  const p = sdk.getState()?.player;
-  if (!p || p.isDead || p.lifeId !== startLifeId) break;
+  if (!helpers.isAlive(sdk, startLifeId)) break;
+  await bot.dismissBlockingUI?.();
   const chicken = sdk.getState()?.nearbyNpcs
     .filter(n => /^chicken$/i.test(n.name) && !n.inCombat && n.reachable !== false && n.optionsWithIndex.some(o => /attack/i.test(o.text)))
     .sort((a, b) => a.distance - b.distance)[0];
@@ -31,8 +31,8 @@ while (Date.now() < deadline && kills < MAX_KILLS && misses < 6) {
     s => !s.player || s.player.isDead || s.player.lifeId !== startLifeId || !s.nearbyNpcs.some(n => n.index === chicken.index && n.healthPercent !== 0),
     30_000,
   ).then(() => true, () => false);
-  const after = sdk.getState()?.player;
-  if (!after || after.isDead || after.lifeId !== startLifeId) break;
+  await bot.dismissBlockingUI?.();
+  if (!helpers.isAlive(sdk, startLifeId)) break;
   if (!gone) { misses++; continue; }
   kills++;
   misses = 0;

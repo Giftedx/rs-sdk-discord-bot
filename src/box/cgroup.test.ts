@@ -114,13 +114,39 @@ test('setLimits, addProcess, pids', () => {
   expect(jobs.addProcess(1.5).ok).toBe(false);
 });
 
-test('killAll writes cgroup.kill when it exists', () => {
+test('killAll writes cgroup.kill when it exists and polls pids until reaped', () => {
   fakeTree();
-  const r = prepareJobCgroup({ root, selfCgroupFile, kill: () => { throw new Error('not used'); } });
+  let sleepCalls = 0;
+  let procsPath = '';
+  const r = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: () => { throw new Error('not used'); },
+    sleepSync: () => {
+      sleepCalls++;
+      if (procsPath) writeFileSync(procsPath, '');
+    },
+  });
   if (!r.ok) throw new Error(r.reason);
+  procsPath = join(r.value.path, 'cgroup.procs');
   writeFileSync(join(r.value.path, 'cgroup.kill'), '');
+  writeFileSync(procsPath, '1234\n');
   expect(r.value.killAll()).toEqual({ ok: true });
   expect(readFileSync(join(r.value.path, 'cgroup.kill'), 'utf8')).toBe('1');
+  expect(sleepCalls).toBe(1);
+
+  // Fails if processes remain in cgroup.procs after reap polls.
+  writeFileSync(procsPath, '5678\n');
+  const r2 = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: () => { throw new Error('not used'); },
+    sleepSync: () => {},
+  });
+  if (!r2.ok) throw new Error(r2.reason);
+  const kr = r2.value.killAll();
+  expect(kr.ok).toBe(false);
+  if (!kr.ok) expect(kr.reason).toContain('5678');
 });
 
 test('killAll without cgroup.kill signals each process', () => {

@@ -15,7 +15,7 @@ const single = read('../../deploy/systemd/rs-discord-bot-single.service');
 const BOX_LIMITS = [
   'ProtectProc=invisible',
   'ProcSubset=pid',
-  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus',
+  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket',
   'ProtectSystem=strict',
 ];
 // For a unit with User=, each of these sets NoNewPrivileges=yes (systemd.exec(5)), and then
@@ -46,9 +46,17 @@ test('the split-mode bot unit sets the box limits and keeps the old lines', () =
 
 test('the one-process unit has none of the limits that break Chromium', () => {
   const l = lines(single);
-  for (const key of ['ProtectProc', 'ProcSubset', 'InaccessiblePaths'])
+  for (const key of ['ProtectProc', 'ProcSubset'])
     expect(l.some((x) => x.startsWith(`${key}=`))).toBe(false);
+  const inacc = l.find((x) => x.startsWith('InaccessiblePaths=')) ?? '';
+  expect(inacc).not.toContain('/opt/rs-chrome');
+  expect(inacc).not.toContain('/dev/shm');
   for (const want of [
+    'Type=notify',
+    'TimeoutStartSec=180',
+    'NotifyAccess=main',
+    'WatchdogSec=60',
+    'InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus',
     'After=network-online.target rsbox-egress.service',
     'Requires=rsbox-egress.service',
     'EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env',
@@ -126,15 +134,20 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   const egressWatchLines = lines(read('../../deploy/systemd/rsbox-egress-watch.service'));
   expect(egressWatchLines).toContain('Type=oneshot');
   const egressWatchExec = egressWatchLines.find((x) => x.startsWith('ExecStart='));
-  expect(egressWatchExec).toBe(
-    "ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet rsbox-egress.service && /usr/bin/systemctl reload rsbox-egress.service || true'",
-  );
+  expect(egressWatchExec).toContain('rsbox-egress.service');
+  expect(egressWatchExec).toContain('rsgame-egress.service');
+  expect(egressWatchExec).toContain('systemctl reload');
   expect(egressWatchExec).not.toMatch(/\b(try-)?restart\b/);
   const egressWatchTimerLines = lines(read('../../deploy/systemd/rsbox-egress-watch.timer'));
   expect(egressWatchTimerLines).toContain('[Timer]');
 
+  const ufwDropInLines = lines(read('../../deploy/systemd/ufw-rs-egress.conf'));
+  expect(ufwDropInLines).toContain('ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service rsgame-egress.service');
+
   const gameEgressLines = lines(read('../../deploy/systemd/rsgame-egress.service'));
   expect(gameEgressLines).toContain('OnFailure=rs-alert@%n.service');
+  expect(gameEgressLines).toContain('RemainAfterExit=yes');
+  expect(gameEgressLines).toContain('ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh');
 
   const backupLines = lines(read('../../deploy/systemd/rs-backup.service'));
   for (const want of [
@@ -144,7 +157,7 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'PrivateNetwork=yes',
     'PrivateDevices=yes',
     'ProtectSystem=strict',
-    'ReadWritePaths=/var/backups/rs-discord-bot',
+    'ReadWritePaths=/var/backups/rs-discord-bot /opt/rs-discord-bot/data',
     'ProtectHome=yes',
     'ProtectKernelTunables=yes',
     'ProtectKernelModules=yes',
@@ -158,10 +171,55 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'SystemCallArchitectures=native',
   ])
     expect(backupLines).toContain(want);
+
+  const restoreTestLines = lines(read('../../deploy/systemd/rs-restore-test.service'));
+  expect(restoreTestLines).toContain('OnFailure=rs-alert@%n.service');
+  expect(restoreTestLines).toContain('ExecStart=/usr/local/sbin/rs-server-restore-test');
+  expect(restoreTestLines).toContain('ProtectSystem=strict');
+  const restoreTimerLines = lines(read('../../deploy/systemd/rs-restore-test.timer'));
+  expect(restoreTimerLines).toContain('OnCalendar=weekly');
+
+  const boxdSocketLines = lines(read('../../deploy/systemd/rs-boxd.socket'));
+  expect(boxdSocketLines).toContain('ListenStream=/run/rs-boxd/boxd.sock');
+  expect(boxdSocketLines).toContain('SocketGroup=rsbot');
+  expect(boxdSocketLines).toContain('SocketMode=0660');
+
+  const boxdSvcLines = lines(read('../../deploy/systemd/rs-boxd.service'));
+  expect(boxdSvcLines).toContain('Delegate=yes');
+  expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
+  expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
+  expect(boxdSvcLines.some((x) => x.startsWith('PrivateNetwork='))).toBe(false);
+
+  const boxdDropInLines = lines(read('../../deploy/systemd/rs-discord-bot-boxd.conf'));
+  for (const want of [
+    'NoNewPrivileges=yes',
+    'RestrictNamespaces=yes',
+    'PrivateDevices=yes',
+    'LockPersonality=yes',
+    'RestrictSUIDSGID=yes',
+    'Environment=BOXD_SOCKET=/run/rs-boxd/boxd.sock',
+  ])
+    expect(boxdDropInLines).toContain(want);
+
+  const gamelinkTplLines = lines(read('../../deploy/systemd/rs-gamelink@.service'));
+  for (const want of [
+    'Environment=GAMELINK_GUILD=%i',
+    'Environment=GAMELINK_SOCKET=/run/rs-gamelink/%i.sock',
+    'Environment=GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token',
+    'NoNewPrivileges=yes',
+    'CapabilityBoundingSet=',
+    'PrivateDevices=yes',
+    'ProtectSystem=strict',
+    'ProtectProc=invisible',
+    'RestrictSUIDSGID=yes',
+    'LockPersonality=yes',
+    'SystemCallArchitectures=native',
+  ])
+    expect(gamelinkTplLines).toContain(want);
 });
 
-// Not the bash.exe of System32: that one starts WSL.
-const found = Bun.which('bash');
+// Not Windows (Git Bash / MSYS2 lacks Linux tools like flock and native symlinks) and not System32 (WSL).
+const found = process.platform !== 'win32' ? Bun.which('bash') : null;
 const bash = found && !/[\\/]system32[\\/]/i.test(found) ? found : null;
 test.skipIf(!bash)('revision check: a changed hash writes the flag files and posts no alert', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-rev-'));
@@ -278,6 +336,12 @@ test.skipIf(!bash)('alert: no message when active or recovered oneshot (inactive
     const again = run('failed');
     expect(again.stdout.toString()).toContain('less than an hour ago');
     expect(readFileSync(p('curl.log'), 'utf8').split('\n').filter(Boolean)).toHaveLength(1);
+
+    // Custom DATA_DIR in bot.env is created on demand before writing the stamp file.
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\nDATA_DIR=custom-alert-data\n');
+    const customDir = run('failed');
+    expect(customDir.exitCode).toBe(0);
+    expect(existsSync(p('custom-alert-data/alert-rs-gamelink.service.last'))).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

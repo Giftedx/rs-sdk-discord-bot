@@ -33,7 +33,7 @@ ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts
 Restart=on-failure
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30
-# The bot logs out of the game on SIGTERM; give it time.
+# In split mode, stopping the bot drains running jobs/instructions while keeping gamelink logged in; give it time.
 TimeoutStopSec=40
 KillMode=mixed
 # The bot puts each job in a child cgroup of this unit, to limit its memory, tasks and CPU.
@@ -54,7 +54,7 @@ ProcSubset=pid
 # The "-" prefix: no error when the path does not exist (e.g. a server without systemd-resolved).
 # Blocking the resolved Varlink sockets and /run/dbus stops rsbox from bypassing RSBOX-EGRESS over
 # Unix sockets while leaving /run/systemd/resolve/stub-resolv.conf readable for /etc/resolv.conf.
-InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket
 # All of the file system is read-only, except the paths below (and /dev, /proc, /sys).
 # /sys stays writable for the job cgroups of Delegate=yes. /run/sudo: sudo can keep its
 # time stamps there.

@@ -1,11 +1,11 @@
-# Re-asserts RSBOX-EGRESS at the top of OUTPUT if ufw was reloaded or restarted.
+# Re-asserts RSBOX-EGRESS and RSGAME-EGRESS at the top of OUTPUT if ufw was reloaded or restarted.
 # Uses reload (never restart/try-restart) so bot units with Requires=rsbox-egress.service
-# are not restarted. Triggered by rsbox-egress-watch.timer.
+# or Requires=rsgame-egress.service are not restarted. Triggered by rsbox-egress-watch.timer.
 [Unit]
-Description=Re-assert box user egress jump above ufw rules
-After=rsbox-egress.service ufw.service
+Description=Re-assert box and game user egress jumps above ufw rules
+After=rsbox-egress.service rsgame-egress.service ufw.service
 OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '/usr/bin/systemctl is-active --quiet rsbox-egress.service && /usr/bin/systemctl reload rsbox-egress.service || true'
+ExecStart=/bin/sh -c 'for u in rsbox-egress.service rsgame-egress.service; do /usr/bin/systemctl is-active --quiet "$u" && /usr/bin/systemctl reload "$u" || true; done'

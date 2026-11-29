@@ -10,7 +10,7 @@ import {
   type TextChannel,
   type User,
 } from 'discord.js';
-import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
+import { cardChannel, createReactionRateLimiter, logThreadHost, postChannel, reactionInput } from './adapters';
 
 describe('cardChannel', () => {
   test('fetchPinned paginates and keeps only own messages', async () => {
@@ -46,7 +46,7 @@ describe('cardChannel', () => {
     expect(calls).toEqual([{ limit: 50 }, { limit: 50, before: d1 }]);
   });
 
-  test('send omits ActionRow when buttons are empty and caps at 5 buttons otherwise', async () => {
+  test('send omits ActionRow when buttons are empty and supports up to 2 ActionRows (10 buttons)', async () => {
     const sent: Record<string, unknown>[] = [];
     const channel = {
       send: async (payload: Record<string, unknown>) => {
@@ -67,14 +67,21 @@ describe('cardChannel', () => {
       { id: 'b3', label: 'Log', url: 'https://discord.com/channels/1/2' },
       { id: 'b4', label: 'Four' },
       { id: 'b5', label: 'Five' },
-      { id: 'b6', label: 'Six (ignored)' },
+      { id: 'b6', label: 'Six' },
+      { id: 'b7', label: 'Seven' },
+      { id: 'b8', label: 'Eight' },
+      { id: 'b9', label: 'Nine' },
+      { id: 'b10', label: 'Ten' },
+      { id: 'b11', label: 'Eleven (ignored)' },
     ];
     expect(await cc.send({ content: 'many buttons', frame: new Uint8Array([1, 2]), buttons })).toBe('id-2');
-    const row = (sent[1]!.components as { components: { data: Record<string, unknown> }[] }[])[0]!;
-    expect(row.components).toHaveLength(5);
-    expect(row.components[0]!.data.style).toBe(ButtonStyle.Secondary);
-    expect(row.components[1]!.data.style).toBe(ButtonStyle.Danger);
-    expect(row.components[2]!.data.style).toBe(ButtonStyle.Link);
+    const rows = sent[1]!.components as { components: { data: Record<string, unknown> }[] }[];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.components).toHaveLength(5);
+    expect(rows[1]!.components).toHaveLength(5);
+    expect(rows[0]!.components[0]!.data.style).toBe(ButtonStyle.Secondary);
+    expect(rows[0]!.components[1]!.data.style).toBe(ButtonStyle.Danger);
+    expect(rows[0]!.components[2]!.data.style).toBe(ButtonStyle.Link);
     expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
   });
 
@@ -227,5 +234,29 @@ describe('reactionInput', () => {
       },
     } as unknown as PartialUser;
     expect(await reactionInput(reaction, brokenUser)).toBeNull();
+  });
+
+  test('D-04: enforces per-user.id rate limit BEFORE user.fetch()', async () => {
+    let fetches = 0;
+    let now = 1_000;
+    const allowUser = createReactionRateLimiter(2, 5_000, () => now);
+    const reaction = { message: { id: 'm1' }, emoji: { name: '👍' } } as unknown as MessageReaction;
+    const partialUser = {
+      id: 'spammer-1',
+      partial: true,
+      fetch: async () => {
+        fetches++;
+        return { id: 'spammer-1', bot: false };
+      },
+    } as unknown as PartialUser;
+
+    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
+    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
+    expect(await reactionInput(reaction, partialUser, { allowUser })).toBeNull();
+    expect(fetches).toBe(2);
+
+    now += 5_001;
+    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
+    expect(fetches).toBe(3);
   });
 });

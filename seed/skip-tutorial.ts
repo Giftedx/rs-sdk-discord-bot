@@ -10,5 +10,5 @@ for (let i = 1; i <= MAX_TRIES && Date.now() < deadline; i++) {
   if (r.success) break;
   await sdk.waitForTicks(5);
 }
-const p = sdk.getState()?.player;
+const p = helpers.isAlive(sdk) ? sdk.getState()?.player : null;
 return `${last}; at (${p?.worldX}, ${p?.worldZ})`;

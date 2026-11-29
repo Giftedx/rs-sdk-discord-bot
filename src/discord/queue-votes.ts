@@ -38,6 +38,9 @@ export interface QueueVotesOptions {
   isMovable?: (id: number) => boolean;
   /** Optional lookup returning the Discord user id of the requester, to block self-votes. */
   requesterId?: (id: number) => string | undefined;
+  /** Optional persistence hooks backed by SQLite queue_votes so votes survive restarts. */
+  getVotes?: (id: number) => string[];
+  addVote?: (id: number, userId: string) => boolean;
   /** Clock used by the per-user reaction rate limit. Defaults to Date.now. */
   now?: () => number;
   /** Max reactions allowed per user within rateLimitWindowMs before mayTalk is skipped. Default 5. */
@@ -75,12 +78,15 @@ export class QueueVotes {
       this.forgetGone(order);
       const preview = moveUpOne(order, id, this.o.isMovable);
       if (preview.every((x, i) => x === order[i])) return false;
-      const seen = this.votes.get(id) ?? new Set<string>();
+      let seen = this.votes.get(id);
+      if (!seen) {
+        seen = new Set<string>(this.o.getVotes?.(id) ?? []);
+        this.votes.set(id, seen);
+      }
       if (seen.has(r.userId)) return false;
       if (!this.allowReaction(r.userId)) return false;
       // Reserve the vote before the await, so that two quick reactions of one member count once.
       seen.add(r.userId);
-      this.votes.set(id, seen);
       let applied = false;
       try {
         const ok = await this.o.mayTalk(r.userId);
@@ -89,6 +95,10 @@ export class QueueVotes {
         const now = this.o.waitingOrder();
         const next = moveUpOne(now, id, this.o.isMovable);
         if (next.every((x, i) => x === now[i])) return false;
+        if (this.o.addVote && !this.o.addVote(id, r.userId)) {
+          applied = true;
+          return false;
+        }
         this.o.setOrder(next);
         applied = true;
         return true;

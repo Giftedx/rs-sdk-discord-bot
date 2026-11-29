@@ -4,7 +4,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
-import { preflightJobCode } from '../box/preflight';
+import { validateJobCode } from '../box/preflight';
 import { armourPages, foodPages } from './catalog';
 import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, type WieldRules } from './wield';
 
@@ -23,8 +23,6 @@ You talk about the game as your own life ("I chopped some logs"), but you never 
 `;
 
 export class StoreError extends Error {}
-
-const scriptTranspiler = new Bun.Transpiler({ loader: 'ts' });
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** The UTC stamp of a diary line: YYYY-MM-DD HH:MM. */
@@ -76,6 +74,7 @@ export interface StoreOptions {
 export function createStore(dataDir: string, now: () => Date = () => new Date(), opts: StoreOptions = {}) {
   const scriptsDir = join(dataDir, 'scripts');
   const notesFile = join(dataDir, 'notes.md');
+  const prevNotesFile = `${notesFile}.prev`;
   const diaryFile = join(dataDir, 'diary.md');
   const personalityFile = join(dataDir, 'personality.md');
   mkdirSync(scriptsDir, { recursive: true });
@@ -87,6 +86,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
   };
   // The sidecar <name>.json holds the metadata of a script, for example { knownGoodAt }.
   const metaPath = (name: string) => scriptPath(name).replace(/\.ts$/, '.json');
+  const goodPath = (name: string) => scriptPath(name).replace(/\.ts$/, '.good.ts');
   const readMeta = (name: string): { knownGoodAt?: unknown } => {
     try { const v: unknown = JSON.parse(readText(metaPath(name)) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
   };
@@ -117,11 +117,25 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
           return { name, description: first.startsWith('//') ? first.slice(2).trim() : '', ...(typeof at === 'number' ? { knownGoodAt: at } : {}) };
         });
     },
-    /** Records the end of a run of a saved script: a good run marks it known good, a failure clears the mark. */
+    /** Records the end of a run of a saved script: a good run marks it known good and saves <name>.good.ts; a failure clears the mark while keeping <name>.good.ts. */
     markScriptRun(name: string, ok: boolean): void {
-      if (!existsSync(scriptPath(name))) return;
-      if (ok) writeAtomic(metaPath(name), JSON.stringify({ knownGoodAt: now().getTime() }));
-      else rmSync(metaPath(name), { force: true });
+      const p = scriptPath(name);
+      if (!existsSync(p)) return;
+      if (ok) {
+        writeAtomic(metaPath(name), JSON.stringify({ knownGoodAt: now().getTime() }));
+        writeAtomic(goodPath(name), readFileSync(p, 'utf8'));
+      } else {
+        rmSync(metaPath(name), { force: true });
+      }
+    },
+    /** Restores a script from its last known-good `<name>.good.ts` backup. */
+    restoreGoodScript(name: string): string {
+      const target = scriptPath(name);
+      const backup = goodPath(name);
+      if (!existsSync(backup)) throw new StoreError(`no good backup for script ${name}`);
+      const content = readFileSync(backup, 'utf8');
+      writeAtomic(target, content);
+      return content;
     },
     readScript(name: string): string {
       const p = scriptPath(name);
@@ -132,15 +146,9 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
       const target = scriptPath(name);
       if (body.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
       try {
-        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\n${body}\n}`);
-        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\ntry {\n${body}\n} finally {}\n}`);
-        scriptTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\nif (true) {\n${body}\n} else {}\n}`);
+        validateJobCode(body);
       } catch (err) {
-        throw new StoreError(`Invalid script code: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      const pf = preflightJobCode(body);
-      if (pf.errors.length > 0) {
-        throw new StoreError(`Invalid script code: ${pf.errors.join(' ')}`);
+        throw new StoreError(err instanceof Error ? err.message : String(err));
       }
       const line = formatScriptDescription(description);
       writeAtomic(target, `// ${line}\n${body}`);
@@ -150,13 +158,31 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
     deleteScript(name: string): void {
       rmSync(scriptPath(name), { force: true });
       rmSync(metaPath(name), { force: true });
+      rmSync(goodPath(name), { force: true });
     },
     readNotes(): string {
       return readText(notesFile);
     },
-    writeNotes(text: string): void {
+    writeNotes(text: string, writeOpts: { allowShrink?: boolean } = {}): void {
       if (text.length > MAX_NOTES_CHARS) throw new StoreError(`notes are longer than ${MAX_NOTES_CHARS} characters`);
+      const prev = readText(notesFile);
+      if (prev.length > 0 && !writeOpts.allowShrink) {
+        if (text.trim().length === 0) {
+          throw new StoreError('refusing to overwrite non-empty notes with empty text without allowShrink');
+        }
+        if (text.length < prev.length * 0.2) {
+          throw new StoreError(`refusing to shrink notes by >80% (${prev.length} -> ${text.length} chars) without allowShrink`);
+        }
+      }
+      if (existsSync(notesFile)) writeAtomic(prevNotesFile, prev);
       writeAtomic(notesFile, text);
+    },
+    /** Restores notes.md from the 1-deep `notes.md.prev` backup. */
+    restorePrevNotes(): string {
+      if (!existsSync(prevNotesFile)) throw new StoreError('no previous notes backup');
+      const prev = readFileSync(prevNotesFile, 'utf8');
+      writeAtomic(notesFile, prev);
+      return prev;
     },
     /** personality.md. The AI has no tool that writes it. */
     readPersonality(): string {
@@ -333,8 +359,9 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       try { return read(file); } catch { return null; }
     },
     sources(): string[] { return entries.map(e => e.source); },
-    /** The best pages for the query, most specific first. */
-    search(query: string, limit = 3): KnowledgeChunk[] {
+    /** The best pages for the query, most specific first. When `minScore > 0`, weak matches below threshold are filtered out. */
+    search(query: string, limit = 3, minScore = 0): KnowledgeChunk[] {
+      if (limit <= 0) return [];
       let terms = [...new Set(queryTerms(query).map(stem))];
       // A category word ("shops in port sarim") picks the folder and is not a title word.
       const dirs = new Set(terms.flatMap(t => (Object.hasOwn(CATEGORY, t) ? CATEGORY[t]! : [])));
@@ -360,7 +387,9 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
         // Woodcutting page) counts more than one title word plus one body word ("axe" in
         // "bronze axe", sold by "Bob's Brilliant Axes"): that page has the table of all the axes.
         // An exact title ("bronze axe") still comes first.
-        scored.push({ e, score: hit * 10 + exact - (hit > 0 ? e.words.length : 0) + b * 4 + h * 15 + inDir });
+        const score = hit * 10 + exact - (hit > 0 ? e.words.length : 0) + b * 4 + h * 15 + inDir;
+        if (minScore > 0 && score < minScore) return;
+        scored.push({ e, score });
       });
       scored.sort((a, b) => b.score - a.score || a.e.source.localeCompare(b.e.source));
       const out: KnowledgeChunk[] = [];
@@ -581,15 +610,12 @@ export function searchKnowledge(
   maxChars = 1_500,
   opts: KnowledgeSearchOptions = {},
 ): string {
+  if (limit <= 0) return 'No match.';
   const terms = queryTerms(query);
   if (terms.length === 0) return 'Give some search words.';
   const chunks = isPack(knowledge) ? knowledge.learnings : knowledge;
   const wield = isPack(knowledge) ? knowledge.wield ?? {} : {};
   const stemmed = [...new Set(terms.map(stem))];
-  const wiki = (isPack(knowledge) ? knowledge.wiki.search(query, Math.min(3, limit)) : []).map(r => {
-    const withWield = attachWieldNote(r.source, r.text, wield);
-    return { ...r, text: selectWikiSections(withWield, stemmed, maxChars) };
-  });
   // A term counts as a whole word, or its plural: "ore" finds "ores" but not "before" or "store".
   // A term of 4 or more letters also counts at the start of a word: "walk" finds "walking".
   const counts = chunks.map(c => {
@@ -606,7 +632,6 @@ export function searchKnowledge(
   // A term in the file name ("walk" in walking.md, "sword" in weapons-sword.md) adds a fixed bonus,
   // as a page title does: many pages mention swords, but one page is about them.
   const minScore = opts.minScore ?? 0;
-  const learningSlots = wiki.length === 0 && opts.minScore ? limit : Math.max(limit - wiki.length, opts.minScore ? 1 : 2);
   const scored = chunks
     .map((c, i) => {
       const fileWords = textWords(basename(c.source, '.md'));
@@ -623,9 +648,16 @@ export function searchKnowledge(
       return { c, score: score * Math.max(0.5, 1 - 0.08 * (part - 1)) };
     })
     .filter(s => s.score > minScore)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, learningSlots);
-  const results = [...wiki, ...scored.map(s => ({ ...s.c, text: clipText(s.c.text, maxChars) }))];
+    .sort((a, b) => b.score - a.score);
+
+  const wikiMinScore = minScore > 0 ? Math.max(7, minScore * 2.8) : 0;
+  const wikiLimit = scored.length > 0 && limit >= 2 ? Math.min(3, limit - 1) : Math.min(3, limit);
+  const wiki = (isPack(knowledge) ? knowledge.wiki.search(query, wikiLimit, wikiMinScore) : []).map(r => {
+    const withWield = attachWieldNote(r.source, r.text, wield);
+    return { ...r, text: selectWikiSections(withWield, stemmed, maxChars) };
+  });
+  const learningSlots = Math.max(0, limit - wiki.length);
+  const results = [...wiki, ...scored.slice(0, learningSlots).map(s => ({ ...s.c, text: clipText(s.c.text, maxChars) }))].slice(0, limit);
   if (results.length === 0) return 'No match.';
   return results.map(r => `[${r.source}]\n${r.text}`).join('\n\n---\n\n');
 }

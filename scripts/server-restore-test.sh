@@ -12,6 +12,8 @@ set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"
 BUN="${BUN:-/usr/local/bin/bun}"
+AGE_BIN="${AGE:-age}"
+BACKUP_AGE_IDENTITY="${BACKUP_AGE_IDENTITY:-}"
 DB_REL=data/bot.sqlite
 
 die() { echo "rs-restore-test: $*" >&2; exit 1; }
@@ -24,21 +26,37 @@ archive="${1:-}"
 if [ -z "$archive" ]; then
   [ -d "$BACKUP_DIR" ] || die "$BACKUP_DIR does not exist"
   # The names sort by time, so the newest is last.
-  name="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'rs-discord-bot-*.tar.gz' -printf '%f\n' | sort | tail -n 1)"
+  name="$(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'rs-discord-bot-*.tar.gz' -o -name 'rs-discord-bot-*.tar.gz.age' \) -printf '%f\n' | sort | tail -n 1)"
   [ -n "$name" ] || die "no backup in $BACKUP_DIR"
   archive="$BACKUP_DIR/$name"
 fi
 [ -f "$archive" ] || die "$archive is not a file"
 say "archive $archive ($(stat -c %s "$archive") bytes)"
 
+umask 077
+tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")" && pwd -P)"
+dbtmp=""
+dec_archive=""
+trap 'rm -rf "$tmp" ${dbtmp:+"$dbtmp"} ${dec_archive:+"$dec_archive"}' EXIT
+
+tar_archive="$archive"
+if [[ "$archive" == *.age ]]; then
+  [ -n "$BACKUP_AGE_IDENTITY" ] || die "$archive is age-encrypted; set BACKUP_AGE_IDENTITY to decrypt it"
+  [ -r "$BACKUP_AGE_IDENTITY" ] || die "BACKUP_AGE_IDENTITY $BACKUP_AGE_IDENTITY is not readable"
+  command -v "$AGE_BIN" >/dev/null || die "$AGE_BIN is not installed"
+  dec_archive="$(mktemp "${TMPDIR:-/tmp}/rs-restore-dec.XXXXXX.tar.gz")"
+  "$AGE_BIN" -d -i "$BACKUP_AGE_IDENTITY" -o "$dec_archive" "$archive" || die "age decryption failed for $archive"
+  tar_archive="$dec_archive"
+fi
+
 # The archive holds secrets/, data/ and, in split mode, rs-gamelink-etc/; refuse absolute paths and "..".
 # Read the whole listing first. With pipefail, "tar | grep -q" can end with 141 (SIGPIPE) on a
 # match, and then the check passes.
-listing="$(tar -tzf "$archive")" || die "cannot list $archive"
+listing="$(tar -tzf "$tar_archive")" || die "cannot list $archive"
 if grep -qE '(^/|(^|/)\.\.(/|$))' <<<"$listing"; then
   die "the archive holds an absolute path or '..'; not extracted"
 fi
-verbose="$(tar -tvzf "$archive")" || die "cannot list $archive"
+verbose="$(tar -tvzf "$tar_archive")" || die "cannot list $archive"
 if grep -qE '^[lh]' <<<"$verbose"; then
   die "the archive holds a link; not extracted"
 fi
@@ -46,11 +64,7 @@ if [ -n "$verbose" ] && grep -qEv '^[-d]' <<<"$verbose"; then
   die "the archive holds a non-regular entry; not extracted"
 fi
 
-umask 077
-tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-test.XXXXXX")" && pwd -P)"
-dbtmp=""
-trap 'rm -rf "$tmp" ${dbtmp:+"$dbtmp"}' EXIT
-tar -xzf "$archive" -C "$tmp" --no-same-owner --no-same-permissions
+tar -xzf "$tar_archive" -C "$tmp" --no-same-owner --no-same-permissions
 
 fail=0
 if [ -d "$tmp/secrets" ]; then
@@ -70,6 +84,10 @@ fi
 db="$tmp/$DB_REL"
 if [ -f "$db" ] && [ ! -L "$db" ]; then
   say "$DB_REL: $(stat -c %s "$db") bytes"
+  if [ -e "${db}-wal" ]; then
+    say "FAILED ${DB_REL}-wal is present in the archive (inconsistent WAL backup)"
+    fail=1
+  fi
   if command -v sqlite3 >/dev/null; then
     check="$(sqlite3 -readonly "$db" 'PRAGMA integrity_check;' 2>&1 || true)"
     tables="$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type = 'table';" 2>&1 || true)"
@@ -82,6 +100,8 @@ console.log(q("SELECT count(*) FROM sqlite_master WHERE type = '"'"'table'"'"'")
     if [ "${EUID:-1}" -eq 0 ]; then
       dbtmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")" && pwd -P)"
       cp "$db" "$dbtmp/check.sqlite"
+      [ -f "${db}-wal" ] && cp "${db}-wal" "$dbtmp/check.sqlite-wal"
+      [ -f "${db}-shm" ] && cp "${db}-shm" "$dbtmp/check.sqlite-shm"
       printf '%s\n' "$js" > "$dbtmp/check.mjs"
       chown -R nobody:nogroup "$dbtmp" 2>/dev/null || chown -R nobody "$dbtmp"
       out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null ./check.mjs ./check.sqlite ) 2>&1 || true )"

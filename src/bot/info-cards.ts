@@ -252,7 +252,7 @@ export function statusCardData(s: InfoState, goal: string): StatusCard | null {
     .slice(0, 24)
     .map(k => ({
       name: k.name,
-      level: clampInt(k.level, 1, 126, 1),
+      level: clampInt(k.baseLevel, 1, 126, 1),
       xp: clampInt(k.experience, 0, 200_000_000, 0),
     }));
   const items = s.inventory

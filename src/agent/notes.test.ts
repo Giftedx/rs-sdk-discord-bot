@@ -117,6 +117,28 @@ describe('wiki knowledge', () => {
     expect(searchKnowledge(pack, 'best slash weapon')).toContain('- Attack 40 to 59: Rune 2h sword (+69 slash, +70 strength, speed 7; needs Attack 40).');
     // The wield check from the server code is at the top of the item page.
     expect(searchKnowledge(pack, 'rune axe')).toContain('[wiki/items/rune-axe.md]\n# Rune axe\n\n> Server code: to wield or wear this item needs Attack 40.');
+
+    // A-03: WikiIndex.search minScore filters weak noise while keeping valid queries ("lobster", "varrock"),
+    // and searchKnowledge strictly caps combined results to `limit`.
+    const lobsterHits = pack.wiki.search('lobster', 5, 7);
+    expect(lobsterHits.length).toBeGreaterThan(0);
+    expect(lobsterHits[0]!.source).toBe('wiki/items/lobster.md');
+    const varrockHits = pack.wiki.search('varrock', 5, 7);
+    expect(varrockHits.some(h => h.source.includes('varrock'))).toBe(true);
+    // Body-only weak hits (score 4) are filtered when minScore = 7.
+    expect(varrockHits.some(h => h.source === 'wiki/items/adamant-dagger.md')).toBe(false);
+    // Strict limit cap on KnowledgePack (never returns 4 chunks on limit = 3).
+    const capped = searchKnowledge(pack, 'bronze axe', 3, 1_500);
+    const chunkHeaders = capped.match(/^\[[^\]]+\]$/gm) ?? [];
+    expect(chunkHeaders.length).toBeLessThanOrEqual(3);
+    const cappedWithMin = searchKnowledge(pack, 'which axe can I use', 3, 1_500, { minScore: 2.5 });
+    const minHeaders = cappedWithMin.match(/^\[[^\]]+\]$/gm) ?? [];
+    expect(minHeaders.length).toBeLessThanOrEqual(3);
+
+    // A-09: server-verified knowledge pages are searchable.
+    expect(searchKnowledge(pack, 'runecrafting air altar talisman')).toContain('[knowledge/runecrafting.md]');
+    expect(searchKnowledge(pack, 'dark wizards dangerous zones')).toContain('[knowledge/dangerous-zones.md]');
+    expect(searchKnowledge(pack, 'free to play quests quest points')).toContain('[knowledge/quests-f2p.md]');
   });
 
   test('learnings: whole words, rare words count more, repeats add less, the file name counts', () => {

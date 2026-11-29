@@ -36,6 +36,8 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"
 KEEP="${KEEP:-14}"
+BACKUP_AGE_RECIPIENT="${BACKUP_AGE_RECIPIENT:-}"
+AGE_BIN="${AGE:-age}"
 
 log() { echo "rs-backup: $*"; }
 die() { echo "rs-backup: $*" >&2; exit 1; }
@@ -43,6 +45,10 @@ die() { echo "rs-backup: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
 [[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || die "KEEP must be a positive number"
 [ -d "$APP_DIR" ] || die "$APP_DIR does not exist"
+APP_DIR="$(cd "$APP_DIR" && pwd -P)"
+if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
+  command -v "$AGE_BIN" >/dev/null || die "BACKUP_AGE_RECIPIENT is set, but $AGE_BIN is not installed"
+fi
 
 umask 077
 mkdir -p "$BACKUP_DIR"
@@ -50,19 +56,30 @@ chmod 700 "$BACKUP_DIR"
 exec 9>"$BACKUP_DIR/.lock"
 flock -n 9 || die "another backup is already running"
 
-name="rs-discord-bot-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
-tmp="$BACKUP_DIR/.$name.part"
+tar_name="rs-discord-bot-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
+  name="$tar_name.age"
+  tar_tmp="$BACKUP_DIR/.$tar_name.part"
+  tmp="$BACKUP_DIR/.$name.part"
+else
+  name="$tar_name"
+  tar_tmp="$BACKUP_DIR/.$name.part"
+  tmp="$tar_tmp"
+fi
 stage="$(mktemp -d "$BACKUP_DIR/.stage.XXXXXX")"
 # A failed tar (a full disk) must not leave its part file. After the mv, $tmp no longer exists.
 work=""
-trap 'rm -rf "$stage" "$tmp" ${work:+"$work"}' EXIT
+trap 'rm -rf "$stage" "$tmp" "$tar_tmp" ${work:+"$work"}' EXIT
 # Part files and stages of an earlier run that was killed.
-find "$BACKUP_DIR" -maxdepth 1 \( -name '.rs-discord-bot-*.tar.gz.part' -o -name '.stage.*' \) ! -path "$stage" -exec rm -rf {} +
+find "$BACKUP_DIR" -maxdepth 1 \( -name '.rs-discord-bot-*.tar.gz.part' -o -name '.rs-discord-bot-*.tar.gz.age.part' -o -name '.stage.*' \) ! -path "$stage" -exec rm -rf {} +
 
 parts=()
 for part in secrets data; do
   if [ -d "$APP_DIR/$part" ] && [ ! -L "$APP_DIR/$part" ]; then
     cp -R --no-dereference --preserve=mode,timestamps "$APP_DIR/$part" "$stage/$part"
+    if [ "$part" = data ]; then
+      find "$stage/$part" -mindepth 1 -maxdepth 2 -name jobs -exec rm -rf -- {} +
+    fi
     if [ -n "$(find "$stage/$part" ! -type f ! -type d -print -quit)" ]; then
       find "$stage/$part" ! -type f ! -type d -delete
       log "warning: skipped non-regular entries in $part/"
@@ -112,45 +129,56 @@ if [ -d "$stage/data" ]; then
     db="$APP_DIR/$rel"
     i=$((i + 1))
     out="$work/$i.db"
-    # One file that is not a database, or a locked one, must not stop the whole backup. On a
-    # failure the plain copy of cp -R above stays, with its -wal and -shm files.
+    # Consistent backup is mandatory for bot.sqlite; other non-primary files warn on failure.
+    backup_ok=1
     if command -v "$SQLITE3_BIN" >/dev/null; then
       how="sqlite3 .backup"
       bs="\\"
       dq='"'
       out_arg=${out//"$bs"/"$bs$bs"}
       out_arg=${out_arg//"$dq"/"$bs$dq"}
-      as_owner "$SQLITE3_BIN" -cmd '.timeout 5000' "$db" ".backup \"$out_arg\"" || true
+      as_owner "$SQLITE3_BIN" -cmd '.timeout 5000' "$db" ".backup \"$out_arg\"" || backup_ok=0
     elif [ -x "$BUN_BIN" ]; then
       # VACUUM INTO writes one consistent copy, also while the bot writes the database.
       how="VACUUM INTO (bun:sqlite)"
       ( cd "$work" && as_owner env DB_SRC="$db" DB_DST="$out" "$BUN_BIN" --no-env-file --config=/dev/null -e \
-        'const { Database } = require("bun:sqlite"); const d = new Database(process.env.DB_SRC, { readonly: true }); d.exec("PRAGMA busy_timeout = 5000;"); d.run("VACUUM INTO ?", [process.env.DB_DST]); d.close();' ) || true
+        'const { Database } = require("bun:sqlite"); const d = new Database(process.env.DB_SRC, { readonly: true }); d.exec("PRAGMA busy_timeout = 5000;"); d.run("VACUUM INTO ?", [process.env.DB_DST]); d.close();' ) || backup_ok=0
     else
+      if [ "${rel##*/}" = bot.sqlite ]; then
+        die "cannot back up $rel consistently: neither sqlite3 nor $BUN_BIN is available"
+      fi
       log "warning: sqlite3 is not installed; $rel is a plain copy and can be inconsistent"
       continue
     fi
     rm -rf "$stage/$rel.consistent"
-    if [ -f "$out" ] && [ ! -L "$out" ] && as_owner cat -- "$out" > "$stage/$rel.consistent" && [ -s "$stage/$rel.consistent" ]; then
+    if [ "$backup_ok" -eq 1 ] && [ -f "$out" ] && [ ! -L "$out" ] && as_owner cat -- "$out" > "$stage/$rel.consistent" && [ -s "$stage/$rel.consistent" ]; then
       mv -f "$stage/$rel.consistent" "$stage/$rel"
       rm -rf "$stage/$rel-wal" "$stage/$rel-shm" "$stage/$rel-journal"
       log "database $rel: $how"
     else
       rm -rf "$stage/$rel.consistent"
+      as_owner rm -f -- "$out"
+      if [ "${rel##*/}" = bot.sqlite ]; then
+        die "$how of $rel failed; refusing inconsistent plain copy"
+      fi
       log "warning: $how of $rel failed; $rel is a plain copy and can be inconsistent"
     fi
     as_owner rm -f -- "$out"
   done < <(find "$stage/data" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
 fi
 
-tar -czf "$tmp" -C "$stage" "${parts[@]}"
-tar -tzf "$tmp" >/dev/null || die "archive verification failed for $tmp"
+tar -czf "$tar_tmp" -C "$stage" "${parts[@]}"
+tar -tzf "$tar_tmp" >/dev/null || die "archive verification failed for $tar_tmp"
+if [ -n "$BACKUP_AGE_RECIPIENT" ]; then
+  "$AGE_BIN" -r "$BACKUP_AGE_RECIPIENT" -o "$tmp" "$tar_tmp" || die "age encryption failed"
+  rm -f "$tar_tmp"
+fi
 chmod 600 "$tmp"
 mv "$tmp" "$BACKUP_DIR/$name"
 log "wrote $BACKUP_DIR/$name ($(stat -c %s "$BACKUP_DIR/$name") bytes)"
 
 # The names sort by time, so the oldest are first.
-mapfile -t all < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'rs-discord-bot-*.tar.gz' -printf '%f\n' | sort)
+mapfile -t all < <(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'rs-discord-bot-*.tar.gz' -o -name 'rs-discord-bot-*.tar.gz.age' \) -printf '%f\n' | sort)
 excess=$(( ${#all[@]} - KEEP ))
 for (( i = 0; i < excess; i++ )); do
   rm -f "$BACKUP_DIR/${all[$i]}"

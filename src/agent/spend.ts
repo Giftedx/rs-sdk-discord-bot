@@ -17,7 +17,7 @@ const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
   'claude-haiku-4-5': { in: 1, out: 5, cacheRead: 0.1 },
 };
 // A model that is not in the table counts at the highest price, so the cap still holds.
-const FALLBACK = { in: 8, out: 40, cacheRead: 0.8 };
+const FALLBACK = { in: 15, out: 75, cacheRead: 1.5 };
 
 export interface UsageLike {
   input_tokens: number;
@@ -42,15 +42,21 @@ export function priceForModel(model: string): { in: number; out: number; cacheRe
 const safeTokens = (n: number | null | undefined): number =>
   typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
 
+/** Breaks down 5m and 1h ephemeral cache creation tokens consistently with billing rules. */
+export function cacheCreationTokens(u: UsageLike): { c5m: number; c1h: number } {
+  const c1h = safeTokens(u.cache_creation?.ephemeral_1h_input_tokens);
+  const c5mExplicit = safeTokens(u.cache_creation?.ephemeral_5m_input_tokens);
+  const cTotal = safeTokens(u.cache_creation_input_tokens);
+  const c5m = u.cache_creation ? Math.max(c5mExplicit, cTotal - c1h) : cTotal;
+  return { c5m, c1h };
+}
+
 export function costUsd(model: string, u: UsageLike): number {
   const p = priceForModel(model);
   const input = safeTokens(u.input_tokens);
   const output = safeTokens(u.output_tokens);
   const cacheRead = safeTokens(u.cache_read_input_tokens);
-  const c1h = safeTokens(u.cache_creation?.ephemeral_1h_input_tokens);
-  const c5mExplicit = safeTokens(u.cache_creation?.ephemeral_5m_input_tokens);
-  const cTotal = safeTokens(u.cache_creation_input_tokens);
-  const c5m = u.cache_creation ? Math.max(c5mExplicit, cTotal - c1h) : cTotal;
+  const { c5m, c1h } = cacheCreationTokens(u);
   return (
     input * p.in
     + output * p.out

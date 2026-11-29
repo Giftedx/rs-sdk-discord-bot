@@ -48,6 +48,16 @@ export interface TimerRow {
   createdAt: number;
 }
 
+export interface ScriptStatRow {
+  guild: string;
+  name: string;
+  runs: number;
+  successes: number;
+  totalMs: number;
+  totalXp: number;
+  lastRunAt: number | null;
+}
+
 // Each entry moves the schema one version up. Never edit an entry that has shipped; add one.
 const MIGRATIONS: string[] = [
   `CREATE TABLE instructions (
@@ -133,7 +143,28 @@ const MIGRATIONS: string[] = [
      guild TEXT PRIMARY KEY,
      paused INTEGER NOT NULL DEFAULT 0
    );`,
+  // Persisted guild goal text, persisted queue votes (pruned with old instructions), and script run stats.
+  `ALTER TABLE guild_state ADD COLUMN goal TEXT;
+   CREATE TABLE queue_votes (
+     instruction_id INTEGER NOT NULL,
+     user_id TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (instruction_id, user_id)
+   );
+   CREATE TABLE script_stats (
+     guild TEXT NOT NULL,
+     name TEXT NOT NULL,
+     runs INTEGER NOT NULL DEFAULT 0,
+     successes INTEGER NOT NULL DEFAULT 0,
+     total_ms INTEGER NOT NULL DEFAULT 0,
+     total_xp INTEGER NOT NULL DEFAULT 0,
+     last_run_at INTEGER,
+     PRIMARY KEY (guild, name)
+   );`,
 ];
+
+const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 ELSE 1 END";
+const wakePriority = (wake: string): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : 1);
 
 const MAX_RESTARTS = 3;
 
@@ -163,10 +194,11 @@ const parseJson = (s: unknown): unknown => {
 
 export function openDb(path: string, now: () => number = Date.now) {
   const db = new Database(path, { create: true, strict: true });
+  db.exec('PRAGMA busy_timeout = 5000;');
   if (userVersion(db) === 0) {
     try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
   }
-  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
   migrate(db);
 
   return {
@@ -175,9 +207,9 @@ export function openDb(path: string, now: () => number = Date.now) {
     close(): void { db.close(); },
     /** Periodic SQLite maintenance after hourly pruning. */
     maintenance(): void {
-      db.exec('PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;');
       const mode = (db.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number } | null)?.auto_vacuum;
-      if (mode === 2) db.exec('PRAGMA incremental_vacuum(64);');
+      if (mode === 2) db.exec('PRAGMA incremental_vacuum(512);');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
     },
 
     // Queue.
@@ -200,7 +232,7 @@ export function openDb(path: string, now: () => number = Date.now) {
       return r ? toInstruction(r) : null;
     },
     nextWaiting(guild: string): InstructionRow | null {
-      const r = db.query('SELECT * FROM instructions WHERE guild = ? AND status = \'waiting\' ORDER BY (wake = \'instruction\'), COALESCE(rank, id), id LIMIT 1').get(guild) as Raw | null;
+      const r = db.query(`SELECT * FROM instructions WHERE guild = ? AND status = 'waiting' ORDER BY ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id LIMIT 1`).get(guild) as Raw | null;
       return r ? toInstruction(r) : null;
     },
     runningInstruction(guild: string): InstructionRow | null {
@@ -208,7 +240,7 @@ export function openDb(path: string, now: () => number = Date.now) {
       return r ? toInstruction(r) : null;
     },
     listQueue(guild: string): InstructionRow[] {
-      return (db.query('SELECT * FROM instructions WHERE guild = ? AND status IN (\'waiting\',\'running\') ORDER BY status = \'waiting\', (wake = \'instruction\'), COALESCE(rank, id), id').all(guild) as Raw[]).map(toInstruction);
+      return (db.query(`SELECT * FROM instructions WHERE guild = ? AND status IN ('waiting','running') ORDER BY status = 'waiting', ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id`).all(guild) as Raw[]).map(toInstruction);
     },
     /** Links a waiting row to the Discord message that asked for it. */
     setMessageId(id: number, messageId: string): void {
@@ -219,18 +251,18 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' AND message_id = ?').get(guild, messageId) as { id: number } | null;
       return r?.id ?? null;
     },
-    /** The ids of the waiting rows, first to run first (non-instruction wakes pinned first). */
+    /** The ids of the waiting rows, first to run first (urgent triggers first, then wakes, then instructions). */
     waitingOrder(guild: string): number[] {
-      return (db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' ORDER BY (wake = \'instruction\'), COALESCE(rank, id), id').all(guild) as { id: number }[]).map(r => r.id);
+      return (db.query(`SELECT id FROM instructions WHERE guild = ? AND status = 'waiting' ORDER BY ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id`).all(guild) as { id: number }[]).map(r => r.id);
     },
-    /** Stores a new order of waiting rows, pinning non-instruction wakes ahead of votable instructions. */
+    /** Stores a new order of waiting rows, keeping wake priority tiers ahead of votable instructions. */
     setWaitingOrder(guild: string, ids: number[]): void {
       db.transaction(() => {
         const rows = ids.map(id => db.query('SELECT id, COALESCE(rank, id) AS k, wake FROM instructions WHERE id = ? AND guild = ? AND status = \'waiting\'').get(id, guild) as { id: number; k: number; wake: string } | null);
         if (rows.some(r => r === null)) return;
         const present = rows as { id: number; k: number; wake: string }[];
         const sorted = present.map(r => r.k).sort((a, b) => a - b);
-        const ordered = [...present.filter(r => r.wake !== 'instruction'), ...present.filter(r => r.wake === 'instruction')];
+        const ordered = [...present].sort((a, b) => wakePriority(a.wake) - wakePriority(b.wake));
         ordered.forEach((r, i) => db.query('UPDATE instructions SET rank = ? WHERE id = ?').run(sorted[i]!, r.id));
       })();
     },
@@ -251,6 +283,51 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     setPaused(guild: string, paused: boolean): void {
       db.query('INSERT INTO guild_state (guild, paused) VALUES (?, ?) ON CONFLICT (guild) DO UPDATE SET paused = excluded.paused').run(guild, paused ? 1 : 0);
+    },
+    getGoal(guild: string): string | null {
+      const r = db.query('SELECT goal FROM guild_state WHERE guild = ?').get(guild) as { goal: string | null } | null;
+      return r?.goal ?? null;
+    },
+    setGoal(guild: string, goal: string | null): void {
+      db.query('INSERT INTO guild_state (guild, paused, goal) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET goal = excluded.goal').run(guild, goal);
+    },
+    addQueueVote(instructionId: number, userId: string): boolean {
+      return db.query('INSERT OR IGNORE INTO queue_votes (instruction_id, user_id, created_at) VALUES (?, ?, ?)').run(instructionId, userId, now()).changes === 1;
+    },
+    removeQueueVote(instructionId: number, userId: string): boolean {
+      return db.query('DELETE FROM queue_votes WHERE instruction_id = ? AND user_id = ?').run(instructionId, userId).changes === 1;
+    },
+    getQueueVotes(instructionId: number): string[] {
+      return (db.query('SELECT user_id FROM queue_votes WHERE instruction_id = ? ORDER BY created_at, user_id').all(instructionId) as { user_id: string }[]).map(r => r.user_id);
+    },
+    countQueueVotes(instructionId: number): number {
+      return (db.query('SELECT COUNT(*) AS n FROM queue_votes WHERE instruction_id = ?').get(instructionId) as { n: number }).n;
+    },
+    recordScriptRun(guild: string, name: string, opts: { ok: boolean; durationMs: number; xpGained?: number; at?: number }): void {
+      const ms = Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? Math.round(opts.durationMs) : 0;
+      const xp = typeof opts.xpGained === 'number' && Number.isFinite(opts.xpGained) && opts.xpGained > 0 ? Math.round(opts.xpGained) : 0;
+      const at = opts.at ?? now();
+      db.query(`
+        INSERT INTO script_stats (guild, name, runs, successes, total_ms, total_xp, last_run_at)
+        VALUES (?, ?, 1, ?, ?, ?, ?)
+        ON CONFLICT (guild, name) DO UPDATE SET
+          runs = script_stats.runs + 1,
+          successes = script_stats.successes + excluded.successes,
+          total_ms = script_stats.total_ms + excluded.total_ms,
+          total_xp = script_stats.total_xp + excluded.total_xp,
+          last_run_at = excluded.last_run_at
+      `).run(guild, name, opts.ok ? 1 : 0, ms, xp, at);
+    },
+    listScriptStats(guild: string): ScriptStatRow[] {
+      return (db.query('SELECT * FROM script_stats WHERE guild = ? ORDER BY runs DESC, name ASC').all(guild) as Raw[]).map(r => ({
+        guild: r.guild as string,
+        name: r.name as string,
+        runs: r.runs as number,
+        successes: r.successes as number,
+        totalMs: r.total_ms as number,
+        totalXp: r.total_xp as number,
+        lastRunAt: (r.last_run_at as number | null) ?? null,
+      }));
     },
     /** Returns false when the row is not waiting, so two callers cannot start one instruction. */
     startInstruction(id: number): boolean {
@@ -347,20 +424,24 @@ export function openDb(path: string, now: () => number = Date.now) {
       return db.query('DELETE FROM events WHERE time < ?').run(before).changes;
     },
     pruneOldInstructions(before: number): number {
-      return db.query(`
-        DELETE FROM instructions
-        WHERE status IN ('done', 'stopped')
-          AND COALESCE(ended_at, created_at) < ?
-          AND (
-            wake != 'review'
-            OR id != COALESCE((
-              SELECT i2.id FROM instructions i2
-              WHERE i2.guild = instructions.guild AND i2.wake = 'review'
-              ORDER BY i2.created_at DESC, i2.id DESC
-              LIMIT 1
-            ), -1)
-          )
-      `).run(before).changes;
+      return db.transaction(() => {
+        const deleted = db.query(`
+          DELETE FROM instructions
+          WHERE status IN ('done', 'stopped')
+            AND COALESCE(ended_at, created_at) < ?
+            AND (
+              wake != 'review'
+              OR id != COALESCE((
+                SELECT i2.id FROM instructions i2
+                WHERE i2.guild = instructions.guild AND i2.wake = 'review'
+                ORDER BY i2.created_at DESC, i2.id DESC
+                LIMIT 1
+              ), -1)
+            )
+        `).run(before).changes;
+        db.query('DELETE FROM queue_votes WHERE instruction_id NOT IN (SELECT id FROM instructions)').run();
+        return deleted;
+      })();
     },
     pruneOldSpend(before: number): number {
       return db.query('DELETE FROM spend WHERE time < ?').run(before).changes;

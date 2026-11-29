@@ -234,17 +234,21 @@ describe('shop, prayer, nearby and trade cards', () => {
     expect(() => validateCardData('trade', tradeData(trade, 0))).not.toThrow();
   });
 
-  test('statusCardData builds valid status card data or returns null when uninitialized', () => {
+  test('statusCardData builds valid status card data, uses baseLevel on drained skills, or returns null when uninitialized', () => {
     expect(statusCardData(state({ player: null }), 'chop')).toBeNull();
     const s = statusCardData({
       player: { combatLevel: 21, hp: 9, maxHp: 12 },
-      skills: [{ name: 'Attack', level: 5, baseLevel: 5, experience: 388 }, { name: 'Stat18', level: 1, baseLevel: 1, experience: 0 }],
+      skills: [
+        { name: 'Attack', level: 5, baseLevel: 5, experience: 388 },
+        { name: 'Prayer', level: 1, baseLevel: 50, experience: 101_333 },
+        { name: 'Stat18', level: 1, baseLevel: 1, experience: 0 },
+      ],
       inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
       equipment: [],
     }, 'Chop oaks');
     expect(s).toEqual({
       hp: 9, maxHp: 12, goal: 'Chop oaks',
-      skills: [{ name: 'Attack', level: 5, xp: 388 }],
+      skills: [{ name: 'Attack', level: 5, xp: 388 }, { name: 'Prayer', level: 50, xp: 101_333 }],
       items: [{ id: 1351, name: 'Bronze axe', count: 1 }],
     });
     expect(() => validateCardData('status', s)).not.toThrow();

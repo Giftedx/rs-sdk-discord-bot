@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { connect as netConnect } from 'node:net';
 import { startFakeGateway, type FakeGateway } from '../testing/fake-gateway';
 import { createActionPolicy } from './policy';
-import { BOX_BUFFER_LIMIT_BYTES, MAX_BOX_CONNECTIONS, MAX_IN_FLIGHT, MAX_UNAUTHED_CONNECTIONS, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
+import { BOX_BUFFER_LIMIT_BYTES, MAX_BOX_CONNECTIONS, MAX_IN_FLIGHT, MAX_UNAUTHED_CONNECTIONS, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, extractRawSdkState, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
 
 const UPSTREAM_CONNECT = { type: 'sdk_connect', username: 'abc123', password: 'real-pw', mode: 'control', clientId: 'gamelink-proxy' };
 
@@ -843,4 +843,106 @@ test('ws.onerror captures redacted diagnostics into lastError', async () => {
   cleanups.push(() => proxy.stop());
   await waitFor(() => proxy.status().lastError !== null);
   expect(proxy.status().lastError).not.toContain('real-pw');
+});
+
+test('sdk_error "Bot disconnected" and subsequent sdk_connected while ready clear inFlight and notifyIdle', async () => {
+  const { gw, proxy } = await setup();
+  const box = await connectBox(proxy.port);
+  proxy.setJobActive(true);
+
+  box.ws.send(JSON.stringify(action('walkTo', 'd1')));
+  await waitFor(() => proxy.actionsInFlight() === 1);
+  const idle1 = proxy.waitIdle(2_000);
+  gw.send({ type: 'sdk_error', error: 'Bot disconnected' });
+  expect(await idle1).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+
+  box.ws.send(JSON.stringify(action('walkTo', 'd2')));
+  await waitFor(() => proxy.actionsInFlight() === 1);
+  const idle2 = proxy.waitIdle(2_000);
+  gw.send({ type: 'sdk_connected', success: true, mode: 'control', otherControllers: 0, maxMessageLength: 80 });
+  expect(await idle2).toBe(true);
+  expect(proxy.actionsInFlight()).toBe(0);
+});
+
+test('extractRawSdkState and onRawState preserve raw JSON state slice without full parse', async () => {
+  expect(extractRawSdkState('{"type":"sdk_state","state":{"hp":10,"tags":["a","{b}"]}}')).toBe('{"hp":10,"tags":["a","{b}"]}');
+  expect(extractRawSdkState(' { "state" : [1, 2] , "type" : "sdk_state" } ')).toBe('[1, 2]');
+  expect(extractRawSdkState('{"type":"sdk_info","text":"sdk_state","state":{"x":1}}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":{"x":1}} trailing')).toBeNull();
+
+  const gw = await startFakeGateway();
+  cleanups.push(() => gw.stop());
+  const rawTaps: Array<{ json: string; at: number }> = [];
+  const proxy = await startProxy({
+    upstreamUrl: gw.url,
+    directUpstreamUrl: null,
+    account: 'abc123',
+    password: 'real-pw',
+    bootToken: 'tok',
+    listenPort: 0,
+    policy: createActionPolicy(),
+    onRawState: (json, at) => rawTaps.push({ json, at }),
+  });
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => proxy.upstreamConnected());
+
+  const box = await connectBox(proxy.port);
+  gw.send({ type: 'sdk_state', state: { tick: 42, nested: { ok: true } } });
+  await waitFor(() => rawTaps.length === 1 && box.msgs.length > 1);
+  expect(rawTaps[0]!.json).toBe('{"tick":42,"nested":{"ok":true}}');
+  expect(box.msgs[1]).toEqual({ type: 'sdk_state', state: { tick: 42, nested: { ok: true } } });
+});
+
+test('tracks authFailures and policyDenials and emits rate-limited redacted audit logs', async () => {
+  let nowMs = 1_000;
+  const logs: string[] = [];
+  const gw = await startFakeGateway();
+  cleanups.push(() => gw.stop());
+  const proxy = await startProxy({
+    upstreamUrl: gw.url,
+    directUpstreamUrl: null,
+    account: 'abc123',
+    password: 'real-pw',
+    bootToken: 'secret-boot-tok',
+    listenPort: 0,
+    policy: createActionPolicy(),
+    now: () => nowMs,
+    auditLogCooldownMs: 5_000,
+    log: line => logs.push(line),
+  });
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => proxy.upstreamConnected());
+
+  // Two rapid auth failures: counter = 2, only 1 audit log within cooldown.
+  for (let i = 0; i < 2; i++) {
+    const bad = await connectBox(proxy.port, 'wrong-secret-attempt');
+    await bad.closed;
+  }
+  const box = await connectBox(proxy.port, 'secret-boot-tok');
+  // Policy denials without job and with blocked chat command.
+  box.ws.send(JSON.stringify(action('walkTo', 'p1')));
+  box.ws.send(JSON.stringify(action('walkTo', 'p2')));
+  await waitFor(() => (proxy.auditStats?.().policyDenials.no_job ?? 0) === 2);
+  proxy.setJobActive(true);
+  box.ws.send(JSON.stringify({ type: 'sdk_action', username: 'abc123', actionId: 'p3', action: { type: 'say', message: '::secretchatpayload' } }));
+  await waitFor(() => (proxy.auditStats?.().policyDenials.client_command ?? 0) === 1);
+
+  nowMs += 6_000;
+  proxy.setJobActive(false);
+  box.ws.send(JSON.stringify(action('walkTo', 'p4')));
+  await waitFor(() => (proxy.auditStats?.().policyDenials.no_job ?? 0) === 3);
+
+  expect(proxy.auditStats?.()).toEqual({
+    authFailures: 2,
+    policyDenials: { no_job: 3, client_command: 1 },
+  });
+  const auditLines = logs.filter(l => l.includes('audit:'));
+  expect(auditLines.filter(l => l.includes('box auth failed'))).toHaveLength(1);
+  expect(auditLines.some(l => l.includes('reason=no_job') && l.includes('suppressed=1'))).toBe(true);
+  for (const l of logs) {
+    expect(l).not.toContain('secret-boot-tok');
+    expect(l).not.toContain('wrong-secret-attempt');
+    expect(l).not.toContain('::secretchatpayload');
+  }
 });

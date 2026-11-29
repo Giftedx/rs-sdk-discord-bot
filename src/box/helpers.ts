@@ -19,12 +19,89 @@ export interface HelperSdk {
 
 export type WalkRouteResult = 'ok' | 'combat' | 'dead' | 'failed' | 'deadline';
 
+export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
+  lumbridge: { x: 3222, z: 3218 },
+  'lumbridge trees': { x: 3195, z: 3220 },
+  'lumbridge cows': { x: 3253, z: 3290 },
+  'lumbridge chickens': { x: 3237, z: 3295 },
+  'lumbridge goblins': { x: 3252, z: 3230 },
+  'lumbridge range': { x: 3230, z: 3196 },
+  'lumbridge general store': { x: 3212, z: 3247 },
+  'lumbridge furnace': { x: 3226, z: 3254 },
+  'bobs axes': { x: 3230, z: 3203 },
+  'draynor bank': { x: 3092, z: 3243 },
+  'draynor fishing': { x: 3087, z: 3230 },
+  gerrants: { x: 3014, z: 3224 },
+  'varrock west bank': { x: 3185, z: 3436 },
+  'varrock east bank': { x: 3253, z: 3420 },
+  'varrock anvil': { x: 3188, z: 3426 },
+  'varrock se mine': { x: 3285, z: 3365 },
+  'se varrock mine': { x: 3285, z: 3365 },
+  'varrock oaks': { x: 3190, z: 3458 },
+  'falador west bank': { x: 2946, z: 3368 },
+  'falador east bank': { x: 3013, z: 3355 },
+  'edgeville bank': { x: 3094, z: 3491 },
+  'barbarian village fishing': { x: 3110, z: 3434 },
+  'al kharid toll gate': { x: 3268, z: 3228 },
+};
+
 /** True when the player exists, is alive, and (if provided) still has the expected lifeId. */
 export function isAlive(sdk: Pick<HelperSdk, 'getState'>, startLifeId?: number): boolean {
   const p = sdk.getState()?.player;
   if (!p || p.isDead) return false;
   if (startLifeId !== undefined && p.lifeId !== startLifeId) return false;
   return true;
+}
+
+/**
+ * Returns safe waypoints between `from` and `to` that route around known F2P aggressive
+ * NPC hazard zones (Draynor Dark Wizards / jail guards, Varrock South Gate Dark Wizards).
+ */
+export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[] {
+  if (Math.hypot(to.x - from.x, to.z - from.z) <= 20) return [to];
+
+  // Lumbridge / East -> Draynor / Port Sarim (stay north z >= 3250 to avoid Dark Wizards & jail guards)
+  if (from.x > 3150 && from.z < 3280 && to.x <= 3150 && to.z < 3280) {
+    return [{ x: 3230, z: 3270 }, { x: 3150, z: 3250 }, to];
+  }
+  // Draynor / Port Sarim -> Lumbridge / East
+  if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3280) {
+    return [{ x: 3150, z: 3250 }, { x: 3230, z: 3270 }, to];
+  }
+
+  // South (Lumbridge / Draynor) -> Varrock / Edgeville (avoid Varrock South Gate Dark Wizards at ~3225, 3368)
+  if (from.z < 3320 && to.z >= 3350) {
+    if (to.x >= 3265) {
+      return from.x <= 3150
+        ? [{ x: 3150, z: 3250 }, { x: 3250, z: 3270 }, { x: 3275, z: 3325 }, to]
+        : [{ x: 3250, z: 3270 }, { x: 3275, z: 3325 }, to];
+    }
+    return from.x > 3155
+      ? [{ x: 3230, z: 3270 }, { x: 3150, z: 3270 }, { x: 3120, z: 3360 }, { x: 3175, z: 3415 }, to]
+      : [{ x: 3150, z: 3270 }, { x: 3120, z: 3360 }, { x: 3175, z: 3415 }, to];
+  }
+
+  // Varrock / Edgeville -> South (Lumbridge / Draynor)
+  if (from.z >= 3350 && to.z < 3320) {
+    if (from.x >= 3265) {
+      return to.x <= 3150
+        ? [{ x: 3275, z: 3325 }, { x: 3250, z: 3270 }, { x: 3150, z: 3250 }, to]
+        : [{ x: 3275, z: 3325 }, { x: 3250, z: 3270 }, to];
+    }
+    return to.x > 3155
+      ? [{ x: 3175, z: 3415 }, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, { x: 3230, z: 3270 }, to]
+      : [{ x: 3175, z: 3415 }, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, to];
+  }
+
+  // SE Varrock mine <-> Varrock West (stay north of z=3380 inside east/center Varrock)
+  if (from.x >= 3265 && from.z >= 3350 && from.z < 3390 && to.x <= 3210 && to.z >= 3410) {
+    return [{ x: 3270, z: 3380 }, { x: 3250, z: 3395 }, { x: 3230, z: 3410 }, { x: 3210, z: 3425 }, to];
+  }
+  if (from.x <= 3210 && from.z >= 3410 && to.x >= 3265 && to.z >= 3350 && to.z < 3390) {
+    return [{ x: 3210, z: 3425 }, { x: 3230, z: 3410 }, { x: 3250, z: 3395 }, { x: 3270, z: 3380 }, to];
+  }
+
+  return [to];
 }
 
 /** Walks a sequence of waypoints, checking deadline, death, and optional combat interruption. */
@@ -36,6 +113,8 @@ export async function walkRoute(
     deadline?: number;
     startLifeId?: number;
     stopOnCombat?: boolean;
+    tolerance?: number;
+    timeout?: number;
     log?: (line: string) => void;
   } = {},
 ): Promise<WalkRouteResult> {
@@ -43,7 +122,9 @@ export async function walkRoute(
   for (const pt of points) {
     if (opts.deadline !== undefined && Date.now() >= opts.deadline) return 'deadline';
     if (!isAlive(sdk, opts.startLifeId)) return 'dead';
-    const w = await bot.walkTo(pt.x, pt.z);
+    const w = opts.tolerance !== undefined || opts.timeout !== undefined
+      ? await bot.walkTo(pt.x, pt.z, opts.tolerance, opts.timeout !== undefined ? { timeout: opts.timeout } : undefined)
+      : await bot.walkTo(pt.x, pt.z);
     if (opts.stopOnCombat && sdk.getState()?.player?.combat?.inCombat) return 'combat';
     if (!isAlive(sdk, opts.startLifeId)) return 'dead';
     if (!w.success) {
@@ -52,6 +133,33 @@ export async function walkRoute(
     }
   }
   return 'ok';
+}
+
+/** Walks from the player's current position to a named destination or coordinate via safe waypoints. */
+export async function safeWalkTo(
+  bot: Pick<HelperBot, 'walkTo'>,
+  sdk: Pick<HelperSdk, 'getState'>,
+  dest: string | HelperPoint,
+  opts: {
+    deadline?: number;
+    startLifeId?: number;
+    stopOnCombat?: boolean;
+    tolerance?: number;
+    timeout?: number;
+    log?: (line: string) => void;
+  } = {},
+): Promise<WalkRouteResult> {
+  const target = typeof dest === 'string' ? SAFE_DESTINATIONS[dest.trim().toLowerCase()] : dest;
+  if (!target) {
+    (opts.log ?? console.log)(`unknown destination: ${String(dest)}`);
+    return 'failed';
+  }
+  const p = sdk.getState()?.player;
+  if (!p || p.isDead || (opts.startLifeId !== undefined && p.lifeId !== opts.startLifeId)) {
+    return 'dead';
+  }
+  const points = safeWaypoints({ x: p.worldX, z: p.worldZ }, target);
+  return walkRoute(bot, sdk, points, opts);
 }
 
 /** Deposits every distinct inventory item that does not match `keep`. */

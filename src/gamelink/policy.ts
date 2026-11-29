@@ -22,15 +22,23 @@ export interface ActionPolicy { check(action: unknown, ctx: PolicyContext): Verd
 
 // The logout button of the client. Only gamelink logs the account out (game-tab.ts), never a job.
 export const LOGOUT_COMPONENT = 2458;
+// Wire p2 / LocType.idx g2 bound (LocType.numDefinitions is loaded dynamically from the game server).
+export const MAX_LOC_ID = 0xffff;
 const COMPONENT_TYPES: ReadonlySet<string> = new Set(['clickComponent', 'clickComponentWithOption']);
 const SCAN_TYPES: ReadonlySet<string> = new Set(['scanNearbyLocs', 'scanGroundItems']);
+// Actions whose Client.ts handler requires optionIndex in 1..5 with no default.
+const OPTION_REQUIRED_TYPES: ReadonlySet<string> = new Set(['interactNpc', 'interactLoc', 'useInventoryItem', 'interactGroundItem']);
+// Actions whose Client.ts handler defaults optionIndex = 1 (clickInterfaceIop / clickEquipmentSlot).
+const OPTION_OPTIONAL_TYPES: ReadonlySet<string> = new Set(['clickComponentWithOption', 'useEquipmentItem']);
+const LOC_TYPES: ReadonlySet<string> = new Set(['interactLoc', 'useItemOnLoc', 'spellOnLoc']);
 
 const CHAT_TYPES: ReadonlySet<string> = new Set(['say', 'privateMessage']);
 const WINDOW_MS = 60_000;
 
 const deny = (reason: Exclude<Verdict, { allow: true }>['reason']): Verdict => ({ allow: false, reason });
 
-const isComponentId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
+const isUint16 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
+const isOption1To5 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5;
 
 export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMinute?: number } = {}): ActionPolicy {
   const limit = opts.chatPerMinute ?? 6;
@@ -41,13 +49,15 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
   return {
     check(action, ctx) {
       if (typeof action !== 'object' || action === null) return deny('malformed');
-      const { type, message, componentId, interfaceId, ticks, radius } = action as {
+      const { type, message, componentId, interfaceId, ticks, radius, optionIndex, locId } = action as {
         type?: unknown;
         message?: unknown;
         componentId?: unknown;
         interfaceId?: unknown;
         ticks?: unknown;
         radius?: unknown;
+        optionIndex?: unknown;
+        locId?: unknown;
       };
       if (typeof type !== 'string') return deny('malformed');
       if (!ctx.jobActive) return deny('no_job');
@@ -55,13 +65,18 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
       if (!ALLOWED_ACTION_TYPES.has(type)) return deny('unknown_type');
       if (COMPONENT_TYPES.has(type)) {
         // A plain whole number only: the check and the client must see the same component.
-        if (!isComponentId(componentId)) return deny('malformed');
+        if (!isUint16(componentId)) return deny('malformed');
         if (componentId === LOGOUT_COMPONENT) return deny('logout_component');
       }
       if (type === 'useInventoryItem' && interfaceId !== undefined) {
-        if (!isComponentId(interfaceId)) return deny('malformed');
+        if (!isUint16(interfaceId)) return deny('malformed');
         if (interfaceId === LOGOUT_COMPONENT) return deny('logout_component');
       }
+      if (OPTION_REQUIRED_TYPES.has(type) && !isOption1To5(optionIndex)) return deny('malformed');
+      if (OPTION_OPTIONAL_TYPES.has(type) && optionIndex !== undefined && !isOption1To5(optionIndex)) return deny('malformed');
+      // clickDialogOption defaults optionIndex to 0 (RESUME_PAUSEBUTTON continue) in Client.ts.
+      if (type === 'clickDialogOption' && optionIndex !== undefined && !isUint16(optionIndex)) return deny('malformed');
+      if (LOC_TYPES.has(type) && !isUint16(locId)) return deny('malformed');
       if (type === 'wait' && ticks !== undefined) {
         if (typeof ticks !== 'number' || !Number.isInteger(ticks) || ticks < 1 || ticks > 100) return deny('malformed');
       }

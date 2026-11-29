@@ -128,22 +128,107 @@ describe('runGamelinkMain', () => {
     void p;
   });
 
-  test('emits READY=1 and starts watchdog after serving', async () => {
+  test('emits READY=1, STOPPING=1 on shutdown, and tightens watchdog to browserConnected()', async () => {
     const notifications: string[] = [];
     let watchdogStopped = false;
+    let tickFn: (() => boolean) | null = null;
+    let connected = true;
     const res = await runGamelinkMain({
       loadConfig: () => ({ cfg: makeCfg(), token: 't'.repeat(40) }),
       acquireLock: () => () => {},
-      openLink: async () => ({ guilds: new Map(), close: async () => {} }) as unknown as LocalGameLink,
+      openLink: async () => ({ guilds: new Map(), browserConnected: () => connected, close: async () => {} }) as unknown as LocalGameLink,
       serve: () => ({ stop: async () => {} }),
       notify: s => { notifications.push(s); return true; },
-      startWatchdog: () => ({ stop: () => { watchdogStopped = true; } }),
+      startWatchdog: onTick => { tickFn = onTick; return { stop: () => { watchdogStopped = true; } }; },
       exit: () => {},
       writeErr: () => {},
       registerSignals: () => () => {},
     });
     expect(notifications).toEqual(['READY=1']);
+    expect(tickFn!()).toBe(true);
+    connected = false;
+    expect(tickFn!()).toBe(false);
     await res.shutdown(0);
+    expect(notifications).toEqual(['READY=1', 'STOPPING=1']);
     expect(watchdogStopped).toBe(true);
+  });
+
+  test('safety timer invokes pb.forceKill() when available before exit', async () => {
+    const exits: number[] = [];
+    let forceKilled = false;
+    let pbClosed = false;
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { pbClosed = true; },
+      forceKill: async () => { forceKilled = true; },
+      onGone: () => {},
+    };
+    const res = await runGamelinkMain({
+      loadConfig: () => ({ cfg: makeCfg(), token: 't'.repeat(40) }),
+      acquireLock: () => () => {},
+      openLink: async opts => {
+        opts.deps?.onBrowser?.(pb);
+        return {
+          guilds: new Map(),
+          close: () => new Promise<void>(() => {}),
+        } as unknown as LocalGameLink;
+      },
+      serve: () => ({ stop: async () => {} }),
+      notify: () => true,
+      startWatchdog: () => ({ stop: () => {} }),
+      safetyTimeoutMs: 25,
+      pbCloseSafetyMs: 50,
+      exit: code => { exits.push(code); },
+      writeErr: () => {},
+      registerSignals: () => () => {},
+    });
+    void res.shutdown(0);
+    await Bun.sleep(90);
+    expect(forceKilled).toBe(true);
+    expect(pbClosed).toBe(false);
+    expect(exits).toContain(0);
+  });
+
+  test('GAMELINK_GUILD filters guilds to one guild and exits 2 if unknown', async () => {
+    const twoGuildCfg = (): GameConfig => {
+      const c = makeCfg();
+      return {
+        ...c,
+        guilds: [
+          c.guilds[0]!,
+          { ...c.guilds[0]!, name: 'alt' },
+        ],
+      };
+    };
+    let openedGuilds: string[] = [];
+    await runGamelinkMain({
+      loadConfig: () => ({ cfg: twoGuildCfg(), token: 't'.repeat(40) }),
+      env: { GAMELINK_GUILD: 'alt' },
+      acquireLock: () => () => {},
+      openLink: async opts => {
+        openedGuilds = opts.guilds.map(g => g.name);
+        return { guilds: new Map(), close: async () => {} } as unknown as LocalGameLink;
+      },
+      serve: () => ({ stop: async () => {} }),
+      notify: () => true,
+      startWatchdog: () => ({ stop: () => {} }),
+      exit: () => {},
+      writeErr: () => {},
+      registerSignals: () => () => {},
+    });
+    expect(openedGuilds).toEqual(['alt']);
+
+    const exits: number[] = [];
+    const errs: string[] = [];
+    await runGamelinkMain({
+      loadConfig: () => ({ cfg: twoGuildCfg(), token: 't'.repeat(40) }),
+      env: { GAMELINK_GUILD: 'missing' },
+      exit: code => { exits.push(code); },
+      writeErr: line => { errs.push(line); },
+      registerSignals: () => () => {},
+    });
+    expect(exits).toEqual([2]);
+    expect(errs.some(e => e.includes('GAMELINK_GUILD') && e.includes('missing'))).toBe(true);
   });
 });

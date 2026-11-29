@@ -46,6 +46,7 @@ export interface GameTabOptions {
   // Open the page without a login. The first reload() logs in (the supervisor start delay).
   deferLogin?: boolean;
   gotoTimeoutMs?: number;
+  evalDeadlineMs?: number;
 }
 
 export interface GameTab {
@@ -157,7 +158,10 @@ export function buildBotUrl(botPageUrl: string, account: string, fps: number): s
 
 // The engine answers only POST on this path (server/engine/src/web/pages/api.ts), so a block of
 // every method on it blocks exactly the screenshot upload. The CDP block list has no method filter.
-export const SCREENSHOT_BLOCK_URLS: readonly string[] = ['*/api/screenshot', '*/api/screenshot?*'];
+export const SCREENSHOT_BLOCK_PATTERNS: readonly { urlPattern: string; block: boolean }[] = [
+  { urlPattern: '*://*:*/api/screenshot', block: true },
+  { urlPattern: '*://*:*/*/api/screenshot', block: true },
+];
 
 export interface CdpSender {
   send(method: 'Network.enable' | 'Network.setBlockedURLs', params?: Record<string, unknown>): Promise<unknown>;
@@ -167,7 +171,7 @@ export interface CdpSender {
  *  on, which page.setRequestInterception turns off. */
 export async function blockScreenshotUpload(session: CdpSender): Promise<void> {
   await session.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 });
-  await session.send('Network.setBlockedURLs', { urls: [...SCREENSHOT_BLOCK_URLS] });
+  await session.send('Network.setBlockedURLs', { urlPatterns: [...SCREENSHOT_BLOCK_PATTERNS] });
 }
 
 const FRAME_DEADLINE_MS = 5_000;
@@ -222,25 +226,40 @@ async function reloadRedacted(page: Page, botPageUrl: string, url: string, timeo
 }
 
 export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
-  const page: Page = await opts.browser.newPage();
+  let page: Page = await opts.browser.newPage();
   const url = buildBotUrl(opts.botPageUrl, opts.account, opts.fps);
   const gotoTimeoutMs = opts.gotoTimeoutMs ?? GOTO_DEADLINE_MS;
+  const evalDeadlineMs = opts.evalDeadlineMs ?? EVAL_DEADLINE_MS;
   let fpsApplied = false;
+  let pageUnhealthy = false;
+
+  async function attachPage(p: Page): Promise<void> {
+    pageUnhealthy = false;
+    p.on('close', () => { if (page === p) pageUnhealthy = true; });
+    p.on('error', () => { if (page === p) pageUnhealthy = true; });
+    await blockScreenshotUpload(await p.createCDPSession() as unknown as CdpSender);
+    // A worker has its own target and network: it gets the same block list.
+    p.on('workercreated', w => { void blockScreenshotUpload(w.client as unknown as CdpSender).catch(() => {}); });
+  }
 
   async function applyFramerateIfInGame(): Promise<void> {
     if (fpsApplied) return;
-    const applied = await page.evaluate((targetFps: number) => {
-      const gc = (window as unknown as {
-        gameClient?: { ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown };
-      }).gameClient;
-      if (gc?.ingame === true && gc.sceneState === 2) {
-        if (typeof gc.setTargetedFramerate === 'function') {
-          (gc.setTargetedFramerate as (fps: number) => void)(targetFps);
+    const applied = await withDeadline(
+      page.evaluate((targetFps: number) => {
+        const gc = (window as unknown as {
+          gameClient?: { ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown };
+        }).gameClient;
+        if (gc?.ingame === true && gc.sceneState === 2) {
+          if (typeof gc.setTargetedFramerate === 'function') {
+            (gc.setTargetedFramerate as (fps: number) => void)(targetFps);
+          }
+          return true;
         }
-        return true;
-      }
-      return false;
-    }, opts.fps).catch(() => false);
+        return false;
+      }, opts.fps),
+      evalDeadlineMs,
+      'applyFramerate timed out',
+    ).catch(() => false);
     if (applied) fpsApplied = true;
   }
 
@@ -275,9 +294,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   }
 
   try {
-    await blockScreenshotUpload(await page.createCDPSession() as unknown as CdpSender);
-    // A worker has its own target and network: it gets the same block list.
-    page.on('workercreated', w => { void blockScreenshotUpload(w.client as unknown as CdpSender).catch(() => {}); });
+    await attachPage(page);
     await page.goto('about:blank');
     if (!opts.deferLogin) {
       await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
@@ -343,6 +360,20 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async reload(reloadOpts) {
+      if (pageUnhealthy || page.isClosed()) {
+        const oldPage = page;
+        const fresh = await opts.browser.newPage();
+        try {
+          await attachPage(fresh);
+          await fresh.goto('about:blank');
+          page = fresh;
+          fpsApplied = false;
+        } catch (err) {
+          await fresh.close().catch(() => {});
+          throw err;
+        }
+        if (!oldPage.isClosed()) await oldPage.close().catch(() => {});
+      }
       await reloadRedacted(page, opts.botPageUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
       await loginPage();
     },
@@ -385,36 +416,47 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   };
 
   async function capture(mode: FrameMode): Promise<Uint8Array> {
-    await waitForCanvas();
+    const evalCapture = () => page.evaluate((m: FrameMode, p: { x: number; y: number; w: number; h: number }) => {
+      const el = document.getElementById('canvas');
+      if (!el) return '__NO_CANVAS__';
+      const src = el as HTMLCanvasElement;
+      if (src.width <= 0 || src.height <= 0) return '';
+      const win = window as unknown as { __rsBotCaptureCanvas?: HTMLCanvasElement };
+      const out = win.__rsBotCaptureCanvas ?? (win.__rsBotCaptureCanvas = document.createElement('canvas'));
+      const targetW = m === 'portrait' ? p.w * 2 : m === 'view' ? 1024 : src.width;
+      const targetH = m === 'portrait' ? p.h * 2 : m === 'view' ? 668 : src.height;
+      if (out.width !== targetW || out.height !== targetH) {
+        out.width = targetW;
+        out.height = targetH;
+      }
+      const ctx = out.getContext('2d')!;
+      if (m === 'portrait') {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(src, p.x, p.y, p.w, p.h, 0, 0, targetW, targetH);
+      } else if (m === 'view') {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(src, 4, 4, 512, 334, 0, 0, targetW, targetH);
+      } else {
+        ctx.drawImage(src, 0, 0);
+      }
+      return out.toDataURL('image/png');
+    }, mode, portraitRect());
+
     let dataUrl: string;
     try {
-      dataUrl = await page.evaluate((m: FrameMode, p: { x: number; y: number; w: number; h: number }) => {
-        const src = document.getElementById('canvas') as HTMLCanvasElement;
-        if (!src || src.width <= 0 || src.height <= 0) return '';
-        const win = window as unknown as { __rsBotCaptureCanvas?: HTMLCanvasElement };
-        const out = win.__rsBotCaptureCanvas ?? (win.__rsBotCaptureCanvas = document.createElement('canvas'));
-        const targetW = m === 'portrait' ? p.w * 2 : m === 'view' ? 1024 : src.width;
-        const targetH = m === 'portrait' ? p.h * 2 : m === 'view' ? 668 : src.height;
-        if (out.width !== targetW || out.height !== targetH) {
-          out.width = targetW;
-          out.height = targetH;
-        }
-        const ctx = out.getContext('2d')!;
-        if (m === 'portrait') {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(src, p.x, p.y, p.w, p.h, 0, 0, targetW, targetH);
-        } else if (m === 'view') {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(src, 4, 4, 512, 334, 0, 0, targetW, targetH);
-        } else {
-          ctx.drawImage(src, 0, 0);
-        }
-        return out.toDataURL('image/png');
-      }, mode, portraitRect());
+      dataUrl = await evalCapture();
     } catch {
       throw new TabNotReadyError('The page changed or closed while the frame was read.');
     }
-    if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
+    if (dataUrl === '__NO_CANVAS__') {
+      await waitForCanvas();
+      try {
+        dataUrl = await evalCapture();
+      } catch {
+        throw new TabNotReadyError('The page changed or closed while the frame was read.');
+      }
+    }
+    if (!dataUrl || dataUrl === '__NO_CANVAS__' || !dataUrl.startsWith('data:image/png;base64,')) {
       throw new TabNotReadyError('The game canvas is empty.');
     }
     const buf = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');

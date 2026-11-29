@@ -18,13 +18,13 @@ bun test
 - Test on the local stack. Do not test against the demo world or another game server that someone else runs.
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.
 
-CI has two jobs. `check` runs the type check, `shellcheck`, and the tests that do not launch Chromium. `browser-tests` runs all tests with the Chromium sandbox on.
+CI has three jobs. `check` runs `bun audit --audit-level=high`, the type check, `shellcheck`, `systemd-analyze verify`, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`). `windows` runs the type check, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the Chromium sandbox on.
 
 ## Rules
 
 1. **Never print or commit a secret.** This means a game password, a token, an API key or a private key.
    - An error message names the variable, never its value.
-   - A log line never holds a URL with a query. The game tab's URL holds the password.
+   - A log line never holds a URL with a query (navigation errors strip query strings, and the game tab signs in via `gameClient.autoLogin()` without putting the password in the URL).
    - A secret never goes on a command line.
    - Use the example values `prooflocal` and `x` for the local stack, and `mybot1` or `<account>` elsewhere.
 2. **Never edit `vendor/`.** `vendor/rs-sdk` is a pinned submodule. To move the pin, make a commit that only moves the submodule. Name the old and the new commit in the message.

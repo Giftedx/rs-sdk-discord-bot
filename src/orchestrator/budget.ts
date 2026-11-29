@@ -1,7 +1,7 @@
 // Spend control over the database: the monthly cap, the daily allowance and a SpendTracker
 // that the agent loop can use in place of the JSON file tracker of src/agent/spend.ts.
 // All day and period boundaries are UTC.
-import { costUsd, type UsageLike } from '../agent/spend';
+import { cacheCreationTokens, costUsd, type UsageLike } from '../agent/spend';
 import type { OrchestratorDb } from './db';
 
 const DAY_MS = 86_400_000;
@@ -121,6 +121,23 @@ export interface SpendContext { guild: string | null; instructionId: number | nu
 const safeTokens = (n: number | null | undefined): number =>
   typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 
+export interface BudgetReservation {
+  readonly id: symbol;
+  readonly usd: number;
+  release(): void;
+}
+
+const dbReservations = new WeakMap<OrchestratorDb, Map<symbol, { guild: string | null; usd: number }>>();
+
+function getReservations(db: OrchestratorDb): Map<symbol, { guild: string | null; usd: number }> {
+  let m = dbReservations.get(db);
+  if (!m) {
+    m = new Map();
+    dbReservations.set(db, m);
+  }
+  return m;
+}
+
 export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   resetDay?: number;
   now?: () => Date;
@@ -135,13 +152,26 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
   const share = guild === null
     ? monthlyCapUsd
     : (opts.guildCapUsd !== undefined ? Math.max(0, opts.guildCapUsd) : monthlyCapUsd / Math.max(1, Math.round(opts.guildCount ?? 1)));
+  const reservations = getReservations(db);
   const between = (from: number, to: number): number => db.spendBetween(from, to, guild);
   const period = (at: Date) => periodBounds(at, opts.resetDay);
   const globalSpent = (at: Date) => { const p = period(at); return db.spendBetween(p.start, p.end); };
   const ownSpent = (at: Date) => { const p = period(at); return between(p.start, p.end); };
+  const globalReserved = () => {
+    let sum = 0;
+    for (const r of reservations.values()) sum += r.usd;
+    return sum;
+  };
+  const ownReserved = () => {
+    if (guild === null) return globalReserved();
+    let sum = 0;
+    for (const r of reservations.values()) if (r.guild === guild) sum += r.usd;
+    return sum;
+  };
   return {
     add(model: string, usage: UsageLike, override?: Partial<SpendContext>): number {
       const usd = costUsd(model, usage);
+      const { c5m, c1h } = cacheCreationTokens(usage);
       const c = context();
       db.recordSpend({
         guild: override?.guild !== undefined ? override.guild : (c.guild ?? guild),
@@ -150,26 +180,50 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
         inputTokens: safeTokens(usage.input_tokens),
         outputTokens: safeTokens(usage.output_tokens),
         cacheReadTokens: safeTokens(usage.cache_read_input_tokens),
-        cacheWriteTokens: safeTokens(usage.cache_creation_input_tokens),
+        cacheWriteTokens: Math.floor(c5m + c1h),
         usd,
         time: now().getTime(),
       });
       return usd;
     },
+    /** Reserves `estUsd` against guild and global monthly caps while a call is in flight. Returns null when over cap. */
+    reserve(estUsd: number): BudgetReservation | null {
+      const est = typeof estUsd === 'number' && Number.isFinite(estUsd) && estUsd > 0 ? estUsd : 0;
+      const at = now();
+      const own = ownSpent(at) + ownReserved();
+      const glob = globalSpent(at) + globalReserved();
+      if (own >= share || glob >= monthlyCapUsd) return null;
+      if (own + est > share || glob + est > monthlyCapUsd) return null;
+      const id = Symbol('budget-reservation');
+      reservations.set(id, { guild, usd: est });
+      return {
+        id,
+        usd: est,
+        release() { reservations.delete(id); },
+      };
+    },
+    release(handle: BudgetReservation | null | undefined): void {
+      if (handle) reservations.delete(handle.id);
+    },
     spentUsd(): number { return ownSpent(now()); },
     capUsd: share,
-    overCap(): boolean { const at = now(); return ownSpent(at) >= share || globalSpent(at) >= monthlyCapUsd; },
+    overCap(): boolean {
+      const at = now();
+      return ownSpent(at) + ownReserved() >= share || globalSpent(at) + globalReserved() >= monthlyCapUsd;
+    },
     status(): BudgetStatus {
       const at = now();
       const d = dayBounds(at);
+      const ownRes = ownReserved();
+      const globRes = globalReserved();
       return budgetStatus({
         monthlyCapUsd: share,
-        periodSpentUsd: ownSpent(at),
-        todaySpentUsd: between(d.start, d.end),
+        periodSpentUsd: ownSpent(at) + ownRes,
+        todaySpentUsd: between(d.start, d.end) + ownRes,
         at,
         resetDay: opts.resetDay,
         guild,
-        global: { capUsd: monthlyCapUsd, spentUsd: globalSpent(at) },
+        global: { capUsd: monthlyCapUsd, spentUsd: globalSpent(at) + globRes },
       });
     },
   };

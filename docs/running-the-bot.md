@@ -32,7 +32,10 @@ This page tells you how to configure, start and update the bot. The bot is one p
 | `GUILDS_FILE` | | | A JSON file with one entry per guild. With it, the bot ignores `RS_ACCOUNT`, `RS_PASSWORD`, `DISCORD_CHANNEL_ID`, `DISCORD_ALLOWED_ROLE_ID` and `DISCORD_ALLOW_EVERYONE`. See "Several channels". |
 | `DISCORD_ALLOWED_ROLE_ID` | yes, or the next row | | Only members with this role can give and stop instructions. |
 | `DISCORD_ALLOW_EVERYONE` | | | `1` lets every member of the channel give and stop instructions. |
-| `ALERT_CHANNEL_ID` | | unset | A private operator channel. If a unit fails (`systemctl is-failed`), `rs-alert@.service` posts one warning there, at most once per unit per hour (waiting 300 s if still `activating`, or up to 10 s if already `failed`). Recovered units—including `Type=oneshot` units that return to `inactive` after succeeding—get no Discord message. The script refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. Unset: journal only. |
+| `DISCORD_OPERATOR_ROLE_ID` | | unset | Optional role ID (or per-guild `operatorRoleId`) whose members can `pause`/`resume`, cancel others' queued items, and stop running jobs. Falls back to `ManageGuild`/`Administrator` for allowed members. |
+| `DISCORD_REGISTER_SLASH_COMMANDS` | | `1` | `0` disables guild-scoped slash command registration (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`). |
+| `DISCORD_CONFIRM_DESTRUCTIVE` | | `0` | `1` requires button confirmation before queueing requests matching destructive verbs. |
+| `ALERT_CHANNEL_ID` | | unset | A private operator channel. If a unit fails (`systemctl is-failed`), `rs-alert@.service` posts one warning there, at most once per unit per hour (waiting 300 s if still `activating`, or up to 10 s if already `failed`). Recovered units—including `Type=oneshot` units that return to `inactive` after succeeding—get no Discord message. `server-alert.sh` refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. In split mode, the bot also polls gamelink `GET /health` every 60 s and posts deduplicated health alerts (browser disconnected, gateway disconnect >5 min, `/dev/shm` >80%, browser PSS >2048 MB, auth failures, card errors) to `ALERT_CHANNEL_ID` (falling back to the guild channel if unset). |
 | `ANTHROPIC_API_KEY` | yes, or the next row | | The API key. |
 | `ANTHROPIC_AUTH_TOKEN` | | | A bearer token in place of the API key. `@anthropic-ai/sdk` reads it. The bot removes it from its logs and its Discord text. |
 | `AI_MODEL` | | `claude-sonnet-5-5` | The model of the main loop. |
@@ -48,17 +51,18 @@ This page tells you how to configure, start and update the bot. The bot is one p
 | `SMALL_MODEL` | | `claude-haiku-5-5` | Decides if a channel message talks to the bot, and answers short questions. |
 | `DISCORD_READ_ALL` | | `1` | `0` makes the bot answer only messages that mention it or reply to it. |
 | `WATCHDOG_MINUTES` | | `5` | The watchdog stops a job that changes no XP, position or inventory for this time. |
-| `DATA_DIR` | | `data` | Holds `bot.sqlite` (queue, spend, events, snapshots, timers) and, per guild, the saved scripts, notes and job files. Note: changing `DATA_DIR` on a systemd server requires matching path overrides in `rs-discord-bot.service`, `rs-revision-check.service`, `rs-alert@.service`, and `server-backup.sh`. |
+| `DATA_DIR` | | `data` | Holds `bot.sqlite` (queue, persisted goals & votes, script stats, spend, events, snapshots, timers; retention: 7d snapshots, 14d events, 90d instructions/spend) and, per guild, the saved scripts, notes and job files. Note: changing `DATA_DIR` on a systemd server requires matching path overrides in `rs-discord-bot.service`, `rs-revision-check.service`, `rs-alert@.service`, and `server-backup.sh`. |
 | `GAMELINK_IDLE_GUARD` | | `1` | `0` disables the reset of the 10-minute idle logout. |
-| `QUEUE_MAX` | | `5` | Instructions that can wait. |
+| `QUEUE_MAX` | | `5` | Instructions that can wait (`DEFAULT_MAX_QUEUED_PER_USER = 2` per user). |
 | `USER_COOLDOWN_S` | | `30` | Seconds between two instructions of one user. |
-| `BOX_USER` | yes, or the next row | | Runs each job as this Unix user through `sudo`. See "The box user". |
+| `BOX_USER` | yes, or the next row | | Runs each job as this Unix user through `sudo` (or via `rs-boxd`). See "The box user". |
+| `BOXD_SOCKET` | | unset | Optional Unix socket for socket-activated `rs-boxd` (e.g. `/run/rs-boxd/boxd.sock`), avoiding `sudo` per job. |
 | `BOT_ALLOW_UNSANDBOXED` | | | `1` lets the bot start without `BOX_USER`. Jobs can then read the secrets of the bot. For local development only. |
 | `BOX_BUN_PATH` | | `/usr/local/bin/bun` | The Bun binary that the box user runs. |
-| `JOB_MEMORY_MB` | | `1024` | Memory limit of all jobs together, when the job cgroup is available. |
-| `JOB_PIDS` | | `256` | Process limit of all jobs together. |
-| `JOB_CPU_PERCENT` | | `100` | CPU limit of all jobs together, in percent of one CPU. Needs the `cpu` controller. |
-| `DISCORD_POSTS_PER_HOUR` | | `4` | Milestone posts per hour and guild, the recap included. `0` disables them. |
+| `JOB_MEMORY_MB` | | `1024` | Memory limit of jobs when the job cgroup is available (`Delegate=yes`). |
+| `JOB_PIDS` | | `256` | Process limit of jobs. |
+| `JOB_CPU_PERCENT` | | `100` | CPU limit of jobs, in percent of one CPU. Needs the `cpu` controller. |
+| `DISCORD_POSTS_PER_HOUR` | | `4` | Milestone, death, and receipt posts per hour and guild. `0` disables those hourly posts; the daily recap is exempt (`exemptCap = true`) and controlled by `DISCORD_RECAP_HOUR_UTC`. |
 | `MILESTONE_LEVELS` | | `10,25,50,75,90,99` | The skill levels that get a main-channel post. Level-ups within 60 s merge into one post. |
 | `DISCORD_RECAP_HOUR_UTC` | | unset | Hour (0 to 23, UTC) of the daily recap post. Unset: no recap. |
 | `DISCORD_LOG_THREAD` | | `adventure-log` | Name of the adventure log thread. |
@@ -68,6 +72,9 @@ This page tells you how to configure, start and update the bot. The bot is one p
 | `PROXY_PORT` | | `7790` | Loopback port of the proxy. With `GUILDS_FILE`, guild number *n* (from 0) uses `PROXY_PORT` + *n*. |
 | `GAMELINK_SOCKET` | | unset | Split mode: the Unix socket of gamelink. With it, the bot opens no browser and does not need `RS_PASSWORD`. See "Split mode". In gamelink, the default is `/run/rs-gamelink/gamelink.sock`. |
 | `GAMELINK_TOKEN_FILE` | with `GAMELINK_SOCKET`, and in gamelink | | Absolute path to a file with one token of at least 32 characters. Every request to the socket must carry it. |
+| `GAMELINK_GUILD` | | unset | Optional single-guild filter in `src/gamelink/main.ts` (used by `rs-gamelink@.service` with `GAMELINK_GUILD=%i`). |
+| `BACKUP_AGE_RECIPIENT` | | unset | Optional `age` public key for `scripts/server-backup.sh` (writes `.tar.gz.age`). |
+| `BACKUP_AGE_IDENTITY` | | unset | Optional `age` private key file for `scripts/server-restore-test.sh` to decrypt `.tar.gz.age` archives. |
 
 The spend is an estimate from the token counts and the list prices in `src/agent/spend.ts`. Set a spend limit in the Anthropic console too.
 
@@ -75,7 +82,7 @@ The spend is an estimate from the token counts and the list prices in `src/agent
 
 Each job runs in a child process. Without a box user, that process runs as the bot user. It can then read the secret files and the environment of the bot: the Discord token, the API key and the game password. Set a box user on every machine that holds real secrets. The bot refuses to start without `BOX_USER`, unless `BOT_ALLOW_UNSANDBOXED=1`.
 
-With `BOX_USER=rsbox`, the job runner starts each job with `sudo -n -u rsbox`. The runner gives the boot token in the environment, not on the command line. After each job, the runner kills every process of `rsbox`.
+With `BOX_USER=rsbox`, the job runner starts each job with `sudo -n -u rsbox` (or without `sudo` over `BOXD_SOCKET` when `rs-boxd.socket` is enabled). The runner gives the boot token in the environment, not on the command line. After each job, the runner kills every process of `rsbox` (and polls `cgroup.kill` on the job's sub-cgroup when `Delegate=yes`).
 
 As root, replace `rsbot` with the user that runs the bot, and run:
 
@@ -83,10 +90,12 @@ As root, replace `rsbot` with the user that runs the bot, and run:
 useradd -m -s /usr/sbin/nologin rsbox
 chmod 755 /opt/rs-discord-bot
 install -m 755 /home/rsbot/.bun/bin/bun /usr/local/bin/bun
-echo 'rsbot ALL=(rsbox) NOPASSWD:SETENV: /usr/local/bin/bun, /usr/bin/pkill' > /etc/sudoers.d/rsbox-jobs
+echo 'rsbot ALL=(rsbox) NOPASSWD:SETENV: /usr/local/bin/bun, /usr/bin/pkill, /bin/sh' > /etc/sudoers.d/rsbox-jobs
 chmod 440 /etc/sudoers.d/rsbox-jobs
 visudo -cf /etc/sudoers.d/rsbox-jobs
 ```
+
+`/bin/sh` in `sudoers` allows `rsbot` to clean up `rsbox`-owned `TMPDIR` or `scratchDir` files (`chmod -R u+rwX && rm -rf`) on `EACCES` when running with `sudo`. If you enable socket-activated `rs-boxd.socket` + `rs-discord-bot-boxd.conf` (`BOXD_SOCKET=/run/rs-boxd/boxd.sock`), the bot needs no `sudoers` entry at all and runs with `NoNewPrivileges=yes`.
 
 `rsbox` must be able to read the repository and the job directory `data/jobs`. It must not be able to read `secrets/`. Keep that directory at mode 700. Add `BOX_USER=rsbox` to `secrets/bot.env`.
 
@@ -133,29 +142,30 @@ The last line of stdout is JSON. Each value under `checks` must be `true`.
 
 ## 5. Use it in Discord
 
-People talk to the bot in plain words, with or without an @mention. There are no commands.
+People talk to the bot in plain words (with or without an @mention) or use the guild-scoped slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`, controlled by `DISCORD_REGISTER_SLASH_COMMANDS`, default `1`).
 
 - A small model reads each message and decides if it talks to the bot. Talk between people about the bot gets no answer.
-- A request to do something in the game goes to the queue. The bot adds a check mark if nothing runs, or an hourglass if the request waits.
-- A thumbs-up on a waiting request moves it up one place. Each member counts once per request. Only members who may give instructions count. The votes are in memory. The new order is in the database.
+- A request to do something in the game goes to the queue (up to `QUEUE_MAX` total and `DEFAULT_MAX_QUEUED_PER_USER = 2` per user). The bot adds a check mark if nothing runs, or an hourglass if the request waits. When `DISCORD_CONFIRM_DESTRUCTIVE=1`, requests matching destructive verbs prompt for button confirmation first.
+- A thumbs-up on a waiting request moves it up one place. Each member counts once per request. Only members who may give instructions count. The votes are persisted in SQLite (`queue_votes`), along with the new queue order and the status card goal (`guild_state.goal`).
+- A requester can cancel their own waiting request via `/cancel`, the **Cancel** button in `/status` / **Status**, or reacting with `❌`/`✖️`. Operators (members with `DISCORD_OPERATOR_ROLE_ID` or per-guild `operatorRoleId`, falling back to `ManageGuild`/`Administrator` for allowed members) can also cancel others' waiting requests and run `pause`/`resume` (via plain text `pause`/`resume`, `/pause`, or the **Pause**/**Resume** button in the ephemeral status reply).
 - A question, such as "what are you doing?", gets a short answer at once.
-- "Stop that" ends the current request and kills its job.
-- The **Status** button of the status card shows what runs, the goal, the queue, the timers, the spend and the game state.
+- "Stop that", `/stop`, or clicking the **Stop** button on the active **Working on** message ends the current request and kills its job.
+- The pinned **Status** card has two rows of buttons (up to 10 buttons total): Row 1 (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`) and Row 2 (`GE`, `Nearby`, `Adventure Log ↗`, `Gallery ↗`). **Status** shows an ephemeral drawn status card plus what runs, the goal, the queue, up to 10 pending timers, the spend, the game state, and operator/cancel controls.
 
-For each instruction, the bot posts one message and edits it with progress. At the end, the message has the summary, the cost, a drawn receipt card and a frame.
+For each instruction, the bot posts one message (with a **Stop** button while running, cleared when done) and edits it with progress. At the end, the message has the summary, the cost, a drawn receipt card and a frame.
 
 Other output in the channel:
 
-- **Status card**: one pinned message. While an instruction runs, the bot edits it every 15 s. It shows the goal, the current step, the HP, the queue length, the spend and a recent frame.
+- **Status card**: one pinned message. While an instruction runs, the bot edits it every 15 s. It shows the persisted goal, the current step, the HP, the queue length, the spend and a recent frame.
 - **Adventure log**: a thread (`DISCORD_LOG_THREAD`) in the first person ("I reached Attack 20.", "I finished a request for Sam ..."). It has level-ups, item gains, deaths, receipts, wakes and the `post` lines of the AI. Item gains within 60 s become one line ("I got 14 x Logs."). If the last message of the thread is less than 2 minutes old, the bot adds the next batch to it.
-- **Gallery**: a thread (`DISCORD_GALLERY_THREAD`) with a frame or a close portrait of the character for each death and each skill milestone (`MILESTONE_LEVELS`). At most 6 an hour.
-- **Posts**: a message with a drawn card when a skill passes a level of `MILESTONE_LEVELS`, for a death and for the daily recap. A death post also has the portrait. The recap has an XP chart of the last 24 hours. At most `DISCORD_POSTS_PER_HOUR` per hour.
+- **Gallery**: a thread (`DISCORD_GALLERY_THREAD`) with a frame (or up to 3 buffered frames as a strip on deaths) or a close portrait of the character for each death and each skill milestone (`MILESTONE_LEVELS`). At most 6 an hour.
+- **Posts**: a message with a drawn card when a skill passes a level of `MILESTONE_LEVELS`, for a death and for the daily recap. A death post also has the portrait. The recap has an XP chart of the last 24 hours (including XP-only days). Milestone and death posts are capped at `DISCORD_POSTS_PER_HOUR` per hour (`0` disables them), while the daily recap is exempt (`exemptCap = true`) and controlled by `DISCORD_RECAP_HOUR_UTC`.
 
-The bot also wakes the AI with no human request. A wake comes on a timer that the AI set (1 to 1440 minutes, with a note), at HP below 30%, after a death, for a stuck job and for the daily review (`NOTES_REVIEW_HOUR_UTC`). A full inventory (28 of 28) wakes the AI at most once in 30 minutes, and only when nothing else runs or waits. Each wake is an instruction in the queue. Each guild gets at most 6 timer and trigger wakes per hour, and only while the daily allowance has room.
+The bot also wakes the AI with no human request. A wake comes on a timer that the AI set (1 to 1440 minutes, with a note; up to 10 pending timers per guild), at HP below 30%, after a death, for a stuck job and for the daily review (`NOTES_REVIEW_HOUR_UTC`). A full inventory (28 of 28) wakes the AI at most once in 30 minutes, and only when nothing else runs or waits. Each wake is an instruction in the queue (`death` and `low_hp` use highest-priority `trigger_urgent`). Each guild gets at most 6 timer and trigger wakes per hour, and only while the daily allowance has room.
 
 The queue is in the database. A restart stops the current job. After the restart, its instruction starts again from the queue. An instruction that was running at 3 restarts without a clean stop (a crash, or a job that did not end in time) does not start again: the bot marks it stopped, so a request that crashes the bot cannot run without end. A clean stop (SIGTERM or SIGINT) does not count.
 
-Every job has built-in protections. At HP 40% or less, the job eats the food that heals most. At 25% or less with no food, it runs away. The AI can disable them in a job with `protections.off()`. At start, the bot copies the seed scripts from `seed/` to the saved scripts of each guild. It does not overwrite a script with the same name.
+Every job has built-in protections. At HP 40% or less, the job eats the food that heals most. At 25% or less with no food, it runs away. The AI can disable them in a job with `protections.off()`. At start, the bot copies the 9 seed scripts from `seed/` (including `restock-tools.ts` and `smelt-and-smith.ts`) to the saved scripts of each guild. It does not overwrite a script with the same name. The knowledge pack (`knowledge/`) includes `runecrafting.md`, `dangerous-zones.md`, and `quests-f2p.md`.
 
 ## 6. Run on your server
 
@@ -199,7 +209,9 @@ sudo systemctl enable --now rs-discord-bot
 journalctl -u rs-discord-bot -f
 ```
 
-To stop the bot, run `sudo systemctl stop rs-discord-bot`. The bot logs the account out of the game before it exits.
+To stop the bot in split mode, run `sudo systemctl stop rs-discord-bot`. Stopping `rs-discord-bot` stops running jobs and closes its gamelink connection while keeping the game account logged in; only stopping `rs-gamelink` (split mode) or `rs-discord-bot-single` (one-process mode) logs the account out of the game.
+
+Optional socket-activated `rs-boxd`: to run jobs without `sudo` (so `rs-discord-bot.service` can enable `NoNewPrivileges=yes`, `RestrictNamespaces=yes`, `PrivateDevices=yes`, `LockPersonality=yes`, and `RestrictSUIDSGID=yes`), install `rs-boxd.service`, `rs-boxd.socket`, and the drop-in `/etc/systemd/system/rs-discord-bot.service.d/boxd.conf` (from `deploy/systemd/rs-discord-bot-boxd.conf`), and install `deploy/systemd/ufw-rs-egress.conf` to `/etc/systemd/system/ufw.service.d/rs-egress.conf` to re-assert egress rules automatically on `ufw` restarts.
 
 ### Update a running server
 
@@ -257,8 +269,11 @@ Put one entry per guild in a JSON file, and set `GUILDS_FILE` to its path. The f
 | `passwordEnv` | yes | The name of the environment variable with the password. Put the variable in `secrets/bot.env` in one-process mode, or in `/etc/rs-gamelink/account.env` in split mode (never `secrets/bot.env`). |
 | `dataSubdir` | | Folder under `DATA_DIR` for the scripts, notes and jobs. Default: `name`. |
 | `boxUser` | | The box user of this guild. Default: `BOX_USER`. |
+| `operatorRoleId` | | Optional Discord role ID for operators in this guild (`pause`/`resume`, cancel others' queued rows, stop jobs). Default: `DISCORD_OPERATOR_ROLE_ID` (else `ManageGuild`/`Administrator`). |
+| `monthlyCapUsd` | | Optional per-guild monthly spend cap override in USD (takes precedence over the equal `AI_MONTHLY_CAP_USD / guilds` share while still bounded by `AI_MONTHLY_CAP_USD`). |
+| `gamelinkSocket` | | Optional per-guild gamelink Unix socket path (e.g. `/run/rs-gamelink/alpha.sock` when running `rs-gamelink@alpha.service`). |
 
-All guilds use the same game server settings (`RS_SERVER_HOST` and the URLs). Each guild gets its own proxy port, `PROXY_PORT` + its index. In split mode, place `GUILDS_FILE` where both `rsgame` and `rsbot` can read it (e.g. `/etc/rs-gamelink/guilds.json`, `root:rsgate 640`). Size `MemoryMax` in `deploy/systemd/rs-gamelink.service` for the guild count (~1 GB per guild including `/dev/shm` Chrome tmpfs pages; the default `3584M` fits 1–3 guilds, while `rs-discord-bot.service` uses `2G` because it runs no browser in split mode).
+All guilds use the same game server settings (`RS_SERVER_HOST` and the URLs). Each guild gets its own proxy port, `PROXY_PORT` + its index. In split mode, place `GUILDS_FILE` where both `rsgame` and `rsbot` can read it (e.g. `/etc/rs-gamelink/guilds.json`, `root:rsgate 640`). Size `MemoryMax` in `deploy/systemd/rs-gamelink.service` for the guild count (~1 GB per guild including `/dev/shm` Chrome tmpfs pages; the default `3584M` fits 1–3 guilds, while `rs-discord-bot.service` uses `2G` because it runs no browser in split mode), or run one browser per guild with `rs-gamelink@.service` (`GAMELINK_GUILD=%i`, `GAMELINK_SOCKET=/run/rs-gamelink/%i.sock`, optional `/etc/rs-gamelink/%i.env`) paired with `gamelinkSocket` in `GUILDS_FILE`.
 
 After a job, the job runner kills every process of the box user. So guilds that share a box user run their jobs one at a time. To run jobs of several guilds at the same time, give each guild its own box user and its own sudoers line.
 
@@ -371,10 +386,11 @@ How the two units behave:
 
 - If gamelink stops, the bot keeps running and reconnects when gamelink is back. On SIGTERM, gamelink logs every account out of the game.
 - A restart of the bot does not log the account out. Gamelink keeps the game session.
-- At the start and end of each job, the job runner sets and clears the job flag of the proxy through the socket. It tries three times. If all three fail, the log shows `job flag not turned off`. The proxy does not clear the flag when the box socket closes, because the SDK in the box connects again during a job.
+- At the start and end of each job, the job runner sets and clears the job flag of the proxy through `POST /guilds/:name/job`. The boot token rotates at proxy start and after every job (`rotateBootToken()`), and the response returns `{ ok: true, bootToken }` directly (with poll-race protection in `src/gamelink/client.ts` so a stale `poll()` cannot overwrite a fresh token). The runner tries three times to turn the flag off; if all three fail, the log shows `job flag not turned off`. The proxy does not clear the flag when the box socket closes, because the SDK in the box connects again during a job.
+- Gamelink also exposes `GET /health` (browser status/PID/PSS, `/dev/shm` usage, per-guild proxy/card counters, auth failures, and policy denials) and `GET /events` (Bearer-authed SSE stream with 15 s keepalives; `client.ts` subscribes and falls back to polling on error).
 - At the end of each job, the bot waits up to 30 s until the gateway has answered every action of the job (`POST /guilds/:name/idle`). If actions are still in flight, the log shows `job ended with N actions in flight`.
 - At start, gamelink takes a lock file (`gamelink.lock`, next to the socket). If another gamelink runs, it logs `start refused: ...` and exits with code 2. It takes over a lock with a dead pid.
-- `systemctl kill -s HUP rs-gamelink` logs every tab out and logs in again after the normal delay. This also clears `login_refused` after you fix the account.
+- `systemctl kill -s HUP rs-gamelink` logs every tab out, clears `login_refused`, and logs in again after the normal delay using the existing in-memory password (useful after unlocking or re-enabling the account on the game server). If you changed a password in `/etc/rs-gamelink/account.env`, run `systemctl restart rs-gamelink` so gamelink re-reads the environment file.
 - `systemctl kill -s USR1 rs-gamelink` drops the gateway connection of each proxy and connects again at once.
 - The proxy first tries the direct gateway port (7443 on the demo world). If the direct socket does not connect, it uses the relay URL. The status text shows the route: `Gateway connection: up (direct)` or `up (relay)`.
 - `GET /guilds/:name/portrait` returns a 256x256 PNG of the centre of the view, or 204 when the tab is out of the game.
@@ -398,17 +414,17 @@ To run another script of this list as root (the restore test, the Chrome prune),
 | What | Install | Notes |
 |---|---|---|
 | Game egress firewall | Install `rsgame-egress.service` and `rsgame-egress.timer`, then `systemctl enable --now rsgame-egress.service rsgame-egress.timer` | `scripts/server-firewall.sh game-egress` lets `rsgame` reach only DNS (UDP/TCP 53 to `/etc/resolv.conf` resolvers, including loopback resolvers like `127.0.0.53`), `ESTABLISHED,RELATED` replies, and the game host on TCP 443 and 7443 (`GAME_PORTS`). The host is `RS_SERVER_HOST`, from the environment or `/etc/rs-gamelink/gamelink.env`. Open connections stay open. Every hour, the timer runs `game-egress-refresh`. If the host does not resolve and populated game chains exist, it keeps the old rules. With no populated rules and no resolved host, `rsgame` gets DNS only (fail closed) and exits 1. |
-| Box egress firewall | `sudo BOX_USERS=rsbox /usr/local/sbin/rs-server-firewall apply 7790`, then install and enable `rsbox-egress.service` and `rsbox-egress-watch.timer` | Each box user can reach only `127.0.0.1` on the proxy ports. IPv6 is closed for them. `rsbox-egress-watch.timer` calls `systemctl reload rsbox-egress.service` via `ExecReload=` (and an optional `ufw.service` drop-in `ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service` triggers the same reload on `ufw` restarts) to keep the jump above `ufw` rules without restarting bot units that `Requires=rsbox-egress.service`. Modes: `apply [PORTS]`, `egress [PORTS]`, `game-egress`, `game-egress-refresh`, `status`, `undo [box|game] [--ufw]` (no word removes both). PORTS is one port, a range or a list (`7790`, `7790-7795`, `7790,7792`). With `GUILDS_FILE`, list every box user in `BOX_USERS` and give the range `PROXY_PORT` to `PROXY_PORT` + guilds - 1. Make `BOX_USERS` and `PROXY_PORTS` in `rsbox-egress.service` match. |
-| Backup | Install `rs-backup.service` and `rs-backup.timer`, then `systemctl enable --now rs-backup.timer` | Backs up the SQLite files under `data/` consistently with `sqlite3 .backup` when installed, else `bun:sqlite` (`VACUUM INTO`), and verifies the archive with `tar -tzf` before pruning old backups. Env: `APP_DIR`, `BACKUP_DIR` (default `/var/backups/rs-discord-bot`), `KEEP` (default 14). The script header has the restore steps. |
+| Box egress firewall | `sudo BOX_USERS=rsbox /usr/local/sbin/rs-server-firewall apply 7790`, then install and enable `rsbox-egress.service` and `rsbox-egress-watch.timer` (plus `ufw-rs-egress.conf` in `/etc/systemd/system/ufw.service.d/rs-egress.conf`) | Each box user can reach only `127.0.0.1` on the proxy ports. IPv6 is closed for them. `rsbox-egress-watch.timer` calls `systemctl reload rsbox-egress.service rsgame-egress.service` via `ExecReload=`, and `ufw-rs-egress.conf` (`ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service rsgame-egress.service`) triggers the same reload immediately on `ufw` restarts without restarting bot or gamelink units. Modes: `apply [PORTS]`, `egress [PORTS]`, `game-egress`, `game-egress-refresh`, `status`, `undo [box|game] [--ufw]` (no word removes both). PORTS is one port, a range or a list (`7790`, `7790-7795`, `7790,7792`). With `GUILDS_FILE`, list every box user in `BOX_USERS` and give the range `PROXY_PORT` to `PROXY_PORT` + guilds - 1. Make `BOX_USERS` and `PROXY_PORTS` in `rsbox-egress.service` match. |
+| Backup | Install `rs-backup.service` and `rs-backup.timer`, then `systemctl enable --now rs-backup.timer` | Backs up `secrets/`, `data/` (excluding `data/jobs` and `data/*/jobs`), and `/etc/rs-gamelink`, copying SQLite files consistently with `sqlite3 .backup` or `bun:sqlite` (`VACUUM INTO`) and failing non-zero if consistent backup fails. Verifies the archive with `tar -tzf` before pruning old backups. Optionally encrypts archives to `.tar.gz.age` when `BACKUP_AGE_RECIPIENT` is set. Env: `APP_DIR`, `BACKUP_DIR` (default `/var/backups/rs-discord-bot`), `KEEP` (default 14), `BACKUP_AGE_RECIPIENT`. The script header has the restore steps. |
 | Revision check | Install `rs-revision-check.service` and `.timer`, and enable the timer | Normalizes `client.js?v=...` in `/bot` and hashes `client.js` (when present) so routine game-server restarts do not trigger false restarts. If the client changes, it logs `REVISION CHANGED` (`journalctl -u rs-revision-check`), writes `DATA_DIR/revision-changed` and restarts `rs-gamelink` (split mode only, through `try-restart`). It posts nothing to Discord. The bot reads `DATA_DIR/revision-changed`, logs `game revision changed` once, deletes the file and draws the status cards again. |
 | Old Chrome versions | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-chrome-prune.sh`, then again with `'sudo bash -s -- --apply'` | Removes the versions under `/opt/rs-chrome` (`CHROME_ROOT`) other than those in `RS_CHROME_PATH` (from the environment, `gamelink.env`, or `server.env`), plus stale `.download.*` directories older than 60 min. It keeps a version that a running process uses, and skips symbolic links. With no flag, it only prints. |
-| Restore test | `ssh <user>@<server> 'sudo bash -s -- [ARCHIVE]' < scripts/server-restore-test.sh` | Extracts the newest backup (or ARCHIVE) to a temporary directory. It checks `secrets/` and `data/bot.sqlite` with `PRAGMA integrity_check` and a table count, prints the sizes, and removes the directory. It writes nothing over live files. Exit 1 when a part is missing. |
-| Deploy drift check | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh` | Read-only check comparing SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/rs*.service`/`.timer`, and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, plus `systemd-analyze verify`. Exit 1 on drift. |
-| Job limits | `rs-discord-bot.service` has `Delegate=yes` | The bot makes one cgroup for all jobs and sets `JOB_MEMORY_MB`, `JOB_PIDS` and `JOB_CPU_PERCENT`. Without delegation, it logs one line and runs jobs with no limits. |
+| Restore test | Install `rs-restore-test.service` and `rs-restore-test.timer` (`OnCalendar=weekly`), or run `ssh <user>@<server> 'sudo bash -s -- [ARCHIVE]' < scripts/server-restore-test.sh` | Extracts the newest backup (decrypting `.tar.gz.age` with `BACKUP_AGE_IDENTITY` when encrypted) to a temporary directory. Fails if a `-wal` file sits beside `bot.sqlite`, checks `secrets/` and `data/bot.sqlite` with `PRAGMA integrity_check` and a table count, prints the sizes, and removes the directory. It writes nothing over live files. Exit 1 when a part is missing. |
+| Deploy drift check | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh` | Read-only check comparing SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/rs*.service`/`.timer`/`.socket`, and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, plus `systemd-analyze verify` (skipping `*@.service` templates). Exit 1 on drift. |
+| Job limits | `rs-discord-bot.service` has `Delegate=yes` (or `rs-boxd.service` has `Delegate=yes`) | The bot makes per-guild and per-job sub-cgroups (`<own>/jobs/<guild>/<job>`) and sets `JOB_MEMORY_MB`, `JOB_PIDS` and `JOB_CPU_PERCENT`. Jobs enter the cgroup and set `ulimit -f 65536` in a `/bin/sh` wrapper before `exec`ing `sudo` (failing closed with `exit 125` if cgroup entry fails; `createJobCgroup()` failure also throws fail-closed). Cleanup polls `cgroup.kill` to confirm no PIDs remain before removing the sub-cgroup. Without delegation, it logs one line and runs jobs with no cgroup limits. |
 
 ## Limits of this version
 
 - Without `BOX_USER`, AI-written code can read the secrets of the bot. With `BOX_USER`, the job limits need `Delegate=yes`, and the network limit needs the firewall script. [security.md](security.md) lists the gaps.
-- These parts ran live on a real Discord server: the status card, the posts with cards, the adventure log, questions and tasks. The daily recap, the gallery, the queue votes, and the paths for a refused login and a game update have unit tests only.
-- The wake rate limit, the trigger state, the queue votes and the hourly post and gallery counts are in memory. A restart resets them. The daily recap reads the events table, so it survives a restart.
+- These parts ran live on a real Discord server: the status card, the posts with cards, the adventure log, questions and tasks. The daily recap, the gallery, slash commands, operator controls, and the queue votes have unit tests only.
+- The wake rate limit, the trigger state, and the hourly post and gallery counts are in memory. A restart resets them. The daily recap (events), persisted goals (`guild_state.goal`), queue votes (`queue_votes`), and script telemetry (`script_stats`) are in SQLite, so they survive a restart.
 - All guilds use one game server.

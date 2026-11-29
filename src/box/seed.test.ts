@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createStore } from '../agent/store';
+import * as helpers from './helpers';
 import { fileSeedRecord, parseSeed, readSeeds, seedStore } from './seed';
 
 const SEED_DIR = resolve(import.meta.dir, '..', '..', 'seed');
@@ -32,15 +33,14 @@ describe('seed scripts', () => {
 
   test('every shipped seed has a description, a loop, a limit, and parses as an async function body', () => {
     const seeds = readSeeds(SEED_DIR);
-    expect(seeds.length).toBeGreaterThanOrEqual(5);
-    expect(seeds.length).toBeLessThanOrEqual(8);
+    expect(seeds.length).toBe(9);
     const transpiler = new Bun.Transpiler({ loader: 'ts' });
     for (const s of seeds) {
       expect(s.description.length).toBeGreaterThan(10);
-      expect(s.body).toMatch(/\b(for|while)\s*\(/);
+      expect(s.body).toMatch(/\b(for|while)\s*\(|\bhelpers\.(?:safeWalkTo|walkRoute|depositAllExcept)\s*\(/);
       expect(s.body).toMatch(/const MAX_MS = /);
       expect(s.body).toMatch(/\breturn\b/);
-      expect(() => transpiler.transformSync(`export async function job(bot: any, sdk: any, protections: any) {\n${s.body}\n}`)).not.toThrow();
+      expect(() => transpiler.transformSync(`export async function job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\n${s.body}\n}`)).not.toThrow();
     }
   });
 });
@@ -88,11 +88,11 @@ describe('seed updates', () => {
 
 describe('seed script behavior fixes', () => {
   const transpiler = new Bun.Transpiler({ loader: 'ts' });
-  const runSeed = (name: string, bot: unknown, sdk: unknown): Promise<string> => {
+  const runSeed = (name: string, bot: unknown, sdk: unknown, args: unknown = {}): Promise<string> => {
     const seed = readSeeds(SEED_DIR).find(s => s.name === name)!;
-    const js = transpiler.transformSync(`async function run(bot: any, sdk: any) {\n${seed.body}\n}`);
-    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown) => Promise<string>;
-    return fn(bot, sdk);
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any, helpers: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown, h: typeof helpers) => Promise<string>;
+    return fn(bot, sdk, args, helpers);
   };
 
   test('bank-deposit-all keeps tools, deposits battleaxe/warhammer/throwing knife by item object, and skips failed IDs', async () => {
@@ -316,9 +316,9 @@ describe('seed script behavior fixes', () => {
       { slot: 2, id: 3, name: 'Lobsters' },
     ];
     const seed = readSeeds(SEED_DIR).find(s => s.name === 'bank-deposit-all')!;
-    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any) {\n${seed.body}\n}`);
-    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown) => Promise<string>;
-    const res = await fn(bot, { getState: () => ({ player: { worldX: 2950, worldZ: 3370 } }), getInventory: () => inv2 }, { keep: 'lobsters|axe' });
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any, helpers: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown, h: typeof helpers) => Promise<string>;
+    const res = await fn(bot, { getState: () => ({ player: { worldX: 2950, worldZ: 3370 } }), getInventory: () => inv2 }, { keep: 'lobsters|axe' }, helpers);
     expect(walks).toEqual([[2946, 3368]]);
     expect(res).toContain('Falador West bank');
     expect(deposited).toEqual(['Oak logs']);
@@ -327,12 +327,13 @@ describe('seed script behavior fixes', () => {
   test('walk-to reads args.place', async () => {
     const walks: [number, number][] = [];
     const seed = readSeeds(SEED_DIR).find(s => s.name === 'walk-to')!;
-    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any) {\n${seed.body}\n}`);
-    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown) => Promise<string>;
+    const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any, helpers: any) {\n${seed.body}\n}`);
+    const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown, h: typeof helpers) => Promise<string>;
     const res = await fn(
       { walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; } },
       { getState: () => ({ player: { worldX: 3185, worldZ: 3436 } }) },
       { place: 'varrock west bank' },
+      helpers,
     );
     expect(walks).toEqual([[3185, 3436]]);
     expect(res).toContain('at varrock west bank');
@@ -398,5 +399,111 @@ describe('seed script behavior fixes', () => {
       waitForCondition: async () => true,
     });
     expect(resAnch).toContain('1 shrimps/anchovies held');
+  });
+
+  test('B-08: safeWalkTo covers required destinations, invalid args.keep falls back safely, and underground/upper levels exit early', async () => {
+    for (const key of [
+      'lumbridge', 'draynor bank', 'draynor fishing', 'varrock west bank',
+      'varrock east bank', 'falador west bank', 'falador east bank', 'edgeville bank',
+      'bobs axes', 'gerrants', 'se varrock mine',
+    ]) {
+      expect(helpers.SAFE_DESTINATIONS[key]).toBeDefined();
+    }
+
+    // Lumbridge -> Varrock West Bank routes west of Varrock South Gate Dark Wizards.
+    const varrockWalks: [number, number][] = [];
+    const wr = await helpers.safeWalkTo(
+      { walkTo: async (x, z) => { varrockWalks.push([x, z]); return { success: true }; } },
+      { getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } as never }) },
+      'varrock west bank',
+    );
+    expect(wr).toBe('ok');
+    expect(varrockWalks.length).toBeGreaterThan(1);
+    expect(varrockWalks.every(([x, z]) => !(x >= 3200 && x <= 3245 && z >= 3350 && z <= 3385))).toBe(true);
+
+    // Invalid regex in args.keep falls back to default KEEP instead of throwing.
+    const inv = [
+      { slot: 0, id: 1, name: 'Bronze axe' },
+      { slot: 1, id: 2, name: 'Logs' },
+    ];
+    const resInvalid = await runSeed('bank-deposit-all', {
+      walkTo: async () => ({ success: true }),
+      openBank: async () => ({ success: true }),
+      closeBank: async () => ({ success: true }),
+      depositItem: async (it: { id: number }) => {
+        const idx = inv.findIndex(x => x.id === it.id);
+        if (idx >= 0) inv.splice(idx, 1);
+        return { success: true };
+      },
+    }, {
+      getState: () => ({ player: { worldX: 3092, worldZ: 3243, level: 0, isDead: false, lifeId: 1 } }),
+      getInventory: () => inv,
+    }, { keep: '[unclosed-regex' });
+    expect(resInvalid).toContain('deposited 1 kinds of item');
+    expect(inv.map(i => i.name)).toEqual(['Bronze axe']);
+
+    // Upper floor / underground returns explicit level warning.
+    const resUpstairs = await runSeed('bank-deposit-all', {}, {
+      getState: () => ({ player: { worldX: 3208, worldZ: 3220, level: 2, isDead: false, lifeId: 1 } }),
+      getInventory: () => [],
+    });
+    expect(resUpstairs).toContain('cannot walk to a surface bank');
+  });
+
+  test('B-08: skip-tutorial, restock-tools, and smelt-and-smith seeds run cleanly with helpers', async () => {
+    const skipRes = await runSeed('skip-tutorial', {
+      skipTutorial: async () => ({ success: true, message: 'done' }),
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false } }),
+      waitForTicks: async () => {},
+    });
+    expect(skipRes).toContain('try 1: ok');
+
+    const restockInv: { slot: number; id: number; name: string }[] = [
+      { slot: 0, id: 995, name: 'Coins' },
+    ];
+    const boughtItems: string[] = [];
+    const restockRes = await runSeed('restock-tools', {
+      walkTo: async () => ({ success: true }),
+      openShop: async () => ({ success: true }),
+      closeShop: async () => ({ success: true }),
+      buyFromShop: async (re: RegExp) => {
+        boughtItems.push(String(re));
+        return { success: true };
+      },
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => restockInv,
+      findInventoryItem: (re: RegExp) => restockInv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+    }, { tools: ['axe', 'hammer'] });
+    expect(boughtItems).toHaveLength(2);
+    expect(restockRes).toContain('restocked [axe, hammer]');
+
+    const smithInv: { slot: number; id: number; name: string }[] = [
+      { slot: 0, id: 1, name: 'Copper ore' },
+      { slot: 1, id: 2, name: 'Tin ore' },
+      { slot: 2, id: 3, name: 'Hammer' },
+    ];
+    const smithRes = await runSeed('smelt-and-smith', {
+      walkTo: async () => ({ success: true }),
+      dismissBlockingUI: async () => {},
+      useItemOnLoc: async () => {
+        smithInv.splice(0, 2, { slot: 0, id: 4, name: 'Bronze bar' });
+        return { success: true };
+      },
+      smithAtAnvil: async () => {
+        const idx = smithInv.findIndex(i => i.name === 'Bronze bar');
+        if (idx >= 0) smithInv.splice(idx, 1);
+        return { success: true };
+      },
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => smithInv,
+      findInventoryItem: (re: RegExp) => smithInv.find(i => re.test(i.name)) ?? null,
+      findNearbyLoc: () => ({ name: 'Furnace' }),
+      waitForCondition: async () => true,
+    }, { product: 'bronze dagger' });
+    expect(smithRes).toContain('smelted 1 bronze bars, smithed 1x bronze dagger');
   });
 });

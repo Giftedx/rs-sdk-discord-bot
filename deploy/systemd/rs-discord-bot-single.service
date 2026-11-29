@@ -21,7 +21,10 @@ StartLimitIntervalSec=600
 StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=notify
+TimeoutStartSec=180
+NotifyAccess=main
+WatchdogSec=60
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env
@@ -38,6 +41,9 @@ KillMode=mixed
 Delegate=yes
 # No NoNewPrivileges=yes: the job runner uses sudo to run each job as the box user.
 PrivateTmp=yes
+# Blocking the resolved Varlink sockets and /run/dbus stops rsbox from bypassing RSBOX-EGRESS over
+# Unix sockets while leaving /run/systemd/resolve/stub-resolv.conf readable for /etc/resolv.conf.
+InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus
 ProtectSystem=full
 ProtectHome=read-only
 ReadWritePaths=/opt/rs-discord-bot/data /home/rsbot/.cache

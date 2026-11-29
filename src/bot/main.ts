@@ -4,19 +4,19 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { Client, Events, type Interaction, type Message } from 'discord.js';
+import { Client, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/store';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
-import { reactionInput } from '../discord/adapters';
+import { createReactionRateLimiter, reactionInput } from '../discord/adapters';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
-import { openLocalGameLink, readTokenFile, type GameLink } from '../gamelink/link';
-import { sdNotify, startWatchdog, type WatchdogHandle } from '../gamelink/sd-notify';
+import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb, type OrchestratorDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
 import { sanitizeDiscordText } from '../shared/sanitize';
+import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient } from './addressee';
 import { discordClientOptions } from './client-options';
 import { loadBotConfig, type BotConfig } from './config';
@@ -29,13 +29,48 @@ import { isCancelEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
+const HEALTH_POLL_MS = 60_000;
+const ALERT_COOLDOWN_MS = 30 * 60_000;
+const DISCONNECT_ALERT_MS = 5 * 60_000;
+const SHM_ALERT_RATIO = 0.8;
+const PSS_SPIKE_MB = 2_048;
 const SNAPSHOT_KEEP_MS = 7 * 24 * 3_600_000;
 const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
-const SHUTDOWN_CAP_MS = 25_000;
+const SHUTDOWN_CAP_MS = 28_000;
 const HISTORY_LINES = 8;
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const errDetail = (err: unknown) => (err instanceof Error ? err.stack ?? err.message : String(err));
+
+export interface GamelinkHealthSnapshot {
+  uptimeMs?: number;
+  authFailures?: number;
+  browser?: { connected: boolean | null; pid: number | null; processCount: number | null; pssMb: number | null };
+  shm?: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
+  guilds?: Record<string, {
+    tab?: string;
+    proxyConnected?: boolean;
+    cardErrors?: number;
+    proxyAuthFailures?: number;
+  }>;
+}
+
+export const SLASH_COMMANDS = [
+  new SlashCommandBuilder().setName('status').setDescription('Show current bot status and game state'),
+  new SlashCommandBuilder()
+    .setName('queue')
+    .setDescription('Show the waiting queue or add an instruction')
+    .addStringOption(o => o.setName('instruction').setDescription('Instruction to enqueue').setRequired(false)),
+  new SlashCommandBuilder().setName('stop').setDescription('Stop the currently running instruction'),
+  new SlashCommandBuilder()
+    .setName('pause')
+    .setDescription('Pause or resume the bot (operators only)')
+    .addBooleanOption(o => o.setName('paused').setDescription('True to pause, false to resume').setRequired(false)),
+  new SlashCommandBuilder()
+    .setName('cancel')
+    .setDescription('Cancel a queued instruction')
+    .addIntegerOption(o => o.setName('id').setDescription('Queued instruction ID').setRequired(false)),
+].map(c => c.toJSON());
 
 export interface BotMainDeps {
   env?: Record<string, string | undefined>;
@@ -46,6 +81,7 @@ export interface BotMainDeps {
   prepareCgroup?: typeof prepareJobCgroup;
   connectGameLink?: typeof connectGameLink;
   openLocalGameLink?: typeof openLocalGameLink;
+  fetchHealth?: (socketPath: string, token: string) => Promise<GamelinkHealthSnapshot | null>;
   createAnthropic?: () => Anthropic;
   createKnowledgePack?: typeof createKnowledgePack;
   readApiReference?: (rootDir: string) => string;
@@ -62,6 +98,7 @@ export interface BotMainDeps {
     onUnhandled: (err: unknown) => void;
   }) => () => void;
   tickMs?: number;
+  healthPollMs?: number;
   shutdownCapMs?: number;
   gamelinkRetry?: { deadlineMs?: number; delayMs?: number };
   revisionFs?: { read(p: string): string; remove(p: string): void };
@@ -74,6 +111,23 @@ export interface BotMainHandle {
   guilds: readonly Guild[];
   client: () => Client;
   isShuttingDown: () => boolean;
+}
+
+async function defaultFetchHealth(socketPath: string, token: string): Promise<GamelinkHealthSnapshot | null> {
+  try {
+    const res = await fetch('http://gamelink/health', {
+      unix: socketPath,
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5_000),
+    } as RequestInit);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    return (await res.json()) as GamelinkHealthSnapshot;
+  } catch {
+    return null;
+  }
 }
 
 export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
@@ -177,6 +231,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   }
 
   const guilds: Guild[] = [];
+  const guildByName = new Map<string, Guild>();
+  const byChannel = new Map<string, Guild>();
+  const gamelinkSockets: string[] = [];
+  const healthSummaryByGuild = new Map<string, string>();
+  const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
+  const inflightSeeds = new Map<string, Promise<void>>();
+  const reactionLimiter = createReactionRateLimiter(5, 10_000, nowFn);
   let ticker: ReturnType<typeof setInterval> | null = null;
   let watchdog: WatchdogHandle | null = null;
   let unregister = () => {};
@@ -186,7 +247,10 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
   const lifecycle = createShutdownLifecycle({
     capMs: deps.shutdownCapMs ?? SHUTDOWN_CAP_MS,
-    onCap: () => { try { cgroup?.killAll(); } catch { /* no cgroup */ } },
+    onCap: async () => {
+      try { cgroup?.killAll(); } catch { /* no cgroup */ }
+      await link?.forceClose?.().catch(() => {});
+    },
     onShutdown: () => log('shutting down'),
     cleanup: async () => {
       unregister();
@@ -235,127 +299,35 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     isShuttingDown: lifecycle.isShuttingDown,
   });
 
-  try {
-    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, effort ${cfg.effort}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}${cfg.escalationModel ? `, escalation ${cfg.escalationModel}` : ''}`);
-    await lifecycle.trackStartup((async () => {
-      if (cfg.gamelink) {
-        if (straySplitPasswords.names.length > 0) {
-          log(`WARNING: split mode, but ${straySplitPasswords.names.join(', ')} set in the environment of the bot. Do not load game passwords in the bot.`);
-        }
-        log(`game parts in the gamelink process at ${cfg.gamelink.socketPath}`);
-        const gl = cfg.gamelink;
-        const connectFn = deps.connectGameLink ?? connectGameLink;
-        link = await retryUntil(() => connectFn({
-          socketPath: gl.socketPath,
-          token: gamelinkToken,
-          log,
-          guilds: cfg.guilds.map(g => ({ name: g.name, account: g.game.account.name })),
-          signal: lifecycle.startupSignal,
-        }), {
-          deadlineMs: deps.gamelinkRetry?.deadlineMs ?? 120_000,
-          delayMs: deps.gamelinkRetry?.delayMs ?? 3_000,
-          signal: lifecycle.startupSignal,
-          shouldRetry: err => !lifecycle.startupSignal.aborted && (!(err instanceof GameLinkError) || /HTTP 5\d\d/.test(err.message)),
-          onRetry: (err, n) => { if (n === 1 || n % 10 === 0) log(`gamelink is not ready yet (${gamelinkWaitReason(err, gl.socketPath)}); waiting`); },
-        });
-      } else {
-        const openLocal = deps.openLocalGameLink ?? openLocalGameLink;
-        link = await openLocal({
-          guilds: cfg.guilds,
-          idleGuard: cfg.idleGuard,
-          cards: cfg.cards,
-          log,
-          signal: lifecycle.startupSignal,
-          onBrowserGone: () => { void shutdown(1); },
-        });
+  // S3: Coalesce SSE status/state events into immediate poller ticks without re-entrancy.
+  const pendingSseTicks = new Set<string>();
+  let sseScheduled = false;
+  const scheduleSseTick = (guildName: string, kind: string) => {
+    if (lifecycle.isShuttingDown()) return;
+    if (kind !== 'status' && kind !== 'state') return;
+    if (!guildByName.has(guildName)) return;
+    pendingSseTicks.add(guildName);
+    if (sseScheduled) return;
+    sseScheduled = true;
+    queueMicrotask(() => {
+      sseScheduled = false;
+      if (lifecycle.isShuttingDown()) return;
+      const names = [...pendingSseTicks];
+      pendingSseTicks.clear();
+      for (const name of names) {
+        try { guildByName.get(name)?.tick(); } catch (err) { log(`[${name}] SSE tick failed: ${errText(err)}`); }
       }
-
-      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
-
-      const knowledge = (deps.createKnowledgePack ?? createKnowledgePack)(root);
-      const readyCount = await waitKnowledgeReady(knowledge, 2_000);
-      if (readyCount > 0) log(`wiki body index ready: ${readyCount} item and shop pages`);
-      else if (knowledge.bodyReady) {
-        void knowledge.bodyReady.then(n => { if (n > 0) log(`wiki body index ready: ${n} item and shop pages`); });
-      }
-      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
-      const apiReference = deps.readApiReference
-        ? deps.readApiReference(root)
-        : readFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
-      const shared = {
-        cfg,
-        root,
-        link: link!,
-        anthropic: (deps.createAnthropic ?? (() => new Anthropic()))(),
-        db,
-        cgroup,
-        knowledge,
-        apiReference,
-        secrets: baseSecrets,
-        accounts,
-        log,
-        wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
-        withLock: createKeyedLock(),
-        cardSemaphore: createSemaphore(4),
-      };
-      const startFn = deps.startGuild ?? startGuild;
-      for (const g of cfg.guilds) {
-        if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) break;
-        guilds.push(await startFn(shared, g));
-      }
-      if (!cfg.boxUser && cfg.guilds.some(g => !g.boxUser)) {
-        log('WARNING: BOT_ALLOW_UNSANDBOXED=1. Jobs run as the bot user and can read its secret files. Use this for local development only.');
-      }
-    })());
-  } catch (err) {
-    if (!lifecycle.isShuttingDown()) log(`start failed: ${errText(err)}`);
-    await shutdown(1);
-    return handleEarlyExit();
-  }
-
-  if (lifecycle.isShuttingDown()) {
-    await shutdown(0);
-    return handleEarlyExit();
-  }
-
-  const byChannel = new Map(guilds.map(g => [g.channelId, g]));
-  const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
-  let lastPrune = 0;
-  let lastRevision: string | null = null;
-  const revFs = deps.revisionFs ?? { read: p => readFileSync(p, 'utf8'), remove: p => rmSync(p, { force: true }) };
-
-  const tick = () => {
-    for (const g of guilds) {
-      try { g.tick(); } catch (err) { log(`[${g.name}] tick failed: ${errText(err)}`); }
-    }
-    const revision = takeRevisionFlag(REVISION_FLAG, revFs);
-    if (revision !== null && revision !== lastRevision) {
-      lastRevision = revision;
-      log(`game revision changed: ${revision}`);
-      for (const g of guilds) g.refreshCard();
-    }
-    const now = nowFn();
-    if (now - lastPrune > 3_600_000) {
-      lastPrune = now;
-      try {
-        const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
-        if (n > 0) log(`pruned ${n} old snapshot(s)`);
-        const e = db.pruneEvents(now - EVENT_KEEP_MS);
-        if (e > 0) log(`pruned ${e} old event(s)`);
-        const before90d = now - 90 * 24 * 3_600_000;
-        const ins = db.pruneOldInstructions(before90d);
-        if (ins > 0) log(`pruned ${ins} old instruction(s)`);
-        const sp = db.pruneOldSpend(before90d);
-        if (sp > 0) log(`pruned ${sp} old spend row(s)`);
-        db.maintenance();
-        Bun.gc(false);
-      } catch (err) {
-        log(`prune failed: ${errText(err)}`);
-      }
-    }
+    });
   };
 
   let readAll = cfg.readAll;
+  let resolveReady!: () => void;
+  let rejectReady!: (err: unknown) => void;
+  const readyAttachedPromise = new Promise<void>((res, rej) => {
+    resolveReady = res;
+    rejectReady = rej;
+  });
+  readyAttachedPromise.catch(() => {});
 
   function attachHandlers(client: Client) {
     client.on(Events.MessageCreate, async (message: Message) => {
@@ -396,27 +368,34 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         return;
       }
 
-      // O5: Fast-skip non-direct messages replying to/mentioning others, or pure URL/emoji chatter.
+      // O5: Fast-skip non-direct messages replying to/mentioning others (including @everyone), or pure URL/emoji chatter.
       if (!direct) {
-        const hasOtherMentions = message.mentions.users.size > 0 || message.mentions.roles.size > 0;
+        const hasOtherMentions = Boolean(message.mentions.everyone) || message.mentions.users.size > 0 || message.mentions.roles.size > 0;
         const isReplyToOther = (repliedId !== null && repliedId !== botId) || Boolean(message.reference?.messageId);
         if (shouldFastSkipAmbient(stripped, { hasOtherMentions, isReplyToOther })) return;
       }
 
       const loadHistory = async () => {
         if (!historyBuffer.isSeeded(message.channelId)) {
-          const before = await message.channel.messages.fetch({ limit: HISTORY_LINES * 2, before: message.id }).catch(() => null);
-          const seeded = before
-            ? [...before.values()].reverse().map(m => ({
-                id: m.id,
-                author: m.member?.displayName ?? m.author.username,
-                isBot: m.author.id === botId,
-                otherBot: m.author.bot && m.author.id !== botId,
-                member: (m.member ?? null) as RoleCheckMember,
-                text: m.content,
-              }))
-            : [];
-          historyBuffer.seed(message.channelId, seeded);
+          let p = inflightSeeds.get(message.channelId);
+          if (!p) {
+            p = (async () => {
+              const before = await message.channel.messages.fetch({ limit: HISTORY_LINES * 2, before: message.id }).catch(() => null);
+              const seeded = before
+                ? [...before.values()].reverse().map(m => ({
+                    id: m.id,
+                    author: m.member?.displayName ?? m.author.username,
+                    isBot: m.author.id === botId,
+                    otherBot: m.author.bot && m.author.id !== botId,
+                    member: (m.member ?? null) as RoleCheckMember,
+                    text: m.content,
+                  }))
+                : [];
+              historyBuffer.seed(message.channelId, seeded);
+            })().finally(() => { inflightSeeds.delete(message.channelId); });
+            inflightSeeds.set(message.channelId, p);
+          }
+          await p;
         }
         return historyBuffer.getBefore(message.channelId, message.id, m => g.allowed(m));
       };
@@ -430,26 +409,74 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       historyBuffer.update(newMsg.channelId, newMsg.id, newMsg.content);
     });
 
+    client.on(Events.MessageDelete, msg => {
+      if (!byChannel.has(msg.channelId)) return;
+      historyBuffer.remove(msg.channelId, msg.id);
+    });
+
+    client.on(Events.MessageBulkDelete, (msgs, ch) => {
+      if (!byChannel.has(ch.id)) return;
+      for (const id of msgs.keys()) historyBuffer.remove(ch.id, id);
+    });
+
     client.on(Events.MessageReactionAdd, async (reaction, user) => {
       const g = byChannel.get(reaction.message.channelId);
       if (!g) return;
-      const input = await reactionInput(reaction, user, (messageId, emoji) =>
-        (isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null);
+      const input = await reactionInput(reaction, user, {
+        shouldCheckUser: (messageId, emoji) =>
+          (isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null,
+        allowUser: reactionLimiter,
+      });
       if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));
     });
 
     client.on(Events.InteractionCreate, async (interaction: Interaction) => {
-      if (!interaction.isButton()) return;
       const g = interaction.channelId ? byChannel.get(interaction.channelId) : undefined;
-      if (g) await g.onButton(interaction).catch(err => log(`[${g.name}] button failed: ${errText(err)}`));
+      if (!g) return;
+      if (interaction.isButton()) {
+        await g.onButton(interaction).catch(err => log(`[${g.name}] button failed: ${errText(err)}`));
+      } else if (interaction.isChatInputCommand()) {
+        await g.onCommand?.(interaction).catch(err => log(`[${g.name}] command failed: ${errText(err)}`));
+      }
     });
 
     client.once(Events.ClientReady, c => {
       log(`Discord ready as ${c.user.tag}${readAll ? ', reading every message of the channel' : ', answering mentions only'}`);
-      for (const g of guilds) {
-        void g.attach(client, why => { log(`[${g.name}] ${why}: exit so that systemd restarts the bot`); void shutdown(1); })
-          .catch(err => log(`[${g.name}] attach failed: ${errText(err)}`));
-      }
+      const onFatal = (gName: string, why: string) => {
+        log(`[${gName}] ${why}: exit so that systemd restarts the bot`);
+        rejectReady(new Error(why));
+        void shutdown(1);
+      };
+      void Promise.all(
+        guilds.map(g =>
+          g.attach(client, why => onFatal(g.name, why)).catch(err => {
+            log(`[${g.name}] attach failed: ${errText(err)}`);
+            onFatal(g.name, 'attach failed');
+          }),
+        ),
+      ).then(async () => {
+        if (cfg.registerSlashCommands !== false && env.DISCORD_REGISTER_SLASH_COMMANDS !== '0') {
+          const registeredGuildIds = new Set<string>();
+          for (const g of guilds) {
+            const ch = c.channels?.cache?.get(g.channelId) as { guild?: { id: string; commands?: { set(cmds: unknown[]): Promise<unknown> } } } | undefined;
+            const dGuild = ch?.guild;
+            if (dGuild && !registeredGuildIds.has(dGuild.id) && typeof dGuild.commands?.set === 'function') {
+              registeredGuildIds.add(dGuild.id);
+              await dGuild.commands.set(SLASH_COMMANDS).catch(err => log(`slash command registration failed: ${errText(err)}`));
+            }
+          }
+          if (registeredGuildIds.size === 0 && c.guilds?.cache) {
+            for (const dGuild of c.guilds.cache.values()) {
+              if (!registeredGuildIds.has(dGuild.id) && typeof (dGuild as { commands?: { set(cmds: unknown[]): Promise<unknown> } }).commands?.set === 'function') {
+                registeredGuildIds.add(dGuild.id);
+                await (dGuild as { commands: { set(cmds: unknown[]): Promise<unknown> } }).commands.set(SLASH_COMMANDS)
+                  .catch(err => log(`slash command registration failed: ${errText(err)}`));
+              }
+            }
+          }
+        }
+        resolveReady();
+      });
     });
 
     client.on(Events.Invalidated, () => {
@@ -468,43 +495,283 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     client.on(Events.Error, err => log(`Discord error: ${errText(err)}`));
   }
 
-  attachHandlers(discord);
-  let loggedIn = false;
   try {
-    await discord.login(cfg.discordToken);
-    loggedIn = true;
-  } catch (err) {
-    if (lifecycle.isShuttingDown()) {
-      return handleEarlyExit();
-    }
-    if (readAll && /disallowed intents/i.test(errText(err))) {
-      log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
-      readAll = false;
-      await discord.destroy().catch(() => {});
-      if (lifecycle.isShuttingDown()) return handleEarlyExit();
-      discord = makeClient(false);
+    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, effort ${cfg.effort}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}${cfg.escalationModel ? `, escalation ${cfg.escalationModel}` : ''}`);
+    await lifecycle.trackStartup((async () => {
+      if (cfg.gamelink) {
+        if (straySplitPasswords.names.length > 0) {
+          log(`WARNING: split mode, but ${straySplitPasswords.names.join(', ')} set in the environment of the bot. Do not load game passwords in the bot.`);
+        }
+        const gl = cfg.gamelink;
+        const connectFn = deps.connectGameLink ?? connectGameLink;
+        const bySocket = new Map<string, { name: string; account: string }[]>();
+        for (const g of cfg.guilds) {
+          const sock = g.gamelinkSocket ?? gl.socketPath;
+          const list = bySocket.get(sock) ?? [];
+          list.push({ name: g.name, account: g.game.account.name });
+          bySocket.set(sock, list);
+        }
+        gamelinkSockets.push(...bySocket.keys());
+        log(`game parts in the gamelink process at ${gamelinkSockets.join(', ')}`);
+
+        const connectSocket = (socketPath: string, socketGuilds: { name: string; account: string }[]) =>
+          retryUntil(() => connectFn({
+            socketPath,
+            token: gamelinkToken,
+            log,
+            guilds: socketGuilds,
+            onEvent: scheduleSseTick,
+            signal: lifecycle.startupSignal,
+          }), {
+            deadlineMs: deps.gamelinkRetry?.deadlineMs ?? 120_000,
+            delayMs: deps.gamelinkRetry?.delayMs ?? 3_000,
+            signal: lifecycle.startupSignal,
+            shouldRetry: err => !lifecycle.startupSignal.aborted && (!(err instanceof GameLinkError) || /HTTP 5\d\d/.test(err.message)),
+            onRetry: (err, n) => { if (n === 1 || n % 10 === 0) log(`gamelink is not ready yet (${gamelinkWaitReason(err, socketPath)}); waiting`); },
+          });
+
+        if (bySocket.size === 1) {
+          const [socketPath, socketGuilds] = [...bySocket.entries()][0]!;
+          link = await connectSocket(socketPath, socketGuilds);
+        } else {
+          const links = await Promise.all([...bySocket.entries()].map(([sock, list]) => connectSocket(sock, list)));
+          const mergedGuilds = new Map<string, GuildLink>();
+          for (const sub of links) for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
+          link = {
+            guilds: mergedGuilds,
+            async close() { await Promise.all(links.map(l => l.close())); },
+            async forceClose() { await Promise.all(links.map(l => l.forceClose?.())); },
+          };
+        }
+      } else {
+        const openLocal = deps.openLocalGameLink ?? openLocalGameLink;
+        link = await openLocal({
+          guilds: cfg.guilds,
+          idleGuard: cfg.idleGuard,
+          cards: cfg.cards,
+          log,
+          signal: lifecycle.startupSignal,
+          onBrowserGone: () => { void shutdown(1); },
+        });
+        link.subscribe?.(ev => scheduleSseTick(ev.guild, ev.type));
+      }
+
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
+
+      const knowledge = (deps.createKnowledgePack ?? createKnowledgePack)(root);
+      const readyCount = await waitKnowledgeReady(knowledge, 2_000);
+      if (readyCount > 0) log(`wiki body index ready: ${readyCount} item and shop pages`);
+      else if (knowledge.bodyReady) {
+        void knowledge.bodyReady.then(n => { if (n > 0) log(`wiki body index ready: ${n} item and shop pages`); });
+      }
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
+      const apiReference = deps.readApiReference
+        ? deps.readApiReference(root)
+        : readFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
+      const shared = {
+        cfg,
+        root,
+        link: link!,
+        anthropic: (deps.createAnthropic ?? (() => new Anthropic()))(),
+        db,
+        cgroup,
+        knowledge,
+        apiReference,
+        secrets: baseSecrets,
+        accounts,
+        log,
+        wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
+        withLock: createKeyedLock(),
+        cardSemaphore: createSemaphore(4),
+        getHealthSummary: (guildName: string) => healthSummaryByGuild.get(guildName) ?? null,
+      };
+      const startFn = deps.startGuild ?? startGuild;
+      for (const g of cfg.guilds) {
+        if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) break;
+        const started = await startFn(shared, g);
+        guilds.push(started);
+        guildByName.set(started.name, started);
+        byChannel.set(started.channelId, started);
+      }
+      if (!cfg.boxUser && cfg.guilds.some(g => !g.boxUser)) {
+        log('WARNING: BOT_ALLOW_UNSANDBOXED=1. Jobs run as the bot user and can read its secret files. Use this for local development only.');
+      }
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
+
       attachHandlers(discord);
       try {
         await discord.login(cfg.discordToken);
-        loggedIn = true;
-      } catch (e) {
-        if (!lifecycle.isShuttingDown()) log(`Discord login failed: ${errText(e)}`);
-        await shutdown(1);
-        return handleEarlyExit();
+      } catch (err) {
+        if (lifecycle.isShuttingDown()) return;
+        if (readAll && /disallowed intents/i.test(errText(err))) {
+          log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
+          readAll = false;
+          await discord.destroy().catch(() => {});
+          if (lifecycle.isShuttingDown()) return;
+          discord = makeClient(false);
+          attachHandlers(discord);
+          await discord.login(cfg.discordToken);
+        } else {
+          throw err;
+        }
       }
-    } else {
-      log(`Discord login failed: ${errText(err)}`);
-      await shutdown(1);
-      return handleEarlyExit();
-    }
+
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
+      await new Promise<void>((resolve, reject) => {
+        if (lifecycle.startupSignal.aborted) { reject(new Error('aborted')); return; }
+        const onAbort = () => reject(new Error('aborted'));
+        lifecycle.startupSignal.addEventListener('abort', onAbort, { once: true });
+        readyAttachedPromise.then(
+          () => { lifecycle.startupSignal.removeEventListener('abort', onAbort); resolve(); },
+          err => { lifecycle.startupSignal.removeEventListener('abort', onAbort); reject(err); },
+        );
+      });
+    })());
+  } catch (err) {
+    if (!lifecycle.isShuttingDown()) log(`start failed: ${errText(err)}`);
+    await shutdown(1);
+    return handleEarlyExit();
   }
 
-  if (lifecycle.isShuttingDown() || !loggedIn) {
+  if (lifecycle.isShuttingDown()) {
     await shutdown(0);
     return handleEarlyExit();
   }
 
-  // Start ticker only after discord.login succeeds.
+  // E4: Deduplicated health & disconnect monitoring alerts to ALERT_CHANNEL_ID or main channel.
+  const alertSentAt = new Map<string, number>();
+  const disconnectedSince = new Map<string, number>();
+  const lastCardErrors = new Map<string, number>();
+  const prevPssBySocket = new Map<string, number>();
+  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
+  let lastHealthPollAt = 0;
+  let healthPollInFlight = false;
+
+  const sendNotice = async (key: string, text: string, guildChannelId?: string) => {
+    const now = nowFn();
+    const prev = alertSentAt.get(key);
+    if (prev !== undefined && now - prev < ALERT_COOLDOWN_MS) return;
+    alertSentAt.set(key, now);
+    const safe = sanitizeDiscordText(text, allSecrets, accounts, '<account>', undefined, true);
+    log(`ALERT ${safe}`);
+    const targetId = cfg.alertChannelId ?? guildChannelId;
+    if (!targetId) return;
+    try {
+      let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
+      if (cfg.alertChannelId) {
+        if (alertChannelCache === undefined) {
+          alertChannelCache = (await discord.channels?.fetch?.(cfg.alertChannelId).catch(() => null)) as unknown as typeof alertChannelCache;
+        }
+        ch = alertChannelCache;
+      } else {
+        ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
+      }
+      if (ch && typeof ch.send === 'function') {
+        await ch.send({ content: `⚠️ ${safe}`, allowedMentions: { parse: [] } }).catch(() => {});
+      }
+    } catch { /* ignore notice send error */ }
+  };
+
+  const pollHealth = async () => {
+    if (healthPollInFlight || lifecycle.isShuttingDown() || gamelinkSockets.length === 0) return;
+    healthPollInFlight = true;
+    try {
+      const fetchFn = deps.fetchHealth ?? defaultFetchHealth;
+      for (const sock of gamelinkSockets) {
+        const h = await fetchFn(sock, gamelinkToken);
+        if (!h || lifecycle.isShuttingDown()) continue;
+        if (h.shm && h.shm.totalBytes > 0) {
+          const ratio = h.shm.usedBytes / h.shm.totalBytes;
+          if (ratio > SHM_ALERT_RATIO) {
+            void sendNotice(`shm:${sock}`, `/dev/shm usage high (${Math.round(ratio * 100)}%) on ${sock}`);
+          }
+        }
+        const pss = h.browser?.pssMb;
+        if (typeof pss === 'number' && Number.isFinite(pss)) {
+          const prev = prevPssBySocket.get(sock);
+          if (pss > PSS_SPIKE_MB || (prev !== undefined && pss > prev * 2 && pss > 1_024)) {
+            void sendNotice(`pss:${sock}`, `Browser PSS memory spike (${Math.round(pss)} MB) on ${sock}`);
+          }
+          prevPssBySocket.set(sock, pss);
+        }
+        for (const [gName, gh] of Object.entries(h.guilds ?? {})) {
+          const g = guildByName.get(gName);
+          const parts: string[] = [];
+          if (typeof pss === 'number') parts.push(`PSS ${Math.round(pss)}MB`);
+          if (h.shm && h.shm.totalBytes > 0) parts.push(`/dev/shm ${Math.round((h.shm.usedBytes / h.shm.totalBytes) * 100)}%`);
+          if (typeof gh.cardErrors === 'number' && gh.cardErrors > 0) parts.push(`cardErrors ${gh.cardErrors}`);
+          healthSummaryByGuild.set(gName, parts.length > 0 ? parts.join(' · ') : 'ok');
+          if (typeof gh.cardErrors === 'number') {
+            const prevErrs = lastCardErrors.get(gName) ?? 0;
+            if (gh.cardErrors > prevErrs) {
+              void sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g?.channelId);
+            }
+            lastCardErrors.set(gName, gh.cardErrors);
+          }
+        }
+      }
+    } finally {
+      healthPollInFlight = false;
+    }
+  };
+
+  let lastPrune = 0;
+  let lastRevision: string | null = null;
+  const revFs = deps.revisionFs ?? { read: p => readFileSync(p, 'utf8'), remove: p => rmSync(p, { force: true }) };
+
+  const tick = () => {
+    const now = nowFn();
+    for (const g of guilds) {
+      try { g.tick(); } catch (err) { log(`[${g.name}] tick failed: ${errText(err)}`); }
+      const tab = g.tabStatus?.();
+      if (tab === 'login_refused') {
+        void sendNotice(`login:${g.name}`, `[${g.name}] Game login refused: ${g.tabReason?.() ?? 'unknown reason'}`, g.channelId);
+      } else {
+        alertSentAt.delete(`login:${g.name}`);
+      }
+      const ps = g.proxyStatus?.();
+      if (ps && !ps.connected) {
+        const since = disconnectedSince.get(g.name) ?? now;
+        disconnectedSince.set(g.name, since);
+        if (now - since >= DISCONNECT_ALERT_MS) {
+          void sendNotice(`disconnect:${g.name}`, `[${g.name}] Gateway disconnected for >5 minutes${ps.lastError ? ` (${ps.lastError})` : ''}`, g.channelId);
+        }
+      } else if (ps?.connected) {
+        disconnectedSince.delete(g.name);
+        alertSentAt.delete(`disconnect:${g.name}`);
+      }
+    }
+    if (gamelinkSockets.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
+      lastHealthPollAt = now;
+      void pollHealth();
+    }
+    const revision = takeRevisionFlag(REVISION_FLAG, revFs);
+    if (revision !== null && revision !== lastRevision) {
+      lastRevision = revision;
+      log(`game revision changed: ${revision}`);
+      for (const g of guilds) g.refreshCard();
+    }
+    if (now - lastPrune > 3_600_000) {
+      lastPrune = now;
+      try {
+        const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
+        if (n > 0) log(`pruned ${n} old snapshot(s)`);
+        const e = db.pruneEvents(now - EVENT_KEEP_MS);
+        if (e > 0) log(`pruned ${e} old event(s)`);
+        const before90d = now - 90 * 24 * 3_600_000;
+        const ins = db.pruneOldInstructions(before90d);
+        if (ins > 0) log(`pruned ${ins} old instruction(s)`);
+        const sp = db.pruneOldSpend(before90d);
+        if (sp > 0) log(`pruned ${sp} old spend row(s)`);
+        db.maintenance();
+        Bun.gc(false);
+      } catch (err) {
+        log(`prune failed: ${errText(err)}`);
+      }
+    }
+  };
+
+  // Start ticker and READY=1 only after discord.login AND ClientReady/attach complete.
   ticker = setInterval(tick, deps.tickMs ?? TICK_MS);
   (deps.notify ?? (s => sdNotify(s, { env })))('READY=1');
   watchdog = deps.startWatchdog
@@ -518,8 +785,4 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     client: () => discord,
     isShuttingDown: lifecycle.isShuttingDown,
   };
-}
-
-if (import.meta.main) {
-  void runBot();
 }

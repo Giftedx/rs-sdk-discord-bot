@@ -27,6 +27,7 @@ export interface SupervisorOptions {
   startDelayMs?: number;
   // Called each time the tab comes into the game.
   onInGame?: () => void;
+  onStatusChange?: (status: TabStatus) => void;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -85,6 +86,11 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   const log = opts.log ?? (() => {});
 
   let status: TabStatus = 'starting';
+  const setStatus = (next: TabStatus) => {
+    if (status === next) return;
+    status = next;
+    try { opts.onStatusChange?.(next); } catch { /* a failing listener must not stop the supervisor */ }
+  };
   let reason: string | null = null;
   let firstLoginAt: number | null = opts.startDelayMs === undefined ? null : now() + Math.max(0, opts.startDelayMs);
   let outSince: number | null = null;
@@ -98,12 +104,12 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
 
   async function reload(line: string, reloadOpts?: { ignoreCache?: boolean }): Promise<void> {
     if (stopped) return;
-    status = 'reloading';
+    setStatus('reloading');
     log(line);
     try {
       await (reloadOpts ? opts.tab.reload(reloadOpts) : opts.tab.reload());
     } catch (err) {
-      status = 'out_of_game';
+      setStatus('out_of_game');
       log(`reload failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     // Give the new page a full grace time before the next reload.
@@ -144,7 +150,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     const t = now();
     if (inGame) {
       const wasInGame = status === 'in_game';
-      status = 'in_game';
+      setStatus('in_game');
       reason = null;
       outSince = null;
       reloadAt = null;
@@ -158,14 +164,14 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       return;
     }
     if (outSince === null) outSince = t;
-    if (status === 'in_game') { status = 'out_of_game'; log('game tab left the game'); }
+    if (status === 'in_game') { setStatus('out_of_game'); log('game tab left the game'); }
 
     const message = await readMessage();
     if (stopped) return;
     const cls = classifyLoginMessage(message);
     if (cls !== null) reason = message!.trim().slice(0, 200);
     if (cls === 'refused') {
-      status = 'login_refused';
+      setStatus('login_refused');
       if (timer) { clearInterval(timer); timer = null; }
       log(`the game refused the login (${reason}); no more retries until gamelink restarts`);
       return;
@@ -181,7 +187,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     if (reloadAt === null) {
       const wait = reloginDelay() * backoffFactor(failedReloads);
       reloadAt = t + wait;
-      status = 'out_of_game';
+      setStatus('out_of_game');
       log(`game tab out of the game for ${Math.round((t - outSince) / 1000)} s; reload in ${Math.round(wait / 1000)} s`);
       return;
     }

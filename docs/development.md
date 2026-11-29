@@ -65,9 +65,10 @@ Never add `--no-sandbox` to make a test pass. A test checks that the launch argu
 
 ### CI
 
-The CI workflow (`.github/workflows/ci.yml`) has two jobs:
+The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 
-- Job `check` runs the type check, `shellcheck scripts/*.sh` and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `check` runs `bun audit --audit-level=high`, the type check, `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on non-template `.service`/`.timer`/`.socket` units, and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `windows` runs the type check, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
 - Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
@@ -76,23 +77,23 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 
 | Path | Content |
 |---|---|
-| `src/bot/` | The Discord bot: start, settings, the guilds, the queue, and the small model that sorts messages. |
+| `src/bot/` | The Discord bot: start, settings, the guilds, the queue, slash/button/message router, and the small model that sorts messages. |
 | `src/agent/` | The agent loop, the spend record, the knowledge pack, and the store of saved scripts and notes. |
 | `src/orchestrator/` | The SQLite database, the wake rules and the budget. |
-| `src/box/` | The job runner, the job cgroup, the built-in protections and the seed scripts loader. |
+| `src/box/` | The job runner, `rs-boxd` socket launcher, the job cgroup, static preflight/validation, the built-in protections, walking helpers, and the seed scripts loader. |
 | `src/discord/` | The status card, the adventure log, the gallery, the posts, the queue votes and the discord.js adapters. |
 | `src/cards/` | The templates of the drawn cards, the item icons and the XP chart. |
-| `src/events/` | The comparison of state snapshots that makes events. |
-| `src/shared/` | The configuration loader, the sanitizer of Discord text, and the secret helpers of the scripts. |
-| `src/gamelink/` | The action policy, the proxy, the game tab and the re-login delay. |
+| `src/events/` | Shared compact state (`compact.ts`) and snapshot diffing (`diff.ts`) that makes events. |
+| `src/shared/` | Configuration and multi-guild loaders (`config.ts`, `game-config.ts`), `sd-notify.ts`, the sanitizer of Discord text, and the secret helpers of the scripts. |
+| `src/gamelink/` | The action policy, the proxy, the game tab, the card tab, the Unix socket service (`/health`, `/events` SSE), and the re-login delay. |
 | `src/measure/` | The `/proc` reader of the measurement tool. |
-| `src/deploy/`, `src/scripts/` | Tests of the server scripts and of the script helpers. |
+| `src/deploy/`, `src/scripts/` | Tests of the server scripts, systemd units, and script helpers. |
 | `src/testing/` | A fake gateway, a fixture page and the test preload. |
 | `scripts/` | The local stack, the proxy proof, the idle test, the measurement tool, the server bootstrap and the other server scripts. |
-| `seed/` | The seed scripts that each guild gets at the start. |
-| `knowledge/` | Read-only game reference pages that the AI can search. |
+| `seed/` | The 9 seed scripts that each guild gets at the start. |
+| `knowledge/` | Read-only game reference pages (`combat-and-food.md`, `skills-and-tools.md`, `locations-and-banks.md`, `runecrafting.md`, `dangerous-zones.md`, `quests-f2p.md`) that the AI can search. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
-| `deploy/systemd/` | The systemd units of the bot, gamelink, the firewalls, the backup, the revision check and the alerts. |
+| `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | Original SVG illustrations and the repository social preview. |

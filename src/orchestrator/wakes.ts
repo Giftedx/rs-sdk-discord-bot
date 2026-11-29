@@ -3,22 +3,9 @@
 // A job end needs no rule here: the agent loop already waits for the job.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { REVIEW_TEXT, type WakeKind } from '../agent/loop';
-import { isRealSkill } from '../events/diff';
+import { compactState, detectDeath, type CompactState } from '../events/compact';
 
-export interface CompactState {
-  hp: number;
-  maxHp: number;
-  x: number;
-  z: number;
-  level: number;
-  inCombat: boolean;
-  skills: Record<string, { level: number; xp: number }>;
-  inventory: Record<string, number>;
-  /** The number of used inventory slots. Absent in old snapshots. */
-  slots?: number;
-  /** The client's death signal (PlayerState.lastDeathTick): the game tick of the last death, or null. Absent on old clients. */
-  deathTick?: number | null;
-}
+export { compactState, type CompactState };
 
 export const INVENTORY_SLOTS = 28;
 
@@ -30,31 +17,38 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
   return n;
 }
 
-/** The small state that the snapshots table holds. Null when the player is not in the game or uninitialized. */
-export function compactState(s: BotWorldState | null | undefined): CompactState | null {
-  if (!s || !s.inGame || !s.player) return null;
-  const p = s.player;
-  if (!Number.isFinite(p.maxHp) || p.maxHp <= 0) return null;
-  const skills: CompactState['skills'] = {};
-  for (const k of s.skills ?? []) {
-    if (!isRealSkill(k.name)) continue;
-    if (!Number.isFinite(k.baseLevel) || k.baseLevel < 1 || !Number.isFinite(k.experience)) return null;
-    skills[k.name] = { level: k.baseLevel, xp: k.experience };
-  }
-  if (Object.keys(skills).length === 0) return null;
-  const inventory: CompactState['inventory'] = {};
-  for (const i of s.inventory ?? []) inventory[i.name] = (inventory[i.name] ?? 0) + i.count;
-  const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, level: p.level, inCombat: !!p.combat?.inCombat, skills, inventory, slots: (s.inventory ?? []).length };
-  if (p.lastDeathTick !== undefined) out.deathTick = p.lastDeathTick;
-  return out;
-}
-
 /** One value that changes when XP, position or inventory changes. */
 export function progressKey(s: CompactState): string {
   let xp = 0;
   for (const k of Object.values(s.skills)) xp += k.xp;
   const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
-  return `${xp}|${s.x},${s.z},${s.level}|${inv}`;
+  return `${xp}|${s.x},${s.z},${s.plane ?? s.level ?? 0}|${inv}`;
+}
+
+function nonPosKey(s: CompactState): string {
+  let xp = 0;
+  for (const k of Object.values(s.skills)) xp += k.xp;
+  const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
+  return `${xp}|${s.plane ?? s.level ?? 0}|${inv}`;
+}
+
+const MAX_POS_RING = 16;
+const PACING_BOX_TILES = 4;
+
+function posBoxSpan(ring: readonly { x: number; z: number }[]): number {
+  if (ring.length <= 1) return 0;
+  let minX = ring[0]!.x;
+  let maxX = minX;
+  let minZ = ring[0]!.z;
+  let maxZ = minZ;
+  for (let i = 1; i < ring.length; i++) {
+    const p = ring[i]!;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  return Math.max(maxX - minX, maxZ - minZ);
 }
 
 export interface WakeOptions {
@@ -121,6 +115,8 @@ export interface WakeInput {
   budgetOk: boolean;
   /** When the last review wake was queued, from the database, so a restart does not repeat it. */
   lastReviewAt?: number | null;
+  /** True when the running instruction is on a cap-ending / wrap-up turn and cannot react to an abort. */
+  wrappingUp?: boolean;
 }
 
 export type TriggerKind = 'low_hp' | 'death' | 'inventory_full';
@@ -140,9 +136,12 @@ interface GuildState {
   lastCombatAt: number | null;
   lastDeathAt: number | null;
   lastReportedDeathTick: number | null;
+  pendingDeathWake: { text: string; at: number } | null;
   jobWasRunning: boolean;
   lastJobId: number | null;
   progress: string | null;
+  nonPosProgress: string | null;
+  posRing: { x: number; z: number }[];
   progressAt: number;
   wakes: number[];
   lastFullAt: number | null;
@@ -151,8 +150,6 @@ interface GuildState {
   lastReviewAt: number | null;
 }
 
-const dist = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z));
-
 export function createWakeScheduler(options: WakeOptions = {}) {
   const o = { ...DEFAULTS, ...options };
   const guilds = new Map<string, GuildState>();
@@ -160,33 +157,60 @@ export function createWakeScheduler(options: WakeOptions = {}) {
   const get = (guild: string, now: number): GuildState => {
     let g = guilds.get(guild);
     if (!g) {
-      g = { prev: null, lowHpArmed: true, lastLowHpEventAt: null, lastLowHpSkipAt: null, lastCombatAt: null, lastDeathAt: null, lastReportedDeathTick: null, jobWasRunning: false, lastJobId: null, progress: null, progressAt: now, wakes: [], lastFullAt: null, fullArmed: true, lastReviewAt: null };
+      g = {
+        prev: null,
+        lowHpArmed: true,
+        lastLowHpEventAt: null,
+        lastLowHpSkipAt: null,
+        lastCombatAt: null,
+        lastDeathAt: null,
+        lastReportedDeathTick: null,
+        pendingDeathWake: null,
+        jobWasRunning: false,
+        lastJobId: null,
+        progress: null,
+        nonPosProgress: null,
+        posRing: [],
+        progressAt: now,
+        wakes: [],
+        lastFullAt: null,
+        fullArmed: true,
+        lastReviewAt: null,
+      };
       guilds.set(guild, g);
     }
     return g;
   };
-
-  const atSpawn = (s: CompactState) => (o.spawn.level === undefined || s.level === o.spawn.level) && dist(s, o.spawn) <= o.spawnRadius;
 
   function triggers(g: GuildState, s: CompactState, now: number): { kind: TriggerKind; text: string }[] {
     const out: { kind: TriggerKind; text: string }[] = [];
     const prev = g.prev;
     if (s.inCombat) g.lastCombatAt = now;
     const deathFresh = g.lastDeathAt !== null && now - g.lastDeathAt < o.deathCooldownMs;
+    const recentCombat = g.lastCombatAt !== null && now - g.lastCombatAt <= o.combatMemoryMs;
 
-    const zeroHp = s.maxHp > 0 && s.hp <= 0 && (prev === null || prev.hp > 0);
-    // The client's own signal: lastDeathTick changes on each death. With it, no respawn guess.
-    const signal = prev !== null && prev.deathTick !== undefined && s.deathTick !== undefined;
-    const clientDeath = signal && s.deathTick !== null && s.deathTick !== prev!.deathTick;
-    const newClientDeath = clientDeath && (!deathFresh || s.deathTick !== g.lastReportedDeathTick);
-    const respawn = !signal && prev !== null && !atSpawn(prev) && dist(prev, o.spawn) >= o.respawnFromDistance && atSpawn(s)
-      && g.lastCombatAt !== null && now - g.lastCombatAt <= o.combatMemoryMs;
-    if (((zeroHp || respawn) && !deathFresh) || newClientDeath) {
+    const death = detectDeath(prev, s, {
+      spawn: o.spawn,
+      spawnRadius: o.spawnRadius,
+      respawnFromDistance: o.respawnFromDistance,
+      recentCombat,
+    });
+    const shouldFireDeath = death.died && (
+      death.reason === 'client_tick'
+        ? (!deathFresh || s.deathTick !== g.lastReportedDeathTick)
+        : !deathFresh
+    );
+    if (shouldFireDeath) {
       g.lastDeathAt = now;
       if (s.deathTick !== undefined) g.lastReportedDeathTick = s.deathTick;
       g.lowHpArmed = true;
       g.lastLowHpEventAt = null;
-      out.push({ kind: 'death', text: zeroHp || clientDeath ? 'The player died (HP 0).' : 'The player respawned at the spawn point after combat. It probably died.' });
+      out.push({
+        kind: 'death',
+        text: death.reason === 'respawn'
+          ? 'The player respawned at the spawn point after combat. It probably died.'
+          : 'The player died (HP 0).',
+      });
       return out;
     }
 
@@ -209,20 +233,50 @@ export function createWakeScheduler(options: WakeOptions = {}) {
 
   return {
     options: o,
+    /** Clears per-session snapshot/combat state on an explicit logout/relogin reset (never on transient null ticks). */
+    resetSession(guild: string): void {
+      const g = guilds.get(guild);
+      if (!g) return;
+      g.prev = null;
+      g.lastCombatAt = null;
+    },
     tick(input: WakeInput): WakeAction[] {
       const { now, state } = input;
       const g = get(input.guild, now);
       if (state && (state.slots ?? 0) < INVENTORY_SLOTS) g.fullArmed = true;
       const actions: WakeAction[] = [];
 
-      // Watchdog: a job that changes no progress measure for watchdogMs is stopped.
+      // Watchdog: a job that makes no XP/inventory/plane progress and stays inside a <=4-tile pacing box for watchdogMs is stopped.
       if (input.jobRunning) {
         const key = state ? progressKey(state) : null;
+        const npKey = state ? nonPosKey(state) : null;
         const jobChanged = !g.jobWasRunning
           || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
-        if (jobChanged || (key !== null && key !== g.progress)) {
+        if (jobChanged) {
           g.progress = key;
+          g.nonPosProgress = npKey;
+          g.posRing = state ? [{ x: state.x, z: state.z }] : [];
           g.progressAt = now;
+        } else if (state && npKey !== null) {
+          if (npKey !== g.nonPosProgress) {
+            g.progress = key;
+            g.nonPosProgress = npKey;
+            g.posRing = [{ x: state.x, z: state.z }];
+            g.progressAt = now;
+          } else {
+            g.posRing.push({ x: state.x, z: state.z });
+            if (g.posRing.length > MAX_POS_RING) g.posRing.shift();
+            if (posBoxSpan(g.posRing) > PACING_BOX_TILES) {
+              g.progress = key;
+              g.posRing = [{ x: state.x, z: state.z }];
+              g.progressAt = now;
+            } else if (now - g.progressAt >= o.watchdogMs) {
+              const mins = Math.round(o.watchdogMs / 60_000);
+              actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
+              actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
+              g.progressAt = now;
+            }
+          }
         } else if (now - g.progressAt >= o.watchdogMs) {
           const mins = Math.round(o.watchdogMs / 60_000);
           actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
@@ -243,6 +297,9 @@ export function createWakeScheduler(options: WakeOptions = {}) {
           // Low HP out of combat stops nothing: the job may be the walk away from danger.
           const fighting = !!state?.inCombat || (g.lastCombatAt !== null && now - g.lastCombatAt < 10_000);
           const willAbort = input.jobRunning && (t.kind === 'death' || fighting);
+          if (t.kind === 'death' && (!input.jobRunning || input.wrappingUp)) {
+            g.pendingDeathWake = { text: t.text, at: now };
+          }
           if (t.kind !== 'low_hp' || willAbort) {
             actions.push({ type: 'event', event: t.kind, text: t.text });
             if (willAbort) {
@@ -280,8 +337,26 @@ export function createWakeScheduler(options: WakeOptions = {}) {
         actions.push({ type: 'event', event: t.kind, text: t.text });
         g.wakes.push(now);
         started = true;
+        if (t.kind === 'death') g.pendingDeathWake = null;
         if (t.kind === 'low_hp') g.lowHpArmed = false;
         actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: t.text, trigger: t.kind });
+      }
+
+      if (!started && !input.instructionRunning && g.pendingDeathWake !== null) {
+        const pending = g.pendingDeathWake;
+        g.pendingDeathWake = null;
+        const blockReason = !input.budgetOk
+          ? 'No wake for "death": the budget allows no wake.'
+          : !canRateWake(g, now)
+            ? `No wake for "death": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`
+            : null;
+        if (blockReason !== null) {
+          actions.push({ type: 'event', event: 'wake_skipped', text: blockReason });
+        } else {
+          g.wakes.push(now);
+          started = true;
+          actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: pending.text, trigger: 'death' });
+        }
       }
 
       if (started || input.instructionRunning || !input.budgetOk) return actions;

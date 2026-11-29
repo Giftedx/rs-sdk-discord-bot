@@ -35,13 +35,44 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 
 /**
  * Strips comments and optionally string/template contents (while respecting /regex/ literals
- * including character classes) so static pattern checks do not trip on comments, regexes, or strings.
+ * including character classes and `${ ... }` expressions inside template literals) so static
+ * pattern checks do not trip on comments, regexes, or static text while still inspecting template expressions.
  */
 function stripCode(code: string, keepStrings = false): string {
   let out = '';
   let i = 0;
   let canStartRegex = true;
+  let inTemplate = false;
+  const templateBraceStack: number[] = [];
+
   while (i < code.length) {
+    if (inTemplate) {
+      const c = code[i]!;
+      if (c === '\\' && i + 1 < code.length) {
+        if (keepStrings) out += c + code[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (c === '`') {
+        out += '`';
+        i++;
+        inTemplate = false;
+        canStartRegex = false;
+        continue;
+      }
+      if (c === '$' && code[i + 1] === '{') {
+        out += '${';
+        i += 2;
+        templateBraceStack.push(1);
+        inTemplate = false;
+        canStartRegex = true;
+        continue;
+      }
+      if (keepStrings) out += c;
+      i++;
+      continue;
+    }
+
     const ch = code[i]!;
     const next = code[i + 1];
     // Line comment
@@ -95,8 +126,8 @@ function stripCode(code: string, keepStrings = false): string {
         continue;
       }
     }
-    // Single, double, or template string
-    if (ch === "'" || ch === '"' || ch === '`') {
+    // Single or double quoted string
+    if (ch === "'" || ch === '"') {
       const quote = ch;
       let lit = quote;
       i++;
@@ -114,6 +145,35 @@ function stripCode(code: string, keepStrings = false): string {
       out += keepStrings ? lit : `${quote}${quote}`;
       canStartRegex = false;
       continue;
+    }
+    // Template literal
+    if (ch === '`') {
+      out += '`';
+      i++;
+      inTemplate = true;
+      continue;
+    }
+    if (templateBraceStack.length > 0) {
+      if (ch === '{') {
+        templateBraceStack[templateBraceStack.length - 1]!++;
+        out += ch;
+        i++;
+        canStartRegex = true;
+        continue;
+      }
+      if (ch === '}') {
+        const nextDepth = templateBraceStack[templateBraceStack.length - 1]! - 1;
+        out += ch;
+        i++;
+        if (nextDepth === 0) {
+          templateBraceStack.pop();
+          inTemplate = true;
+        } else {
+          templateBraceStack[templateBraceStack.length - 1] = nextDepth;
+          canStartRegex = false;
+        }
+        continue;
+      }
     }
     if (/\s/.test(ch)) {
       out += ch;
@@ -161,12 +221,12 @@ function stripCode(code: string, keepStrings = false): string {
 }
 
 const BLOCKED_CALL_RE = new RegExp(
-  `\\b(?:bot\\.(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\.(?:${BLOCKED_SDK_METHODS.join('|')}))\\s*\\(`,
+  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\s*(?:\\?\\.)?\\s*\\(`,
   'g',
 );
 
-const COMMAND_CHAT_SAY_RE = /\b(?:sdk\.)?(?:sendSay|say)\s*\(\s*(['"`])\s*::/;
-const COMMAND_CHAT_PM_RE = /\b(?:sdk\.)?(?:sendPrivateMessage|dm)\s*\([^,]+,\s*(['"`])\s*::/;
+const COMMAND_CHAT_SAY_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendSay|say)\s*\(\s*(['"`])\s*::/;
+const COMMAND_CHAT_PM_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendPrivateMessage|dm)\s*\([^,]+,\s*(['"`])\s*::/;
 
 /**
  * Runs static preflight checks on AI job code.
@@ -180,7 +240,7 @@ export function preflightJobCode(code: string): PreflightResult {
   const noCommentsKeepStrings = stripCode(code, true);
 
   // 1. Blocked PvP / trade calls
-  const blocked = [...new Set([...noCommentsOrStrings.matchAll(BLOCKED_CALL_RE)].map(m => m[0].replace(/\s*\($/, '')))];
+  const blocked = [...new Set([...noCommentsOrStrings.matchAll(BLOCKED_CALL_RE)].map(m => m[0].replace(/(?:\?\.)?\s*\($/, '').replace(/\s+/g, '')))];
   if (blocked.length > 0) {
     errors.push(`Blocked PvP/trade API call(s): ${blocked.join(', ')}. Never attack or trade with other players.`);
   }
@@ -199,7 +259,7 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 4. Obvious unawaited async `bot.*` statement (warning only)
-  const stmtRe = /(?:^|[;{}\n])\s*bot\.([A-Za-z0-9_]+)\s*\(/g;
+  const stmtRe = /(?:^|[;{}\n])\s*bot\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
   for (const m of noCommentsOrStrings.matchAll(stmtRe)) {
     const method = m[1]!;
     if (SYNC_BOT_METHODS.has(method)) continue;
@@ -207,4 +267,28 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   return { errors, warnings: [...new Set(warnings)] };
+}
+
+const jobTranspiler = new Bun.Transpiler({ loader: 'ts' });
+
+/**
+ * Validates TypeScript syntax (including brace-escape prevention with `bot`, `sdk`, `protections`,
+ * `args`, and `helpers` bindings) and runs static preflight checks.
+ */
+export function validateJobCode(code: string, opts: { preflight?: boolean } = {}): PreflightResult {
+  try {
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\n${code}\n}`);
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\ntry {\n${code}\n} finally {}\n}`);
+    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\nif (true) {\n${code}\n} else {}\n}`);
+  } catch (err) {
+    throw new Error(`Invalid job code: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (opts.preflight === false) {
+    return { errors: [], warnings: [] };
+  }
+  const pf = preflightJobCode(code);
+  if (pf.errors.length > 0) {
+    throw new Error(`Invalid job code: ${pf.errors.join(' ')}`);
+  }
+  return pf;
 }

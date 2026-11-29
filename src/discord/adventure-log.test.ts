@@ -377,4 +377,43 @@ describe('item gains and batches', () => {
     expect(joined).not.toContain('rotated-tok-9999');
     expect(joined).toContain('<secret>');
   });
+
+  test('D-04 + D-08: notifies onThreadResolved, clamps after redaction, and drops HTTP 400 batch without infinite retry', async () => {
+    const resolved: { id: string; url: string | null }[] = [];
+    const sent: string[] = [];
+    let fail400 = false;
+    const host: LogThreadHost = {
+      async findThread() {
+        return {
+          id: 'th-1',
+          url: 'https://discord.com/channels/1/th-1',
+          async send(content) {
+            if (fail400) throw Object.assign(new Error('Invalid Form Body'), { status: 400 });
+            sent.push(content);
+            return 'msg-1';
+          },
+        };
+      },
+      async createThread() { throw new Error('unused'); },
+    };
+    const timers = new FakeTimers();
+    const logs: string[] = [];
+    const adv = new AdventureLog({
+      host,
+      secrets: ['ab'], // expands from 2 chars to 10 chars (<secret>)
+      timers,
+      log: l => logs.push(l),
+      onThreadResolved: info => resolved.push(info),
+    });
+    for (let i = 0; i < 8; i++) adv.add('ab '.repeat(90));
+    await adv.drain();
+    expect(resolved).toEqual([{ id: 'th-1', url: 'https://discord.com/channels/1/th-1' }]);
+    expect(sent.every(m => m.length <= 2000)).toBe(true);
+
+    fail400 = true;
+    adv.add('bad payload');
+    await adv.flush();
+    expect(adv.queued).toBe(0);
+    expect(logs.some(l => l.includes('HTTP 400'))).toBe(true);
+  });
 });

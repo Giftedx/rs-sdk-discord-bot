@@ -38,7 +38,7 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .up{color:#00ff00}.down{color:#ff3a2a}
 .stats{display:grid;gap:6px}
 .stat{display:flex;flex-direction:column;gap:2px;padding:7px 10px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;min-width:0}
-.stat .v{font-size:21px;color:#ffff00;white-space:nowrap}
+.stat .v{font-size:21px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat .l{font-size:12.5px;color:#ff981f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{flex:none;display:inline-flex;align-items:center;justify-content:center}
 .badge img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px 0 #000)}
@@ -267,7 +267,7 @@ export const CARD_PAGE_SCRIPT = `
       var nice = isNaN(when.getTime()) ? d.date : when.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
       head(c, 'Daily recap', 'UTC day');
       c.appendChild(css(el('div','title one',nice), 'padding:0 4px'));
-      c.appendChild(stats(d.counts.map(function(x){ return [fmt(x.value), x.label]; }), Math.min(4, Math.max(1, d.counts.length))));
+      c.appendChild(stats(d.counts.map(function(x){ return [x.display || fmt(x.value), x.label]; }), Math.min(4, Math.max(1, d.counts.length))));
       if (d.xp && d.xp.length) {
         var list = d.xp.slice().sort(function(a, b){ return b.xp - a.xp; });
         var total = list.reduce(function(a, x){ return a + x.xp; }, 0);

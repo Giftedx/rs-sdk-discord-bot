@@ -4,7 +4,7 @@ import { errText, type Handle, type Logger, type Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
 export const STATUS_ID = 'status';
-export const MAX_CARD_BUTTONS = 5;
+export const MAX_CARD_BUTTONS = 10;
 export const CARD_INTERVAL_MS = 15_000;
 export const XP_RATE_WINDOW_MS = 15 * 60_000;
 const MIN_RATE_SPAN_MS = 60_000;
@@ -53,7 +53,7 @@ export interface CardView {
   lastEventAt?: number;
   /** Epoch ms of this card update (rendered with Discord <t:unix:R>). */
   updatedAt?: number;
-  /** Optional extra buttons (thread links / inspection buttons), up to 5 total including Status. */
+  /** Optional extra buttons (thread links / inspection buttons), up to 10 total (2 ActionRows) including Status. */
   buttons?: CardButton[];
 }
 
@@ -187,6 +187,7 @@ export class StatusCard {
   private stopped = false;
   private warned = new Set<string>();
   private lastContent: string | null = null;
+  private lastSemanticContent: string | null = null;
   private lastButtonsKey: string | null = null;
   private lastFrameRef: Uint8Array | undefined = undefined;
   private readonly intervalMs: number;
@@ -279,29 +280,34 @@ export class StatusCard {
   }
 
   private async write(): Promise<void> {
+    let rawView: CardView;
+    let semantic: CardMessage;
     let msg: CardMessage;
     const names = this.o.names ?? [];
     const embedNames = this.o.embedNames ?? names.length > 0;
     try {
-      msg = renderCard(await this.o.view(), this.o.secrets, names, embedNames);
+      rawView = await this.o.view();
+      semantic = renderCard({ ...rawView, updatedAt: undefined }, this.o.secrets, names, embedNames);
     } catch (err) {
       this.warnOnce('view', `status card: cannot build the view: ${errText(err)}`);
       return;
     }
-    const buttonsKey = JSON.stringify(msg.buttons);
+    const buttonsKey = JSON.stringify(semantic.buttons);
     if (this.id) {
       if (
-        this.lastContent !== null
-        && msg.content === this.lastContent
+        this.lastSemanticContent !== null
+        && semantic.content === this.lastSemanticContent
         && buttonsKey === this.lastButtonsKey
-        && msg.frame === this.lastFrameRef
+        && semantic.frame === this.lastFrameRef
       ) {
         return;
       }
+      msg = rawView.updatedAt !== undefined ? renderCard(rawView, this.o.secrets, names, embedNames) : semantic;
       const keepAttachment = this.lastContent !== null && msg.frame === this.lastFrameRef;
       try {
         await this.o.channel.edit(this.id, msg, keepAttachment ? { keepAttachment: true } : undefined);
         this.lastContent = msg.content;
+        this.lastSemanticContent = semantic.content;
         this.lastButtonsKey = buttonsKey;
         this.lastFrameRef = msg.frame;
         return;
@@ -315,13 +321,17 @@ export class StatusCard {
         this.warnOnce('edit', `status card: the card is gone, sending a new card: ${errText(err)}`);
         this.id = null;
         this.lastContent = null;
+        this.lastSemanticContent = null;
         this.lastButtonsKey = null;
         this.lastFrameRef = undefined;
       }
+    } else {
+      msg = rawView.updatedAt !== undefined ? renderCard(rawView, this.o.secrets, names, embedNames) : semantic;
     }
     try {
       this.id = await this.o.channel.send(msg);
       this.lastContent = msg.content;
+      this.lastSemanticContent = semantic.content;
       this.lastButtonsKey = buttonsKey;
       this.lastFrameRef = msg.frame;
     } catch (err) {

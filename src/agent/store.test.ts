@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStore, loadKnowledge, searchKnowledge, StoreError } from './store';
@@ -51,11 +51,39 @@ describe('store', () => {
     expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish' }]);
   });
 
-  test('notes', () => {
-    const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
+  test('notes backup, accidental-wipe guard, and restorePrevNotes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-'));
+    const s = createStore(dir);
     expect(s.readNotes()).toBe('');
-    s.writeNotes('bank is east');
-    expect(s.readNotes()).toBe('bank is east');
+    s.writeNotes('bank is east of the castle and south of the square');
+    expect(s.readNotes()).toBe('bank is east of the castle and south of the square');
+    expect(() => s.writeNotes('')).toThrow(StoreError);
+    expect(() => s.writeNotes('tiny')).toThrow(StoreError);
+    expect(s.readNotes()).toBe('bank is east of the castle and south of the square');
+
+    // Intentional shrink works with allowShrink and saves 1-deep notes.md.prev backup.
+    s.writeNotes('new short note', { allowShrink: true });
+    expect(s.readNotes()).toBe('new short note');
+    expect(readFileSync(join(dir, 'notes.md.prev'), 'utf8')).toBe('bank is east of the castle and south of the square');
+    expect(s.restorePrevNotes()).toBe('bank is east of the castle and south of the square');
+    expect(s.readNotes()).toBe('bank is east of the castle and south of the square');
+  });
+
+  test('markScriptRun(true) saves <name>.good.ts and restoreGoodScript recovers after broken edits', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-good-'));
+    const s = createStore(dir);
+    s.saveScript('chop', 'Chop', 'return 1;');
+    s.markScriptRun('chop', true);
+    expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(true);
+    // Overwrite with broken logic and clear known-good mark; listScripts ignores .good.ts.
+    s.saveScript('chop', 'Chop v2', 'return 2;');
+    s.markScriptRun('chop', false);
+    expect(s.listScripts()).toEqual([{ name: 'chop', description: 'Chop v2' }]);
+    expect(s.restoreGoodScript('chop')).toBe('// Chop\nreturn 1;');
+    expect(s.readScript('chop')).toBe('// Chop\nreturn 1;');
+    s.deleteScript('chop');
+    expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(false);
+    expect(() => s.restoreGoodScript('chop')).toThrow(StoreError);
   });
 
   test('saveScript validates TS syntax and preflight rules, and waitReady awaits bodyReady', async () => {

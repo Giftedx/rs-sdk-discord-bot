@@ -29,6 +29,7 @@ export interface FrameStoreOptions {
   now?: () => number;
   timers?: FrameTimers;
   log?: (line: string) => void;
+  onFrame?: (frame: StoredFrame) => void;
 }
 
 export interface FrameStore {
@@ -88,8 +89,10 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
         }
         if (myRun !== run || handle === null) return false;
       }
-      frames.push({ at: now(), png });
+      const stored: StoredFrame = { at: now(), png };
+      frames.push(stored);
       if (frames.length > keep) frames.splice(0, frames.length - keep);
+      try { opts.onFrame?.(stored); } catch { /* a failing listener must not stop the frame store */ }
       return true;
     } catch (err) {
       log(`frame store: capture skipped: ${err instanceof Error ? err.message : String(err)}`);

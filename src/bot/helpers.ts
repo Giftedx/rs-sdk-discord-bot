@@ -224,7 +224,7 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
     const lost = lostItems(held(before, eq), held(after, eq));
     return lost.length > 0 ? { ...e, lost } : e;
   };
-  return (events: GameEvent[], s: EventState, killerNow: string | undefined): GameEvent[] => {
+  const enrich = (events: GameEvent[], s: EventState, killerNow: string | undefined): GameEvent[] => {
     const out: GameEvent[] = [];
     for (const e of events) {
       if (e.kind !== 'death') { out.push(e); continue; }
@@ -242,6 +242,13 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
     }
     return out;
   };
+  enrich.flushAndReset = (): DeathEvent[] => {
+    const out = pending ? [pending.e] : [];
+    pending = null;
+    alive = null;
+    return out;
+  };
+  return enrich;
 }
 
 /** The script name from a progress line of the loop, or null for new code and other lines. */
@@ -346,7 +353,7 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
     case 'recap': {
       const r = subject.recap;
       const totalXp = (r.xpBySkill ?? []).reduce((sum, x) => sum + Math.max(0, Math.round(x.xp)), 0);
-      const counts: { label: string; value: number }[] = [
+      const counts: { label: string; value: number; display?: string }[] = [
         { label: 'Level-ups', value: r.levelUps },
         { label: 'Items', value: r.items },
         ...(r.distinctItems !== undefined ? [{ label: 'Distinct loot', value: r.distinctItems }] : []),
@@ -354,7 +361,7 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
         { label: 'Deaths', value: r.deaths },
         { label: 'Instructions', value: r.instructions },
         { label: 'Total XP', value: totalXp },
-        ...(r.spendUsd !== null ? [{ label: 'Spend (cents)', value: Math.round(Math.max(0, r.spendUsd) * 100) }] : []),
+        ...(r.spendUsd !== null ? [{ label: 'Spend', value: Math.round(Math.max(0, r.spendUsd) * 100), display: `$${Math.max(0, r.spendUsd).toFixed(2)}` }] : []),
       ];
       return {
         kind: 'daily_recap',
@@ -387,7 +394,8 @@ export function createShutdownLifecycle(opts: {
   capMs: number;
   cleanup: () => Promise<void>;
   onShutdown?: () => void;
-  onCap?: () => void;
+  onCap?: () => void | Promise<void>;
+  capOnCapMs?: number;
   exit: (code: number) => void;
 }) {
   const startupAbort = new AbortController();
@@ -408,7 +416,21 @@ export function createShutdownLifecycle(opts: {
       if (shutdownPromise) return shutdownPromise;
       shutdownPromise = (async () => {
         startupAbort.abort();
-        const cap = setTimeout(() => { opts.onCap?.(); opts.exit(code); }, opts.capMs);
+        const cap = setTimeout(() => {
+          void (async () => {
+            try {
+              if (opts.onCap) {
+                let t: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                  Promise.resolve().then(() => opts.onCap!()).catch(() => {}),
+                  new Promise<void>(r => { t = setTimeout(r, opts.capOnCapMs ?? 2_500); }),
+                ]).finally(() => clearTimeout(t));
+              }
+            } finally {
+              opts.exit(code);
+            }
+          })();
+        }, opts.capMs);
         cap.unref?.();
         opts.onShutdown?.();
         await startupDone?.catch(() => {});
@@ -502,17 +524,37 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
 // to the caller, so the count of tries is delaysMs.length + 1.
 export async function retryBackoff<T>(
   fn: () => Promise<T>,
-  opts: { delaysMs: readonly number[]; onRetry?: (err: unknown, n: number) => void; sleep?: (ms: number) => Promise<void> },
+  opts: {
+    delaysMs: readonly number[];
+    onRetry?: (err: unknown, n: number) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
-  const sleep = opts.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+  const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    let onAbort: (() => void) | undefined;
+    const t = setTimeout(() => {
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => { clearTimeout(t); resolve(); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+  const sleep = opts.sleep ?? defaultSleep;
   for (let n = 1; ; n++) {
+    if (opts.signal?.aborted) throw new Error('aborted');
     try {
       return await fn();
     } catch (err) {
+      if (opts.signal?.aborted) throw err;
       const delay = opts.delaysMs[n - 1];
       if (delay === undefined) throw err;
       opts.onRetry?.(err, n);
-      await sleep(delay);
+      await sleep(delay, opts.signal);
+      if (opts.signal?.aborted) throw err;
     }
   }
 }
@@ -559,8 +601,9 @@ export async function retryUntil<T>(
 }
 
 /** Bounds concurrent async work (e.g. Chromium card draws or small-model answers). */
-export function createSemaphore(max: number) {
+export function createSemaphore(max: number, maxQueue = 32) {
   const limit = Math.max(1, Math.floor(max));
+  const queueCap = Math.max(0, Math.floor(maxQueue));
   let active = 0;
   const waiters: (() => void)[] = [];
   return {
@@ -568,6 +611,7 @@ export function createSemaphore(max: number) {
     queued: () => waiters.length,
     async acquire<T>(fn: () => Promise<T>): Promise<T> {
       if (active >= limit) {
+        if (waiters.length >= queueCap) throw new Error('semaphore queue full');
         await new Promise<void>(resolve => waiters.push(resolve));
       }
       active++;
@@ -622,6 +666,12 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
       if (!entry) return;
       const found = entry.lines.find(m => m.id === id);
       if (found) found.text = text;
+    },
+    remove(channelId: string, id: string): void {
+      const entry = channels.get(channelId);
+      if (!entry) return;
+      const idx = entry.lines.findIndex(m => m.id === id);
+      if (idx >= 0) entry.lines.splice(idx, 1);
     },
     seed(channelId: string, initialOldestFirst: BufferedChannelMessage<TMember>[]): void {
       const entry = ensure(channelId);

@@ -22,8 +22,9 @@ OnFailure=rs-alert@%n.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Edit these two lines to match the bot: every box user, and every proxy port
-# (PROXY_PORT, or the range PROXY_PORT to PROXY_PORT + guilds - 1 with GUILDS_FILE).
+# Override BOX_USERS or PROXY_PORTS via a systemd drop-in (`sudo systemctl edit rsbox-egress.service`
+# / /etc/systemd/system/rsbox-egress.service.d/override.conf) instead of editing this unit inline:
+# list every box user and every proxy port (PROXY_PORT, or PROXY_PORT..PROXY_PORT+guilds-1 with GUILDS_FILE).
 Environment=BOX_USERS=rsbox
 Environment=PROXY_PORTS=7790
 ExecStart=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}

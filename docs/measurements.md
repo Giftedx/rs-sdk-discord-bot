@@ -132,7 +132,7 @@ Two runs of `bun scripts/proxy-proof.ts demo` on the reference machine exited wi
 - In the first run, the template script received game state, found a tree and sent the chop action.
 - In the second run, the map was still loading. The state had no scenery, the script sent no action, and the frame showed the client screen "Loading - please wait."
 
-**Exit code 0 does not prove that an action succeeded.** It means that the child connected and exited with code 0, and that the state tap received state messages.
+**Exit code 0 requires the child to exit 0, `tapFrames > 0`, and `actionResultsFromGateway > 0`**, proving that the child connected, received state, and received at least one `sdk_action_result` forwarded from the gateway (though if the map is still loading, the template script may wait or fail to find a tree).
 
 **In these runs, `inGame()` was not a readiness signal.** It waited only for `gameClient.ingame`. In the pinned rs-sdk client, `Client.ts` line 4331 sets `this.ingame = true` at login, and line 4355 sets `sceneState = 0` in the same block. The map is ready only at `sceneState = 2` (line 7778). On a region change the client sets `sceneState` back to 1 and shows "Loading - please wait." The better signal is `window.gameClient.sceneState === 2`. The current `inGame()` in `src/gamelink/game-tab.ts` also needs that value. This is a reading of the source. No test on a live page has confirmed it. [security.md](security.md) lists this gap.
 

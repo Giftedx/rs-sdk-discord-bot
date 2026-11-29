@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import { createPidAlive, createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
+import { SHM_MIN_FREE_BYTES, createPidAlive, createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
 import type { BrowserLaunchOpts } from './game-tab';
 
 let dir: string;
@@ -148,4 +148,68 @@ test('createPidAlive checks /proc/<pid>/cmdline and EPERM on Linux', () => {
   expect(epermLinux(10)).toBe(false);
   const epermWin = createPidAlive({ platform: 'win32', kill: () => { throw Object.assign(new Error('eperm'), { code: 'EPERM' }); } });
   expect(epermWin(10)).toBe(true);
+});
+
+test('createProfileDir requires >= 256 MB free on shmRoot else warns and falls back to tmpRoot with 0700', () => {
+  const warnings: string[] = [];
+  const shmDir = join(dir, 'shm');
+  const tmpDir = join(dir, 'tmp');
+  mkdirSync(shmDir);
+  mkdirSync(tmpDir);
+
+  const low = createProfileDir({
+    shmRoot: shmDir,
+    tmpRoot: tmpDir,
+    statfs: () => ({ bsize: 4096, bavail: Math.floor((SHM_MIN_FREE_BYTES - 4096) / 4096) }),
+    warn: line => warnings.push(line),
+  });
+  expect(low.onTmpfs).toBe(false);
+  expect(low.path.startsWith(join(tmpDir, 'rs-chrome-'))).toBe(true);
+  if (process.platform !== 'win32') expect(statSync(low.path).mode & 0o777).toBe(0o700);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('256 MB');
+  low.dispose();
+
+  const enough = createProfileDir({
+    shmRoot: shmDir,
+    tmpRoot: tmpDir,
+    statfs: () => ({ bsize: 4096, bavail: Math.ceil(SHM_MIN_FREE_BYTES / 4096) }),
+    warn: line => warnings.push(line),
+  });
+  expect(enough.onTmpfs).toBe(true);
+  expect(enough.path.startsWith(join(shmDir, 'rs-chrome-'))).toBe(true);
+  expect(warnings).toHaveLength(1);
+  enough.dispose();
+});
+
+test('forceKill immediately sends SIGKILL, waits briefly, and disposes profile even while close() hangs', async () => {
+  const { EventEmitter } = await import('node:events');
+  const killed: string[] = [];
+  let procExited = false;
+  const fakeProc = Object.assign(new EventEmitter(), {
+    exitCode: null as number | null,
+    signalCode: null as string | null,
+    kill: (sig: string) => {
+      killed.push(sig);
+      setTimeout(() => {
+        procExited = true;
+        fakeProc.exitCode = 0;
+        fakeProc.emit('exit', 0);
+      }, 15);
+      return true;
+    },
+  });
+  const fake = {
+    close: () => new Promise<void>(() => {}),
+    process: () => fakeProc,
+  } as unknown as Browser;
+  const pb = await launchBrowserWithProfile({}, { shmRoot: dir, launch: async () => fake, closeTimeoutMs: 10_000, killWaitMs: 300 });
+  const hangingClose = pb.close();
+  const t0 = Date.now();
+  await pb.forceKill!();
+  expect(Date.now() - t0).toBeLessThan(400);
+  expect(killed).toEqual(['SIGKILL']);
+  expect(procExited).toBe(true);
+  expect(existsSync(pb.profile.path)).toBe(false);
+  void hangingClose;
 });

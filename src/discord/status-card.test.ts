@@ -301,7 +301,7 @@ describe('secrets and cuts on the card', () => {
     ).toEqual({ name: 'Attack', level: 50, xpPerHour: 1200 });
   });
 
-  test('supports queuePreview, live <t:unix:R> timestamps, and up to 5 buttons', () => {
+  test('supports queuePreview, live <t:unix:R> timestamps, and up to 10 buttons', () => {
     const m = renderCard(
       {
         ...view,
@@ -315,6 +315,11 @@ describe('secrets and cuts on the card', () => {
           { id: 'inv', label: 'Inventory' },
           { id: 'eq', label: 'Equipment' },
           { id: 'sk', label: 'Skills' },
+          { id: 'b5', label: 'Bank' },
+          { id: 'b6', label: 'GE' },
+          { id: 'b7', label: 'Nearby' },
+          { id: 'b8', label: 'Eight' },
+          { id: 'b9', label: 'Nine' },
           { id: 'extra', label: 'Overflow' },
         ],
       },
@@ -325,10 +330,35 @@ describe('secrets and cuts on the card', () => {
     expect(m.content).toContain('Last (<t:1700000120:R>): Killed Goblin');
     expect(m.content).toContain('↳ Next: mine iron · cook trout · bank logs');
     expect(m.content).not.toContain('ignored 4th');
-    expect(m.buttons).toHaveLength(5);
+    expect(m.buttons).toHaveLength(10);
     expect(m.buttons[0]!.id).toBe(STATUS_ID);
     expect(m.buttons[1]!.url).toBe('https://discord.com/channels/1/2');
-    expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk']);
+    expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk', 'b5', 'b6', 'b7', 'b8', 'b9']);
+  });
+
+  test('D-08: memoizes across advancing updatedAt clock and updates updatedAt on semantic change', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers(1_700_000_000_000);
+    let step = 'chopping';
+    const card = new StatusCard({
+      channel: ch,
+      view: () => ({ ...view, step, updatedAt: timers.now() }),
+      secrets: [],
+      timers,
+      log: () => {},
+    });
+    await card.init();
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.sent[0]!.content).toContain('<t:1700000000:R>');
+
+    await timers.advance(15_000);
+    await card.update();
+    expect(ch.edits).toHaveLength(0);
+
+    step = 'banking';
+    await card.update();
+    expect(ch.edits).toHaveLength(1);
+    expect(ch.edits[0]!.msg.content).toContain('<t:1700000015:R>');
   });
 
   test('C9: dynamic SecretSource function redacts rotated secrets after construction', async () => {

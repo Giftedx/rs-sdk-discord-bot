@@ -11,9 +11,16 @@ import { openCardTab, type CardTab } from './card-tab';
 import { createFrameStore, type FrameStore, type StoredFrame } from './frame-store';
 import { openGameTab, type GameTab } from './game-tab';
 import { createActionPolicy } from './policy';
-import { startProxy, type ProxyHandle, type ProxyStatus } from './proxy';
+import { startProxy, type AuditStats, type ProxyHandle, type ProxyStatus } from './proxy';
 import { reloginDelayMs } from './relogin';
 import { createSupervisor, nextFirstLoginAt, type Supervisor, type TabStatus } from './supervisor';
+
+export type GameLinkEventKind = 'status' | 'state' | 'frame';
+export interface GameLinkEvent {
+  type: GameLinkEventKind;
+  guild: string;
+  at: number;
+}
 
 export interface GuildLink {
   readonly name: string;
@@ -26,8 +33,11 @@ export interface GuildLink {
   // The last login message of the client while out of the game (why a login failed), or null.
   tabReason(): string | null;
   proxyStatus(): ProxyStatus;
+  auditStats?(): AuditStats;
   // The newest state from the state tap and the time it came, or null.
   state(): { state: unknown; at: number } | null;
+  // Raw JSON slice of `state` + timestamp, avoiding parse/stringify on every state tick.
+  rawState?(): { json: string; at: number } | null;
   latestFrame(): StoredFrame | null;
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
   frame(): Promise<Uint8Array | null>;
@@ -36,7 +46,7 @@ export interface GuildLink {
   framesActive(): boolean;
   startFrames(): void;
   stopFrames(): void;
-  setJobActive(active: boolean): Promise<void>;
+  setJobActive(active: boolean): Promise<{ bootToken: string } | void>;
   rotateBootToken?(): string;
   // Actions sent to the game whose result has not come yet.
   actionsInFlight(): number;
@@ -54,6 +64,7 @@ export interface GameLink {
   readonly guilds: ReadonlyMap<string, GuildLink>;
   browserConnected?(): boolean;
   browserPid?(): number | null;
+  subscribe?(cb: (event: GameLinkEvent) => void): () => void;
   forceClose?(): Promise<void>;
   close(): Promise<void>;
 }
@@ -129,6 +140,7 @@ export interface LocalLinkDeps {
   shutdownLogoutMs?: number;
   stopPartTimeoutMs?: number;
   supervisorCheckMs?: number;
+  now?: () => number;
   onBrowser?: (pb: ProfiledBrowser) => void;
 }
 
@@ -192,7 +204,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   }
 
   opts.deps?.onBrowser?.(pb);
-  opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : 'WARNING: /dev/shm is missing; the browser profile is on disk');
+  opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : (pb.profile.shmWarning ?? 'WARNING: /dev/shm is missing; the browser profile is on disk'));
   let started = false;
   let browserGone = false;
   pb.onGone(() => {
@@ -217,6 +229,14 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       cards = abortPromise ? await Promise.race([cardP, abortPromise]) : await cardP;
     }
     const startDelay = opts.startDelay ?? (() => reloginDelayMs());
+    const subscribers = new Set<(event: GameLinkEvent) => void>();
+    const emitEvent = (guild: string, type: GameLinkEventKind) => {
+      if (subscribers.size === 0) return;
+      const ev: GameLinkEvent = { type, guild, at: (opts.deps?.now ?? Date.now)() };
+      for (const cb of [...subscribers]) {
+        try { cb(ev); } catch { /* a failing listener must not break gamelink */ }
+      }
+    };
     let prevLoginAt: number | null = null;
     for (const g of opts.guilds) {
       if (aborted || opts.signal?.aborted) throw new Error('aborted');
@@ -224,7 +244,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       const loginAt: number = nextFirstLoginAt(prevLoginAt, Date.now(), startDelay());
       prevLoginAt = loginAt;
       log(`game server ${g.game.serverHost}, proxy port ${g.game.proxyPort}, first login in ${Math.round((loginAt - Date.now()) / 1000)} s`);
-      const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal);
+      const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal, kind => emitEvent(g.name, kind));
       guildP.then(lg => { if (aborted || opts.signal?.aborted) void lg.close().catch(() => {}); }, () => {});
       const lg = abortPromise ? await Promise.race([guildP, abortPromise]) : await guildP;
       guilds.set(g.name, lg);
@@ -232,6 +252,23 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
     if (browserGone || pb.browser.connected === false) {
       throw new Error('browser exited during startup');
     }
+    started = true;
+    let closing: Promise<void> | null = null;
+    return {
+      guilds,
+      browserConnected: () => !browserGone && pb.browser.connected !== false,
+      browserPid: () => pb.browser.process?.()?.pid ?? null,
+      subscribe(cb) {
+        subscribers.add(cb);
+        return () => { subscribers.delete(cb); };
+      },
+      async forceClose() {
+        await (pb.forceKill ? pb.forceKill() : pb.close()).catch(() => {});
+      },
+      close() {
+        return (closing ??= closeAll());
+      },
+    };
   } catch (err) {
     aborted = true;
     await closeAll();
@@ -239,19 +276,6 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   } finally {
     if (onAbort && opts.signal) opts.signal.removeEventListener('abort', onAbort);
   }
-  started = true;
-  let closing: Promise<void> | null = null;
-  return {
-    guilds,
-    browserConnected: () => !browserGone && pb.browser.connected !== false,
-    browserPid: () => pb.browser.process?.()?.pid ?? null,
-    async forceClose() {
-      await pb.close().catch(() => {});
-    },
-    close() {
-      return (closing ??= closeAll());
-    },
-  };
 }
 
 async function startLocalGuild(
@@ -263,12 +287,16 @@ async function startLocalGuild(
   log: (line: string) => void,
   deps?: LocalLinkDeps,
   signal?: AbortSignal,
+  emitEvent: (kind: GameLinkEventKind) => void = () => {},
 ): Promise<LocalGuildLink> {
+  const now = deps?.now ?? Date.now;
   const bootToken = randomBytes(24).toString('base64url');
   let tab: GameTab | null = null;
   let sup: Supervisor | null = null;
   let proxy: ProxyHandle | null = null;
-  let lastState: unknown = null;
+  const UNPARSED = Symbol('unparsed');
+  let lastRawState: string | null = null;
+  let lastParsedState: unknown = UNPARSED;
   let lastStateAt = 0;
   let frames: FrameStore | null = null;
   let newSupervisor: ((startDelayMs: number) => Supervisor) | null = null;
@@ -297,7 +325,7 @@ async function startLocalGuild(
     if (signal?.aborted) throw new Error('aborted');
     // The source checks that the tab is still in the game after each capture.
     // Only latest() is served to Discord cards; keeping 3 frames avoids pinning 12 PNGs per guild in RAM.
-    frames = createFrameStore({ source: tab, keep: 3, log });
+    frames = createFrameStore({ source: tab, keep: 3, log, now, onFrame: () => emitEvent('frame') });
     const store = frames;
     const t = tab;
     newSupervisor = (startDelayMs: number) => createSupervisor({
@@ -305,6 +333,7 @@ async function startLocalGuild(
       ...(deps?.supervisorCheckMs !== undefined ? { checkMs: deps.supervisorCheckMs } : {}),
       // The rig check runs once, after the first login; a failure turns frames off for this tab.
       onInGame: () => { void store.checkRig(); },
+      onStatusChange: () => emitEvent('status'),
     });
     sup = newSupervisor(Math.max(0, firstLoginAt - Date.now()));
     sup.start();
@@ -316,7 +345,13 @@ async function startLocalGuild(
       bootToken,
       listenPort: g.game.proxyPort,
       policy: createActionPolicy(),
-      onState: (state, at) => { lastState = state; lastStateAt = at; },
+      onRawState: (json, at) => {
+        lastRawState = json;
+        lastParsedState = UNPARSED;
+        lastStateAt = at;
+        emitEvent('state');
+      },
+      onStatusChange: () => emitEvent('status'),
       log,
     });
     if (signal?.aborted) throw new Error('aborted');
@@ -333,17 +368,25 @@ async function startLocalGuild(
   let epoch = 0;
   let currentBootToken = bootToken;
   let frameInFlight: Promise<Uint8Array | null> | null = null;
+  let onDemandFrame: StoredFrame | null = null;
   let portraitInFlight: Promise<Uint8Array | null> | null = null;
 
   async function frame(): Promise<Uint8Array | null> {
     const f = store.latest();
-    if (f && Date.now() - f.at < FRAME_FRESH_MS) return f.png;
-    if (supervisor.status() !== 'in_game' || store.disabled) return f?.png ?? null;
+    if (f && now() - f.at < FRAME_FRESH_MS) return f.png;
+    if (store.disabled) return null;
+    if (!store.active && onDemandFrame && now() - onDemandFrame.at < FRAME_FRESH_MS) return onDemandFrame.png;
+    if (supervisor.status() !== 'in_game') return f?.png ?? null;
     if (frameInFlight) return frameInFlight;
     frameInFlight = (async () => {
       try {
         const png = await gameTab.frame('view');
-        return (await gameTab.inGame().catch(() => false)) ? png : (f?.png ?? null);
+        if (await gameTab.inGame().catch(() => false)) {
+          onDemandFrame = { at: now(), png };
+          emitEvent('frame');
+          return png;
+        }
+        return f?.png ?? null;
       } catch {
         return f?.png ?? null;
       } finally {
@@ -362,7 +405,23 @@ async function startLocalGuild(
     tabStatus: () => supervisor.status(),
     tabReason: () => supervisor.reason(),
     proxyStatus: () => prx.status(),
-    state: () => (lastState === null ? null : { state: lastState, at: lastStateAt }),
+    auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {} },
+    rawState: () => (lastRawState === null || lastRawState === 'null' ? null : { json: lastRawState, at: lastStateAt }),
+    state: () => {
+      if (lastParsedState !== UNPARSED) {
+        return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };
+      }
+      if (lastRawState === null || lastRawState === 'null') {
+        lastParsedState = null;
+        return null;
+      }
+      try {
+        lastParsedState = JSON.parse(lastRawState);
+      } catch {
+        lastParsedState = null;
+      }
+      return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };
+    },
     latestFrame: () => store.latest(),
     frame,
     async portrait() {
@@ -381,14 +440,17 @@ async function startLocalGuild(
       return portraitInFlight;
     },
     framesActive: () => store.active,
-    startFrames: () => store.start(),
-    stopFrames: () => store.stop(),
+    startFrames: () => { store.start(); emitEvent('status'); },
+    stopFrames: () => { store.stop(); emitEvent('status'); },
     async setJobActive(active) {
       prx.setJobActive(active);
       if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
+      emitEvent('status');
+      return { bootToken: currentBootToken };
     },
     rotateBootToken() {
       currentBootToken = prx.rotateBootToken ? prx.rotateBootToken() : randomBytes(24).toString('base64url');
+      emitEvent('status');
       return currentBootToken;
     },
     actionsInFlight: () => prx.actionsInFlight(),
@@ -400,13 +462,16 @@ async function startLocalGuild(
     },
     async logout() {
       epoch++;
+      onDemandFrame = null;
       store.stop();
       await supervisor.stop();
+      emitEvent('status');
       return gameTab.logout().catch(() => false);
     },
     async relog(firstLoginDelayMs) {
       if (closing) return false;
       const myEpoch = ++epoch;
+      onDemandFrame = null;
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
       if (closing || epoch !== myEpoch) return out;
@@ -414,12 +479,14 @@ async function startLocalGuild(
       supervisor = makeSupervisor(firstLoginDelayMs ?? reloginDelayMs());
       sup = supervisor;
       supervisor.start();
+      emitEvent('status');
       return out;
     },
     reconnectProxy: () => prx.reconnect(),
     close() {
       if (closing) return closing;
       epoch++;
+      onDemandFrame = null;
       store.stop();
       return (closing = stopParts());
     },

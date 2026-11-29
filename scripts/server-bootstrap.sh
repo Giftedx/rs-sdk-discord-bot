@@ -120,6 +120,7 @@ prepare() {
   if ! id "$APP_USER" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$APP_USER"
   fi
+  chmod 750 "/home/$APP_USER"
   id "$APP_USER"
   if id -nG "$APP_USER" | tr ' ' '\n' | grep -qx -e sudo -e admin -e wheel; then
     echo "$APP_USER is in a sudo group" >&2
@@ -152,6 +153,7 @@ prepare() {
   if [ ! -d "$BARE_REPO" ]; then
     as_app "git init -q --bare $BARE_REPO"
   fi
+  chmod 700 "$BARE_REPO"
   echo "prepare done"
 }
 
@@ -315,8 +317,8 @@ install_chrome() {
     echo "$CHROME_ZIP_SHA256" > "$marker"
     echo "extracted $CHROME_ZIP_URL to $dest_dir"
   fi
-  chown -R root:root "$CHROME_ROOT"
-  chmod -R u+rwX,go+rX,go-w,ug-s "$CHROME_ROOT"
+  chown -R root:root "$CHROME_ROOT/$CHROME_VERSION"
+  chmod -R u+rwX,go+rX,go-w,ug-s "$CHROME_ROOT/$CHROME_VERSION"
   chown "root:$grp" "$CHROME_ROOT"
   chmod 750 "$CHROME_ROOT"
   check_protected "$dest_bin" "$grp"
@@ -353,10 +355,13 @@ install_chrome() {
   if [ -e /etc/rs-gamelink/gamelink.env ]; then
     local gl_tmp
     gl_tmp=$(mktemp /etc/rs-gamelink/.gamelink.env.XXXXXX)
+    trap 'rm -f "${gl_tmp:-}"' EXIT
     grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' /etc/rs-gamelink/gamelink.env > "$gl_tmp" || true
     printf 'RS_CHROME_PATH=%s\n' "$dest_bin" >> "$gl_tmp"
     chown root:rsgame "$gl_tmp" && chmod 640 "$gl_tmp"
     mv -f "$gl_tmp" /etc/rs-gamelink/gamelink.env
+    gl_tmp=""
+    trap - EXIT
     echo "updated RS_CHROME_PATH in /etc/rs-gamelink/gamelink.env"
   fi
   local line="[ -f $SERVER_ENV ] && set -a && . $SERVER_ENV && set +a"

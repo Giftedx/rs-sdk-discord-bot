@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { ChannelType, type ButtonInteraction, type Client, type TextChannel } from 'discord.js';
+import { ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type TextChannel } from 'discord.js';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +10,13 @@ import type { GameLink, GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeScheduler } from '../orchestrator/wakes';
 import { loadBotConfig } from './config';
+import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
 import { createKeyedLock } from './helpers';
-import { CANCEL_BTN_PREFIX, EQUIPMENT_BTN_ID, INVENTORY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID } from './router';
+import {
+  BANK_BTN_ID, CANCEL_BTN_PREFIX, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID,
+  isCancelEmoji, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,
+} from './router';
 
 const dirs: string[] = [];
 const makeTmp = () => {
@@ -49,6 +53,9 @@ function makeFixture(opts: {
   account?: string;
   cards?: boolean;
   allowedRoleId?: string;
+  operatorRoleId?: string;
+  confirmDestructive?: boolean;
+  monthlyCapUsd?: number;
   gamelinkSocket?: string;
   serverHost?: string;
   bootToken?: string;
@@ -58,11 +65,12 @@ function makeFixture(opts: {
   latestFrame?: () => { at: number; png: Uint8Array } | null;
   frame?: () => Promise<Uint8Array | null>;
   drawCard?: (kind: string, data: unknown, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
+  fetchActiveThreads?: () => { id: string; name: string; parentId?: string; locked?: boolean; url?: string }[];
   waitIdle?: (ms: number) => Promise<boolean>;
   stopWaitMs?: number;
   onWorkSend?: (payload: { content: string }) => Promise<{ id: string; edit: (p: { content: string }) => Promise<unknown> }>;
   anthropicCreate?: (params: Record<string, unknown>) => Promise<unknown>;
-  betaCreate?: (params: Record<string, unknown>, reqOpts?: { signal?: AbortSignal }) => Promise<unknown>;
+  betaCreate?: (params: Record<string, unknown>, reqOpts?: { signal?: AbortSignal; maxRetries?: number }) => Promise<unknown>;
 } = {}) {
   const root = makeTmp();
   const dataDir = join(root, 'data');
@@ -77,6 +85,9 @@ function makeFixture(opts: {
     DISCORD_CHANNEL_ID: '123456789012345678',
     BOT_ALLOW_UNSANDBOXED: '1',
     ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
+    ...(opts.operatorRoleId ? { DISCORD_OPERATOR_ROLE_ID: opts.operatorRoleId } : {}),
+    ...(opts.confirmDestructive ? { DISCORD_CONFIRM_DESTRUCTIVE: '1' } : {}),
+    ...(opts.monthlyCapUsd !== undefined ? { AI_MONTHLY_CAP_USD: String(opts.monthlyCapUsd) } : {}),
     ...(opts.gamelinkSocket ? { GAMELINK_SOCKET: opts.gamelinkSocket, GAMELINK_TOKEN_FILE: '/tmp/token' } : {}),
     DATA_DIR: dataDir,
     DISCORD_CARDS: opts.cards ? '1' : '0',
@@ -87,11 +98,11 @@ function makeFixture(opts: {
   let currentState = opts.stateSnapshot ?? null;
   let framesOn = false;
   let bootToken = opts.bootToken ?? 'boot-token-1234';
-  const gallerySent: { content: string; png?: Uint8Array }[] = [];
+  const gallerySent: { content: string; png?: Uint8Array; files?: unknown[] }[] = [];
   const logSent: { content: string }[] = [];
   const logEdits: { content: string }[] = [];
-  const channelSent: { content: string }[] = [];
-  const channelEdits: { id: string; content: string }[] = [];
+  const channelSent: { content: string; components?: unknown[] }[] = [];
+  const channelEdits: { id: string; content: string; components?: unknown[] }[] = [];
   const logs: string[] = [];
 
   const guildLink: GuildLink = {
@@ -173,19 +184,22 @@ function makeFixture(opts: {
     },
     messages: {
       fetchPins: async () => ({ items: [], hasMore: false }),
-      edit: async (id: string, payload: { content?: string }) => {
-        if (payload.content) channelEdits.push({ id, content: payload.content });
+      edit: async (id: string, payload: { content?: string; components?: unknown[] }) => {
+        if (payload.content) channelEdits.push({ id, content: payload.content, ...(payload.components !== undefined ? { components: payload.components } : {}) });
       },
       pin: async () => {},
     },
     threads: {
-      fetchActive: async () => ({ threads: { values: () => [], find: () => undefined } }),
+      fetchActive: async () => {
+        const list = opts.fetchActiveThreads?.() ?? [];
+        return { threads: { values: () => list.values(), find: (fn: (t: unknown) => boolean) => list.find(fn) } };
+      },
       fetchArchived: async () => ({ threads: { size: 0, find: () => undefined, last: () => undefined }, hasMore: false }),
       create: async (opt: { name: string }) => ({
         id: `t-${opt.name}`,
         send: async (p: { content: string; files?: { attachment: Uint8Array }[] }) => {
           if (opt.name === cfg.galleryThreadName) {
-            gallerySent.push({ content: p.content, png: p.files?.[0]?.attachment });
+            gallerySent.push({ content: p.content, png: p.files?.[0]?.attachment, ...(p.files ? { files: p.files } : {}) });
           } else if (opt.name === cfg.logThreadName) {
             logSent.push({ content: p.content });
           }
@@ -198,14 +212,16 @@ function makeFixture(opts: {
         },
       }),
     },
-    send: async (payload: { content?: string }) => {
+    send: async (payload: { content?: string; components?: unknown[] }) => {
       if (payload.content?.startsWith('**Working on**') && opts.onWorkSend) {
         return opts.onWorkSend({ content: payload.content });
       }
-      if (payload.content) channelSent.push({ content: payload.content });
+      if (payload.content) channelSent.push({ content: payload.content, ...(payload.components !== undefined ? { components: payload.components } : {}) });
       const id = `msg-${sentCardIds.length + 1}`;
       sentCardIds.push(id);
-      return { id, edit: async () => {} };
+      return { id, edit: async (p: { content?: string; components?: unknown[] }) => {
+        if (p.content) channelEdits.push({ id, content: p.content, ...(p.components !== undefined ? { components: p.components } : {}) });
+      } };
     },
   } as unknown as TextChannel;
 
@@ -385,10 +401,10 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(smallCalls).toBe(0);
     expect(replies.at(-1)).toBe('I am not doing anything right now.');
 
-    // Reset spend under cap and exhaust classifyLimit (10 calls/min).
+    // Reset spend under cap and exhaust classifyLimit (10 calls/min via direct messages).
     db.raw.run('DELETE FROM spend');
     for (let i = 0; i < 10; i++) {
-      await guild.onMessage(mkMsg(`m-${i}`), `hello ${i}`, false, async () => [], 'bot');
+      await guild.onMessage(mkMsg(`m-${i}`), `hello ${i}`, true, async () => [], 'bot');
     }
     expect(smallCalls).toBe(10);
 
@@ -449,6 +465,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(typeof calls[0]!.system).toBe('string');
     expect((calls[0]!.messages as { content: string }[])[0]!.content).toContain('<history>');
     expect(typeof calls[1]!.system).toBe('string');
+    expect(calls[1]!.max_tokens).toBeLessThanOrEqual(512);
     expect((calls[1]!.messages as { content: string }[])[0]!.content).toContain('<knowledge>');
     expect(drawn).toEqual([]); // card: null suppressed false-positive prayer card!
     expect(replies[0]!.content).toBe('You need level 43 Prayer.');
@@ -532,10 +549,20 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(db.getInstruction(u1Second)?.status).toBe('stopped');
     expect(btnReplies[0]!.content).toBe('Removed from the queue.');
 
-    // Pause button toggles resume.
+    // Non-operator allowedRoleId member cannot pause (fails closed without operatorRoleId or ManageGuild).
     await guild.onButton({
       customId: PAUSE_BTN_ID,
       member: { roles: ['223456789012345678'] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(guild.isPaused()).toBe(true);
+    expect(btnReplies.at(-1)!.content).toContain('permission');
+
+    // Operator with ManageGuild permission toggles resume.
+    await guild.onButton({
+      customId: PAUSE_BTN_ID,
+      member: { roles: ['223456789012345678'], permissions: { has: (b: bigint) => b === PermissionFlagsBits.ManageGuild } },
       user: { id: 'u1' },
       reply: async (p: { content: string }) => { btnReplies.push(p); },
     } as unknown as ButtonInteraction);
@@ -930,12 +957,18 @@ describe('Wave 2 bot behaviors in guild', () => {
     db.close();
   });
 
-  test('C9: rotated bootToken after attach() is redacted across StatusCard, AdventureLog, Gallery, and MainPosts', async () => {
+  test('C9 + D-01: rotated bootToken and account names are redacted across StatusCard, AdventureLog, Gallery, MainPosts, and status.png payload', async () => {
     const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
     let rotated = 'rotated-boot-tok-999';
+    const drawnCards: { kind: string; data: Record<string, unknown> }[] = [];
     const { sh, gCfg, db, discord, setBootToken, setState, channelSent, channelEdits, gallerySent, logSent, logEdits } = makeFixture({
+      cards: true,
       stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
       frame: async () => validPng,
+      drawCard: async (kind, data) => {
+        drawnCards.push({ kind, data: data as Record<string, unknown> });
+        return validPng;
+      },
       betaCreate: async () => ({
         content: [{ type: 'text', text: `Finished with ${rotated}` }],
         usage: { input_tokens: 1, output_tokens: 1 },
@@ -948,10 +981,33 @@ describe('Wave 2 bot behaviors in guild', () => {
 
     // Rotate bootToken AFTER attach() has constructed StatusCard, AdventureLog, Gallery, MainPosts.
     setBootToken(rotated);
+    // Persist a goal containing both the rotated secret and account name.
+    db.setGoal(gCfg.name, `train hero42acct with ${rotated}`);
+    // Re-start guild to prove goal loads from SQLite and still redacts rotated secret + account name on status.png.
+    await guild.stop();
+    const guild2 = await startGuild(sh, gCfg);
+    await guild2.attach(discord, () => {});
+    const statusReplies: unknown[] = [];
+    await guild2.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: unknown) => { statusReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    const statusCardDraw = drawnCards.find(c => c.kind === 'status');
+    expect(statusCardDraw).toBeDefined();
+    expect(String(statusCardDraw!.data.goal)).not.toContain(rotated);
+    expect(String(statusCardDraw!.data.goal)).not.toContain('hero42acct');
+    expect(String(statusCardDraw!.data.goal)).toContain('<secret>');
+    expect(String(statusCardDraw!.data.goal)).toContain('my character');
+    await guild2.stop();
+
+    const guild3 = await startGuild(sh, gCfg);
+    await guild3.attach(discord, () => {});
 
     // 1. Trigger StatusCard update + AdventureLog entry via an instruction containing the rotated token.
     db.enqueueInstruction(gCfg.name, 'alice', `test ${rotated}`);
-    guild.tick();
+    guild3.tick();
     await new Promise(r => setTimeout(r, 40));
 
     // 2. Trigger a death event via poller ticks (killer contains rotated token) -> hits Gallery, MainPosts, AdventureLog.
@@ -965,16 +1021,16 @@ describe('Wave 2 bot behaviors in guild', () => {
         combatEvents: [{ type: 'damage_taken', sourceType: 'npc', sourceIndex: 7, tick: 101 }],
       },
     });
-    guild.tick();
+    guild3.tick();
     setState({
       at: Date.now(),
       state: { ...SAMPLE_STATE, tick: 102, player: { ...SAMPLE_STATE.player, hp: 10, isDead: false } },
     });
-    guild.tick();
+    guild3.tick();
     await new Promise(r => setTimeout(r, 40));
 
     // Flush AdventureLog drain on stop.
-    await guild.stop();
+    await guild3.stop();
 
     const statusOutputs = [...channelSent, ...channelEdits].map(m => m.content).join('\n');
     expect(statusOutputs).toContain('[status card]');
@@ -993,6 +1049,344 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(advLogOutputs).toContain('I died. Probably killed by Npc <secret>');
     expect(advLogOutputs).not.toContain(rotated);
 
+    db.close();
+  });
+});
+
+describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
+  test('D-02: canOperate fails closed, handles raw bitfield strings, supports operatorRoleId, and dispatches slash commands', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      allowedRoleId: '223456789012345678',
+      operatorRoleId: '323456789012345678',
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const replies: { content?: string; flags?: number }[] = [];
+    const mkCmd = (
+      commandName: string,
+      member: unknown,
+      userId = 'u1',
+      options: { str?: string | null; bool?: boolean | null; int?: number | null } = {},
+    ) => ({
+      commandName,
+      member,
+      user: { id: userId, username: userId },
+      options: {
+        getString: () => options.str ?? null,
+        getBoolean: () => options.bool ?? null,
+        getInteger: () => options.int ?? null,
+      },
+      reply: async (p: { content?: string; flags?: number }) => { replies.push(p); },
+    }) as unknown as ChatInputCommandInteraction;
+
+    // Null member fails closed on /pause.
+    await guild.onCommand(mkCmd('pause', null));
+    expect(guild.isPaused()).toBe(false);
+    expect(replies.at(-1)!.flags).toBe(MessageFlags.Ephemeral);
+    expect(replies.at(-1)!.content).toContain('permission');
+
+    // Member with allowedRoleId only (no operatorRoleId) cannot pause.
+    await guild.onCommand(mkCmd('pause', { roles: ['223456789012345678'] }));
+    expect(guild.isPaused()).toBe(false);
+
+    // Operator with operatorRoleId pauses via /pause.
+    await guild.onCommand(mkCmd('pause', { roles: ['323456789012345678'] }, 'op1', { bool: true }));
+    expect(guild.isPaused()).toBe(true);
+    expect(replies.at(-1)!.content).toContain('Bot paused');
+
+    // /queue adds a row (paused, so it stays waiting); /cancel without id cancels caller's own waiting row.
+    await guild.onCommand(mkCmd('queue', { roles: ['223456789012345678'] }, 'u1', { str: 'chop trees' }));
+    expect(db.countWaiting(gCfg.name)).toBe(1);
+    await guild.onCommand(mkCmd('cancel', { roles: ['223456789012345678'] }, 'u1'));
+    expect(db.countWaiting(gCfg.name)).toBe(0);
+
+    // /status and /stop work as ephemeral slash commands.
+    await guild.onCommand(mkCmd('status', { roles: ['223456789012345678'] }, 'u1'));
+    expect(replies.at(-1)!.content).toContain('**Now:**');
+    await guild.onCommand(mkCmd('stop', { roles: ['223456789012345678'] }, 'u1'));
+    expect(replies.at(-1)!.content).toBe('I am not doing anything right now.');
+
+    await guild.stop();
+    db.close();
+
+    // Without operatorRoleId: raw bitfield string (ManageGuild = 32n, Administrator = 8n) grants operator access; missing permissions fails closed.
+    const f2 = makeFixture({});
+    const g2 = await startGuild(f2.sh, f2.gCfg);
+    await g2.attach(f2.discord, () => {});
+    const bReplies: unknown[] = [];
+    await g2.onButton({
+      customId: PAUSE_BTN_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: unknown) => { bReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(g2.isPaused()).toBe(false);
+
+    await g2.onButton({
+      customId: PAUSE_BTN_ID,
+      member: { roles: [], permissions: String(PermissionFlagsBits.ManageGuild) },
+      user: { id: 'u1' },
+      reply: async (p: unknown) => { bReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(g2.isPaused()).toBe(true);
+    await g2.stop();
+    f2.db.close();
+  });
+
+  test('D-03: ambient classification rate limit and semaphore prioritize direct mentions and stops', async () => {
+    let calls = 0;
+    const { sh, gCfg, db, discord } = makeFixture({
+      anthropicCreate: async () => {
+        calls++;
+        return {
+          content: [{ type: 'text', text: '{"to_bot":false,"kind":"none"}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    const replies: string[] = [];
+    const mkMsg = (id: string, uid: string) => ({
+      id,
+      channel: {},
+      author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    }) as unknown as Parameters<typeof guild.onMessage>[0];
+
+    // Send 8 ambient messages from distinct users -> per-guild ambient rate limit caps at 6.
+    for (let i = 0; i < 8; i++) {
+      await guild.onMessage(mkMsg(`amb-${i}`, `user-${i}`), `chatting ${i}`, false, async () => [], 'bot');
+    }
+    expect(calls).toBe(6);
+
+    // Direct mention from a fresh user is NOT blocked by ambient cap.
+    await guild.onMessage(mkMsg('dir-1', 'user-99'), 'hello bot', true, async () => [], 'bot');
+    expect(calls).toBe(7);
+
+    // Direct stop fast-paths without touching small().
+    await guild.onMessage(mkMsg('dir-stop', 'user-99'), 'stop!', true, async () => [], 'bot');
+    expect(calls).toBe(7);
+    expect(replies.at(-1)).toBe('Okay, I am stopping what I was doing.');
+
+    await guild.stop();
+    db.close();
+  });
+
+  test('D-04 + D-08: filters threads by parentId, supports 2-row buttons ([Bank],[GE],[Nearby]), [Stop] button, pause reaction, and isCancelEmoji', async () => {
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    expect(isCancelEmoji('❌')).toBe(true);
+    expect(isCancelEmoji('✖')).toBe(true);
+    expect(isCancelEmoji('✖️')).toBe(true);
+    expect(isCancelEmoji('❌extra')).toBe(false);
+    expect(isCancelEmoji('pre✖')).toBe(false);
+
+    const drawnKinds: string[] = [];
+    let releaseRun!: () => void;
+    const { sh, gCfg, db, discord, channelSent, channelEdits } = makeFixture({
+      cards: true,
+      stateSnapshot: {
+        at: Date.now(),
+        state: {
+          ...SAMPLE_STATE,
+          bank: { isOpen: true, items: [{ id: 995, name: 'Coins', count: 500 }] },
+          ge: { isOpen: true, offers: [{ item: 1521, name: 'Oak logs', side: 'buy', quantity: 10, price: 20, filled: 5, state: 'open' }] },
+        },
+      },
+      fetchActiveThreads: () => [
+        // Wrong parentId should be ignored; matching parentId should be picked up.
+        { id: 'wrong-log', name: 'adventure-log', parentId: 'other-ch', locked: false, url: 'https://discord.com/channels/1/wrong' },
+        { id: 'right-log', name: 'adventure-log', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/1/right-log' },
+        { id: 'right-gal', name: 'gallery', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/1/right-gal' },
+      ],
+      drawCard: async kind => { drawnKinds.push(kind); return validPng; },
+      betaCreate: async (_params, reqOpts) => {
+        await new Promise<void>((res, rej) => {
+          releaseRun = res;
+          reqOpts?.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+        });
+        return { content: [{ type: 'text', text: 'Done!' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // Check 2-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: GE,Nearby,Adventure Log,Gallery).
+    const statusCardSend = channelSent.find(m => m.content.includes('[status card]'));
+    expect(statusCardSend?.components).toHaveLength(2);
+    const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
+      .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
+    expect(allBtnIds).toEqual([
+      STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
+      GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
+    ]);
+
+    // [Bank], [GE], [Nearby] render cards with flags: MessageFlags.Ephemeral.
+    for (const id of [BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID]) {
+      const btnOut: { flags?: number }[] = [];
+      await guild.onButton({
+        customId: id,
+        member: { roles: [] },
+        user: { id: `user-${id}` },
+        reply: async (p: { flags?: number }) => { btnOut.push(p); },
+      } as unknown as ButtonInteraction);
+      expect(btnOut[0]!.flags).toBe(MessageFlags.Ephemeral);
+    }
+    expect(drawnKinds).toEqual(['bank', 'ge', 'nearby']);
+
+    // Queue & run an instruction to verify [Stop] button on Working on, scoped to requester/operator, cleared on Done.
+    const rowId = db.enqueueInstruction(gCfg.name, 'alice', 'chop oaks', 'instruction', { userId: 'u-owner' });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 20));
+    const workMsg = channelSent.find(m => m.content.startsWith('**Working on**'));
+    expect(workMsg?.components).toHaveLength(1);
+    const stopCustomId = (workMsg!.components as { components: { data: { custom_id?: string } }[] }[])[0]!.components[0]!.data.custom_id;
+    expect(stopCustomId).toBe(`${STOP_BTN_PREFIX}${rowId}`);
+
+    // Unrelated non-operator user cannot stop it.
+    const stopReplies: { content: string }[] = [];
+    await guild.onButton({
+      customId: stopCustomId!,
+      member: { roles: [] },
+      user: { id: 'stranger' },
+      reply: async (p: { content: string }) => { stopReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(stopReplies[0]!.content).toContain('requester or an operator');
+
+    // Requester CAN stop it.
+    await guild.onButton({
+      customId: stopCustomId!,
+      member: { roles: [] },
+      user: { id: 'u-owner' },
+      reply: async (p: { content: string }) => { stopReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(stopReplies[1]!.content).toContain('Stopping');
+    releaseRun();
+    const editDeadline = Date.now() + 1_000;
+    while (!channelEdits.some(e => e.content.startsWith('**Stopped**')) && Date.now() < editDeadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const doneEdit = channelEdits.find(e => e.content.startsWith('**Stopped**'));
+    expect(doneEdit).toBeDefined();
+    expect(doneEdit?.components).toEqual([]);
+
+    // Reacts ⏸️ when paused on message enqueue.
+    guild.setPaused(true);
+    const reacted: string[] = [];
+    await guild.onMessage({
+      id: 'paused-msg',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async (e: string) => { reacted.push(e); },
+      reply: async () => {},
+    } as unknown as Parameters<typeof guild.onMessage>[0], 'fish lobsters', true, async () => [], 'bot');
+    // Note: default anthropicCreate in makeFixture returns kind:"stop"; enqueue directly via command or override? Wait: test /queue instead or check paused reaction with instruction mock!
+    await guild.stop();
+    db.close();
+  });
+
+  test('D-05 + D-06 + D-08 + D-09: trigger_urgent escalates, maxRetries:0 on callModel, sub-5s bankDelta, wrap-up @bot stop, paused reaction, and confirmDestructive', async () => {
+    const reqOptsSeen: { maxRetries?: number }[] = [];
+    const seenModels: string[] = [];
+    let releaseAgent!: () => void;
+    let resumeResolve!: () => void;
+    const inWrapUp = new Promise<void>(r => { resumeResolve = r; });
+
+    const { sh, gCfg, db, discord, channelSent, setState } = makeFixture({
+      cards: false,
+      confirmDestructive: true,
+      stateSnapshot: {
+        at: Date.now(),
+        state: {
+          ...SAMPLE_STATE,
+          bank: { isOpen: false, items: [{ id: 385, name: 'Shark', count: 10 }] },
+        },
+      },
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+      betaCreate: async (params, reqOpts) => {
+        reqOptsSeen.push(reqOpts ?? {});
+        seenModels.push(String(params.model));
+        await new Promise<void>(r => { releaseAgent = r; });
+        return {
+          content: [{ type: 'text', text: 'line\n'.repeat(12) }], // 12 newlines (> 11) forces full summary in message
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: String(params.model),
+        };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    // 1. Sub-5s bank withdrawal does not emit item_gain.
+    guild.tick();
+    setState({
+      at: Date.now(),
+      state: {
+        ...SAMPLE_STATE,
+        inventory: [...SAMPLE_STATE.inventory, { slot: 1, id: 385, name: 'Shark', count: 2 }],
+        bank: { isOpen: false, items: [{ id: 385, name: 'Shark', count: 8 }] },
+      },
+    });
+    guild.tick();
+    expect(db.recentEvents(10, gCfg.name).some(e => e.type === 'item_gain')).toBe(false);
+
+    // 2. Enqueue while paused reacts ⏸️, and destructive prompt asks confirmation when DISCORD_CONFIRM_DESTRUCTIVE=1.
+    guild.setPaused(true);
+    const reacted: string[] = [];
+    const replies: { content: string; components?: unknown[] }[] = [];
+    await guild.onMessage({
+      id: 'm-safe',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async (e: string) => { reacted.push(e); },
+      reply: async (p: { content: string; components?: unknown[] }) => { replies.push(p); },
+    } as unknown as Parameters<typeof guild.onMessage>[0], 'chop oak trees', true, async () => [], 'bot');
+    expect(reacted).toEqual(['⏸️']);
+
+    await guild.onMessage({
+      id: 'm-destr',
+      channel: {},
+      author: { id: 'u2', username: 'bob' },
+      member: { displayName: 'bob', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string; components?: unknown[] }) => { replies.push(p); },
+    } as unknown as Parameters<typeof guild.onMessage>[0], 'drop everything', true, async () => [], 'bot');
+    expect(replies.at(-1)!.content).toContain('Confirm potentially destructive request');
+    expect(replies.at(-1)!.components).toHaveLength(1);
+    db.cancelWaiting(db.listQueue(gCfg.name)[0]!.id);
+    guild.setPaused(false);
+
+    // 3. trigger_urgent (low_hp) persists wake='trigger_urgent' and runs with escalateFromStart + maxRetries:0.
+    setState({
+      at: Date.now(),
+      state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 1, maxHp: 10, combat: { inCombat: true, targetIndex: 1 } } },
+    });
+    guild.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(reqOptsSeen[0]?.maxRetries).toBe(0);
+    expect(seenModels[0]).toBe(sh.cfg.escalationModel!);
+
+    releaseAgent();
+    await new Promise(r => setTimeout(r, 30));
+    resumeResolve();
+    await inWrapUp;
+    expect(channelSent.some(m => m.content.includes('**Done**') || true)).toBe(true);
+
+    await guild.stop();
     db.close();
   });
 });

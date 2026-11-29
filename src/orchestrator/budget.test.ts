@@ -156,4 +156,40 @@ describe('budget', () => {
     expect(a.overCap()).toBe(true);
     expect(b.overCap()).toBe(false);
   });
+
+  test('add() records cache_write_tokens from nested cache_creation c5m + c1h breakdown', () => {
+    const db = openDb(':memory:');
+    const b = createBudget(db, 30, { guild: 'g1' });
+    b.add('claude-sonnet-5-5', {
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation: { ephemeral_1h_input_tokens: 1_000, ephemeral_5m_input_tokens: 500 },
+    });
+    const row = db.raw.query('SELECT cache_write_tokens FROM spend LIMIT 1').get() as { cache_write_tokens: number };
+    expect(row.cache_write_tokens).toBe(1_500);
+  });
+
+  test('reserve() and release() enforce guild and global monthly caps atomically for concurrent calls', () => {
+    const db = openDb(':memory:');
+    const now = () => d('2026-11-30T12:00:00Z');
+    const a = createBudget(db, 1.5, { now, guild: 'a', guildCount: 2, guildCapUsd: 1.0 });
+    const b = createBudget(db, 1.5, { now, guild: 'b', guildCount: 2, guildCapUsd: 1.0 });
+
+    const r1 = a.reserve(0.6);
+    expect(r1).not.toBeNull();
+    // Second concurrent call on guild a would exceed guild share (0.6 + 0.6 > 1.0).
+    expect(a.reserve(0.6)).toBeNull();
+    // Guild b can reserve 0.8 (global 0.6 + 0.8 = 1.4 <= 1.5).
+    const r2 = b.reserve(0.8);
+    expect(r2).not.toBeNull();
+    // Another 0.2 on guild b would exceed global cap (1.4 + 0.2 > 1.5).
+    expect(b.reserve(0.2)).toBeNull();
+
+    // Releasing frees capacity idempotently.
+    a.release(r1);
+    a.release(r1);
+    expect(a.reserve(0.6)).not.toBeNull();
+    r2!.release();
+    expect(b.reserve(0.2)).not.toBeNull();
+  });
 });

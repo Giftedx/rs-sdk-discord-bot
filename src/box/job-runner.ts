@@ -5,22 +5,27 @@
 // The proxy accepts actions only while the job flag is on, and the runner turns it on only
 // for the life of the child.
 //
-// With boxUser set (Linux), the child runs as that second Unix user through sudo, so it
-// cannot read the secret files of the bot or the environment of the bot process. After each
-// job the runner kills every process of the box user, so no code of a job stays behind.
+// With boxUser set (Linux), the child runs as that second Unix user through sudo (or via
+// socket-activated rs-boxd), so it cannot read the secret files of the bot or the environment
+// of the bot process. After each job the runner kills every process of the box user, so no
+// code of a job stays behind.
 // Without boxUser, the child runs as the same user as the bot: a known gap (docs/security.md).
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { redactSecrets, type SecretSource } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
+import { resolvePasswdIds, runBoxdJob } from './boxd';
 import type { JobCgroup, JobLimits } from './cgroup';
-import { preflightJobCode } from './preflight';
+import { validateJobCode } from './preflight';
 
 export interface JobProxy {
   port: number;
   // A promise when the proxy is in the gamelink process; the runner waits for it.
   // May resolve with a refreshed `{ bootToken }` from gamelink.
   setJobActive(active: boolean): void | { bootToken?: string } | Promise<void | { bootToken?: string }>;
+  // Optional post-kill idle wait so callers can clear jobActive + rotate tokens immediately,
+  // kill/reap box processes, and then wait for in-flight gateway actions to drain.
+  waitIdle?(): void | Promise<void>;
 }
 
 export interface JobRunnerOptions {
@@ -32,6 +37,7 @@ export interface JobRunnerOptions {
   proxy: JobProxy;
   bunPath?: string;           // default process.execPath; with boxUser, default /usr/local/bin/bun
   boxUser?: string | null;    // run jobs as this Unix user through sudo
+  boxdSocket?: string;        // optional Unix socket for rs-boxd daemon (avoids sudo)
   sudoPath?: string;          // default /usr/bin/sudo
   pkillPath?: string;         // default /usr/bin/pkill
   protections?: boolean;      // default true: run src/box/protections.ts inside each job
@@ -54,22 +60,30 @@ export const BOX_ENV_NAMES = [
   'AUTO_LAUNCH_BROWSER',
   'TELEMETRY',
   'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
-  'TMPDIR',
 ];
 
-// The command of a job child. With a box user, sudo keeps only the listed variables.
+// The command of a job child. With a box user, sudo keeps only the listed variables and passes
+// TMPDIR as a sudo CLI assignment so glibc ld.so UNSECURE_ENVVARS does not strip it.
 // When cgroupProcsPath is set, a shell owned by the bot writes its own PID to cgroup.procs
-// before execing sudo/bun: cgroup v2 unprivileged delegation forbids moving a root/boxUser PID
-// after spawn, whereas cgroup membership is inherited across exec and sudo.
-export function jobCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'>, file: string): string[] {
+// and enforces ulimit -f before execing sudo/bun: cgroup v2 unprivileged delegation forbids moving
+// a root/boxUser PID after spawn, whereas cgroup membership and RLIMIT_FSIZE are inherited.
+export function jobCommand(
+  opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'> & { tmpDir?: string },
+  file: string,
+): string[] {
   const base = !opts.boxUser
     ? [opts.bunPath ?? process.execPath, '--smol', '--no-env-file', file]
-    : [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, `--preserve-env=${BOX_ENV_NAMES.join(',')}`, '--',
-      opts.bunPath ?? '/usr/local/bin/bun', '--smol', '--no-env-file', file];
+    : [
+        opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser,
+        `--preserve-env=${BOX_ENV_NAMES.join(',')}`,
+        ...(opts.tmpDir ? [`TMPDIR=${opts.tmpDir}`] : []),
+        '--',
+        opts.bunPath ?? '/usr/local/bin/bun', '--smol', '--no-env-file', file,
+      ];
   if (!opts.cgroupProcsPath) return base;
   return [
     '/bin/sh', '-c',
-    'cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; exec "$@"',
+    'cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; ulimit -f 65536; exec "$@"',
     'rs-job-cg', opts.cgroupProcsPath, ...base,
   ];
 }
@@ -104,7 +118,48 @@ const KILL_GRACE_MS = 3_000;
 export const SHUTDOWN_GRACE_MS = 500;
 const SIGNAL_BOX_STDERR_BYTES = 1_024;
 
-const jobTranspiler = new Bun.Transpiler({ loader: 'ts' });
+// Prepares a per-job temporary directory: prefers group-restricted 0o770 owned by
+// boxUser's primary GID (requires rsbot in boxUser's supplementary group on Linux),
+// falling back once with a warning to sticky 0o1777 if GID lookup or chgrp fails.
+export function prepareJobTmpDir(
+  jobTmpDir: string,
+  boxUser: string | null | undefined,
+  logWarn?: (line: string) => void,
+  deps?: {
+    platform?: string;
+    passwdPath?: string;
+    chown?: (path: string, uid: number, gid: number) => void;
+    chmod?: (path: string, mode: number) => void;
+    warnState?: { warned: boolean };
+  },
+): void {
+  mkdirSync(jobTmpDir, { recursive: true });
+  if (!boxUser) return;
+  const chmod = deps?.chmod ?? chmodSync;
+  if ((deps?.platform ?? process.platform) === 'win32') {
+    chmod(jobTmpDir, 0o770);
+    return;
+  }
+  const ids = resolvePasswdIds(boxUser, deps?.passwdPath);
+  if (ids) {
+    try {
+      (deps?.chown ?? chownSync)(jobTmpDir, -1, ids.gid);
+      chmod(jobTmpDir, 0o770);
+      return;
+    } catch {
+      /* fall through to sticky-bit fallback when rsbot lacks supplementary group */
+    }
+  }
+  chmod(jobTmpDir, 0o1777);
+  if (deps?.warnState) {
+    if (!deps.warnState.warned) {
+      deps.warnState.warned = true;
+      logWarn?.(`[job-runner] warning: could not chgrp ${jobTmpDir} to ${boxUser}; using mode 01777 fallback`);
+    }
+  } else {
+    logWarn?.(`[job-runner] warning: could not chgrp ${jobTmpDir} to ${boxUser}; using mode 01777 fallback`);
+  }
+}
 
 export interface WrapJobOptions {
   helpersPath?: string;
@@ -128,19 +183,7 @@ export function wrapJobCode(
   protectionsPath?: string,
   opts: WrapJobOptions = {},
 ): string {
-  try {
-    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\n${body}\n}`);
-    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\ntry {\n${body}\n} finally {}\n}`);
-    jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any) {\nif (true) {\n${body}\n} else {}\n}`);
-  } catch (err) {
-    throw new Error(`Invalid job code: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (opts.preflight !== false) {
-    const pf = preflightJobCode(body);
-    if (pf.errors.length > 0) {
-      throw new Error(`Invalid job code: ${pf.errors.join(' ')}`);
-    }
-  }
+  validateJobCode(body, { preflight: opts.preflight });
   const spec = JSON.stringify(runnerPath.replace(/\\/g, '/'));
   const helpersImport = opts.helpersPath
     ? [`import * as helpers from ${JSON.stringify(opts.helpersPath.replace(/\\/g, '/'))};`]
@@ -290,6 +333,9 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const protectionsPath = opts.protections === false ? undefined : resolve(opts.rootDir, 'src', 'box', 'protections.ts');
   const candidateHelpersPath = resolve(opts.rootDir, 'src', 'box', 'helpers.ts');
   const helpersPath = existsSync(candidateHelpersPath) ? candidateHelpersPath : undefined;
+  const boxdSocket = (opts.boxdSocket ?? process.env.BOXD_SOCKET)?.trim() || undefined;
+  const spawn = opts.spawn ?? Bun.spawn;
+  const logErr = opts.log ?? console.error;
   let count = 0;
   let running = false;
   let activeJobId: number | null = null;
@@ -297,14 +343,67 @@ export function createJobRunner(opts: JobRunnerOptions) {
   let lockoutPermanent = false;
   let stuckCgroup: JobCgroup | null = null;
   let warmedCacheDir: string | null = null;
+  const tmpWarnState = { warned: false };
 
-  rmSync(opts.scratchDir, { recursive: true, force: true });
+  const boxCleanupCmd = (dir: string) => [
+    opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser!, '--',
+    '/bin/sh', '-c', 'chmod -R u+rwX -- "$1" && rm -rf -- "$1"', '_', dir,
+  ];
+
+  const cleanupStartupScratch = (dir: string): void => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (opts.boxUser) {
+        try {
+          Bun.spawnSync(boxCleanupCmd(dir), { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+          rmSync(dir, { recursive: true, force: true });
+          return;
+        } catch { /* fall through to quarantine */ }
+      }
+      try {
+        if (existsSync(dir)) {
+          const q = `${dir}.quarantine-${Date.now()}`;
+          renameSync(dir, q);
+          logErr(`[job-runner] warning: quarantined unremovable scratchDir to ${q}: ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+      } catch { /* fall through */ }
+      logErr(`[job-runner] warning: failed to clean scratchDir ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const cleanupJobTmpDir = async (dir: string, jobId: number): Promise<void> => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (opts.boxUser) {
+        try {
+          const p = spawn(boxCleanupCmd(dir), { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+          await p.exited;
+          rmSync(dir, { recursive: true, force: true });
+          return;
+        } catch { /* fall through to quarantine */ }
+      }
+      try {
+        if (existsSync(dir)) {
+          const q = join(opts.scratchDir, `.quarantine-tmp-${jobId}-${Date.now()}`);
+          renameSync(dir, q);
+          logErr(`[job-runner] warning: quarantined unremovable jobTmpDir to ${q}: ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+      } catch { /* fall through */ }
+      logErr(`[job-runner] warning: failed to remove jobTmpDir ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  cleanupStartupScratch(opts.scratchDir);
   mkdirSync(opts.scratchDir, { recursive: true });
   // The box user reads the job files; it cannot write them.
   if (opts.boxUser) chmodSync(opts.scratchDir, 0o755);
 
-  const spawn = opts.spawn ?? Bun.spawn;
-  const logErr = opts.log ?? console.error;
   let killChain: Promise<unknown> = Promise.resolve();
 
   const chmodCacheTree = (dir: string): void => {
@@ -350,22 +449,24 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const runSignalBox = async (signal: 'TERM' | 'KILL'): Promise<{ code: number | null; stderr: string; critical: boolean }> => {
     const cmd = boxKillCommand(opts, signal);
     if (!cmd) return { code: null, stderr: '', critical: false };
-    const p = spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', env: { PATH: '/usr/bin:/bin' } });
-    const stderrPromise = p.stderr && typeof p.stderr === 'object' && 'getReader' in p.stderr
-      ? readBoundedText(p.stderr as ReadableStream<Uint8Array>, SIGNAL_BOX_STDERR_BYTES)
-      : Promise.resolve('');
-    const [code, stderr] = await Promise.all([p.exited, stderrPromise]);
-    const trimmed = stderr.trim();
-    if (code === 1 && trimmed.length > 0) {
+    try {
+      const p = spawn(cmd, { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', env: { PATH: '/usr/bin:/bin' } });
+      const stderrPromise = p.stderr && typeof p.stderr === 'object' && 'getReader' in p.stderr
+        ? readBoundedText(p.stderr as ReadableStream<Uint8Array>, SIGNAL_BOX_STDERR_BYTES)
+        : Promise.resolve('');
+      const [code, stderr] = await Promise.all([p.exited, stderrPromise]);
+      const trimmed = stderr.trim();
+      if (code === 0 || (code === 1 && trimmed.length === 0)) {
+        return { code, stderr: trimmed, critical: false };
+      }
       const safeErr = redactSecrets(trimmed, opts.secrets);
-      logErr(`[job-runner] critical: box pkill -${signal} failed (exit 1): ${safeErr}`);
-      return { code, stderr: safeErr, critical: true };
+      logErr(`[job-runner] critical: box pkill -${signal} failed (exit ${code})${safeErr ? `: ${safeErr}` : ''}`);
+      return { code, stderr: safeErr || `exit ${code}`, critical: true };
+    } catch (err) {
+      const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), opts.secrets);
+      logErr(`[job-runner] critical: box pkill -${signal} spawn failed: ${safeErr}`);
+      return { code: null, stderr: safeErr || 'spawn failed', critical: true };
     }
-    if (code !== 0 && code !== 1) {
-      const suffix = trimmed ? `: ${redactSecrets(trimmed, opts.secrets)}` : '';
-      logErr(`[job-runner] warning: box pkill -${signal} exited with code ${code}${suffix}`);
-    }
-    return { code, stderr: trimmed, critical: false };
   };
   const signalBox = (signal: 'TERM' | 'KILL') => {
     const next = killChain.then(() => runSignalBox(signal), () => runSignalBox(signal));
@@ -415,6 +516,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
       let onAbort: (() => void) | undefined;
       let jobFlagSet = false;
       let clearJobFlagPromise: Promise<void> | null = null;
+      let waitIdlePromise: Promise<void> | null = null;
       let subCgroup: JobCgroup | undefined;
       let keepStuckSubCgroup = false;
 
@@ -431,6 +533,17 @@ export function createJobRunner(opts: JobRunnerOptions) {
         }
         return clearJobFlagPromise;
       };
+      const waitProxyIdle = (): Promise<void> => {
+        if (!opts.proxy.waitIdle) return Promise.resolve();
+        if (!waitIdlePromise) {
+          waitIdlePromise = Promise.resolve()
+            .then(() => opts.proxy.waitIdle!())
+            .catch(err => {
+              logErr(`proxy waitIdle failed: ${err instanceof Error ? err.message : String(err)}`);
+            });
+        }
+        return waitIdlePromise;
+      };
       let sweepAbort = false;
       try {
         const wrapped = wrapJobCode(body, runnerPath, limit, protectionsPath, {
@@ -439,19 +552,76 @@ export function createJobRunner(opts: JobRunnerOptions) {
         });
         writeFileSync(file, wrapped, { mode: 0o644 });
         if (opts.boxUser) chmodSync(file, 0o644);
-        mkdirSync(jobTmpDir, { recursive: true });
-        if (opts.boxUser) chmodSync(jobTmpDir, 0o777);
+
+        if (boxdSocket) {
+          const initialBootToken = opts.bootToken;
+          jobFlagSet = true;
+          const activeResult = await opts.proxy.setJobActive(true);
+          const bootToken = (activeResult && typeof activeResult === 'object' && typeof activeResult.bootToken === 'string' && activeResult.bootToken.length > 0)
+            ? activeResult.bootToken
+            : opts.bootToken;
+          const env = jobChildEnv({
+            account: opts.account,
+            bootToken,
+            proxyPort: opts.proxy.port,
+            secrets: opts.secrets,
+          });
+          const activeCache = warmedCacheDir && existsSync(warmedCacheDir) ? warmedCacheDir : null;
+          if (opts.boxUser) {
+            env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = activeCache ?? '0';
+          } else if (activeCache) {
+            env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = activeCache;
+          }
+          if (signal?.aborted) {
+            return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
+          }
+          let res: Awaited<ReturnType<typeof runBoxdJob>>;
+          try {
+            res = await runBoxdJob(boxdSocket, {
+              file,
+              cwd: opts.rootDir,
+              env,
+              timeoutMs: limit,
+              ...(opts.jobLimits ? { limits: opts.jobLimits } : {}),
+            }, signal);
+          } catch (err) {
+            await clearJobFlag();
+            await waitProxyIdle();
+            if ((err as { lockout?: boolean })?.lockout) {
+              lockoutReason = err instanceof Error ? err.message : String(err);
+              lockoutPermanent = true;
+            }
+            throw err;
+          }
+          await clearJobFlag();
+          await waitProxyIdle();
+          const redactList = [...new Set([...opts.secrets, initialBootToken, bootToken, opts.bootToken])];
+          const cleanErr = stripRunnerWarnings(res.stderr, logErr, {
+            dropped: res.stderrDropped,
+            secrets: redactList,
+          });
+          const joined = cleanErr.trim() ? `${res.stdout}\n--- stderr ---\n${cleanErr}` : res.stdout;
+          return {
+            exitCode: res.exitCode,
+            output: tail(redactAll(joined, redactList), OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
+            timedOut: res.timedOut,
+            aborted: res.aborted,
+            durationMs: res.durationMs,
+          };
+        }
+
+        prepareJobTmpDir(jobTmpDir, opts.boxUser, logErr, { warnState: tmpWarnState });
 
         if (opts.cgroup) {
           const created = opts.cgroup.createJobCgroup(`job-${jobId}`);
-          if (created.ok) {
-            subCgroup = created.value;
-            if (opts.jobLimits) {
-              const limRes = subCgroup.setLimits(opts.jobLimits);
-              if (!limRes.ok) logErr(`[job-runner] warning: cgroup setLimits failed: ${limRes.reason}`);
-            }
-          } else {
-            logErr(`[job-runner] warning: cannot create per-job cgroup: ${created.reason}`);
+          if (!created.ok) {
+            logErr(`[job-runner] error: cannot create per-job cgroup: ${created.reason}`);
+            throw new Error(`Cannot create per-job cgroup (fail-closed): ${created.reason}`);
+          }
+          subCgroup = created.value;
+          if (opts.jobLimits) {
+            const limRes = subCgroup.setLimits(opts.jobLimits);
+            if (!limRes.ok) logErr(`[job-runner] warning: cgroup setLimits failed: ${limRes.reason}`);
           }
         }
         const effectiveCgroupProcsPath = subCgroup ? join(subCgroup.path, 'cgroup.procs') : opts.cgroupProcsPath;
@@ -481,7 +651,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         if (signal?.aborted) {
           return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
         }
-        const child = spawn(jobCommand({ ...opts, cgroupProcsPath: effectiveCgroupProcsPath }, file), {
+        const child = spawn(jobCommand({ ...opts, cgroupProcsPath: effectiveCgroupProcsPath, tmpDir: jobTmpDir }, file), {
           cwd: opts.rootDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
         });
         if (!effectiveCgroupProcsPath) {
@@ -558,6 +728,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         sweepAbort = true;
         clearTimeout(deadline);
         clearTimeout(killTimer);
+        // Clear jobActive immediately before killing processes, then await waitIdle after kill sweeps.
         await clearJobFlag();
         await killSweepsPromise.catch(() => {});
         // Kill what the job left behind, so that its pipes close and no code of it stays.
@@ -568,20 +739,29 @@ export function createJobRunner(opts: JobRunnerOptions) {
         }
         if (opts.boxUser) {
           for (let i = 0; i < 5; i++) {
-            const res = await invokeSignalBox('KILL').catch(() => ({ code: 1, stderr: '', critical: false }));
+            const res = await invokeSignalBox('KILL').catch(err => {
+              const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), opts.secrets);
+              criticalCleanupFailure = `box pkill -KILL failed: ${safeErr}`;
+              triggerCgroupKillFallback();
+              return { code: null, stderr: safeErr, critical: true };
+            });
             lastBoxKillCode = res.code;
-            if (res.code !== 0) break;
+            if (res.code !== 0 || res.critical) break;
           }
         }
+        await waitProxyIdle();
+
         if (criticalCleanupFailure) {
           lockoutReason = criticalCleanupFailure;
           lockoutPermanent = true;
-        } else if (exitOutcome === 'stuck') {
+        } else {
           const subPidsAlive = subCgroup ? subCgroup.pids().length > 0 : false;
-          const boxAlive = opts.boxUser ? lastBoxKillCode === 0 : true;
-          if (subPidsAlive || (!subCgroup && boxAlive)) {
-            lockoutReason = 'previous job did not exit after SIGKILL sweeps and processes remain alive';
-            if (subCgroup && subPidsAlive) {
+          const boxSweepsExhausted = opts.boxUser ? lastBoxKillCode === 0 : false;
+          if (subPidsAlive || boxSweepsExhausted || (exitOutcome === 'stuck' && !subCgroup && !opts.boxUser)) {
+            lockoutReason = exitOutcome === 'stuck'
+              ? 'previous job did not exit after SIGKILL sweeps and processes remain alive'
+              : 'orphan job processes remained alive after post-exit SIGKILL sweeps';
+            if (subCgroup && subPidsAlive && !boxSweepsExhausted) {
               stuckCgroup = subCgroup;
               keepStuckSubCgroup = true;
             } else {
@@ -616,8 +796,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
         await clearJobFlag();
         running = false;
         activeJobId = null;
-        rmSync(file, { force: true });
-        rmSync(jobTmpDir, { recursive: true, force: true });
+        try { rmSync(file, { force: true }); } catch { /* ignore */ }
+        await cleanupJobTmpDir(jobTmpDir, jobId);
         if (subCgroup && !keepStuckSubCgroup) {
           const rm = subCgroup.remove();
           if (!rm.ok) logErr(`[job-runner] warning: failed to remove job cgroup: ${rm.reason}`);

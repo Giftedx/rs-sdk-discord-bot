@@ -28,6 +28,8 @@ export interface GalleryOptions {
   silent?: boolean;
   /** The skill levels that get a picture, the same as the main posts. Default MILESTONE_LEVELS. */
   milestoneLevels?: readonly number[];
+  /** Optional callback invoked once the thread is found or created. */
+  onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
 
 /** True for the events that get a picture: a level milestone or a death. */
@@ -43,7 +45,11 @@ export class Gallery {
   constructor(private readonly o: GalleryOptions) {}
 
   /** Posts a picture for a milestone or a death. Returns true if a post went out. */
-  async onEvent(e: GameEvent): Promise<boolean> {
+  async onEvent(
+    e: GameEvent,
+    frameOverride?: Promise<Uint8Array | null> | Uint8Array | null,
+    extraFrames?: Uint8Array[],
+  ): Promise<boolean> {
     const levels = this.o.milestoneLevels && this.o.milestoneLevels.length > 0 ? this.o.milestoneLevels : MILESTONE_LEVELS;
     if (!isGalleryEvent(e, levels)) return false;
     const now = this.o.timers.now();
@@ -57,20 +63,28 @@ export class Gallery {
     this.sent.push(slot);
     let pendingThread: Promise<LogThread> | null = null;
     try {
-      const png = (await this.o.frame().catch(() => null)) ?? (await this.o.portrait?.().catch(() => null)) ?? null;
+      const override = frameOverride !== undefined && frameOverride !== null
+        ? await Promise.resolve(frameOverride).catch(() => null)
+        : null;
+      const png = override ?? (await this.o.frame().catch(() => null)) ?? (await this.o.portrait?.().catch(() => null)) ?? null;
       if (!png) {
         const i = this.sent.indexOf(slot);
         if (i >= 0) this.sent.splice(i, 1);
         return false;
       }
       const name = this.o.name ?? GALLERY_THREAD_NAME;
+      const hadThread = this.thread !== null;
       this.thread ??= this.o.host.findThread(name).then(t => t ?? this.o.host.createThread(name));
       pendingThread = this.thread;
       const thread = await pendingThread;
+      if (!hadThread && thread.id) {
+        this.o.onThreadResolved?.({ id: thread.id, url: thread.url ?? null });
+      }
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
       const text = sanitizeDiscordText(logLine(e), this.o.secrets, names, 'my character', undefined, embedNames);
-      await thread.send(text, { png, silent: this.o.silent ?? true });
+      const extra = (extraFrames ?? []).filter((f) => f && f.byteLength > 0);
+      await thread.send(text, { png, ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? true });
       return true;
     } catch (err) {
       const i = this.sent.indexOf(slot);

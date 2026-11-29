@@ -9,8 +9,8 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = (name: string) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
-// Not the bash.exe of System32: that one starts WSL.
-const found = Bun.which('bash');
+// Not Windows (Git Bash / MSYS2 lacks Linux tools like flock and native symlinks) and not System32 (WSL).
+const found = process.platform !== 'win32' ? Bun.which('bash') : null;
 const bash = found && !/[\\/]system32[\\/]/i.test(found) ? found : null;
 const fwd = (p: string) => p.replace(/\\/g, '/');
 
@@ -550,6 +550,143 @@ test.skipIf(!bash)('server-backup uses bun:sqlite VACUUM INTO fallback, backs up
   });
 }, 30_000);
 
+test.skipIf(!bash)('server-backup handles WAL active frames, excludes jobs dirs, fails on bot.sqlite error, and supports age encryption', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data/jobs'), { recursive: true });
+    mkdirSync(p('app/data/alpha/jobs'), { recursive: true });
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    writeFileSync(p('app/data/jobs/job-1.ts'), 'secret-scratch\n');
+    writeFileSync(p('app/data/alpha/jobs/job-2.ts'), 'guild-scratch\n');
+
+    // Keep WAL database open with uncheckpointed active frames during backup.
+    const db = new Database(join(dir, 'app', 'data', 'bot.sqlite'));
+    db.run('PRAGMA journal_mode = WAL');
+    db.run('PRAGMA wal_autocheckpoint = 0');
+    db.run('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)');
+    db.run("INSERT INTO items (name) VALUES ('initial')");
+    db.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    db.run("INSERT INTO items (name) VALUES ('uncheckpointed_wal_frame')");
+
+    try {
+      stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+      stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+      stub(p, 'chown', 'exit 0');
+      stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+
+      const r = run([script('server-backup.sh')], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        APP_DIR: 'app',
+        BACKUP_DIR: 'bk',
+        GAMELINK_ETC: 'no-gamelink-etc',
+        SQLITE3: 'nonexistent-sqlite3',
+        BUN: fwd(process.execPath),
+      }, dir);
+      expect(r.code).toBe(0);
+
+      const newest = run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz | sort | tail -n 1'], {}, dir).out.trim();
+      const contents = run(['-c', `tar -tzf "${newest}"`], {}, dir).out;
+      expect(contents).toContain('data/bot.sqlite');
+      expect(contents).not.toContain('data/bot.sqlite-wal');
+      expect(contents).not.toContain('data/jobs');
+      expect(contents).not.toContain('data/alpha/jobs');
+
+      // Restore test passes and the restored DB contains the active WAL row.
+      const rt = run([script('server-restore-test.sh')], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        BACKUP_DIR: 'bk',
+        TMPDIR: 't',
+        BUN: fwd(process.execPath),
+        GAMELINK_ETC: 'no-gamelink-etc',
+      }, dir);
+      expect(rt.code).toBe(0);
+      expect(rt.out).toContain('restore test passed');
+
+      mkdirSync(p('extracted'));
+      expect(run(['-c', `tar -xzf "${newest}" -C extracted`], {}, dir).code).toBe(0);
+      const restoredDb = new Database(join(dir, 'extracted', 'data', 'bot.sqlite'), { readonly: true });
+      const rows = restoredDb.query('SELECT name FROM items ORDER BY id').all() as { name: string }[];
+      restoredDb.close();
+      expect(rows.map(x => x.name)).toEqual(['initial', 'uncheckpointed_wal_frame']);
+
+      // Failing consistent backup on bot.sqlite must exit non-zero instead of silent plain copy.
+      const failRun = run([script('server-backup.sh')], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        APP_DIR: 'app',
+        BACKUP_DIR: 'bk',
+        GAMELINK_ETC: 'no-gamelink-etc',
+        SQLITE3: 'nonexistent-sqlite3',
+        BUN: '/nonexistent-bun',
+      }, dir);
+      expect(failRun.code).toBe(1);
+      expect(failRun.out).toContain('cannot back up data/bot.sqlite consistently');
+
+      // Archive containing bot.sqlite-wal alongside bot.sqlite must fail restore test.
+      mkdirSync(p('badstage/secrets'), { recursive: true });
+      mkdirSync(p('badstage/data'));
+      writeFileSync(p('badstage/secrets/bot.env'), 'X=1\n');
+      run(['-c', 'cp extracted/data/bot.sqlite badstage/data/bot.sqlite && printf "wal" > badstage/data/bot.sqlite-wal && tar -czf bk/rs-discord-bot-20990101T000000Z.tar.gz -C badstage secrets data'], {}, dir);
+      const badRestore = run([script('server-restore-test.sh'), 'bk/rs-discord-bot-20990101T000000Z.tar.gz'], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        BACKUP_DIR: 'bk',
+        TMPDIR: 't',
+        BUN: fwd(process.execPath),
+        GAMELINK_ETC: 'no-gamelink-etc',
+      }, dir);
+      expect(badRestore.code).toBe(1);
+      expect(badRestore.out).toContain('FAILED data/bot.sqlite-wal is present in the archive');
+
+      // Optional age encryption produces .tar.gz.age when BACKUP_AGE_RECIPIENT is set.
+      stub(p, 'age', [
+        'mode=""',
+        'out=""',
+        'in=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    -r) mode=enc; shift 2 ;;',
+        '    -d) mode=dec; shift ;;',
+        '    -i) shift 2 ;;',
+        '    -o) out="$2"; shift 2 ;;',
+        '    *) in="$1"; shift ;;',
+        '  esac',
+        'done',
+        'if [ "$mode" = enc ]; then { printf "AGE1:"; cat "$in"; } > "$out";',
+        'else tail -c +6 "$in" > "$out"; fi',
+      ].join('\n'));
+      writeFileSync(p('age.key'), 'AGE-SECRET-KEY-TEST\n');
+      const encRun = run([script('server-backup.sh')], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        APP_DIR: 'app',
+        BACKUP_DIR: 'bk',
+        GAMELINK_ETC: 'no-gamelink-etc',
+        SQLITE3: 'nonexistent-sqlite3',
+        BUN: fwd(process.execPath),
+        BACKUP_AGE_RECIPIENT: 'age1testrecipient',
+        AGE: p('bin/age'),
+      }, dir);
+      expect(encRun.code).toBe(0);
+      const newestAge = run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz.age | sort | tail -n 1'], {}, dir).out.trim();
+      expect(newestAge).toEndWith('.tar.gz.age');
+      const decRestore = run([script('server-restore-test.sh'), newestAge], {
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        BACKUP_DIR: 'bk',
+        TMPDIR: 't',
+        BUN: fwd(process.execPath),
+        GAMELINK_ETC: 'no-gamelink-etc',
+        BACKUP_AGE_IDENTITY: p('age.key'),
+        AGE: p('bin/age'),
+      }, dir);
+      expect(decRestore.code).toBe(0);
+      expect(decRestore.out).toContain('restore test passed');
+    } finally {
+      db.close();
+    }
+  });
+}, 30_000);
+
 test.skipIf(!bash)('server-bootstrap create-account-env validates name, writes 20-char password mode 600, and refuses overwrite', () => {
   withDir(p => {
     mkdirSync(p('bin'));
@@ -573,7 +710,7 @@ test.skipIf(!bash)('server-bootstrap create-account-env validates name, writes 2
   });
 }, 30_000);
 
-test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, units, AppArmor, and verify failures', () => {
+test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, units, AppArmor, permissions, bun version, and verify failures', () => {
   withDir(p => {
     mkdirSync(p('bin'));
     mkdirSync(p('repo/scripts'), { recursive: true });
@@ -583,25 +720,48 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     mkdirSync(p('systemd'));
     writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
     writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
-    writeFileSync(p('repo/deploy/systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
-    writeFileSync(p('repo/deploy/systemd/rsbox-egress.service'), '[Unit]\nDescription=box egress\n');
-    writeFileSync(p('repo/deploy/systemd/rsbox-egress-watch.timer'), '[Timer]\nOnUnitActiveSec=5min\n');
-    writeFileSync(p('repo/deploy/systemd/rsgame-egress.service'), '[Unit]\nDescription=game egress\n');
+    writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    const splitUnits: Record<string, string> = {
+      'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
+      'rs-gamelink.service': '[Unit]\nDescription=test\n',
+      'rsbox-egress.service': '[Unit]\nDescription=box egress\n',
+      'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
+      'rsbox-egress-watch.timer': '[Timer]\nOnUnitActiveSec=5min\n',
+      'rsgame-egress.service': '[Unit]\nDescription=game egress\n',
+      'rsgame-egress.timer': '[Timer]\nOnUnitActiveSec=1h\n',
+      'rs-alert@.service': '[Unit]\nDescription=alert\n',
+      'rs-backup.service': '[Unit]\nDescription=backup\n',
+      'rs-backup.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-revision-check.service': '[Unit]\nDescription=rev\n',
+      'rs-revision-check.timer': '[Timer]\nOnCalendar=daily\n',
+      'rs-restore-test.service': '[Unit]\nDescription=restore\n',
+      'rs-restore-test.timer': '[Timer]\nOnCalendar=weekly\n',
+    };
+    for (const [name, content] of Object.entries(splitUnits)) {
+      writeFileSync(p(`repo/deploy/systemd/${name}`), content);
+      writeFileSync(p(`systemd/${name}`), content);
+    }
+    // Mode-exclusive/opt-in repo units that are NOT installed in split mode without rs-boxd:
+    writeFileSync(p('repo/deploy/systemd/rs-discord-bot-single.service'), '[Unit]\nDescription=single\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.service'), '[Unit]\nDescription=boxd\n');
+    writeFileSync(p('repo/deploy/systemd/rs-boxd.socket'), '[Socket]\nListenStream=/run/rs-boxd/boxd.sock\n');
     writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
     writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
-    writeFileSync(p('systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
-    writeFileSync(p('systemd/rsbox-egress.service'), '[Unit]\nDescription=box egress\n');
-    writeFileSync(p('systemd/rsbox-egress-watch.timer'), '[Timer]\nOnUnitActiveSec=5min\n');
-    writeFileSync(p('systemd/rsgame-egress.service'), '[Unit]\nDescription=game egress\n');
+    writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
     writeFileSync(p('apparmor'), 'profile {}\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "${BUN_VER_OUT:-1.4.5}"\n');
+    chmodSync(p('bin/bun-stub'), 0o755);
+    stub(p, 'stat', 'echo "${STAT_OUT:-root 0 755}"');
     stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
 
     const env = (extra: Record<string, string> = {}) => ({
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
       APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
       APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
+      BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'),
       ...extra,
     });
 
@@ -610,6 +770,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     expect(ok.out).toContain('ok     unit:rsbox-egress.service');
     expect(ok.out).toContain('ok     unit:rsbox-egress-watch.timer');
     expect(ok.out).toContain('ok     unit:rsgame-egress.service');
+    expect(ok.out).toContain('ok     bun-version (1.4.5)');
     expect(ok.out).toContain('deploy check passed');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-stale\n');
@@ -627,6 +788,21 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     const verifyFail = run([script('server-deploy-check.sh')], env({ VERIFY_FAIL: '1' }));
     expect(verifyFail.code).toBe(1);
     expect(verifyFail.out).toContain('DRIFT systemd-analyze verify failed');
+
+    const badBun = run([script('server-deploy-check.sh')], env({ BUN_VER_OUT: '1.3.0' }));
+    expect(badBun.code).toBe(1);
+    expect(badBun.out).toContain("version '1.3.0' != expected '1.4.5'");
+
+    const badPerm = run([script('server-deploy-check.sh')], env({ STAT_OUT: 'rsbot 1000 777' }));
+    expect(badPerm.code).toBe(1);
+    expect(badPerm.out).toContain('must be root');
+    expect(badPerm.out).toContain('unsafe mode 777');
+
+    // Newly added repo unit missing from SYSTEMD_DIR is flagged.
+    writeFileSync(p('repo/deploy/systemd/rs-new-feature.service'), '[Unit]\nDescription=new\n');
+    const missingNew = run([script('server-deploy-check.sh')], env());
+    expect(missingNew.code).toBe(1);
+    expect(missingNew.out).toContain('unit:rs-new-feature.service');
   });
 }, 30_000);
 

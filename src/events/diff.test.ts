@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { compactState, diffStates, eventText, guessKiller, isRealSkill, lostItems, totalLevel, type CompactState } from './diff';
+import { detectDeath } from './compact';
 
 function snap(over: Partial<CompactState> = {}): CompactState {
   return {
@@ -114,10 +115,14 @@ describe('compactState', () => {
       x: 3222,
       z: 3218,
       plane: 0,
+      level: 0,
       skills: { Attack: { level: 10, xp: 1200 } },
       inventory: { Logs: 2, Coins: 50 },
       inCombat: true,
       equipment: {},
+      slots: 3,
+      bankOpen: false,
+      xp: 1200,
     });
   });
 
@@ -247,5 +252,31 @@ describe('death details', () => {
     expect(guessKiller({ ...base, combatEvents: [npcHit(70, 3)] } as unknown as BotWorldState)).toBe('Goblin');
     // Newer other_player hit resolves via nearbyPlayers.
     expect(guessKiller({ ...base, combatEvents: [npcHit(80, 3), playerHit(95, 5)] } as unknown as BotWorldState)).toBe('PKer99');
+  });
+
+  test('A-04: records bankOpen, suppresses item_gain when bankOpen in prev or next, and supports bankDelta', () => {
+    const banked = compactState({
+      inGame: true,
+      player: { hp: 10, maxHp: 10, worldX: 3200, worldZ: 3200, level: 0 },
+      skills: [{ name: 'Attack', level: 1, baseLevel: 1, experience: 0 }],
+      inventory: [{ slot: 0, id: 1, name: 'Lobsters', count: 10 }],
+      bank: { isOpen: true, items: [], noteMode: false },
+    } as unknown as BotWorldState)!;
+    expect(banked.bankOpen).toBe(true);
+
+    // Bank open in next or prev suppresses item_gain.
+    expect(diffStates(snap({ bankOpen: false, inventory: {} }), snap({ bankOpen: true, inventory: { Lobsters: 10 } }))).toEqual([]);
+    expect(diffStates(snap({ bankOpen: true, inventory: {} }), snap({ bankOpen: false, inventory: { Lobsters: 10 } }))).toEqual([]);
+
+    // Sub-5s bank withdrawal (bankOpen false in both snapshots) suppressed via bankDelta.
+    expect(diffStates(
+      snap({ bankOpen: false, inventory: {} }),
+      snap({ bankOpen: false, inventory: { Lobsters: 10, Coins: 50 } }),
+      { bankDelta: { Lobsters: -10, Coins: -40 } },
+    )).toEqual([{ kind: 'item_gain', items: [{ name: 'Coins', count: 10 }] }]);
+
+    // Shared detectDeath works directly across zero-HP, respawn jump, and client deathTick.
+    expect(detectDeath(snap({ hp: 10 }), snap({ hp: 0 }))).toEqual({ died: true, reason: 'zero_hp' });
+    expect(detectDeath(snap({ deathTick: 10 }), snap({ deathTick: 11 }))).toEqual({ died: true, reason: 'client_tick' });
   });
 });

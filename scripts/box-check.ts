@@ -45,6 +45,10 @@ try {
   checks.runsAsBoxUser = who.output.includes(`RESULT "${boxUser} <secret> none"`);
   checks.noGamePasswordInEnv = who.output.includes(' none"');
 
+  const tmp = await runner.run(`return process.env.TMPDIR ?? '';`, 30_000);
+  outputs.tmpDir = tmp.output.trim();
+  checks.tmpDirIsolated = tmp.output.includes(`RESULT "${join(fakeRoot, 'jobs', 'tmp-')}`);
+
   if (secretFile) {
     const s = await runner.run(tryRead(secretFile), 30_000);
     outputs.secretFile = s.output.trim();

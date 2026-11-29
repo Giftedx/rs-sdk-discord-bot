@@ -19,12 +19,16 @@ const NAME_MAX = 40;
 export interface ThreadSendOptions {
   /** A PNG to attach. */
   png?: Uint8Array;
+  /** Additional PNGs to attach after png. */
+  extra?: Uint8Array[];
   /** Sends with MessageFlags.SuppressNotifications. */
   silent?: boolean;
 }
 
 /** The adapter must send with allowedMentions { parse: [] }. */
 export interface LogThread {
+  id?: string;
+  url?: string | null;
   /** Returns the message id. A thread without ids or edit gets a new message for each batch. */
   send(content: string, opts?: ThreadSendOptions): Promise<string | void>;
   edit?(id: string, content: string): Promise<void>;
@@ -53,7 +57,22 @@ export interface AdventureLogOptions {
   appendWithinMs?: number;
   // Item gains collect this long before they become one line. Default 60 s.
   itemWindowMs?: number;
+  /** Optional callback invoked once the thread is found or created. */
+  onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
+
+const isHttp400 = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; httpStatus?: unknown };
+  return e.status === 400 || e.httpStatus === 400;
+};
+
+const clampDiscord = (s: string, max = DISCORD_MAX): string => {
+  const wf = s.toWellFormed();
+  if (wf.length <= max) return wf;
+  const cps = Array.from(wf);
+  return cps.length <= max ? wf : `${cps.slice(0, Math.max(0, max - 1)).join('')}…`;
+};
 
 function list(items: { name: string; count: number }[]): string {
   return items.map((i) => `${i.count} x ${i.name}`).join(', ');
@@ -210,14 +229,20 @@ export class AdventureLog {
         size += l.length + (batch.length + head.length > 0 ? 1 : 0);
         batch.push(l);
       }
-      const text = redactSecrets([...head, ...batch].join('\n'), this.o.secrets);
+      const text = clampDiscord(redactSecrets([...head, ...batch].join('\n'), this.o.secrets), DISCORD_MAX);
       try {
+        const hadThread = this.thread !== null;
         this.thread ??= (await this.o.host.findThread(this.name)) ?? (await this.o.host.createThread(this.name));
-        if (append && this.thread.edit) {
-          const content = redactSecrets(`${last!.content}\n${text}`, this.o.secrets);
+        if (!hadThread && this.thread.id) {
+          this.o.onThreadResolved?.({ id: this.thread.id, url: this.thread.url ?? null });
+        }
+        const appendedContent = append && this.thread.edit
+          ? redactSecrets(`${last!.content}\n${text}`, this.o.secrets)
+          : null;
+        if (appendedContent !== null && appendedContent.length <= DISCORD_MAX && this.thread.edit) {
           try {
-            await this.thread.edit(last!.id, content);
-            this.last = { id: last!.id, content, at: last!.at };
+            await this.thread.edit(last!.id, appendedContent);
+            this.last = { id: last!.id, content: appendedContent, at: last!.at };
           } catch (err) {
             if (!cardIsGone(err)) throw err;
             this.last = null;
@@ -233,6 +258,13 @@ export class AdventureLog {
         this.warned = false;
         return true;
       } catch (err) {
+        if (isHttp400(err)) {
+          // Drop permanently rejected payloads rather than retrying an invalid HTTP 400 batch forever.
+          this.dropped = Math.max(0, this.dropped - reportedDrops);
+          this.last = null;
+          this.o.log(`adventure log: dropped invalid batch (HTTP 400): ${errText(err)}`);
+          return false;
+        }
         this.failures++;
         this.queue.unshift(...batch);
         this.thread = null;

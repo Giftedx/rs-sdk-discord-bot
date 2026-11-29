@@ -37,10 +37,47 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
+      - run: bun audit --audit-level=high
       - run: bunx tsc --noEmit
       # GitHub's Ubuntu runners include shellcheck.
       - run: shellcheck scripts/*.sh
+      - name: Verify systemd units
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cp deploy/systemd/*.service deploy/systemd/*.timer deploy/systemd/*.socket "$tmp/"
+          systemd-analyze verify --man=no "$tmp"/rs-backup.service "$tmp"/rs-backup.timer "$tmp"/rs-restore-test.service "$tmp"/rs-restore-test.timer "$tmp"/rs-revision-check.service "$tmp"/rs-revision-check.timer "$tmp"/rsbox-egress.service "$tmp"/rsbox-egress-watch.service "$tmp"/rsbox-egress-watch.timer "$tmp"/rsgame-egress.service "$tmp"/rsgame-egress.timer "$tmp"/rs-gamelink.service "$tmp"/rs-discord-bot.service "$tmp"/rs-discord-bot-single.service "$tmp"/rs-boxd.socket "$tmp"/rs-boxd.service
       - run: bun test
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RS_SKIP_BROWSER_TESTS: '1'
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc --noEmit
+      - run: bun test
+      - name: Lint PowerShell backup script
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -Repository PSGallery
+          }
+          Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit
 
   # Browser tests, with the Chromium sandbox on. This project never uses --no-sandbox.
   browser-tests:

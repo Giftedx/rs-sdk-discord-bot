@@ -163,4 +163,36 @@ describe('QueueVotes', () => {
     // Reaction remove never refunds votes or demotes.
     expect(v.onReactionRemove(up('m13', 'u1'))).toBe(false);
   });
+
+  test('D-04: persists votes via getVotes/addVote across restarts', async () => {
+    const dbVotes = new Map<number, Set<string>>();
+    let order = [10, 11];
+    const msgs: Record<string, number> = { m10: 10, m11: 11 };
+    const mk = () => new QueueVotes({
+      requestFor: (m) => msgs[m] ?? null,
+      mayTalk: () => true,
+      waitingOrder: () => order,
+      setOrder: (ids) => { order = ids; },
+      getVotes: (id) => [...(dbVotes.get(id) ?? [])],
+      addVote: (id, uid) => {
+        const set = dbVotes.get(id) ?? new Set<string>();
+        if (set.has(uid)) return false;
+        set.add(uid);
+        dbVotes.set(id, set);
+        return true;
+      },
+      log: () => {},
+    });
+
+    const first = mk();
+    expect(await first.onReaction(up('m11', 'u1'))).toBe(true);
+    expect(order).toEqual([11, 10]);
+
+    order = [10, 11];
+    const restarted = mk();
+    expect(await restarted.onReaction(up('m11', 'u1'))).toBe(false);
+    expect(order).toEqual([10, 11]);
+    expect(await restarted.onReaction(up('m11', 'u2'))).toBe(true);
+    expect(order).toEqual([11, 10]);
+  });
 });

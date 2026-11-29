@@ -12,6 +12,8 @@ export interface ProxyOptions {
   listenPort: number;               // 0 picks a free port
   policy: ActionPolicy;
   onState?: (state: unknown, receivedAtMs: number) => void;   // the state tap
+  onRawState?: (rawStateJson: string, receivedAtMs: number) => void;
+  onStatusChange?: () => void;
   reconnectDelayMs?: () => number;  // default: 11_000 + random 0..5_000
   now?: () => number;
   handshakeTimeoutMs?: number;      // default 5000: a box socket without a valid sdk_connect by then is closed
@@ -23,6 +25,7 @@ export interface ProxyOptions {
   log?: (line: string) => void;     // one line per event; never holds the password or a raw gateway message
   timers?: ProxyTimers;             // default: the global setTimeout and clearTimeout
   inFlightMaxAgeMs?: number;        // default 120_000: an action with no result after this long no longer counts
+  auditLogCooldownMs?: number;      // default 5_000: rate-limit window per audit key
 }
 
 export interface ProxyTimers {
@@ -39,12 +42,18 @@ export interface ProxyStatus {
 
 export type GatewayRoute = 'direct' | 'relay';
 
+export interface AuditStats {
+  authFailures: number;
+  policyDenials: Record<string, number>;
+}
+
 export interface ProxyHandle {
   port: number;
   setJobActive(active: boolean): void;
   rotateBootToken?(): string;
   upstreamConnected(): boolean;
   status(): ProxyStatus;
+  auditStats?(): AuditStats;
   // Drops the gateway socket and connects again at once, the direct route first. For SIGUSR1.
   reconnect(): void;
   // Actions sent to the gateway whose sdk_action_result has not come yet.
@@ -87,7 +96,7 @@ let nextSynthActionId = 0;
 
 // The fields of sdk_action that the gateway reads (gateway.ts, handler of sdk_action).
 // Guarantees a non-empty string actionId so BotOverlay always echoes sdk_action_result and
-// anonInFlight cannot stall waitIdle; clamps finite actionTimeoutMs to 1_000..60_000.
+// inFlight cannot stall waitIdle; clamps finite actionTimeoutMs to 1_000..60_000.
 export function rebuildAction(
   msg: Record<string, unknown>,
   synthesizeId: () => string = () => `proxy-${++nextSynthActionId}`,
@@ -141,6 +150,143 @@ function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
+function skipWs(s: string, i: number): number {
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  return i;
+}
+
+function scanJsonStringEnd(s: string, startQuote: number): { end: number; escaped: boolean } | null {
+  let i = startQuote + 1;
+  let escaped = false;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 92) { // '\\'
+      escaped = true;
+      i += 2;
+      continue;
+    }
+    if (c === 34) return { end: i + 1, escaped };
+    i++;
+  }
+  return null;
+}
+
+function scanJsonValueEnd(s: string, start: number): number | null {
+  const first = s.charCodeAt(start);
+  if (first === 34) return scanJsonStringEnd(s, start)?.end ?? null;
+  if (first === 123 || first === 91) { // '{' or '['
+    let depth = 1;
+    let i = start + 1;
+    while (i < s.length && depth > 0) {
+      const c = s.charCodeAt(i);
+      if (c === 34) {
+        const str = scanJsonStringEnd(s, i);
+        if (!str) return null;
+        i = str.end;
+        continue;
+      }
+      if (c === 123 || c === 91) depth++;
+      else if (c === 125 || c === 93) depth--;
+      i++;
+    }
+    return depth === 0 ? i : null;
+  }
+  let i = start;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 44 || c === 125 || c === 32 || c === 9 || c === 10 || c === 13) break;
+    i++;
+  }
+  return i > start ? i : null;
+}
+
+/** Extracts the raw JSON value slice of `"state"` from a top-level `sdk_state` JSON object
+ *  without recursively parsing or allocating nested state objects. */
+export function extractRawSdkState(text: string): string | null {
+  let i = skipWs(text, 0);
+  if (text.charCodeAt(i) !== 123) return null; // '{'
+  i = skipWs(text, i + 1);
+  if (text.charCodeAt(i) === 125) return null; // empty object
+  let sawSdkState = false;
+  let stateStart = -1;
+  let stateEnd = -1;
+  while (i < text.length) {
+    if (text.charCodeAt(i) !== 34) return null;
+    const keyRes = scanJsonStringEnd(text, i);
+    if (!keyRes) return null;
+    let key: string;
+    if (keyRes.escaped) {
+      try {
+        key = JSON.parse(text.slice(i, keyRes.end)) as string;
+      } catch {
+        return null;
+      }
+    } else {
+      key = text.slice(i + 1, keyRes.end - 1);
+    }
+    i = skipWs(text, keyRes.end);
+    if (text.charCodeAt(i) !== 58) return null; // ':'
+    i = skipWs(text, i + 1);
+    const valEnd = scanJsonValueEnd(text, i);
+    if (valEnd === null) return null;
+    if (key === 'type') {
+      const rawType = text.slice(i, valEnd);
+      if (rawType === '"sdk_state"') {
+        sawSdkState = true;
+      } else if (rawType.startsWith('"') && rawType.includes('\\')) {
+        try {
+          if (JSON.parse(rawType) !== 'sdk_state') return null;
+          sawSdkState = true;
+        } catch {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    } else if (key === 'state') {
+      stateStart = i;
+      stateEnd = valEnd;
+    }
+    i = skipWs(text, valEnd);
+    const sep = text.charCodeAt(i);
+    if (sep === 44) { // ','
+      i = skipWs(text, i + 1);
+      continue;
+    }
+    if (sep === 125) { // '}'
+      i = skipWs(text, i + 1);
+      if (i !== text.length) return null;
+      break;
+    }
+    return null;
+  }
+  return sawSdkState && stateStart !== -1 ? text.slice(stateStart, stateEnd) : null;
+}
+
+export function createAuditLimiter(
+  cooldownMs: number,
+  now: () => number,
+  emit: (line: string) => void,
+): (key: string, format: (suppressed: number) => string) => void {
+  const seen = new Map<string, { lastAt: number; suppressed: number }>();
+  return (key, format) => {
+    const t = now();
+    const cur = seen.get(key);
+    if (!cur || t - cur.lastAt >= cooldownMs) {
+      const sup = cur?.suppressed ?? 0;
+      if (seen.size >= 64 && !cur) seen.clear();
+      seen.set(key, { lastAt: t, suppressed: 0 });
+      emit(format(sup));
+    } else {
+      cur.suppressed++;
+    }
+  };
+}
+
 export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const now = opts.now ?? Date.now;
   const reconnectDelayMs = opts.reconnectDelayMs ?? (() => defaultReconnectDelayMs());
@@ -156,6 +302,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const staleMs = opts.staleMs ?? 60_000;
   const maxReconnectDelayMs = opts.maxReconnectDelayMs ?? 300_000;
   const log = (line: string) => { try { opts.log?.(`gamelink proxy: ${line}`); } catch { /* a failing log must not stop the proxy */ } };
+  const notifyStatus = () => { try { opts.onStatusChange?.(); } catch { /* ignore listener errors */ } };
+  const auditLog = createAuditLimiter(opts.auditLogCooldownMs ?? 5_000, now, log);
   const timers: ProxyTimers = opts.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id as ReturnType<typeof setTimeout>) };
 
   let stopped = false;
@@ -172,15 +320,16 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let box: ServerWebSocket<BoxData> | null = null;
   let openBoxConnections = 0;
   let unauthedConnections = 0;
+  let authFailures = 0;
+  const policyDenials: Record<string, number> = {};
   const inFlightMaxAgeMs = opts.inFlightMaxAgeMs ?? 120_000;
   const inFlight = new Map<string, number[]>(); // action key -> FIFO times sent
-  const anonInFlight: number[] = [];            // FIFO timestamps for actions without a string/number actionId
   const idleWaiters = new Set<() => void>();
   const hasActionId = (id: unknown): id is string | number =>
     (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && id !== 0 && Number.isFinite(id));
   const actionKey = (id: string | number) => `${typeof id}:${id}`;
   const rawInFlightCount = () => {
-    let total = anonInFlight.length;
+    let total = 0;
     for (const list of inFlight.values()) total += list.length;
     return total;
   };
@@ -190,7 +339,6 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       while (list.length > 0 && list[0]! < oldest) list.shift();
       if (list.length === 0) inFlight.delete(k);
     }
-    while (anonInFlight.length > 0 && anonInFlight[0]! < oldest) anonInFlight.shift();
   };
   const countInFlight = () => {
     pruneInFlight();
@@ -198,7 +346,6 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   };
   const clearInFlight = () => {
     inFlight.clear();
-    anonInFlight.length = 0;
   };
   const notifyIdle = () => {
     if (countInFlight() > 0) return;
@@ -206,7 +353,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   };
   const evictOldestInFlight = () => {
     let oldestKey: string | null = null;
-    let oldestAt = anonInFlight.length > 0 ? anonInFlight[0]! : Infinity;
+    let oldestAt = Infinity;
     for (const [k, list] of inFlight) {
       if (list.length > 0 && list[0]! < oldestAt) {
         oldestAt = list[0]!;
@@ -217,36 +364,27 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       const list = inFlight.get(oldestKey)!;
       list.shift();
       if (list.length === 0) inFlight.delete(oldestKey);
-    } else if (anonInFlight.length > 0) {
-      anonInFlight.shift();
     }
   };
   const trackAction = (id: unknown) => {
+    if (!hasActionId(id)) return;
     if (rawInFlightCount() >= MAX_IN_FLIGHT) pruneInFlight();
     while (rawInFlightCount() >= MAX_IN_FLIGHT) evictOldestInFlight();
-    if (hasActionId(id)) {
-      const key = actionKey(id);
-      let list = inFlight.get(key);
-      if (!list) {
-        list = [];
-        inFlight.set(key, list);
-      }
-      list.push(now());
-    } else {
-      anonInFlight.push(now());
+    const key = actionKey(id);
+    let list = inFlight.get(key);
+    if (!list) {
+      list = [];
+      inFlight.set(key, list);
     }
+    list.push(now());
   };
   const completeAction = (id: unknown): boolean => {
-    if (hasActionId(id)) {
-      const key = actionKey(id);
-      const list = inFlight.get(key);
-      if (!list || list.length === 0) return false;
-      list.shift();
-      if (list.length === 0) inFlight.delete(key);
-      return true;
-    }
-    if (anonInFlight.length === 0) return false;
-    anonInFlight.shift();
+    if (!hasActionId(id)) return false;
+    const key = actionKey(id);
+    const list = inFlight.get(key);
+    if (!list || list.length === 0) return false;
+    list.shift();
+    if (list.length === 0) inFlight.delete(key);
     return true;
   };
 
@@ -298,6 +436,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     // No result comes for an action that was sent on this socket.
     clearInFlight();
     notifyIdle();
+    notifyStatus();
     log(reason);
     try { ws.close(); } catch { /* already closed */ }
     if (useDirect && !wasReady && !refused && !stopped) {
@@ -334,6 +473,14 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (upstreamReady) armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
       if (typeof event.data !== 'string') return;
       const text = event.data;
+      if (upstreamReady && !opts.onState && opts.onRawState && text.includes('"sdk_state"')) {
+        const rawState = extractRawSdkState(text);
+        if (rawState !== null) {
+          try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
+          sendToBox(text, true);
+          return;
+        }
+      }
       const msg = parseObject(text);
       if (!msg) return;
       if (msg.type === 'sdk_connected') {
@@ -343,6 +490,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           lastError = null;
           log(`connected to the gateway (${route()})`);
           armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+          notifyStatus();
+        } else {
+          // A subsequent sdk_connected while already ready means the bot reconnected;
+          // no sdk_action_result can arrive for actions sent before it.
+          clearInFlight();
+          notifyIdle();
         }
         lastConnected = text;
         sendToBox(text);
@@ -352,14 +505,16 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         // An answer to the proxy's own sdk_connect is a refused login. It never reaches the box.
         if (upstreamReady) {
           const isPreempt = typeof msg.error === 'string' && msg.error.includes(PREEMPT_TEXT);
+          const isBotDisconnected = typeof msg.error === 'string' && msg.error.includes('Bot disconnected');
           // The gateway also answers a refused action with sdk_error and its actionId
           // (gateway.ts: "Bot not connected"). That action is no longer in flight.
+          // When the bot itself drops ("Bot disconnected"), no actionId is sent: clear all inFlight.
           const id = msg.actionId;
-          if (hasActionId(id)) {
-            if (completeAction(id)) notifyIdle();
-          } else if (!isPreempt && anonInFlight.length > 0) {
-            anonInFlight.shift();
+          if (isBotDisconnected) {
+            clearInFlight();
             notifyIdle();
+          } else if (hasActionId(id)) {
+            if (completeAction(id)) notifyIdle();
           }
           if (isPreempt) {
             sendToBox(JSON.stringify({ ...msg, error: PREEMPT_RELAY_TEXT }));
@@ -369,8 +524,14 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       }
       if (!RELAYED_TYPES.has(msg.type as string)) return;
       if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
-      if (msg.type === 'sdk_state' && opts.onState) {
-        try { opts.onState(msg.state, now()); } catch { /* a failing tap must not stop the relay */ }
+      if (msg.type === 'sdk_state') {
+        if (opts.onRawState) {
+          const rawState = extractRawSdkState(text) ?? JSON.stringify(msg.state) ?? 'null';
+          try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
+        }
+        if (opts.onState) {
+          try { opts.onState(msg.state, now()); } catch { /* a failing tap must not stop the relay */ }
+        }
       }
       sendToBox(text, msg.type === 'sdk_state');
     };
@@ -413,6 +574,10 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         && msg.username === opts.account;
       const refusal = !ok ? 'unauthorized' : (!upstreamReady || lastConnected === null) ? 'upstream not ready' : null;
       if (refusal) {
+        if (refusal === 'unauthorized') {
+          authFailures++;
+          auditLog('auth:unauthorized', sup => `audit: box auth failed (reason=unauthorized${sup > 0 ? `, suppressed=${sup}` : ''})`);
+        }
         safeBoxSend(ws, JSON.stringify({ type: 'sdk_error', error: refusal }));
         try { ws.close(); } catch {}
         return;
@@ -446,6 +611,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       }
       return;
     }
+    policyDenials[verdict.reason] = (policyDenials[verdict.reason] ?? 0) + 1;
+    const rawType = typeof (msg.action as { type?: unknown } | null)?.type === 'string'
+      ? (msg.action as { type: string }).type
+      : '';
+    const safeType = /^[A-Za-z0-9_]{1,32}$/.test(rawType) ? rawType : 'unknown';
+    auditLog(`policy:${verdict.reason}`, sup => `audit: action denied (reason=${verdict.reason}, type=${safeType}${sup > 0 ? `, suppressed=${sup}` : ''})`);
     safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: `blocked by policy: ${verdict.reason}` } }));
   };
 
@@ -493,7 +664,14 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
   return {
     port: server.port as number,
-    setJobActive(active) { jobActive = active; },
+    setJobActive(active) {
+      if (jobActive !== active) {
+        jobActive = active;
+        notifyStatus();
+      } else {
+        jobActive = active;
+      }
+    },
     rotateBootToken() {
       currentBootToken = randomBytes(24).toString('base64url');
       if (!jobActive && box) {
@@ -522,6 +700,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       });
     },
     status: () => ({ connected: upstreamReady && upstream?.readyState === WebSocket.OPEN, lastError, reconnects: Math.max(0, attempts - 1), gateway: route() }),
+    auditStats: () => ({ authFailures, policyDenials: { ...policyDenials } }),
     reconnect() {
       if (stopped) return;
       if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }

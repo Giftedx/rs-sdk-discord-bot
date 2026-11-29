@@ -1,0 +1,15 @@
+# Unix socket for rs-boxd.service (opt-in box launcher daemon so rs-discord-bot.service
+# needs no sudo and can enable NoNewPrivileges=yes).
+[Unit]
+Description=Socket for rs-sdk box job launcher daemon
+
+[Socket]
+ListenStream=/run/rs-boxd/boxd.sock
+SocketUser=root
+SocketGroup=rsbot
+SocketMode=0660
+DirectoryMode=0750
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -146,7 +146,7 @@ export interface InstructionReceiptCard {
 
 export interface DailyRecapCard {
   date: string;
-  counts: { label: string; value: number }[];
+  counts: { label: string; value: number; display?: string }[];
   /** XP gained per skill. */
   xp?: { skill: string; xp: number }[];
 }
@@ -389,8 +389,10 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const d: DailyRecapCard = {
         date: str(o, 'date', LIMITS.date, w),
         counts: arr(o, 'counts', LIMITS.counts, w, false)!.map((e, i) => {
-          const c = obj(e, `${w}.counts[${i}]`);
-          return { label: str(c, 'label', LIMITS.name, `${w}.counts[${i}]`), value: num(c, 'value', `${w}.counts[${i}]`) };
+          const cw = `${w}.counts[${i}]`;
+          const c = obj(e, cw);
+          const display = optStr(c, 'display', LIMITS.name, cw);
+          return { label: str(c, 'label', LIMITS.name, cw), value: num(c, 'value', cw), ...(display ? { display } : {}) };
         }),
       };
       const xp = rows(o, 'xp', LIMITS.skills, w, (k, kw) => ({ skill: str(k, 'skill', LIMITS.name, kw), xp: num(k, 'xp', kw, 0, 200_000_000) }));

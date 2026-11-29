@@ -1,19 +1,15 @@
 // Events come from a comparison of two state snapshots. The text of each event comes from a template, not from the AI.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import { compactState, detectDeath, isRealSkill, type CompactState } from './compact';
 
-export interface CompactState {
-  hp: number;
-  maxHp: number;
-  x: number;
-  z: number;
-  plane: number;
-  skills: Record<string, { level: number; xp: number }>;
-  inventory: Record<string, number>;
-  inCombat: boolean;
-  /** Worn items by name. Absent in old snapshots. An item gain counts inventory and equipment together. */
-  equipment?: Record<string, number>;
-  /** The client's death signal (PlayerState.lastDeathTick). Absent on old clients. */
-  deathTick?: number | null;
+export { compactState, isRealSkill, type CompactState };
+
+export interface DiffOptions {
+  /**
+   * Optional per-item bank count change (`afterBank - beforeBank`, negative for withdrawals)
+   * over the same interval so sub-5s bank withdrawals do not emit false `item_gain` events.
+   */
+  bankDelta?: Record<string, number>;
 }
 
 export type GameEvent =
@@ -28,31 +24,6 @@ export const TOTAL_LEVEL_STEP = 25;
 // A respawn moves the player far. A walk between two snapshots does not.
 export const DEATH_JUMP_TILES = 30;
 
-// The 2004 game has two unused skill slots, "Stat18" and "Stat19" (server engine/data/symbols/stat.sym).
-// The game state lists them, but they are not skills: no card or total counts them.
-export const isRealSkill = (name: string): boolean => !/^stat\d+$/i.test(name.trim());
-
-export function compactState(s: BotWorldState): CompactState | null {
-  if (!s.inGame || !s.player) return null;
-  const p = s.player;
-  if (!Number.isFinite(p.maxHp) || p.maxHp <= 0) return null;
-  const skills: CompactState['skills'] = {};
-  // baseLevel is the real level; level can be boosted or drained.
-  for (const k of s.skills ?? []) {
-    if (!isRealSkill(k.name)) continue;
-    if (!Number.isFinite(k.baseLevel) || k.baseLevel < 1 || !Number.isFinite(k.experience)) return null;
-    skills[k.name] = { level: k.baseLevel, xp: k.experience };
-  }
-  if (Object.keys(skills).length === 0) return null;
-  const inventory: Record<string, number> = {};
-  for (const it of s.inventory ?? []) inventory[it.name] = (inventory[it.name] ?? 0) + it.count;
-  const equipment: Record<string, number> = {};
-  for (const it of s.equipment ?? []) equipment[it.name] = (equipment[it.name] ?? 0) + it.count;
-  const out: CompactState = { hp: p.hp, maxHp: p.maxHp, x: p.worldX, z: p.worldZ, plane: p.level, skills, inventory, inCombat: !!p.combat?.inCombat, equipment };
-  if (p.lastDeathTick !== undefined) out.deathTick = p.lastDeathTick;
-  return out;
-}
-
 export function totalLevel(s: CompactState): number {
   let t = 0;
   for (const k of Object.values(s.skills)) t += k.level;
@@ -60,7 +31,7 @@ export function totalLevel(s: CompactState): number {
 }
 
 // instruction_done is not made here; the caller makes it when an instruction ends.
-export function diffStates(prev: CompactState | null, next: CompactState | null): GameEvent[] {
+export function diffStates(prev: CompactState | null, next: CompactState | null, opts: DiffOptions = {}): GameEvent[] {
   if (!prev || !next) return [];
   const out: GameEvent[] = [];
 
@@ -84,27 +55,26 @@ export function diffStates(prev: CompactState | null, next: CompactState | null)
 
   // The client's own signal when both snapshots have it: lastDeathTick changes on each death.
   // It also sees a death between two snapshots. Without it, the HP and position heuristic.
-  if (prev.deathTick !== undefined && next.deathTick !== undefined) {
-    if (next.deathTick !== null && next.deathTick !== prev.deathTick) out.push({ kind: 'death' });
-  } else {
-  const horizontalJump = Math.max(Math.abs(next.x - prev.x), Math.abs(next.z - prev.z)) >= DEATH_JUMP_TILES;
-  const jump = horizontalJump || (next.plane !== prev.plane && prev.inCombat);
-  const diedNow = next.hp === 0 && prev.hp > 0 && next.maxHp > 0;
-  // prev.hp === 0 means the death was already reported on the snapshot before.
-  const respawned = prev.hp > 0 && prev.hp < prev.maxHp && next.hp === next.maxHp && next.maxHp > 0 && jump;
-  if (diedNow || respawned) out.push({ kind: 'death' });
-  }
+  const death = detectDeath(prev, next, { jumpTiles: DEATH_JUMP_TILES, requirePrevForZeroHp: true, signalExclusive: true });
+  if (death.died) out.push({ kind: 'death' });
 
-  // An item that moves between the inventory and the equipment is no gain.
-  // Only when both snapshots have the equipment: else each worn item looks new.
-  const eq = prev.equipment !== undefined && next.equipment !== undefined;
-  const before = held(prev, eq);
-  const items: { name: string; count: number }[] = [];
-  for (const [name, n] of Object.entries(held(next, eq))) {
-    const gain = n - (before[name] ?? 0);
-    if (gain >= 1) items.push({ name, count: gain });
+  // Suppress item_gain while bank is open in either snapshot; otherwise adjust by known bank withdrawals.
+  if (!prev.bankOpen && !next.bankOpen) {
+    // An item that moves between the inventory and the equipment is no gain.
+    // Only when both snapshots have the equipment: else each worn item looks new.
+    const eq = prev.equipment !== undefined && next.equipment !== undefined;
+    const before = held(prev, eq);
+    const items: { name: string; count: number }[] = [];
+    for (const [name, n] of Object.entries(held(next, eq))) {
+      let gain = n - (before[name] ?? 0);
+      const bankChange = opts.bankDelta?.[name];
+      if (typeof bankChange === 'number' && Number.isFinite(bankChange) && bankChange < 0) {
+        gain += bankChange;
+      }
+      if (gain >= 1) items.push({ name, count: gain });
+    }
+    if (items.length > 0) out.push({ kind: 'item_gain', items: items.sort((a, b) => a.name.localeCompare(b.name)) });
   }
-  if (items.length > 0) out.push({ kind: 'item_gain', items: items.sort((a, b) => a.name.localeCompare(b.name)) });
   return out;
 }
 

@@ -81,6 +81,9 @@ function makeDeps(over: Partial<BotMainDeps> & {
     name: 'main',
     channelId: '123456789012345678',
     account: 'hero1',
+    tabStatus: () => 'in_game',
+    tabReason: () => null,
+    proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
     attach: async () => { attached = true; },
     tick: () => {},
     allowed: member => {
@@ -92,6 +95,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
     },
     onReaction: async () => {},
     onButton: async () => {},
+    onCommand: async () => {},
     setPaused: () => {},
     isPaused: () => false,
     refreshCard: () => {},
@@ -349,5 +353,210 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(bodyReadyWhenGuildStarted).toBe(true);
     expect(ctx.logs.some(l => l.includes('wiki body index ready: 12 item and shop pages'))).toBe(true);
     await handle.shutdown(0);
+  });
+
+  test('D-02 + D-03 + D-07 + D-08 + D-09: READY=1 waits for attach, slash commands register & dispatch, @everyone skips, deletes prune history, cold-start fetch deduplicates, SSE ticks, and health alerts deduplicate', async () => {
+    let resolveAttach!: () => void;
+    const attachGate = new Promise<void>(r => { resolveAttach = r; });
+    const slashRegistered: unknown[][] = [];
+    const commandsHandled: string[] = [];
+    const alertMessages: string[] = [];
+    let guildTicks = 0;
+    let nowMs = 1_000_000;
+    let onSseEvent: ((g: string, k: string) => void) | undefined;
+    let tabStatusVal: 'in_game' | 'login_refused' = 'in_game';
+    let proxyConn = true;
+    let cardErrCount = 0;
+    let shmUsed = 900;
+
+    const ctx = makeDeps({
+      now: () => nowMs,
+      healthPollMs: 1_000,
+      connectGameLink: async o => {
+        onSseEvent = o.onEvent;
+        return {
+          guilds: new Map([['main', {
+            name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+            tabStatus: () => tabStatusVal, tabReason: () => 'bad pass',
+            proxyStatus: () => ({ connected: proxyConn, gateway: 'direct', lastError: 'dropped', reconnects: 0 }),
+            latestFrame: () => null, frame: async () => null, portrait: async () => null,
+            framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+            setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+            drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          }]]),
+          close: async () => {},
+        };
+      },
+      fetchHealth: async () => ({
+        browser: { connected: true, pid: 100, processCount: 2, pssMb: 2_500 },
+        shm: { totalBytes: 1_000, freeBytes: 100, usedBytes: shmUsed },
+        guilds: { main: { cardErrors: cardErrCount } },
+      }),
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        registerSlashCommands: true,
+        alertChannelId: '999999999999999999',
+      }),
+      readTokenFile: () => 'x'.repeat(32),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => tabStatusVal,
+        tabReason: () => 'bad pass',
+        proxyStatus: () => ({ connected: proxyConn, gateway: 'direct', lastError: 'dropped', reconnects: 0 }),
+        attach: async () => { await attachGate; },
+        tick: () => { guildTicks++; },
+        allowed: () => true,
+        onMessage: async () => {},
+        onReaction: async () => {},
+        onButton: async () => {},
+        onCommand: async i => { commandsHandled.push(i.commandName); },
+        setPaused: () => {},
+        isPaused: () => false,
+        refreshCard: () => {},
+        stop: async () => {},
+      }),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map([[
+            '123456789012345678',
+            { guild: { id: 'g-1', commands: { set: async (cmds: unknown[]) => { slashRegistered.push(cmds); } } } },
+          ]]),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? { send: async (p: { content: string }) => { alertMessages.push(p.content); } }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+
+    const botPromise = runBot(ctx.deps);
+    await new Promise(r => setTimeout(r, 15));
+    // READY=1 must NOT be emitted while attach() is still pending.
+    expect(ctx.notifications).toEqual([]);
+
+    resolveAttach();
+    const handle = await botPromise;
+    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(slashRegistered).toHaveLength(1);
+    expect(slashRegistered[0]).toHaveLength(5);
+
+    // InteractionCreate dispatches isChatInputCommand() onto g.onCommand().
+    ctx.clients[0]!.emit(Events.InteractionCreate, {
+      channelId: '123456789012345678',
+      isButton: () => false,
+      isChatInputCommand: () => true,
+      commandName: 'status',
+    });
+    await new Promise(r => setTimeout(r, 10));
+    expect(commandsHandled).toEqual(['status']);
+
+    // S3: SSE status event triggers immediate poller tick.
+    onSseEvent?.('main', 'status');
+    await new Promise(r => setTimeout(r, 10));
+    expect(guildTicks).toBeGreaterThanOrEqual(1);
+
+    // E4: Health polling + login_refused + >5m disconnect send deduplicated alerts to ALERT_CHANNEL_ID.
+    tabStatusVal = 'login_refused';
+    proxyConn = false;
+    cardErrCount = 2;
+    handle.tick();
+    nowMs += 6 * 60_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages.some(m => m.includes('/dev/shm'))).toBe(true);
+    expect(alertMessages.some(m => m.includes('PSS'))).toBe(true);
+    expect(alertMessages.some(m => m.includes('Card rendering errors'))).toBe(true);
+    expect(alertMessages.some(m => m.includes('Game login refused'))).toBe(true);
+    expect(alertMessages.some(m => m.includes('Gateway disconnected for >5 minutes'))).toBe(true);
+
+    const prevCount = alertMessages.length;
+    nowMs += 10_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 10));
+    expect(alertMessages.length).toBe(prevCount); // deduplicated within 30m cooldown
+
+    await handle.shutdown(0);
+  });
+
+  test('D-03 + D-07 + D-08: @everyone fast-skips, MessageDelete/BulkDelete prune history, cold-start fetch deduplicates, and attach rejection triggers shutdown', async () => {
+    let fetchCalls = 0;
+    const seenHistories: unknown[][] = [];
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>(r => { releaseFetch = r; });
+
+    const ctx = makeDeps({
+      onGuildMsg: async (_t, _d, loadHistory) => {
+        seenHistories.push(await loadHistory());
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const client = ctx.clients[0]!;
+    const channelObj = {
+      id: '123456789012345678',
+      messages: {
+        fetch: async () => {
+          fetchCalls++;
+          await fetchGate;
+          return new Map([['1', { id: '1', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'old line' }]]);
+        },
+      },
+    };
+    const mkMsg = (over: Record<string, unknown>) => ({
+      channelId: '123456789012345678',
+      channel: channelObj,
+      attachments: new Map(),
+      guild: { members: { me: { roles: { botRole: null } } } },
+      mentions: { everyone: false, users: new Map(), roles: new Map(), repliedUser: null },
+      reference: null,
+      reply: async () => {},
+      ...over,
+    });
+
+    // Ambient @everyone is fast-skipped before touching fetch.
+    client.emit(Events.MessageCreate, mkMsg({
+      id: '2',
+      author: { id: 'u1', username: 'alice', bot: false },
+      member: { displayName: 'Alice', roles: ['role-ok'] },
+      mentions: { everyone: true, users: new Map(), roles: new Map(), repliedUser: null },
+      content: '@everyone hello',
+    }));
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchCalls).toBe(0);
+
+    // Concurrent messages trigger only ONE cold-start messages.fetch().
+    client.emit(Events.MessageCreate, mkMsg({ id: '3', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'msg 3' }));
+    client.emit(Events.MessageCreate, mkMsg({ id: '4', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'msg 4' }));
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchCalls).toBe(1);
+    releaseFetch();
+    await new Promise(r => setTimeout(r, 20));
+    expect(seenHistories).toHaveLength(2);
+
+    // MessageDelete and MessageBulkDelete remove messages from historyBuffer.
+    client.emit(Events.MessageDelete, { channelId: '123456789012345678', id: '3' });
+    client.emit(Events.MessageBulkDelete, new Map([['1', {}]]), { id: '123456789012345678' });
+    client.emit(Events.MessageCreate, mkMsg({ id: '5', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'msg 5' }));
+    await new Promise(r => setTimeout(r, 15));
+    expect(seenHistories[2]!.map((l: unknown) => (l as { text: string }).text)).toEqual(['@everyone hello', 'msg 4']);
+
+    await handle.shutdown(0);
+
+    // D-07: attach() rejection routes to onFatal -> shutdown(1).
+    const ctxFail = makeDeps({
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => { throw new Error('boom attach'); },
+        tick: () => {}, allowed: () => true, onMessage: async () => {}, onReaction: async () => {},
+        onButton: async () => {}, onCommand: async () => {}, setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+    });
+    await runBot(ctxFail.deps);
+    expect(ctxFail.exits).toEqual([1]);
+    expect(ctxFail.logs.some(l => l.includes('attach failed: boom attach'))).toBe(true);
   });
 });

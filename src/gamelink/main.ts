@@ -6,7 +6,7 @@
 // gateway. A lock file beside the socket stops a second gamelink.
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { loadGameConfig, type GameConfig } from '../bot/config';
+import { loadGameConfig, type GameConfig } from '../shared/game-config';
 import { sanitizeDiscordText } from '../shared/sanitize';
 import type { ProfiledBrowser } from './browser-profile';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type LocalGameLink, type LocalLinkOptions } from './link';
@@ -18,6 +18,7 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 export interface GamelinkMainDeps {
   loadConfig?: () => { cfg: GameConfig; token: string };
+  env?: Record<string, string | undefined>;
   acquireLock?: (path: string) => () => void;
   openLink?: (opts: LocalLinkOptions) => Promise<LocalGameLink>;
   serve?: (opts: ServiceOptions) => ServiceHandle;
@@ -39,7 +40,8 @@ export interface GamelinkMainDeps {
 export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ shutdown: (code: number) => Promise<void> }> {
   const exit = deps.exit ?? (code => process.exit(code));
   const writeErr = deps.writeErr ?? (line => console.error(line));
-  const safetyTimeoutMs = deps.safetyTimeoutMs ?? 25_000;
+  const notify = deps.notify ?? (s => sdNotify(s));
+  const safetyTimeoutMs = deps.safetyTimeoutMs ?? 28_000;
   const pbCloseSafetyMs = deps.pbCloseSafetyMs ?? 1_500;
 
   let token = '';
@@ -50,8 +52,16 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
       cfg = loaded.cfg;
       token = loaded.token;
     } else {
-      cfg = loadGameConfig(process.env, ROOT);
+      cfg = loadGameConfig(deps.env ?? process.env, ROOT);
       token = readTokenFile(cfg.tokenFile);
+    }
+    const guildFilter = (deps.env ?? process.env).GAMELINK_GUILD?.trim();
+    if (guildFilter) {
+      const matched = cfg.guilds.filter(g => g.name === guildFilter);
+      if (matched.length === 0) {
+        throw new Error(`unknown GAMELINK_GUILD "${guildFilter}" (configured: ${cfg.guilds.map(g => g.name).join(', ')})`);
+      }
+      cfg = { ...cfg, guilds: matched };
     }
   } catch (err) {
     writeErr(`configuration error: ${errText(err)}`);
@@ -82,6 +92,7 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
   async function shutdown(code: number): Promise<void> {
     if (shutdownPromise) return shutdownPromise;
     shuttingDown = true;
+    notify('STOPPING=1');
     startupAbort.abort();
     watchdog?.stop();
     watchdog = null;
@@ -92,7 +103,7 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
         try {
           if (activePb) {
             await Promise.race([
-              activePb.close().catch(() => {}),
+              (activePb.forceKill ? activePb.forceKill() : activePb.close()).catch(() => {}),
               new Promise<void>(r => setTimeout(r, pbCloseSafetyMs)),
             ]);
             try { activePb.profile.dispose(); } catch {}
@@ -185,8 +196,8 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
     if (!shuttingDown) {
       service = (deps.serve ?? serveGameLink)({ link, socketPath: cfg.socketPath, token, log });
       log(`listening on ${cfg.socketPath}`);
-      (deps.notify ?? (s => sdNotify(s)))('READY=1');
-      watchdog = (deps.startWatchdog ?? (onTick => startWatchdog({ onTick })))(() => !shuttingDown);
+      notify('READY=1');
+      watchdog = (deps.startWatchdog ?? (onTick => startWatchdog({ onTick })))(() => !shuttingDown && link?.browserConnected?.() !== false);
     }
   } catch (err) {
     if (!shuttingDown) log(`start failed: ${errText(err)}`);

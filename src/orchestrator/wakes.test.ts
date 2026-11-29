@@ -5,7 +5,7 @@ import { compactState, createWakeScheduler, FULL_INVENTORY_TEXT, parseNotesRevie
 const MIN = 60_000;
 
 const st = (over: Partial<CompactState> = {}): CompactState => ({
-  hp: 40, maxHp: 40, x: 3200, z: 3200, level: 0, inCombat: false,
+  hp: 40, maxHp: 40, x: 3200, z: 3200, plane: 0, level: 0, inCombat: false,
   skills: { Fishing: { level: 10, xp: 1200 } }, inventory: { 'Raw shrimps': 3 }, ...over,
 });
 
@@ -23,7 +23,7 @@ describe('compactState', () => {
       skills: [{ name: 'Attack', level: 3, baseLevel: 2, experience: 150 }],
       inventory: [{ name: 'Coins', count: 10 }, { name: 'Coins', count: 5 }, { name: 'Bread', count: 1 }],
     } as never)!;
-    expect(s).toEqual({ hp: 5, maxHp: 10, x: 3222, z: 3218, level: 0, inCombat: true, skills: { Attack: { level: 2, xp: 150 } }, inventory: { Coins: 15, Bread: 1 }, slots: 3 });
+    expect(s).toEqual({ hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, level: 0, inCombat: true, skills: { Attack: { level: 2, xp: 150 } }, inventory: { Coins: 15, Bread: 1 }, equipment: {}, slots: 3, bankOpen: false, xp: 150 });
     expect(compactState({ inGame: false, player: null } as never)).toBeNull();
     expect(compactState(null)).toBeNull();
     expect(compactState({
@@ -342,5 +342,61 @@ describe('daily notes review wake', () => {
     expect(v.tick(input({ now: 6_000, instructionRunning: true, state: st({ hp: 5 }) }))).toEqual([
       { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
     ]);
+  });
+
+  test('A-04: latches pendingDeathWake during mid-LLM turn or wrappingUp abort and emits when !instructionRunning', () => {
+    const w = createWakeScheduler();
+    w.tick(input({ now: 0, instructionRunning: true, jobRunning: false, state: st({ hp: 20 }) }));
+    // Death during mid-LLM thinking (instructionRunning && !jobRunning).
+    const mid = w.tick(input({ now: 1_000, instructionRunning: true, jobRunning: false, state: st({ hp: 0 }) }));
+    expect(mid.some(a => a.type === 'wake')).toBe(false);
+    expect(mid.some(a => a.type === 'event' && a.event === 'death')).toBe(true);
+    // Once instruction ends, latched death wake fires even if another request waits.
+    const post = w.tick(input({ now: 2_000, instructionRunning: false, jobRunning: false, hasWaiting: true, state: st({ hp: 40, x: 3222, z: 3218 }) }));
+    expect(post.find(a => a.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'death' });
+    // Fires only once.
+    expect(w.tick(input({ now: 3_000, instructionRunning: false, hasWaiting: true, state: st({ hp: 40, x: 3222, z: 3218 }) }))).toEqual([]);
+
+    // Also latches when abort_job fires on a wrappingUp (cap-ending) turn.
+    const v = createWakeScheduler();
+    v.tick(input({ now: 0, instructionRunning: true, jobRunning: true, state: st({ hp: 20 }) }));
+    const wrap = v.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, wrappingUp: true, state: st({ hp: 0 }) }));
+    expect(wrap.some(a => a.type === 'abort_job')).toBe(true);
+    const wrapPost = v.tick(input({ now: 2_000, instructionRunning: false, jobRunning: false, state: st({ hp: 40, x: 3222, z: 3218 }) }));
+    expect(wrapPost.find(a => a.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'death' });
+  });
+
+  test('A-04: resetSession clears prev/lastCombatAt while transient state=null ticks preserve them', () => {
+    const w = createWakeScheduler();
+    w.tick(input({ now: 0, state: st({ hp: 20, x: 3100, z: 3100, inCombat: true }) }));
+    // Transient null state tick does NOT reset prev/lastCombatAt.
+    expect(w.tick(input({ now: 1_000, state: null }))).toEqual([]);
+    const respawn = w.tick(input({ now: 2_000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
+    expect(respawn.find(a => a.type === 'wake')).toMatchObject({ trigger: 'death' });
+
+    // Explicit resetSession clears prev and lastCombatAt so relogin at spawn is not treated as a death.
+    const v = createWakeScheduler();
+    v.tick(input({ now: 0, state: st({ hp: 20, x: 3100, z: 3100, inCombat: true }) }));
+    v.resetSession('g1');
+    const relog = v.tick(input({ now: 2_000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
+    expect(relog.some(a => a.type === 'wake')).toBe(false);
+  });
+
+  test('A-04: watchdog catches 2-4 tile pacing loops while allowing long travel', () => {
+    const w = createWakeScheduler({ watchdogMs: 5 * MIN });
+    const run = (now: number, x: number, z: number) =>
+      w.tick(input({ now, instructionRunning: true, jobRunning: true, state: st({ x, z }) }));
+    expect(run(0, 3200, 3200)).toEqual([]);
+    expect(run(1 * MIN, 3203, 3200)).toEqual([]);
+    expect(run(2 * MIN, 3200, 3202)).toEqual([]);
+    expect(run(4 * MIN, 3204, 3201)).toEqual([]);
+    expect(run(5 * MIN, 3201, 3200).some(a => a.type === 'abort_job')).toBe(true);
+
+    // Travelling > 4 tiles resets the watchdog clock.
+    const t = createWakeScheduler({ watchdogMs: 5 * MIN });
+    expect(t.tick(input({ now: 0, instructionRunning: true, jobRunning: true, state: st({ x: 3200, z: 3200 }) }))).toEqual([]);
+    expect(t.tick(input({ now: 4 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3210, z: 3200 }) }))).toEqual([]);
+    expect(t.tick(input({ now: 6 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3211, z: 3200 }) }))).toEqual([]);
+    expect(t.tick(input({ now: 9 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3212, z: 3200 }) })).some(a => a.type === 'abort_job')).toBe(true);
   });
 });

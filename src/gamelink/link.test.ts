@@ -3,7 +3,7 @@ import type { Browser } from 'puppeteer';
 import type { Config } from '../shared/config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { GameTab } from './game-tab';
-import { openLocalGameLink, relogAll, type LocalGameLink, type LocalGuildLink } from './link';
+import { FRAME_FRESH_MS, openLocalGameLink, relogAll, type LocalGameLink, type LocalGuildLink } from './link';
 import type { ProxyHandle } from './proxy';
 
 function dummyConfig(port: number): Config {
@@ -459,7 +459,10 @@ describe('openLocalGameLink', () => {
     expect(await Promise.all([p1, p2])).toEqual([sample, sample]);
 
     const beforeToken = g.bootToken;
-    await g.setJobActive(false);
+    const activeRes = await g.setJobActive(true);
+    expect(activeRes).toEqual({ bootToken: beforeToken });
+    const inactiveRes = await g.setJobActive(false);
+    expect(inactiveRes).toEqual({ bootToken: 'rotated-1' });
     expect(g.bootToken).toBe('rotated-1');
     expect(g.bootToken).not.toBe(beforeToken);
 
@@ -482,5 +485,79 @@ describe('openLocalGameLink', () => {
     };
     await relogAll(link, () => {}, () => 20_000, () => 1_000_000);
     expect(seenDelays).toEqual([20_000, 35_000, 50_000]);
+  });
+
+  test('caches on-demand frame() for FRAME_FRESH_MS when FrameStore is stopped, lazily parses rawState, and forceClose invokes pb.forceKill()', async () => {
+    let nowMs = 1_000;
+    let frameCalls = 0;
+    let forceKilled = false;
+    let emitRawState!: (json: string, at: number) => void;
+    const pb: ProfiledBrowser = {
+      browser: {} as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      forceKill: async () => { forceKilled = true; },
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        now: () => nowMs,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, ++frameCalls]),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async opts => {
+          emitRawState = opts.onRawState!;
+          return {
+            port: 7790,
+            setJobActive: () => {},
+            upstreamConnected: () => true,
+            status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+            reconnect: () => {},
+            actionsInFlight: () => 0,
+            waitIdle: async () => true,
+            stop: async () => {},
+          };
+        },
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+    expect(g.framesActive()).toBe(false);
+
+    // G-09: two frame() calls within FRAME_FRESH_MS hit gameTab.frame once; past FRAME_FRESH_MS captures again.
+    const f1 = await g.frame();
+    const f2 = await g.frame();
+    expect(frameCalls).toBe(1);
+    expect(f1).toEqual(f2);
+    nowMs += FRAME_FRESH_MS + 1;
+    const f3 = await g.frame();
+    expect(frameCalls).toBe(2);
+    expect(f3![4]).toBe(2);
+
+    // G-08: rawState stores raw JSON without eager parse; state() lazily parses.
+    emitRawState('{"hp":99}', 2_000);
+    expect(g.rawState?.()).toEqual({ json: '{"hp":99}', at: 2_000 });
+    expect(g.state()).toEqual({ state: { hp: 99 }, at: 2_000 });
+
+    // G-06: forceClose uses pb.forceKill().
+    await link.forceClose!();
+    expect(forceKilled).toBe(true);
+    await link.close();
   });
 });

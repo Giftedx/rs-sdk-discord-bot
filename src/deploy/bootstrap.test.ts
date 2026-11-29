@@ -30,7 +30,7 @@ test('BUN_VERSION agrees across bootstrap, CI, package.json, and docs, and BUN_Z
 
   const ci = read('../../.github/workflows/ci.yml');
   const ciMatches = [...ci.matchAll(/bun-version:\s*(\S+)/g)].map(x => x[1]);
-  expect(ciMatches).toEqual([ver, ver]);
+  expect(ciMatches).toEqual([ver, ver, ver]);
 
   const pkg = JSON.parse(read('../../package.json')) as { devDependencies?: Record<string, string> };
   expect(pkg.devDependencies?.['@types/bun']?.replace(/^[^\d]*/, '')).toBe(ver);

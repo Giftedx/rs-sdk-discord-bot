@@ -1,9 +1,9 @@
-// Per-guild Discord message, reaction, and button interaction router, plus info-card data lookup,
-// role caching, small-model classification/answering, and operator pause/cancel controls.
+// Per-guild Discord message, reaction, slash-command, and button interaction router, plus info-card
+// data lookup, role caching, small-model classification/answering, and operator pause/cancel controls.
 import type Anthropic from '@anthropic-ai/sdk';
 import {
-  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits,
-  type ButtonInteraction, type GuildMember, type Message, type TextChannel,
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
+  type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message, type TextChannel,
 } from 'discord.js';
 import { searchKnowledge, type KnowledgeChunk, type KnowledgePack } from '../agent/store';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
@@ -15,7 +15,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import type { BotConfig, GuildConfig } from './config';
-import type { RunningInstruction } from './executor';
+import { STOP_BTN_PREFIX, type RunningInstruction } from './executor';
 import {
   ADMIT_TEXT, createAdmission, createRateLimit, createSemaphore, hasVisible, type CardRequest,
 } from './helpers';
@@ -28,15 +28,31 @@ const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
 const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
+const CONFIRM_TTL_MS = 60_000;
+const DESTRUCTIVE_RE = /\b(?:drop|destroy|high\s*alch|low\s*alch|alch|sell\s+all|empty|clear|wilderness|wildy|stake|reset|delete)\b/i;
 
 export const SKILLS_BTN_ID = 'skills';
 export const INVENTORY_BTN_ID = 'inventory';
 export const EQUIPMENT_BTN_ID = 'equipment';
+export const BANK_BTN_ID = 'bank';
+export const GE_BTN_ID = 'ge';
+export const NEARBY_BTN_ID = 'nearby';
 export const PAUSE_BTN_ID = 'pause_toggle';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
+export const CONFIRM_INST_PREFIX = 'confirm_inst:';
+export const CANCEL_INST_PREFIX = 'cancel_inst:';
+
+const CARD_BUTTON_IDS = new Set<InfoKind>([
+  SKILLS_BTN_ID,
+  INVENTORY_BTN_ID,
+  EQUIPMENT_BTN_ID,
+  BANK_BTN_ID,
+  GE_BTN_ID,
+  NEARBY_BTN_ID,
+]);
 
 export const isCancelEmoji = (emoji: string | null | undefined): boolean =>
-  typeof emoji === 'string' && /^\u{274c}|\u{2716}\u{fe0f}?$/u.test(emoji);
+  typeof emoji === 'string' && /^(?:\u{274c}|\u{2716}\u{fe0f}?)$/u.test(emoji);
 
 const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   const m = /^\s*(pause|resume)(?:\s+(?:bot|queue|wakes))?[!.]*\s*$/i.exec(text);
@@ -94,58 +110,114 @@ export interface GuildRouterOptions {
   getCurrent: () => RunningInstruction | null;
   getGoal: () => string | null;
   getThreadLinks: () => { logId?: string | null; galleryId?: string | null };
+  getHealthSummary?: () => string | null;
   isStopping: () => boolean;
   runNext: () => void;
 }
 
-export type RoleCheckMember = GuildMember | { roles: string[] | { cache: { has(id: string): boolean } }; permissions?: { has(bit: bigint): boolean } } | null;
+export type RoleCheckMember =
+  | GuildMember
+  | {
+      roles: string[] | { cache: { has(id: string): boolean } };
+      permissions?: { has(bit: bigint): boolean } | string | bigint;
+    }
+  | null;
+
+const hasRole = (member: RoleCheckMember, roleId: string): boolean => {
+  if (!member) return false;
+  return Array.isArray(member.roles) ? member.roles.includes(roleId) : member.roles.cache.has(roleId);
+};
+
+const hasManagePerms = (member: RoleCheckMember): boolean => {
+  if (!member || !('permissions' in member)) return false;
+  const perms = member.permissions;
+  if (!perms) return false;
+  if (typeof perms === 'object' && 'has' in perms && typeof perms.has === 'function') {
+    return perms.has(PermissionFlagsBits.ManageGuild) || perms.has(PermissionFlagsBits.Administrator);
+  }
+  if (typeof perms === 'bigint') {
+    return (perms & (PermissionFlagsBits.ManageGuild | PermissionFlagsBits.Administrator)) !== 0n;
+  }
+  if (typeof perms === 'string' && /^\d+$/.test(perms)) {
+    return (BigInt(perms) & (PermissionFlagsBits.ManageGuild | PermissionFlagsBits.Administrator)) !== 0n;
+  }
+  return false;
+};
 
 export function createGuildRouter(opts: GuildRouterOptions) {
   const { cfg, guildCfg, db, budget, link, clean, log } = opts;
+  const operatorRoleId = guildCfg.operatorRoleId ?? cfg.operatorRoleId ?? null;
   const admit = createAdmission({ max: cfg.queueMax, userCooldownMs: cfg.userCooldownMs });
   const classifyLimit = createRateLimit(10, 60_000);
+  const ambientClassifyLimit = createRateLimit(6, 60_000);
+  const ambientClassifySemaphore = createSemaphore(1, 4);
   const questionLimit = createRateLimit(1, QUESTION_COOLDOWN_MS);
   const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
   const cancelReactLimit = createRateLimit(5, 10_000);
   const guildQuestionSemaphore = createSemaphore(2);
+  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId: string; expiresAt: number }>();
+  let confirmSeq = 0;
 
   function allowed(member: RoleCheckMember): boolean {
     if (!guildCfg.allowedRoleId) return true;
-    if (!member) return false;
-    return Array.isArray(member.roles) ? member.roles.includes(guildCfg.allowedRoleId) : member.roles.cache.has(guildCfg.allowedRoleId);
+    return hasRole(member, guildCfg.allowedRoleId);
   }
 
   function canOperate(member: RoleCheckMember): boolean {
+    if (!member) return false;
+    if (operatorRoleId) return hasRole(member, operatorRoleId);
     if (!allowed(member)) return false;
-    if (guildCfg.allowedRoleId) return true;
-    const perms = member && 'permissions' in member ? member.permissions : undefined;
-    if (perms && typeof perms.has === 'function') {
-      return perms.has(PermissionFlagsBits.ManageGuild) || perms.has(PermissionFlagsBits.Administrator);
-    }
-    return true;
+    return hasManagePerms(member);
   }
 
-  const mayTalk = createRoleCheckCache(async userId => {
-    if (!guildCfg.allowedRoleId) return { cacheable: true, allowed: true };
+  const memberCache = new Map<string, { member: RoleCheckMember; at: number }>();
+  const fetchMemberCached = async (userId: string): Promise<RoleCheckMember | undefined> => {
+    const ts = Date.now();
+    const hit = memberCache.get(userId);
+    if (hit && ts - hit.at < ROLE_CACHE_TTL_MS) return hit.member;
+    if (memberCache.size >= 256) {
+      for (const [k, v] of memberCache) if (ts - v.at >= ROLE_CACHE_TTL_MS) memberCache.delete(k);
+    }
     const ch = opts.getChannel();
-    if (!ch?.guild) return { cacheable: false, allowed: false };
-    const member = await ch.guild.members.fetch({ user: userId, force: true, cache: false }).catch(() => null);
-    return { cacheable: true, allowed: allowed(member ?? null) };
-  });
+    if (!ch?.guild) return undefined;
+    const member = (await ch.guild.members.fetch({ user: userId, force: true, cache: false }).catch(() => null)) as RoleCheckMember;
+    memberCache.delete(userId);
+    memberCache.set(userId, { member, at: ts });
+    while (memberCache.size > 1_024) memberCache.delete(memberCache.keys().next().value as string);
+    return member;
+  };
+
+  const mayTalk = async (userId: string): Promise<boolean> => {
+    if (!guildCfg.allowedRoleId) return true;
+    const member = await fetchMemberCached(userId);
+    return member !== undefined && allowed(member);
+  };
+
+  const mayOperate = async (userId: string): Promise<boolean> => {
+    const member = await fetchMemberCached(userId);
+    return member !== undefined && canOperate(member);
+  };
 
   async function small(prompt: string | { system: string; user: string }, maxTokens = 512): Promise<string> {
     if (budget.overCap()) throw new Error('monthly spend cap reached');
-    const isParts = typeof prompt !== 'string';
-    const r = await opts.anthropic.messages.create({
-      model: cfg.smallModel,
-      max_tokens: maxTokens,
-      output_config: { effort: 'low' },
-      ...(isParts ? { system: prompt.system } : {}),
-      messages: [{ role: 'user', content: isParts ? prompt.user : prompt }],
-    }, { signal: AbortSignal.timeout(SMALL_TIMEOUT_MS) });
-    budget.add(r.model ?? cfg.smallModel, r.usage, { instructionId: null });
-    if (r.stop_reason === 'refusal') return '';
-    return r.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('\n').trim();
+    const est = Math.min(0.01, Math.max(0.001, budget.capUsd));
+    const reservation = budget.reserve?.(est);
+    if (reservation === null) throw new Error('monthly spend cap reached');
+    try {
+      const isParts = typeof prompt !== 'string';
+      const r = await opts.anthropic.messages.create({
+        model: cfg.smallModel,
+        max_tokens: maxTokens,
+        output_config: { effort: 'low' },
+        ...(isParts ? { system: prompt.system } : {}),
+        messages: [{ role: 'user', content: isParts ? prompt.user : prompt }],
+      }, { signal: AbortSignal.timeout(SMALL_TIMEOUT_MS) });
+      budget.add(r.model ?? cfg.smallModel, r.usage, { instructionId: null });
+      if (r.stop_reason === 'refusal') return '';
+      return r.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('\n').trim();
+    } finally {
+      budget.release?.(reservation);
+    }
   }
 
   type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
@@ -203,7 +275,7 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     return { req, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
   }
 
-  function statusText(): string {
+  function statusText(includeOperatorInfo = false): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(guildCfg.name);
     const b = budget.status();
@@ -223,11 +295,23 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     const safeGameState = clean(opts.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
     const threads = opts.getThreadLinks();
     const threadParts = [threads.logId ? `<#${threads.logId}>` : null, threads.galleryId ? `<#${threads.galleryId}>` : null].filter(Boolean);
+    const healthLine = includeOperatorInfo ? opts.getHealthSummary?.() ?? null : null;
+    let scriptLine: string | null = null;
+    if (includeOperatorInfo) {
+      try {
+        const stats = db.listScriptStats(guildCfg.name).slice(0, 3);
+        if (stats.length > 0) {
+          scriptLine = stats.map(s => `${s.name} (${s.successes}/${s.runs})`).join(' · ');
+        }
+      } catch { /* ignore */ }
+    }
     return [
       `**Now:** ${nowText}${goalText}${pausedText}`,
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
       ...(threadParts.length > 0 ? [`**Threads:** ${threadParts.join(' · ')}`] : []),
+      ...(scriptLine ? [`**Scripts:** ${clean(scriptLine)}`] : []),
+      ...(healthLine ? [`**Health:** ${clean(healthLine)}`] : []),
       `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all servers $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
       '```', safeGameState, '```',
     ].join('\n');
@@ -236,10 +320,10 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
     if (budget.overCap()) return 'My monthly spend cap is reached, so I cannot answer right now.';
     let knowledge = '';
-    try { knowledge = searchKnowledge(opts.knowledge, text.slice(0, 1_000)); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
+    try { knowledge = searchKnowledge(opts.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
     const parts = questionParts({ status: statusText(), extra, knowledge, history, author, text });
     try {
-      return (await small(parts, 4_000)) || 'Sorry, I could not answer that.';
+      return (await small(parts, 512)) || 'Sorry, I could not answer that.';
     } catch (err) {
       log(`answer failed: ${errText(err)}`);
       return 'Sorry, I could not answer that right now.';
@@ -253,22 +337,101 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     setOrder: ids => { db.setWaitingOrder(guildCfg.name, ids); void opts.getCard()?.update(); },
     isMovable: id => db.getInstruction(id)?.wake === 'instruction',
     requesterId: id => db.getInstruction(id)?.userId ?? undefined,
+    getVotes: id => db.getQueueVotes(id),
+    addVote: (id, userId) => db.addQueueVote(id, userId),
     log,
   });
 
-  function tryCancelRow(row: InstructionRow | null, userId: string | undefined, roleAuthorized: boolean): boolean {
+  function tryCancelRow(row: InstructionRow | null, userId: string | undefined, operatorAuthorized: boolean): boolean {
     if (!row || row.guild !== guildCfg.name || row.status !== 'waiting' || row.wake !== 'instruction') return false;
     const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
-    const allowedByRole = guildCfg.allowedRoleId !== null && roleAuthorized;
-    if (!isRequester && !allowedByRole) return false;
+    if (!isRequester && !operatorAuthorized) return false;
     return db.cancelWaiting(row.id);
   }
 
   function stopCurrentWork(): { stopped: boolean; replyText: string } {
     const cur = opts.getCurrent();
-    if (!cur?.agent) return { stopped: false, replyText: 'I am not doing anything right now.' };
-    cur.abort.abort('user');
-    return { stopped: true, replyText: 'Okay, I am stopping what I was doing.' };
+    if (!cur) return { stopped: false, replyText: 'I am not doing anything right now.' };
+    if (cur.agent) {
+      cur.abort.abort('user');
+      return { stopped: true, replyText: 'Okay, I am stopping what I was doing.' };
+    }
+    return { stopped: true, replyText: 'I am wrapping up that instruction right now.' };
+  }
+
+  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
+    const id = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
+    if (messageId) db.setMessageId(id, messageId);
+    void opts.getCard()?.update();
+    opts.runNext();
+    return id;
+  }
+
+  async function replyStatus(
+    interaction: ButtonInteraction | ChatInputCommandInteraction,
+    member: RoleCheckMember,
+    userId: string | undefined,
+  ): Promise<void> {
+    if (!allowed(member)) {
+      await interaction.reply({ content: 'You do not have the role that can see the status.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
+    const s = opts.freshState() as unknown as InfoState | null;
+    const goal = opts.getGoal() ?? opts.getCurrent()?.row.text ?? 'Waiting for an instruction.';
+    const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, clean(goal)) : null;
+    let deferred = false;
+    if (statusData && canDefer) {
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        deferred = true;
+      } catch {
+        return;
+      }
+    }
+    const png = statusData
+      ? await opts.cardSemaphore.acquire(() => link.drawCard('status', statusData)).catch(err => {
+          log(`status card not drawn: ${errText(err)}`);
+          return null;
+        })
+      : null;
+    if (opts.isStopping()) return;
+    const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'status.png' })] : [];
+    const operator = canOperate(member);
+    const rowButtons: ButtonBuilder[] = [];
+    if (operator) {
+      const paused = db.isPaused(guildCfg.name);
+      rowButtons.push(
+        new ButtonBuilder()
+          .setCustomId(PAUSE_BTN_ID)
+          .setLabel(paused ? 'Resume' : 'Pause')
+          .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
+      );
+    }
+    const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'instruction');
+    for (const w of waiting) {
+      if (rowButtons.length >= 5) break;
+      if (!operator && w.userId !== userId) continue;
+      const label = `Cancel: ${clean(w.text).replace(/\s+/g, ' ').slice(0, 60)}`;
+      rowButtons.push(
+        new ButtonBuilder()
+          .setCustomId(`${CANCEL_BTN_PREFIX}${w.id}`)
+          .setLabel(label)
+          .setStyle(ButtonStyle.Danger),
+      );
+    }
+    const components = rowButtons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(rowButtons)] : [];
+    const payload = {
+      content: clean(statusText(operator)),
+      ...(files.length > 0 ? { files } : {}),
+      ...(components.length > 0 ? { components } : {}),
+      allowedMentions: { parse: [] as [] },
+    };
+    if (deferred) {
+      await interaction.editReply(payload).catch(() => {});
+    } else {
+      await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
   }
 
   async function onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
@@ -314,6 +477,8 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       return;
     }
 
+    if (!direct && !ambientClassifyLimit(guildCfg.name)) return;
+
     if (!classifyLimit(message.author.id)) {
       if (direct) {
         if (isPlainStop(text)) {
@@ -328,7 +493,18 @@ export function createGuildRouter(opts: GuildRouterOptions) {
     const history = await loadHistory();
     if (opts.isStopping()) return;
     const author = message.member?.displayName ?? message.author.username;
-    const addr = await classifyMessageWithSystem({ botName, history, author, text, direct }, parts => small(parts, 256), log);
+    let addr: Awaited<ReturnType<typeof classifyMessageWithSystem>>;
+    if (direct) {
+      addr = await classifyMessageWithSystem({ botName, history, author, text, direct }, parts => small(parts, 256), log);
+    } else {
+      try {
+        addr = await ambientClassifySemaphore.acquire(() =>
+          classifyMessageWithSystem({ botName, history, author, text, direct }, parts => small(parts, 256), log),
+        );
+      } catch {
+        return;
+      }
+    }
     if (opts.isStopping()) return;
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
@@ -385,11 +561,33 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       await reply(ADMIT_TEXT[ok.reason]);
       return;
     }
-    const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: message.author.id });
-    db.setMessageId(id, message.id);
-    await message.react(opts.getCurrent() ? '⏳' : '✅').catch(() => {});
-    void opts.getCard()?.update();
-    opts.runNext();
+
+    if (cfg.confirmDestructive && guildCfg.allowedRoleId === null && DESTRUCTIVE_RE.test(ok.text)) {
+      const now = Date.now();
+      for (const [k, v] of pendingConfirms) if (v.expiresAt <= now) pendingConfirms.delete(k);
+      const token = `${++confirmSeq}`;
+      pendingConfirms.set(token, {
+        userId: message.author.id,
+        author,
+        text: ok.text,
+        messageId: message.id,
+        expiresAt: now + CONFIRM_TTL_MS,
+      });
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      );
+      await message.reply({
+        content: clean(`Confirm potentially destructive request: "${ok.text.slice(0, 140)}"?`),
+        components: [row],
+        allowedMentions: { parse: [], repliedUser: false },
+      }).catch(() => {});
+      return;
+    }
+
+    enqueueAndRun(author, ok.text, message.author.id, message.id);
+    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : opts.getCurrent() ? '⏳' : '✅';
+    await message.react(reactEmoji).catch(() => {});
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -404,9 +602,15 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       if (id === null) return;
       const row = db.getInstruction(id);
       if (!row || row.status !== 'waiting' || row.wake !== 'instruction') return;
-      const roleOk = await mayTalk(input.userId);
-      if (guildCfg.allowedRoleId !== null && !roleOk) return;
-      if (tryCancelRow(row, input.userId, roleOk)) {
+      const isRequester = Boolean(row.userId && row.userId === input.userId);
+      let operatorOk = false;
+      if (isRequester) {
+        if (guildCfg.allowedRoleId !== null && !(await mayTalk(input.userId))) return;
+      } else {
+        operatorOk = await mayOperate(input.userId);
+        if (!operatorOk) return;
+      }
+      if (tryCancelRow(row, input.userId, operatorOk)) {
         log(`instruction ${row.id} cancelled via reaction`);
         void opts.getCard()?.update();
       }
@@ -414,100 +618,60 @@ export function createGuildRouter(opts: GuildRouterOptions) {
   }
 
   async function onButton(interaction: ButtonInteraction): Promise<void> {
+    if (opts.isStopping()) return;
     const member = interaction.member as RoleCheckMember;
     const userId = interaction.user?.id;
 
     if (interaction.customId === STATUS_ID) {
-      if (!allowed(member)) {
-        await interaction.reply({ content: 'You do not have the role that can see the status.', ephemeral: true }).catch(() => {});
-        return;
-      }
-      const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-      const s = opts.freshState() as unknown as InfoState | null;
-      const goal = opts.getGoal() ?? opts.getCurrent()?.row.text ?? 'Waiting for an instruction.';
-      const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, goal) : null;
-      if (statusData && canDefer) {
-        await interaction.deferReply({ ephemeral: true }).catch(() => {});
-      }
-      const png = statusData
-        ? await opts.cardSemaphore.acquire(() => link.drawCard('status', statusData)).catch(err => {
-            log(`status card not drawn: ${errText(err)}`);
-            return null;
-          })
-        : null;
-      const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'status.png' })] : [];
-      const rowButtons: ButtonBuilder[] = [];
-      if (canOperate(member)) {
-        const paused = db.isPaused(guildCfg.name);
-        rowButtons.push(
-          new ButtonBuilder()
-            .setCustomId(PAUSE_BTN_ID)
-            .setLabel(paused ? 'Resume' : 'Pause')
-            .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
-        );
-      }
-      const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'instruction');
-      for (const w of waiting) {
-        if (rowButtons.length >= 5) break;
-        if (guildCfg.allowedRoleId === null && w.userId !== userId) continue;
-        const label = `Cancel: ${clean(w.text).replace(/\s+/g, ' ').slice(0, 60)}`;
-        rowButtons.push(
-          new ButtonBuilder()
-            .setCustomId(`${CANCEL_BTN_PREFIX}${w.id}`)
-            .setLabel(label)
-            .setStyle(ButtonStyle.Danger),
-        );
-      }
-      const components = rowButtons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(rowButtons)] : [];
-      const payload = {
-        content: clean(statusText()),
-        ...(files.length > 0 ? { files } : {}),
-        ...(components.length > 0 ? { components } : {}),
-        allowedMentions: { parse: [] as [] },
-      };
-      if (statusData && canDefer) {
-        await interaction.editReply(payload).catch(() => {});
-      } else {
-        await interaction.reply({ ...payload, ephemeral: true }).catch(() => {});
-      }
+      await replyStatus(interaction, member, userId);
       return;
     }
 
-    if (interaction.customId === SKILLS_BTN_ID || interaction.customId === INVENTORY_BTN_ID || interaction.customId === EQUIPMENT_BTN_ID) {
+    if (CARD_BUTTON_IDS.has(interaction.customId as InfoKind)) {
+      const cardKind = interaction.customId as InfoKind;
       if (!allowed(member)) {
-        await interaction.reply({ content: 'You do not have the role that can see that.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       if (!buttonLimit(userId ?? 'anon')) {
-        await interaction.reply({ content: 'Wait a few seconds before requesting another card.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'Wait a few seconds before requesting another card.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       if (!cfg.cards) {
-        await interaction.reply({ content: 'Cards are turned off.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'Cards are turned off.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      const info = infoCard(interaction.customId);
+      const info = infoCard(cardKind);
       if (!info) {
-        await interaction.reply({ content: 'No fresh game state for that card yet.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'No fresh game state for that card yet.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-      if (canDefer) await interaction.deferReply({ ephemeral: true }).catch(() => {});
+      let deferred = false;
+      if (canDefer) {
+        try {
+          await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+          deferred = true;
+        } catch {
+          return;
+        }
+      }
       const png = await opts.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
         log(`${info.req.kind} card not drawn: ${errText(err)}`);
         return null;
       });
+      if (opts.isStopping()) return;
       const payload = png
         ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }
         : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
-      if (canDefer) await interaction.editReply(payload).catch(() => {});
-      else await interaction.reply({ ...payload, ephemeral: true }).catch(() => {});
+      if (deferred) await interaction.editReply(payload).catch(() => {});
+      else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
 
     if (interaction.customId === PAUSE_BTN_ID) {
       if (!canOperate(member)) {
-        await interaction.reply({ content: 'You do not have permission to pause or resume the bot.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'You do not have permission to pause or resume the bot.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       const nextPaused = !db.isPaused(guildCfg.name);
@@ -516,35 +680,175 @@ export function createGuildRouter(opts: GuildRouterOptions) {
       void opts.getCard()?.update();
       await interaction.reply({
         content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       }).catch(() => {});
       return;
     }
 
+    if (interaction.customId.startsWith(STOP_BTN_PREFIX)) {
+      if (!allowed(member) && !canOperate(member)) {
+        await interaction.reply({ content: 'You do not have permission to stop that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      const rowId = Number(interaction.customId.slice(STOP_BTN_PREFIX.length));
+      const cur = opts.getCurrent();
+      if (!cur || !cur.agent || cur.row.id !== rowId) {
+        await interaction.reply({ content: 'That instruction is no longer running.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      const isRequester = Boolean(userId && cur.row.userId !== null && cur.row.userId === userId);
+      if (!isRequester && !canOperate(member)) {
+        await interaction.reply({ content: 'Only the requester or an operator can stop that instruction.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      cur.abort.abort('user');
+      await interaction.reply({ content: 'Stopping what I was doing.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+
     if (interaction.customId.startsWith(CANCEL_BTN_PREFIX)) {
-      if (!allowed(member)) {
-        await interaction.reply({ content: 'You do not have the role that can cancel requests.', ephemeral: true }).catch(() => {});
+      if (!allowed(member) && !canOperate(member)) {
+        await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       const id = Number(interaction.customId.slice(CANCEL_BTN_PREFIX.length));
       const row = Number.isInteger(id) && id > 0 ? db.getInstruction(id) : null;
-      if (tryCancelRow(row, userId, true)) {
+      if (tryCancelRow(row, userId, canOperate(member))) {
         log(`instruction ${id} cancelled via button`);
         void opts.getCard()?.update();
-        await interaction.reply({ content: 'Removed from the queue.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'Removed from the queue.', flags: MessageFlags.Ephemeral }).catch(() => {});
       } else {
-        await interaction.reply({ content: 'That request is no longer waiting or cannot be cancelled by you.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'That request is no longer waiting or cannot be cancelled by you.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+      return;
+    }
+
+    if (interaction.customId.startsWith(CONFIRM_INST_PREFIX) || interaction.customId.startsWith(CANCEL_INST_PREFIX)) {
+      const isConfirm = interaction.customId.startsWith(CONFIRM_INST_PREFIX);
+      const token = interaction.customId.slice(isConfirm ? CONFIRM_INST_PREFIX.length : CANCEL_INST_PREFIX.length);
+      const pending = pendingConfirms.get(token);
+      if (!pending || pending.expiresAt <= Date.now()) {
+        pendingConfirms.delete(token);
+        await interaction.reply({ content: 'That confirmation prompt has expired.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      if (userId !== pending.userId && !canOperate(member)) {
+        await interaction.reply({ content: 'Only the requester or an operator can confirm or cancel that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      pendingConfirms.delete(token);
+      if (!isConfirm) {
+        await interaction.update?.({ content: 'Request cancelled.', components: [] }).catch(() =>
+          interaction.reply({ content: 'Request cancelled.', flags: MessageFlags.Ephemeral }).catch(() => {}));
+        return;
+      }
+      if (budget.overCap()) {
+        await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      enqueueAndRun(pending.author, pending.text, pending.userId, pending.messageId);
+      await interaction.update?.({ content: clean(`Confirmed and queued: ${pending.text}`), components: [] }).catch(() =>
+        interaction.reply({ content: clean(`Confirmed and queued: ${pending.text}`), flags: MessageFlags.Ephemeral }).catch(() => {}));
+    }
+  }
+
+  async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (opts.isStopping()) return;
+    const member = interaction.member as RoleCheckMember;
+    const userId = interaction.user?.id;
+    const author = interaction.user?.username ?? 'user';
+
+    switch (interaction.commandName) {
+      case 'status':
+        await replyStatus(interaction, member, userId);
+        return;
+      case 'stop': {
+        if (!allowed(member) && !canOperate(member)) {
+          await interaction.reply({ content: 'You do not have the role that can stop me.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        await interaction.reply({ content: clean(stopCurrentWork().replyText), flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      case 'pause': {
+        if (!canOperate(member)) {
+          await interaction.reply({ content: 'You do not have permission to pause or resume the bot.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const optPaused = interaction.options?.getBoolean?.('paused') ?? null;
+        const nextPaused = optPaused !== null ? optPaused : !db.isPaused(guildCfg.name);
+        db.setPaused(guildCfg.name, nextPaused);
+        if (!nextPaused) opts.runNext();
+        void opts.getCard()?.update();
+        await interaction.reply({
+          content: nextPaused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.',
+          flags: MessageFlags.Ephemeral,
+        }).catch(() => {});
+        return;
+      }
+      case 'queue': {
+        if (!allowed(member)) {
+          await interaction.reply({ content: 'You do not have the role that can talk to me.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const raw = interaction.options?.getString?.('instruction') ?? null;
+        if (raw === null || raw.trim() === '') {
+          const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+          const text = waiting.length > 0
+            ? waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n').slice(0, 1800)
+            : 'Queue is empty.';
+          await interaction.reply({ content: text, flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        if (budget.overCap()) {
+          await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const uid = userId ?? 'anon';
+        const ok = admit(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
+        if (!ok.ok) {
+          await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const id = enqueueAndRun(author, ok.text, uid);
+        await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      case 'cancel': {
+        if (!allowed(member) && !canOperate(member)) {
+          await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        const optId = interaction.options?.getInteger?.('id') ?? null;
+        const operatorOk = canOperate(member);
+        let row: InstructionRow | null = null;
+        if (optId !== null) {
+          row = optId > 0 ? db.getInstruction(optId) : null;
+        } else if (userId) {
+          const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'instruction' && r.userId === userId);
+          row = waiting.at(-1) ?? null;
+        }
+        if (tryCancelRow(row, userId, operatorOk)) {
+          log(`instruction ${row!.id} cancelled via slash command`);
+          void opts.getCard()?.update();
+          await interaction.reply({ content: `Cancelled queued request #${row!.id}.`, flags: MessageFlags.Ephemeral }).catch(() => {});
+        } else {
+          await interaction.reply({ content: 'No matching waiting request could be cancelled.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        }
+        return;
       }
     }
   }
 
   return {
     allowed,
+    canOperate,
     infoCard,
     statusText,
     onMessage,
     onReaction,
     onButton,
+    onCommand,
     setPaused(paused: boolean): void {
       db.setPaused(guildCfg.name, paused);
       if (!paused) opts.runNext();

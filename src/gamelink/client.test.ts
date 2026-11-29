@@ -166,9 +166,183 @@ describe('gamelink client', () => {
     expect(g.framesActive()).toBe(true);
     releaseFrameStart();
 
-    // setJobActive updates cached bootToken immediately without waiting for poll.
-    await g.setJobActive(true);
+    // setJobActive updates cached bootToken immediately without waiting for poll, and returns { bootToken }.
+    const resActive = await g.setJobActive(true);
+    expect(resActive).toEqual({ bootToken: 'bt-active' });
     expect(g.bootToken).toBe('bt-active');
+
+    await client.close();
+  });
+
+  test('setJobActive bootToken is not overwritten by an earlier in-flight poll()', async () => {
+    const sock = makeSock();
+    let bootToken = 'bt-1';
+    let statusCalls = 0;
+    let releaseSlowStatus!: () => void;
+    const slowStatusGate = new Promise<void>(r => { releaseSlowStatus = r; });
+
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          statusCalls++;
+          // Initial connect status + initial poll (1,2) are fast; 3rd status (poll in flight during setJobActive) stalls with stale token.
+          if (statusCalls === 3) {
+            const stale = bootToken;
+            await slowStatusGate;
+            return Response.json({
+              account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: stale,
+              tab: 'in_game', tabReason: null, actionsInFlight: 0,
+              proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+              inGame: true, framesActive: false, frameAt: null, stateAt: null,
+            });
+          }
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken,
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/job')) {
+          const body = await req.json() as { active: boolean };
+          bootToken = body.active ? 'bt-job-on' : 'bt-job-off';
+          return Response.json({ ok: true, bootToken });
+        }
+        return Response.json({ state: null, ageMs: null });
+      },
+    });
+    servers.push(srv);
+
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 20, sse: false,
+    });
+    const g = client.guilds.get('main')!;
+    // Wait until poll #3 is blocked on slowStatusGate.
+    for (let i = 0; i < 40 && statusCalls < 3; i++) await Bun.sleep(5);
+    expect(statusCalls).toBe(3);
+
+    // setJobActive(true) updates bootToken while poll #3 is in flight with stale token.
+    const ret = await g.setJobActive(true);
+    expect(ret).toEqual({ bootToken: 'bt-job-on' });
+    expect(g.bootToken).toBe('bt-job-on');
+
+    // Release delayed poll #3 carrying stale 'bt-job-off'; bootToken must remain 'bt-job-on'.
+    releaseSlowStatus();
+    await Bun.sleep(15);
+    expect(g.bootToken).toBe('bt-job-on');
+
+    await client.close();
+  });
+
+  test('close() aborts hanging in-flight frameOps without waiting for requestTimeoutMs', async () => {
+    const sock = makeSock();
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/frames/start')) {
+          await Bun.sleep(10_000);
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 5_000, requestTimeoutMs: 10_000, closeTimeoutMs: 200, sse: false,
+    });
+    const g = client.guilds.get('main')!;
+    g.startFrames();
+    await Bun.sleep(20);
+    const t0 = Date.now();
+    await client.close();
+    expect(Date.now() - t0).toBeLessThan(400);
+  });
+
+  test('subscribes to GET /events over Unix socket, triggers refresh + onEvent, and reconnects with backoff', async () => {
+    const sock = makeSock();
+    let sseConnections = 0;
+    let stateAt = 1;
+    let statusTab = 'starting';
+    const encoder = new TextEncoder();
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          sseConnections++;
+          const connNum = sseConnections;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(': connected\n\n'));
+              if (connNum === 1) {
+                setTimeout(() => {
+                  statusTab = 'in_game';
+                  stateAt = 2;
+                  try {
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'status', guild: 'main', at: 100 })}\n\n`));
+                    controller.close(); // trigger reconnect backoff
+                  } catch {}
+                }, 20);
+              } else {
+                setTimeout(() => {
+                  stateAt = 3;
+                  try {
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'state', guild: 'main', at: 200 })}\n\n`));
+                  } catch {}
+                }, 20);
+              }
+            },
+          });
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+        }
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: statusTab, tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: statusTab === 'in_game', framesActive: false, frameAt: null, stateAt,
+          });
+        }
+        if (path.endsWith('/state')) {
+          return Response.json({ state: { seq: stateAt }, ageMs: 1 });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const events: Array<{ guild: string; kind: string }> = [];
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000, // long poll interval to prove SSE drove the refresh
+      sseBackoffMs: 25,
+      onEvent: (guild, kind) => events.push({ guild, kind }),
+    });
+    const g = client.guilds.get('main')!;
+    for (let i = 0; i < 60 && (events.length < 2 || (g.state()?.state as { seq?: number } | undefined)?.seq !== 3); i++) {
+      await Bun.sleep(15);
+    }
+    expect(sseConnections).toBeGreaterThanOrEqual(2);
+    expect(events).toEqual([
+      { guild: 'main', kind: 'status' },
+      { guild: 'main', kind: 'state' },
+    ]);
+    expect(g.tabStatus()).toBe('in_game');
+    expect(g.state()?.state).toEqual({ seq: 3 });
 
     await client.close();
   });

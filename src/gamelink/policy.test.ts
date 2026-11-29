@@ -88,3 +88,49 @@ test('limits total actions per minute and resets after 60 s', () => {
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 500 })).toEqual({ allow: false, reason: 'action_rate' });
   expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: 60_200 }).allow).toBe(true);
 });
+
+test('validates optionIndex and locId bounds across action types', () => {
+  const p = createActionPolicy();
+
+  // Required optionIndex 1..5 (no default in Client.ts)
+  for (const type of ['interactNpc', 'useInventoryItem', 'interactGroundItem']) {
+    for (let opt = 1; opt <= 5; opt++) {
+      expect(p.check({ type, optionIndex: opt }, on).allow).toBe(true);
+    }
+    for (const bad of [undefined, 0, -1, 6, 1.5, '1', Number.NaN, null]) {
+      expect(p.check({ type, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    }
+  }
+
+  // interactLoc requires both optionIndex 1..5 and locId 0..65535
+  expect(p.check({ type: 'interactLoc', locId: 0, optionIndex: 1 }, on).allow).toBe(true);
+  expect(p.check({ type: 'interactLoc', locId: 65535, optionIndex: 5 }, on).allow).toBe(true);
+  for (const badOpt of [undefined, 0, -1, 6, 1.5, '1', Number.NaN]) {
+    expect(p.check({ type: 'interactLoc', locId: 100, optionIndex: badOpt }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  for (const badLoc of [undefined, -1, 65536, 1.5, '100', Number.NaN, null]) {
+    expect(p.check({ type: 'interactLoc', locId: badLoc, optionIndex: 1 }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useItemOnLoc', locId: badLoc }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'spellOnLoc', locId: badLoc }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  expect(p.check({ type: 'useItemOnLoc', locId: 1234 }, on).allow).toBe(true);
+  expect(p.check({ type: 'spellOnLoc', locId: 1234 }, on).allow).toBe(true);
+
+  // Actions with safe default optionIndex = 1 in Client.ts allow undefined, reject 0/-1/non-int
+  expect(p.check({ type: 'clickComponentWithOption', componentId: 100 }, on).allow).toBe(true);
+  expect(p.check({ type: 'clickComponentWithOption', componentId: 100, optionIndex: 3 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useEquipmentItem', slot: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'useEquipmentItem', slot: 0, optionIndex: 2 }, on).allow).toBe(true);
+  for (const bad of [0, -1, 6, 2.5, '1', Number.NaN, null]) {
+    expect(p.check({ type: 'clickComponentWithOption', componentId: 100, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'useEquipmentItem', slot: 0, optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+
+  // clickDialogOption defaults to 0 (continue) in Client.ts
+  expect(p.check({ type: 'clickDialogOption' }, on).allow).toBe(true);
+  expect(p.check({ type: 'clickDialogOption', optionIndex: 0 }, on).allow).toBe(true);
+  expect(p.check({ type: 'clickDialogOption', optionIndex: 3 }, on).allow).toBe(true);
+  for (const bad of [-1, 1.5, '0', Number.NaN, null]) {
+    expect(p.check({ type: 'clickDialogOption', optionIndex: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});

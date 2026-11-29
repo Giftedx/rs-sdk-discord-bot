@@ -135,6 +135,38 @@ describe('GUILDS_FILE', () => {
     expect(c.guilds.map(g => g.boxUser)).toEqual(['rsbox1', 'rsbox2']);
     expect(() => load(entries, noGlobalBox)).toThrow(/BOX_USER must be set/);
   });
+  test('D-02 + D-09: parses operatorRoleId, slash command flag, BOXD_SOCKET, ALERT_CHANNEL_ID, confirmDestructive, and per-guild gamelinkSocket', () => {
+    const c = loadBotConfig({
+      ...base,
+      DISCORD_OPERATOR_ROLE_ID: '323456789012345678',
+      DISCORD_REGISTER_SLASH_COMMANDS: '0',
+      BOXD_SOCKET: '/run/rs-boxd/boxd.sock',
+      ALERT_CHANNEL_ID: '423456789012345678',
+      DISCORD_CONFIRM_DESTRUCTIVE: '1',
+    }, '/r');
+    expect(c.operatorRoleId).toBe('323456789012345678');
+    expect(c.guilds[0]!.operatorRoleId).toBe('323456789012345678');
+    expect(c.registerSlashCommands).toBe(false);
+    expect(c.boxdSocket).toBe('/run/rs-boxd/boxd.sock');
+    expect(c.alertChannelId).toBe('423456789012345678');
+    expect(c.confirmDestructive).toBe(true);
+
+    const perSocket = [
+      { ...entries[0], gamelinkSocket: '/run/rs-gamelink/alpha.sock', operatorRoleId: '523456789012345678' },
+      { ...entries[1], gamelinkSocket: '/run/rs-gamelink/beta.sock' },
+    ];
+    const split = loadBotConfig({
+      ...env,
+      GAMELINK_TOKEN_FILE: '/etc/gl/token',
+      DISCORD_OPERATOR_ROLE_ID: '323456789012345678',
+    }, '/r', () => JSON.stringify(perSocket));
+    expect(split.guilds[0]!.gamelinkSocket).toBe('/run/rs-gamelink/alpha.sock');
+    expect(split.guilds[0]!.operatorRoleId).toBe('523456789012345678');
+    expect(split.guilds[1]!.operatorRoleId).toBe('323456789012345678');
+    expect(split.guilds[0]!.game.account.password).toBe('');
+    expect(() => loadBotConfig({ ...base, DISCORD_OPERATOR_ROLE_ID: 'bad' }, '/r')).toThrow(/DISCORD_OPERATOR_ROLE_ID/);
+    expect(() => loadBotConfig({ ...base, BOXD_SOCKET: 'relative.sock' }, '/r')).toThrow(/BOXD_SOCKET/);
+  });
 });
 
 describe('MILESTONE_LEVELS', () => {

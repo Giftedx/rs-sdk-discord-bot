@@ -1,12 +1,25 @@
 // Walk to the nearest known bank and deposit every item except tools (pass args: { keep } or edit KEEP)
-const KEEP = /^((bronze|iron|steel|black|mithril|adamant|rune|dragon) (axe|pickaxe)|small fishing net|tinderbox|hammer|knife)$/i;
+const KEEP = /^((bronze|iron|steel|black|mithril|adamant|rune) (axe|pickaxe)|small fishing net|tinderbox|hammer|knife)$/i;
 const MAX_MS = 5 * 60_000;
 const MAX_DEPOSITS = 28;
 const rawKeep: unknown = typeof args !== 'undefined' ? args?.keep : undefined;
+let compiledKeep: RegExp | null = null;
+if (rawKeep instanceof RegExp) {
+  compiledKeep = rawKeep;
+} else if (typeof rawKeep === 'string' && rawKeep.trim()) {
+  try {
+    compiledKeep = new RegExp(rawKeep, 'i');
+  } catch (err) {
+    console.log(`invalid args.keep regex (${err instanceof Error ? err.message : String(err)}); using default KEEP`);
+    compiledKeep = KEEP;
+  }
+}
+const keepList = Array.isArray(rawKeep)
+  ? new Set(rawKeep.filter((k): k is string => typeof k === 'string').map(k => k.toLowerCase()))
+  : null;
 const keepMatch = (name: string): boolean => {
-  if (rawKeep instanceof RegExp) return rawKeep.test(name);
-  if (typeof rawKeep === 'string' && rawKeep.trim()) return new RegExp(rawKeep, 'i').test(name);
-  if (Array.isArray(rawKeep)) return rawKeep.some(k => typeof k === 'string' && k.toLowerCase() === name.toLowerCase());
+  if (compiledKeep) return compiledKeep.test(name);
+  if (keepList) return keepList.has(name.toLowerCase());
   return KEEP.test(name);
 };
 // Al Kharid is behind a toll gate: use it only from inside Al Kharid (x >= 3267, z < 3230).
@@ -20,33 +33,16 @@ const BANKS = [
   { name: 'Al Kharid', x: 3269, z: 3167, ok: (x: number, z: number) => x >= 3267 && z < 3230 },
 ];
 const deadline = Date.now() + MAX_MS;
-const p = sdk.getState()?.player;
-if (!p) return 'no player state';
-const bank = BANKS.filter(b => b.ok(p.worldX, p.worldZ)).sort((a, b) => Math.hypot(a.x - p.worldX, a.z - p.worldZ) - Math.hypot(b.x - p.worldX, b.z - p.worldZ))[0]!;
-// Stay north (z >= 3250) when walking from Lumbridge to Draynor to avoid Dark Wizards.
-const waypoints = bank.name === 'Draynor' && p.worldX > 3150 && p.worldZ < 3260
-  ? [{ x: 3230, z: 3270 }, { x: 3150, z: 3250 }, { x: bank.x, z: bank.z }]
-  : [{ x: bank.x, z: bank.z }];
-for (const wp of waypoints) {
-  if (Date.now() >= deadline) break;
-  const w = await bot.walkTo(wp.x, wp.z);
-  if (!w.success) console.log(`walk (${wp.x}, ${wp.z}): ${w.message}`);
+if (!helpers.isAlive(sdk)) return 'no player state';
+const p = sdk.getState()!.player!;
+if ((p.level ?? 0) > 0 || p.worldZ > 6400) {
+  return `cannot walk to a surface bank from level ${p.level ?? 0} (${p.worldX}, ${p.worldZ}); climb down or exit first`;
 }
+const bank = BANKS.filter(b => b.ok(p.worldX, p.worldZ)).sort((a, b) => Math.hypot(a.x - p.worldX, a.z - p.worldZ) - Math.hypot(b.x - p.worldX, b.z - p.worldZ))[0]!;
+const wr = await helpers.safeWalkTo(bot, sdk, { x: bank.x, z: bank.z }, { deadline, startLifeId: p.lifeId });
+if (wr === 'dead') return 'lost player state or died';
 const open = await bot.openBank();
 if (!open.success) return `could not open the ${bank.name} bank: ${open.message}`;
-const attempted = new Set<number>();
-let deposited = 0;
-for (let i = 0; i < MAX_DEPOSITS && Date.now() < deadline; i++) {
-  const item = sdk.getInventory().find(it => !keepMatch(it.name) && !attempted.has(it.id));
-  if (!item) break;
-  attempted.add(item.id);
-  const r = await bot.depositItem(item, -1);
-  if (!r.success) {
-    console.log(`deposit ${item.name}: ${r.message}`);
-    if (!sdk.getState()?.player) break;
-    continue;
-  }
-  deposited++;
-}
+const res = await helpers.depositAllExcept(bot, sdk, it => keepMatch(it.name), { deadline, maxDeposits: MAX_DEPOSITS });
 await bot.closeBank();
-return `${bank.name} bank: deposited ${deposited} kinds of item; ${sdk.getInventory().length} slots still used`;
+return `${bank.name} bank: deposited ${res.deposited} kinds of item; ${res.remaining} slots still used`;

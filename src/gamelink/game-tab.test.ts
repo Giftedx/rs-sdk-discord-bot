@@ -4,7 +4,7 @@ import {
   CHROMIUM_ARGS,
   PORTRAIT_SIZE,
   RigCheckError,
-  SCREENSHOT_BLOCK_URLS,
+  SCREENSHOT_BLOCK_PATTERNS,
   VIEW_RECT,
   blockScreenshotUpload,
   portraitRect,
@@ -133,7 +133,7 @@ describe('game tab', () => {
     await blockScreenshotUpload({ send: async (m, p) => { sent.push([m, p]); return {}; } });
     expect(sent).toEqual([
       ['Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }],
-      ['Network.setBlockedURLs', { urls: [...SCREENSHOT_BLOCK_URLS] }],
+      ['Network.setBlockedURLs', { urlPatterns: [...SCREENSHOT_BLOCK_PATTERNS] }],
     ]);
   });
 
@@ -447,6 +447,109 @@ describe('game tab', () => {
       const t = await openGameTab({ browser: b, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
       expect(await t.logout(1_000)).toBe(true);
       expect(calls).toBe(2);
+    });
+
+    test('inGame() bounds hanging applyFramerateIfInGame() evaluate with evalDeadlineMs', async () => {
+      let evalCalls = 0;
+      const { browser: b } = mockBrowser({
+        evaluate: async () => {
+          evalCalls++;
+          if (evalCalls === 1) return true; // inGame check passes
+          return new Promise(() => {}); // applyFramerate hangs
+        },
+      });
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+        evalDeadlineMs: 40,
+      });
+      const t0 = Date.now();
+      expect(await t.inGame()).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(300);
+      expect(evalCalls).toBe(2);
+    });
+
+    test('reload() recreates a closed or crashed page and re-applies CDP + worker hooks', async () => {
+      const { EventEmitter } = await import('node:events');
+      const cdpCalls: string[] = [];
+      let pageNum = 0;
+      const createdPages: Array<InstanceType<typeof EventEmitter> & { closed: boolean; evalResult: boolean; gotos: string[] }> = [];
+      const b = {
+        newPage: async () => {
+          const idx = ++pageNum;
+          const p = Object.assign(new EventEmitter(), {
+            closed: false,
+            evalResult: true,
+            gotos: [] as string[],
+            createCDPSession: async () => ({
+              send: async (m: string) => { cdpCalls.push(`p${idx}:${m}`); return {}; },
+            }),
+            goto: async (u: string) => { p.gotos.push(u); },
+            reload: async () => {},
+            url: () => 'about:blank',
+            isClosed: () => p.closed,
+            close: async () => { p.closed = true; },
+            waitForFunction: async () => {},
+            evaluate: async () => p.evalResult,
+          });
+          createdPages.push(p);
+          return p;
+        },
+      } as unknown as Browser;
+
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+      });
+      expect(createdPages).toHaveLength(1);
+      // Simulate page close event + isClosed()
+      createdPages[0]!.closed = true;
+      createdPages[0]!.emit('close');
+      await t.reload();
+      expect(createdPages).toHaveLength(2);
+      expect(cdpCalls).toContain('p2:Network.enable');
+      expect(cdpCalls).toContain('p2:Network.setBlockedURLs');
+
+      // Also verify workercreated hook on the recreated page
+      createdPages[1]!.emit('workercreated', {
+        client: { send: async (m: string) => { cdpCalls.push(`w2:${m}`); return {}; } },
+      });
+      await Bun.sleep(10);
+      expect(cdpCalls).toContain('w2:Network.enable');
+      expect(cdpCalls).toContain('w2:Network.setBlockedURLs');
+
+      // Simulate page error event while isClosed() is false
+      createdPages[1]!.emit('error', new Error('Target crashed'));
+      await t.reload();
+      expect(createdPages).toHaveLength(3);
+      expect(createdPages[1]!.closed).toBe(true);
+    });
+
+    test('frame() skips waitForSelector when #canvas is already present', async () => {
+      let waitSelectorCalls = 0;
+      const { browser: b } = mockBrowser({
+        waitForSelector: async () => { waitSelectorCalls++; },
+        evaluate: async () => 'data:image/png;base64,iVBORw0KGgo=',
+      });
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+      });
+      const png = await t.frame('view');
+      expect(png.byteLength).toBeGreaterThan(0);
+      expect(waitSelectorCalls).toBe(0);
     });
   });
 });

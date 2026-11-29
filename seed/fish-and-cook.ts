@@ -15,17 +15,16 @@ const startLifeId = startPlayer.lifeId;
 if (!sdk.findInventoryItem(/small fishing net/i)) return "no small fishing net in the inventory: buy one (5 gp) at Gerrant's Fishy Business in Port Sarim (3014, 3224)";
 if (sdk.getInventory().length >= 28 && count(/^raw /i) === 0) return 'inventory is full: run bank-deposit-all first';
 while (Date.now() < deadline && rounds < MAX_ROUNDS) {
-  const p = sdk.getState()?.player;
-  if (!p || p.isDead || p.lifeId !== startLifeId) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
   if (sdk.getInventory().length >= 28) {
     if (count(/^raw /i) === 0) break;
   } else {
-    const wSpot = await bot.walkTo(SPOT.x, SPOT.z);
-    if (!wSpot.success) { console.log(`walk spot: ${wSpot.message}`); break; }
+    const wSpot = await helpers.safeWalkTo(bot, sdk, SPOT, { deadline, startLifeId });
+    if (wSpot === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+    if (wSpot !== 'ok') break;
     let idle = 0;
     while (Date.now() < deadline && sdk.getInventory().length < 28 && idle < 5) {
-      const cur = sdk.getState()?.player;
-      if (!cur || cur.isDead || cur.lifeId !== startLifeId) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+      if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
       const spot = sdk.getState()?.nearbyNpcs
         .filter(n => /fishing\s*spot/i.test(n.name) && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
         .sort((a, b) => a.distance - b.distance)[0];
@@ -39,16 +38,15 @@ while (Date.now() < deadline && rounds < MAX_ROUNDS) {
       if (got > 0) { caught += got; idle = 0; } else idle++;
     }
   }
-  const mid = sdk.getState()?.player;
-  if (!mid || mid.isDead || mid.lifeId !== startLifeId) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
   if (count(/^raw /i) === 0) break;
 
-  const wFire = await bot.walkTo(FIRE.x, FIRE.z);
-  if (!wFire.success) { console.log(`walk fire: ${wFire.message}`); break; }
+  const wFire = await helpers.safeWalkTo(bot, sdk, FIRE, { deadline, startLifeId });
+  if (wFire === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (wFire !== 'ok') break;
   let tries = 0;
   while (Date.now() < deadline && count(/^raw /i) > 0 && tries++ < 40) {
-    const cur = sdk.getState()?.player;
-    if (!cur || cur.isDead || cur.lifeId !== startLifeId) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
     const source = sdk.findNearbyLoc(/^(range|fireplace|fire|cooking pot)$/i);
     const raw = sdk.findInventoryItem(/^raw /i);
     if (!source || !raw) break;

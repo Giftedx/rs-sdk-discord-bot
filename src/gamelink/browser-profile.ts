@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
@@ -69,16 +69,22 @@ export function sweepStaleProfiles(
   return removed;
 }
 
+export const SHM_MIN_FREE_BYTES = 256 * 1024 * 1024;
+
 export interface ProfileDir {
   readonly path: string;
   // True when the directory is on /dev/shm (tmpfs): cookies and cache never touch a disk.
   readonly onTmpfs: boolean;
+  readonly shmWarning?: string;
   dispose(): void;
 }
 
 export interface ProfileDirDeps {
   shmRoot?: string;  // default /dev/shm
   tmpRoot?: string;  // default os.tmpdir()
+  minShmFreeBytes?: number; // default 256 MiB
+  statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint };
+  warn?: (line: string) => void;
 }
 
 function isDir(p: string): boolean {
@@ -110,12 +116,24 @@ function rmProfileDir(dir: string): void {
 export function createProfileDir(deps: ProfileDirDeps = {}): ProfileDir {
   const shmRoot = deps.shmRoot ?? '/dev/shm';
   const tmpRoot = deps.tmpRoot ?? tmpdir();
+  const minFree = deps.minShmFreeBytes ?? SHM_MIN_FREE_BYTES;
+  const statfs = deps.statfs ?? statfsSync;
+  const warn = deps.warn ?? ((line: string) => console.warn(line));
   let path: string | null = null;
   let onTmpfs = false;
+  let shmWarning: string | undefined;
   if (isDir(shmRoot)) {
     try {
-      path = mkdtempSync(join(shmRoot, `rs-chrome-${process.pid}-`));
-      onTmpfs = true;
+      const st = statfs(shmRoot);
+      const freeBytes = Number(st.bavail) * Number(st.bsize);
+      if (Number.isFinite(freeBytes) && freeBytes >= minFree) {
+        path = mkdtempSync(join(shmRoot, `rs-chrome-${process.pid}-`));
+        onTmpfs = true;
+      } else {
+        const freeMb = Number.isFinite(freeBytes) ? Math.floor(freeBytes / (1024 * 1024)) : 0;
+        shmWarning = `WARNING: ${shmRoot} has ${freeMb} MB free (< ${Math.round(minFree / (1024 * 1024))} MB); using temp dir`;
+        warn(shmWarning);
+      }
     } catch {
       path = null;
     }
@@ -127,6 +145,7 @@ export function createProfileDir(deps: ProfileDirDeps = {}): ProfileDir {
   return {
     path: dir,
     onTmpfs,
+    ...(shmWarning ? { shmWarning } : {}),
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -140,6 +159,8 @@ export interface ProfiledBrowser {
   profile: ProfileDir;
   // Closes the browser, then removes its profile.
   close(): Promise<void>;
+  // Immediately sends SIGKILL to the browser process, waits briefly (<= 500ms), and disposes the profile.
+  forceKill?(): Promise<void>;
   // Calls cb when the browser disconnects (a crash, an OOM kill), but not after close().
   onGone(cb: () => void): void;
 }
@@ -178,11 +199,26 @@ export async function launchBrowserWithProfile(
   }
   let closing = false;
   let closePromise: Promise<void> | null = null;
+  let forceKillPromise: Promise<void> | null = null;
   return {
     browser,
     profile,
     onGone(cb) {
       browser.on('disconnected', () => { if (!closing) cb(); });
+    },
+    forceKill() {
+      if (forceKillPromise) return forceKillPromise;
+      closing = true;
+      forceKillPromise = (async () => {
+        try {
+          const proc = browser.process?.();
+          try { proc?.kill('SIGKILL'); } catch { /* already gone */ }
+          await waitProcessExit(proc, Math.min(killWaitMs, 500));
+        } finally {
+          profile.dispose();
+        }
+      })();
+      return forceKillPromise;
     },
     close() {
       if (closePromise) return closePromise;

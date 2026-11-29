@@ -1,0 +1,41 @@
+# Socket-activated box job launcher daemon (runs jobs directly as BOX_USER without sudo).
+# Root runs this unit so it can drop privileges to rsbox, create per-job cgroups, and
+# isolate rsbox-owned TMPDIRs while rs-discord-bot.service runs with NoNewPrivileges=yes.
+[Unit]
+Description=rs-sdk box job launcher daemon
+Requires=rs-boxd.socket rsbox-egress.service
+After=rs-boxd.socket rsbox-egress.service
+OnFailure=rs-alert@%n.service
+
+[Service]
+Type=simple
+Delegate=yes
+WorkingDirectory=/opt/rs-discord-bot
+Environment=BOX_USER=rsbox
+Environment=BOX_BUN_PATH=/usr/local/bin/bun
+Environment=BOXD_SOCKET=/run/rs-boxd/boxd.sock
+ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RuntimeDirectory=rs-boxd
+RuntimeDirectoryMode=0750
+ReadWritePaths=/run/rs-boxd
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink -/opt/rs-discord-bot/secrets -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

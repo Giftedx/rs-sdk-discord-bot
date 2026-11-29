@@ -15,8 +15,9 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, re
 import { dirname, join } from 'node:path';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/templates';
 import { browserCompanions, readTreesPss } from '../measure/proc';
-import type { GameLink, GuildLink } from './link';
-import { WAIT_IDLE_CAP_MS } from './proxy';
+import { createPidAlive } from './browser-profile';
+import type { GameLink, GameLinkEvent, GuildLink } from './link';
+import { createAuditLimiter, WAIT_IDLE_CAP_MS } from './proxy';
 
 export interface HealthDeps {
   browserConnected?: () => boolean | null;
@@ -35,13 +36,17 @@ export interface ServiceOptions {
   // Default 0o660: the owner and the shared group.
   socketMode?: number;
   idleTimeoutS?: number;
+  sseKeepaliveMs?: number;
+  auditLogCooldownMs?: number;
   health?: HealthDeps;
 }
 
 // Bun closes a request that sends no byte for idleTimeout seconds (default 10). POST idle waits up
 // to 30 s, and a card or a frame capture can take more than 10 s. The client has its own time
 // limits. Bun allows at most 255.
-export const SERVICE_IDLE_TIMEOUT_S = 30;
+export const SERVICE_IDLE_TIMEOUT_S = 60;
+export const PROC_STATS_TTL_MS = 3_000;
+export const SSE_KEEPALIVE_MS = 15_000;
 
 export interface ServiceHandle {
   stop(): Promise<void>;
@@ -87,32 +92,9 @@ export interface DefaultLockRuntime {
 }
 
 export const defaultLockDeps = (rt: DefaultLockRuntime = {}): LockDeps => {
-  const platform = rt.platform ?? process.platform;
-  const kill = rt.kill ?? ((pid: number, signal: 0) => { process.kill(pid, signal); });
-  const readCmdline = rt.readCmdline ?? ((path: string) => readFileSync(path, 'utf8'));
   return {
     pid: process.pid,
-    alive(pid) {
-      try {
-        kill(pid, 0);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
-          // On Linux gamelink runs under its own dedicated UID, so EPERM means a different UID's process.
-          return platform !== 'linux';
-        }
-        return false;
-      }
-      if (platform === 'linux') {
-        try {
-          const cmd = readCmdline(`/proc/${pid}/cmdline`);
-          return cmd.includes('gamelink') || cmd.includes('bun');
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-          return true;
-        }
-      }
-      return true;
-    },
+    alive: createPidAlive(rt),
     create(path, text) {
       // Write to a unique sibling temp file and hardlink into place so there is no 0-byte window.
       const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
@@ -214,7 +196,7 @@ export function statusBody(g: GuildLink): StatusBody {
     inGame: tab === 'in_game',
     framesActive: g.framesActive(),
     frameAt: g.latestFrame()?.at ?? null,
-    stateAt: g.state()?.at ?? null,
+    stateAt: g.rawState?.()?.at ?? g.state()?.at ?? null,
   };
 }
 
@@ -255,6 +237,11 @@ async function readJson(req: Request): Promise<unknown> {
   }
 }
 
+interface SseClient {
+  push(ev: GameLinkEvent): void;
+  close(): void;
+}
+
 interface RouteContext {
   link: GameLink;
   log: (line: string) => void;
@@ -262,7 +249,17 @@ interface RouteContext {
   counters: Map<string, GuildCounters>;
   health: HealthDeps;
   startedAtMs: number;
+  authFailures: number;
+  procStatsCache: { pid: number; at: number; stats: { processCount: number; pssMb: number } | null } | null;
+  sseClients: Set<SseClient>;
+  sseKeepaliveMs: number;
+  auditLog: (key: string, format: (suppressed: number) => string) => void;
 }
+
+const MAX_SSE_CLIENTS = 16;
+const textEncoder = new TextEncoder();
+const SSE_CONNECTED_BYTES = textEncoder.encode(': connected\n\n');
+const SSE_KEEPALIVE_BYTES = textEncoder.encode(': keepalive\n\n');
 
 function guildCounter(counters: Map<string, GuildCounters>, name: string): GuildCounters {
   let c = counters.get(name);
@@ -273,16 +270,86 @@ function guildCounter(counters: Map<string, GuildCounters>, name: string): Guild
   return c;
 }
 
+function broadcastSse(ctx: RouteContext, ev: GameLinkEvent): void {
+  for (const client of [...ctx.sseClients]) client.push(ev);
+}
+
+function openSseStream(ctx: RouteContext, req: Request): Response {
+  if (ctx.sseClients.size >= MAX_SSE_CLIENTS) return json({ error: 'too many event streams' }, 429);
+  let client: SseClient | null = null;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      let timer: ReturnType<typeof setInterval> | null = null;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (timer) { clearInterval(timer); timer = null; }
+        if (client) ctx.sseClients.delete(client);
+        req.signal?.removeEventListener('abort', cleanup);
+        try { controller.close(); } catch { /* already closed */ }
+      };
+      client = {
+        push(ev) {
+          if (closed) return;
+          try {
+            controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+          } catch {
+            cleanup();
+          }
+        },
+        close: cleanup,
+      };
+      ctx.sseClients.add(client);
+      try {
+        controller.enqueue(SSE_CONNECTED_BYTES);
+      } catch {
+        cleanup();
+        return;
+      }
+      timer = setInterval(() => {
+        if (closed) return;
+        try {
+          controller.enqueue(SSE_KEEPALIVE_BYTES);
+        } catch {
+          cleanup();
+        }
+      }, ctx.sseKeepaliveMs);
+      timer.unref?.();
+      req.signal?.addEventListener('abort', cleanup, { once: true });
+    },
+    cancel() {
+      client?.close();
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+    },
+  });
+}
+
 function healthBody(ctx: RouteContext) {
   const nowFn = ctx.health.now ?? Date.now;
+  const nowMs = nowFn();
   const connected = ctx.health.browserConnected ? ctx.health.browserConnected() : (ctx.link.browserConnected?.() ?? null);
   const pid = ctx.health.browserPid ? ctx.health.browserPid() : (ctx.link.browserPid?.() ?? null);
-  const procStats = pid !== null ? (ctx.health.readProcStats ?? defaultProcStats)(pid) : null;
+  let procStats: { processCount: number; pssMb: number } | null = null;
+  if (pid !== null) {
+    if (ctx.procStatsCache && ctx.procStatsCache.pid === pid && nowMs - ctx.procStatsCache.at < PROC_STATS_TTL_MS) {
+      procStats = ctx.procStatsCache.stats;
+    } else {
+      procStats = (ctx.health.readProcStats ?? defaultProcStats)(pid);
+      ctx.procStatsCache = { pid, at: nowMs, stats: procStats };
+    }
+  }
   const shm = (ctx.health.readShmUsage ?? defaultShmUsage)();
   const guilds: Record<string, unknown> = {};
   for (const [name, g] of ctx.link.guilds) {
     const p = g.proxyStatus();
     const c = guildCounter(ctx.counters, name);
+    const audit = g.auditStats?.();
     guilds[name] = {
       tab: g.tabStatus(),
       proxyConnected: p.connected,
@@ -294,10 +361,13 @@ function healthBody(ctx: RouteContext) {
       framesServed: c.framesServed,
       cardsDrawn: c.cardsDrawn,
       cardErrors: c.cardErrors,
+      proxyAuthFailures: audit?.authFailures ?? 0,
+      policyDenials: audit?.policyDenials ?? {},
     };
   }
   return {
-    uptimeMs: Math.max(0, nowFn() - ctx.startedAtMs),
+    uptimeMs: Math.max(0, nowMs - ctx.startedAtMs),
+    authFailures: ctx.authFailures,
     browser: {
       connected,
       pid,
@@ -314,6 +384,9 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
   if (req.method === 'GET' && url.pathname === '/health') {
     return json(healthBody(ctx));
   }
+  if (req.method === 'GET' && url.pathname === '/events') {
+    return openSseStream(ctx, req);
+  }
   const m = /^\/guilds\/([a-z0-9_-]{1,32})\/([a-z/]+)$/.exec(url.pathname);
   if (!m) return json({ error: 'not found' }, 404);
   const g = ctx.link.guilds.get(m[1]!);
@@ -324,6 +397,12 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
     case 'GET status':
       return json(statusBody(g));
     case 'GET state': {
+      const raw = g.rawState?.();
+      if (raw) {
+        return new Response(`{"state":${raw.json},"ageMs":${Math.max(0, Date.now() - raw.at)}}`, {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       const s = g.state();
       if (!s) return new Response('{"state":null,"ageMs":null}', { headers: { 'content-type': 'application/json' } });
       let cached = ctx.stateJsonCache.get(g.name);
@@ -353,15 +432,19 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
     }
     case 'POST frames/start':
       g.startFrames();
+      if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
       return json({ ok: true });
     case 'POST frames/stop':
       g.stopFrames();
+      if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
       return json({ ok: true });
     case 'POST job': {
       const body = await readJson(req) as { active?: unknown } | undefined;
       if (typeof body?.active !== 'boolean') return json({ error: 'active must be a boolean' }, 400);
-      await g.setJobActive(body.active);
-      return json({ ok: true, bootToken: g.bootToken });
+      const res = await g.setJobActive(body.active);
+      if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
+      const bootToken = res && typeof res === 'object' && typeof res.bootToken === 'string' ? res.bootToken : g.bootToken;
+      return json({ ok: true, bootToken });
     }
     case 'POST card': {
       const body = await readJson(req) as { kind?: unknown; data?: unknown; frame?: unknown } | undefined;
@@ -379,8 +462,11 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
       }
       try {
         const bytes = await g.drawCard(body.kind as CardKind, body.data as CardDataMap[CardKind], frame);
-        c.cardsDrawn++;
-        return bytes ? png(bytes) : new Response(null, { status: 204 });
+        if (bytes !== null) {
+          c.cardsDrawn++;
+          return png(bytes);
+        }
+        return new Response(null, { status: 204 });
       } catch (err) {
         c.cardErrors++;
         if (err instanceof CardDataError) return json({ error: err.message }, 400);
@@ -394,8 +480,11 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
       if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return json({ error: 'timeoutMs must be a number of 0 or more' }, 400);
       return json({ idle: await g.waitIdle(Math.min(ms, WAIT_IDLE_CAP_MS)) });
     }
-    case 'POST logout':
-      return json({ ok: await g.logout() });
+    case 'POST logout': {
+      const ok = await g.logout();
+      if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
+      return json({ ok });
+    }
     default:
       return json({ error: 'not found' }, 404);
   }
@@ -405,7 +494,8 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
   const log = opts.log ?? (() => {});
   const tokenDigest = digest(opts.token);
   const health = opts.health ?? {};
-  const startedAtMs = health.startedAtMs ?? (health.now ?? Date.now)();
+  const nowFn = health.now ?? Date.now;
+  const startedAtMs = health.startedAtMs ?? nowFn();
   const ctx: RouteContext = {
     link: opts.link,
     log,
@@ -413,7 +503,13 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     counters: new Map(),
     health,
     startedAtMs,
+    authFailures: 0,
+    procStatsCache: null,
+    sseClients: new Set(),
+    sseKeepaliveMs: opts.sseKeepaliveMs ?? SSE_KEEPALIVE_MS,
+    auditLog: createAuditLimiter(opts.auditLogCooldownMs ?? 5_000, nowFn, log),
   };
+  const unsubscribe = opts.link.subscribe?.(ev => broadcastSse(ctx, ev)) ?? (() => {});
   // A socket file left by an earlier run blocks the listen. Remove only a socket, never a file.
   if (existsSync(opts.socketPath) && lstatSync(opts.socketPath).isSocket()) rmSync(opts.socketPath);
   const server = Bun.serve({
@@ -423,7 +519,12 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     // (service.test.ts). server.timeout() per request did not stop the cut there.
     ...({ idleTimeout: opts.idleTimeoutS ?? SERVICE_IDLE_TIMEOUT_S } as object),
     async fetch(req) {
-      if (!checkAuth(req.headers.get('authorization'), tokenDigest)) return json({ error: 'unauthorized' }, 401);
+      if (!checkAuth(req.headers.get('authorization'), tokenDigest)) {
+        ctx.authFailures++;
+        const safePath = new URL(req.url).pathname.slice(0, 64).replace(/[^\w/.-]/g, '?');
+        ctx.auditLog('socket:auth', sup => `audit: socket auth failed (${req.method} ${safePath}${sup > 0 ? `, suppressed=${sup}` : ''})`);
+        return json({ error: 'unauthorized' }, 401);
+      }
       try {
         return await route(ctx, req);
       } catch (err) {
@@ -437,12 +538,15 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
   } catch (err) {
     // Windows has no Unix modes on a socket file. On Linux a failed chmod is fatal.
     if (process.platform !== 'win32') {
+      unsubscribe();
       void server.stop(true);
       throw err;
     }
   }
   return {
     async stop() {
+      unsubscribe();
+      for (const client of [...ctx.sseClients]) client.close();
       try {
         await server.stop(true);
       } finally {

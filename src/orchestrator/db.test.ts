@@ -327,4 +327,58 @@ describe('orchestrator db: since queries', () => {
     expect(() => d.maintenance()).not.toThrow();
     d.close();
   });
+
+  test('A-08: goal persistence, queue_votes + prune, script_stats, and trigger_urgent priority ordering', () => {
+    let t = 1_000;
+    const d = openDb(tmpFile(), () => t);
+
+    // Goal persistence on guild_state.
+    expect(d.getGoal('g1')).toBeNull();
+    d.setGoal('g1', 'Reach 40 Mining');
+    expect(d.getGoal('g1')).toBe('Reach 40 Mining');
+    expect(d.isPaused('g1')).toBe(false);
+    d.setPaused('g1', true);
+    expect(d.getGoal('g1')).toBe('Reach 40 Mining');
+    d.setGoal('g1', null);
+    expect(d.getGoal('g1')).toBeNull();
+
+    // trigger_urgent beats trigger/timer/review which beat instruction.
+    const instr = d.enqueueInstruction('g1', 'alice', 'mine ore', 'instruction');
+    const timer = d.enqueueInstruction('g1', 'timer', 'check ore', 'timer');
+    const trig = d.enqueueInstruction('g1', 'trigger', 'low hp', 'trigger');
+    const urgent = d.enqueueInstruction('g1', 'trigger', 'death!', 'trigger_urgent');
+    expect(d.nextWaiting('g1')!.id).toBe(urgent);
+    expect(d.waitingOrder('g1')).toEqual([timer, trig, instr, urgent].sort((a, b) => {
+      const p = (id: number) => (id === urgent ? 0 : id === instr ? 2 : 1);
+      return p(a) - p(b) || a - b;
+    }));
+    d.setWaitingOrder('g1', [instr, trig, urgent, timer]);
+    expect(d.waitingOrder('g1')).toEqual([urgent, trig, timer, instr]);
+
+    // Queue votes CRUD + pruned when old instructions are deleted.
+    expect(d.addQueueVote(instr, 'u1')).toBe(true);
+    expect(d.addQueueVote(instr, 'u1')).toBe(false);
+    expect(d.addQueueVote(instr, 'u2')).toBe(true);
+    expect(d.countQueueVotes(instr)).toBe(2);
+    expect(d.getQueueVotes(instr)).toEqual(['u1', 'u2']);
+    expect(d.removeQueueVote(instr, 'u1')).toBe(true);
+    expect(d.countQueueVotes(instr)).toBe(1);
+    d.startInstruction(instr);
+    d.finishInstruction(instr, 'done', 'ok', 0.05);
+    t = 5_000;
+    expect(d.pruneOldInstructions(2_000)).toBe(1);
+    expect(d.countQueueVotes(instr)).toBe(0);
+
+    // Script stats upsert and ordering.
+    d.recordScriptRun('g1', 'mine-and-bank', { ok: true, durationMs: 12_000, xpGained: 500, at: 2_000 });
+    d.recordScriptRun('g1', 'mine-and-bank', { ok: false, durationMs: 3_000, xpGained: 0, at: 3_000 });
+    d.recordScriptRun('g1', 'chop-and-bank', { ok: true, durationMs: 5_000, xpGained: 200, at: 4_000 });
+    expect(d.listScriptStats('g1')).toEqual([
+      { guild: 'g1', name: 'mine-and-bank', runs: 2, successes: 1, totalMs: 15_000, totalXp: 500, lastRunAt: 3_000 },
+      { guild: 'g1', name: 'chop-and-bank', runs: 1, successes: 1, totalMs: 5_000, totalXp: 200, lastRunAt: 4_000 },
+    ]);
+
+    expect(() => d.maintenance()).not.toThrow();
+    d.close();
+  });
 });

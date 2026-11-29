@@ -74,7 +74,10 @@ if [ "$state" != failed ] && [ "$state" != activating ]; then
   exit 0
 fi
 
-stamp="$APP_DIR/data/alert-$unit.last"
+DATA_DIR="${DATA_DIR:-$(read_env DATA_DIR)}"
+DATA_DIR="${DATA_DIR:-data}"
+[[ "$DATA_DIR" = /* || "$DATA_DIR" =~ ^[A-Za-z]:/ ]] || DATA_DIR="$APP_DIR/$DATA_DIR"
+stamp="$DATA_DIR/alert-$unit.last"
 now="$(date +%s)"
 last=""
 if [ -f "$stamp" ]; then
@@ -95,9 +98,10 @@ text="Critical: the server unit ${unit} is down (${state}) and did not come back
 esc="${text//\\/\\\\}"
 esc="${esc//\"/\\\"}"
 body="{\"content\":\"${esc}\",\"allowed_mentions\":{\"parse\":[]}}"
-code="$("$CURL" -s --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H @"$hdr" -H 'Content-Type: application/json' \
+code="$("$CURL" -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H @"$hdr" -H 'Content-Type: application/json' \
   --data "$body" "https://discord.com/api/v10/channels/$channel/messages" || true)"
 echo "rs-alert: message about $unit sent to Discord, HTTP status ${code:-none}"
 [ "$code" = 200 ] || exit 1
 # The stamp only after a delivered message: a failed send must not hide the next alerts.
+mkdir -p "$DATA_DIR"
 echo "$now" > "$stamp"
