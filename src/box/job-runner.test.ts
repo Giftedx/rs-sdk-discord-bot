@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { boxCleanupCommand, boxKillCommand, createJobRunner, DEFAULT_MAX_JOB_MS, jobChildEnv, jobCommand, jobLimitMs, MAX_JOB_MS, readTail, redactAll, SHUTDOWN_GRACE_MS, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 
 describe('job runner helpers', () => {
   test('the job limit is 15 min by default and at most 60 min', () => {
@@ -918,5 +918,238 @@ describe('job runner hardening (C6, C12, E2)', () => {
     } finally {
       await srv.stop();
     }
+  });
+
+  test('F-005: boxCleanupCommand targets only child entries (including dotfiles) and decouples chmod from rm', async () => {
+    expect(boxCleanupCommand({}, '/tmp/job-1')).toBeNull();
+    const cmd = boxCleanupCommand({ boxUser: 'rsbox' }, '/tmp/job-1')!;
+    expect(cmd.slice(0, 6)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox', '--', '/bin/sh']);
+    expect(cmd[6]).toBe('-c');
+    expect(cmd[8]).toBe('_');
+    expect(cmd[9]).toBe('/tmp/job-1');
+    const script = cmd[7]!;
+    expect(script).toContain('-mindepth 1 -maxdepth 1');
+    expect(script).toContain('chmod -R u+rwX -- {} +');
+    expect(script).toContain('rm -rf -- {} +');
+    expect(script).not.toContain('chmod -R u+rwX -- "$1"');
+    expect(script).not.toContain('&&');
+
+    const { rmSync } = await import('node:fs');
+    if (existsSync('/bin/sh')) {
+      const parent = mkdtempSync(join(tmpdir(), 'cleanup-sh-'));
+      try {
+        mkdirSync(join(parent, 'sub', 'nested'), { recursive: true });
+        writeFileSync(join(parent, 'sub', 'nested', 'f.txt'), 'x');
+        mkdirSync(join(parent, '.dotdir', 'deep'), { recursive: true });
+        writeFileSync(join(parent, '.dotdir', 'deep', '.hidden'), 'y');
+        writeFileSync(join(parent, '.dotfile'), 'z');
+        chmodSync(join(parent, 'sub', 'nested'), 0o555);
+        chmodSync(join(parent, 'sub'), 0o555);
+        chmodSync(join(parent, '.dotdir', 'deep'), 0o555);
+        chmodSync(join(parent, '.dotdir'), 0o555);
+
+        const res = Bun.spawnSync(['/bin/sh', '-c', script, '_', parent], {
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        expect(res.exitCode).toBe(0);
+        expect(existsSync(parent)).toBe(true);
+        expect(existsSync(join(parent, 'sub'))).toBe(false);
+        expect(existsSync(join(parent, '.dotdir'))).toBe(false);
+        expect(existsSync(join(parent, '.dotfile'))).toBe(false);
+        rmSync(parent, { recursive: true, force: true });
+        expect(existsSync(parent)).toBe(false);
+      } finally {
+        try { chmodSync(join(parent, 'sub'), 0o755); } catch { /* ignore */ }
+        try { chmodSync(join(parent, '.dotdir'), 0o755); } catch { /* ignore */ }
+        rmSync(parent, { recursive: true, force: true });
+      }
+    }
+
+    // Verify cleanupJobTmpDir invokes child-scoped cleanup and rmSync removes tmp-1 without quarantining.
+    const root = fakeRootWithHelpers();
+    const scratch = join(root, 'scratch-f005');
+    const logs: string[] = [];
+    const cleanupCmds: string[][] = [];
+    let locker: ReturnType<typeof Bun.spawn> | null = null;
+    const getLocker = () => locker;
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: scratch,
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      proxy: { port: 1, setJobActive: () => {} },
+      log: l => logs.push(l),
+      spawn: ((spawnCmd: string[]) => {
+        if (spawnCmd.includes('/usr/bin/pkill')) {
+          return {
+            pid: 2,
+            exitCode: 1,
+            exited: Promise.resolve(1),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        if (spawnCmd.includes('/bin/sh') && spawnCmd.some(a => a.includes('-mindepth 1 -maxdepth 1'))) {
+          cleanupCmds.push(spawnCmd);
+          const targetDir = spawnCmd.at(-1)!;
+          if (locker) {
+            locker.kill('SIGKILL');
+            return {
+              pid: 3,
+              exitCode: 0,
+              exited: locker.exited.then(() => {
+                rmSync(join(targetDir, '.dotdir'), { recursive: true, force: true });
+                rmSync(join(targetDir, 'sub'), { recursive: true, force: true });
+                return 0;
+              }),
+              kill: () => {},
+            } as never;
+          }
+          chmodSync(join(targetDir, 'sub'), 0o755);
+          chmodSync(join(targetDir, '.dotdir'), 0o755);
+          rmSync(join(targetDir, 'sub'), { recursive: true, force: true });
+          rmSync(join(targetDir, '.dotdir'), { recursive: true, force: true });
+          return { pid: 3, exitCode: 0, exited: Promise.resolve(0), kill: () => {} } as never;
+        }
+        const tmpDir = join(scratch, 'tmp-1');
+        mkdirSync(join(tmpDir, 'sub'), { recursive: true });
+        writeFileSync(join(tmpDir, 'sub', 'f'), 'x');
+        mkdirSync(join(tmpDir, '.dotdir'), { recursive: true });
+        writeFileSync(join(tmpDir, '.dotdir', '.env'), 'y');
+        if (process.platform === 'win32') {
+          locker = Bun.spawn([process.execPath, '-e', 'console.log("locked"); setTimeout(() => {}, 10000);'], {
+            cwd: tmpDir,
+            stdin: 'ignore',
+            stdout: 'pipe',
+            stderr: 'ignore',
+          });
+          return {
+            pid: 1,
+            exitCode: 0,
+            exited: (locker.stdout as ReadableStream<Uint8Array>).getReader().read().then(() => 0),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        chmodSync(join(tmpDir, 'sub'), 0o555);
+        chmodSync(join(tmpDir, '.dotdir'), 0o555);
+        return {
+          pid: 1,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as never;
+      }) as unknown as typeof Bun.spawn,
+    });
+    try {
+      await runner.run('return 1;', 5_000);
+      expect(cleanupCmds.length).toBe(1);
+      expect(cleanupCmds[0]!.at(-1)).toBe(join(scratch, 'tmp-1'));
+      expect(existsSync(join(scratch, 'tmp-1'))).toBe(false);
+      expect(logs.some(l => l.includes('quarantined'))).toBe(false);
+    } finally {
+      getLocker()?.kill('SIGKILL');
+    }
+  });
+
+  test('F-008: post-exit pkill -KILL loop waits pkillSleepMs between code=0 sweeps before locking out', async () => {
+    const root = fakeRootWithHelpers();
+
+    // 1. Delayed reap across sweeps (0, 0, 1) sleeps between code=0 sweeps and succeeds without lockout.
+    const delayedTimes: number[] = [];
+    let delayedCalls = 0;
+    const delayedRunner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f008-ok'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      pkillSleepMs: 20,
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: ((cmd: string[]) => {
+        if (cmd.includes('/usr/bin/pkill')) {
+          delayedCalls++;
+          delayedTimes.push(Date.now());
+          const code = delayedCalls < 3 ? 0 : 1;
+          return {
+            pid: 2,
+            exitCode: code,
+            exited: Promise.resolve(code),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        return {
+          pid: 1,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as never;
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    const okRes = await delayedRunner.run('return 1;', 5_000);
+    expect(okRes.exitCode).toBe(0);
+    expect(delayedCalls).toBe(3);
+    expect(delayedTimes[2]! - delayedTimes[0]!).toBeGreaterThanOrEqual(25);
+    expect(delayedRunner.isLockedOut()).toBe(false);
+
+    // Subsequent run is still allowed after delayed reap succeeds.
+    const nextRes = await delayedRunner.run('return 2;', 5_000);
+    expect(nextRes.exitCode).toBe(0);
+
+    // 2. Five consecutive code=0 sweeps still lock out fail-closed.
+    const exhaustedTimes: number[] = [];
+    let exhaustedCalls = 0;
+    const exhaustedRunner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-f008-fail'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      pkillSleepMs: 15,
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: ((cmd: string[]) => {
+        if (cmd.includes('/usr/bin/pkill')) {
+          exhaustedCalls++;
+          exhaustedTimes.push(Date.now());
+          return {
+            pid: 2,
+            exitCode: 0,
+            exited: Promise.resolve(0),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        return {
+          pid: 1,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as never;
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    await exhaustedRunner.run('return 1;', 5_000);
+    expect(exhaustedCalls).toBe(5);
+    expect(exhaustedTimes[4]! - exhaustedTimes[0]!).toBeGreaterThanOrEqual(40);
+    expect(exhaustedRunner.isLockedOut()).toBe(true);
+    await expect(exhaustedRunner.run('return 2;', 5_000)).rejects.toThrow(/fail-closed/i);
   });
 });

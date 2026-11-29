@@ -199,6 +199,18 @@ export function buildBoxdChildCommand(opts: {
   return bunCmd;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function resolveBoxdAllowedRoot(
+  env: Record<string, string | undefined> = process.env,
+  cwd: string = process.cwd(),
+): string {
+  const configured = env.BOXD_ALLOWED_ROOT?.trim();
+  return configured || cwd;
+}
+
 function sendLine(socket: Socket, msg: BoxdResponse): void {
   if (!socket.destroyed && socket.writable) {
     socket.write(`${JSON.stringify(msg)}\n`);
@@ -569,16 +581,22 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             const line = rawLine.trim();
             buf = buf.slice(nl + 1);
             if (line) {
-              let msg: BoxdRequest;
+              let parsed: unknown;
               try {
-                msg = JSON.parse(line) as BoxdRequest;
+                parsed = JSON.parse(line);
               } catch {
                 sendLine(socket, { type: 'error', message: 'Invalid JSON request' });
                 socket.end();
                 return;
               }
+              if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
+                sendLine(socket, { type: 'error', message: 'Invalid request object' });
+                socket.end();
+                return;
+              }
+              const msg = parsed as unknown as BoxdRequest;
               if (msg.type === 'abort') {
-                triggerAbort(msg.reason);
+                triggerAbort(typeof msg.reason === 'string' ? msg.reason : undefined);
               } else if (msg.type === 'run') {
                 if (started) {
                   sendLine(socket, { type: 'error', message: 'Duplicate run request on connection' });
@@ -594,6 +612,10 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
                     socket.end();
                   });
                 }
+              } else {
+                sendLine(socket, { type: 'error', message: `Unknown request type: ${parsed.type.slice(0, 64)}` });
+                socket.end();
+                return;
               }
             }
             nl = buf.indexOf('\n');
@@ -702,21 +724,30 @@ export async function runBoxdJob(
         const line = rawLine.trim();
         buf = buf.slice(nl + 1);
         if (line) {
-          let msg: BoxdResponse;
+          let parsed: unknown;
           try {
-            msg = JSON.parse(line) as BoxdResponse;
+            parsed = JSON.parse(line);
           } catch {
             fail(new Error('Invalid JSON response from rs-boxd'));
             return;
           }
-          if (msg.type === 'result') {
-            finish(msg);
+          if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
+            fail(new Error('Invalid response object from rs-boxd'));
             return;
           }
-          if (msg.type === 'error') {
-            const err = new Error(msg.message) as Error & { lockout?: boolean };
-            err.lockout = msg.lockout;
+          const msg = parsed as BoxdResponse;
+          if (msg.type === 'started') {
+            // Job process started; continue reading until result or error arrives.
+          } else if (msg.type === 'result') {
+            finish(msg);
+            return;
+          } else if (msg.type === 'error') {
+            const err = new Error(typeof msg.message === 'string' ? msg.message : 'Unknown error from rs-boxd') as Error & { lockout?: boolean };
+            err.lockout = typeof msg.lockout === 'boolean' ? msg.lockout : undefined;
             fail(err);
+            return;
+          } else {
+            fail(new Error(`Unknown response type from rs-boxd: ${parsed.type.slice(0, 64)}`));
             return;
           }
         }
@@ -739,6 +770,7 @@ if (import.meta.main) {
   const bunPath = process.env.BOX_BUN_PATH || '/usr/local/bin/bun';
   const socketPath = process.env.BOXD_SOCKET || DEFAULT_BOXD_SOCKET;
   const tmpBaseDir = process.env.BOXD_TMP_DIR || '/run/rs-boxd/tmp';
+  const allowedRoot = resolveBoxdAllowedRoot();
   const listenFd = process.env.LISTEN_FDS === '1' ? 3 : undefined;
   const cgRes = prepareJobCgroup();
   const cgroup = cgRes.ok ? cgRes.value : undefined;
@@ -763,6 +795,7 @@ if (import.meta.main) {
     tmpBaseDir,
     bunPath,
     boxUser,
+    allowedRoot,
     cgroup,
     defaultLimits,
   });

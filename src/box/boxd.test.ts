@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBoxdChildCommand, createBoxdServer, resolvePasswdIds, runBoxdJob } from './boxd';
+import { buildBoxdChildCommand, createBoxdServer, resolveBoxdAllowedRoot, resolvePasswdIds, runBoxdJob } from './boxd';
 import type { JobCgroup } from './cgroup';
 
 const dirs: string[] = [];
@@ -447,6 +447,112 @@ describe('rs-boxd', () => {
         .rejects.toThrow(/exceeds maximum length/i);
     } finally {
       await new Promise<void>(r => fakeSrv.close(() => r()));
+    }
+  });
+
+  test('F-007: rejects non-object JSON and unknown message types on server and client without crashing or hanging', async () => {
+    const dir = makeTmpDir('boxd-f007-');
+    const sock = join(dir, 'boxd.sock');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    const srv = createBoxdServer({ socketPath: sock, tmpBaseDir: join(dir, 'tmp'), allowedRoot: dir });
+    await srv.start();
+    try {
+      const { connect } = await import('node:net');
+      const sendRaw = (payload: string) => new Promise<string>((resolveConn, rejectConn) => {
+        const client = connect(sock);
+        let received = '';
+        client.on('connect', () => {
+          client.write(payload);
+        });
+        client.on('data', chunk => {
+          received += chunk.toString('utf8');
+        });
+        client.on('close', () => resolveConn(received));
+        client.on('error', err => rejectConn(err));
+      });
+
+      for (const bad of ['null\n', '123\n', '[]\n', '{"type":"bogus"}\n']) {
+        const raw = await sendRaw(bad);
+        const parsed = JSON.parse(raw.trim()) as { type: string; message: string };
+        expect(parsed.type).toBe('error');
+        expect(typeof parsed.message).toBe('string');
+      }
+
+      // Daemon remains alive and executes subsequent valid requests.
+      const res = await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout.trim()).toBe('ok');
+    } finally {
+      await srv.stop();
+    }
+
+    // Client rejects non-object JSON and unknown response types, while accepting 'started' before 'result'.
+    for (const badResp of ['null\n', '123\n', '[]\n', '{"type":"bogus"}\n']) {
+      const fakeSock = join(dir, `bad-${Math.random().toString(36).slice(2)}.sock`);
+      const fakeSrv = createServer(socket => {
+        socket.on('data', () => {
+          socket.write(badResp);
+        });
+      });
+      await new Promise<void>(r => fakeSrv.listen(fakeSock, r));
+      try {
+        await expect(runBoxdJob(fakeSock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }))
+          .rejects.toThrow(/Invalid response object|Unknown response type/i);
+      } finally {
+        await new Promise<void>(r => fakeSrv.close(() => r()));
+      }
+    }
+
+    const okSock = join(dir, 'started-then-result.sock');
+    const okSrv = createServer(socket => {
+      socket.once('data', () => {
+        socket.write('{"type":"started","pid":42}\n');
+        socket.write('{"type":"result","exitCode":0,"stdout":"hi","stderr":"","stdoutDropped":0,"stderrDropped":0,"timedOut":false,"aborted":false,"durationMs":1}\n');
+      });
+    });
+    await new Promise<void>(r => okSrv.listen(okSock, r));
+    try {
+      const res = await runBoxdJob(okSock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toBe('hi');
+    } finally {
+      await new Promise<void>(r => okSrv.close(() => r()));
+    }
+  });
+
+  test('F-011: resolveBoxdAllowedRoot uses BOXD_ALLOWED_ROOT or defaults to cwd for server containment', async () => {
+    const dir = makeTmpDir('boxd-f011-');
+    const insideDir = join(dir, 'repo');
+    const outsideDir = join(dir, 'outside');
+    mkdirSync(insideDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const insideJob = join(insideDir, 'job.ts');
+    const outsideJob = join(outsideDir, 'job.ts');
+    writeFileSync(insideJob, 'console.log("inside");\n');
+    writeFileSync(outsideJob, 'console.log("outside");\n');
+
+    expect(resolveBoxdAllowedRoot({}, insideDir)).toBe(insideDir);
+    expect(resolveBoxdAllowedRoot({ BOXD_ALLOWED_ROOT: '   ' }, insideDir)).toBe(insideDir);
+    expect(resolveBoxdAllowedRoot({ BOXD_ALLOWED_ROOT: outsideDir }, insideDir)).toBe(outsideDir);
+
+    const sock = join(dir, 'boxd.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: resolveBoxdAllowedRoot({}, insideDir),
+    });
+    await srv.start();
+    try {
+      const ok = await runBoxdJob(sock, { file: insideJob, cwd: insideDir, env: {}, timeoutMs: 5_000 });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.stdout.trim()).toBe('inside');
+
+      await expect(runBoxdJob(sock, { file: outsideJob, cwd: insideDir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/escapes allowed root/);
+    } finally {
+      await srv.stop();
     }
   });
 });

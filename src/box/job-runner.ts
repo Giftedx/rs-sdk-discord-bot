@@ -58,6 +58,7 @@ export interface JobRunnerOptions {
   prewarmCache?: boolean;     // pre-warm a read-only transpiler cache in the background
   onSpawn?(pid: number): void; // called right after the spawn, for example to move the child into a cgroup
   maxJobMs?: number;          // the longest job; default DEFAULT_MAX_JOB_MS, at most MAX_JOB_MS
+  pkillSleepMs?: number;      // reap delay between post-exit pkill -KILL sweeps; default 25 ms
   log?: (line: string) => void; // server log for internal runner warnings
   spawn?: typeof Bun.spawn;   // injectable for tests
 }
@@ -93,6 +94,16 @@ export function boxKillCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'sudoPat
   return [opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, '--', opts.pkillPath ?? '/usr/bin/pkill', `-${signal}`, '-u', opts.boxUser];
 }
 
+export function boxCleanupCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'sudoPath'>, dir: string): string[] | null {
+  if (!opts.boxUser) return null;
+  return [
+    opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser, '--',
+    '/bin/sh', '-c',
+    'find "$1" -mindepth 1 -maxdepth 1 -exec chmod -R u+rwX -- {} +; find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +',
+    '_', dir,
+  ];
+}
+
 export interface JobResult {
   exitCode: number;
   output: string;             // the tail of stdout and stderr, redacted
@@ -105,6 +116,7 @@ export const OUTPUT_TAIL_CHARS = 6_000;
 const KILL_GRACE_MS = 3_000;
 /** An abort with the reason 'shutdown' (the bot stops) kills the job after this short grace. */
 export const SHUTDOWN_GRACE_MS = 500;
+const PKILL_REAP_DELAY_MS = 25;
 const SIGNAL_BOX_STDERR_BYTES = 1_024;
 
 // Prepares a per-job temporary directory: prefers group-restricted 0o770 owned by
@@ -297,6 +309,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const helpersPath = existsSync(candidateHelpersPath) ? candidateHelpersPath : undefined;
   const boxdSocket = (opts.boxdSocket ?? process.env.BOXD_SOCKET)?.trim() || undefined;
   const spawn = opts.spawn ?? Bun.spawn;
+  const pkillSleepMs = opts.pkillSleepMs ?? PKILL_REAP_DELAY_MS;
   const logErr = opts.log ?? console.error;
   let count = 0;
   let running = false;
@@ -307,10 +320,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
   let warmedCacheDir: string | null = null;
   const tmpWarnState = { warned: false };
 
-  const boxCleanupCmd = (dir: string) => [
-    opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser!, '--',
-    '/bin/sh', '-c', 'chmod -R u+rwX -- "$1" && rm -rf -- "$1"', '_', dir,
-  ];
+  const boxCleanupCmd = (dir: string) => boxCleanupCommand(opts, dir)!;
 
   const cleanupStartupScratch = (dir: string): void => {
     try {
@@ -709,6 +719,9 @@ export function createJobRunner(opts: JobRunnerOptions) {
             });
             lastBoxKillCode = res.code;
             if (res.code !== 0 || res.critical) break;
+            if (i < 4 && pkillSleepMs > 0) {
+              await new Promise<void>(r => setTimeout(r, pkillSleepMs));
+            }
           }
         }
         await waitProxyIdle();
