@@ -207,7 +207,7 @@ test.skipIf(!bash)('restore test refuses an archive that contains a symbolic lin
 test.skipIf(!bash)('game-egress moves an existing jump above earlier ufw OUTPUT rules', () => {
   withDir(p => {
     firewallStubs(p);
-    stub(p, 'id', '[ "$1" = -u ] && echo 1001; exit 0');
+    stub(p, 'id', 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; elif [ "$1" = -u ]; then echo 1001; fi; exit 0');
     const ipt = [
       'echo "$(basename "$0") $*" >>"$LOG"',
       'case " $* " in',
