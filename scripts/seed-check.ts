@@ -7,14 +7,14 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Browser } from 'puppeteer';
 import { createJobRunner } from '../src/box/job-runner';
 import { readSeeds } from '../src/box/seed';
-import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
+import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
 import { createSupervisor, type Supervisor } from '../src/gamelink/supervisor';
-import { RAW, ROOT, loadModeConfig, newBootToken, sleep, waitUntil } from './run-helpers';
+import { RAW, ROOT, loadModeConfig, newBootToken, waitUntil } from './run-helpers';
 
 const log = (line: string) => console.error(`[seed-check] ${line}`);
 const config = loadModeConfig('local');
@@ -39,7 +39,7 @@ export function resultLine(output: string): string {
   return (err ?? lines.filter(Boolean).at(-1) ?? '').slice(0, 300);
 }
 
-let browser: Browser | null = null;
+let pb: ProfiledBrowser | null = null;
 let tab: GameTab | null = null;
 let sup: Supervisor | null = null;
 let proxy: ProxyHandle | null = null;
@@ -53,11 +53,7 @@ function cleanup(): Promise<void> {
     sup?.stop();
     await proxy?.stop().catch(() => {});
     await tab?.close().catch(() => {});
-    if (browser) {
-      const proc = browser.process();
-      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
-      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    }
+    await pb?.close().catch(() => {});
     rmSync(dataDir, { recursive: true, force: true });
   })();
   return cleanupPromise;
@@ -74,7 +70,8 @@ try {
   const seeds = readSeeds(process.env.SEED_DIR || join(ROOT, 'seed'))
     .filter(s => only.length === 0 || only.includes(s.name))
     .sort((a, b) => (ORDER.indexOf(a.name) + 1 || 99) - (ORDER.indexOf(b.name) + 1 || 99));
-  browser = await launchBrowser(config.chromePath ? { executablePath: config.chromePath } : {});
+  pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
+  const browser = pb.browser;
   tab = await openGameTab({ browser, botPageUrl: config.botPageUrl, account: config.account.name, password: config.account.password, fps: config.fps });
   sup = createSupervisor({ tab, idleGuard: true, log, checkMs: 1_000 });
   sup.start();

@@ -33,7 +33,15 @@ function firewallStubs(p: (n: string) => string) {
   mkdirSync(p('bin'));
   stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
   stub(p, 'getent', 'printf "%s" "$GETENT_OUT"');
-  const ipt = 'echo "$(basename "$0") $*" >>"$LOG"\ncase " $* " in *" -L "*) [ -n "$CHAIN_EXISTS" ]; exit;; *" -C "*) exit 1;; esac\nexit 0';
+  const ipt = [
+    'echo "$(basename "$0") $*" >>"$LOG"',
+    'case " $* " in',
+    '  *" -L "*) [ -n "$CHAIN_EXISTS" ]; exit;;',
+    '  *" -S RSGAME-EGRESS"*) [ -n "$GAME_RULE" ] && echo "-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443 -j ACCEPT"; exit 0;;',
+    '  *" -C "*) exit 1;;',
+    'esac',
+    'exit 0',
+  ].join('\n');
   stub(p, 'iptables', ipt);
   stub(p, 'ip6tables', ipt);
   const restore = '{ echo "== $(basename "$0") $*"; cat; } >>"$LOG"';
@@ -69,11 +77,11 @@ function fwEnv(p: (n: string) => string, extra: Record<string, string> = {}) {
   return {
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
     LOG: p('log'), RESOLV_CONF: p('resolv.conf'), GAMELINK_ENV: p('gamelink.env'), GETENT_OUT: GETENT,
-    CHAIN_EXISTS: '', RS_SERVER_HOST: '', ...extra,
+    CHAIN_EXISTS: '', GAME_RULE: '', RS_SERVER_HOST: '', ...extra,
   };
 }
 
-test.skipIf(!bash)('game-egress allows loopback, the resolvers and the game host on 443 and 7443 only', () => {
+test.skipIf(!bash)('game-egress allows loopback DNS, the resolvers and the game host on 443 and 7443 only', () => {
   withDir(p => {
     firewallStubs(p);
     const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p));
@@ -81,7 +89,9 @@ test.skipIf(!bash)('game-egress allows loopback, the resolvers and the game host
     expect(r.code).toBe(0);
     const log = readFileSync(p('log'), 'utf8');
     for (const want of [
-      '== iptables-restore -w --noflush\n*filter\n:RSGAME-EGRESS - [0:0]\n-A RSGAME-EGRESS -o lo -j ACCEPT\n',
+      '== iptables-restore -w --noflush\n*filter\n:RSGAME-EGRESS - [0:0]\n-A RSGAME-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n',
+      '-A RSGAME-EGRESS -o lo -d 127.0.0.53/32 -p udp --dport 53 -j ACCEPT',
+      '-A RSGAME-EGRESS -o lo -d 127.0.0.53/32 -p tcp --dport 53 -j ACCEPT',
       '-A RSGAME-EGRESS -d 10.0.0.2/32 -p udp --dport 53 -j ACCEPT',
       '-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443 -j ACCEPT',
       '-A RSGAME-EGRESS6 -d 2001:db8::53/128 -p tcp --dport 53 -j ACCEPT',
@@ -90,22 +100,27 @@ test.skipIf(!bash)('game-egress allows loopback, the resolvers and the game host
       'iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS\n',
       'ip6tables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS6\n',
     ]) expect(log).toContain(want);
-    expect(log).not.toContain('127.0.0.53');
+    expect(log).not.toContain('-A RSGAME-EGRESS -o lo -j ACCEPT');
     expect(log).not.toContain('RSBOX');
   });
 }, 30_000);
 
-test.skipIf(!bash)('a refresh with no answer from DNS keeps the rules; a first run fails closed', () => {
+test.skipIf(!bash)('a refresh with no answer from DNS keeps populated rules, and fails closed when chains lack game rules', () => {
   withDir(p => {
     firewallStubs(p);
-    const kept = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GETENT_OUT: '', CHAIN_EXISTS: '1' }));
+    const kept = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GETENT_OUT: '', CHAIN_EXISTS: '1', GAME_RULE: '1' }));
     expect(kept.code).toBe(0);
     expect(kept.out).toContain('stay as they are');
     expect(readFileSync(p('log'), 'utf8')).not.toContain('restore');
+
+    const emptyRefresh = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GETENT_OUT: '', CHAIN_EXISTS: '1', GAME_RULE: '' }));
+    expect(emptyRefresh.code).toBe(1);
+
     const closed = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { GETENT_OUT: '' }));
     expect(closed.code).toBe(1);
     const log = readFileSync(p('log'), 'utf8');
-    expect(log).toContain('-A RSGAME-EGRESS -o lo -j ACCEPT');
+    expect(log).toContain('-A RSGAME-EGRESS -o lo -d 127.0.0.53/32 -p udp --dport 53 -j ACCEPT');
+    expect(log).not.toContain('-A RSGAME-EGRESS -o lo -j ACCEPT');
     expect(log).not.toContain('--dports 443,7443');
   });
 }, 30_000);
@@ -320,11 +335,11 @@ test.skipIf(!bash)('undo removes all OUTPUT jumps to the chain across multiple u
   });
 }, 30_000);
 
-test.skipIf(!bash)('alert handles an empty stamp file, validates env readability, and checks GUILDS_FILE', () => {
+test.skipIf(!bash)('alert handles an empty stamp file, validates env readability, suppresses inactive oneshot, and checks GUILDS_FILE', () => {
   withDir(p => {
     mkdirSync(p('bin'));
     mkdirSync(p('data'));
-    stub(p, 'systemctl', 'echo "$UNIT_STATE"\n[ "$UNIT_STATE" = active ]');
+    stub(p, 'systemctl', 'echo "$UNIT_STATE"\n[ "$UNIT_STATE" = failed ]');
     stub(p, 'curl', 'for a; do last="$a"; done\necho "$last" >>"$CURL_LOG"\nprintf 200');
     writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123 # secret\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222 # ops\n');
     writeFileSync(p('data/alert-rs-gamelink.service.last'), '');
@@ -335,6 +350,15 @@ test.skipIf(!bash)('alert handles an empty stamp file, validates env readability
       SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'failed',
     });
     expect(missingEnv.code).toBe(1);
+
+    const recoveredOneshot = run([script('server-alert.sh'), 'rs-backup.service'], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0',
+      SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'inactive',
+    });
+    expect(recoveredOneshot.code).toBe(0);
+    expect(recoveredOneshot.out).toContain('runs again (inactive)');
+    expect(existsSync(p('curl.log'))).toBe(false);
 
     writeFileSync(p('guilds.json'), '[{"name":"alpha","channelId":"22222222222222222"}]');
     const playerGuild = run([script('server-alert.sh'), 'rs-gamelink.service'], {
@@ -438,5 +462,192 @@ test.skipIf(!bash)('server-backup quotes sqlite3 .backup destination when TMPDIR
     const dst = readFileSync(p('sqlite.log'), 'utf8').trim();
     expect(dst).toContain('/tmp with space/');
     expect(dst).toMatch(/\/1\.db$/);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('chrome prune keeps env, GAMELINK_ENV, SERVER_ENV, and running /proc versions and cleans stale .download.*', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    for (const v of ['140.0.1', '141.0.2', '142.0.3', '143.0.4', '144.0.5']) {
+      mkdirSync(p(`chrome/${v}/chrome-linux64`), { recursive: true });
+      writeFileSync(p(`chrome/${v}/chrome-linux64/chrome`), '#!/bin/sh\n');
+      chmodSync(p(`chrome/${v}/chrome-linux64/chrome`), 0o755);
+    }
+    mkdirSync(p('chrome/.download.stale/x'), { recursive: true });
+    writeFileSync(p('chrome/.download.stale/x/part'), 'stale');
+    expect(run(['-c', 'touch -d "2 hours ago" chrome/.download.stale'], {}, dir).code).toBe(0);
+    mkdirSync(p('proc/999'), { recursive: true });
+    run(['-c', `ln -s "${p('chrome/143.0.4/chrome-linux64/chrome')}" proc/999/exe`], {}, dir);
+    writeFileSync(p('gamelink.env'), `RS_CHROME_PATH=${p('chrome/141.0.2/chrome-linux64/chrome')}\n`);
+    writeFileSync(p('server.env'), `RS_CHROME_PATH=${p('chrome/142.0.3/chrome-linux64/chrome')}\n`);
+    const env = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      CHROME_ROOT: p('chrome'), GAMELINK_ENV: p('gamelink.env'), SERVER_ENV: p('server.env'),
+      PROC_DIR: p('proc'), RS_CHROME_PATH: p('chrome/140.0.1/chrome-linux64/chrome'),
+    };
+    const r = run([script('server-chrome-prune.sh'), '--apply'], env);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('keep   140.0.1');
+    expect(r.out).toContain(`in RS_CHROME_PATH of ${p('gamelink.env')}`);
+    expect(r.out).toContain(`in RS_CHROME_PATH of ${p('server.env')}`);
+    expect(r.out).toContain('skip   143.0.4');
+    expect(r.out).toContain('delete 144.0.5');
+    expect(r.out).toContain('delete .download.stale');
+    expect(existsSync(p('chrome/140.0.1'))).toBe(true);
+    expect(existsSync(p('chrome/141.0.2'))).toBe(true);
+    expect(existsSync(p('chrome/142.0.3'))).toBe(true);
+    expect(existsSync(p('chrome/143.0.4'))).toBe(true);
+    expect(existsSync(p('chrome/144.0.5'))).toBe(false);
+    expect(existsSync(p('chrome/.download.stale'))).toBe(false);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-backup uses bun:sqlite VACUUM INTO fallback, backs up GAMELINK_ETC, strips symlinks, and prunes KEEP', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data'));
+    mkdirSync(p('gl-etc'));
+    mkdirSync(p('bk'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    writeFileSync(p('gl-etc/account.env'), 'RS_ACCOUNT=a\nRS_PASSWORD=secret\n');
+    writeFileSync(p('bk/rs-discord-bot-20260101T000000Z.tar.gz'), 'old1');
+    writeFileSync(p('bk/rs-discord-bot-20260102T000000Z.tar.gz'), 'old2');
+    run(['-c', 'ln -s /etc/passwd app/data/evil.link'], {}, dir);
+
+    const db = new Database(join(dir, 'app', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE t (a INTEGER)');
+    db.run('INSERT INTO t (a) VALUES (7)');
+    db.close();
+
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+    stub(p, 'chown', 'exit 0');
+    stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+    const r = run([script('server-backup.sh')], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: 'app',
+      BACKUP_DIR: 'bk',
+      GAMELINK_ETC: 'gl-etc',
+      SQLITE3: 'nonexistent-sqlite3',
+      BUN: fwd(process.execPath),
+      KEEP: '2',
+    }, dir);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('VACUUM INTO (bun:sqlite)');
+    expect(r.out).toContain('skipped non-regular entries in data/');
+    expect(r.out).toContain('deleted old backup rs-discord-bot-20260101T000000Z.tar.gz');
+    expect(existsSync(p('bk/rs-discord-bot-20260101T000000Z.tar.gz'))).toBe(false);
+    expect(existsSync(p('bk/rs-discord-bot-20260102T000000Z.tar.gz'))).toBe(true);
+    const list = run(['-c', 'tar -tzf bk/rs-discord-bot-2026*Z.tar.gz | sort'], {}, dir);
+    // Find the newly created archive (not 20260102)
+    const newest = run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz | sort | tail -n 1'], {}, dir).out.trim();
+    const contents = run(['-c', `tar -tzf "${newest}"`], {}, dir).out;
+    expect(contents).toContain('rs-gamelink-etc/account.env');
+    expect(contents).not.toContain('evil.link');
+    expect(list.code).toBe(0);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-bootstrap create-account-env validates name, writes 20-char password mode 600, and refuses overwrite', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 1000; exit 0');
+    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}` };
+
+    const bad = run([script('server-bootstrap.sh'), 'create-account-env', 'BAD!', p('account.env')], env);
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('must match');
+
+    const ok = run([script('server-bootstrap.sh'), 'create-account-env', 'bot1', p('account.env')], env);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('RS_ACCOUNT=bot1');
+    expect(ok.out).toContain('RS_PASSWORD length 20');
+    const body = readFileSync(p('account.env'), 'utf8');
+    expect(body).toMatch(/^RS_ACCOUNT=bot1\nRS_PASSWORD=[A-Za-z0-9]{20}\n$/);
+
+    const second = run([script('server-bootstrap.sh'), 'create-account-env', 'bot1', p('account.env')], env);
+    expect(second.code).toBe(1);
+    expect(second.out).toContain('refusing to overwrite');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, units, AppArmor, and verify failures', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    mkdirSync(p('repo/scripts'), { recursive: true });
+    mkdirSync(p('repo/deploy/systemd'), { recursive: true });
+    mkdirSync(p('repo/deploy/apparmor'), { recursive: true });
+    mkdirSync(p('sbin'));
+    mkdirSync(p('systemd'));
+    writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
+    writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
+    writeFileSync(p('repo/deploy/systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
+    writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
+
+    writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
+    writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
+    writeFileSync(p('systemd/rs-gamelink.service'), '[Unit]\nDescription=test\n');
+    writeFileSync(p('apparmor'), 'profile {}\n');
+    stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
+
+    const env = (extra: Record<string, string> = {}) => ({
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
+      APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
+      ...extra,
+    });
+
+    const ok = run([script('server-deploy-check.sh')], env());
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('deploy check passed');
+
+    writeFileSync(p('sbin/rs-server-firewall'), 'fw-stale\n');
+    const drifted = run([script('server-deploy-check.sh')], env());
+    expect(drifted.code).toBe(1);
+    expect(drifted.out).toContain('DRIFT rs-server-firewall');
+
+    writeFileSync(p('sbin/rs-server-firewall'), 'fw-v1\n');
+    const verifyFail = run([script('server-deploy-check.sh')], env({ VERIFY_FAIL: '1' }));
+    expect(verifyFail.code).toBe(1);
+    expect(verifyFail.out).toContain('DRIFT systemd-analyze verify failed');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('dev-stack cleans stale pids, rejects invalid options, and stops recorded pids', () => {
+  withDir(p => {
+    mkdirSync(p('raw'));
+    mkdirSync(p('server/engine'), { recursive: true });
+    mkdirSync(p('server/webclient/node_modules'), { recursive: true });
+    mkdirSync(p('server/gateway'), { recursive: true });
+    writeFileSync(p('raw/dev-stack.pids'), 'engine 999999\n');
+
+    const env = {
+      DEV_STACK_SERVER: p('server'),
+      DEV_STACK_RAW: p('raw'),
+      DEV_STACK_ENGINE_PORT: '58888',
+      DEV_STACK_GATEWAY_PORT: '57780',
+    };
+
+    const badArg = run([script('dev-stack.sh'), 'start', '--bogus'], env);
+    expect(badArg.code).toBe(2);
+
+    const stoppedEmpty = run([script('dev-stack.sh'), 'stop'], env);
+    expect(stoppedEmpty.code).toBe(0);
+    expect(existsSync(p('raw/dev-stack.pids'))).toBe(false);
+
+    // Put stale PID back and verify start cleans it up before failing on missing engine/script or timeout.
+    writeFileSync(p('raw/dev-stack.pids'), 'engine 999999\n');
+    mkdirSync(p('bin'));
+    stub(p, 'bun', 'exit 0');
+    stub(p, 'curl', 'echo 000');
+    stub(p, 'setsid', 'shift; "$@" &');
+    const stale = run([script('dev-stack.sh'), 'start'], {
+      ...env,
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      DEV_STACK_TIMEOUT_S: '1',
+    });
+    expect(stale.out).toContain('removing stale');
   });
 }, 30_000);

@@ -1,0 +1,12 @@
+# Periodically re-asserts RSBOX-EGRESS above ufw OUTPUT rules (e.g. after `ufw reload`).
+# Install: see rsbox-egress.service.
+[Unit]
+Description=Periodic check of box user egress firewall jump
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

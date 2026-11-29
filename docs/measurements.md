@@ -169,7 +169,7 @@ bash scripts/dev-stack.sh stop
 - The tool prints the table and writes `measurements/raw/measure-<mode>-<ISO date>.json`.
 - A run against a remote game server needs mode `demo` and `RS_ALLOW_DEMO=1`, and holds a session for about 13 minutes. Read "Scripts that contact a remote game server" in [development.md](development.md) first.
 
-A killed run can leave a directory `/tmp/puppeteer_dev_chrome_profile-*` that holds the game password. After a killed run, remove such directories.
+On a host without `/dev/shm`, a killed run can leave a directory `rs-chrome-*` in `$TMPDIR`. Normally `launchBrowserWithProfile` puts the profile in `/dev/shm` tmpfs.
 
 ## Open measurements
 

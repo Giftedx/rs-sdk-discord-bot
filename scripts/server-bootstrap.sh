@@ -16,18 +16,18 @@
 # facts:   prints the CPU count, the memory, the disk, the kernel, the OS and two sysctl
 #          values. It changes nothing.
 # prepare: prints the facts, installs packages, creates rsbot (no sudo right),
-#          installs Bun for rsbot, and creates the empty bare repository. The Bun installer
-#          comes from https://bun.sh/install and runs as rsbot, not as root. This script
-#          does not verify the installer.
+#          installs Bun (verified against BUN_ZIP_SHA256) for rsbot, and creates the empty bare repository.
 # install: clones the branch with submodules to /opt/rs-discord-bot as rsbot (or updates
 #          the clone) and runs bun install with the frozen lockfile and without a browser
 #          download.
 # chrome:  downloads Chrome for Testing CHROME_VERSION as root, checks the archive SHA-256,
-#          extracts it to the root-owned /opt/rs-chrome/<version>/chrome-linux64, installs and
-#          loads the AppArmor profile that this script holds (profile_text), sets
-#          /home/rsbot/.cache to mode 700, and writes RS_CHROME_PATH to
-#          /opt/rs-discord-bot/server.env. After a puppeteer update that brings a new Chrome,
-#          change CHROME_VERSION and CHROME_ZIP_SHA256 (see the comment above them) and run it again.
+#          extracts it to the root-owned /opt/rs-chrome/<version>/chrome-linux64, sets
+#          /opt/rs-chrome to mode 0750 owned by root:<chrome-group> (rsgame in split mode,
+#          else rsbot; override with CHROME_GROUP), installs and loads the AppArmor profile
+#          that this script holds (profile_text), sets /home/rsbot/.cache to mode 700, and
+#          writes RS_CHROME_PATH to /opt/rs-discord-bot/server.env. After a puppeteer update
+#          that brings a new Chrome, change CHROME_VERSION and CHROME_ZIP_SHA256 (see the
+#          comment above them) and run it again.
 # create-account-env <name>: run as rsbot, not root (see create_account_env). Writes
 #          /opt/rs-discord-bot/secrets/account.env once; refuses to replace an existing file.
 # Run the phases only as shown: root executes the script text that comes over SSH, never a
@@ -37,6 +37,8 @@
 set -euo pipefail
 
 BUN_VERSION=1.4.5
+BUN_ZIP_SHA256=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+BUN_ZIP_URL=https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip
 APP_USER=rsbot
 APP_DIR=/opt/rs-discord-bot
 BARE_REPO=/home/$APP_USER/repo.git
@@ -84,8 +86,6 @@ CHROME_LIBS=(
   "libcairo2"
   "libxshmfence1"
   "fonts-liberation"
-  # The font of the drawn cards (src/cards/templates.ts). Open licence (OFL).
-  "fonts-inter"
 )
 
 pick_package() {
@@ -128,7 +128,23 @@ prepare() {
 
   echo "== bun $BUN_VERSION for $APP_USER"
   if ! as_app "test -x \$HOME/.bun/bin/bun && \$HOME/.bun/bin/bun --version" | grep -qx "$BUN_VERSION"; then
-    as_app "curl -fsSL https://bun.sh/install -o \$HOME/bun-install.sh && bash \$HOME/bun-install.sh bun-v$BUN_VERSION && rm -f \$HOME/bun-install.sh"
+    # shellcheck disable=SC2016  # single-quoted script runs as $APP_USER and expands its own $dl and $HOME
+    sudo -u "$APP_USER" -H bash -lc '
+      set -euo pipefail
+      url="$1" sha="$2"
+      dl=$(mktemp -d)
+      trap "rm -rf \"\$dl\"" EXIT
+      curl -fsSL --proto "=https" -o "$dl/bun-linux-x64.zip" "$url"
+      printf "%s  %s\n" "$sha" "$dl/bun-linux-x64.zip" | sha256sum -c -
+      unzip -q "$dl/bun-linux-x64.zip" -d "$dl/x"
+      if [ -n "$(find "$dl/x" -type l -print -quit)" ]; then
+        echo "refusing to continue: the Bun archive holds a symbolic link" >&2
+        exit 1
+      fi
+      install -d -m 755 "$HOME/.bun/bin"
+      install -m 755 "$dl/x/bun-linux-x64/bun" "$HOME/.bun/bin/bun"
+      ln -sf bun "$HOME/.bun/bin/bunx"
+    ' _ "$BUN_ZIP_URL" "$BUN_ZIP_SHA256"
   fi
   as_app "\$HOME/.bun/bin/bun --version"
 
@@ -216,40 +232,64 @@ profile rsbot-chrome-for-testing /opt/rs-chrome/*/chrome-linux64/chrome flags=(u
 PROFILE
 }
 
-# Fail if rsbot can write any directory on the path to the file or the file itself, or if
-# anything under CHROME_ROOT is a symbolic link, not owned by root, writable by group or
-# others, or setuid/setgid.
+# Choose the group allowed to enter CHROME_ROOT (0750 root:<group>): rsgame in split mode,
+# else rsbot in one-process mode. Override with CHROME_GROUP.
+chrome_group() {
+  if [ -n "${CHROME_GROUP:-}" ]; then
+    printf '%s' "$CHROME_GROUP"
+  elif [ -e /etc/rs-gamelink/gamelink.env ] && id -u rsgame >/dev/null 2>&1; then
+    printf 'rsgame'
+  else
+    printf 'rsbot'
+  fi
+}
+
+# Fail if APP_USER (or chrome_group) can write any directory on the path to the file or the file
+# itself, if CHROME_ROOT is not 0750 root:<group>, or if anything inside CHROME_ROOT is a symbolic
+# link, not owned by root:root, writable by group or others, or setuid/setgid.
 check_protected() {
-  local target=$1 p=$1 bad=0
+  local target=$1 grp=$2 p=$1 bad=0 u
   while :; do
-    if sudo -u "$APP_USER" test -w "$p"; then
-      echo "writable by $APP_USER: $p" >&2
-      bad=1
-    else
-      echo "not writable by $APP_USER: $p"
-    fi
+    for u in "$APP_USER" "$grp"; do
+      if id -u "$u" >/dev/null 2>&1 && sudo -u "$u" test -w "$p"; then
+        echo "writable by $u: $p" >&2
+        bad=1
+      fi
+      [ "$u" = "$APP_USER" ] && [ "$grp" = "$APP_USER" ] && break
+    done
     [ "$p" = / ] && break
     p=$(dirname "$p")
   done
-  local loose
-  loose=$(find "$CHROME_ROOT" \( -type l -o ! -user root -o ! -group root -o -perm /022 -o -perm /6000 \) -print | head -n 5)
+  local top_bad loose
+  top_bad=$(find "$CHROME_ROOT" -maxdepth 0 \( ! -type d -o ! -user root -o ! -group "$grp" -o -perm /027 -o -perm /6000 \) -print)
+  if [ -n "$top_bad" ]; then
+    echo "$CHROME_ROOT must be mode 0750 owned by root:$grp" >&2
+    bad=1
+  fi
+  loose=$(find "$CHROME_ROOT" -mindepth 1 \( -type l -o ! -user root -o ! -group root -o -perm /022 -o -perm /6000 \) -print | head -n 5)
   if [ -n "$loose" ]; then
     echo "under $CHROME_ROOT: a symbolic link, not root-owned, writable by group or others, or setuid/setgid:" >&2
     echo "$loose" >&2
     bad=1
   fi
   if [ "$bad" -ne 0 ]; then
-    echo "refusing to continue: $target is not protected from $APP_USER" >&2
+    echo "refusing to continue: $target is not protected" >&2
     exit 1
   fi
 }
 
 install_chrome() {
   echo "== protected Chrome for Testing $CHROME_VERSION"
-  local dest_dir=$CHROME_ROOT/$CHROME_VERSION/chrome-linux64
-  local dest_bin=$dest_dir/chrome
-  local marker=$CHROME_ROOT/$CHROME_VERSION/verified-sha256
-  install -d -o root -g root -m 755 "$CHROME_ROOT"
+  local grp dest_dir dest_bin marker
+  grp=$(chrome_group)
+  getent group "$grp" >/dev/null 2>&1 || { echo "group $grp does not exist" >&2; exit 1; }
+  dest_dir=$CHROME_ROOT/$CHROME_VERSION/chrome-linux64
+  dest_bin=$dest_dir/chrome
+  marker=$CHROME_ROOT/$CHROME_VERSION/verified-sha256
+  if [ -d "$CHROME_ROOT" ]; then
+    find "$CHROME_ROOT" -maxdepth 1 -mindepth 1 -type d -name '.download.*' -exec rm -rf --one-file-system -- {} +
+  fi
+  install -d -o root -g "$grp" -m 750 "$CHROME_ROOT"
   if [ -f "$marker" ] && [ "$(cat "$marker")" = "$CHROME_ZIP_SHA256" ] && [ -x "$dest_bin" ]; then
     echo "copy is current: $dest_dir (from the archive with SHA-256 $CHROME_ZIP_SHA256)"
   else
@@ -277,10 +317,16 @@ install_chrome() {
   fi
   chown -R root:root "$CHROME_ROOT"
   chmod -R u+rwX,go+rX,go-w,ug-s "$CHROME_ROOT"
-  check_protected "$dest_bin"
-  # Root never executes the downloaded binary. The version check runs as the service user,
-  # which also proves that the service user can execute this copy.
-  as_app "'$dest_bin' --version"
+  chown "root:$grp" "$CHROME_ROOT"
+  chmod 750 "$CHROME_ROOT"
+  check_protected "$dest_bin" "$grp"
+  # Root never executes the downloaded binary. The version check runs as the Chrome service user,
+  # which also proves that user can execute this copy.
+  local test_user=$APP_USER
+  if id -u "$grp" >/dev/null 2>&1; then
+    test_user=$grp
+  fi
+  sudo -u "$test_user" -H "$dest_bin" --version
 
   echo "== AppArmor profile $PROFILE_NAME"
   local tmp_profile

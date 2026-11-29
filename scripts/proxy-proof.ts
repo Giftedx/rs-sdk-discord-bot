@@ -14,11 +14,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readTail } from '../src/box/job-runner';
+import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
-import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
-import type { Browser } from 'puppeteer';
-import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, sleep, startCountingRelay, waitUntil, type CountingRelay } from './run-helpers';
+import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, startCountingRelay, waitUntil, type CountingRelay } from './run-helpers';
 
 const IN_GAME_TIMEOUT_MS = 120_000;
 const UPSTREAM_TIMEOUT_MS = 30_000;
@@ -43,7 +43,7 @@ const redact = makeRedact(bootToken, password);
 
 mkdirSync(RAW, { recursive: true });
 
-let browser: Browser | null = null;
+let pb: ProfiledBrowser | null = null;
 let tab: GameTab | null = null;
 let proxy: ProxyHandle | null = null;
 let relay: CountingRelay | null = null;
@@ -65,11 +65,7 @@ function cleanup(): Promise<void> {
     await relay?.stop().catch(() => {});
     await proxy?.stop().catch(() => {});
     await tab?.close().catch(() => {});
-    if (browser) {
-      const proc = browser.process();
-      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
-      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    }
+    await pb?.close().catch(() => {});
   })();
   return cleanupPromise;
 }
@@ -82,7 +78,8 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 
 try {
   log(`mode ${mode}, account ${account}, gateway ${config.gatewayUrl}, bot page ${config.botPageUrl}`);
-  browser = await launchBrowser(config.chromePath ? { executablePath: config.chromePath } : {});
+  pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
+  const browser = pb.browser;
   tab = await openGameTab({ browser, botPageUrl: config.botPageUrl, account, password, fps: config.fps });
   const t = tab;
   await waitUntil('game tab inGame()', () => t.inGame(), IN_GAME_TIMEOUT_MS);

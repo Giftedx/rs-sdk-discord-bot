@@ -115,9 +115,9 @@ This command stops with a message, because `RS_ALLOW_DEMO` is not set. Put `RS_A
 | Phase | Runs as | Changes |
 |---|---|---|
 | `facts` | root | Nothing. It prints the CPU count, the memory, the disk, the kernel, the OS and two sysctl values. |
-| `prepare` | root | Installs the apt packages `git`, `unzip`, `curl`, `ca-certificates` and the libraries that Chrome needs. apt can upgrade these packages and install their dependencies. Creates the user `rsbot` with no sudo right. Installs Bun 1.4.5 in the home of `rsbot`. Creates the empty bare repository `/home/rsbot/repo.git`. |
+| `prepare` | root | Installs the apt packages `git`, `unzip`, `curl`, `ca-certificates` and the libraries that Chrome needs. apt can upgrade these packages and install their dependencies. Creates the user `rsbot` with no sudo right. Downloads Bun 1.4.5, verifies `BUN_ZIP_SHA256`, and installs it in `/home/rsbot/.bun/bin`. Creates the empty bare repository `/home/rsbot/repo.git`. |
 | `install <branch>` | root, and `rsbot` for each step in the clone | Creates `/opt/rs-discord-bot` (owner `rsbot`, mode 755) and clones the branch with submodules into it, or updates the clone with `git reset --hard`. Creates `secrets/` (mode 700) and `measurements/raw/`. Runs `bun install --frozen-lockfile` with no browser download. Removes `/home/rsbot/.cache/puppeteer`. |
-| `chrome` | root | Downloads Chrome for Testing to `/opt/rs-chrome/<version>/chrome-linux64/`, owned by `root:root`. Installs and loads `/etc/apparmor.d/rsbot-chrome-for-testing`. Sets `/home/rsbot/.cache` to mode 700. Writes `RS_CHROME_PATH` to `/opt/rs-discord-bot/server.env` (and updates `/etc/rs-gamelink/gamelink.env` if it exists). Adds one line to `/home/rsbot/.profile` that loads `server.env`. |
+| `chrome` | root | Downloads Chrome for Testing to `/opt/rs-chrome/<version>/chrome-linux64/` (files `root:root` `755`/`644`, `/opt/rs-chrome` `0750` `root:<group>` where `<group>` is `rsgame` in split mode or `rsbot` otherwise). Installs and loads `/etc/apparmor.d/rsbot-chrome-for-testing`. Sets `/home/rsbot/.cache` to mode 700. Writes `RS_CHROME_PATH` to `/opt/rs-discord-bot/server.env` (and updates `/etc/rs-gamelink/gamelink.env` if it exists). Adds one line to `/home/rsbot/.profile` that loads `server.env`. |
 | `create-account-env <account>` | `rsbot` | Writes `/opt/rs-discord-bot/secrets/account.env` (mode 600) once. |
 
 The script changes no sysctl value and no AppArmor profile that Ubuntu ships. It installs no firewall.
@@ -136,8 +136,8 @@ Your machine sends the script text over SSH. The remote shell reads all of the t
 
 Two downloads need your attention:
 
-- **The Bun installer.** Phase `prepare` downloads it from `https://bun.sh/install` and runs it as `rsbot`, not as root. The script does not verify the installer.
-- **Chrome.** Phase `chrome` downloads and unpacks the archive as root. It compares the checksum with a value in the script (see "The Chrome download and its checksum"). Root does not execute the downloaded Chrome. The version check of the phase runs as `rsbot`.
+- **Bun.** Phase `prepare` downloads `bun-linux-x64.zip` from Bun's official GitHub release and verifies it against `BUN_ZIP_SHA256` before unpacking as `rsbot`.
+- **Chrome.** Phase `chrome` downloads and unpacks the archive as root. It compares the checksum with a value in the script (see "The Chrome download and its checksum"). Root does not execute the downloaded Chrome. The version check of the phase runs as the Chrome service user (`rsgame` in split mode, else `rsbot`).
 
 ## The AppArmor profile
 
@@ -166,9 +166,9 @@ This project never uses `--no-sandbox`, and it keeps the sysctl at 1. Phase `chr
 
 The profile does not confine Chrome. It only lets this one binary create user namespaces.
 
-- The root-owned copy stops `rsbot` from replacing the Chrome program. The profile does not limit which code runs under its label.
-- The directories and the binary have mode 755. Every local user on your server can run this Chrome, not only `rsbot`.
-- Untested, but likely: any local user can get user namespaces through this Chrome by loading code into it, for example with `LD_PRELOAD`. The profile labels the binary, not the code inside it. Ubuntu's own `chrome` profile has the same property for `/opt/google/chrome/chrome`.
+- The root-owned copy stops `rsbot` and `rsgame` from replacing the Chrome program. The profile does not limit which code runs under its label.
+- `/opt/rs-chrome` has mode `0750` owned by `root:rsgame` in split mode (or `root:rsbot` in one-process mode), with files inside `root:root` `755`/`644`. Unprivileged local users and `rsbox` cannot execute it when `rsgame` owns the group.
+- Untested, but likely: any user in the owning group (`rsgame`, or `rsbot` in one-process mode) can get user namespaces through this Chrome by loading code into it, for example with `LD_PRELOAD`. The profile labels the binary, not the code inside it. Ubuntu's own `chrome` profile has the same property for `/opt/google/chrome/chrome`.
 - User namespaces do not give root. They increase the part of the kernel that an unprivileged program can reach.
 - An old version directory under `/opt/rs-chrome` keeps this permission until you remove it.
 
@@ -235,4 +235,5 @@ This is general advice for a server on the internet. The bootstrap does none of 
 - Protect the SSH key of your admin user. That user has `sudo` without a password, so the key gives root.
 - Install security updates.
 - Do not give other people a login on your server. See "Residual risk".
-- After a killed run, remove directories named `/tmp/puppeteer_dev_chrome_profile-*`. A Chrome profile holds the game password.
+- After a killed run on a host without `/dev/shm`, remove directories named `rs-chrome-*` in `$TMPDIR`. Normally the bot and operational scripts keep Chrome profiles in `/dev/shm` tmpfs.
+- See [running-the-bot.md](running-the-bot.md) for `rsbox-egress-watch.timer` and `PartOf=ufw.service`, which automatically re-assert box egress rules after `ufw` reloads or restarts.

@@ -12,9 +12,10 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer';
+import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
-import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { availableParallelism } from 'node:os';
 import { browserCompanions, clockTicksPerSecond, readMeminfoKb, readProcInfo, readTreesPss, sampleTrees, type Sample } from '../src/measure/proc';
 import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, sleep, waitUntil } from './run-helpers';
@@ -85,7 +86,7 @@ interface ScenarioResult {
   tapFramesPerSecond: number | null;
 }
 
-let browser: Browser | null = null;
+let pb: ProfiledBrowser | null = null;
 let tab: GameTab | null = null;
 let gamePage: Page | null = null;
 let cardPage: Page | null = null;
@@ -213,12 +214,7 @@ function cleanup(): Promise<void> {
     await proxy?.stop().catch(() => {});
     await closeCard().catch(() => {});
     await tab?.close().catch(() => {});
-    if (browser) {
-      const proc = browser.process();
-      const closed = browser.close().catch(() => {});
-      await Promise.race([closed, sleep(10_000)]);
-      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    }
+    await pb?.close().catch(() => {});
   })();
   return cleanupPromise;
 }
@@ -255,8 +251,8 @@ try {
   const meminfoStart = readMeminfoKb();
   const kernel = readFileSync('/proc/sys/kernel/osrelease', 'utf8').trim();
 
-  browser = await launchBrowser(config.chromePath ? { executablePath: config.chromePath } : {});
-  const b = browser;
+  pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
+  const b = pb.browser;
   const browserPid = b.process()?.pid;
   if (!browserPid) throw new Error('the browser has no process ID');
   tab = await openGameTab({ browser: b, botPageUrl: config.botPageUrl, account, password, fps: config.fps });
@@ -336,7 +332,7 @@ try {
 
   const tapSpanS = tap.length > 1 ? (tap[tap.length - 1]!.at - tap[0]!.at) / 1000 : 0;
   const output = {
-    provenance: await provenance(browser, config.chromePath),
+    provenance: await provenance(b, config.chromePath),
     mode,
     quick,
     startedAt: startedAt.toISOString(),

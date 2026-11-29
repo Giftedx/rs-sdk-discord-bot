@@ -8,13 +8,14 @@
 Description=Check of the game server client revision
 After=network-online.target
 Wants=network-online.target
+OnFailure=rs-alert@%n.service
 
 [Service]
 Type=oneshot
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 ExecStart=/opt/rs-discord-bot/scripts/server-revision-check.sh
-ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ] && [ -f "$$f" ] && [ ! -L "$$f" ]; then rm -f "$$f"; systemctl try-restart rs-gamelink.service; fi'
+ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ] && [ -f "$$f" ] && [ ! -L "$$f" ]; then runuser -u rsbot -- rm -f -- "$$f"; systemctl try-restart rs-gamelink.service; fi'
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 PrivateTmp=yes

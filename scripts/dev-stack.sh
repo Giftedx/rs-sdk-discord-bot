@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Start or stop the local rs-sdk stack (engine, webclient bundler, gateway).
-# Usage: bash scripts/dev-stack.sh [start|stop]
+# Usage: bash scripts/dev-stack.sh [start [--install]|stop]
 # Logs and PIDs go to measurements/raw/. Run it on Linux or in WSL2 as a non-root user.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERVER="$ROOT/vendor/rs-sdk/server"
-RAW="$ROOT/measurements/raw"
+SERVER="${DEV_STACK_SERVER:-$ROOT/vendor/rs-sdk/server}"
+RAW="${DEV_STACK_RAW:-$ROOT/measurements/raw}"
 PIDS="$RAW/dev-stack.pids"
-BOT_PAGE_URL="http://localhost:8888/bot"
-GATEWAY_PORT=7780
+ENGINE_PORT="${DEV_STACK_ENGINE_PORT:-8888}"
+GATEWAY_PORT="${DEV_STACK_GATEWAY_PORT:-7780}"
+BOT_PAGE_URL="http://localhost:$ENGINE_PORT/bot"
 READY_TIMEOUT_S="${DEV_STACK_TIMEOUT_S:-1800}"
 
 mkdir -p "$RAW"
@@ -86,24 +87,58 @@ ws_ok() {
   [ "$code" = 101 ]
 }
 
+pids_alive() {
+  local name pid
+  while read -r name pid; do
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
+    if kill -0 "$pid" 2>/dev/null; then return 0; fi
+  done <"$PIDS"
+  return 1
+}
+
+port_busy() {
+  (echo -n >/dev/tcp/127.0.0.1/"$1") 2>/dev/null
+}
+
 case "${1:-start}" in
   stop)
     stop_stack
     ;;
   start)
+    force_install=no
+    if [ "${2:-}" = --install ]; then
+      force_install=yes
+    elif [ -n "${2:-}" ]; then
+      echo "usage: bash scripts/dev-stack.sh [start [--install]|stop]" >&2
+      exit 2
+    fi
     if [ -f "$PIDS" ]; then
-      echo "dev stack already started ($PIDS exists); run: bash scripts/dev-stack.sh stop" >&2
-      exit 1
+      if pids_alive; then
+        echo "dev stack already started ($PIDS exists); run: bash scripts/dev-stack.sh stop" >&2
+        exit 1
+      fi
+      echo "removing stale $PIDS (no recorded process is running)"
+      rm -f "$PIDS"
     fi
     command -v bun >/dev/null || { echo "bun not found on PATH" >&2; exit 1; }
     command -v curl >/dev/null || { echo "curl not found on PATH" >&2; exit 1; }
     command -v setsid >/dev/null || { echo "setsid not found on PATH" >&2; exit 1; }
+    for port in "$ENGINE_PORT" "$GATEWAY_PORT"; do
+      if port_busy "$port"; then
+        echo "dev stack cannot start: port $port is already in use" >&2
+        exit 1
+      fi
+    done
     : >"$PIDS"
     trap 'echo "interrupted" >&2; stop_stack; exit 130' INT TERM
     # rs-sdk modifies the game content, so the first cache pack fails the upstream
     # checksum check. The rs-sdk Dockerfile and server/PATCHES.md set BUILD_VERIFY=false too.
     start_part engine "$SERVER/engine" "BUILD_VERIFY=false bun run start"
-    start_part webclient "$SERVER/webclient" "bun install && bun run watch"
+    if [ "$force_install" = yes ] || [ ! -d "$SERVER/webclient/node_modules" ]; then
+      start_part webclient "$SERVER/webclient" "bun install && bun run watch"
+    else
+      start_part webclient "$SERVER/webclient" "bun run watch"
+    fi
     # The gateway imports engine source files, so it starts after the engine's
     # `bun install` is complete and the bot page answers.
     wait_for "$BOT_PAGE_URL" http_ok
@@ -115,7 +150,7 @@ case "${1:-start}" in
     echo "dev stack ready"
     ;;
   *)
-    echo "usage: bash scripts/dev-stack.sh [start|stop]" >&2
+    echo "usage: bash scripts/dev-stack.sh [start [--install]|stop]" >&2
     exit 2
     ;;
 esac

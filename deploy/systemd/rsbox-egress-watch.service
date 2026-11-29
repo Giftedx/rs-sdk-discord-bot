@@ -1,0 +1,10 @@
+# Re-asserts RSBOX-EGRESS at the top of OUTPUT if ufw was reloaded without restarting
+# ufw.service. Triggered by rsbox-egress-watch.timer.
+[Unit]
+Description=Re-assert box user egress jump above ufw rules
+After=rsbox-egress.service ufw.service
+OnFailure=rs-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart rsbox-egress.service

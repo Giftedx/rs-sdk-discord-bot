@@ -5,10 +5,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const runDir = mkdtempSync(join(tmpdir(), 'rs-bot-tests-'));
+const runDir = mkdtempSync(join(tmpdir(), 'rs-t-'));
 process.env.TMPDIR = runDir;
 process.env.TMP = runDir;
 process.env.TEMP = runDir;
-process.on('exit', () => {
+
+function cleanup() {
   try { rmSync(runDir, { recursive: true, force: true }); } catch { /* a file can still be open on Windows */ }
-});
+}
+
+process.on('exit', cleanup);
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
+}

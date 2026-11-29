@@ -57,11 +57,8 @@ if [ -e "$GAMELINK_ENV" ] || [ -L "$GAMELINK_ENV" ]; then
 fi
 srv_path="$(read_env "$SERVER_ENV")"
 
-# In split mode gamelink runs the browser, and its RS_CHROME_PATH in gamelink.env wins even if
-# server.env is absent. Keep both versions when they differ.
-chrome_path="${RS_CHROME_PATH:-${gl_path:-$srv_path}}"
-[ -n "$chrome_path" ] || die "RS_CHROME_PATH is not set and not in $GAMELINK_ENV or $SERVER_ENV; nothing is deleted"
-
+# In split mode gamelink runs the browser; keep any version referenced by RS_CHROME_PATH,
+# GAMELINK_ENV, or SERVER_ENV, tracking each version and its source label.
 version_for_path() {
   local path="$1" rest ver
   case "$path" in
@@ -75,28 +72,30 @@ version_for_path() {
   printf '%s' "$ver"
 }
 
-rc=0
-keep="$(version_for_path "$chrome_path")" || rc=$?
-if [ "$rc" -eq 1 ]; then
-  die "RS_CHROME_PATH ($chrome_path) is not a valid version under $root; nothing is deleted"
-elif [ "$rc" -ne 0 ]; then
-  die "RS_CHROME_PATH is not an executable file; nothing is deleted"
-fi
-
-keep2=""
-sec_path=""
-if [ -n "$gl_path" ] && [ "$gl_path" != "$chrome_path" ]; then
-  sec_path="$gl_path"
-elif [ -n "$srv_path" ] && [ "$srv_path" != "$chrome_path" ]; then
-  sec_path="$srv_path"
-fi
-if [ -n "$sec_path" ]; then
-  rc=0
-  keep2="$(version_for_path "$sec_path")" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    die "secondary RS_CHROME_PATH ($sec_path) is not an executable file under $root; nothing is deleted"
+declare -a keep_vers=() keep_srcs=()
+add_keep() {
+  local path="$1" src="$2" ver rc=0
+  ver="$(version_for_path "$path")" || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    die "$src ($path) is not a valid version under $root; nothing is deleted"
+  elif [ "$rc" -ne 0 ]; then
+    die "$src ($path) is not an executable file under $root; nothing is deleted"
   fi
-fi
+  local i
+  for (( i = 0; i < ${#keep_vers[@]}; i++ )); do
+    if [ "${keep_vers[$i]}" = "$ver" ]; then
+      keep_srcs[$i]="${keep_srcs[$i]}, $src"
+      return 0
+    fi
+  done
+  keep_vers+=("$ver")
+  keep_srcs+=("$src")
+}
+
+[ -z "${RS_CHROME_PATH:-}" ] || add_keep "$RS_CHROME_PATH" "RS_CHROME_PATH"
+[ -z "$gl_path" ] || add_keep "$gl_path" "RS_CHROME_PATH of $GAMELINK_ENV"
+[ -z "$srv_path" ] || add_keep "$srv_path" "RS_CHROME_PATH of $SERVER_ENV"
+[ "${#keep_vers[@]}" -gt 0 ] || die "RS_CHROME_PATH is not set and not in $GAMELINK_ENV or $SERVER_ENV; nothing is deleted"
 
 # The version directories that running processes execute from.
 in_use() {
@@ -110,17 +109,23 @@ in_use() {
 }
 busy="$(in_use)"
 
-removed=0 kept=0
+removed=0
+declare -a kept_vers=()
 for dir in "$root"/*/; do
   [ -d "$dir" ] || continue
   dir="${dir%/}"
   name="${dir##*/}"
   size="$(du -sh "$dir" 2>/dev/null | cut -f1)"
-  if [ "$name" = "$keep" ]; then
-    say "keep   $name ($size): in RS_CHROME_PATH"
-    kept=$((kept + 1))
-  elif [ -n "$keep2" ] && [ "$name" = "$keep2" ]; then
-    say "keep   $name ($size): in RS_CHROME_PATH of $GAMELINK_ENV"
+  matched_src=""
+  for (( i = 0; i < ${#keep_vers[@]}; i++ )); do
+    if [ "${keep_vers[$i]}" = "$name" ]; then
+      matched_src="${keep_srcs[$i]}"
+      break
+    fi
+  done
+  if [ -n "$matched_src" ]; then
+    say "keep   $name ($size): in $matched_src"
+    kept_vers+=("$name")
   elif [ -L "$dir" ]; then
     say "skip   $name: a symbolic link"
   elif grep -qxF -- "$name" <<<"$busy"; then
@@ -134,5 +139,39 @@ for dir in "$root"/*/; do
     removed=$((removed + 1))
   fi
 done
-[ "$kept" -eq 1 ] || die "the version $keep of RS_CHROME_PATH is not a directory in $root"
+
+# Clean stale .download.* staging dirs left behind by interrupted phase chrome runs.
+for dir in "$root"/.download.*; do
+  [ -e "$dir" ] || continue
+  dir="${dir%/}"
+  name="${dir##*/}"
+  if [ -L "$dir" ]; then
+    say "skip   $name: a symbolic link"
+    continue
+  fi
+  [ -d "$dir" ] || continue
+  size="$(du -sh "$dir" 2>/dev/null | cut -f1)"
+  if grep -qxF -- "$name" <<<"$busy"; then
+    say "skip   $name ($size): a running process executes from it"
+  elif [ -n "$(find "$dir" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+    if [ "$apply" = yes ]; then
+      rm -rf --one-file-system -- "$dir"
+      say "delete $name ($size): stale download dir, done"
+      removed=$((removed + 1))
+    else
+      say "delete $name ($size): stale download dir (dry run, use --apply)"
+      removed=$((removed + 1))
+    fi
+  else
+    say "skip   $name ($size): recent download dir"
+  fi
+done
+
+for want in "${keep_vers[@]}"; do
+  found_want=no
+  for got in "${kept_vers[@]+"${kept_vers[@]}"}"; do
+    [ "$got" = "$want" ] && found_want=yes
+  done
+  [ "$found_want" = yes ] || die "the version $want of RS_CHROME_PATH is not a directory in $root"
+done
 if [ "$apply" = yes ]; then say "$removed deleted"; else say "$removed to delete (dry run)"; fi

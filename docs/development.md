@@ -18,7 +18,7 @@ This page tells you how to build, test and run this project on your own machine.
    apt-get update
    apt-get install -y git curl unzip libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 libdrm2 \
      libgbm1 libgtk-3-0t64 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 \
-     libxrandr2 libpango-1.0-0 libcairo2 libxshmfence1 fonts-liberation fonts-inter
+     libxrandr2 libpango-1.0-0 libcairo2 libxshmfence1 fonts-liberation
    ```
 
    The package names with `t64` exist on Ubuntu 24.04 and later. On an older release, use the same names without `t64`.
@@ -35,7 +35,7 @@ This page tells you how to build, test and run this project on your own machine.
 Notes:
 
 - The first command saves the Bun installer to `/tmp/bun-install.sh` before it runs it. You can read the file first. Nothing verifies its content.
-- `bun install` normally downloads Chrome for Testing to `~/.cache/puppeteer`. If `bun test` reports that no browser is found, run `bunx puppeteer browsers install chrome` once.
+- `bun install` skips `puppeteer`'s postinstall browser download by default because `package.json` has no `trustedDependencies`. Before running browser tests or operational scripts, run `bunx puppeteer browsers install chrome` once to download Chrome for Testing to `~/.cache/puppeteer` (unless `RS_CHROME_PATH` is set).
 - In WSL2, keep the clone in the Linux file system. `bun install` and the game engine are slow on `/mnt/<drive>`.
 - The clone can be in any directory. The scripts find the repository root from their own location.
 
@@ -68,7 +68,7 @@ Never add `--no-sandbox` to make a test pass. A test checks that the launch argu
 The CI workflow (`.github/workflows/ci.yml`) has two jobs:
 
 - Job `check` runs the type check, `shellcheck scripts/*.sh` and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
-- Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs all tests. Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
+- Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
 
@@ -119,6 +119,8 @@ The scripts and the tests also read these variables:
 | `RS_ALLOW_DEMO` | `1` allows mode `demo` of the scripts. |
 | `DEV_STACK_TIMEOUT_S` | Seconds that `dev-stack.sh` waits for each part. Default 1800. |
 | `RS_SKIP_BROWSER_TESTS` | `1` skips the tests that launch Chromium. |
+| `RS_GIT_COMMIT` | Optional 40-hex commit SHA override for measurement provenance when `.git` is absent. |
+| `ASK_STATE` | Optional path to a text file with a fixed game state for `scripts/ask-check.ts`. |
 
 The scripts have two modes:
 
@@ -146,16 +148,17 @@ The local stack is an rs-sdk game server on your machine: the engine, the bundle
 Run from the repository root, as your non-root user:
 
 ```bash
-bash scripts/dev-stack.sh          # start; prints "dev stack ready"
-bash scripts/dev-stack.sh stop     # stop all parts
+bash scripts/dev-stack.sh                  # start (skips webclient bun install if node_modules exists)
+bash scripts/dev-stack.sh start --install  # start and run bun install in webclient
+bash scripts/dev-stack.sh stop             # stop all parts
 ```
 
-The script starts the three rs-sdk parts in the background. Each part writes a log in `measurements/raw/`:
+The script pre-checks that ports 8888 and 7780 are free, automatically cleans stale `measurements/raw/dev-stack.pids` if no recorded PID is alive, and starts the three rs-sdk parts in the background. Each part writes a log in `measurements/raw/`:
 
 | Part | Command | Address |
 |------|---------|---------|
 | engine | `cd vendor/rs-sdk/server/engine && BUILD_VERIFY=false bun run start` | `http://localhost:8888/bot` |
-| webclient bundler | `cd vendor/rs-sdk/server/webclient && bun install && bun run watch` | `server/webclient/out/bot/client.js` |
+| webclient bundler | `cd vendor/rs-sdk/server/webclient && bun run watch` (runs `bun install` first when `node_modules` is missing or `--install` is passed) | `server/webclient/out/bot/client.js` |
 | gateway | `cd vendor/rs-sdk/server/gateway && GATEWAY_HOSTNAME=127.0.0.1 bun run gateway` | `ws://localhost:7780` |
 
 Differences from the commands in `vendor/rs-sdk/README.md`:
@@ -226,23 +229,28 @@ bash scripts/dev-stack.sh stop
 ### Expected output
 
 ```json
-{"mode":"local","childExitCode":0,"childSawState":true,"tapFrames":62,"upstreamConnects":1,"passwordInChildEnv":false,"framePngBytes":231214}
+{"gitCommit":"0123456789abcdef0123456789abcdef01234567","chromePath":"/opt/rs-chrome/158.0.8127.88/chrome-linux64/chrome","chromeVersion":"Chrome/158.0.8127.88","mode":"local","childExitCode":0,"childSawState":true,"tapFrames":62,"upstreamConnects":1,"passwordInChildEnv":false,"framePngBytes":231214,"actionResultsFromGateway":1,"actionResultsFromProxy":0}
 ```
 
 | Field | Meaning |
 |---|---|
+| `gitCommit` | 40-char commit SHA of HEAD (or `RS_GIT_COMMIT`), or `null`. |
+| `chromePath` | Path of the launched Chrome executable (else `RS_CHROME_PATH`), or `null`. |
+| `chromeVersion` | Browser version string, or `null`. |
 | `childExitCode` | The exit code of the child. 0 is success. |
 | `childSawState` | True if the SDK in the child held a game state at the end. |
 | `tapFrames` | The count of state messages that the state tap received. It varies. |
 | `upstreamConnects` | The count of connections from the proxy to the gateway. 1 is normal. |
 | `passwordInChildEnv` | Must be false. The script checks the environment that it built for the child. It does not read the environment of the running child. |
 | `framePngBytes` | The size of the frame. It varies. |
+| `actionResultsFromGateway` | Count of `sdk_action_result` messages forwarded from the gateway to the child. |
+| `actionResultsFromProxy` | Count of `sdk_action_result` refusals synthesized by the proxy itself. |
 
-The script exits with code 0 only if `childExitCode` is 0 and `tapFrames` is above 0.
+The script exits with code 0 only if `childExitCode` is 0, `tapFrames` is above 0, and `actionResultsFromGateway` is above 0.
 
 On the local stack, the template script finds a tree and chops it. The child log then has the line "You get some logs."
 
-**Exit code 0 does not prove that an action succeeded.** It means that the child connected and that state messages arrived. If the map is still loading, the script finds no tree and sends no action. Read the child log. [security.md](security.md) lists this gap.
+**Exit code 0 proves the child connected, received state, and received at least one `sdk_action_result` from the gateway**, though if the map is still loading it may still wait or fail to find a tree. Read the child log. [security.md](security.md) lists the details.
 
 ## Scripts that contact a remote game server
 
@@ -281,4 +289,4 @@ This command stops with a message, because `RS_ALLOW_DEMO` is not set. Put `RS_A
 
 [deploy-server.md](deploy-server.md) shows how to create `secrets/account.env` on your server.
 
-After a killed run, remove the directories named `/tmp/puppeteer_dev_chrome_profile-*`. A Chrome profile holds the game password.
+On a host without `/dev/shm`, a killed run can leave directories named `rs-chrome-*` in `$TMPDIR`. Normally `launchBrowserWithProfile` puts the Chrome profile in `/dev/shm` tmpfs.

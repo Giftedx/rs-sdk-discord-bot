@@ -12,11 +12,13 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
 ALERT_WAIT_SEC="${ALERT_WAIT_SEC:-300}"
+ALERT_FAILED_WAIT_SEC="${ALERT_FAILED_WAIT_SEC:-10}"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 CURL="${CURL:-curl}"
 unit="${1:-unknown unit}"
 [[ "$unit" =~ ^[A-Za-z0-9@._-]{1,100}$ ]] || unit="unknown unit"
 [[ "$ALERT_WAIT_SEC" =~ ^[0-9]{1,4}$ ]] || ALERT_WAIT_SEC=300
+[[ "$ALERT_FAILED_WAIT_SEC" =~ ^[0-9]{1,4}$ ]] || ALERT_FAILED_WAIT_SEC=10
 
 [ -r "$ENV_FILE" ] || { echo "rs-alert: $ENV_FILE is not readable" >&2; exit 1; }
 
@@ -53,14 +55,22 @@ if [ -n "$guilds_file" ]; then
   fi
 fi
 
-# A failure that systemd repairs is not for the operator. Wait, then look again.
-echo "rs-alert: $unit failed; checking again in $ALERT_WAIT_SEC s"
-sleep "$ALERT_WAIT_SEC"
-state="$("$SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+# A failure that systemd repairs is not for the operator. If already failed (e.g. StartLimitBurst
+# exhausted or oneshot exited non-zero), shorten the wait. Use `is-failed` so recovered Type=oneshot
+# units (inactive + Result=success) do not trigger false alerts.
+pre_state="$("$SYSTEMCTL" is-failed "$unit" 2>/dev/null || true)"
+pre_state="${pre_state%%$'\n'*}"
+wait_sec="$ALERT_WAIT_SEC"
+if [ "$pre_state" = failed ] && [ "$ALERT_FAILED_WAIT_SEC" -lt "$wait_sec" ]; then
+  wait_sec="$ALERT_FAILED_WAIT_SEC"
+fi
+echo "rs-alert: $unit failed; checking again in $wait_sec s"
+sleep "$wait_sec"
+state="$("$SYSTEMCTL" is-failed "$unit" 2>/dev/null || true)"
 state="${state%%$'\n'*}"
 [[ "$state" =~ ^[a-z-]{1,20}$ ]] || state=unknown
-if [ "$state" = active ]; then
-  echo "rs-alert: $unit runs again; no Discord message"
+if [ "$state" != failed ] && [ "$state" != activating ]; then
+  echo "rs-alert: $unit runs again ($state); no Discord message"
   exit 0
 fi
 
@@ -80,7 +90,7 @@ fi
 hdr="$(mktemp)"; trap 'rm -f "$hdr"' EXIT
 chmod 600 "$hdr"
 printf 'Authorization: Bot %s\n' "$token" > "$hdr"
-mins=$(( (ALERT_WAIT_SEC + 59) / 60 ))
+mins=$(( (wait_sec + 59) / 60 ))
 text="Critical: the server unit ${unit} is down (${state}) and did not come back in ${mins} min. The operator can read: journalctl -u ${unit}"
 esc="${text//\\/\\\\}"
 esc="${esc//\"/\\\"}"

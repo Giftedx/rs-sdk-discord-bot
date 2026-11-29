@@ -18,7 +18,8 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer';
-import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
+import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { reloginDelayMs } from '../src/gamelink/relogin';
 import { RAW, loadModeConfig, makeRedact, parseMode, provenance, sleep, type Provenance } from './run-helpers';
 
@@ -55,7 +56,7 @@ const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z'
 const consolePath = join(RAW, `idle-${mode}-${phase}-${stamp}-console.log`);
 writeFileSync(consolePath, '');
 
-let browser: Browser | null = null;
+let pb: ProfiledBrowser | null = null;
 let tab: GameTab | null = null;
 let exitCode = 1;
 let prov: Provenance | null = null;
@@ -65,11 +66,7 @@ function cleanup(): Promise<void> {
   if (cleanupPromise) return cleanupPromise;
   cleanupPromise = (async () => {
     await tab?.close().catch(() => {});
-    if (browser) {
-      const proc = browser.process();
-      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
-      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    }
+    await pb?.close().catch(() => {});
   })();
   return cleanupPromise;
 }
@@ -199,8 +196,8 @@ async function idleRun(t: GameTab, b: Browser, run: number, keepAlive: boolean):
 
 try {
   log(`mode ${mode}, phase ${phase}${quick ? ' (quick)' : ''}, account ${account}, bot page ${config.botPageUrl}`);
-  browser = await launchBrowser(config.chromePath ? { executablePath: config.chromePath } : {});
-  const b = browser;
+  pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
+  const b = pb.browser;
   prov = await provenance(b, config.chromePath);
   appendFileSync(consolePath, `provenance ${JSON.stringify(prov)}\n`);
   tab = await openTab(b, 'tab1');

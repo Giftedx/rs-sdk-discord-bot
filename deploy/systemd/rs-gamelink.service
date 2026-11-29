@@ -9,13 +9,15 @@
 Description=rs-sdk gamelink (game tabs and proxy of the Discord bot)
 After=network-online.target rsgame-egress.service
 Wants=network-online.target
+Requires=rsgame-egress.service
 OnFailure=rs-alert@%n.service
 # A crash loop stops after 3 failed starts in 10 minutes, instead of going on for ever.
 StartLimitIntervalSec=600
 StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=60
 User=rsgame
 # The primary group is the shared group rsgate, so /run/rs-gamelink and the socket get the group
 # rsgate. The bot user rsbot is in rsgate; no other user can open the socket.
@@ -62,7 +64,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-MemoryMax=2560M
+# Sized for ~1-3 guilds including /dev/shm Chrome profile tmpfs pages; increase for 4+ guilds.
+MemoryMax=3584M
 
 [Install]
 WantedBy=multi-user.target

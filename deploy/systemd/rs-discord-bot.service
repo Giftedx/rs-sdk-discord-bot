@@ -1,15 +1,14 @@
-# systemd unit of the Discord bot. docs/running-the-bot.md says how to install it.
-# It loads three files of /opt/rs-discord-bot the same way the documented commands do:
-#   secrets/account.env  RS_ACCOUNT, RS_PASSWORD (from scripts/server-bootstrap.sh); only if it exists
-#   secrets/bot.env      DISCORD_TOKEN, DISCORD_CHANNEL_ID, ANTHROPIC_API_KEY and the bot settings
-#   server.env           RS_CHROME_PATH (from scripts/server-bootstrap.sh)
-# Split mode (docs/running-the-bot.md, "Split mode"): rs-gamelink.service runs the game parts,
-# secrets/account.env is moved to /etc/rs-gamelink, and secrets/bot.env sets GAMELINK_SOCKET and
-# GAMELINK_TOKEN_FILE. Then this unit holds no game password and opens no browser.
-# This unit is for split mode. For one-process mode (no rs-gamelink unit, the browser in this
-# process), use rs-discord-bot-single.service instead; install only one of the two.
+# systemd unit of the Discord bot in split mode. docs/running-the-bot.md says how to install it.
+# It loads only secrets/bot.env:
+#   secrets/bot.env      DISCORD_TOKEN, DISCORD_CHANNEL_ID, ANTHROPIC_API_KEY, GAMELINK_SOCKET,
+#                        GAMELINK_TOKEN_FILE, and the bot settings
+# Split mode (docs/running-the-bot.md, "Split mode"): rs-gamelink.service runs the game parts
+# (browser, game tabs, proxy) under user rsgame and loads /etc/rs-gamelink/account.env and
+# /etc/rs-gamelink/gamelink.env. This unit holds no game password and opens no browser.
+# For one-process mode (no rs-gamelink unit, the browser in this process), use
+# rs-discord-bot-single.service instead; install only one of the two.
 # Wants=, not Requires=: the bot stays up while gamelink restarts (the client reconnects and
-# reads the new boot token), and the unit also runs alone, with no rs-gamelink unit installed.
+# reads the new boot token).
 [Unit]
 Description=rs-sdk Discord bot
 After=network-online.target rs-gamelink.service rsbox-egress.service
@@ -22,7 +21,8 @@ StartLimitIntervalSec=600
 StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=60
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env
@@ -48,15 +48,17 @@ PrivateTmp=yes
 # Only the bot and the jobs see /proc; other users' processes are hidden.
 ProtectProc=invisible
 ProcSubset=pid
-# The "-" prefix: no error when the path does not exist (a server with no split setup).
-InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm
+# The "-" prefix: no error when the path does not exist (e.g. a server without systemd-resolved).
+# Blocking /run/systemd/resolve and /run/dbus stops rsbox from bypassing RSBOX-EGRESS over Unix sockets.
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve -/run/dbus
 # All of the file system is read-only, except the paths below (and /dev, /proc, /sys).
 # /sys stays writable for the job cgroups of Delegate=yes. /run/sudo: sudo can keep its
 # time stamps there.
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/opt/rs-discord-bot/data /home/rsbot/.cache -/run/sudo
-MemoryMax=3G
+# In split mode, the bot runs no browser; reserve extra RAM for rs-gamelink.service.
+MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target

@@ -15,7 +15,7 @@ const single = read('../../deploy/systemd/rs-discord-bot-single.service');
 const BOX_LIMITS = [
   'ProtectProc=invisible',
   'ProcSubset=pid',
-  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm',
+  'InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink/account.env -/dev/shm -/run/systemd/resolve -/run/dbus',
   'ProtectSystem=strict',
 ];
 // For a unit with User=, each of these sets NoNewPrivileges=yes (systemd.exec(5)), and then
@@ -26,6 +26,8 @@ test('the split-mode bot unit sets the box limits and keeps the old lines', () =
   const l = lines(split);
   for (const want of [
     ...BOX_LIMITS,
+    'Type=notify',
+    'WatchdogSec=60',
     'After=network-online.target rs-gamelink.service rsbox-egress.service',
     'Requires=rsbox-egress.service',
     'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
@@ -50,7 +52,7 @@ test('the one-process unit has none of the limits that break Chromium', () => {
     'EnvironmentFile=-/opt/rs-discord-bot/secrets/account.env',
     'EnvironmentFile=/opt/rs-discord-bot/secrets/bot.env',
     'EnvironmentFile=-/opt/rs-discord-bot/server.env',
-    'ExecStart=/home/rsbot/.bun/bin/bun --smol --no-env-file src/bot/main.ts',
+    'ExecStart=/usr/local/bin/bun --smol --no-env-file src/bot/main.ts',
     'Delegate=yes',
     'OnFailure=rs-alert@%n.service',
     'StartLimitBurst=3',
@@ -65,10 +67,18 @@ test('the revision unit restarts gamelink only if it runs, with "$" escaped for 
   expect(post).toContain('systemctl try-restart rs-gamelink.service');
   expect(post).toContain('data/revision-restart');
   expect(post).toContain('[ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ]');
+  expect(post).toContain('runuser -u rsbot -- rm -f -- "$$f"');
   expect(post).toContain('[ ! -L "$$f" ]');
   expect(post).not.toMatch(/[^$]\$f/);
   const l = lines(unit);
-  for (const want of ['ProtectSystem=strict', 'CapabilityBoundingSet=', 'PrivateDevices=yes', 'ProtectProc=invisible', 'InaccessiblePaths=-/opt/rs-chrome'])
+  for (const want of [
+    'OnFailure=rs-alert@%n.service',
+    'ProtectSystem=strict',
+    'CapabilityBoundingSet=',
+    'PrivateDevices=yes',
+    'ProtectProc=invisible',
+    'InaccessiblePaths=-/opt/rs-chrome',
+  ])
     expect(l).toContain(want);
 });
 
@@ -78,7 +88,10 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(gamelink).not.toContain('/opt/rs-discord-bot/server.env');
   expect(gamelink).not.toContain('set -ea');
   for (const want of [
+    'Type=notify',
+    'WatchdogSec=60',
     'After=network-online.target rsgame-egress.service',
+    'Requires=rsgame-egress.service',
     'UMask=0077',
     'ReadWritePaths=-/home/rsgame/.cache',
     'EnvironmentFile=/etc/rs-gamelink/account.env',
@@ -100,7 +113,14 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   const egressLines = lines(read('../../deploy/systemd/rsbox-egress.service'));
   expect(egressLines.find((x) => x.startsWith('Before='))).toContain('rs-discord-bot-single.service');
   expect(egressLines.some((x) => x.startsWith('ExecStop='))).toBe(false);
+  expect(egressLines).toContain('PartOf=ufw.service');
   expect(egressLines).toContain('OnFailure=rs-alert@%n.service');
+
+  const egressWatchLines = lines(read('../../deploy/systemd/rsbox-egress-watch.service'));
+  expect(egressWatchLines).toContain('Type=oneshot');
+  expect(egressWatchLines).toContain('ExecStart=/usr/bin/systemctl try-restart rsbox-egress.service');
+  const egressWatchTimerLines = lines(read('../../deploy/systemd/rsbox-egress-watch.timer'));
+  expect(egressWatchTimerLines).toContain('[Timer]');
 
   const gameEgressLines = lines(read('../../deploy/systemd/rsgame-egress.service'));
   expect(gameEgressLines).toContain('OnFailure=rs-alert@%n.service');
@@ -109,12 +129,22 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   for (const want of [
     'OnFailure=rs-alert@%n.service',
     'TimeoutStartSec=600',
+    'NoNewPrivileges=yes',
     'PrivateNetwork=yes',
     'PrivateDevices=yes',
+    'ProtectSystem=strict',
+    'ReadWritePaths=/var/backups/rs-discord-bot',
+    'ProtectHome=yes',
     'ProtectKernelTunables=yes',
     'ProtectKernelModules=yes',
+    'ProtectKernelLogs=yes',
     'ProtectControlGroups=yes',
+    'ProtectClock=yes',
+    'ProtectHostname=yes',
+    'RestrictRealtime=yes',
+    'RestrictNamespaces=yes',
     'LockPersonality=yes',
+    'SystemCallArchitectures=native',
   ])
     expect(backupLines).toContain(want);
 });
@@ -126,17 +156,30 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
   const dir = mkdtempSync(join(tmpdir(), 'rs-rev-'));
   const p = (n: string) => join(dir, n).replace(/\\/g, '/');
   try {
-    // A curl stand-in that writes $PAGE_TEXT to the --output file.
-    writeFileSync(p('curl'), '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do if [ "$1" = --output ]; then printf "%s" "$PAGE_TEXT" >"$2"; fi; shift; done\ncat >/dev/null\n');
+    // A curl stand-in that serves $PAGE_TEXT for /bot and $CLIENT_JS for /bot/client.js.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""; cfg=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cfg="$(cat)"',
+      'if [[ "$cfg" == *"/bot/client.js"* ]]; then printf "%s" "$CLIENT_JS" >"$out"',
+      'else printf "%s" "$PAGE_TEXT" >"$out"; fi',
+    ].join('\n') + '\n');
     writeFileSync(p('alert'), '#!/usr/bin/env bash\necho "$@" >>"$ALERT_LOG"\n');
     chmodSync(p('curl'), 0o755);
     chmodSync(p('alert'), 0o755);
-    const run = (page: string) => {
+    const run = (page: string, clientJs = '', extra: Record<string, string> = {}) => {
       const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
         env: {
-          ...process.env, CURL: p('curl'), ALERT_SCRIPT: p('alert'), ALERT_LOG: p('alert.log'), PAGE_TEXT: page,
+          ...process.env, CURL: p('curl'), ALERT_SCRIPT: p('alert'), ALERT_LOG: p('alert.log'),
+          PAGE_TEXT: page, CLIENT_JS: clientJs,
           STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
-          ENV_FILE: p('none.env'), RS_BOT_PAGE_URL: 'https://game.example.org/bot',
+          ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+          RS_BOT_PAGE_URL: 'https://game.example.org/bot',
+          ...extra,
         },
       });
       expect(r.exitCode).toBe(0);
@@ -150,10 +193,34 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
     expect(readFileSync(p('revision-changed'), 'utf8')).toMatch(/^\S+ [0-9a-f]{64} [0-9a-f]{64}\n$/);
     expect(existsSync(p('revision-restart'))).toBe(true);
     expect(existsSync(p('alert.log'))).toBe(false);
+
+    // Cachebust token changes on /bot with identical client.js must NOT trigger a restart.
+    rmSync(p('revision.txt'), { force: true });
+    rmSync(p('revision-changed'), { force: true });
+    rmSync(p('revision-restart'), { force: true });
+    expect(run("<script>import { Client } from './bot/client.js?v=abc123';</script>", 'console.log(1);')).toContain('first check');
+    expect(run("<script>import { Client } from './bot/client.js?v=xyz999';</script>", 'console.log(1);')).toContain('no change');
+    expect(existsSync(p('revision-restart'))).toBe(false);
+    expect(run("<script>import { Client } from './bot/client.js?v=xyz999';</script>", 'console.log(2);')).toContain('REVISION CHANGED');
+    expect(existsSync(p('revision-restart'))).toBe(true);
+
+    // Respects DATA_DIR and GAMELINK_ENV.
+    mkdirSync(join(dir, 'custom-data'));
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=split.example.org\n');
+    writeFileSync(p('bot.env'), 'DATA_DIR=custom-data\n');
+    const splitRun = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: {
+        ...process.env, CURL: p('curl'), PAGE_TEXT: 'split', CLIENT_JS: '',
+        APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('bot.env'), GAMELINK_ENV: p('gamelink.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+      },
+    });
+    expect(splitRun.exitCode).toBe(0);
+    expect(splitRun.stdout.toString()).toContain('https://split.example.org/bot');
+    expect(existsSync(p('custom-data/revision.txt'))).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test('the alert unit gives the script time for its wait', () => {
   const alert = lines(read('../../deploy/systemd/rs-alert@.service'));
@@ -161,31 +228,39 @@ test('the alert unit gives the script time for its wait', () => {
   expect(read('../../scripts/server-alert.sh')).toContain('ALERT_WAIT_SEC="${ALERT_WAIT_SEC:-300}"');
 });
 
-test.skipIf(!bash)('alert: no message when the unit runs again; one message when it stays down', () => {
+test.skipIf(!bash)('alert: no message when active or recovered oneshot (inactive); alerts when failed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-alert-'));
   const p = (n: string) => join(dir, n).replace(/\\/g, '/');
   mkdirSync(join(dir, 'data'));
   try {
     writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\n');
     // Stand-ins: systemctl prints $UNIT_STATE; curl logs its last argument (the URL) and answers 200.
-    writeFileSync(p('systemctl'), '#!/usr/bin/env bash\necho "$UNIT_STATE"\n[ "$UNIT_STATE" = active ]\n');
+    writeFileSync(p('systemctl'), '#!/usr/bin/env bash\necho "$UNIT_STATE"\n[ "$UNIT_STATE" = failed ]\n');
     writeFileSync(p('curl'), '#!/usr/bin/env bash\nfor a; do last="$a"; done\necho "$last" >>"$CURL_LOG"\nprintf 200\n');
     chmodSync(p('systemctl'), 0o755);
     chmodSync(p('curl'), 0o755);
-    const run = (state: string) => Bun.spawnSync([bash!, path('../../scripts/server-alert.sh'), 'rs-gamelink.service'], {
+    const run = (state: string, extra: Record<string, string> = {}) => Bun.spawnSync([bash!, path('../../scripts/server-alert.sh'), 'rs-gamelink.service'], {
       env: {
         ...process.env, APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0',
         SYSTEMCTL: p('systemctl'), CURL: p('curl'), CURL_LOG: p('curl.log'), UNIT_STATE: state,
+        ...extra,
       },
     });
 
     const healed = run('active');
     expect(healed.exitCode).toBe(0);
-    expect(healed.stdout.toString()).toContain('runs again; no Discord message');
+    expect(healed.stdout.toString()).toContain('runs again (active); no Discord message');
     expect(existsSync(p('curl.log'))).toBe(false);
 
-    const down = run('failed');
+    const oneshotOk = run('inactive');
+    expect(oneshotOk.exitCode).toBe(0);
+    expect(oneshotOk.stdout.toString()).toContain('runs again (inactive); no Discord message');
+    expect(existsSync(p('curl.log'))).toBe(false);
+
+    // Already-failed services shorten ALERT_WAIT_SEC=300 down to ALERT_FAILED_WAIT_SEC=0.
+    const down = run('failed', { ALERT_WAIT_SEC: '300', ALERT_FAILED_WAIT_SEC: '0' });
     expect(down.exitCode).toBe(0);
+    expect(down.stdout.toString()).toContain('checking again in 0 s');
     expect(down.stdout.toString()).toContain('HTTP status 200');
     expect(readFileSync(p('curl.log'), 'utf8')).toBe('https://discord.com/api/v10/channels/22222222222222222/messages\n');
 

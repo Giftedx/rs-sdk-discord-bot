@@ -32,7 +32,7 @@ This page tells you how to configure, start and update the bot. The bot is one p
 | `GUILDS_FILE` | | | A JSON file with one entry per guild. With it, the bot ignores `RS_ACCOUNT`, `RS_PASSWORD`, `DISCORD_CHANNEL_ID`, `DISCORD_ALLOWED_ROLE_ID` and `DISCORD_ALLOW_EVERYONE`. See "Several channels". |
 | `DISCORD_ALLOWED_ROLE_ID` | yes, or the next row | | Only members with this role can give and stop instructions. |
 | `DISCORD_ALLOW_EVERYONE` | | | `1` lets every member of the channel give and stop instructions. |
-| `ALERT_CHANNEL_ID` | | unset | A private operator channel. If a unit fails and is still not active 5 minutes later, `rs-alert@.service` posts one warning there, at most once per unit per hour. A unit that systemd restarts in that time gets only a journal line. The script refuses `DISCORD_CHANNEL_ID`. Unset: journal only. |
+| `ALERT_CHANNEL_ID` | | unset | A private operator channel. If a unit fails (`systemctl is-failed`), `rs-alert@.service` posts one warning there, at most once per unit per hour (waiting 300 s if still `activating`, or up to 10 s if already `failed`). Recovered units—including `Type=oneshot` units that return to `inactive` after succeeding—get no Discord message. The script refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. Unset: journal only. |
 | `ANTHROPIC_API_KEY` | yes, or the next row | | The API key. |
 | `ANTHROPIC_AUTH_TOKEN` | | | A bearer token in place of the API key. `@anthropic-ai/sdk` reads it. The bot removes it from its logs and its Discord text. |
 | `AI_MODEL` | | `claude-sonnet-5-5` | The model of the main loop. |
@@ -48,7 +48,7 @@ This page tells you how to configure, start and update the bot. The bot is one p
 | `SMALL_MODEL` | | `claude-haiku-5-5` | Decides if a channel message talks to the bot, and answers short questions. |
 | `DISCORD_READ_ALL` | | `1` | `0` makes the bot answer only messages that mention it or reply to it. |
 | `WATCHDOG_MINUTES` | | `5` | The watchdog stops a job that changes no XP, position or inventory for this time. |
-| `DATA_DIR` | | `data` | Holds `bot.sqlite` (queue, spend, events, snapshots, timers) and, per guild, the saved scripts, notes and job files. |
+| `DATA_DIR` | | `data` | Holds `bot.sqlite` (queue, spend, events, snapshots, timers) and, per guild, the saved scripts, notes and job files. Note: changing `DATA_DIR` on a systemd server requires matching path overrides in `rs-discord-bot.service`, `rs-revision-check.service`, `rs-alert@.service`, and `server-backup.sh`. |
 | `GAMELINK_IDLE_GUARD` | | `1` | `0` disables the reset of the 10-minute idle logout. |
 | `QUEUE_MAX` | | `5` | Instructions that can wait. |
 | `USER_COOLDOWN_S` | | `30` | Seconds between two instructions of one user. |
@@ -164,12 +164,12 @@ First prepare the server with [deploy-server.md](deploy-server.md), and make the
 1. Write `secrets/bot.env` with `DISCORD_TOKEN`, `DISCORD_CHANNEL_ID`, `ANTHROPIC_API_KEY`, `BOX_USER=rsbox`, and `RS_ALLOW_DEMO=1` if the game server is the demo world. Set its mode to 600.
 2. Make the data directory: `mkdir -p data && chmod 755 data`.
 
-Then, as the admin user, install `/usr/local/sbin/rs-server-firewall` ("Deploy scripts" below) and install and enable `rsbox-egress.service` before starting either bot unit (both bot units set `Requires=rsbox-egress.service` and will not start without it):
+Then, as the admin user, install `/usr/local/sbin/rs-server-firewall` ("Deploy scripts" below) and install and enable `rsbox-egress.service` and `rsbox-egress-watch.timer` before starting either bot unit (both bot units set `Requires=rsbox-egress.service` and will not start without it; `PartOf=ufw.service` and the watch timer keep the jump above `ufw` rules after restarts or reloads):
 
 ```bash
-sudo cp /opt/rs-discord-bot/deploy/systemd/rsbox-egress.service /etc/systemd/system/
+sudo cp /opt/rs-discord-bot/deploy/systemd/rsbox-egress.service /opt/rs-discord-bot/deploy/systemd/rsbox-egress-watch.service /opt/rs-discord-bot/deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now rsbox-egress.service
+sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
 ```
 
 Then install one of the two bot units:
@@ -228,10 +228,11 @@ Do these steps on your own machine, in a clone of this repository, with the new 
    ssh <user>@<server> 'sudo systemctl stop rs-discord-bot && sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
    ```
 
-6. Check the log. The bot is ready when it logs `Discord ready as`.
+6. Check the log and verify there is no deploy drift (`scripts/server-deploy-check.sh` compares `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/rs-*`, and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot` and runs `systemd-analyze verify`):
 
    ```bash
    ssh <user>@<server> 'journalctl -u rs-discord-bot -u rs-gamelink --since -5min --no-pager'
+   ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
    ```
 
 ## Several channels
@@ -253,11 +254,11 @@ Put one entry per guild in a JSON file, and set `GUILDS_FILE` to its path. The f
 | `channelId` | yes | The channel of this guild. |
 | `allowedRoleId` or `allowEveryone: true` | yes | Who can give and stop instructions. |
 | `account` | yes | The account of this guild. Each guild needs its own account. |
-| `passwordEnv` | yes | The name of the environment variable with the password. Put the variable in `secrets/bot.env`. |
+| `passwordEnv` | yes | The name of the environment variable with the password. Put the variable in `secrets/bot.env` in one-process mode, or in `/etc/rs-gamelink/account.env` in split mode (never `secrets/bot.env`). |
 | `dataSubdir` | | Folder under `DATA_DIR` for the scripts, notes and jobs. Default: `name`. |
 | `boxUser` | | The box user of this guild. Default: `BOX_USER`. |
 
-All guilds use the same game server settings (`RS_SERVER_HOST` and the URLs). Each guild gets its own proxy port, `PROXY_PORT` + its index.
+All guilds use the same game server settings (`RS_SERVER_HOST` and the URLs). Each guild gets its own proxy port, `PROXY_PORT` + its index. In split mode, place `GUILDS_FILE` where both `rsgame` and `rsbot` can read it (e.g. `/etc/rs-gamelink/guilds.json`, `root:rsgate 640`). Size `MemoryMax` in `deploy/systemd/rs-gamelink.service` for the guild count (~1 GB per guild including `/dev/shm` Chrome tmpfs pages; the default `3584M` fits 1–3 guilds, while `rs-discord-bot.service` uses `2G` because it runs no browser in split mode).
 
 After a job, the job runner kills every process of the box user. So guilds that share a box user run their jobs one at a time. To run jobs of several guilds at the same time, give each guild its own box user and its own sudoers line.
 
@@ -279,6 +280,7 @@ Who can read what:
 | `/etc/rs-gamelink/token` | `root:rsgate` 640 | read | read | no |
 | `/run/rs-gamelink/` (made by systemd) | `rsgame:rsgate` 750 | write | enter | no |
 | `/run/rs-gamelink/gamelink.sock` | `rsgame:rsgate` 660 | listen | connect | no |
+| `/opt/rs-chrome/` | `root:rsgame` 750 (files inside `root:root` 755/644) | enter, read/exec | no | no |
 | `/opt/rs-discord-bot/secrets/` (Discord token, API key) | `rsbot` 700 | no | read | no |
 | `/opt/rs-discord-bot/server.env` (`RS_CHROME_PATH`) | `rsbot` 640 | no (gets `RS_CHROME_PATH` from `gamelink.env`) | read | no |
 
@@ -294,6 +296,7 @@ Do these steps as root on the server. Do "The box user" first, because it instal
    usermod -aG rsgate rsgame
    usermod -aG rsgate rsbot
    install -d -m 700 -o rsgame -g rsgame /home/rsgame/.cache
+   chown root:rsgame /opt/rs-chrome && chmod 750 /opt/rs-chrome
    ```
 
 2. Set `/opt/rs-discord-bot` to mode 755. With mode 751, Bun (1.3.14) crashes with a segmentation fault while it loads `puppeteer`. `secrets/` stays 700 and `server.env` stays 640. Check that `rsgame` can read the repository but not `secrets/`:
@@ -338,11 +341,12 @@ Do these steps as root on the server. Do "The box user" first, because it instal
    GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token
    ```
 
-5. Install and start the units:
+5. Install `/usr/local/sbin/rs-server-firewall` ("Deploy scripts" below), enable `rsgame-egress.service` and `rsgame-egress.timer` (because `rs-gamelink.service` sets `Requires=rsgame-egress.service`), and then start `rs-gamelink` and `rs-discord-bot`:
 
    ```bash
-   cp /opt/rs-discord-bot/deploy/systemd/rs-gamelink.service /opt/rs-discord-bot/deploy/systemd/rs-discord-bot.service /opt/rs-discord-bot/deploy/systemd/rs-alert@.service /etc/systemd/system/
+   cp /opt/rs-discord-bot/deploy/systemd/rs-gamelink.service /opt/rs-discord-bot/deploy/systemd/rsgame-egress.service /opt/rs-discord-bot/deploy/systemd/rsgame-egress.timer /opt/rs-discord-bot/deploy/systemd/rs-discord-bot.service /opt/rs-discord-bot/deploy/systemd/rs-alert@.service /etc/systemd/system/
    systemctl daemon-reload
+   systemctl enable --now rsgame-egress.service rsgame-egress.timer
    systemctl enable --now rs-gamelink
    journalctl -u rs-gamelink -n 20 --no-pager
    systemctl start rs-discord-bot
@@ -380,7 +384,7 @@ How the two units behave:
 
 ## Deploy scripts
 
-These files are in `scripts/` and `deploy/systemd/`. They run as root on the server. Set the exec bit in git once: `git update-index --chmod=+x scripts/server-firewall.sh scripts/server-backup.sh scripts/server-revision-check.sh scripts/server-alert.sh scripts/server-chrome-prune.sh scripts/server-restore-test.sh`.
+These files are in `scripts/` and `deploy/systemd/`. They run as root on the server. Set the exec bit in git once: `git update-index --chmod=+x scripts/server-firewall.sh scripts/server-backup.sh scripts/server-revision-check.sh scripts/server-alert.sh scripts/server-chrome-prune.sh scripts/server-restore-test.sh scripts/server-deploy-check.sh`.
 
 Root must not run a file in `/opt/rs-discord-bot`, because `rsbot` can write it. So the root units run root-owned copies in `/usr/local/sbin`. Install the copies from your own machine, over SSH, and install them again after each change to the scripts:
 
@@ -393,12 +397,13 @@ To run another script of this list as root (the restore test, the Chrome prune),
 
 | What | Install | Notes |
 |---|---|---|
-| Game egress firewall | Install `rsgame-egress.service` and `rsgame-egress.timer`, then `systemctl enable --now rsgame-egress.service rsgame-egress.timer` | `scripts/server-firewall.sh game-egress` lets `rsgame` reach only loopback, DNS, and the game host on TCP 443 and 7443 (`GAME_PORTS`). The host is `RS_SERVER_HOST`, from the environment or `/etc/rs-gamelink/gamelink.env`. Open connections stay open. Every hour, the timer runs `game-egress-refresh`. If the host does not resolve, it keeps the old rules. With no rules and no resolved host, `rsgame` gets loopback and DNS only. After you enable it, look in the journal of `rs-gamelink` for refused connections to other hosts. |
-| Box egress firewall | `sudo BOX_USERS=rsbox /usr/local/sbin/rs-server-firewall apply 7790`, then install and enable `rsbox-egress.service` | Each box user can reach only `127.0.0.1` on the proxy ports. IPv6 is closed for them. Modes: `apply [PORTS]`, `egress [PORTS]`, `game-egress`, `game-egress-refresh`, `status`, `undo [box|game] [--ufw]` (no word removes both). PORTS is one port, a range or a list (`7790`, `7790-7795`, `7790,7792`). With `GUILDS_FILE`, list every box user in `BOX_USERS` and give the range `PROXY_PORT` to `PROXY_PORT` + guilds - 1. Make `BOX_USERS` and `PROXY_PORTS` in `rsbox-egress.service` match. |
+| Game egress firewall | Install `rsgame-egress.service` and `rsgame-egress.timer`, then `systemctl enable --now rsgame-egress.service rsgame-egress.timer` | `scripts/server-firewall.sh game-egress` lets `rsgame` reach only DNS (UDP/TCP 53 to `/etc/resolv.conf` resolvers, including loopback resolvers like `127.0.0.53`), `ESTABLISHED,RELATED` replies, and the game host on TCP 443 and 7443 (`GAME_PORTS`). The host is `RS_SERVER_HOST`, from the environment or `/etc/rs-gamelink/gamelink.env`. Open connections stay open. Every hour, the timer runs `game-egress-refresh`. If the host does not resolve and populated game chains exist, it keeps the old rules. With no populated rules and no resolved host, `rsgame` gets DNS only (fail closed) and exits 1. |
+| Box egress firewall | `sudo BOX_USERS=rsbox /usr/local/sbin/rs-server-firewall apply 7790`, then install and enable `rsbox-egress.service` and `rsbox-egress-watch.timer` | Each box user can reach only `127.0.0.1` on the proxy ports. IPv6 is closed for them. `PartOf=ufw.service` and `rsbox-egress-watch.timer` keep the jump above `ufw` rules across restarts and reloads. Modes: `apply [PORTS]`, `egress [PORTS]`, `game-egress`, `game-egress-refresh`, `status`, `undo [box|game] [--ufw]` (no word removes both). PORTS is one port, a range or a list (`7790`, `7790-7795`, `7790,7792`). With `GUILDS_FILE`, list every box user in `BOX_USERS` and give the range `PROXY_PORT` to `PROXY_PORT` + guilds - 1. Make `BOX_USERS` and `PROXY_PORTS` in `rsbox-egress.service` match. |
 | Backup | Install `rs-backup.service` and `rs-backup.timer`, then `systemctl enable --now rs-backup.timer` | Backs up the SQLite files under `data/` consistently with `sqlite3 .backup` when installed, else `bun:sqlite` (`VACUUM INTO`), and verifies the archive with `tar -tzf` before pruning old backups. Env: `APP_DIR`, `BACKUP_DIR` (default `/var/backups/rs-discord-bot`), `KEEP` (default 14). The script header has the restore steps. |
-| Revision check | Install `rs-revision-check.service` and `.timer`, and enable the timer | If the bot page of the game server changes, it logs `REVISION CHANGED` (`journalctl -u rs-revision-check`), writes `data/revision-changed` and restarts `rs-gamelink` (split mode only, through `try-restart`). It posts nothing to Discord. The bot reads `data/revision-changed`, logs `game revision changed` once, deletes the file and draws the status cards again. |
-| Old Chrome versions | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-chrome-prune.sh`, then again with `'sudo bash -s -- --apply'` | Removes the versions under `/opt/rs-chrome` (`CHROME_ROOT`) other than the one in `RS_CHROME_PATH` (from the environment, `gamelink.env`, or `server.env`). It keeps a version that a running process uses, and skips symbolic links. With no flag, it only prints. |
+| Revision check | Install `rs-revision-check.service` and `.timer`, and enable the timer | Normalizes `client.js?v=...` in `/bot` and hashes `client.js` (when present) so routine game-server restarts do not trigger false restarts. If the client changes, it logs `REVISION CHANGED` (`journalctl -u rs-revision-check`), writes `DATA_DIR/revision-changed` and restarts `rs-gamelink` (split mode only, through `try-restart`). It posts nothing to Discord. The bot reads `DATA_DIR/revision-changed`, logs `game revision changed` once, deletes the file and draws the status cards again. |
+| Old Chrome versions | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-chrome-prune.sh`, then again with `'sudo bash -s -- --apply'` | Removes the versions under `/opt/rs-chrome` (`CHROME_ROOT`) other than those in `RS_CHROME_PATH` (from the environment, `gamelink.env`, or `server.env`), plus stale `.download.*` directories older than 60 min. It keeps a version that a running process uses, and skips symbolic links. With no flag, it only prints. |
 | Restore test | `ssh <user>@<server> 'sudo bash -s -- [ARCHIVE]' < scripts/server-restore-test.sh` | Extracts the newest backup (or ARCHIVE) to a temporary directory. It checks `secrets/` and `data/bot.sqlite` with `PRAGMA integrity_check` and a table count, prints the sizes, and removes the directory. It writes nothing over live files. Exit 1 when a part is missing. |
+| Deploy drift check | `ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh` | Read-only check comparing SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/rs-*.service`/`.timer`, and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, plus `systemd-analyze verify`. Exit 1 on drift. |
 | Job limits | `rs-discord-bot.service` has `Delegate=yes` | The bot makes one cgroup for all jobs and sets `JOB_MEMORY_MB`, `JOB_PIDS` and `JOB_CPU_PERCENT`. Without delegation, it logs one line and runs jobs with no limits. |
 
 ## Limits of this version

@@ -26,16 +26,17 @@
 # no other change.
 #
 # Game egress: the game user (GAME_USER, default rsgame) can send only:
-#   - to loopback (the proxy, the CDP pipe of Chromium, systemd-resolved on 127.0.0.53);
-#   - DNS (UDP and TCP 53) to the nameservers of /etc/resolv.conf;
+#   - DNS (UDP and TCP 53) to the nameservers of /etc/resolv.conf (including loopback resolvers
+#     such as 127.0.0.53 over -o lo);
 #   - TCP to ports 443 and 7443 (GAME_PORTS) of the addresses of the game host;
-#   - packets of connections that are already open (so a refresh does not cut the game).
+#   - packets of connections that are already open (ESTABLISHED,RELATED, which covers inbound
+#     proxy replies on loopback without allowing arbitrary NEW loopback connections).
 # The game host is RS_SERVER_HOST (environment, else /etc/rs-gamelink/gamelink.env, else the
 # default of src/shared/config.ts). "getent ahosts" gives its IPv4 and IPv6 addresses. The
 # kernel rejects all other packets of the game user. The chains are RSGAME-EGRESS and
 # RSGAME-EGRESS6; iptables-restore --noflush replaces each chain in one step.
-# If the game host does not resolve and no game chain is there, the rules allow loopback and
-# DNS only (fail closed), and the script exits 1.
+# If the game host does not resolve and no populated game chain is there, the rules allow DNS
+# only (fail closed), and the script exits 1.
 set -euo pipefail
 
 BOX_USERS="$(echo "${BOX_USERS:-${BOX_USER:-rsbox}}" | tr "," " ")"
@@ -271,15 +272,14 @@ game_ports() {
 is_ipv4() { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
 is_ipv6() { [[ "$1" =~ ^[0-9A-Fa-f:]+$ ]] && [[ "$1" == *:* ]]; }
 
-# $1 = 4 or 6. The nameservers of RESOLV_CONF of that family, one per line. Loopback
-# nameservers are left out: the loopback rule covers them.
+# $1 = 4 or 6. The nameservers of RESOLV_CONF of that family, one per line.
 resolvers() {
   local fam="$1" ip
   [ -r "$RESOLV_CONF" ] || return 0
   while read -r ip; do
     ip="${ip%%%*}"
-    if [ "$fam" = 4 ] && is_ipv4 "$ip" && [[ "$ip" != 127.* ]]; then echo "$ip"; fi
-    if [ "$fam" = 6 ] && is_ipv6 "$ip" && [ "$ip" != ::1 ]; then echo "$ip"; fi
+    if [ "$fam" = 4 ] && is_ipv4 "$ip"; then echo "$ip"; fi
+    if [ "$fam" = 6 ] && is_ipv6 "$ip"; then echo "$ip"; fi
   done < <(awk '$1 == "nameserver" { print $2 }' "$RESOLV_CONF")
 }
 
@@ -295,15 +295,18 @@ host_ips() {
 # $1 = 4 or 6, $2 = chain, $3 = the game addresses (split by spaces), $4 = the resolvers.
 # Prints the input for iptables-restore --noflush. The chain line empties the chain.
 game_rules() {
-  local fam="$1" chain="$2" ips="$3" dns="$4" mask=32 reject=icmp-port-unreachable ip
+  local fam="$1" chain="$2" ips="$3" dns="$4" mask=32 reject=icmp-port-unreachable ip lo_flag
   [ "$fam" = 6 ] && { mask=128; reject=icmp6-port-unreachable; }
   echo "*filter"
   echo ":$chain - [0:0]"
-  echo "-A $chain -o lo -j ACCEPT"
   echo "-A $chain -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
   for ip in $dns; do
-    echo "-A $chain -d $ip/$mask -p udp --dport 53 -j ACCEPT"
-    echo "-A $chain -d $ip/$mask -p tcp --dport 53 -j ACCEPT"
+    lo_flag=""
+    if [[ "$ip" == 127.* ]] || [ "$ip" = ::1 ]; then
+      lo_flag="-o lo "
+    fi
+    echo "-A $chain ${lo_flag}-d $ip/$mask -p udp --dport 53 -j ACCEPT"
+    echo "-A $chain ${lo_flag}-d $ip/$mask -p tcp --dport 53 -j ACCEPT"
   done
   for ip in $ips; do
     echo "-A $chain -d $ip/$mask -p tcp -m multiport --dports $(multiport "$GAME_PORTS") -j ACCEPT"
@@ -316,6 +319,12 @@ game_rules() {
 # $1 = iptables or ip6tables, $2 = chain
 add_game_jump() {
   ensure_top_jump "$1" "$2" "$GAME_USER"
+}
+
+has_game_rules() {
+  iptables -w -n -L "$GCHAIN4" >/dev/null 2>&1 || return 1
+  ip6tables -w -n -L "$GCHAIN6" >/dev/null 2>&1 || return 1
+  { iptables -w -S "$GCHAIN4" 2>/dev/null || true; ip6tables -w -S "$GCHAIN6" 2>/dev/null || true; } | grep -q -- '--dports'
 }
 
 # $1 = egress or refresh
@@ -335,23 +344,21 @@ apply_game_egress() {
   dns4="$(resolvers 4 | tr '\n' ' ')"
   dns6="$(resolvers 6 | tr '\n' ' ')"
   if [ -z "${ips4// /}${ips6// /}" ]; then
-    if iptables -w -n -L "$GCHAIN4" >/dev/null 2>&1; then
+    if has_game_rules; then
       add_game_jump iptables "$GCHAIN4"
-      if ip6tables -w -n -L "$GCHAIN6" >/dev/null 2>&1; then
-        add_game_jump ip6tables "$GCHAIN6"
-      fi
+      add_game_jump ip6tables "$GCHAIN6"
       say "warning: $host does not resolve; the game egress rules stay as they are"
       [ "$how" = refresh ] && return 0
       return 1
     fi
-    say "warning: $host does not resolve; $GAME_USER gets loopback and DNS only"
+    say "warning: $host does not resolve; $GAME_USER gets DNS only (fail closed)"
   fi
   game_rules 4 "$GCHAIN4" "$ips4" "$dns4" | iptables-restore -w --noflush
   game_rules 6 "$GCHAIN6" "$ips6" "$dns6" | ip6tables-restore -w --noflush
   add_game_jump iptables "$GCHAIN4"
   add_game_jump ip6tables "$GCHAIN6"
-  say "iptables: $GAME_USER may reach loopback, DNS (${dns4:-none} ) and $host [${ips4:-none} ] ports $GAME_PORTS/tcp"
-  say "ip6tables: $GAME_USER may reach loopback, DNS (${dns6:-none} ) and $host [${ips6:-none} ] ports $GAME_PORTS/tcp"
+  say "iptables: $GAME_USER may reach DNS (${dns4:-none} ) and $host [${ips4:-none} ] ports $GAME_PORTS/tcp"
+  say "ip6tables: $GAME_USER may reach DNS (${dns6:-none} ) and $host [${ips6:-none} ] ports $GAME_PORTS/tcp"
   [ -n "${ips4// /}${ips6// /}" ]
 }
 

@@ -1,20 +1,22 @@
 # Egress rules of the box user: rsbox can reach only the proxy on 127.0.0.1:7790.
 # iptables rules do not persist over a reboot, so this unit adds them again at boot.
 # Install:
-#   sudo install -m 644 deploy/systemd/rsbox-egress.service /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service
+#   sudo install -m 644 deploy/systemd/rsbox-egress.service deploy/systemd/rsbox-egress-watch.service deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
 # If PROXY_PORT in secrets/bot.env is not 7790, change the port below too.
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/running-the-bot.md, "Deploy scripts", shows
 # how to install the copy. Install it again after each change to the script.
-# After=ufw.service: at boot, ufw adds its OUTPUT jumps first, and this unit then inserts its
-# jump above them. After a restart of ufw, restart this unit too.
+# After=ufw.service + PartOf=ufw.service: at boot and whenever ufw restarts, ufw adds its
+# OUTPUT jumps first, and this unit then inserts its jump above them. rsbox-egress-watch.timer
+# also re-asserts the jump periodically in case `ufw reload` ran without restarting ufw.service.
 [Unit]
 Description=Egress rules of the box users of the bot
 Wants=network-pre.target
 Before=network-pre.target rs-discord-bot.service rs-discord-bot-single.service
 DefaultDependencies=no
 After=local-fs.target ufw.service
+PartOf=ufw.service
 OnFailure=rs-alert@%n.service
 
 [Service]

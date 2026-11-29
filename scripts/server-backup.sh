@@ -105,6 +105,7 @@ if [ -d "$stage/data" ]; then
   chown "$owner" "$work"
   as_owner() { runuser -u "$owner" -- "$@"; }
   BUN_BIN="${BUN:-/usr/local/bin/bun}"
+  SQLITE3_BIN="${SQLITE3:-sqlite3}"
   i=0
   while IFS= read -r -d '' staged; do
     rel="${staged#"$stage"/}"
@@ -113,13 +114,13 @@ if [ -d "$stage/data" ]; then
     out="$work/$i.db"
     # One file that is not a database, or a locked one, must not stop the whole backup. On a
     # failure the plain copy of cp -R above stays, with its -wal and -shm files.
-    if command -v sqlite3 >/dev/null; then
+    if command -v "$SQLITE3_BIN" >/dev/null; then
       how="sqlite3 .backup"
       bs="\\"
       dq='"'
       out_arg=${out//"$bs"/"$bs$bs"}
       out_arg=${out_arg//"$dq"/"$bs$dq"}
-      as_owner sqlite3 -cmd '.timeout 5000' "$db" ".backup \"$out_arg\"" || true
+      as_owner "$SQLITE3_BIN" -cmd '.timeout 5000' "$db" ".backup \"$out_arg\"" || true
     elif [ -x "$BUN_BIN" ]; then
       # VACUUM INTO writes one consistent copy, also while the bot writes the database.
       how="VACUUM INTO (bun:sqlite)"

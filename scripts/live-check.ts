@@ -21,7 +21,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer';
-import { launchBrowser, openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
+import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
 import { RAW, loadModeConfig, makeRedact, parseMode, provenance, readGitCommit, sleep, type Provenance } from './run-helpers';
 
 if (process.platform !== 'linux') {
@@ -199,7 +200,7 @@ async function logoutAndWait(t: GameTab): Promise<number | null> {
   return (await t.logout(LOGOUT_DEADLINE_MS)) ? Date.now() - start : null;
 }
 
-let browser: Browser | null = null;
+let pb: ProfiledBrowser | null = null;
 let tab: GameTab | null = null;
 let exitCode = 1;
 let cleanupPromise: Promise<void> | null = null;
@@ -208,11 +209,7 @@ function cleanup(): Promise<void> {
   if (cleanupPromise) return cleanupPromise;
   cleanupPromise = (async () => {
     await tab?.close().catch(() => {});
-    if (browser) {
-      const proc = browser.process();
-      await Promise.race([browser.close().catch(() => {}), sleep(10_000)]);
-      if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-    }
+    await pb?.close().catch(() => {});
   })();
   return cleanupPromise;
 }
@@ -247,7 +244,8 @@ try {
   log('step 3: open the game tab');
   let page: Page | null = null;
   try {
-    browser = await launchBrowser(config.chromePath ? { executablePath: config.chromePath } : {});
+    pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
+    const browser = pb.browser;
     result.browser = await provenance(browser, config.chromePath);
     tab = await openGameTab({ browser, botPageUrl: config.botPageUrl, account, password, fps: config.fps });
     page = await findGamePage(browser);

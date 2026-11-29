@@ -25,11 +25,9 @@
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
-STATE_FILE="${STATE_FILE:-$APP_DIR/data/revision.txt}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
+GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
 ACCOUNT_ENV_FILE="${ACCOUNT_ENV_FILE:-$APP_DIR/secrets/account.env}"
-FLAG_FILE="${FLAG_FILE:-$APP_DIR/data/revision-changed}"
-RESTART_FILE="${RESTART_FILE:-$APP_DIR/data/revision-restart}"
 
 log() { echo "rs-revision-check: $*"; }
 die() { echo "rs-revision-check: $*" >&2; exit 1; }
@@ -55,10 +53,19 @@ read_env() {
   printf '%s' "$value"
 }
 
+DATA_DIR="${DATA_DIR:-$(read_env DATA_DIR "$ENV_FILE")}"
+DATA_DIR="${DATA_DIR:-data}"
+[[ "$DATA_DIR" = /* ]] || DATA_DIR="$APP_DIR/$DATA_DIR"
+STATE_FILE="${STATE_FILE:-$DATA_DIR/revision.txt}"
+FLAG_FILE="${FLAG_FILE:-$DATA_DIR/revision-changed}"
+RESTART_FILE="${RESTART_FILE:-$DATA_DIR/revision-restart}"
+
 url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL "$ENV_FILE")}"
+[ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$GAMELINK_ENV")"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$ACCOUNT_ENV_FILE")"
 if [ -z "$url" ]; then
   host="${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST "$ENV_FILE")}"
+  [ -n "$host" ] || host="$(read_env RS_SERVER_HOST "$GAMELINK_ENV")"
   [ -n "$host" ] || host="$(read_env RS_SERVER_HOST "$ACCOUNT_ENV_FILE")"
   # Same default as src/shared/config.ts: the rs-sdk demo world.
   url="https://${host:-rs-sdk.maxbittker.com}/bot"
@@ -72,18 +79,42 @@ shown="${url%%\?*}"
 CURL="${CURL:-curl}"  # a test can name a stand-in
 command -v "$CURL" >/dev/null || die "curl is not installed"
 page="$(mktemp)"
-trap 'rm -f "$page"' EXIT
+norm_page="$(mktemp)"
+client_js="$(mktemp)"
+trap 'rm -f "$page" "$norm_page" "$client_js"' EXIT
+
+fetch_url() {
+  local target_url="$1" out_file="$2" quoted
+  quoted="${target_url//\\/\\\\}"
+  quoted="${quoted//\"/\\\"}"
+  printf 'url = "%s"\n' "$quoted" | "$CURL" --silent --show-error --fail --location \
+    --max-time 60 --proto '=https,http' --output "$out_file" --config -
+}
 
 # The URL goes to curl on stdin as a config line, so that it is not on the command line.
-quoted="${url//\\/\\\\}"
-quoted="${quoted//\"/\\\"}"
-if ! printf 'url = "%s"\n' "$quoted" | "$CURL" --silent --show-error --fail --location \
-    --max-time 60 --proto '=https,http' --output "$page" --config - ; then
+if ! fetch_url "$url" "$page"; then
   die "could not fetch $shown"
 fi
 [ -s "$page" ] || die "$shown returned an empty page"
 
-hash="$(sha256sum "$page" | cut -d ' ' -f 1)"
+# Strip the per-restart cachebust token (`?v=<token>`) from /bot before hashing, and fetch + hash
+# client.js itself when present so routine game-server restarts do not trigger false restarts.
+sed -E 's/(client\.js\?v=)[0-9A-Za-z_-]+/\1CACHEBUST/g' "$page" >"$norm_page"
+client_path="$(grep -oE '(\./)?bot/client\.js\?v=[0-9A-Za-z_-]+' "$page" | head -n 1 || true)"
+if [ -n "$client_path" ]; then
+  scheme="${shown%%://*}"
+  hostpart="${shown#*://}"
+  hostpart="${hostpart%%/*}"
+  client_rel="${client_path#./}"
+  client_url="${scheme}://${hostpart}/${client_rel}"
+  if ! fetch_url "$client_url" "$client_js"; then
+    die "could not fetch ${scheme}://${hostpart}/${client_rel%%\?*}"
+  fi
+  [ -s "$client_js" ] || die "${scheme}://${hostpart}/${client_rel%%\?*} returned an empty file"
+  hash="$(cat "$norm_page" "$client_js" | sha256sum | cut -d ' ' -f 1)"
+else
+  hash="$(sha256sum "$norm_page" | cut -d ' ' -f 1)"
+fi
 last=""
 if [ -r "$STATE_FILE" ]; then
   last="$(tail -n 1 "$STATE_FILE" | cut -d ' ' -f 2)"

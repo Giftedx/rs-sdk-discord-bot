@@ -12,7 +12,7 @@ import { runInstruction } from '../src/agent/loop';
 import { createSpendTracker } from '../src/agent/spend';
 import { createStore } from '../src/agent/store';
 
-const model = process.env.AI_MODEL || 'claude-opus-5-5';
+const model = process.env.AI_MODEL || 'claude-sonnet-5-5';
 const dir = mkdtempSync(join(tmpdir(), 'ai-check-'));
 const client = new Anthropic();
 const tools: string[] = [];

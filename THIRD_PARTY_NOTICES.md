@@ -47,7 +47,7 @@ SOFTWARE.
 
 `package.json` and `bun.lock` list the npm packages that `bun install` downloads. Each package has its own licence in `node_modules/`. This repository does not contain a copy of any of them.
 
-`bun install` (through puppeteer) and phase `chrome` of `scripts/server-bootstrap.sh` download Chrome for Testing from Google. This repository does not contain a copy of it.
+`bunx puppeteer browsers install chrome` (through puppeteer; `bun install` skips it by default because `package.json` has no `trustedDependencies`) and phase `chrome` of `scripts/server-bootstrap.sh` download Chrome for Testing from Google. This repository does not contain a copy of it.
 
 ## Game content
 
