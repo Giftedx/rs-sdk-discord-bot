@@ -14,7 +14,7 @@ import type { Browser } from 'puppeteer';
 import { createJobRunner } from '../src/box/job-runner';
 import { runInstruction, type AgentDeps } from '../src/agent/loop';
 import { createStore } from '../src/agent/store';
-import { seedStore } from '../src/box/seed';
+import { readSeeds, seedStore } from '../src/box/seed';
 import { isPng } from '../src/cards/icons';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { openCardTab, type CardTab } from '../src/gamelink/card-tab';
@@ -119,7 +119,8 @@ try {
     [{ type: 'tool_use', id: 'a6', name: 'finish', input: { summary: 'smoke done' } }],
   ];
   const store = createStore(dataDir);
-  checks.seedScripts = seedStore(store, join(ROOT, 'seed')).length === 7 && store.listScripts().length === 7;
+  const expectedSeeds = readSeeds(join(ROOT, 'seed')).length;
+  checks.seedScripts = expectedSeeds > 0 && seedStore(store, join(ROOT, 'seed')).length === expectedSeeds && store.listScripts().length === expectedSeeds;
   db = openDb(join(dataDir, 'bot.sqlite'));
   const budget = createBudget(db, 1, { context: () => ({ guild: 'smoke', instructionId: 1 }) });
   frames = createFrameStore({ source: t, log, intervalMs: 2_000 });

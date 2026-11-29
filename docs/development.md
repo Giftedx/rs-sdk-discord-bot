@@ -5,9 +5,10 @@ This page tells you how to build, test and run this project on your own machine.
 ## Tools
 
 - You need git and Bun 1.4.5. CI uses that version. Other versions are not tested.
-- The tests (`bun test`) and the type check (`bunx tsc --noEmit`) run on Windows and on Linux. macOS is not tested.
-- The local stack, the proxy proof and the other scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
-- Run the local stack, the browser and the scripts as a non-root user. Chromium does not start as root with its sandbox on. Do not use `--no-sandbox`.
+- The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
+- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 22 Linux-only server-script tests in `src/deploy/` skip on Windows.
+- The local stack, the proxy proof, and the other operational scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
+- Run the local stack, the browser, and the scripts as a non-root user. Chromium does not start as root with its sandbox enabled. Do not use `--no-sandbox`.
 
 ## Prepare Linux or WSL2 Ubuntu
 
@@ -44,11 +45,12 @@ Notes:
 Run the type check and the tests before each commit. Both must pass.
 
 ```bash
-bunx tsc --noEmit
-bun test
+bun run check
 ```
 
-`bunx tsc --noEmit` prints nothing. `bun test` ends with `0 fail`. The type check covers `src/` and `scripts/`. `bun test` runs the tests in `src/`.
+`bun run check` runs `bun run typecheck` (`tsc --noEmit`) followed by `bun test`. You can also run `bun run typecheck` or `bun test` on its own. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
+
+`package.json` also defines `stack:start` (`bash scripts/dev-stack.sh start`), `stack:stop` (`bash scripts/dev-stack.sh stop`), `bot` (`bun --no-env-file src/bot/main.ts`), and `gamelink` (`bun --no-env-file src/gamelink/main.ts`).
 
 ### Tests that launch Chromium
 
@@ -91,12 +93,12 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `src/testing/` | A fake gateway, a fixture page and the test preload. |
 | `scripts/` | The local stack, the proxy proof, the idle test, the measurement tool, the server bootstrap and the other server scripts. |
 | `seed/` | The 9 seed scripts that each guild gets at the start. |
-| `knowledge/` | Read-only game reference pages (`combat-and-food.md`, `skills-and-tools.md`, `locations-and-banks.md`, `runecrafting.md`, `dangerous-zones.md`, `quests-f2p.md`) that the AI can search. |
+| `knowledge/` | Read-only game reference pages (`agility-and-thieving.md`, `armour-and-weapon-levels.md`, `crafting-fletching-firemaking-herblore.md`, `dangerous-zones.md`, `fishing-and-cooking.md`, `hitpoints-and-prayer.md`, `magic-runes-and-jewellery.md`, `mining-and-smithing.md`, `quests-f2p.md`, `runecrafting.md`, `woodcutting-axes.md`). `src/agent/store.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. |
 | `docs/` | The guides and the design. |
-| `docs/assets/` | Original SVG illustrations and the repository social preview. |
+| `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-receipt.png`, `card-daily-recap.png`, `card-xp-chart.png`, `card-level-up.png`). |
 
 ## Configuration
 
@@ -149,9 +151,9 @@ The local stack is an rs-sdk game server on your machine: the engine, the bundle
 Run from the repository root, as your non-root user:
 
 ```bash
-bash scripts/dev-stack.sh                  # start (skips webclient bun install if node_modules exists)
+bun run stack:start                        # start (skips webclient bun install if node_modules exists)
 bash scripts/dev-stack.sh start --install  # start and run bun install in webclient
-bash scripts/dev-stack.sh stop             # stop all parts
+bun run stack:stop                         # stop all parts
 ```
 
 The script pre-checks that ports 8888 and 7780 are free, automatically cleans stale `measurements/raw/dev-stack.pids` if no recorded PID is alive, and starts the three rs-sdk parts in the background. Each part writes a log in `measurements/raw/`:

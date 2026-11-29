@@ -4,16 +4,28 @@ Thank you for your help. Before a large change, open an issue so that we can agr
 
 [docs/development.md](docs/development.md) has the tools, the local stack and the scripts.
 
-## Checks
+## Setup
 
-Run these before each commit. Both must pass.
+Clone with submodules so git fetches `vendor/rs-sdk`:
 
 ```bash
-bunx tsc --noEmit
-bun test
+git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
+```
+
+If you already cloned without submodules, run `git submodule update --init`.
+
+Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space indentation, and no trailing whitespace outside Markdown files.
+
+## Checks
+
+Run `bun run check` before each commit (shorthand for `bun run typecheck && bun test`, which runs `tsc --noEmit` and `bun test src`). Both must pass.
+
+```bash
+bun run check
 ```
 
 - If you change a shell script, also run `shellcheck scripts/*.sh`.
+- If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
 - A change in behaviour needs a test.
 - Test on the local stack. Do not test against the demo world or another game server that someone else runs.
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.

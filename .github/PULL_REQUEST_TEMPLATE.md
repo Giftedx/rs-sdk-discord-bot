@@ -1,12 +1,14 @@
 ## Summary
 
-<!-- Say what changed and why. Use the terms in docs/design.md. -->
+<!-- Say what changed and why. Use the terms in docs/design.md#2-terms. -->
+<!-- Fixes # (or Closes #) if this addresses an issue. -->
 
 ## Checks run
 
-- [ ] `bunx tsc --noEmit` passed
-- [ ] `bun test` passed (if `src/gamelink/game-tab.ts` changed, state that the full `bun test` ran locally)
+- [ ] `bun run check` (`tsc --noEmit` and `bun test`) passed (if `src/gamelink/game-tab.ts` changed, state that the full `bun test` ran locally)
 - [ ] `shellcheck scripts/*.sh` passed (if any shell script changed)
+- [ ] `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` passed (if `scripts/backup-pull.ps1` changed)
+- [ ] `systemd-analyze verify` passed (if any file under `deploy/systemd/` changed)
 - [ ] Added or updated tests for any change in behaviour
 
 ## Rules
@@ -16,4 +18,4 @@
 - [ ] No `--no-sandbox` or `--disable-setuid-sandbox` flag
 - [ ] No game art, sprites, screenshots, recordings, or game fonts
 - [ ] No personal server address, host name, account name, or local path
-- [ ] Updated affected documentation (`docs/security.md`, `docs/development.md`, `docs/running-the-bot.md`)
+- [ ] Updated affected documentation under `docs/` (`design.md`, `development.md`, `deploy-server.md`, `running-the-bot.md`, `security.md`, `roadmap.md`, `measurements.md`)

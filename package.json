@@ -3,6 +3,19 @@
   "description": "A Discord bot that lets a channel play one shared rs-sdk game account together, in plain words, through an AI agent.",
   "license": "MIT",
   "private": true,
+  "keywords": [
+    "discord-bot",
+    "osrs",
+    "runescape",
+    "rs-sdk",
+    "ai-agent",
+    "bun",
+    "typescript",
+    "puppeteer"
+  ],
+  "engines": {
+    "bun": ">=1.4.5"
+  },
   "homepage": "https://github.com/Giftedx/rs-sdk-discord-bot#readme",
   "repository": {
     "type": "git",

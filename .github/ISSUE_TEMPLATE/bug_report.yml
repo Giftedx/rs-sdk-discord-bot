@@ -31,11 +31,30 @@ body:
       description: What you expected to happen and what happened instead.
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run mode
+      description: Which setup or mode produced the bug?
+      options:
+        - split-mode
+        - single-process
+        - local-stack
+        - tests
+    validations:
+      required: false
+  - type: input
+    id: versions
+    attributes:
+      label: Bun version and commit SHA
+      description: Output of `bun --version` and the commit SHA, if known.
+    validations:
+      required: false
   - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: OS or WSL2 distro, Bun version, split mode or single process, and local stack or own server.
+      description: OS or WSL2 distro and local stack or own server.
     validations:
       required: true
   - type: textarea

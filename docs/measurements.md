@@ -24,7 +24,7 @@ The fit rule of this project uses scenario `all`. An account fits if `MemAvailab
 | Software | Bun 1.3.14, Chrome for Testing 148.0.7778.97 with its sandbox on, rs-sdk at commit `3506b20` |
 | Game server | The rs-sdk demo world (`rs-sdk.maxbittker.com`), one account |
 
-`scripts/server-bootstrap.sh` prepared the machine, as [deploy-server.md](deploy-server.md) describes.
+`scripts/server-bootstrap.sh` prepared the machine, as [deploy-server.md](deploy-server.md) describes. These numbers come from an earlier Bun 1.3.14 and Chrome 148.0.7778.97 run. `package.json` and `scripts/server-bootstrap.sh` now pin Bun 1.4.5 and Chrome 158.0.8127.88.
 
 ## Method
 
@@ -38,7 +38,7 @@ In every mode and every scenario, the tool calls `keepAlive()` every 60 s. That 
 |---|---|
 | `tab` | The game tab. |
 | `tab+frames` | The game tab, and one `view` frame every 5 s. |
-| `tab+frames+card` | The same, and a second tab that draws a small canvas every 60 s. It stands in for the planned card tab. |
+| `tab+frames+card` | The game tab, one `view` frame every 5 s, and a second tab that draws a small canvas every 60 s. It stood in for the card tab before `src/gamelink/card-tab.ts` was built. |
 | `box` | The box stand-in: a Bun process that loads the rs-sdk SDK with pathfinding and connects through the proxy. |
 | `all` | The proxy host, the browser and the box stand-in together. |
 
