@@ -5,7 +5,7 @@
 // tokens of each turn: the second turn must read the cache (about $0.08 in all).
 // Usage: ( set -a; . secrets/bot.env; set +a; bun scripts/ai-check.ts )
 import Anthropic from '@anthropic-ai/sdk';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInstruction } from '../src/agent/loop';
@@ -19,23 +19,29 @@ const tools: string[] = [];
 const full = process.env.AI_CHECK_FULL === '1';
 const cache: { read: number; write: number; input: number }[] = [];
 
-const result = await runInstruction({
-  model,
-  effort: 'low',
-  callModel: (params, signal) => client.beta.messages.create(
-    { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params, { signal })
-    .then(r => { cache.push({ read: r.usage.cache_read_input_tokens ?? 0, write: r.usage.cache_creation_input_tokens ?? 0, input: r.usage.input_tokens }); return r; }),
-  runJob: async code => { tools.push('run_code'); return { exitCode: 0, output: `fake job ran ${code.length} characters\n── Result ──\nok`, timedOut: false, aborted: false, durationMs: 10 }; },
-  store: createStore(dir),
-  knowledge: [],
-  apiReference: full ? readFileSync(join(import.meta.dir, '..', 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8') : '(not sent in this check)',
-  gameState: () => { tools.push('game_state'); return 'Position (3222, 3218) Lumbridge. HP 10/10. Inventory: bronze axe.'; },
-  frame: async () => null,
-  spend: createSpendTracker(join(dir, 'spend.json'), 1),
-  maxTurns: 4,
-  maxInstructionUsd: 0.5,
-  onProgress: line => console.error(`progress: ${line}`),
-}, 'This is a test. Call game_state once, then call finish with the HP that you read.', 'ai-check', new AbortController().signal);
+let exitCode = 1;
+try {
+  const result = await runInstruction({
+    model,
+    effort: 'low',
+    callModel: (params, signal) => client.beta.messages.create(
+      { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params, { signal })
+      .then(r => { cache.push({ read: r.usage.cache_read_input_tokens ?? 0, write: r.usage.cache_creation_input_tokens ?? 0, input: r.usage.input_tokens }); return r; }),
+    runJob: async code => { tools.push('run_code'); return { exitCode: 0, output: `fake job ran ${code.length} characters\n── Result ──\nok`, timedOut: false, aborted: false, durationMs: 10 }; },
+    store: createStore(dir),
+    knowledge: [],
+    apiReference: full ? readFileSync(join(import.meta.dir, '..', 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8') : '(not sent in this check)',
+    gameState: () => { tools.push('game_state'); return 'Position (3222, 3218) Lumbridge. HP 10/10. Inventory: bronze axe.'; },
+    frame: async () => null,
+    spend: createSpendTracker(join(dir, 'spend.json'), 1),
+    maxTurns: 4,
+    maxInstructionUsd: 0.5,
+    onProgress: line => console.error(`progress: ${line}`),
+  }, 'This is a test. Call game_state once, then call finish with the HP that you read.', 'ai-check', new AbortController().signal);
 
-console.log(JSON.stringify({ model, stopReason: result.stopReason, turns: result.turns, usd: Number(result.usd.toFixed(4)), tools, cache, summary: result.summary }));
-process.exit(result.stopReason === 'finished' && tools.includes('game_state') ? 0 : 1);
+  console.log(JSON.stringify({ model, stopReason: result.stopReason, turns: result.turns, usd: Number(result.usd.toFixed(4)), tools, cache, summary: result.summary }));
+  exitCode = result.stopReason === 'finished' && tools.includes('game_state') ? 0 : 1;
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(exitCode);

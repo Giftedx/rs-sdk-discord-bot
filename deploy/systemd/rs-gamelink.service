@@ -3,8 +3,7 @@
 # install it. It holds the game passwords and Chromium. It never gets the Discord token or the API key.
 # It loads:
 #   /etc/rs-gamelink/account.env   RS_ACCOUNT, RS_PASSWORD (or the passwordEnv variables of GUILDS_FILE)
-#   /opt/rs-discord-bot/server.env RS_CHROME_PATH
-#   /etc/rs-gamelink/gamelink.env  optional: RS_SERVER_HOST, RS_ALLOW_DEMO, GUILDS_FILE, PROXY_PORT, ...
+#   /etc/rs-gamelink/gamelink.env  RS_CHROME_PATH; optional: RS_SERVER_HOST, RS_ALLOW_DEMO, GUILDS_FILE, PROXY_PORT, ...
 # The token of the local interface is in /etc/rs-gamelink/token (GAMELINK_TOKEN_FILE).
 [Unit]
 Description=rs-sdk gamelink (game tabs and proxy of the Discord bot)
@@ -30,7 +29,7 @@ UMask=0007
 WorkingDirectory=/opt/rs-discord-bot
 Environment=GAMELINK_SOCKET=/run/rs-gamelink/gamelink.sock
 Environment=GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token
-ExecStart=/bin/bash -c 'set -a; . /etc/rs-gamelink/account.env; if [ -r /opt/rs-discord-bot/server.env ]; then . /opt/rs-discord-bot/server.env; fi; if [ -r /etc/rs-gamelink/gamelink.env ]; then . /etc/rs-gamelink/gamelink.env; fi; set +a; exec /usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts'
+ExecStart=/bin/bash -c 'set -ea; . /etc/rs-gamelink/account.env; if [ -r /etc/rs-gamelink/gamelink.env ]; then . /etc/rs-gamelink/gamelink.env; fi; set +ea; exec /usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts'
 Restart=on-failure
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30

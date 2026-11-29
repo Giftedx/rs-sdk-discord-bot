@@ -12,7 +12,9 @@ let rounds = 0;
 if (!sdk.findInventoryItem(/small fishing net/i)) return "no small fishing net in the inventory: buy one (5 gp) at Gerrant's Fishy Business in Port Sarim (3014, 3224)";
 if (sdk.getInventory().length >= 28 && count(/^raw /i) === 0) return 'inventory is full: run bank-deposit-all first';
 while (Date.now() < deadline && rounds < MAX_ROUNDS) {
-  await bot.walkTo(SPOT.x, SPOT.z);
+  if (!sdk.getState()?.player) break;
+  const wSpot = await bot.walkTo(SPOT.x, SPOT.z);
+  if (!wSpot.success) { console.log(`walk spot: ${wSpot.message}`); break; }
   let idle = 0;
   while (Date.now() < deadline && sdk.getInventory().length < 28 && idle < 5) {
     const spot = sdk.getState()?.nearbyNpcs
@@ -29,7 +31,8 @@ while (Date.now() < deadline && rounds < MAX_ROUNDS) {
   }
   if (count(/^raw /i) === 0) break;
 
-  await bot.walkTo(FIRE.x, FIRE.z);
+  const wFire = await bot.walkTo(FIRE.x, FIRE.z);
+  if (!wFire.success) { console.log(`walk fire: ${wFire.message}`); break; }
   let tries = 0;
   while (Date.now() < deadline && count(/^raw /i) > 0 && tries++ < 40) {
     const source = sdk.findNearbyLoc(/^(range|fireplace|fire|cooking pot)$/i);

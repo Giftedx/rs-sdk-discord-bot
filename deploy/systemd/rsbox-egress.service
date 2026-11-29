@@ -12,7 +12,7 @@
 [Unit]
 Description=Egress rules of the box users of the bot
 Wants=network-pre.target
-Before=network-pre.target rs-discord-bot.service
+Before=network-pre.target rs-discord-bot.service rs-discord-bot-single.service
 DefaultDependencies=no
 After=local-fs.target ufw.service
 

@@ -89,6 +89,41 @@ apply_ufw() {
   ufw --force enable >/dev/null
 }
 
+# Ensure the OUTPUT -> chain jump for a user sits above non-egress OUTPUT rules (e.g. ufw).
+# $1 = iptables or ip6tables, $2 = chain name, $3 = user name
+ensure_top_jump() {
+  local ipt="$1" chain="$2" user="$3" uid rules line first_bad=no
+  if ! "$ipt" -w -C OUTPUT -m owner --uid-owner "$user" -j "$chain" 2>/dev/null; then
+    "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
+    say "$ipt: add jump OUTPUT -> $chain for user $user"
+    return 0
+  fi
+  uid="$(id -u "$user" 2>/dev/null || true)"
+  rules="$("$ipt" -w -S OUTPUT 2>/dev/null || true)"
+  while IFS= read -r line; do
+    case "$line" in
+      "-A OUTPUT "*) ;;
+      *) continue ;;
+    esac
+    case "$line" in
+      *" -j $chain")
+        if [ -z "$uid" ] || [[ "$line" == *"--uid-owner $uid "* ]] || [[ "$line" == *"--uid-owner $user "* ]]; then
+          if [ "$first_bad" = yes ]; then
+            while "$ipt" -w -C OUTPUT -m owner --uid-owner "$user" -j "$chain" 2>/dev/null; do
+              "$ipt" -w -D OUTPUT -m owner --uid-owner "$user" -j "$chain"
+            done
+            "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
+            say "$ipt: moved jump OUTPUT -> $chain above earlier rules for user $user"
+          fi
+          return 0
+        fi
+        ;;
+      *" -j RSBOX-EGRESS"|*" -j RSBOX-EGRESS6"|*" -j RSGAME-EGRESS"|*" -j RSGAME-EGRESS6") ;;
+      *) first_bad=yes ;;
+    esac
+  done <<<"$rules"
+}
+
 # $1 = iptables or ip6tables, $2 = chain name
 reset_chain() {
   local ipt="$1" chain="$2"
@@ -100,10 +135,7 @@ reset_chain() {
   fi
   local u
   for u in $BOX_USERS; do
-    if ! "$ipt" -w -C OUTPUT -m owner --uid-owner "$u" -j "$chain" 2>/dev/null; then
-      "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$u" -j "$chain"
-      say "$ipt: add jump OUTPUT -> $chain for user $u"
-    fi
+    ensure_top_jump "$ipt" "$chain" "$u"
   done
 }
 
@@ -228,11 +260,7 @@ game_rules() {
 
 # $1 = iptables or ip6tables, $2 = chain
 add_game_jump() {
-  local ipt="$1" chain="$2"
-  if ! "$ipt" -w -C OUTPUT -m owner --uid-owner "$GAME_USER" -j "$chain" 2>/dev/null; then
-    "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$GAME_USER" -j "$chain"
-    say "$ipt: add jump OUTPUT -> $chain for user $GAME_USER"
-  fi
+  ensure_top_jump "$1" "$2" "$GAME_USER"
 }
 
 # $1 = egress or refresh

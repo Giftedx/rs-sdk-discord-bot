@@ -14,9 +14,23 @@ Type=oneshot
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 ExecStart=/opt/rs-discord-bot/scripts/server-revision-check.sh
-ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ -e "$$f" ]; then rm -f "$$f"; systemctl try-restart rs-gamelink.service; fi'
+ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ -f "$$f" ] && [ ! -L "$$f" ]; then rm -f "$$f"; systemctl try-restart rs-gamelink.service; fi'
 NoNewPrivileges=yes
+CapabilityBoundingSet=
 PrivateTmp=yes
-ProtectSystem=full
+PrivateDevices=yes
+ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/opt/rs-discord-bot/data
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
