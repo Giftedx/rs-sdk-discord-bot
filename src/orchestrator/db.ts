@@ -2,6 +2,10 @@
 // the events, the state snapshots and the timers that the AI sets.
 import { chmodSync } from 'node:fs';
 import { Database } from 'bun:sqlite';
+import type { EventKind, WakeKind } from '../shared/runtime';
+
+export type DbEventType = EventKind | 'low_hp' | 'inventory_full' | 'watchdog' | 'wake_skipped' | 'boot';
+export type { EventKind, WakeKind };
 
 /** Restricts SQLite database, WAL, and SHM files to owner read/write (0o600) on POSIX platforms. */
 export function chmodDbFiles(
@@ -27,7 +31,7 @@ export interface InstructionRow {
   user: string;
   userId: string | null;
   text: string;
-  wake: string;
+  wake: WakeKind;
   status: InstructionStatus;
   createdAt: number;
   startedAt: number | null;
@@ -51,7 +55,7 @@ export interface SpendRow {
 export interface EventRow {
   id: number;
   guild: string | null;
-  type: string;
+  type: DbEventType;
   text: string;
   data: unknown;
   time: number;
@@ -184,7 +188,7 @@ const MIGRATIONS: string[] = [
 ];
 
 const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 ELSE 1 END";
-const wakePriority = (wake: string): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : 1);
+const wakePriority = (wake: WakeKind): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : 1);
 
 const MAX_RESTARTS = 3;
 
@@ -198,7 +202,7 @@ const toInstruction = (r: Raw): InstructionRow => ({
   user: r.user as string,
   userId: (r.user_id as string | null) ?? null,
   text: r.text as string,
-  wake: r.wake as string,
+  wake: r.wake as WakeKind,
   status: r.status as InstructionStatus,
   createdAt: r.created_at as number,
   startedAt: (r.started_at as number | null) ?? null,
@@ -210,7 +214,7 @@ const toInstruction = (r: Raw): InstructionRow => ({
 const toEvent = (r: Raw): EventRow => ({
   id: r.id as number,
   guild: (r.guild as string | null) ?? null,
-  type: r.type as string,
+  type: r.type as DbEventType,
   text: r.text as string,
   data: parseJson(r.data),
   time: r.time as number,
@@ -259,7 +263,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
 
     // Queue.
-    enqueueInstruction(guild: string, user: string, text: string, wake = 'instruction', opts?: { priority?: boolean; userId?: string | null }): number {
+    enqueueInstruction(guild: string, user: string, text: string, wake: WakeKind = 'instruction', opts?: { priority?: boolean; userId?: string | null }): number {
       const userId = opts?.userId ?? null;
       if (opts?.priority) {
         return db.transaction(() => {
@@ -304,16 +308,16 @@ export function openDb(path: string, now: () => number = Date.now) {
     /** Stores a new order of waiting rows, keeping wake priority tiers ahead of votable instructions. */
     setWaitingOrder(guild: string, ids: number[]): void {
       db.transaction(() => {
-        const rows = ids.map(id => db.query('SELECT id, COALESCE(rank, id) AS k, wake FROM instructions WHERE id = ? AND guild = ? AND status = \'waiting\'').get(id, guild) as { id: number; k: number; wake: string } | null);
+        const rows = ids.map(id => db.query('SELECT id, COALESCE(rank, id) AS k, wake FROM instructions WHERE id = ? AND guild = ? AND status = \'waiting\'').get(id, guild) as { id: number; k: number; wake: WakeKind } | null);
         if (rows.some(r => r === null)) return;
-        const present = rows as { id: number; k: number; wake: string }[];
+        const present = rows as { id: number; k: number; wake: WakeKind }[];
         const sorted = present.map(r => r.k).sort((a, b) => a - b);
         const ordered = [...present].sort((a, b) => wakePriority(a.wake) - wakePriority(b.wake));
         ordered.forEach((r, i) => db.query('UPDATE instructions SET rank = ? WHERE id = ?').run(sorted[i]!, r.id));
       })();
     },
     /** The created_at of the newest instruction of this wake kind, or null. For the daily review wake. */
-    lastWakeAt(guild: string, wake: string): number | null {
+    lastWakeAt(guild: string, wake: WakeKind): number | null {
       const r = db.query('SELECT MAX(created_at) AS t FROM instructions WHERE guild = ? AND wake = ?').get(guild, wake) as { t: number | null };
       return r.t ?? null;
     },
@@ -429,7 +433,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
 
     // Events.
-    addEvent(guild: string | null, type: string, text: string, data?: unknown): number {
+    addEvent(guild: string | null, type: DbEventType, text: string, data?: unknown): number {
       const r = db.query('INSERT INTO events (guild, type, text, data, time) VALUES (?, ?, ?, ?, ?) RETURNING id')
         .get(guild, type, text, data === undefined ? null : JSON.stringify(data), now()) as { id: number };
       return r.id;
@@ -440,7 +444,7 @@ export function openDb(path: string, now: () => number = Date.now) {
         : db.query('SELECT * FROM events WHERE guild = ? ORDER BY id DESC LIMIT ?').all(guild, limit)) as Raw[];
       return rows.map(toEvent);
     },
-    lastVisibleEvent(guild: string, excludeTypes: readonly string[] = []): EventRow | null {
+    lastVisibleEvent(guild: string, excludeTypes: readonly DbEventType[] = []): EventRow | null {
       // Literal NOT IN matches the partial index predicate in SQLite's planner; bound params cannot.
       const r = (isDefaultVisibleExclude(excludeTypes)
         ? db.query("SELECT * FROM events WHERE guild = ? AND type NOT IN ('item_gain', 'wake_skipped') ORDER BY id DESC LIMIT 1").get(guild)
@@ -476,9 +480,9 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     // For the daily recap after a restart. Item gains are the most rows, so every other kind comes
     // first, each part newest first: a limit never drops a level-up or a death for an item gain.
-    eventsSince(guild: string | null, since: number, limit = 10_000): { time: number; type: string; data: unknown }[] {
+    eventsSince(guild: string | null, since: number, limit = 10_000): { time: number; type: DbEventType; data: unknown }[] {
       const rows = db.query('SELECT time, type, data FROM events WHERE guild IS ? AND time >= ? ORDER BY type = \'item_gain\', id DESC LIMIT ?').all(guild, since, limit) as Raw[];
-      return rows.map(r => ({ time: r.time as number, type: r.type as string, data: parseJson(r.data) }));
+      return rows.map(r => ({ time: r.time as number, type: r.type as DbEventType, data: parseJson(r.data) }));
     },
     pruneSnapshots(before: number): number {
       return db.query('DELETE FROM snapshots WHERE time < ?').run(before).changes;
@@ -533,7 +537,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     fireTimer(timerId: number, guild: string, user: string, text: string): number | null {
       return db.transaction(() => {
-        if (db.query('DELETE FROM timers WHERE id = ?').run(timerId).changes !== 1) return null;
+        if (db.query('DELETE FROM timers WHERE id = ? AND guild = ?').run(timerId, guild).changes !== 1) return null;
         const r = db.query('INSERT INTO instructions (guild, user, text, wake, status, created_at) VALUES (?, ?, ?, \'timer\', \'waiting\', ?) RETURNING id')
           .get(guild, user, text, now()) as { id: number };
         return r.id;
@@ -549,12 +553,12 @@ function userVersion(db: Database): number {
 }
 
 function migrate(db: Database): void {
-  const from = userVersion(db);
-  if (from > MIGRATIONS.length) throw new Error(`The database schema version ${from} is newer than this program (${MIGRATIONS.length}).`);
-  for (let v = from; v < MIGRATIONS.length; v++) {
-    db.transaction(() => {
+  db.transaction(() => {
+    const from = userVersion(db);
+    if (from > MIGRATIONS.length) throw new Error(`The database schema version ${from} is newer than this program (${MIGRATIONS.length}).`);
+    for (let v = from; v < MIGRATIONS.length; v++) {
       db.exec(MIGRATIONS[v]!);
       db.exec(`PRAGMA user_version = ${v + 1}`);
-    })();
-  }
+    }
+  }).immediate();
 }

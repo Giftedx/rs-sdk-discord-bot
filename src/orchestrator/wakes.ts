@@ -2,14 +2,11 @@
 // with the newest compact state, the queue facts and the clock, and carries out the actions.
 // A job end needs no rule here: the agent loop already waits for the job.
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
-import type { WakeKind } from '../agent/loop';
 import { compactState, detectDeath, type CompactState } from '../events/compact';
+import { WAKE_KINDS, type EventKind, type WakeKind } from '../shared/runtime';
 
 export { compactState, type CompactState };
-export type { WakeKind };
-
-/** Every wake kind, for a check of the wake column of the queue. */
-export const WAKE_KINDS: readonly WakeKind[] = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'];
+export { WAKE_KINDS, type EventKind, type WakeKind };
 /** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
 export const REVIEW_TEXT = 'Daily review. Read your notes and your diary. Tidy the notes: merge repeats, remove what is wrong or old, keep places, working scripts and goals. Do not run jobs or any game action. Add one diary line, then finish.';
 
@@ -119,14 +116,15 @@ export interface WakeInput {
   wrappingUp?: boolean;
 }
 
-export type TriggerKind = 'low_hp' | 'death' | 'inventory_full';
+export type TriggerKind = Extract<EventKind, 'death'> | 'low_hp' | 'inventory_full';
+export type WakeEventKind = TriggerKind | 'watchdog' | 'wake_skipped';
 
 export const FULL_INVENTORY_TEXT = 'The inventory is full (28 of 28 slots) and no job runs. Bank, drop or use items, then go on with the current goal.';
 
 export type WakeAction =
   | { type: 'wake'; kind: Extract<WakeKind, 'timer' | 'trigger' | 'review'>; user: string; text: string; timerId?: number; trigger?: TriggerKind }
   | { type: 'abort_job'; reason: string }
-  | { type: 'event'; event: string; text: string };
+  | { type: 'event'; event: WakeEventKind; text: string };
 
 interface GuildState {
   prev: CompactState | null;
@@ -149,7 +147,7 @@ interface GuildState {
   lastReviewAt: number | null;
 }
 
-export function createWakeScheduler(options: WakeOptions = {}) {
+export function createWakeCoordinator(options: WakeOptions = {}) {
   const o = { ...DEFAULTS, ...options };
   const guilds = new Map<string, GuildState>();
 
@@ -249,33 +247,27 @@ export function createWakeScheduler(options: WakeOptions = {}) {
         const npKey = state ? nonPosKey(state) : null;
         const jobChanged = !g.jobWasRunning
           || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
-        if (jobChanged) {
+        if (jobChanged || (state && npKey !== null && npKey !== g.nonPosProgress)) {
           g.nonPosProgress = npKey;
           g.posRing = state ? [{ x: state.x, z: state.z }] : [];
           g.progressAt = now;
-        } else if (state && npKey !== null) {
-          if (npKey !== g.nonPosProgress) {
-            g.nonPosProgress = npKey;
-            g.posRing = [{ x: state.x, z: state.z }];
-            g.progressAt = now;
-          } else {
+        } else {
+          let movedOut = false;
+          if (state && npKey !== null) {
             g.posRing.push({ x: state.x, z: state.z });
             if (g.posRing.length > MAX_POS_RING) g.posRing.shift();
             if (posBoxSpan(g.posRing) > PACING_BOX_TILES) {
               g.posRing = [{ x: state.x, z: state.z }];
               g.progressAt = now;
-            } else if (now - g.progressAt >= o.watchdogMs) {
-              const mins = Math.round(o.watchdogMs / 60_000);
-              actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
-              actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
-              g.progressAt = now;
+              movedOut = true;
             }
           }
-        } else if (now - g.progressAt >= o.watchdogMs) {
-          const mins = Math.round(o.watchdogMs / 60_000);
-          actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
-          actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
-          g.progressAt = now;
+          if (!movedOut && now - g.progressAt >= o.watchdogMs) {
+            const mins = Math.round(o.watchdogMs / 60_000);
+            actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
+            actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
+            g.progressAt = now;
+          }
         }
       }
       g.jobWasRunning = input.jobRunning;
@@ -397,4 +389,9 @@ export function createWakeScheduler(options: WakeOptions = {}) {
   };
 }
 
-export type WakeScheduler = ReturnType<typeof createWakeScheduler>;
+export type WakeCoordinator = ReturnType<typeof createWakeCoordinator>;
+
+/** @deprecated Use `createWakeCoordinator` instead. */
+export const createWakeScheduler = createWakeCoordinator;
+/** @deprecated Use `WakeCoordinator` instead. */
+export type WakeScheduler = WakeCoordinator;

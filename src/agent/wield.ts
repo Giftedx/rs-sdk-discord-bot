@@ -8,33 +8,56 @@ import { join } from 'node:path';
 /** The wield rule of each wiki item page, by page source ("wiki/items/rune-axe.md"). */
 export type WieldRules = Record<string, string>;
 
+export type WieldSkill = 'Attack' | 'Defence' | 'Strength' | 'Ranged' | 'Magic';
+
+export interface WieldRequirement {
+  levels: Partial<Record<WieldSkill, number>>;
+  quest?: string;
+  text: string;
+}
+
 const QUEST: Record<string, string> = {
   dragon_slayer: 'Dragon Slayer', heroes: "Heroes' Quest", legends: "Legends' Quest",
   zanaris: 'Lost City', regicide: 'Regicide', viking: 'The Fremennik Trials',
 };
 
-/** The rule text of one levelrequire_* call, or null for a label that this code does not know. */
-export function wieldRule(label: string, args: string[]): string | null {
+function formatWieldText(levels: Partial<Record<WieldSkill, number>>, quest?: string): string {
+  const levelText = Object.entries(levels).map(([skill, lvl]) => `${skill} ${lvl}`).join(' and ');
+  return quest ? `${levelText}, and the quest ${quest} complete` : levelText;
+}
+
+function withQuest(req: WieldRequirement, quest: string): WieldRequirement {
+  return req.quest ? req : { levels: req.levels, quest, text: formatWieldText(req.levels, quest) };
+}
+
+/** Parses one levelrequire_* call into a structured WieldRequirement, or null if unknown. */
+export function wieldRequirement(label: string, args: string[]): WieldRequirement | null {
   const a = args.filter(x => x !== 'last_slot' && x !== '$slot');
-  let quest = '';
+  let quest: string | undefined;
   let base = label.replace(/^levelrequire_/, '');
   const q = /^(dragon_slayer|heroes|legends|zanaris|regicide|viking)_quest_(.+)$/.exec(base);
   if (q) { quest = QUEST[q[1]!]!; base = q[2]!; }
-  let levels: string;
+  const lvl = (raw: string | undefined): number => Number(raw);
+  let levels: Partial<Record<WieldSkill, number>>;
   switch (base) {
-    case 'attack': case 'attack_caps': levels = `Attack ${a[0]}`; break;
-    case 'defence': case 'defence_caps': case 'helm': levels = `Defence ${a[0]}`; break;
-    case 'ranged': case 'ranged_lower': levels = `Ranged ${a[0]}`; break;
-    case 'magic': levels = `Magic ${a[0]}`; break;
-    case 'magic_and_attack': levels = `Magic ${a[0]} and Attack ${a[1]}`; break;
-    case 'magic_and_defence': levels = `Magic ${a[0]} and Defence ${a[1]}`; break;
-    case 'ranged_and_defence': levels = `Ranged ${a[0]} and Defence ${a[1]}`; break;
-    case 'attack_and_strength': case 'attack_strength': levels = `Attack ${a[0]} and Strength ${a[1]}`; break;
-    case 'defence_and_strength': levels = `Defence ${a[0]} and Strength ${a[0]}`; break;
-    case 'iban_staff': levels = 'Magic 50 and Attack 50'; break;
+    case 'attack': case 'attack_caps': levels = { Attack: lvl(a[0]) }; break;
+    case 'defence': case 'defence_caps': case 'helm': levels = { Defence: lvl(a[0]) }; break;
+    case 'ranged': case 'ranged_lower': levels = { Ranged: lvl(a[0]) }; break;
+    case 'magic': levels = { Magic: lvl(a[0]) }; break;
+    case 'magic_and_attack': levels = { Magic: lvl(a[0]), Attack: lvl(a[1]) }; break;
+    case 'magic_and_defence': levels = { Magic: lvl(a[0]), Defence: lvl(a[1]) }; break;
+    case 'ranged_and_defence': levels = { Ranged: lvl(a[0]), Defence: lvl(a[1]) }; break;
+    case 'attack_and_strength': case 'attack_strength': levels = { Attack: lvl(a[0]), Strength: lvl(a[1]) }; break;
+    case 'defence_and_strength': levels = { Defence: lvl(a[0]), Strength: lvl(a[0]) }; break;
+    case 'iban_staff': levels = { Magic: 50, Attack: 50 }; break;
     default: return null;
   }
-  return quest ? `${levels}, and the quest ${quest} complete` : levels;
+  return { levels, ...(quest ? { quest } : {}), text: formatWieldText(levels, quest) };
+}
+
+/** The rule text of one levelrequire_* call, or null for a label that this code does not know. */
+export function wieldRule(label: string, args: string[]): string | null {
+  return wieldRequirement(label, args)?.text ?? null;
 }
 
 const slugify = (n: string) => n.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -54,13 +77,13 @@ export function walk(dir: string, ext: string, out: string[] = []): string[] {
  * Reads the wield checks from the server scripts of an rs-sdk checkout. The key is the wiki page
  * of the item, named as the wiki generator names it (the slug of the item name).
  */
-export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: string[]; bySym: Map<string, string>; objs: Map<string, ObjConfig> } {
+export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: string[]; bySym: Map<string, WieldRequirement>; objs: Map<string, ObjConfig> } {
   const scripts = join(sdkDir, 'server', 'content', 'scripts');
   const objs = readObjs(scripts);
   const names = new Map([...objs].filter(([, o]) => o.name).map(([s, o]) => [s, o.name!]));
   const rules: WieldRules = {};
   const unknown: string[] = [];
-  const bySym = new Map<string, string>();
+  const bySym = new Map<string, WieldRequirement>();
   const byPage = new Map<string, { sym: string; rule: string }[]>();
   for (const f of walk(join(scripts, 'levelrequire'), '.rs2')) {
     const lines = readFileSync(f, 'utf8').split(/\r?\n/);
@@ -75,13 +98,13 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
       const call = /@(levelrequire_[a-z_]+)\(([^)]*)\)/.exec(text);
       // The tutorial items (bronze axe, dagger, pickaxe) have no level check.
       if (!call) { if (!/@tutorial_island_equip/.test(text)) unknown.push(sym); return; }
-      let rule = wieldRule(call[1]!, call[2]!.split(',').map(s => s.trim()));
-      if (rule === null) { unknown.push(`${sym}: ${call[1]}`); return; }
+      let req = wieldRequirement(call[1]!, call[2]!.split(',').map(s => s.trim()));
+      if (req === null) { unknown.push(`${sym}: ${call[1]}`); return; }
       const viking = /%viking\s*<\s*\^viking_complete/.test(text);
-      if (viking && !rule.includes('quest')) rule += `, and the quest ${QUEST.viking} complete`;
-      bySym.set(sym, rule);
+      if (viking) req = withQuest(req, QUEST.viking!);
+      bySym.set(sym, req);
       const page = `wiki/items/${slugify(names.get(sym) || sym.replace(/_/g, ' '))}.md`;
-      (byPage.get(page) ?? byPage.set(page, []).get(page)!).push({ sym, rule });
+      (byPage.get(page) ?? byPage.set(page, []).get(page)!).push({ sym, rule: req.text });
     });
   }
   // Objects with one name share a page: the four colours of "Dragonhide body" are one page.
@@ -113,6 +136,36 @@ export function readObjs(scriptsDir: string): Map<string, ObjConfig> {
   return objs;
 }
 
+export const objParamNum = (o: ObjConfig, k: string): number => Number(o.params[k] ?? 0) || 0;
+export const isIgnoredObj = (sym: string, o: ObjConfig): boolean =>
+  /[\\/](macro events|_test)[\\/]/.test(o.file) || sym === 'poisoned_dagger_p';
+
+export const METAL = /^(bronze|iron|steel|black|mithril|adamant|adamnt|adam|rune|dragon)\s+(.+)$/i;
+export const METALS = ['bronze', 'iron', 'steel', 'black', 'mithril', 'adamant', 'rune', 'dragon'] as const;
+
+export function parseMetal(name: string): string | null {
+  const m = METAL.exec(name);
+  if (!m) return null;
+  return /^adam/i.test(m[1]!) ? 'adamant' : m[1]!.toLowerCase();
+}
+
+/** Groups consecutive level tiers that share identical rendered recommendation text. */
+export function mergeTierRows(
+  tiers: readonly number[],
+  render: (tier: number) => string | null,
+): { from: number; to: number | null; text: string }[] {
+  const rows: { from: number; to: number | null; text: string }[] = [];
+  tiers.forEach((t, i) => {
+    const text = render(t);
+    if (text === null) return;
+    const to = i + 1 < tiers.length ? tiers[i + 1]! - 1 : null;
+    const last = rows[rows.length - 1];
+    if (last && last.text === text) last.to = to;
+    else rows.push({ from: t, to, text });
+  });
+  return rows;
+}
+
 const MELEE = new Set(['weapon_stab', 'weapon_slash', 'weapon_spear', 'weapon_blunt', 'weapon_axe', 'weapon_spiked',
   'weapon_polearm', 'weapon_2h_sword', 'weapon_claws', 'weapon_pickaxe', 'weapon_scythe']);
 const STYLES = [
@@ -142,8 +195,6 @@ export function fitPage(p: { source: string; text: string }): { source: string; 
   }));
 }
 
-export const METAL = /^(bronze|iron|steel|black|mithril|adamant|adamnt|adam|rune|dragon)\s+(.+)$/i;
-const METALS = ['bronze', 'iron', 'steel', 'black', 'mithril', 'adamant', 'rune', 'dragon'];
 const POISON = /\s*\((p|kp|p\+|p\+\+)\)$/i;
 const RANGED = new Set(['weapon_thrown', 'weapon_javelin', 'weapon_bow', 'weapon_crossbow']);
 const plural = (kind: string) => kind.endsWith('knife') ? `${kind.slice(0, -5)}knives` : /(s|staff)$/.test(kind) ? (kind.endsWith('staff') ? `${kind}s` : kind) : `${kind}s`;
@@ -153,13 +204,12 @@ const plural = (kind: string) => kind.endsWith('knife') ? `${kind.slice(0, -5)}k
  * bonuses, one page per metal ("Adamant melee weapons") and one page per type ("Swords"). A
  * poisoned copy, such as "Adamant dagger(p)", is the same weapon and is not listed again.
  */
-export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: Map<string, string>): { source: string; text: string }[] {
-  const num = (o: ObjConfig, k: string) => Number(o.params[k] ?? 0) || 0;
+export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: ReadonlyMap<string, WieldRequirement>): { source: string; text: string }[] {
   type RawW = { sym: string; o: ObjConfig; base: string; ammo: boolean; weapon: boolean };
   const raw: RawW[] = [];
   const counts = new Map<string, number>();
   for (const [sym, o] of objs) {
-    if (!o.name || /[\\/](macro events|_test)[\\/]/.test(o.file) || sym === 'poisoned_dagger_p') continue;
+    if (!o.name || isIgnoredObj(sym, o)) continue;
     if (POISON.test(o.name)) continue;
     const weapon = o.wearpos === 'righthand' && (o.category ?? '').startsWith('weapon_');
     const ammo = o.wearpos === 'quiver' && /arrow|bolt/i.test(o.name);
@@ -174,18 +224,18 @@ export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: Map<stri
   for (const { sym, o, base, ammo, weapon } of raw) {
     const label = (counts.get(base.toLowerCase()) ?? 0) > 1 ? `${base} (${sym.replace(/_/g, ' ')})` : base;
     const m = METAL.exec(base);
-    const metal = m ? (/^adam/i.test(m[1]!) ? 'adamant' : m[1]!.toLowerCase()) : null;
+    const metal = parseMetal(base);
     const kind = (m ? m[2]! : base).toLowerCase();
     const ranged = ammo || RANGED.has(o.category ?? '');
-    const rule = bySym.get(sym) ?? '';
-    const level = Number(/(?:Attack|Ranged|Magic) (\d+)/.exec(rule)?.[1] ?? 1);
+    const req = bySym.get(sym);
+    const level = Math.max(1, req?.levels.Attack ?? 0, req?.levels.Ranged ?? 0, req?.levels.Magic ?? 0);
     const bonuses = ranged
-      ? [['range', num(o, 'rangeattack')], ['ranged strength', num(o, 'rangebonus')]]
-      : [['stab', num(o, 'stabattack')], ['slash', num(o, 'slashattack')], ['crush', num(o, 'crushattack')], ['magic', num(o, 'magicattack')], ['strength', num(o, 'strengthbonus')]];
+      ? [['range', objParamNum(o, 'rangeattack')], ['ranged strength', objParamNum(o, 'rangebonus')]]
+      : [['stab', objParamNum(o, 'stabattack')], ['slash', objParamNum(o, 'slashattack')], ['crush', objParamNum(o, 'crushattack')], ['magic', objParamNum(o, 'magicattack')], ['strength', objParamNum(o, 'strengthbonus')]];
     const shown = bonuses.filter(([, v]) => v !== 0).map(([k, v]) => `${k} ${(v as number) > 0 ? '+' : ''}${v}`);
     const speed = weapon && !ammo ? `, speed ${o.params.attackrate ?? '4'}` : '';
     // An arrow has no wield level: the bow decides which arrows it can fire.
-    const needs = rule || (ammo ? 'the bow must allow it' : 'no level needed');
+    const needs = req?.text || (ammo ? 'the bow must allow it' : 'no level needed');
     const line = `- ${label}: ${needs}${o.members === 'yes' ? ' (members)' : ''}; ${shown.join(', ') || 'no bonuses'}${speed}${ammo ? ' (ammo)' : ''}`;
     list.push({ name: label, kind, metal, ranged, line, level });
   }
@@ -224,34 +274,32 @@ export function weaponCatalogPages(objs: Map<string, ObjConfig>, bySym: Map<stri
  * Knowledge pages made from the item configs: for each attack style, the best melee weapons that
  * each Attack level can wield. A free weapon and a members weapon are both named.
  */
-export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: Map<string, string>): { source: string; text: string }[] {
-  const num = (o: ObjConfig, k: string) => Number(o.params[k] ?? 0) || 0;
+export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: ReadonlyMap<string, WieldRequirement>): { source: string; text: string }[] {
   // Not real weapons: the random-event items (broken pickaxe, pickaxe handle), the test configs,
   // and the staff item poisoned_dagger_p (255 on every bonus, see player/scripts/appearance.rs2).
-  const notReal = (sym: string, o: ObjConfig) => /[\\/](macro events|_test)[\\/]/.test(o.file) || sym === 'poisoned_dagger_p'
-    || STYLES.some(s => num(o, s.key) >= 200);
+  const notReal = (sym: string, o: ObjConfig) => isIgnoredObj(sym, o) || STYLES.some(s => objParamNum(o, s.key) >= 200);
   const weapons = [...objs].filter(([sym, o]) => o.wearpos === 'righthand' && MELEE.has(o.category ?? '') && o.name && !notReal(sym, o))
     .map(([sym, o]) => {
-      const rule = bySym.get(sym) ?? 'Attack 1';
-      const attack = Number(/Attack (\d+)/.exec(rule)?.[1] ?? 1);
+      const req = bySym.get(sym);
+      const attack = req?.levels.Attack ?? 1;
+      const rule = req?.text ?? 'Attack 1';
       return { sym, o, rule, attack };
     });
   const label = (w: typeof weapons[number], key: string) => {
     // Only a members weapon is tagged: the rest are free.
     const extra = [...(w.o.members === 'yes' ? ['members'] : []), w.rule === 'Attack 1' ? 'no level needed' : `needs ${w.rule}`];
     // The attackrate param defaults to 4 (skill_combat/configs/combat.param).
-    const bonus = key === 'strengthbonus' ? '' : `+${num(w.o, key)} ${key.replace('attack', '')}, `;
-    return `${w.o.name} (${bonus}+${num(w.o, 'strengthbonus')} strength, speed ${w.o.params.attackrate ?? '4'}; ${extra.join(', ')})`;
+    const bonus = key === 'strengthbonus' ? '' : `+${objParamNum(w.o, key)} ${key.replace('attack', '')}, `;
+    return `${w.o.name} (${bonus}+${objParamNum(w.o, 'strengthbonus')} strength, speed ${w.o.params.attackrate ?? '4'}; ${extra.join(', ')})`;
   };
   return STYLES.map(({ key, title }) => {
     // One entry per tier; tiers with the same answer merge into one range ("Attack 40 to 59").
-    const rows: { from: number; to: number | null; text: string }[] = [];
     const speedOf = (w: typeof weapons[number]) => Number(w.o.params.attackrate ?? '4') || 4;
-    TIERS.forEach((t, i) => {
-      const can = weapons.filter(w => w.attack <= t && num(w.o, key) > 0)
-        .sort((a, b) => num(b.o, key) - num(a.o, key) || num(b.o, 'strengthbonus') - num(a.o, 'strengthbonus'));
+    const rows = mergeTierRows(TIERS, t => {
+      const can = weapons.filter(w => w.attack <= t && objParamNum(w.o, key) > 0)
+        .sort((a, b) => objParamNum(b.o, key) - objParamNum(a.o, key) || objParamNum(b.o, 'strengthbonus') - objParamNum(a.o, 'strengthbonus'));
       const best = can[0];
-      if (!best) return;
+      if (!best) return null;
       const free = can.find(w => w.o.members !== 'yes');
       let text = free && free !== best ? `${label(best, key)}. Free: ${label(free, key)}` : label(best, key);
       // Include speed <= 4 (higher DPS) option when the top raw-bonus weapon is slower (e.g., 2h/battleaxe).
@@ -260,18 +308,15 @@ export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: Map<string
         const fastBest = fastPool[0];
         if (fastBest) {
           const fastFree = fastPool.find(w => w.o.members !== 'yes');
-          const fastStat = key === 'strengthbonus' ? '' : `+${num(fastBest.o, key)} ${key.replace('attack', '')}, `;
-          const fastCore = `${fastBest.o.name} (${fastStat}+${num(fastBest.o, 'strengthbonus')} str${fastBest.o.members === 'yes' ? ', members' : ''})`;
+          const fastStat = key === 'strengthbonus' ? '' : `+${objParamNum(fastBest.o, key)} ${key.replace('attack', '')}, `;
+          const fastCore = `${fastBest.o.name} (${fastStat}+${objParamNum(fastBest.o, 'strengthbonus')} str${fastBest.o.members === 'yes' ? ', members' : ''})`;
           const freeNote = fastFree && fastFree !== fastBest
-            ? `; free: ${fastFree.o.name} (${key === 'strengthbonus' ? '' : `+${num(fastFree.o, key)} ${key.replace('attack', '')}, `}+${num(fastFree.o, 'strengthbonus')} str)`
+            ? `; free: ${fastFree.o.name} (${key === 'strengthbonus' ? '' : `+${objParamNum(fastFree.o, key)} ${key.replace('attack', '')}, `}+${objParamNum(fastFree.o, 'strengthbonus')} str)`
             : '';
           text += `. Fast (speed ${speedOf(fastBest)}): ${fastCore}${freeNote}`;
         }
       }
-      const to = i + 1 < TIERS.length ? TIERS[i + 1]! - 1 : null;
-      const last = rows[rows.length - 1];
-      if (last && last.text === text) last.to = to;
-      else rows.push({ from: t, to, text });
+      return text;
     });
     const lines = rows.map(r => `- Attack ${r.from}${r.to === null ? ' or more' : ` to ${r.to}`}: ${r.text}.`);
     return {
@@ -287,15 +332,18 @@ export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: Map<string
  * The line that the search puts at the top of a wiki item page: the wield rule from the server
  * code, and a warning when the page's "Level Requirement" row shows another number.
  */
-export function wieldNote(rule: string, pageText: string): string {
+export function wieldNote(rule: WieldRequirement | string, pageText: string): string {
+  const ruleText = typeof rule === 'string' ? rule : rule.text;
+  const firstLevel = typeof rule === 'string'
+    ? /\d+/.exec(rule)?.[0]
+    : Object.values(rule.levels)[0]?.toString();
   const row = /\| Level Requirement \| (\d+) \|/.exec(pageText)?.[1];
-  const first = /\d+/.exec(rule)?.[0];
   const pickaxe = /^# .*pickaxe/im.test(pageText);
   let warn = '';
-  if (row !== undefined && row !== first) {
+  if (row !== undefined && row !== firstLevel) {
     warn = pickaxe
       ? ` The "Level Requirement" row (${row}) on this page is the Mining level to mine with it, from the inventory or the hand. It is not the wield level.`
       : ` The "Level Requirement" row (${row}) on this page is not the wield level. The server does not check that number for this item.`;
   }
-  return `> Server code: to wield or wear this item needs ${rule}.${warn}`;
+  return `> Server code: to wield or wear this item needs ${ruleText}.${warn}`;
 }

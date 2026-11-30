@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
+import { bounded } from '../shared/runtime';
 import { armourPages, foodPages } from './catalog';
 import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, type WieldRules } from './wield';
 
@@ -43,6 +44,9 @@ const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me'
 // A plural is cut so that "axes" finds "axe" and "bodies" finds "body".
 export const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
   : t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
+/** True when a word's stem matches `term` or (`term.length >= 4`) the word starts with `term`. */
+export const matchesTerm = (word: string, wordStem: string, term: string): boolean =>
+  wordStem === term || (term.length >= 4 && word.startsWith(term));
 // Lower case words without stop words. When only stop words remain, all words stay.
 export function queryTerms(query: string): string[] {
   const words = query.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 1);
@@ -97,6 +101,20 @@ const CATEGORY: Record<string, string> = { shop: 'shops', store: 'shops', npc: '
 
 const textWords = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem);
 
+const addToIndex = (index: Map<string, number[]>, i: number, text: string) => {
+  for (const w of new Set(textWords(text))) {
+    const list = index.get(w);
+    if (!list) index.set(w, [i]);
+    else if (list[list.length - 1] !== i) list.push(i);
+  }
+};
+
+const countIndexHits = (index: Map<string, number[]>, terms: readonly string[]): Map<number, number> => {
+  const hits = new Map<number, number>();
+  for (const t of terms) for (const i of index.get(t) ?? []) hits.set(i, (hits.get(i) ?? 0) + 1);
+  return hits;
+};
+
 /**
  * A compact index of the wiki: paths, file-name words and a word -> page map of the body
  * lines stay in memory. A search reads only the pages that it returns. The file names are the
@@ -106,31 +124,17 @@ const textWords = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filte
 export function createWikiIndex(pages: WikiPage[], read: (file: string) => string = f => readFileSync(f, 'utf8')) {
   const entries: WikiEntry[] = pages.map(p => ({ source: p.source, file: p.file, words: textWords(basename(p.file, '.md')) }));
   const body = new Map<string, number[]>();
-  const addBody = (i: number, text: string) => {
-    for (const w of new Set(textWords(text))) {
-      const list = body.get(w);
-      if (!list) body.set(w, [i]);
-      else if (list[list.length - 1] !== i) list.push(i);
-    }
-  };
   const heads = new Map<string, number[]>();
-  const addHeadings = (i: number, text: string) => {
-    for (const w of new Set(textWords(text))) {
-      const list = heads.get(w);
-      if (!list) heads.set(w, [i]);
-      else if (list[list.length - 1] !== i) list.push(i);
-    }
-  };
   const bySource = new Map(entries.map(e => [e.source, e.file]));
-  pages.forEach((p, i) => { if (p.body) addBody(i, p.body); if (p.headings) addHeadings(i, p.headings); });
+  pages.forEach((p, i) => { if (p.body) addToIndex(body, i, p.body); if (p.headings) addToIndex(heads, i, p.headings); });
   return {
     size: entries.length,
     /** The number of distinct words in the body index. */
     get bodyWords() { return body.size; },
     /** Adds the body text (see wikiBodyText) of page number i, in the order of `pages`. */
-    addBody(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addBody(i, text); },
+    addBody(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addToIndex(body, i, text); },
     /** Adds the heading words (see wikiHeadingText) of page number i, in the order of `pages`. */
-    addHeadings(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addHeadings(i, text); },
+    addHeadings(i: number, text: string): void { if (i >= 0 && i < entries.length && text) addToIndex(heads, i, text); },
     /** Reads one wiki page by its source path (e.g. "wiki/skills/crafting.md"). */
     get(source: string): string | null {
       const file = bySource.get(source);
@@ -147,10 +151,8 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       if (dirs.size > 0 && terms.some(t => !Object.hasOwn(CATEGORY, t))) terms = terms.filter(t => !Object.hasOwn(CATEGORY, t));
       else dirs.clear();
       if (terms.length === 0) return [];
-      const bodyHits = new Map<number, number>();
-      for (const t of terms) for (const i of body.get(t) ?? []) bodyHits.set(i, (bodyHits.get(i) ?? 0) + 1);
-      const headHits = new Map<number, number>();
-      for (const t of terms) for (const i of heads.get(t) ?? []) headHits.set(i, (headHits.get(i) ?? 0) + 1);
+      const bodyHits = countIndexHits(body, terms);
+      const headHits = countIndexHits(heads, terms);
       const scored: { e: WikiEntry; score: number }[] = [];
       entries.forEach((e, i) => {
         let hit = 0;
@@ -331,8 +333,8 @@ function selectWikiSections(text: string, stemmedTerms: string[], maxChars: numb
     const bWords = textWords(sec.body);
     let score = 0;
     for (const t of stemmedTerms) {
-      if (hWords.some(w => w === t || (t.length >= 4 && w.startsWith(t)))) score += 5;
-      if (bWords.some(w => w === t || (t.length >= 4 && w.startsWith(t)))) score += 1;
+      if (hWords.some(w => matchesTerm(w, w, t))) score += 5;
+      if (bWords.some(w => matchesTerm(w, w, t))) score += 1;
     }
     return score;
   };
@@ -365,16 +367,8 @@ function selectWikiSections(text: string, stemmedTerms: string[], maxChars: numb
 
 /** Awaits the background wiki body/heading index up to `timeoutMs`. */
 export async function waitKnowledgeReady(knowledge: KnowledgeChunk[] | KnowledgePack, timeoutMs = 5_000): Promise<number> {
-  if (!isPack(knowledge) || !knowledge.bodyReady) return 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      knowledge.bodyReady,
-      new Promise<number>(resolve => { timer = setTimeout(() => resolve(0), timeoutMs); }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  if (!isPack(knowledge)) return 0;
+  return (await bounded(knowledge.bodyReady, timeoutMs)) ?? 0;
 }
 
 export interface KnowledgeSearchOptions {
@@ -401,7 +395,7 @@ export function searchKnowledge(
     const { words, stems } = chunkWords(c);
     return stemmed.map(t => {
       let n = 0;
-      for (let i = 0; i < words.length; i++) if (stems[i] === t || (t.length >= 4 && words[i]!.startsWith(t))) n++;
+      for (let i = 0; i < words.length; i++) if (matchesTerm(words[i]!, stems[i]!, t)) n++;
       return n;
     });
   });
@@ -418,7 +412,7 @@ export function searchKnowledge(
       counts[i]!.forEach((n, k) => {
         const t = stemmed[k]!;
         if (n === 0) return;
-        const inName = fileWords.some(w => w === t || (t.length >= 4 && w.startsWith(t)));
+        const inName = fileWords.some(w => matchesTerm(w, w, t));
         score += (n * 2.2 / (n + 1.2)) * weight[k]! + (inName ? 2 * weight[k]! : 0);
       });
       // A long generated page splits into parts, best items first: on a near tie, part 1 wins.

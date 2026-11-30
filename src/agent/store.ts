@@ -4,7 +4,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { basename, join } from 'node:path';
 import { validateJobCode, type PreflightResult } from '../box/preflight';
 import { writeAtomic } from '../shared/runtime';
-import { queryTerms, stem } from './knowledge';
+import { matchesTerm, queryTerms, stem } from './knowledge';
 
 export const SCRIPT_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const MAX_SCRIPT_CHARS = 40_000;
@@ -54,11 +54,7 @@ export function formatScriptDescription(description: string): string {
   return description.replace(/[\r\n\u2028\u2029]+/g, ' ').trim().slice(0, 200).toWellFormed();
 }
 
-export interface StoreOptions {
-  bodyReady?: Promise<number>;
-}
-
-export function createStore(dataDir: string, now: () => Date = () => new Date(), opts: StoreOptions = {}) {
+export function createStore(dataDir: string, now: () => Date = () => new Date()) {
   const scriptsDir = join(dataDir, 'scripts');
   const notesFile = join(dataDir, 'notes.md');
   const prevNotesFile = `${notesFile}.prev`;
@@ -80,18 +76,6 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
   const diaryLines = () => readText(diaryFile).split('\n').filter(l => l.trim());
 
   return {
-    async waitReady(timeoutMs = 5_000): Promise<number> {
-      if (!opts.bodyReady) return 0;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          opts.bodyReady,
-          new Promise<number>(resolve => { timer = setTimeout(() => resolve(0), timeoutMs); }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-    },
     listScripts(): { name: string; description: string; knownGoodAt?: number }[] {
       return readdirSync(scriptsDir, { withFileTypes: true })
         .filter(e => e.isFile() && e.name.endsWith('.ts') && SCRIPT_NAME.test(basename(e.name, '.ts')))
@@ -114,15 +98,6 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
       } else {
         rmSync(metaPath(name), { force: true });
       }
-    },
-    /** Restores a script from its last known-good `<name>.good.ts` backup. */
-    restoreGoodScript(name: string): string {
-      const target = scriptPath(name);
-      const backup = goodPath(name);
-      if (!existsSync(backup)) throw new StoreError(`no good backup for script ${name}`);
-      const content = readFileSync(backup, 'utf8');
-      writeAtomic(target, content);
-      return content;
     },
     readScript(name: string): string {
       const p = scriptPath(name);
@@ -167,13 +142,6 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
       if (existsSync(notesFile)) writeAtomic(prevNotesFile, prev);
       writeAtomic(notesFile, text);
     },
-    /** Restores notes.md from the 1-deep `notes.md.prev` backup. */
-    restorePrevNotes(): string {
-      if (!existsSync(prevNotesFile)) throw new StoreError('no previous notes backup');
-      const prev = readFileSync(prevNotesFile, 'utf8');
-      writeAtomic(notesFile, prev);
-      return prev;
-    },
     /** personality.md. The AI has no tool that writes it. */
     readPersonality(): string {
       return readText(personalityFile).trim();
@@ -202,7 +170,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date(),
           const stems = words.map(stem);
           let score = 0;
           for (const t of terms) {
-            if (words.some((w, idx) => stems[idx] === t || (t.length >= 4 && w.startsWith(t)))) score++;
+            if (words.some((w, idx) => matchesTerm(w, stems[idx]!, t))) score++;
           }
           if (score > 0) hits.push({ at: `${name}:${i + 1}`, line: line.trim().slice(0, 300).toWellFormed(), score, order: order++ });
         });

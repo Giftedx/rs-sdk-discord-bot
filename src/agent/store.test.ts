@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadKnowledge, searchKnowledge } from './knowledge';
+import { loadKnowledge, searchKnowledge, waitKnowledgeReady } from './knowledge';
 import { createStore, formatScriptDescription, StoreError } from './store';
 
 describe('store', () => {
@@ -50,7 +50,7 @@ describe('store', () => {
     expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish' }]);
   });
 
-  test('notes backup, accidental-wipe guard, and restorePrevNotes', () => {
+  test('notes backup and accidental-wipe guard', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-notes-'));
     const s = createStore(dir);
     expect(s.readNotes()).toBe('');
@@ -64,11 +64,9 @@ describe('store', () => {
     s.writeNotes('new short note', { allowShrink: true });
     expect(s.readNotes()).toBe('new short note');
     expect(readFileSync(join(dir, 'notes.md.prev'), 'utf8')).toBe('bank is east of the castle and south of the square');
-    expect(s.restorePrevNotes()).toBe('bank is east of the castle and south of the square');
-    expect(s.readNotes()).toBe('bank is east of the castle and south of the square');
   });
 
-  test('markScriptRun(true) saves <name>.good.ts and restoreGoodScript recovers after broken edits', () => {
+  test('markScriptRun(true) saves <name>.good.ts backup and deleteScript removes it', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-good-'));
     const s = createStore(dir);
     s.saveScript('chop', 'Chop', 'return 1;');
@@ -78,17 +76,14 @@ describe('store', () => {
     s.saveScript('chop', 'Chop v2', 'return 2;');
     s.markScriptRun('chop', false);
     expect(s.listScripts()).toEqual([{ name: 'chop', description: 'Chop v2' }]);
-    expect(s.restoreGoodScript('chop')).toBe('// Chop\nreturn 1;');
-    expect(s.readScript('chop')).toBe('// Chop\nreturn 1;');
     s.deleteScript('chop');
     expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(false);
-    expect(() => s.restoreGoodScript('chop')).toThrow(StoreError);
   });
 
-  test('saveScript validates TS syntax and preflight rules, strips U+2028/U+2029 in descriptions, and waitReady awaits bodyReady', async () => {
+  test('saveScript validates TS syntax and preflight rules, strips U+2028/U+2029 in descriptions, and waitKnowledgeReady awaits bodyReady', async () => {
     let resolveReady!: (n: number) => void;
     const bodyReady = new Promise<number>(r => { resolveReady = r; });
-    const s = createStore(mkdtempSync(join(tmpdir(), 'store-')), () => new Date(), { bodyReady });
+    const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
 
     expect(() => s.saveScript('bad-syntax', 'Broken', 'return 1; }')).toThrow(StoreError);
     expect(() => s.saveScript('bad-trade', 'PvP', 'await bot.tradeWith("x");')).toThrow(StoreError);
@@ -101,9 +96,10 @@ describe('store', () => {
     expect(saved).not.toContain('\u2029');
     expect(saved.split('\n')[0]).toBe('// Safe await bot.tradeWith("x"); end');
 
-    expect(await s.waitReady(10)).toBe(0);
+    const pack = { learnings: [], wiki: {} as never, bodyReady };
+    expect(await waitKnowledgeReady(pack, 10)).toBe(0);
     resolveReady(42);
-    expect(await s.waitReady(500)).toBe(42);
+    expect(await waitKnowledgeReady(pack, 500)).toBe(42);
   });
 
   test('knowledge search finds the best section', () => {

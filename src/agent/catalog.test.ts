@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { armourPages, foodPages } from './catalog';
-import { readWieldRules, type ObjConfig } from './wield';
+import { readWieldRules, type ObjConfig, type WieldRequirement } from './wield';
+
+const req = (levels: WieldRequirement['levels'], quest?: string): WieldRequirement => {
+  const levelText = Object.entries(levels).map(([s, l]) => `${s} ${l}`).join(' and ');
+  return { levels, ...(quest ? { quest } : {}), text: quest ? `${levelText}, and the quest ${quest} complete` : levelText };
+};
 
 const obj = (name: string, wearpos: string, params: Record<string, string>, members = false): ObjConfig =>
   ({ name, wearpos, params, file: '/s/x.obj', ...(members ? { members: 'yes' } : {}) });
@@ -20,8 +25,13 @@ describe('armourPages', () => {
     ['boots_blue', obj('Boots', 'feet', def(1))],
     ['partyhat', obj('Partyhat', 'hat', {})],
   ]);
-  const rules = new Map([['adamant_platebody', 'Defence 30'], ['rune_platebody', 'Defence 40, and the quest Dragon Slayer complete'],
-    ['rune_platebody_trim', 'Defence 40, and the quest Dragon Slayer complete'], ['blue_body', 'Ranged 50 and Defence 40'], ['red_body', 'Ranged 60 and Defence 40']]);
+  const rules = new Map([
+    ['adamant_platebody', req({ Defence: 30 })],
+    ['rune_platebody', req({ Defence: 40 }, 'Dragon Slayer')],
+    ['rune_platebody_trim', req({ Defence: 40 }, 'Dragon Slayer')],
+    ['blue_body', req({ Ranged: 50, Defence: 40 })],
+    ['red_body', req({ Ranged: 60, Defence: 40 })],
+  ]);
   const pages = armourPages(objs, rules);
   const page = (s: string) => pages.find(p => p.source === s)?.text ?? '';
 
@@ -41,6 +51,48 @@ describe('armourPages', () => {
     expect(page('knowledge/armour-boots.md').match(/- Boots:/g)).toHaveLength(1);
     expect(pages.some(p => p.text.includes('Partyhat'))).toBe(false);
     expect(page('knowledge/armour-rune.md')).toContain('- Rune platebody: Defence 40, and the quest Dragon Slayer complete; defence +80/+80/+80/0/+80');
+  });
+
+  test('F-026: Magic 50 and Defence 40 uses structured levels without misclassifying as Defence 50 or Attack 50', () => {
+    const sdk = mkdtempSync(join(tmpdir(), 'cat-magic-'));
+    const scripts = join(sdk, 'server', 'content', 'scripts');
+    mkdirSync(join(scripts, 'levelrequire'), { recursive: true });
+    mkdirSync(join(scripts, 'objs'), { recursive: true });
+    writeFileSync(join(scripts, 'objs', 'armour.obj'), [
+      '[mystic_top]',
+      'name=Mystic robe top',
+      'wearpos=torso',
+      'param=stabdefence,25',
+      'param=magicattack,20',
+      '[fremennik_plate]',
+      'name=Fremennik platebody',
+      'wearpos=torso',
+      'param=stabdefence,70',
+    ].join('\n'));
+    writeFileSync(join(scripts, 'levelrequire', 'armour.rs2'), [
+      '[opheld2,mystic_top] @levelrequire_magic_and_defence(50, 40, last_slot);',
+      '[opheld2,fremennik_plate] @levelrequire_defence(45, last_slot);',
+    ].join('\n'));
+
+    const { bySym } = readWieldRules(sdk);
+    expect(bySym.get('mystic_top')).toEqual({
+      levels: { Magic: 50, Defence: 40 },
+      text: 'Magic 50 and Defence 40',
+    });
+    expect(bySym.get('mystic_top')!.levels.Defence).toBe(40);
+    expect(bySym.get('mystic_top')!.levels.Attack).toBeUndefined();
+
+    const pages2 = armourPages(
+      new Map([
+        ['mystic_top', obj('Mystic robe top', 'torso', { ...def(25), magicattack: '20' })],
+        ['fremennik_plate', obj('Fremennik platebody', 'torso', def(70))],
+      ]),
+      bySym,
+    );
+    const get = (s: string) => pages2.find(p => p.source === s)?.text ?? '';
+    expect(get('knowledge/armour-magic.md')).toContain('- Mystic robe top: Magic 50 and Defence 40;');
+    expect(get('knowledge/best-armour-bodies.md')).not.toContain('Mystic robe top');
+    expect(get('knowledge/best-armour-bodies.md')).toContain('Fremennik platebody');
   });
 });
 

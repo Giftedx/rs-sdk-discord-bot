@@ -288,6 +288,54 @@ describe('orchestrator db: since queries', () => {
     expect(db.waitingOrder('g2')).toEqual([empty, g2Normal]);
   });
 
+  test('F-022: migrate() uses BEGIN IMMEDIATE so concurrent openDb waits and re-reads updated user_version', async () => {
+    const file = tmpFile();
+    const prep = new Database(file, { create: true, strict: true });
+    prep.exec('PRAGMA journal_mode = WAL;');
+    prep.close();
+
+    let resolveLocked!: () => void;
+    const locked = new Promise<void>(r => { resolveLocked = r; });
+    const workerSrc = `
+      import { Database } from 'bun:sqlite';
+      self.onmessage = ({ data }) => {
+        const db = new Database(data.file, { create: true, strict: true });
+        db.exec('BEGIN IMMEDIATE;');
+        self.postMessage('locked');
+        Bun.sleepSync(120);
+        db.exec('CREATE TABLE instructions (id INTEGER PRIMARY KEY); PRAGMA user_version = ' + data.schemaVersion + '; COMMIT;');
+        db.close();
+        self.postMessage('done');
+      };
+    `;
+    const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'application/typescript' })));
+    const done = new Promise<void>(r => {
+      worker.onmessage = e => {
+        if (e.data === 'locked') resolveLocked();
+        else if (e.data === 'done') r();
+      };
+    });
+    worker.postMessage({ file, schemaVersion: SCHEMA_VERSION });
+    await locked;
+
+    const opened = openDb(file);
+    expect(opened.schemaVersion()).toBe(SCHEMA_VERSION);
+    opened.close();
+    await done;
+    worker.terminate();
+  });
+
+  test('F-028: fireTimer only deletes and fires timers belonging to the given guild', () => {
+    const db = openDb(':memory:', () => 1_000);
+    const tid = db.addTimer('g1', 500, 'guild 1 timer');
+    expect(db.fireTimer(tid, 'g2', 'timer', 'spoofed')).toBeNull();
+    expect(db.listTimers('g1').map(t => t.id)).toEqual([tid]);
+    expect(db.countWaiting('g2')).toBe(0);
+    const fired = db.fireTimer(tid, 'g1', 'timer', 'guild 1 timer');
+    expect(fired).not.toBeNull();
+    expect(db.listTimers('g1')).toEqual([]);
+  });
+
   test('fireTimer atomically deletes the timer and queues a timer wake once', () => {
     const db = openDb(':memory:', () => 1_000);
     const tid = db.addTimer('g1', 500, 'check fishing');

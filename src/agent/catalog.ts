@@ -3,7 +3,10 @@
 // that the server runs, so they cannot drift from the game the way the hand-written wiki did.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fitPage, METAL, walk, type ObjConfig } from './wield';
+import {
+  fitPage, isIgnoredObj, mergeTierRows, METALS, objParamNum, parseMetal, walk,
+  type ObjConfig, type WieldRequirement,
+} from './wield';
 
 type Page = { source: string; text: string };
 
@@ -19,24 +22,43 @@ const SLOTS: [string, string, string][] = [
 ];
 const DEF = ['stabdefence', 'slashdefence', 'crushdefence', 'magicdefence', 'rangedefence'];
 const ATT: [string, string][] = [['stabattack', 'stab'], ['slashattack', 'slash'], ['crushattack', 'crush'], ['magicattack', 'magic'], ['rangeattack', 'range']];
-const num = (o: ObjConfig, k: string) => Number(o.params[k] ?? 0) || 0;
 const sign = (v: number) => `${v > 0 ? '+' : ''}${v}`;
-const notReal = (sym: string, o: ObjConfig) => /[\\/](macro events|_test)[\\/]/.test(o.file) || sym === 'poisoned_dagger_p';
 
-interface Armour { sym: string; name: string; slot: string; metal: string | null; rule: string; level: number; members: boolean; line: string; defTotal: number; ranged: boolean; magic: boolean; prayer: boolean }
+interface Armour {
+  sym: string;
+  name: string;
+  slot: string;
+  metal: string | null;
+  req: WieldRequirement | null;
+  rule: string;
+  level: number;
+  defenceLevel: number;
+  defenceOnly: boolean;
+  members: boolean;
+  line: string;
+  defTotal: number;
+  ranged: boolean;
+  magic: boolean;
+  prayer: boolean;
+}
 
 /** Every wearable item that is not a weapon or ammo and has a bonus, one line each. */
-function armourList(objs: Map<string, ObjConfig>, bySym: Map<string, string>): Armour[] {
+function armourList(objs: Map<string, ObjConfig>, bySym: ReadonlyMap<string, WieldRequirement>): Armour[] {
   const rows: Armour[] = [];
   for (const [sym, o] of objs) {
-    if (!o.name || !o.wearpos || !SLOTS.some(s => s[0] === o.wearpos) || notReal(sym, o)) continue;
-    const def = DEF.map(k => num(o, k));
-    const att = ATT.map(([k, label]) => [label, num(o, k)] as const).filter(([, v]) => v !== 0);
-    const str = num(o, 'strengthbonus');
-    const prayer = num(o, 'prayerbonus');
+    if (!o.name || !o.wearpos || !SLOTS.some(s => s[0] === o.wearpos) || isIgnoredObj(sym, o)) continue;
+    const def = DEF.map(k => objParamNum(o, k));
+    const att = ATT.map(([k, label]) => [label, objParamNum(o, k)] as const).filter(([, v]) => v !== 0);
+    const str = objParamNum(o, 'strengthbonus');
+    const prayer = objParamNum(o, 'prayerbonus');
     if (!def.some(v => v !== 0) && !att.length && !str && !prayer) continue;
-    const rule = bySym.get(sym) ?? '';
-    const m = METAL.exec(o.name);
+    const req = bySym.get(sym) ?? null;
+    const rule = req?.text ?? '';
+    const levels = req?.levels ?? {};
+    const levelNums = Object.values(levels).filter((v): v is number => typeof v === 'number');
+    const level = levelNums.length > 0 ? Math.max(...levelNums) : 1;
+    const defenceLevel = levels.Defence ?? 1;
+    const defenceOnly = Object.keys(levels).every(k => k === 'Defence');
     const extra = [
       ...(att.length ? [`attack ${att.map(([l, v]) => `${l} ${sign(v)}`).join(', ')}`] : []),
       ...(str ? [`strength ${sign(str)}`] : []),
@@ -44,11 +66,13 @@ function armourList(objs: Map<string, ObjConfig>, bySym: Map<string, string>): A
     ];
     const stats = `defence ${def.map(sign).join('/')}${extra.length ? `; ${extra.join('; ')}` : ''}`;
     rows.push({
-      sym, name: o.name, slot: o.wearpos, metal: m ? (/^adam/i.test(m[1]!) ? 'adamant' : m[1]!.toLowerCase()) : null,
-      rule, level: Number(/(\d+)/.exec(rule)?.[1] ?? 1), members: o.members === 'yes',
+      sym, name: o.name, slot: o.wearpos, metal: parseMetal(o.name),
+      req, rule, level, defenceLevel, defenceOnly, members: o.members === 'yes',
       line: `${rule || 'no level needed'}${o.members === 'yes' ? ' (members)' : ''}; ${stats}`,
       defTotal: def.reduce((a, b) => a + b, 0),
-      ranged: /Ranged/.test(rule) || num(o, 'rangeattack') > 0, magic: /Magic/.test(rule) || num(o, 'magicattack') > 0, prayer: prayer > 0,
+      ranged: Boolean(levels.Ranged) || objParamNum(o, 'rangeattack') > 0,
+      magic: Boolean(levels.Magic) || objParamNum(o, 'magicattack') > 0,
+      prayer: prayer > 0,
     });
   }
   // One line per item: copies with the same name and the same stats (dyed boots, glory charges,
@@ -70,7 +94,7 @@ function armourList(objs: Map<string, ObjConfig>, bySym: Map<string, string>): A
 
 const HEAD = 'From the server item configs and wield checks. Defence bonuses are stab/slash/crush/magic/range. Higher is better. Trimmed (t) and gold (g) versions have the same stats.';
 
-export function armourPages(objs: Map<string, ObjConfig>, bySym: Map<string, string>): Page[] {
+export function armourPages(objs: Map<string, ObjConfig>, bySym: ReadonlyMap<string, WieldRequirement>): Page[] {
   const list = armourList(objs, bySym);
   // Highest level first: a long page splits into parts, and the best items should be in part 1.
   const order = (a: Armour, b: Armour) => b.level - a.level || b.defTotal - a.defTotal || a.name.localeCompare(b.name);
@@ -81,18 +105,14 @@ export function armourPages(objs: Map<string, ObjConfig>, bySym: Map<string, str
   const TIERS = [1, 5, 10, 20, 30, 40, 45, 50, 60, 70];
   const label = (a: Armour) => `${a.name} (${a.rule || 'no level needed'}${a.members ? ', members' : ''}; defence total ${a.defTotal})`;
   const best = SLOTS.flatMap(([slot, slug, title]) => {
-    const can = list.filter(a => a.slot === slot && !/Ranged|Magic|Attack|Strength/.test(a.rule) && a.defTotal > 0);
-    const rows: { from: number; to: number | null; text: string }[] = [];
-    TIERS.forEach((t, i) => {
-      // On a tie, the plain item before its trimmed copy (the code name ends in _trim or _gold).
-      const copy = (a: Armour) => (/_(trim|gold)$/.test(a.sym) ? 1 : 0);
-      const ok = can.filter(a => a.level <= t).sort((a, b) => b.defTotal - a.defTotal || a.level - b.level || copy(a) - copy(b) || a.name.localeCompare(b.name));
-      if (!ok[0]) return;
+    const can = list.filter(a => a.slot === slot && a.defenceOnly && a.defTotal > 0);
+    // On a tie, the plain item before its trimmed copy (the code name ends in _trim or _gold).
+    const copy = (a: Armour) => (/_(trim|gold)$/.test(a.sym) ? 1 : 0);
+    const rows = mergeTierRows(TIERS, t => {
+      const ok = can.filter(a => a.defenceLevel <= t).sort((a, b) => b.defTotal - a.defTotal || a.defenceLevel - b.defenceLevel || copy(a) - copy(b) || a.name.localeCompare(b.name));
+      if (!ok[0]) return null;
       const free = ok.find(a => !a.members);
-      const text = free && free !== ok[0] ? `${label(ok[0])}. Free: ${label(free)}` : label(ok[0]);
-      const to = i + 1 < TIERS.length ? TIERS[i + 1]! - 1 : null;
-      const last = rows[rows.length - 1];
-      if (last && last.text === text) last.to = to; else rows.push({ from: t, to, text });
+      return free && free !== ok[0] ? `${label(ok[0])}. Free: ${label(free)}` : label(ok[0]);
     });
     if (!rows.length) return [];
     return fitPage({
@@ -105,8 +125,7 @@ export function armourPages(objs: Map<string, ObjConfig>, bySym: Map<string, str
   return [
     ...best,
     ...SLOTS.flatMap(([slot, slug, title]) => page(slug, title, list.filter(a => a.slot === slot))),
-    ...['bronze', 'iron', 'steel', 'black', 'mithril', 'adamant', 'rune', 'dragon'].flatMap(m =>
-      page(m, `${m[0]!.toUpperCase()}${m.slice(1)} armour`, list.filter(a => a.metal === m))),
+    ...METALS.flatMap(m => page(m, `${m[0]!.toUpperCase()}${m.slice(1)} armour`, list.filter(a => a.metal === m))),
     ...page('ranged', 'Ranged armour (leather, studded, dragonhide, coifs)', list.filter(a => a.ranged)),
     ...page('magic', 'Magic armour and robes (magic attack bonus)', list.filter(a => a.magic)),
     ...page('prayer', 'Prayer gear (prayer bonus: prayer lasts longer)', list.filter(a => a.prayer)),

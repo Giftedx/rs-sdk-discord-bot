@@ -1,14 +1,15 @@
 // Spend control over the database: the monthly cap, the daily allowance and a SpendTracker
 // that the agent loop can use in place of the JSON file tracker of src/agent/spend.ts.
 // All day and period boundaries are UTC.
-import { cacheCreationTokens, costUsd, type UsageLike } from '../agent/spend';
+import { cacheCreationTokens, costUsd, safeTokens, type UsageLike } from '../agent/spend';
 import type { OrchestratorDb } from './db';
 
 const DAY_MS = 86_400_000;
 
 /** The start of the period that holds `at`. The period starts on `resetDay` (1..28) of a month. */
 export function periodBounds(at: Date, resetDay = 1): { start: number; end: number; days: number } {
-  const day = Math.min(Math.max(Math.round(resetDay), 1), 28);
+  const safeReset = Number.isFinite(resetDay) ? resetDay : 1;
+  const day = Math.min(Math.max(Math.round(safeReset), 1), 28);
   let y = at.getUTCFullYear();
   let m = at.getUTCMonth();
   if (at.getUTCDate() < day) { m -= 1; if (m < 0) { m = 11; y -= 1; } }
@@ -118,9 +119,6 @@ export interface SpendContext { guild: string | null; instructionId: number | nu
  * counted over the spend rows of that guild. The global cap over all guilds still holds.
  * `capUsd` and `spentUsd()` are then the values of the guild.
  */
-const safeTokens = (n: number | null | undefined): number =>
-  typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-
 export interface BudgetReservation {
   readonly id: symbol;
   readonly usd: number;
@@ -210,9 +208,9 @@ export function createBudget(db: OrchestratorDb, monthlyCapUsd: number, opts: {
         guild: override?.guild !== undefined ? override.guild : (c.guild ?? guild),
         instructionId: override?.instructionId !== undefined ? override.instructionId : c.instructionId,
         model,
-        inputTokens: safeTokens(usage.input_tokens),
-        outputTokens: safeTokens(usage.output_tokens),
-        cacheReadTokens: safeTokens(usage.cache_read_input_tokens),
+        inputTokens: Math.floor(safeTokens(usage.input_tokens)),
+        outputTokens: Math.floor(safeTokens(usage.output_tokens)),
+        cacheReadTokens: Math.floor(safeTokens(usage.cache_read_input_tokens)),
         cacheWriteTokens: Math.floor(c5m + c1h),
         usd,
         time: now().getTime(),

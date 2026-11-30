@@ -41,7 +41,7 @@ export function priceForModel(model: string): { in: number; out: number; cacheRe
   return bestKey ? PRICES[bestKey]! : FALLBACK;
 }
 
-const safeTokens = (n: number | null | undefined): number =>
+export const safeTokens = (n: number | null | undefined): number =>
   typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
 
 /** Breaks down 5m and 1h ephemeral cache creation tokens consistently with billing rules. */

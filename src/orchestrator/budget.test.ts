@@ -299,4 +299,13 @@ describe('budget', () => {
     now = d('2026-12-01T00:00:00Z');
     expect(a.spentUsd()).toBe(0);
   });
+
+  test('F-028: periodBounds guards non-finite resetDay (NaN/Infinity) by falling back to 1', () => {
+    const at = d('2026-11-15T12:00:00Z');
+    const expected = periodBounds(at, 1);
+    expect(periodBounds(at, Number.NaN)).toEqual(expected);
+    expect(periodBounds(at, Number.POSITIVE_INFINITY)).toEqual(expected);
+    expect(periodBounds(at, Number.NEGATIVE_INFINITY)).toEqual(expected);
+    expect(dailyAllowanceUsd(30, at, Number.NaN, 0)).toBeCloseTo(30 / 16);
+  });
 });

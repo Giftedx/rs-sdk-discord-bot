@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { compactState, createWakeScheduler, FULL_INVENTORY_TEXT, parseNotesReviewHour, REVIEW_TEXT, reviewWindowStart, type CompactState, type WakeInput } from './wakes';
+import { compactState, createWakeCoordinator, FULL_INVENTORY_TEXT, parseNotesReviewHour, REVIEW_TEXT, reviewWindowStart, type CompactState, type WakeInput } from './wakes';
 
 const MIN = 60_000;
 
@@ -48,14 +48,14 @@ describe('compactState', () => {
 
 describe('wake scheduler', () => {
   test('a waiting instruction gives no wake action (guild.ts starts it)', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     expect(w.tick(input({ hasWaiting: true }))).toEqual([]);
     expect(w.tick(input({ hasWaiting: true, instructionRunning: true }))).toEqual([]);
     expect(w.tick(input({ hasWaiting: true, budgetOk: false }))).toEqual([]);
   });
 
   test('a due timer wakes with its note as the instruction, user "timer", only when idle', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     const due = [{ id: 4, note: 'check the job' }];
     expect(w.tick(input({ dueTimers: due, instructionRunning: true }))).toEqual([]);
     expect(w.tick(input({ dueTimers: due, hasWaiting: true }))).toEqual([]);
@@ -63,7 +63,7 @@ describe('wake scheduler', () => {
   });
 
   test('low HP fires once below 30% and arms again after recovery', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ state: st({ hp: 40 }) }));
     const a = w.tick(input({ now: 1000, state: st({ hp: 10 }) }));
     expect(a.find(x => x.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'low_hp', user: 'trigger' });
@@ -73,7 +73,7 @@ describe('wake scheduler', () => {
   });
 
   test('death by HP 0 fires once; the respawn right after does not fire again', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ state: st({ hp: 10, inCombat: true }) }));
     const a = w.tick(input({ now: 1000, state: st({ hp: 0, inCombat: true }) }));
     expect(a.find(x => x.type === 'wake')).toMatchObject({ trigger: 'death' });
@@ -82,7 +82,7 @@ describe('wake scheduler', () => {
   });
 
   test('a jump to the spawn point after combat counts as a death', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ state: st({ hp: 20, inCombat: true }) }));
     const a = w.tick(input({ now: 5000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
     expect(a.find(x => x.type === 'wake')).toMatchObject({
@@ -92,27 +92,27 @@ describe('wake scheduler', () => {
   });
 
   test('a walk to the spawn point with no combat is not a death', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ state: st() }));
     expect(w.tick(input({ now: 5000, state: st({ x: 3222, z: 3218 }) })).some(x => x.type === 'wake')).toBe(false);
   });
 
   test('low HP in combat during a running job stops the job instead of a new wake', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ instructionRunning: true, jobRunning: true }));
     const a = w.tick(input({ now: 1000, instructionRunning: true, jobRunning: true, state: st({ hp: 5, inCombat: true }) }));
     expect(types(a)).toEqual(['event', 'abort_job']);
   });
 
   test('low HP out of combat does not stop the job: it may be the walk away from danger', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ instructionRunning: true, jobRunning: true }));
     const a = w.tick(input({ now: 60_000, instructionRunning: true, jobRunning: true, state: st({ hp: 5, inCombat: false }) }));
     expect(types(a)).toEqual(['event']);
   });
 
   test('watchdog: no progress for 5 minutes while a job runs stops the job', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     const run = (now: number, s = st()) => w.tick(input({ now, state: s, instructionRunning: true, jobRunning: true }));
     expect(run(0)).toEqual([]);
     expect(run(4 * MIN)).toEqual([]);
@@ -126,7 +126,7 @@ describe('wake scheduler', () => {
   });
 
   test('watchdog clock starts again with each new job', () => {
-    const w = createWakeScheduler({ watchdogMs: 2 * MIN });
+    const w = createWakeCoordinator({ watchdogMs: 2 * MIN });
     w.tick(input({ now: 0, jobRunning: true, instructionRunning: true }));
     w.tick(input({ now: 1 * MIN, jobRunning: false, instructionRunning: true }));
     expect(w.tick(input({ now: 2.5 * MIN, jobRunning: true, instructionRunning: true }))).toEqual([]);
@@ -134,7 +134,7 @@ describe('wake scheduler', () => {
   });
 
   test('at most 6 timer and trigger wakes per hour per guild', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     const due = [{ id: 1, note: 'n' }];
     let wakes = 0;
     for (let i = 0; i < 10; i++) if (w.tick(input({ now: i * MIN, dueTimers: due })).some(x => x.type === 'wake')) wakes++;
@@ -142,7 +142,7 @@ describe('wake scheduler', () => {
     expect(w.tick(input({ guild: 'g2', now: 10 * MIN, dueTimers: due })).some(x => x.type === 'wake')).toBe(true);
     expect(w.tick(input({ now: 61 * MIN, dueTimers: due })).some(x => x.type === 'wake')).toBe(true);
     // A trigger past the limit leaves an event and no wake.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     for (let i = 0; i < 6; i++) v.tick(input({ now: i, dueTimers: due }));
     const t = v.tick(input({ now: 10, state: st({ hp: 5 }) }));
     expect(t.some(x => x.type === 'wake')).toBe(false);
@@ -150,7 +150,7 @@ describe('wake scheduler', () => {
   });
 
   test('no wake when the budget is used up, but the trigger event is still kept', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ budgetOk: false }));
     const a = w.tick(input({ now: 1000, budgetOk: false, state: st({ hp: 5 }), dueTimers: [{ id: 1, note: 'n' }] }));
     expect(a.some(x => x.type === 'wake')).toBe(false);
@@ -160,13 +160,13 @@ describe('wake scheduler', () => {
 
 describe('client death signal', () => {
   test('a new lastDeathTick wakes once; the respawn guess is off with the signal', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, state: st({ deathTick: null }) }));
     const a = w.tick(input({ now: 1_000, state: st({ deathTick: 50 }) }));
     expect(a.filter(x => x.type === 'wake').map(x => (x as { trigger?: string }).trigger)).toEqual(['death']);
     expect(w.tick(input({ now: 2_000, state: st({ deathTick: 50 }) })).filter(x => x.type === 'wake')).toEqual([]);
     // Combat far away, then a jump to the spawn with the signal: no death guess.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     v.tick(input({ now: 0, state: st({ inCombat: true, x: 3100, z: 3100, deathTick: null }) }));
     expect(v.tick(input({ now: 1_000, state: st({ x: 3222, z: 3218, deathTick: null }) })).filter(x => x.type === 'wake')).toEqual([]);
   });
@@ -185,7 +185,7 @@ describe('client death signal', () => {
 describe('full inventory wake', () => {
   const full = (n = 28) => st({ slots: n });
   test('wakes once when the inventory gets full, again only after it had room, at most once per 30 min', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     expect(w.tick(input({ now: 0, state: full() }))).toEqual([{ type: 'wake', kind: 'trigger', user: 'trigger', text: FULL_INVENTORY_TEXT, trigger: 'inventory_full' }]);
     expect(w.tick(input({ now: 29 * MIN, state: full() }))).toEqual([]);
     // Still full after the cooldown: no new wake until the inventory had room.
@@ -195,7 +195,7 @@ describe('full inventory wake', () => {
   });
 
   test('no wake with 27 slots, a job, an instruction, a waiting request or no budget', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     expect(w.tick(input({ state: full(27) }))).toEqual([]);
     expect(w.tick(input({ state: full(), jobRunning: true })).filter(x => x.type === 'wake')).toEqual([]);
     expect(w.tick(input({ state: full(), instructionRunning: true }))).toEqual([]);
@@ -205,7 +205,7 @@ describe('full inventory wake', () => {
   });
 
   test('the rate limit skips it once per cooldown, with an event', () => {
-    const w = createWakeScheduler({ maxWakesPerHour: 0 });
+    const w = createWakeCoordinator({ maxWakesPerHour: 0 });
     expect(w.tick(input({ now: 0, state: full() })).map(x => x.type === 'event' ? x.event : x.type)).toEqual(['wake_skipped']);
     expect(w.tick(input({ now: MIN, state: full() }))).toEqual([]);
   });
@@ -229,12 +229,12 @@ describe('daily notes review wake', () => {
   });
 
   test('off when no hour is set', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     expect(w.tick(input({ now: 10 * DAY + 5 * H, state: null }))).toEqual([]);
   });
 
   test('once a day at the hour, counted by the rate limit, not over a database record', () => {
-    const w = createWakeScheduler({ notesReviewHourUtc: 4, maxWakesPerHour: 1 });
+    const w = createWakeCoordinator({ notesReviewHourUtc: 4, maxWakesPerHour: 1 });
     expect(w.tick(input({ now: 10 * DAY + 3 * H, state: null, lastReviewAt: 9 * DAY + 4 * H }))).toEqual([]);
     expect(w.tick(input({ now: 10 * DAY + 4 * H, state: null, lastReviewAt: 9 * DAY + 4 * H }))).toEqual([review]);
     // The review used the one wake of the hour: a due timer waits.
@@ -242,12 +242,12 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now: 10 * DAY + 6 * H, state: null }))).toEqual([]);
     expect(types(w.tick(input({ now: 11 * DAY + 4 * H, state: null })))).toEqual(['wake']);
     // After a restart, the database record stops a second review on the same day.
-    const v = createWakeScheduler({ notesReviewHourUtc: 4 });
+    const v = createWakeCoordinator({ notesReviewHourUtc: 4 });
     expect(v.tick(input({ now: 10 * DAY + 8 * H, state: null, lastReviewAt: 10 * DAY + 4 * H }))).toEqual([]);
   });
 
   test('no review while a job, an instruction or a waiting request runs, or without budget', () => {
-    const w = createWakeScheduler({ notesReviewHourUtc: 0 });
+    const w = createWakeCoordinator({ notesReviewHourUtc: 0 });
     const now = 10 * DAY + H;
     expect(w.tick(input({ now, state: null, jobRunning: true }))).toEqual([]);
     expect(w.tick(input({ now, state: null, instructionRunning: true }))).toEqual([]);
@@ -257,7 +257,7 @@ describe('daily notes review wake', () => {
   });
 
   test('watchdog resets when jobId changes between back-to-back jobs', () => {
-    const w = createWakeScheduler({ watchdogMs: 5 * MIN });
+    const w = createWakeCoordinator({ watchdogMs: 5 * MIN });
     const s = st({ x: 3200, z: 3200 });
     expect(w.tick(input({ now: 0, state: s, jobRunning: true, jobId: 1 }))).toEqual([]);
     expect(w.tick(input({ now: 5 * MIN, state: s, jobRunning: true, jobId: 2 }))).toEqual([]);
@@ -265,7 +265,7 @@ describe('daily notes review wake', () => {
   });
 
   test('blocked low_hp stays armed, suppresses wake_skipped spam for 5 min, and fires once unblocked', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, budgetOk: false }));
     const first = w.tick(input({ now: 1_000, budgetOk: false, state: st({ hp: 5 }) }));
     expect(first.map(x => x.type === 'event' ? x.event : x.type)).toEqual(['low_hp', 'wake_skipped']);
@@ -278,7 +278,7 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now: 18_000, budgetOk: true, state: st({ hp: 5 }) }))).toEqual([]);
 
     // Cooldown allows another wake_skipped after 5 min.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     v.tick(input({ now: 0, budgetOk: false }));
     expect(v.tick(input({ now: 1_000, budgetOk: false, state: st({ hp: 5 }) })).some(x => x.type === 'event' && x.event === 'wake_skipped')).toBe(true);
     expect(v.tick(input({ now: 4 * MIN, budgetOk: false, state: st({ hp: 5 }) }))).toEqual([]);
@@ -286,7 +286,7 @@ describe('daily notes review wake', () => {
   });
 
   test('clientDeath fires within deathCooldownMs when deathTick advances', () => {
-    const w = createWakeScheduler({ deathCooldownMs: 60_000 });
+    const w = createWakeCoordinator({ deathCooldownMs: 60_000 });
     w.tick(input({ now: 0, state: st({ deathTick: null }) }));
     const d1 = w.tick(input({ now: 1_000, state: st({ deathTick: 50 }) }));
     expect(d1.some(x => x.type === 'wake' && x.trigger === 'death')).toBe(true);
@@ -298,14 +298,14 @@ describe('daily notes review wake', () => {
   });
 
   test('dueTimers wait while a job is running', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     const due = [{ id: 9, note: 'check' }];
     expect(w.tick(input({ now: 0, jobRunning: true, dueTimers: due }))).toEqual([]);
     expect(w.tick(input({ now: 5_000, jobRunning: false, dueTimers: due }))).toEqual([{ type: 'wake', kind: 'timer', user: 'timer', text: 'check', timerId: 9 }]);
   });
 
   test('first boot before today review hour waits for today review hour instead of double-firing', () => {
-    const w = createWakeScheduler({ notesReviewHourUtc: 4 });
+    const w = createWakeCoordinator({ notesReviewHourUtc: 4 });
     // Boot at 03:00 UTC with no prior review (lastReviewAt: null): must not fire yesterday's 04:00 window.
     expect(w.tick(input({ now: 10 * DAY + 3 * H, state: null, lastReviewAt: null }))).toEqual([]);
     // Fires once when today's 04:00 UTC arrives.
@@ -314,7 +314,7 @@ describe('daily notes review wake', () => {
   });
 
   test('low_hp during instructionRunning event-only path is throttled, stays armed, and resets on rearm or death', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, instructionRunning: true, jobRunning: false }));
     expect(w.tick(input({ now: 1_000, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([
       { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
@@ -331,7 +331,7 @@ describe('daily notes review wake', () => {
     expect(post.find(x => x.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'low_hp' });
 
     // Recovery above lowHpRearmFraction resets the event cooldown immediately.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     v.tick(input({ now: 0, instructionRunning: true }));
     expect(v.tick(input({ now: 1_000, instructionRunning: true, state: st({ hp: 5 }) })).length).toBe(1);
     v.tick(input({ now: 2_000, instructionRunning: true, state: st({ hp: 20 }) }));
@@ -347,7 +347,7 @@ describe('daily notes review wake', () => {
   });
 
   test('A-04: latches pendingDeathWake during mid-LLM turn or wrappingUp abort and emits when !instructionRunning', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, instructionRunning: true, jobRunning: false, state: st({ hp: 20 }) }));
     // Death during mid-LLM thinking (instructionRunning && !jobRunning).
     const mid = w.tick(input({ now: 1_000, instructionRunning: true, jobRunning: false, state: st({ hp: 0 }) }));
@@ -360,7 +360,7 @@ describe('daily notes review wake', () => {
     expect(w.tick(input({ now: 3_000, instructionRunning: false, hasWaiting: true, state: st({ hp: 40, x: 3222, z: 3218 }) }))).toEqual([]);
 
     // Also latches when abort_job fires on a wrappingUp (cap-ending) turn.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     v.tick(input({ now: 0, instructionRunning: true, jobRunning: true, state: st({ hp: 20 }) }));
     const wrap = v.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, wrappingUp: true, state: st({ hp: 0 }) }));
     expect(wrap.some(a => a.type === 'abort_job')).toBe(true);
@@ -369,7 +369,7 @@ describe('daily notes review wake', () => {
   });
 
   test('A-04: resetSession clears prev/lastCombatAt while transient state=null ticks preserve them', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, state: st({ hp: 20, x: 3100, z: 3100, inCombat: true }) }));
     // Transient null state tick does NOT reset prev/lastCombatAt.
     expect(w.tick(input({ now: 1_000, state: null }))).toEqual([]);
@@ -377,7 +377,7 @@ describe('daily notes review wake', () => {
     expect(respawn.find(a => a.type === 'wake')).toMatchObject({ trigger: 'death' });
 
     // Explicit resetSession clears prev and lastCombatAt so relogin at spawn is not treated as a death.
-    const v = createWakeScheduler();
+    const v = createWakeCoordinator();
     v.tick(input({ now: 0, state: st({ hp: 20, x: 3100, z: 3100, inCombat: true }) }));
     v.resetSession('g1');
     const relog = v.tick(input({ now: 2_000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
@@ -385,7 +385,7 @@ describe('daily notes review wake', () => {
   });
 
   test('A-04: watchdog catches 2-4 tile pacing loops while allowing long travel', () => {
-    const w = createWakeScheduler({ watchdogMs: 5 * MIN });
+    const w = createWakeCoordinator({ watchdogMs: 5 * MIN });
     const run = (now: number, x: number, z: number) =>
       w.tick(input({ now, instructionRunning: true, jobRunning: true, state: st({ x, z }) }));
     expect(run(0, 3200, 3200)).toEqual([]);
@@ -395,7 +395,7 @@ describe('daily notes review wake', () => {
     expect(run(5 * MIN, 3201, 3200).some(a => a.type === 'abort_job')).toBe(true);
 
     // Travelling > 4 tiles resets the watchdog clock.
-    const t = createWakeScheduler({ watchdogMs: 5 * MIN });
+    const t = createWakeCoordinator({ watchdogMs: 5 * MIN });
     expect(t.tick(input({ now: 0, instructionRunning: true, jobRunning: true, state: st({ x: 3200, z: 3200 }) }))).toEqual([]);
     expect(t.tick(input({ now: 4 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3210, z: 3200 }) }))).toEqual([]);
     expect(t.tick(input({ now: 6 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3211, z: 3200 }) }))).toEqual([]);
@@ -403,7 +403,7 @@ describe('daily notes review wake', () => {
   });
 
   test('F-030: paused guild emits "the bot is paused." instead of blaming budget', () => {
-    const w = createWakeScheduler();
+    const w = createWakeCoordinator();
     w.tick(input({ now: 0, paused: true, budgetOk: true, state: st({ hp: 40 }) }));
     const onDeath = w.tick(input({ now: 1_000, paused: true, budgetOk: true, state: st({ hp: 0 }) }));
     expect(onDeath).toEqual([

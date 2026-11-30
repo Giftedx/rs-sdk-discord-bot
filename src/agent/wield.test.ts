@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, wieldRule } from './wield';
+import { meleeWeaponPages, readWieldRules, weaponCatalogPages, wieldNote, wieldRequirement, wieldRule, type WieldRequirement } from './wield';
+
+const req = (levels: WieldRequirement['levels'], quest?: string): WieldRequirement => {
+  const levelText = Object.entries(levels).map(([s, l]) => `${s} ${l}`).join(' and ');
+  return { levels, ...(quest ? { quest } : {}), text: quest ? `${levelText}, and the quest ${quest} complete` : levelText };
+};
 
 describe('wield rules', () => {
   test('wieldRule names the skills, the levels and the quest', () => {
@@ -12,6 +17,15 @@ describe('wield rules', () => {
     expect(wieldRule('levelrequire_regicide_quest_attack_strength', ['60', '30', 'last_slot'])).toBe('Attack 60 and Strength 30, and the quest Regicide complete');
     expect(wieldRule('levelrequire_iban_staff', ['last_slot'])).toBe('Magic 50 and Attack 50');
     expect(wieldRule('levelrequire_something_new', ['1'])).toBeNull();
+    expect(wieldRequirement('levelrequire_magic_and_defence', ['50', '40', 'last_slot'])).toEqual({
+      levels: { Magic: 50, Defence: 40 },
+      text: 'Magic 50 and Defence 40',
+    });
+    expect(wieldRequirement('levelrequire_dragon_slayer_quest_defence', ['40', 'last_slot'])).toEqual({
+      levels: { Defence: 40 },
+      quest: 'Dragon Slayer',
+      text: 'Defence 40, and the quest Dragon Slayer complete',
+    });
   });
 
   test('readWieldRules reads one-line and block checks, and keeps each version of a shared name', () => {
@@ -55,7 +69,10 @@ describe('wield rules', () => {
       ['poisoned_dagger_p', o('Poisoned dagger(p)', true, 255, 255)],
       ['pickaxe_handle', o('Pickaxe handle', false, 50, 0, '/s/macro events/configs/antimacro.obj')],
     ]);
-    const rules = new Map([['rune_sword', 'Attack 40'], ['rune_halberd', 'Attack 40 and Strength 20']]);
+    const rules = new Map([
+      ['rune_sword', req({ Attack: 40 })],
+      ['rune_halberd', req({ Attack: 40, Strength: 20 })],
+    ]);
     const stab = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-stab.md')!;
     expect(stab.text).toContain('- Attack 1 to 39: Iron sword (+6 stab, +5 strength, speed 4; no level needed).');
     expect(stab.text).toContain('- Attack 40 or more: Rune halberd (+48 stab, +68 strength, speed 4; members, needs Attack 40 and Strength 20). Free: Rune sword');
@@ -70,7 +87,10 @@ describe('wield rules', () => {
       ['rune_2h_sword', o('Rune 2h sword', 69, 70, '7')],
       ['rune_scimitar', o('Rune scimitar', 45, 44, '4')],
     ]);
-    const rules = new Map([['rune_2h_sword', 'Attack 40'], ['rune_scimitar', 'Attack 40']]);
+    const rules = new Map([
+      ['rune_2h_sword', req({ Attack: 40 })],
+      ['rune_scimitar', req({ Attack: 40 })],
+    ]);
     const slash = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-slash.md')!;
     expect(slash.text).toContain('Rune 2h sword (+69 slash, +70 strength, speed 7; needs Attack 40). Fast (speed 4): Rune scimitar (+45 slash, +44 str)');
   });
@@ -85,7 +105,12 @@ describe('wield rules', () => {
       ['adamnt_warhammer', w('Adamnt warhammer', 'weapon_blunt', { crushattack: '35' })],
       ['adamant_arrow', w('Adamant arrow', 'arrows', { rangebonus: '31' }, 'quiver')],
     ]);
-    const rules = new Map([['rune_sword', 'Attack 40'], ['adamant_sword', 'Attack 30'], ['adamant_dagger', 'Attack 30'], ['adamnt_warhammer', 'Attack 30']]);
+    const rules = new Map([
+      ['rune_sword', req({ Attack: 40 })],
+      ['adamant_sword', req({ Attack: 30 })],
+      ['adamant_dagger', req({ Attack: 30 })],
+      ['adamnt_warhammer', req({ Attack: 30 })],
+    ]);
     const pages = weaponCatalogPages(objs, rules);
     const page = (s: string) => pages.find(p => p.source === s)!.text;
     const adamant = page('knowledge/weapons-adamant-melee.md');
@@ -131,5 +156,20 @@ describe('wield rules', () => {
     const knives = pages.find(p => p.source === 'knowledge/weapons-knife.md')!.text;
     expect(knives).toContain('## Knives: every knife');
     expect(knives).not.toContain('Kknives');
+  });
+
+  test('F-026: Magic 50 and Defence 40 is stored as structured skill levels and not misclassified as Attack 50', () => {
+    const o = (name: string, stab: number, str: number) =>
+      ({ name, wearpos: 'righthand', category: 'weapon_stab', params: { stabattack: String(stab), strengthbonus: String(str) }, file: '/s/melee/swords.obj' });
+    const objs = new Map([
+      ['mystic_staff', o('Mystic staff', 20, 15)],
+    ]);
+    const rules = new Map([
+      ['mystic_staff', req({ Magic: 50, Defence: 40 })],
+    ]);
+    expect(rules.get('mystic_staff')!.levels.Attack).toBeUndefined();
+    expect(rules.get('mystic_staff')!.levels.Defence).toBe(40);
+    const stab = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-stab.md')!;
+    expect(stab.text).toContain('- Attack 1 or more: Mystic staff (+20 stab, +15 strength, speed 4; needs Magic 50 and Defence 40).');
   });
 });
