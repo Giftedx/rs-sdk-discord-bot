@@ -6,7 +6,28 @@ import {
   createShutdownLifecycle,
   retryBackoff,
   retryUntil,
+  sleep,
 } from './concurrency';
+
+describe('sleep', () => {
+  test('resolves after ms and stops early when signal aborts', async () => {
+    const start = Date.now();
+    await sleep(15);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(5);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preStart = Date.now();
+    await sleep(5_000, preAborted.signal);
+    expect(Date.now() - preStart).toBeLessThan(200);
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 5);
+    const midStart = Date.now();
+    await sleep(5_000, ac.signal);
+    expect(Date.now() - midStart).toBeLessThan(200);
+  });
+});
 
 describe('createKeyedLock', () => {
   test('one key runs one at a time; other keys run at once', async () => {

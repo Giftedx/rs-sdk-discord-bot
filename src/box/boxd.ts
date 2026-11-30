@@ -6,6 +6,8 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
+import { isPlainObject } from '../shared/runtime';
 import { createLimitedJobCgroup, prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
 import {
   allBoxPidsInSubCgroup,
@@ -20,9 +22,9 @@ import {
 export const DEFAULT_BOXD_SOCKET = '/run/rs-boxd/boxd.sock';
 export const BOXD_MAX_FILE_BLOCKS = 65_536; // 32 MB in 512-byte blocks
 /** The hard ceiling of one job (AI_MAX_JOB_MIN at most 60). */
-export const MAX_JOB_MS = 60 * 60_000;
+export const MAX_JOB_MS = MAX_JOB_MIN * 60_000;
 /** The default limit of one job when the options give none. */
-export const DEFAULT_MAX_JOB_MS = 15 * 60_000;
+export const DEFAULT_MAX_JOB_MS = DEFAULT_MAX_JOB_MIN * 60_000;
 const MAX_SERVER_LINE_BYTES = 256 * 1024;
 const MAX_CLIENT_LINE_BYTES = 512 * 1024;
 
@@ -253,10 +255,6 @@ export function buildBoxdChildCommand(opts: {
     ];
   }
   return bunCmd;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function resolveBoxdAllowedRoot(

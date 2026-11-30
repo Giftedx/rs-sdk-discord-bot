@@ -1,6 +1,7 @@
 // Shared concurrency, retry, rate-limiting, and shutdown-lifecycle primitives.
 
-function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** Resolves after `ms` milliseconds, or immediately if `signal` aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>(resolve => {
     if (signal?.aborted) { resolve(); return; }
     let onAbort: (() => void) | undefined;
@@ -135,7 +136,7 @@ export async function retryBackoff<T>(
     signal?: AbortSignal;
   },
 ): Promise<T> {
-  const sleep = opts.sleep ?? defaultSleep;
+  const wait = opts.sleep ?? sleep;
   for (let n = 1; ; n++) {
     if (opts.signal?.aborted) throw new Error('aborted');
     try {
@@ -145,7 +146,7 @@ export async function retryBackoff<T>(
       const delay = opts.delaysMs[n - 1];
       if (delay === undefined) throw err;
       opts.onRetry?.(err, n);
-      await sleep(delay, opts.signal);
+      await wait(delay, opts.signal);
       if (opts.signal?.aborted) throw err;
     }
   }
@@ -165,7 +166,7 @@ export async function retryUntil<T>(
   },
 ): Promise<T> {
   const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? defaultSleep;
+  const wait = opts.sleep ?? sleep;
   const end = now() + opts.deadlineMs;
   for (let n = 1; ; n++) {
     if (opts.signal?.aborted) throw new Error('aborted');
@@ -174,7 +175,7 @@ export async function retryUntil<T>(
     } catch (err) {
       if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
       opts.onRetry?.(err, n);
-      await sleep(opts.delayMs, opts.signal);
+      await wait(opts.delayMs, opts.signal);
       if (opts.signal?.aborted) throw err;
     }
   }

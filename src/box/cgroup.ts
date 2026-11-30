@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { errText } from '../shared/runtime';
 
 // Job limits through cgroup v2 delegation. The systemd unit of the bot has Delegate=yes, so the
 // bot owns the subtree of its own cgroup:
@@ -87,10 +88,6 @@ const defaultSleepSync = (ms: number) => {
   if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function no(reason: string): Unavailable {
   return { ok: false, reason };
 }
@@ -155,7 +152,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
   try {
     available = readFileSync(join(base, 'cgroup.controllers'), 'utf8').split(/\s+/).filter(Boolean);
   } catch (err) {
-    return no(`Cannot read the controllers of ${base}: ${message(err)}`);
+    return no(`Cannot read the controllers of ${base}: ${errText(err)}`);
   }
   const missing = REQUIRED.filter(c => !available.includes(c));
   if (missing.length > 0) return no(`The controllers ${missing.join(', ')} are not delegated to ${base} (Delegate=yes?).`);
@@ -182,7 +179,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
     wanted = enableSubtreeControllers(base, wanted, writeFile);
     mkdirSync(jobs, { recursive: true });
   } catch (err) {
-    return no(`Cannot prepare the job cgroup under ${base}: ${message(err)}`);
+    return no(`Cannot prepare the job cgroup under ${base}: ${errText(err)}`);
   }
   return {
     ok: true,
@@ -208,7 +205,7 @@ function jobCgroupAt(
       writeFile(join(path, file), value);
       return { ok: true };
     } catch (err) {
-      return no(`Cannot write ${file} of ${path}: ${message(err)}`);
+      return no(`Cannot write ${file} of ${path}: ${errText(err)}`);
     }
   };
   const self: JobCgroup = {
@@ -275,7 +272,7 @@ function jobCgroupAt(
             kill(pid);
           } catch (err) {
             const code = (err as NodeJS.ErrnoException | undefined)?.code;
-            const msg = message(err);
+            const msg = errText(err);
             if (code === 'ESRCH' || msg === 'ESRCH') continue;
             if (code === 'EPERM' || msg === 'EPERM' || msg.includes('EPERM')) {
               errors.push(`kill(${pid}) failed (EPERM: process owned by another user; cgroup.kill unavailable)`);
@@ -311,7 +308,7 @@ function jobCgroupAt(
         mkdirSync(subPath, { recursive: true });
         return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, writeFile, sleepSync) };
       } catch (err) {
-        return no(`Cannot create sub-cgroup ${name} under ${path}: ${message(err)}`);
+        return no(`Cannot create sub-cgroup ${name} under ${path}: ${errText(err)}`);
       }
     },
     remove() {
@@ -336,7 +333,7 @@ function jobCgroupAt(
             }
           } catch { /* fall through */ }
         }
-        return no(`Cannot remove cgroup ${path}: ${message(err)}`);
+        return no(`Cannot remove cgroup ${path}: ${errText(err)}`);
       }
     },
   };

@@ -2,6 +2,7 @@
 // know which side runs the game parts. Status and state are polled and kept in a cache, so the
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
+import { sleep } from '../shared/concurrency';
 import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
@@ -292,7 +293,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       try {
         let last: unknown;
         for (let i = 0; i < (active ? 1 : 3); i++) {
-          if (i > 0) await sleepAbortable(1_000, closeCtrl.signal);
+          if (i > 0) await sleep(1_000, closeCtrl.signal);
           if (closed) return;
           try {
             const res = await (await post('job', { active }, undefined, closeCtrl.signal)).json().catch(() => null) as { bootToken?: unknown } | null;
@@ -341,21 +342,6 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     },
   };
   return { link, refresh: triggerPoll };
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise<void>(resolve => {
-    const t = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(t);
-      resolve();
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 const MAX_SSE_BUFFER_CHARS = 65_536;
@@ -427,7 +413,7 @@ function startSseLoop(
       if (sseCtrl.signal.aborted) return;
       const delayMs = Math.min(baseBackoffMs * 2 ** attempt, 15_000);
       attempt++;
-      await sleepAbortable(delayMs, sseCtrl.signal);
+      await sleep(delayMs, sseCtrl.signal);
     }
   })();
 }
