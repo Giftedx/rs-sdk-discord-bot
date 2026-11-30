@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FakeTimers } from './fake-timers';
+import { FakeTimers } from '../testing/fake-timers';
 import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCard, type CardChannel, type CardMessage, type CardView } from './status-card';
 
 class FakeChannel implements CardChannel {

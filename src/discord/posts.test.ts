@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FakeTimers } from './fake-timers';
+import { FakeTimers } from '../testing/fake-timers';
 import { MainPosts, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, xpGains } from './posts';
 
 const T0 = Date.UTC(2026, 0, 1, 10, 0, 0);

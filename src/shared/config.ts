@@ -25,6 +25,8 @@ export class ConfigError extends Error {
 
 export const DEMO_HOST = 'rs-sdk.maxbittker.com';
 export const SNOWFLAKE = /^\d{17,20}$/;
+export const DEFAULT_MAX_JOB_MIN = 15;
+export const MAX_JOB_MIN = 60;
 // The platform host name of the demo deployment. vendor/rs-sdk/fly.toml names it. The public
 // name of the demo world is DEMO_HOST.
 const REJECTED_HOSTS = new Set(['rs-sdk-demo.fly.dev']);

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { GatewayIntentBits, Partials } from 'discord.js';
 import { IconCache } from '../cards/icons';
-import { FakeTimers } from '../discord/fake-timers';
+import { FakeTimers } from '../testing/fake-timers';
 import { MainPosts, MAX_IN_MEMORY_EVENTS } from '../discord/posts';
 import { createRateLimit } from '../shared/concurrency';
 import { DISCORD_CACHE_LIMITS, DISCORD_SWEEPERS, discordClientOptions } from './client-options';

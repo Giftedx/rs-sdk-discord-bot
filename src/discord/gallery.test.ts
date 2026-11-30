@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { LogThread, LogThreadHost, ThreadSendOptions } from './adventure-log';
-import { FakeTimers } from './fake-timers';
+import { FakeTimers } from '../testing/fake-timers';
 import { GALLERY_THREAD_NAME, Gallery, isGalleryEvent } from './gallery';
 
 const PNG = new Uint8Array([1, 2, 3]);

@@ -36,3 +36,34 @@ export function writeAtomic(file: string, data: string, mode = 0o600): void {
     throw err;
   }
 }
+
+/** Returns true when `value` is a non-null, non-array object. */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Races `work` against a timeout of `ms`, rejecting with `onTimeout` if the deadline elapses first. */
+export async function withDeadline<T>(
+  work: Promise<T>,
+  ms: number,
+  onTimeout: string | (() => Error) = 'Operation timed out',
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(typeof onTimeout === 'function' ? onTimeout() : new Error(onTimeout)), ms);
+  });
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Canonical agent wake kinds shared across agent loop and orchestrator wakes. */
+export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'] as const;
+export type WakeKind = (typeof WAKE_KINDS)[number];
+
+/** Canonical game event kinds emitted by state diffing and instruction completion. */
+export const EVENT_KINDS = ['level_up', 'total_level', 'death', 'item_gain', 'instruction_done'] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];

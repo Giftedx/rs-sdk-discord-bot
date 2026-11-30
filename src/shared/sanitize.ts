@@ -9,7 +9,8 @@ export interface SecretRule {
   replacement?: string;
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Escapes regex metacharacters in `s` for literal matching inside `new RegExp(...)`. */
+export const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Resolves a static array or dynamic secret provider into non-empty secret strings. */
 export function resolveSecrets(secrets: SecretSource): string[] {

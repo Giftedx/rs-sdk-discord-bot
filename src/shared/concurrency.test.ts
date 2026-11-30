@@ -118,6 +118,46 @@ describe('createSemaphore', () => {
     await p1;
     expect(await p2).toBe('second');
   });
+
+  test('F-001: microtask acquire after p1 settles respects concurrency limit and FIFO order', async () => {
+    const sem = createSemaphore(1);
+    let release1!: () => void;
+    const gate = new Promise<void>(r => { release1 = r; });
+    let running = 0;
+    let maxConcurrent = 0;
+    const order: string[] = [];
+
+    const p1 = sem.acquire(() => {
+      running++;
+      maxConcurrent = Math.max(maxConcurrent, running);
+      order.push('p1');
+      return gate;
+    });
+    const p2 = sem.acquire(async () => {
+      running++;
+      maxConcurrent = Math.max(maxConcurrent, running);
+      order.push('p2');
+      await Promise.resolve();
+      running--;
+    });
+    const p3 = gate.then(() => {
+      running--;
+      return sem.acquire(async () => {
+        running++;
+        maxConcurrent = Math.max(maxConcurrent, running);
+        order.push('p3');
+        await Promise.resolve();
+        running--;
+      });
+    });
+
+    release1();
+    await Promise.all([p1, p2, p3]);
+    expect(maxConcurrent).toBe(1);
+    expect(order).toEqual(['p1', 'p2', 'p3']);
+    expect(sem.active()).toBe(0);
+    expect(sem.queued()).toBe(0);
+  });
 });
 
 describe('createRateLimit', () => {
@@ -271,5 +311,28 @@ describe('createShutdownLifecycle', () => {
     void lc.shutdown(1);
     await new Promise(r => setTimeout(r, 60));
     expect(capEvents).toEqual(['onCap:done', 'exit:1']);
+  });
+
+  test('F-002: rejecting cleanup still clears cap timer and always calls exit', async () => {
+    const exits: number[] = [];
+    let capFired = false;
+    const lc = createShutdownLifecycle({
+      capMs: 25,
+      cleanup: async () => {
+        throw new Error('cleanup failed');
+      },
+      onCap: () => {
+        capFired = true;
+      },
+      exit: code => {
+        exits.push(code);
+      },
+    });
+
+    await lc.shutdown(0);
+    expect(exits).toEqual([0]);
+    await new Promise(r => setTimeout(r, 50));
+    expect(capFired).toBe(false);
+    expect(exits).toEqual([0]);
   });
 });

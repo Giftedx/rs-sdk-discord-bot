@@ -60,10 +60,10 @@ module.exports = {
     },
     {
       name: "no-discord-to-domains",
-      comment: "Discord UI/adapters (src/discord/) may only import within src/discord/, src/cards/, src/events/, and src/shared/.",
+      comment: "Discord UI/adapters (src/discord/) may only import within src/discord/, src/cards/, src/events/, and src/shared/ (plus src/testing/ in tests).",
       severity: "error",
       from: { path: "^src/discord/" },
-      to: { path: "^src/", pathNot: "^src/(discord|cards|events|shared)/" },
+      to: { path: "^src/", pathNot: "^src/(discord|cards|events|shared|testing)/" },
     },
     {
       name: "no-gamelink-to-domains",
@@ -92,6 +92,27 @@ module.exports = {
       severity: "error",
       from: { path: "^src/bot/", pathNot: "\\.test\\.ts$" },
       to: { path: "^src/gamelink/", pathNot: "^src/gamelink/(link|client)\\.ts$" },
+    },
+    {
+      name: "no-bot-to-domains",
+      comment: "Bot wiring (src/bot/) may not import from src/deploy/, src/measure/, or src/scripts/.",
+      severity: "error",
+      from: { path: "^src/bot/" },
+      to: { path: "^src/(deploy|measure|scripts)/" },
+    },
+    {
+      name: "no-deploy-to-domains",
+      comment: "Deploy tests/helpers (src/deploy/) may only import within src/deploy/ and src/shared/ (plus src/testing/ in tests).",
+      severity: "error",
+      from: { path: "^src/deploy/" },
+      to: { path: "^src/", pathNot: "^src/(deploy|shared|testing)/" },
+    },
+    {
+      name: "no-scripts-to-domains",
+      comment: "Script test/helper modules (src/scripts/) may only import within src/scripts/ and src/shared/ (plus src/testing/ in tests).",
+      severity: "error",
+      from: { path: "^src/scripts/" },
+      to: { path: "^src/", pathNot: "^src/(scripts|shared|testing)/" },
     },
     {
       name: "no-non-tests-to-testing",

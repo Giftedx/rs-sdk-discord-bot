@@ -1,5 +1,5 @@
 // Test helper: a manual clock. advance() runs due timers in time order.
-import type { Handle, Timers } from './types';
+import type { Handle, Timers } from '../discord/types';
 
 interface Entry {
   id: number;

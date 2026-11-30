@@ -73,17 +73,19 @@ export function createSemaphore(max: number, maxQueue = 32) {
     active: () => active,
     queued: () => waiters.length,
     async acquire<T>(fn: () => Promise<T>): Promise<T> {
-      if (active >= limit) {
+      const waited = active >= limit;
+      if (waited) {
         if (waiters.length >= queueCap) throw new Error('semaphore queue full');
         await new Promise<void>(resolve => waiters.push(resolve));
+      } else {
+        active++;
       }
-      active++;
       try {
         return await fn();
       } finally {
-        active--;
         const next = waiters.shift();
         if (next) next();
+        else active--;
       }
     },
   };
@@ -226,8 +228,13 @@ export function createShutdownLifecycle(opts: {
         cap.unref?.();
         opts.onShutdown?.();
         await startupDone?.catch(() => {});
-        await opts.cleanup();
-        clearTimeout(cap);
+        try {
+          await opts.cleanup();
+        } catch {
+          /* best-effort */
+        } finally {
+          clearTimeout(cap);
+        }
         opts.exit(code);
       })();
       return shutdownPromise;

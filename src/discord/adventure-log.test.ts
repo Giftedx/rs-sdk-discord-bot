@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { AdventureLog, LOG_THREAD_NAME, logLine, type LogThread, type LogThreadHost } from './adventure-log';
-import { FakeTimers } from './fake-timers';
+import { FakeTimers } from '../testing/fake-timers';
 
 class FakeHost implements LogThreadHost {
   existing: string[] = [];

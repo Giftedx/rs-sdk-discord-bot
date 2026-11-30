@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import {
-  absPath, access, checkDemo, checkGameUrls, ConfigError, DEMO_HOST, int, loadConfig,
-  num, parseBoolFlag, parseBoxUser, parseChromePath, parseOptionalSnowflake, readGuildsFile,
+  absPath, access, checkDemo, checkGameUrls, ConfigError, DEFAULT_MAX_JOB_MIN, DEMO_HOST, int, loadConfig,
+  MAX_JOB_MIN, num, parseBoolFlag, parseBoxUser, parseChromePath, parseOptionalSnowflake, readGuildsFile,
 } from './config';
 
 const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw' };
@@ -118,4 +118,7 @@ test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
 
   expect(readGuildsFile({ GUILDS_FILE: 'guilds.json' }, '/root', p => `read:${p}`)).toBe(`read:${resolve('/root', 'guilds.json')}`);
   expect(() => readGuildsFile({ GUILDS_FILE: 'missing.json' }, '/root', () => { throw new Error('ENOENT'); })).toThrow(ConfigError);
+
+  expect(DEFAULT_MAX_JOB_MIN).toBe(15);
+  expect(MAX_JOB_MIN).toBe(60);
 });

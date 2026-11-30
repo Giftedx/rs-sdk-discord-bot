@@ -2,7 +2,18 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asBuffer, bounded, errText, writeAtomic } from './runtime';
+import {
+  asBuffer,
+  bounded,
+  errText,
+  EVENT_KINDS,
+  isPlainObject,
+  WAKE_KINDS,
+  withDeadline,
+  writeAtomic,
+  type EventKind,
+  type WakeKind,
+} from './runtime';
 
 const dirs: string[] = [];
 const makeTmp = () => {
@@ -73,5 +84,57 @@ describe('writeAtomic', () => {
     const missing = join(dir, 'no-such-dir', 'state.json');
     expect(() => writeAtomic(missing, 'x')).toThrow();
     expect(existsSync(`${missing}.tmp.${process.pid}`)).toBe(false);
+  });
+});
+
+describe('isPlainObject', () => {
+  test('accepts plain objects and rejects null, arrays, and primitives', () => {
+    expect(isPlainObject({})).toBe(true);
+    expect(isPlainObject({ a: 1 })).toBe(true);
+    expect(isPlainObject(Object.create(null))).toBe(true);
+
+    expect(isPlainObject(null)).toBe(false);
+    expect(isPlainObject(undefined)).toBe(false);
+    expect(isPlainObject([])).toBe(false);
+    expect(isPlainObject([1, 2])).toBe(false);
+    expect(isPlainObject('obj')).toBe(false);
+    expect(isPlainObject(42)).toBe(false);
+    expect(isPlainObject(true)).toBe(false);
+    expect(isPlainObject(() => {})).toBe(false);
+  });
+});
+
+describe('withDeadline', () => {
+  test('resolves when work finishes before deadline', async () => {
+    expect(await withDeadline(Promise.resolve(42), 100, 'timed out')).toBe(42);
+  });
+
+  test('propagates work rejection when work rejects before deadline', async () => {
+    await expect(withDeadline(Promise.reject(new Error('work failed')), 100, 'timed out')).rejects.toThrow('work failed');
+  });
+
+  test('rejects with Error message when deadline elapses first and ignores late work rejection', async () => {
+    let rejectLate!: (err: Error) => void;
+    const late = new Promise<void>((_, reject) => { rejectLate = reject; });
+    await expect(withDeadline(late, 15, 'took too long')).rejects.toThrow('took too long');
+    rejectLate(new Error('late failure'));
+    await Promise.resolve();
+  });
+
+  test('supports custom error factory on timeout', async () => {
+    class CustomTimeoutError extends Error {}
+    const never = new Promise<never>(() => {});
+    await expect(withDeadline(never, 15, () => new CustomTimeoutError('custom'))).rejects.toBeInstanceOf(CustomTimeoutError);
+  });
+});
+
+describe('WAKE_KINDS and EVENT_KINDS', () => {
+  test('expose canonical wake and event kind lists matching loop/wakes/diff', () => {
+    expect(WAKE_KINDS).toEqual(['instruction', 'timer', 'trigger', 'trigger_urgent', 'review']);
+    expect(EVENT_KINDS).toEqual(['level_up', 'total_level', 'death', 'item_gain', 'instruction_done']);
+    const wake: WakeKind = WAKE_KINDS[0];
+    const event: EventKind = EVENT_KINDS[0];
+    expect(wake).toBe('instruction');
+    expect(event).toBe('level_up');
   });
 });
