@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import puppeteer, { type Browser, type LaunchOptions, type Page } from 'puppeteer';
 import { parseChromePath } from '../shared/config';
-import { errText } from '../shared/runtime';
+import { errText, withDeadline as runtimeWithDeadline } from '../shared/runtime';
 import { LOGOUT_COMPONENT } from './policy';
 
 export const CHROMIUM_ARGS: readonly string[] = [
@@ -180,18 +180,8 @@ const EVAL_DEADLINE_MS = 5_000;
 const GOTO_DEADLINE_MS = 15_000;
 const AUTO_LOGIN_DEADLINE_MS = 30_000;
 
-async function withDeadline<T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TabNotReadyError(errorMessage)), ms);
-  });
-  work.catch(() => {});
-  try {
-    return await Promise.race([work, deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+const withDeadline = <T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> =>
+  runtimeWithDeadline(work, ms, () => new TabNotReadyError(errorMessage));
 
 async function gotoRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS): Promise<void> {
   try {

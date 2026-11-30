@@ -174,6 +174,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     }
     if (outSince === null) outSince = t;
     if (status === 'in_game') { setStatus('out_of_game'); log('game tab left the game'); }
+    else if (status === 'reloading') { setStatus('out_of_game'); }
 
     const message = await readMessage();
     if (stopped) return;

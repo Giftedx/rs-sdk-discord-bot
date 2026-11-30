@@ -789,4 +789,135 @@ describe('gamelink client', () => {
       await client?.close();
     }
   });
+
+  test('F-003: fetches GET /state on same-ms updates via stateSeq and parses /state lazily on state() read', async () => {
+    const sock = makeSock();
+    let stateSeq = 1;
+    const stateAt = 1_000;
+    let stateGets = 0;
+    let payload = { tick: 1 };
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt, stateSeq,
+          });
+        }
+        if (path.endsWith('/state')) {
+          stateGets++;
+          return Response.json({ state: payload, ageMs: 2 });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const origParse = JSON.parse;
+    let stateParseCount = 0;
+    JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      if (typeof text === 'string' && text.includes('"tick"')) stateParseCount++;
+      return origParse(text, reviver);
+    }) as typeof JSON.parse;
+
+    let client: Awaited<ReturnType<typeof connectGameLink>> | undefined;
+    try {
+      client = await connectGameLink({
+        socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+        pollMs: 25, sse: false,
+      });
+      const g = client.guilds.get('main')!;
+      expect(stateGets).toBe(1);
+      // Lazy parse: poll() fetched /state text without parsing until state() is read.
+      expect(stateParseCount).toBe(0);
+
+      // Same-ms update (stateAt identical, stateSeq incremented): must fetch GET /state again.
+      stateSeq = 2;
+      payload = { tick: 2 };
+      for (let i = 0; i < 40 && stateGets < 2; i++) await Bun.sleep(10);
+      expect(stateGets).toBe(2);
+      expect(stateParseCount).toBe(0);
+
+      // Reading state() parses once and caches across repeated reads.
+      expect(g.state()?.state).toEqual({ tick: 2 });
+      expect(g.state()?.state).toEqual({ tick: 2 });
+      expect(stateParseCount).toBe(1);
+
+      // Unchanged stateSeq on subsequent polls does not refetch.
+      await Bun.sleep(60);
+      expect(stateGets).toBe(2);
+    } finally {
+      JSON.parse = origParse;
+      await client?.close();
+    }
+  });
+
+  test('F-006: startSseLoop caps buffer at 64 KB and reconnects on overflow', async () => {
+    const sock = makeSock();
+    let sseConnections = 0;
+    let stateAt = 1;
+    let stateSeq = 1;
+    const encoder = new TextEncoder();
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          sseConnections++;
+          const conn = sseConnections;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(': connected\n\n'));
+              if (conn === 1) {
+                // Send >64 KB without a frame delimiter (\n\n) and leave stream open.
+                controller.enqueue(encoder.encode(`data: ${'x'.repeat(70_000)}`));
+              } else {
+                setTimeout(() => {
+                  stateAt = 2;
+                  stateSeq = 2;
+                  try {
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'state', guild: 'main', at: 200 })}\n\n`));
+                  } catch {}
+                }, 15);
+              }
+            },
+          });
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+        }
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt, stateSeq,
+          });
+        }
+        if (path.endsWith('/state')) {
+          return Response.json({ state: { seq: stateSeq }, ageMs: 1 });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+
+    const events: Array<{ guild: string; kind: string }> = [];
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000,
+      sseBackoffMs: 15,
+      onEvent: (guild, kind) => events.push({ guild, kind }),
+    });
+    const g = client.guilds.get('main')!;
+    for (let i = 0; i < 60 && (events.length < 1 || sseConnections < 2); i++) {
+      await Bun.sleep(15);
+    }
+    expect(sseConnections).toBeGreaterThanOrEqual(2);
+    expect(events).toEqual([{ guild: 'main', kind: 'state' }]);
+    expect(g.state()?.state).toEqual({ seq: 2 });
+    await client.close();
+  });
 });

@@ -319,4 +319,21 @@ describe('runGamelinkMain', () => {
     expect(line).not.toContain('<<');
     expect(line).not.toContain('<account>unt');
   });
+
+  test('F-007: log redacts 3-char account names including embedded variants', async () => {
+    const logs: string[] = [];
+    const cfg = makeCfg();
+    cfg.guilds[0]!.game.account.name = 'abc';
+    await runGamelinkMain({
+      loadConfig: () => ({ cfg, token: 't'.repeat(40) }),
+      acquireLock: () => { throw new Error('lock held for abc and abc_1'); },
+      exit: () => {},
+      writeErr: line => { logs.push(line); },
+      registerSignals: () => () => {},
+    });
+    const line = logs.find(l => l.includes('start refused:'));
+    expect(line).toBeDefined();
+    expect(line).toContain('<account> and <account>_1');
+    expect(line).not.toContain('abc');
+  });
 });

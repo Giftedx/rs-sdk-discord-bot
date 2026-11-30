@@ -1,5 +1,7 @@
 import type { ServerWebSocket } from 'bun';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isPlainObject } from '../shared/runtime';
+import { escapeRe } from '../shared/sanitize';
 import { sanitizeAction, type ActionPolicy } from './policy';
 
 export interface ProxyOptions {
@@ -137,8 +139,6 @@ export function sendLimited(ws: { send(text: string): number; getBufferedAmount(
   }
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 function errorText(v: unknown, password: string): string {
   let t = typeof v === 'string' ? v : 'unknown error';
   if (password.length >= 4) t = t.replace(new RegExp(escapeRe(password), 'gi'), '[redacted]');
@@ -148,7 +148,7 @@ function errorText(v: unknown, password: string): string {
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(text);
-    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    return isPlainObject(v) ? v : null;
   } catch {
     return null;
   }

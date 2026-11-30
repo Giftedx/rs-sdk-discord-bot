@@ -225,4 +225,27 @@ describe('supervisor', () => {
     expect(values.size).toBeGreaterThan(1);
     expect(reloginDelayMs(() => 0)).not.toBe(reloginDelayMs(() => 0.5));
   });
+
+  test('F-004: transitions reloading -> out_of_game on first !inGame check without logging left the game', async () => {
+    let t = 0;
+    const logs: string[] = [];
+    const statuses: string[] = [];
+    const f = fakeTab([false]);
+    const s = createSupervisor({
+      tab: f.tab,
+      idleGuard: false,
+      startDelayMs: 0,
+      outGraceMs: 60_000,
+      now: () => t,
+      log: line => logs.push(line),
+      onStatusChange: next => statuses.push(next),
+    });
+    await s.check(); // first login triggers reload -> status is 'reloading'
+    expect(s.status()).toBe('reloading');
+    t = 1_000;
+    await s.check(); // !inGame while within 60s outGraceMs -> must transition to 'out_of_game' immediately
+    expect(s.status()).toBe('out_of_game');
+    expect(statuses).toEqual(['reloading', 'out_of_game']);
+    expect(logs.some(l => l.includes('left the game'))).toBe(false);
+  });
 });

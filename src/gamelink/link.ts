@@ -53,6 +53,8 @@ export interface GuildLink {
   state(): { state: unknown; at: number } | null;
   // Raw JSON slice of `state` + timestamp, avoiding parse/stringify on every state tick.
   rawState?(): { json: string; at: number } | null;
+  // Monotonic sequence number incremented on each state update.
+  stateSeq?(): number;
   latestFrame(): StoredFrame | null;
   // Buffered recent frame PNGs (oldest first), if available from the local frame store.
   bufferedFrames?(): Uint8Array[];
@@ -220,8 +222,10 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   });
   let cards: CardTab | null = null;
   const guilds = new Map<string, LocalGuildLink>();
+  const pendingCleanups: Promise<void>[] = [];
   const stopPartTimeoutMs = opts.deps?.stopPartTimeoutMs ?? STOP_PART_DEADLINE_MS;
   const closeAll = async () => {
+    await Promise.allSettled(pendingCleanups);
     await Promise.all([...guilds.values()].map(g => g.close().catch(err => opts.log(`[${g.name}] stop failed: ${errText(err)}`))));
     await bounded(cards?.close(), stopPartTimeoutMs);
     await pb.close().catch(() => {});
@@ -231,7 +235,10 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       const cardTabFn = opts.deps?.openCardTab ?? openCardTab;
       const cardP = cardTabFn(pb.browser, { iconHost: new URL(first.botPageUrl).origin })
         .catch(err => { opts.log(`card tab not open, posts go without cards: ${errText(err)}`); return null; });
-      cardP.then(c => { if (aborted || opts.signal?.aborted) void c?.close().catch(() => {}); }, () => {});
+      const cardCleanupP = cardP.then(c => {
+        if (!cards && (aborted || opts.signal?.aborted)) return bounded(c?.close(), stopPartTimeoutMs).then(() => {});
+      }, () => {});
+      pendingCleanups.push(cardCleanupP);
       cards = abortPromise ? await Promise.race([cardP, abortPromise]) : await cardP;
     }
     const startDelay = opts.startDelay ?? (() => reloginDelayMs());
@@ -251,7 +258,12 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       prevLoginAt = loginAt;
       log(`game server ${g.game.serverHost}, proxy port ${g.game.proxyPort}, first login in ${Math.round((loginAt - Date.now()) / 1000)} s`);
       const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal, kind => emitEvent(g.name, kind));
-      guildP.then(lg => { if (aborted || opts.signal?.aborted) void lg.close().catch(() => {}); }, () => {});
+      const guildCleanupP = guildP.then(lg => {
+        if (!guilds.has(g.name) && (aborted || opts.signal?.aborted)) {
+          return lg.close().catch(err => opts.log(`[${g.name}] stop failed: ${errText(err)}`));
+        }
+      }, () => {});
+      pendingCleanups.push(guildCleanupP);
       const lg = abortPromise ? await Promise.race([guildP, abortPromise]) : await guildP;
       guilds.set(g.name, lg);
     }
@@ -304,6 +316,7 @@ async function startLocalGuild(
   let lastRawState: string | null = null;
   let lastParsedState: unknown = UNPARSED;
   let lastStateAt = 0;
+  let stateSeq = 0;
   let frames: FrameStore | null = null;
   let newSupervisor: ((startDelayMs: number) => Supervisor) | null = null;
   const logoutCapMs = deps?.shutdownLogoutMs ?? SHUTDOWN_LOGOUT_MS;
@@ -312,13 +325,7 @@ async function startLocalGuild(
   const stopParts = async () => {
     await bounded(sup?.stop(), stopPartTimeoutMs);
     if (tab) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const out = await Promise.race([
-        tab.logout(logoutCapMs).catch(() => false),
-        new Promise<boolean>(resolve => {
-          timer = setTimeout(() => resolve(false), logoutCapMs);
-        }),
-      ]).finally(() => clearTimeout(timer));
+      const out = (await bounded(tab.logout(logoutCapMs), logoutCapMs)) ?? false;
       log(out ? 'logged out of the game' : 'logout did not finish');
     }
     await bounded(proxy?.stop(), stopPartTimeoutMs);
@@ -355,6 +362,7 @@ async function startLocalGuild(
         lastRawState = json;
         lastParsedState = UNPARSED;
         lastStateAt = at;
+        stateSeq++;
         emitEvent('state');
       },
       onStatusChange: () => emitEvent('status'),
@@ -418,6 +426,7 @@ async function startLocalGuild(
     proxyStatus: () => prx.status(),
     auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {} },
     rawState: () => (lastRawState === null || lastRawState === 'null' ? null : { json: lastRawState, at: lastStateAt }),
+    stateSeq: () => stateSeq,
     state: () => {
       if (lastParsedState !== UNPARSED) {
         return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };

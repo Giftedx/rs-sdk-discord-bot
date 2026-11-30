@@ -1,4 +1,6 @@
 // Action types of the `switch (action.type)` in the pinned client's ActionExecutor.ts.
+import { isPlainObject } from '../shared/runtime';
+
 export const BLOCKED_ACTION_TYPES: ReadonlySet<string> = new Set(['interactPlayer', 'spellOnPlayer']);
 
 export const ALLOWED_ACTION_TYPES: ReadonlySet<string> = new Set([
@@ -74,8 +76,6 @@ const WINDOW_MS = 60_000;
 
 const deny = (reason: Exclude<Verdict, { allow: true }>['reason']): Verdict => ({ allow: false, reason });
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 const isUint16 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff;
 const isFiniteInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
 const isInt32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -0x80000000 && v <= 0x7fffffff;

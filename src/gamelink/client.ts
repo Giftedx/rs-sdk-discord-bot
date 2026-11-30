@@ -2,7 +2,7 @@
 // know which side runs the game parts. Status and state are polled and kept in a cache, so the
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
-import { asBuffer, errText } from '../shared/runtime';
+import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
 import type { ProxyStatus } from './proxy';
@@ -100,7 +100,10 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
   }
   let status = first;
   let statusAt = monotonicNow();
-  let state: { state: unknown; at: number } | null = null;
+  const UNPARSED = Symbol('unparsed');
+  let rawStatePayload: { text: string; receivedAt: number } | null = null;
+  let cachedState: { state: unknown; at: number } | null | typeof UNPARSED = null;
+  let lastStateSeq: number | undefined = undefined;
   let lastStateAt: number | null | undefined = undefined;
   let stored: StoredFrame | null = null;
   // The local intent of the last start or stop call. The polled status replaces it once a status
@@ -128,12 +131,17 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       const keepBootToken = seq <= bootTokenSetSeq || jobOpsInFlight > 0;
       status = keepBootToken ? { ...nextStatus, bootToken: status.bootToken } : nextStatus;
       if (seq > framesSetSeq && frameOpsInFlight === 0) framesWanted = status.framesActive;
+      const hasStateSeq = typeof status.stateSeq === 'number';
       if (status.stateAt === null) {
-        state = null;
+        rawStatePayload = null;
+        cachedState = null;
         lastStateAt = null;
-      } else if (status.stateAt === undefined || status.stateAt !== lastStateAt) {
-        const s = await (await req('GET', `${base}/state`, undefined, undefined, reqSignal)).json() as { state: unknown; ageMs: number | null };
-        state = s.state === null || s.ageMs === null ? null : { state: s.state, at: Date.now() - s.ageMs };
+        if (hasStateSeq) lastStateSeq = status.stateSeq;
+      } else if (hasStateSeq ? status.stateSeq !== lastStateSeq : (status.stateAt === undefined || status.stateAt !== lastStateAt)) {
+        const text = await (await req('GET', `${base}/state`, undefined, undefined, reqSignal)).text();
+        rawStatePayload = { text, receivedAt: Date.now() };
+        cachedState = UNPARSED;
+        if (hasStateSeq) lastStateSeq = status.stateSeq;
         if (typeof status.stateAt === 'number') lastStateAt = status.stateAt;
       }
       if (status.frameAt === null) {
@@ -217,7 +225,20 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       }
     },
     proxyStatus: (): ProxyStatus => (stale() ? { connected: false, lastError: 'gamelink does not answer', reconnects: status.proxy.reconnects, gateway: status.proxy.gateway } : status.proxy),
-    state: () => state,
+    state: () => {
+      if (cachedState !== UNPARSED) return cachedState;
+      if (!rawStatePayload) {
+        cachedState = null;
+        return null;
+      }
+      try {
+        const s = JSON.parse(rawStatePayload.text) as { state: unknown; ageMs: number | null };
+        cachedState = s.state === null || s.ageMs === null ? null : { state: s.state, at: rawStatePayload.receivedAt - s.ageMs };
+      } catch {
+        cachedState = null;
+      }
+      return cachedState;
+    },
     latestFrame: () => stored,
     async frame() {
       try {
@@ -310,11 +331,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       pollCtrl?.abort();
       closeCtrl.abort();
       closePromise = (async () => {
-        let t: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          frameOps.catch(() => {}),
-          new Promise<void>(resolve => { t = setTimeout(resolve, closeTimeoutMs); }),
-        ]).finally(() => clearTimeout(t));
+        await bounded(frameOps, closeTimeoutMs);
         await Promise.all([
           post('job', { active: false }, closeTimeoutMs).then(discard).catch(() => {}),
           post('frames/stop', {}, closeTimeoutMs).then(discard).catch(() => {}),
@@ -340,6 +357,8 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+const MAX_SSE_BUFFER_CHARS = 65_536;
 
 function startSseLoop(
   opts: ClientOptions,
@@ -372,6 +391,11 @@ function startSseLoop(
             const { done, value } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
+            if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+              buffer = '';
+              opts.log?.('gamelink SSE buffer exceeded 64 KB; reconnecting');
+              break;
+            }
             const frames = buffer.split(/\r?\n\r?\n/);
             buffer = frames.pop() ?? '';
             for (const frame of frames) {

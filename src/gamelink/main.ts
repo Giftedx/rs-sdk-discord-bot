@@ -75,7 +75,7 @@ export async function runGamelinkMain(deps: GamelinkMainDeps = {}): Promise<{ sh
   const accounts = cfg.guilds.map(g => g.game.account.name);
   const log = (line: string) => {
     const clean = sanitizeDiscordText(`[gamelink ${new Date().toISOString()}] ${line}`, secrets, accounts, '<account>');
-    const out = clean.split('<account>').map(part => redactSecrets(part, accounts, { replacement: '<account>' })).join('<account>');
+    const out = clean.split('<account>').map(part => redactSecrets(part, accounts, { minLength: 3, replacement: '<account>' })).join('<account>');
     writeErr(out);
   };
 

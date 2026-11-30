@@ -1,5 +1,5 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
-import { asBuffer } from '../shared/runtime';
+import { asBuffer, withDeadline } from '../shared/runtime';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { loadSkillSheets, SKILL_CELL, SKILL_CELLS, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
@@ -50,14 +50,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   let closed = false;
   let closing: Promise<void> | null = null;
 
-  function withTimeout<T>(p: Promise<T>): Promise<T> {
-    p.catch(() => {});
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const t = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`)), drawTimeoutMs);
-    });
-    return Promise.race([p, t]).finally(() => clearTimeout(timer));
-  }
+  const withTimeout = <T>(p: Promise<T>): Promise<T> =>
+    withDeadline(p, drawTimeoutMs, () => new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`));
 
   async function initPage(isStale?: () => boolean): Promise<Page> {
     const p: Page = await browser.newPage();

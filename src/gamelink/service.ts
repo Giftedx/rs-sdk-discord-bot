@@ -65,6 +65,7 @@ export interface StatusBody {
   framesActive: boolean;
   frameAt: number | null;
   stateAt: number | null;
+  stateSeq: number;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -180,7 +181,7 @@ export function checkAuth(header: string | null, tokenDigest: Buffer): boolean {
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const png = (bytes: Uint8Array) => new Response(bytes as unknown as BodyInit, { headers: { 'content-type': 'image/png' } });
 
-export function statusBody(g: GuildLink): StatusBody {
+export function statusBody(g: GuildLink, stateSeq = g.stateSeq?.() ?? 0): StatusBody {
   const tab = g.tabStatus();
   return {
     account: g.account,
@@ -195,6 +196,7 @@ export function statusBody(g: GuildLink): StatusBody {
     framesActive: g.framesActive(),
     frameAt: g.latestFrame()?.at ?? null,
     stateAt: g.rawState?.()?.at ?? g.state()?.at ?? null,
+    stateSeq,
   };
 }
 
@@ -244,6 +246,7 @@ interface RouteContext {
   link: GameLink;
   log: (line: string) => void;
   stateJsonCache: Map<string, { ref: unknown; json: string }>;
+  stateSeqs: Map<string, { seq: number; lastKey: string | null }>;
   counters: Map<string, GuildCounters>;
   health: HealthDeps;
   startedAtMs: number;
@@ -320,7 +323,7 @@ export function createSseClient(
   };
 }
 
-function openSseStream(ctx: RouteContext, req: Request): Response {
+export function openSseStream(ctx: Pick<RouteContext, 'sseClients' | 'sseKeepaliveMs'>, req: Request): Response {
   if (ctx.sseClients.size >= MAX_SSE_CLIENTS) return json({ error: 'too many event streams' }, 429);
   let client: SseClient | null = null;
   const stream = new ReadableStream<Uint8Array>({
@@ -333,10 +336,19 @@ function openSseStream(ctx: RouteContext, req: Request): Response {
       };
       const onAbort = () => client?.close();
       client = createSseClient(controller, cleanup);
+      if (req.signal?.aborted) {
+        client.close();
+        return;
+      }
       ctx.sseClients.add(client);
+      req.signal?.addEventListener('abort', onAbort, { once: true });
       try {
         controller.enqueue(SSE_CONNECTED_BYTES);
       } catch {
+        client.close();
+        return;
+      }
+      if (req.signal?.aborted) {
         client.close();
         return;
       }
@@ -349,7 +361,6 @@ function openSseStream(ctx: RouteContext, req: Request): Response {
         }
       }, ctx.sseKeepaliveMs);
       timer.unref?.();
-      req.signal?.addEventListener('abort', onAbort, { once: true });
     },
     cancel() {
       client?.close();
@@ -412,6 +423,28 @@ function healthBody(ctx: RouteContext) {
   };
 }
 
+function resolveStateSeq(ctx: RouteContext, g: GuildLink): number {
+  if (typeof g.stateSeq === 'function') return g.stateSeq();
+  let entry = ctx.stateSeqs.get(g.name);
+  if (!entry) {
+    entry = { seq: 0, lastKey: null };
+    ctx.stateSeqs.set(g.name, entry);
+  }
+  const raw = g.rawState?.();
+  let key: string | null;
+  if (raw !== undefined) {
+    key = raw ? `${raw.at}:${raw.json}` : null;
+  } else {
+    const s = g.state();
+    key = s ? `${s.at}:${JSON.stringify(s.state)}` : null;
+  }
+  if (key !== entry.lastKey) {
+    entry.lastKey = key;
+    if (key !== null || entry.seq > 0) entry.seq++;
+  }
+  return entry.seq;
+}
+
 async function route(ctx: RouteContext, req: Request): Promise<Response> {
   const url = new URL(req.url);
   if (req.method === 'GET' && url.pathname === '/health') {
@@ -428,7 +461,7 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
   const what = `${req.method} ${m[2]}`;
   switch (what) {
     case 'GET status':
-      return json(statusBody(g));
+      return json(statusBody(g, resolveStateSeq(ctx, g)));
     case 'GET state': {
       const raw = g.rawState?.();
       if (raw) {
@@ -533,6 +566,7 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     link: opts.link,
     log,
     stateJsonCache: new Map(),
+    stateSeqs: new Map(),
     counters: new Map(),
     health,
     startedAtMs,

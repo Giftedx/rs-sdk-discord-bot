@@ -7,7 +7,7 @@ import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/schema';
 import { loadGameConfig } from '../shared/game-config';
 import { connectGameLink } from './client';
 import { readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
-import { LockError, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, serveGameLink, type LockDeps, type ServiceHandle } from './service';
+import { LockError, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle } from './service';
 
 const TOKEN = 'a'.repeat(40);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -107,8 +107,7 @@ describe('gamelink socket', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('socket file has mode 660 on Unix', () => {
-    if (process.platform === 'win32') return;
+  test.skipIf(process.platform === 'win32')('socket file has mode 660 on Unix', () => {
     expect(statSync(sock).mode & 0o777).toBe(0o660);
   });
 
@@ -626,6 +625,23 @@ describe('gamelink socket', () => {
       await svc2.stop();
       rmSync(dir2, { recursive: true, force: true });
     }
+  });
+
+  test('F-006: openSseStream closes immediately on pre-aborted request signal without leaking sseClients or interval', async () => {
+    const sseClients = new Set<{ push(ev: never): void; close(): void }>();
+    const ac = new AbortController();
+    ac.abort();
+    const req = new Request('http://gamelink/events', { signal: ac.signal });
+    const res = openSseStream({ sseClients, sseKeepaliveMs: 10 }, req);
+    expect(res.status).toBe(200);
+    expect(sseClients.size).toBe(0);
+    const reader = res.body!.getReader();
+    const first = await Promise.race([
+      reader.read(),
+      Bun.sleep(100).then(() => ({ done: false, value: new Uint8Array([0]) })),
+    ]);
+    expect(first.done).toBe(true);
+    expect(sseClients.size).toBe(0);
   });
 });
 

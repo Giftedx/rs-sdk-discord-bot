@@ -832,4 +832,59 @@ describe('openLocalGameLink', () => {
     expect(closed).toContain('cards');
     expect(closed).toContain('browser');
   });
+
+  test('F-005: aborts while startProxy is pending and awaits proxy/tab cleanup before pb.close()', async () => {
+    const order: string[] = [];
+    const ctrl = new AbortController();
+    let releaseProxy!: (handle: ProxyHandle) => void;
+    const proxyPending = new Promise<ProxyHandle>(r => { releaseProxy = r; });
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { order.push('browser:close'); },
+      onGone: () => {},
+    };
+    const p = openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      log: () => {},
+      signal: ctrl.signal,
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => { order.push('tab:close'); },
+        }),
+        startProxy: () => proxyPending,
+      },
+    });
+    // Wait until startProxy is pending, then abort while startProxy has not resolved.
+    await Bun.sleep(10);
+    ctrl.abort();
+    setTimeout(() => {
+      releaseProxy({
+        port: 7790,
+        setJobActive: () => {},
+        upstreamConnected: () => true,
+        status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+        reconnect: () => {},
+        actionsInFlight: () => 0,
+        waitIdle: async () => true,
+        stop: async () => { await Bun.sleep(10); order.push('proxy:stop'); },
+      });
+    }, 20);
+    await expect(p).rejects.toThrow(/aborted/);
+    expect(order).toContain('proxy:stop');
+    expect(order).toContain('tab:close');
+    expect(order.indexOf('proxy:stop')).toBeLessThan(order.indexOf('browser:close'));
+    expect(order.indexOf('tab:close')).toBeLessThan(order.indexOf('browser:close'));
+  });
 });
