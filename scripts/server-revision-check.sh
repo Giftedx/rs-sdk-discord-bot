@@ -15,9 +15,10 @@
 # On a changed hash it also:
 #   - writes FLAG_FILE (default data/revision-changed): one line "<time> <old hash> <new hash>",
 #     for the bot to read;
-#   - writes RESTART_FILE (default data/revision-restart). ExecStartPost= of
-#     rs-revision-check.service then restarts rs-gamelink.service (a fresh client), if it runs,
-#     and removes the file. This script runs as rsbot and cannot restart a unit itself;
+#   - writes RESTART_FILE (default data/revision-restart under APP_DIR). ExecStartPost= of
+#     rs-revision-check.service then restarts rs-gamelink.service and any active
+#     rs-gamelink@*.service instances (fresh clients), if they run, and removes the file.
+#     This script runs as rsbot and cannot restart a unit itself;
 #   - posts nothing to Discord: gamelink restarts by itself, so this is not for the operator.
 #
 # Exit status: 0 when the page did not change, or on the first run; 0 when it changed (the
@@ -58,7 +59,7 @@ DATA_DIR="${DATA_DIR:-data}"
 [[ "$DATA_DIR" = /* ]] || DATA_DIR="$APP_DIR/$DATA_DIR"
 STATE_FILE="${STATE_FILE:-$DATA_DIR/revision.txt}"
 FLAG_FILE="${FLAG_FILE:-$DATA_DIR/revision-changed}"
-RESTART_FILE="${RESTART_FILE:-$DATA_DIR/revision-restart}"
+RESTART_FILE="${RESTART_FILE:-$APP_DIR/data/revision-restart}"
 
 url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL "$ENV_FILE")}"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$GAMELINK_ENV")"

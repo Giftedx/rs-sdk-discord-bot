@@ -8,6 +8,15 @@
 # open the database ("PRAGMA integrity_check" must give "ok"), prints the sizes and removes the
 # temporary directory. It writes nothing to the live files of the bot.
 # SQLite: sqlite3 if it is installed, else bun:sqlite through BUN (default /usr/local/bin/bun).
+#
+# Environment overrides:
+#   BACKUP_DIR           Archive directory when ARCHIVE is omitted (default /var/backups/rs-discord-bot)
+#   DB_REL               Relative database path inside the archive (default data/bot.sqlite)
+#   GAMELINK_ETC         Split-mode gamelink config dir to check for account.env (default /etc/rs-gamelink)
+#   BACKUP_AGE_IDENTITY  Optional age identity file for decrypting .tar.gz.age archives
+#   AGE                  age binary name or path (default age)
+#   BUN                  Bun binary path for bun:sqlite fallback (default /usr/local/bin/bun)
+#   TMPDIR               Temporary directory for extraction (default /tmp)
 set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"

@@ -1,9 +1,10 @@
 # Checks whether the game server serves a new client revision. rs-revision-check.timer
 # starts it. A change logs "REVISION CHANGED": journalctl -u rs-revision-check
 # On a change the script writes data/revision-restart. ExecStartPost= then restarts
-# rs-gamelink.service with a fresh client. try-restart: only if the unit runs, so one-process
-# mode (no gamelink) is not changed. The "+" prefix runs that line as root, without the
-# limits below; it reads one fixed file and runs one fixed command. "$$" is a "$" for systemd.
+# rs-gamelink.service and any active rs-gamelink@*.service instances with a fresh client.
+# try-restart: only if the unit runs, so one-process mode (no gamelink) is not changed. The "+"
+# prefix runs that line as root, without the limits below; it reads one fixed file (or
+# RESTART_FILE if set in the unit environment) and runs fixed systemctl commands. "$$" is a "$" for systemd.
 [Unit]
 Description=Check of the game server client revision
 After=network-online.target
@@ -15,7 +16,7 @@ Type=oneshot
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 ExecStart=/opt/rs-discord-bot/scripts/server-revision-check.sh
-ExecStartPost=+/bin/sh -c 'f=/opt/rs-discord-bot/data/revision-restart; if [ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ] && [ -f "$$f" ] && [ ! -L "$$f" ]; then runuser -u rsbot -- rm -f -- "$$f"; systemctl try-restart rs-gamelink.service; fi'
+ExecStartPost=+/bin/sh -c 'f="$${RESTART_FILE:-/opt/rs-discord-bot/data/revision-restart}"; if [ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ] && [ ! -L "$${f%/*}" ] && [ -f "$$f" ] && [ ! -L "$$f" ]; then runuser -u rsbot -- rm -f -- "$$f"; systemctl try-restart rs-gamelink.service; systemctl list-units --type=service --state=active --plain --no-legend "rs-gamelink@*.service" | while read -r u _; do case "$$u" in rs-gamelink@*.service) systemctl try-restart -- "$$u" ;; esac; done; fi'
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 PrivateTmp=yes

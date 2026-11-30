@@ -31,7 +31,8 @@
 #   - TCP to ports 443 and 7443 (GAME_PORTS) of the addresses of the game host;
 #   - packets of connections that are already open (ESTABLISHED,RELATED, which covers inbound
 #     proxy replies on loopback without allowing arbitrary NEW loopback connections).
-# The game host is RS_SERVER_HOST (environment, else /etc/rs-gamelink/gamelink.env, else the
+# The game host is RS_SERVER_HOST (environment, else /etc/rs-gamelink/gamelink.env,
+# /etc/rs-gamelink/account.env, and per-guild /etc/rs-gamelink/*.env under GAMELINK_ETC, else the
 # default of src/shared/config.ts). "getent ahosts" gives its IPv4 and IPv6 addresses. The
 # kernel rejects all other packets of the game user. The chains are RSGAME-EGRESS and
 # RSGAME-EGRESS6; iptables-restore --noflush replaces each chain in one step.
@@ -49,6 +50,7 @@ GCHAIN6=RSGAME-EGRESS6
 GAME_PORTS="${GAME_PORTS:-443,7443}"
 GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
 GAMELINK_ACCOUNT_ENV="${GAMELINK_ACCOUNT_ENV:-/etc/rs-gamelink/account.env}"
+GAMELINK_ETC="${GAMELINK_ETC:-/etc/rs-gamelink}"
 RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 DEFAULT_GAME_HOST=rs-sdk.maxbittker.com
 
@@ -240,31 +242,71 @@ read_env_file() {
   printf '%s' "$value"
 }
 
+# Collect unique configured game hosts from RS_SERVER_HOST, GAMELINK_ENV, GAMELINK_ACCOUNT_ENV,
+# and per-guild GAMELINK_ETC/*.env files (skipping .example and non-regular/symlink entries).
 game_host() {
-  local host="${RS_SERVER_HOST:-}"
-  [ -n "$host" ] || host="$(read_env_file "$GAMELINK_ENV" RS_SERVER_HOST)"
-  [ -n "$host" ] || host="$(read_env_file "$GAMELINK_ACCOUNT_ENV" RS_SERVER_HOST)"
-  host="${host:-$DEFAULT_GAME_HOST}"
-  [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name: '$host'"
-  printf '%s' "$host"
+  local host="${RS_SERVER_HOST:-}" f h seen=" "
+  local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV") hosts=()
+  if [ -z "$host" ] && [ -d "$GAMELINK_ETC" ]; then
+    for f in "$GAMELINK_ETC"/*.env; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case "$f" in *.example) continue ;; esac
+      files+=("$f")
+    done
+  fi
+  if [ -n "$host" ]; then
+    hosts+=("$host")
+  else
+    for f in "${files[@]}"; do
+      [ -r "$f" ] || continue
+      h="$(read_env_file "$f" RS_SERVER_HOST)"
+      [ -n "$h" ] || continue
+      case "$seen" in *" $h "*) ;; *) hosts+=("$h"); seen="$seen$h " ;; esac
+    done
+  fi
+  [ "${#hosts[@]}" -gt 0 ] || hosts=("$DEFAULT_GAME_HOST")
+  for h in "${hosts[@]}"; do
+    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name: '$h'"
+  done
+  printf '%s\n' "${hosts[@]}"
+}
+
+extract_url_port() {
+  local url="$1" hostport port
+  [ -n "$url" ] || return 0
+  hostport="${url#*://}"; hostport="${hostport%%/*}"; hostport="${hostport%%\?*}"
+  case "$hostport" in
+    *:*) port="${hostport##*:}" ;;
+    *) return 0 ;;
+  esac
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+  printf '%s' "$port"
 }
 
 # GAME_PORTS plus any explicit port of RS_GATEWAY_URL and RS_BOT_PAGE_URL, so that a valid
 # setting is never cut off by these rules.
 game_ports() {
-  local ports="$GAME_PORTS" name url hostport port
+  local ports="$GAME_PORTS" name f port
+  local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV")
+  if [ -d "$GAMELINK_ETC" ]; then
+    for f in "$GAMELINK_ETC"/*.env; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case "$f" in *.example) continue ;; esac
+      files+=("$f")
+    done
+  fi
   for name in RS_GATEWAY_URL RS_BOT_PAGE_URL; do
-    url="${!name:-}"
-    [ -n "$url" ] || url="$(read_env_file "$GAMELINK_ENV" "$name")"
-    [ -n "$url" ] || url="$(read_env_file "$GAMELINK_ACCOUNT_ENV" "$name")"
-    [ -n "$url" ] || continue
-    hostport="${url#*://}"; hostport="${hostport%%/*}"; hostport="${hostport%%\?*}"
-    case "$hostport" in
-      *:*) port="${hostport##*:}" ;;
-      *) continue ;;
-    esac
-    [[ "$port" =~ ^[0-9]{1,5}$ ]] || continue
-    case ",$ports," in *",$port,"*) ;; *) ports="$ports,$port" ;; esac
+    port="$(extract_url_port "${!name:-}")"
+    if [ -n "$port" ]; then
+      case ",$ports," in *",$port,"*) ;; *) ports="$ports,$port" ;; esac
+    fi
+    for f in "${files[@]}"; do
+      [ -r "$f" ] || continue
+      port="$(extract_url_port "$(read_env_file "$f" "$name")")"
+      if [ -n "$port" ]; then
+        case ",$ports," in *",$port,"*) ;; *) ports="$ports,$port" ;; esac
+      fi
+    done
   done
   printf '%s' "$ports"
 }
@@ -329,7 +371,7 @@ has_game_rules() {
 
 # $1 = egress or refresh
 apply_game_egress() {
-  local how="$1" host ips4 ips6 dns4 dns6
+  local how="$1" hosts h ips4 ips6 dns4 dns6
   local ipt
   for ipt in iptables ip6tables iptables-restore ip6tables-restore getent; do
     command -v "$ipt" >/dev/null || die "$ipt is not installed"
@@ -338,27 +380,28 @@ apply_game_egress() {
   id -u "$GAME_USER" >/dev/null 2>&1 || die "user '$GAME_USER' does not exist"
   GAME_PORTS="$(game_ports)"
   check_ports "$GAME_PORTS"
-  host="$(game_host)"
-  ips4="$(host_ips "$host" 4 | tr '\n' ' ')"
-  ips6="$(host_ips "$host" 6 | tr '\n' ' ')"
+  hosts="$(game_host | tr '\n' ' ')"
+  hosts="${hosts% }"
+  ips4="$(for h in $hosts; do host_ips "$h" 4; done | sort -u | tr '\n' ' ')"
+  ips6="$(for h in $hosts; do host_ips "$h" 6; done | sort -u | tr '\n' ' ')"
   dns4="$(resolvers 4 | tr '\n' ' ')"
   dns6="$(resolvers 6 | tr '\n' ' ')"
   if [ -z "${ips4// /}${ips6// /}" ]; then
     if has_game_rules; then
       add_game_jump iptables "$GCHAIN4"
       add_game_jump ip6tables "$GCHAIN6"
-      say "warning: $host does not resolve; the game egress rules stay as they are"
+      say "warning: $hosts does not resolve; the game egress rules stay as they are"
       [ "$how" = refresh ] && return 0
       return 1
     fi
-    say "warning: $host does not resolve; $GAME_USER gets DNS only (fail closed)"
+    say "warning: $hosts does not resolve; $GAME_USER gets DNS only (fail closed)"
   fi
   game_rules 4 "$GCHAIN4" "$ips4" "$dns4" | iptables-restore -w --noflush
   game_rules 6 "$GCHAIN6" "$ips6" "$dns6" | ip6tables-restore -w --noflush
   add_game_jump iptables "$GCHAIN4"
   add_game_jump ip6tables "$GCHAIN6"
-  say "iptables: $GAME_USER may reach DNS (${dns4:-none} ) and $host [${ips4:-none} ] ports $GAME_PORTS/tcp"
-  say "ip6tables: $GAME_USER may reach DNS (${dns6:-none} ) and $host [${ips6:-none} ] ports $GAME_PORTS/tcp"
+  say "iptables: $GAME_USER may reach DNS (${dns4:-none} ) and $hosts [${ips4:-none} ] ports $GAME_PORTS/tcp"
+  say "ip6tables: $GAME_USER may reach DNS (${dns6:-none} ) and $hosts [${ips6:-none} ] ports $GAME_PORTS/tcp"
   [ -n "${ips4// /}${ips6// /}" ]
 }
 

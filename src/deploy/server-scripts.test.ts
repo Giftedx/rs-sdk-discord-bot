@@ -1267,6 +1267,41 @@ test.skipIf(!bash)('server-firewall parses multi-user BOX_USERS and extracts exp
   });
 }, 30_000);
 
+test.skipIf(!bash)('server-firewall game-egress reads per-guild GAMELINK_ETC/*.env and ignores .example and non-files', () => {
+  withDir((p, dir) => {
+    firewallStubs(p);
+    stub(p, 'getent', [
+      'case "$2" in',
+      '  alpha.example.org) printf "203.0.113.10 STREAM alpha.example.org\\n" ;;',
+      '  beta.example.org) printf "203.0.113.20 STREAM beta.example.org\\n2001:db8::20 STREAM\\n" ;;',
+      '  ignored.example.org) printf "203.0.113.99 STREAM ignored.example.org\\n" ;;',
+      'esac',
+    ].join('\n'));
+    mkdirSync(p('gl-etc/subdir.env'), { recursive: true });
+    writeFileSync(p('gl-etc/alpha.env'), 'RS_SERVER_HOST=alpha.example.org\nRS_GATEWAY_URL=wss://alpha.example.org:8443/ws\n');
+    writeFileSync(p('gl-etc/beta.env'), 'RS_SERVER_HOST=beta.example.org\nRS_BOT_PAGE_URL=https://beta.example.org:9443/bot\n');
+    writeFileSync(p('gl-etc/ignored.env.example'), 'RS_SERVER_HOST=ignored.example.org\nRS_GATEWAY_URL=wss://ignored.example.org:6443/ws\n');
+    writeFileSync(p('gl-etc/sample.example'), 'RS_SERVER_HOST=ignored.example.org\n');
+    writeFileSync(p('symlink-target.env'), 'RS_SERVER_HOST=ignored.example.org\nRS_GATEWAY_URL=wss://ignored.example.org:5443/ws\n');
+    run(['-c', `ln -s "${p('symlink-target.env')}" gl-etc/linked.env`], {}, dir);
+
+    const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, {
+      GAMELINK_ENV: p('no-gamelink.env'),
+      GAMELINK_ACCOUNT_ENV: p('no-account.env'),
+      GAMELINK_ETC: p('gl-etc'),
+      GETENT_OUT: '',
+    }));
+    expect(r.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    expect(log).toContain('-A RSGAME-EGRESS -d 203.0.113.10/32 -p tcp -m multiport --dports 443,7443,8443,9443 -j ACCEPT\n');
+    expect(log).toContain('-A RSGAME-EGRESS -d 203.0.113.20/32 -p tcp -m multiport --dports 443,7443,8443,9443 -j ACCEPT\n');
+    expect(log).toContain('-A RSGAME-EGRESS6 -d 2001:db8::20/128 -p tcp -m multiport --dports 443,7443,8443,9443 -j ACCEPT\n');
+    expect(log).not.toContain('203.0.113.99');
+    expect(log).not.toContain('6443');
+    expect(log).not.toContain('5443');
+  });
+}, 30_000);
+
 test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_chrome handle permissions and symlink-in-zip rejection', () => {
   withDir((p, dir) => {
     mkdirSync(p('bin'));

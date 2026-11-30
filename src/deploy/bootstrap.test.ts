@@ -1,10 +1,25 @@
 // Checks that the values in scripts/server-bootstrap.sh, CI, docs, and .env.example agree with the repository.
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PUPPETEER_REVISIONS } from 'puppeteer-core/internal/revisions.js';
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const script = read('../../scripts/server-bootstrap.sh');
+
+function listTsFiles(dir: string, recursive: boolean): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (recursive) out.push(...listTsFiles(full, true));
+    } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') && !entry.name.endsWith('.d.ts')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 test('the AppArmor profile in the bootstrap is identical to deploy/apparmor/rsbot-chrome-for-testing', () => {
   const m = /cat <<'PROFILE'\n([\s\S]*?\n)PROFILE\n/.exec(script);
@@ -44,34 +59,36 @@ test('.env.example documents every config and script environment variable', () =
   const envExample = read('../../.env.example');
   const documented = new Set([...envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]+)=/gm)].map(m => m[1]!));
 
-  const sources = [
-    read('../../src/shared/config.ts'),
-    read('../../src/shared/game-config.ts'),
-    read('../../src/bot/config.ts'),
-    read('../../src/gamelink/main.ts'),
-    read('../../src/box/boxd.ts'),
-    read('../../scripts/ask-check.ts'),
-    read('../../scripts/seed-check.ts'),
-    read('../../scripts/ai-check.ts'),
-    read('../../scripts/bot-smoke.ts'),
-    read('../../scripts/box-check.ts'),
-    read('../../scripts/run-helpers.ts'),
-  ];
+  const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
+  const scriptsDir = fileURLToPath(new URL('../../scripts', import.meta.url));
+  const sourcePaths = [...listTsFiles(srcDir, true), ...listTsFiles(scriptsDir, false)];
+  const sources = sourcePaths.map(p => readFileSync(p, 'utf8').replace(/\r\n/g, '\n'));
+  // Internal child-env, OS env, systemd-protocol, or test-template helpers not set by operators in .env
+  const internalEnv = new Set([
+    'PATH',
+    'HOME',
+    'USERPROFILE',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'SYSTEMROOT',
+    'LISTEN_FDS',
+    'LISTEN_PID',
+    'NOTIFY_SOCKET',
+    'WATCHDOG_USEC',
+    'PASSWORD',
+    'GATEWAY_URL',
+    'BOT_USERNAME',
+    'SHOW_CHAT',
+    'BUN_RUNTIME_TRANSPILER_CACHE_PATH',
+    'NO_AT_BRIDGE',
+    'DBUS_SESSION_BUS_ADDRESS',
+  ]);
   const used = new Set<string>();
   for (const src of sources) {
     for (const m of src.matchAll(/\b(?:process\.env|env)\.([A-Z][A-Z0-9_]{2,})\b/g)) {
       const name = m[1]!;
-      // Internal child-env, OS env, systemd-protocol, or test-template helpers not set by operators in .env
-      if (
-        name === 'PATH' ||
-        name === 'HOME' ||
-        name === 'TEMP' ||
-        name === 'TMP' ||
-        name === 'TMPDIR' ||
-        name === 'SYSTEMROOT' ||
-        name === 'LISTEN_FDS' ||
-        name === 'PASSWORD'
-      ) continue;
+      if (internalEnv.has(name)) continue;
       used.add(name);
     }
   }

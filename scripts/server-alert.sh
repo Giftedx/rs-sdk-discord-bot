@@ -7,6 +7,16 @@
 # It reads DISCORD_TOKEN and ALERT_CHANNEL_ID (a private operator channel) from ENV_FILE (default
 # /opt/rs-discord-bot/secrets/bot.env) without running the file, and sends the token only in
 # an HTTP header from a file, never on a command line. At most one message per unit per hour.
+#
+# Environment overrides:
+#   APP_DIR                App root (default /opt/rs-discord-bot)
+#   ENV_FILE               Bot env file (default $APP_DIR/secrets/bot.env)
+#   DATA_DIR               Data directory for alert rate-limit stamps (default from ENV_FILE, else data)
+#   GUILDS_FILE            Guilds JSON file to guard against alerting a player channel (default from ENV_FILE)
+#   ALERT_WAIT_SEC         Seconds to wait before re-checking a failing unit (default 300)
+#   ALERT_FAILED_WAIT_SEC  Shortened wait when the unit is already failed (default 10)
+#   SYSTEMCTL              systemctl binary name or path (default systemctl)
+#   CURL                   curl binary name or path (default curl)
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"

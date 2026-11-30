@@ -12,6 +12,18 @@
 # (which can be inconsistent if the bot writes at the same time) and logs a warning.
 # The script keeps the newest KEEP archives (default 14) and deletes the older ones.
 #
+# Environment overrides:
+#   APP_DIR               App root (default /opt/rs-discord-bot)
+#   BACKUP_DIR            Archive output directory (default /var/backups/rs-discord-bot)
+#   KEEP                  Number of archives to retain (default 14)
+#   ENV_FILE              Bot env file for DATA_DIR lookup (default $APP_DIR/secrets/bot.env)
+#   DATA_DIR              Bot data directory (default from ENV_FILE, else data under APP_DIR)
+#   GAMELINK_ETC          Split-mode gamelink config dir (default /etc/rs-gamelink)
+#   BACKUP_AGE_RECIPIENT  Optional age recipient public key (encrypts archive to .tar.gz.age)
+#   AGE                   age binary name or path (default age)
+#   BUN                   Bun binary path for bun:sqlite fallback (default /usr/local/bin/bun)
+#   SQLITE3               sqlite3 binary name or path (default sqlite3)
+#
 # Restore:
 #   1. sudo systemctl stop rs-discord-bot.service rs-gamelink.service
 #   2. Look at the archive: sudo tar -tzf /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz

@@ -75,11 +75,16 @@ test('the revision unit restarts gamelink only if it runs, with "$" escaped for 
   const unit = read('../../deploy/systemd/rs-revision-check.service');
   const post = lines(unit).find((x) => x.startsWith('ExecStartPost=+'));
   expect(post).toContain('systemctl try-restart rs-gamelink.service');
+  expect(post).toContain('systemctl list-units --type=service --state=active --plain --no-legend');
+  expect(post).toContain('rs-gamelink@*.service');
+  expect(post).toContain('systemctl try-restart -- "$$u"');
   expect(post).toContain('data/revision-restart');
   expect(post).toContain('[ ! -L /opt/rs-discord-bot ] && [ ! -L /opt/rs-discord-bot/data ]');
+  expect(post).toContain('[ ! -L "$${f%/*}" ]');
   expect(post).toContain('runuser -u rsbot -- rm -f -- "$$f"');
   expect(post).toContain('[ ! -L "$$f" ]');
   expect(post).not.toMatch(/[^$]\$f/);
+  expect(post).not.toMatch(/(?:^|[^$])\$(?!\$)/);
   const l = lines(unit);
   for (const want of [
     'OnFailure=rs-alert@%n.service',
@@ -343,6 +348,19 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
     expect(splitRun.exitCode).toBe(0);
     expect(splitRun.stdout.toString()).toContain('https://split.example.org/bot');
     expect(existsSync(p('custom-data/revision.txt'))).toBe(true);
+
+    // On revision change with custom DATA_DIR, revision-changed goes to DATA_DIR while default
+    // RESTART_FILE stays under APP_DIR/data/ so rs-revision-check.service's ExecStartPost finds it.
+    const splitChange = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: {
+        ...process.env, CURL: p('curl'), PAGE_TEXT: 'split-v2', CLIENT_JS: '',
+        APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('bot.env'), GAMELINK_ENV: p('gamelink.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+      },
+    });
+    expect(splitChange.exitCode).toBe(0);
+    expect(existsSync(p('custom-data/revision-changed'))).toBe(true);
+    expect(existsSync(p('data/revision-restart'))).toBe(true);
+    expect(existsSync(p('custom-data/revision-restart'))).toBe(false);
 
     // Creates missing DATA_DIR / parent directories on demand before writing state, flag, and restart files.
     const missingDataEnv = {

@@ -4,6 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { ConfigError } from '../shared/config';
+import { parseBoxCheckArgs, tryReadSnippet } from '../../scripts/box-check';
+import { loginMessage, parseIdleTestArgs } from '../../scripts/idle-test';
+import { makeLiveRedact, parseLiveCheckArgs, redactJsonStrings } from '../../scripts/live-check';
+import { formatTable, parseMeasureArgs, type ScenarioResult } from '../../scripts/measure';
 import {
   DEMO_PASSWORD_MIN,
   DemoModeError,
@@ -20,6 +24,7 @@ import {
   readGitCommit,
   startCountingRelay,
 } from '../../scripts/run-helpers';
+import { parseMaxMs, parseSeedOnly, parseSeedOrder, resultLine } from '../../scripts/seed-check';
 
 const PASSWORD = 'Abcdefgh12345678';
 const demoEnv = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: PASSWORD, RS_ALLOW_DEMO: '1' };
@@ -188,4 +193,108 @@ test('proxy-proof.ts exits 2 on unexpected trailing CLI arguments', () => {
   const r = Bun.spawnSync([process.execPath, 'scripts/proxy-proof.ts', 'local', '--bogus']);
   expect(r.exitCode).toBe(2);
   expect(r.stderr.toString()).toContain('usage: bun scripts/proxy-proof.ts local|demo');
+});
+
+test('seed-check helpers parse SEED_CHECK_MS, SEED_ONLY, seed order, and result lines', () => {
+  expect(parseMaxMs(undefined)).toBe(60_000);
+  expect(parseMaxMs('15000')).toBe(15_000);
+  expect(() => parseMaxMs('999')).toThrow('invalid SEED_CHECK_MS');
+  expect(() => parseMaxMs('abc')).toThrow('invalid SEED_CHECK_MS');
+
+  expect(parseSeedOnly(undefined)).toEqual([]);
+  expect(parseSeedOnly(' walk-to , , chop-and-bank ')).toEqual(['walk-to', 'chop-and-bank']);
+
+  const seeds = [{ name: 'bank-deposit-all' }, { name: 'custom' }, { name: 'skip-tutorial' }, { name: 'walk-to' }];
+  expect(parseSeedOrder(seeds).map(s => s.name)).toEqual(['skip-tutorial', 'walk-to', 'bank-deposit-all', 'custom']);
+  expect(parseSeedOrder(seeds, ['walk-to', 'custom']).map(s => s.name)).toEqual(['walk-to', 'custom']);
+
+  expect(resultLine('line\n── Result ──\n  {"ok":true}  \n')).toBe('{"ok":true}');
+  expect(resultLine('── Error ── boom\ntail')).toBe('── Error ── boom');
+  expect(resultLine('first\nlast')).toBe('last');
+});
+
+test('live-check helpers parse args and recursively redact JSON strings', () => {
+  expect(parseLiveCheckArgs(['local'])).toBe('local');
+  expect(parseLiveCheckArgs(['demo'])).toBe('demo');
+  expect(parseLiveCheckArgs([])).toBeNull();
+  expect(parseLiveCheckArgs(['local', '--bogus'])).toBeNull();
+
+  const redact = makeLiveRedact('mybot1', PASSWORD);
+  expect(redactJsonStrings({
+    msg: `user mybot1 pw ${PASSWORD}`,
+    nested: [`${PASSWORD} ok`, 42, true, null],
+  }, redact)).toEqual({
+    msg: 'user <account> pw <game password>',
+    nested: ['<game password> ok', 42, true, null],
+  });
+});
+
+test('idle-test helpers parse args and read loginMessage safely', async () => {
+  expect(parseIdleTestArgs(['local', 'idle'])).toEqual({ mode: 'local', phase: 'idle', quick: false });
+  expect(parseIdleTestArgs(['demo', 'relogin', '--quick'])).toEqual({ mode: 'demo', phase: 'relogin', quick: true });
+  expect(parseIdleTestArgs(['local', 'idle', 'extra'])).toBeNull();
+  expect(parseIdleTestArgs(['local', 'idle', '--bogus'])).toBeNull();
+  expect(parseIdleTestArgs(['local', 'other'])).toBeNull();
+
+  expect(await loginMessage(null)).toBe('');
+  expect(await loginMessage({
+    evaluate: async <T>(fn: () => T) => {
+      const prev = (globalThis as { window?: unknown }).window;
+      (globalThis as { window?: unknown }).window = { gameClient: { loginMes1: 'Account', loginMes2: 'Already logged in' } };
+      try { return fn(); } finally { (globalThis as { window?: unknown }).window = prev; }
+    },
+  })).toBe('Account / Already logged in');
+  expect(await loginMessage({ evaluate: async () => { throw new Error('detached'); } })).toBe('');
+});
+
+test('measure helpers parse args and format summary tables', () => {
+  expect(parseMeasureArgs(['local'])).toEqual({ mode: 'local', quick: false });
+  expect(parseMeasureArgs(['demo', '--quick'])).toEqual({ mode: 'demo', quick: true });
+  expect(parseMeasureArgs(['local', 'extra'])).toBeNull();
+  expect(parseMeasureArgs(['local', '--bogus'])).toBeNull();
+
+  const rows: ScenarioResult[] = [{
+    name: 'tab',
+    sampled: 'browser',
+    rootPids: [1],
+    samples: [{ windowMs: 1000, pssMb: 120.5, cpuPercentOfOneCore: 12.3, processes: 4, pssUnreadable: 0, cpuProcesses: 4 } as ScenarioResult['samples'][number]],
+    pssMbMean: 120.5,
+    cpuPercentMean: 12.3,
+    cpuPercentOfAllCoresMean: 3.075,
+    inGameAtEnd: true,
+    gameTabVisibility: 'visible',
+    gameClientFps: 15,
+    tapFramesInWindows: 0,
+    tapFramesPerSecond: null,
+  }];
+  const tbl = formatTable(rows, 4);
+  expect(tbl).toContain('CPU % of all 4 cores');
+  expect(tbl).toContain('120.5 (120.5-120.5)');
+  expect(tbl).toContain('3.08');
+  expect(tbl).toContain('4/4');
+});
+
+test('box-check helpers validate args/platform/BOX_USER and build probe snippets', () => {
+  expect(parseBoxCheckArgs([], 'linux', { BOX_USER: 'rsbox' })).toBe('rsbox');
+  expect(parseBoxCheckArgs(['--bogus'], 'linux', { BOX_USER: 'rsbox' })).toBeNull();
+  expect(parseBoxCheckArgs([], 'win32', { BOX_USER: 'rsbox' })).toBeNull();
+  expect(parseBoxCheckArgs([], 'linux', { BOX_USER: '' })).toBeNull();
+  expect(tryReadSnippet('/etc/passwd')).toContain('"/etc/passwd"');
+});
+
+test('script CLIs exit 2 quickly on invalid arguments or environment', () => {
+  const cases: Array<{ args: string[]; env?: Record<string, string | undefined> }> = [
+    { args: ['scripts/seed-check.ts', '--bogus'] },
+    { args: ['scripts/seed-check.ts'], env: { SEED_CHECK_MS: '500' } },
+    { args: ['scripts/live-check.ts', 'local', '--bogus'] },
+    { args: ['scripts/idle-test.ts', 'local', '--bogus'] },
+    { args: ['scripts/measure.ts', 'local', '--bogus'] },
+    { args: ['scripts/box-check.ts', '--bogus'], env: { BOX_USER: 'rsbox' } },
+  ];
+  for (const c of cases) {
+    const r = Bun.spawnSync([process.execPath, ...c.args], {
+      env: c.env ? { ...process.env, ...c.env } : process.env,
+    });
+    expect(r.exitCode).toBe(2);
+  }
 });

@@ -63,6 +63,22 @@ jobs:
           cp deploy/systemd/ufw-rs-egress.conf "$tmp/ufw.service.d/rs-egress.conf"
           printf '[Unit]\nDescription=ufw stub\n[Service]\nExecStart=/bin/true\n' > "$tmp/ufw.service"
           systemd-analyze verify --man=no "$tmp"/rs-discord-bot.service "$tmp"/ufw.service
+      - name: Verify AppArmor profile
+        run: |
+          if ! PATH="/usr/sbin:/sbin:$PATH" command -v apparmor_parser >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y apparmor
+          fi
+          if [ -e /etc/apparmor.d/abi/5.0 ]; then
+            PATH="/usr/sbin:/sbin:$PATH" apparmor_parser -Q -K deploy/apparmor/rsbot-chrome-for-testing
+          else
+            # Ubuntu 24.04 runners lack abi/5.0 and @{exec_path} from Ubuntu 26.04; shim them in a temp basedir.
+            aa_tmp=$(mktemp -d)
+            trap 'rm -rf "$aa_tmp"' EXIT
+            cp -a /etc/apparmor.d/. "$aa_tmp/"
+            cp "$aa_tmp/abi/4.0" "$aa_tmp/abi/5.0"
+            printf '@{exec_path}=/opt/rs-chrome/*/chrome-linux64/chrome\n' >> "$aa_tmp/tunables/global"
+            PATH="/usr/sbin:/sbin:$PATH" apparmor_parser -Q -K -b "$aa_tmp" deploy/apparmor/rsbot-chrome-for-testing
+          fi
       - run: bun test
 
   windows:
