@@ -1040,8 +1040,8 @@ describe('rs-boxd', () => {
       socketPath: sockRec,
       tmpBaseDir: join(dir, 'tmp-rec'),
       allowedRoot: dir,
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       pkillSleepMs: 2,
       cgroup: parentCg,
       spawn: (() => {
@@ -1113,8 +1113,8 @@ describe('rs-boxd', () => {
       socketPath: sockEsc,
       tmpBaseDir: join(dir, 'tmp-esc'),
       allowedRoot: dir,
-      boxUid: 1005,
-      boxGid: 1006,
+      boxUid: process.getuid?.() ?? 1005,
+      boxGid: process.getgid?.() ?? 1006,
       pkillSleepMs: 2,
       cgroup: {
         path: join(dir, 'cg-esc'),
