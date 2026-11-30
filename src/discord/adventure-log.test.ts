@@ -450,4 +450,59 @@ describe('item gains and batches', () => {
     expect(logs.some(l => l.includes('HTTP 400'))).toBe(true);
     expect(sent).toEqual([goodLine]);
   });
+
+  test('F-030: HTTP 400 clears cached thread so subsequent batches resolve a fresh unlocked thread', async () => {
+    const thread1Sent: string[] = [];
+    const thread2Sent: string[] = [];
+    const logs: string[] = [];
+    let thread1Locked = false;
+    let findCalls = 0;
+    let createCalls = 0;
+
+    const thread1: LogThread = {
+      id: 'th-1',
+      async send(content) {
+        if (thread1Locked) throw Object.assign(new Error('Thread is archived/locked'), { status: 400 });
+        thread1Sent.push(content);
+        return `m1-${thread1Sent.length}`;
+      },
+    };
+    const thread2: LogThread = {
+      id: 'th-2',
+      async send(content) {
+        thread2Sent.push(content);
+        return `m2-${thread2Sent.length}`;
+      },
+    };
+
+    const host: LogThreadHost = {
+      async findThread() {
+        findCalls++;
+        return findCalls === 1 ? thread1 : null;
+      },
+      async createThread() {
+        createCalls++;
+        return thread2;
+      },
+    };
+
+    const timers = new FakeTimers();
+    const adv = new AdventureLog({ host, secrets: [], timers, log: l => logs.push(l) });
+
+    adv.add('batch 1');
+    expect(await adv.flush()).toBe(true);
+    expect(thread1Sent).toEqual(['batch 1']);
+
+    thread1Locked = true;
+    adv.add('batch 2');
+    expect(await adv.flush()).toBe(false);
+    expect(logs.some(l => l.includes('HTTP 400'))).toBe(true);
+
+    adv.add('batch 3');
+    expect(await adv.flush()).toBe(true);
+    expect(findCalls).toBe(2);
+    expect(createCalls).toBe(1);
+    expect(thread2Sent).toEqual(['batch 3']);
+    expect(adv.queued).toBe(0);
+  });
 });

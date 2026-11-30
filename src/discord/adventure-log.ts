@@ -257,8 +257,10 @@ export class AdventureLog {
         return 'sent';
       } catch (err) {
         if (isHttp400(err)) {
-          // Drop permanently rejected payloads rather than retrying an invalid HTTP 400 batch forever.
+          // Drop permanently rejected payloads rather than retrying an invalid HTTP 400 batch forever,
+          // and clear the cached thread in case HTTP 400 came from a locked/archived thread.
           this.dropped = Math.max(0, this.dropped - reportedDrops);
+          this.thread = null;
           this.last = null;
           this.o.log(`adventure log: dropped invalid batch (HTTP 400): ${errText(err)}`);
           return 'dropped';
