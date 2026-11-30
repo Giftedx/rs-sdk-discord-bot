@@ -21,7 +21,7 @@ import { createActionPolicy, LOGOUT_COMPONENT } from '../gamelink/policy';
 import { startProxy } from '../gamelink/proxy';
 import { serveGameLink } from '../gamelink/service';
 import { openDb } from '../orchestrator/db';
-import { createWakeScheduler } from '../orchestrator/wakes';
+import { createWakeCoordinator } from '../orchestrator/wakes';
 import { startFakeGateway } from '../testing/fake-gateway';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
@@ -187,7 +187,7 @@ function makeCanaryHarness(opts: {
     secrets: ['canarypassword123', 'discord-canary-token'],
     accounts: ['canaryacct'],
     log: l => logs.push(l),
-    wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: null }),
+    wakes: createWakeCoordinator({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: null }),
     withLock: createKeyedLock(),
     stopWaitMs: 50,
   };

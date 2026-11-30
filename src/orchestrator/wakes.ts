@@ -390,8 +390,3 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
 }
 
 export type WakeCoordinator = ReturnType<typeof createWakeCoordinator>;
-
-/** @deprecated Use `createWakeCoordinator` instead. */
-export const createWakeScheduler = createWakeCoordinator;
-/** @deprecated Use `WakeCoordinator` instead. */
-export type WakeScheduler = WakeCoordinator;
