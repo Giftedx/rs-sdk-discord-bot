@@ -26,6 +26,8 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
-RestrictSUIDSGID=yes
+# Omit RestrictSUIDSGID=yes: systemd 259's seccomp filter rejects GNU tar 1.35's
+# openat2(..., RESOLVE_BENEATH) with ENOSYS; ProtectSystem=strict, PrivateTmp=yes,
+# and NoNewPrivileges=yes remain enforced.
 LockPersonality=yes
 SystemCallArchitectures=native

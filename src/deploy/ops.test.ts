@@ -214,8 +214,15 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   const restoreTestLines = lines(read('../../deploy/systemd/rs-restore-test.service'));
   expect(restoreTestLines).toContain('OnFailure=rs-alert@%n.service');
   expect(restoreTestLines).toContain('ExecStart=/usr/local/sbin/rs-server-restore-test');
+  expect(restoreTestLines).toContain('NoNewPrivileges=yes');
+  expect(restoreTestLines).toContain('PrivateTmp=yes');
+  expect(restoreTestLines).toContain('PrivateNetwork=yes');
+  expect(restoreTestLines).toContain('PrivateDevices=yes');
   expect(restoreTestLines).toContain('ProtectSystem=strict');
-  expect(restoreTestLines).toContain('RestrictSUIDSGID=yes');
+  expect(restoreTestLines).toContain('RestrictNamespaces=yes');
+  expect(restoreTestLines).toContain('LockPersonality=yes');
+  expect(restoreTestLines).toContain('SystemCallArchitectures=native');
+  expect(restoreTestLines).not.toContain('RestrictSUIDSGID=yes');
   const restoreTimerLines = lines(read('../../deploy/systemd/rs-restore-test.timer'));
   expect(restoreTimerLines).toContain('OnCalendar=weekly');
 
