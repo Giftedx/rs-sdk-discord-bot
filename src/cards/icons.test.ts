@@ -318,4 +318,40 @@ describe('IconCache', () => {
     // Stalled null-body fetch aborted by budgetMs did not poison failedAt.
     expect(await c.get(3)).toStartWith('data:image/png;base64,');
   });
+
+  test('F-008: invalid item IDs do not poison failedAt or count as serverDown in getMany()', async () => {
+    const f = fakeFetch((url) => {
+      if (url.includes('/10.png') || url.includes('/20.png')) return { ok: false, status: 404 };
+      return {};
+    });
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: f.fn, maxEntries: 2, retryAfterMs: 60_000 });
+
+    // Fill failedAt to maxEntries with valid failing IDs 10 and 20.
+    expect(await c.get(10)).toBeNull();
+    expect(await c.get(20)).toBeNull();
+    expect(f.calls).toHaveLength(2);
+
+    // 8 invalid IDs followed by valid ID 995 must not count as serverDown or evict 10/20 from failedAt.
+    const invalidIds = [-1, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1_000_000, 2_000_000];
+    const out = await c.getMany([...invalidIds, 995]);
+    expect(Object.keys(out)).toEqual(['995']);
+    expect(out['995']).toStartWith('data:image/png;base64,');
+    expect(f.calls).toEqual([
+      'http://game:8888/sprite/item/10.png',
+      'http://game:8888/sprite/item/20.png',
+      'http://game:8888/sprite/item/995.png',
+    ]);
+
+    // Direct get() on invalid IDs must also skip fetch and leave failedAt untouched.
+    expect(await c.get(-3)).toBeNull();
+    expect(await c.get(1_000_000)).toBeNull();
+    expect(await c.get(10)).toBeNull();
+    expect(await c.get(20)).toBeNull();
+    expect(f.calls).toHaveLength(3);
+
+    // Boundary valid IDs 0 and 999_999 remain accepted.
+    expect(await c.get(0)).toStartWith('data:image/png;base64,');
+    expect(await c.get(999_999)).toStartWith('data:image/png;base64,');
+    expect(f.calls).toHaveLength(5);
+  });
 });

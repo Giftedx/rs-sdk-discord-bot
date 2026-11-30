@@ -106,8 +106,12 @@ export function iconOrigin(iconHost: string): string {
   return u.origin;
 }
 
+function isValidItemId(id: number): boolean {
+  return Number.isInteger(id) && id >= 0 && id <= 999_999;
+}
+
 export function itemIconUrl(origin: string, id: number): string {
-  if (!Number.isInteger(id) || id < 0 || id > 999_999) throw new Error(`bad item id: ${id}`);
+  if (!isValidItemId(id)) throw new Error(`bad item id: ${id}`);
   return `${origin}/sprite/item/${id}.png`;
 }
 
@@ -145,7 +149,7 @@ export class IconCache {
   }
 
   private async getWithBudget(id: number, maxWaitMs: number, poisonOnAbort: boolean): Promise<LoadResult> {
-    if (!this.origin) return { url: null, serverDown: false };
+    if (!this.origin || !isValidItemId(id)) return { url: null, serverDown: false };
     const hit = this.hits.get(id);
     if (hit !== undefined) {
       // Refresh the order of the Map, so the oldest entry is the least recently used.
@@ -182,6 +186,7 @@ export class IconCache {
     const toFetch: number[] = [];
     const seen = new Set<number>();
     for (const id of ids) {
+      if (!isValidItemId(id)) continue;
       if (seen.has(id)) continue;
       seen.add(id);
       const hit = this.hits.get(id);
@@ -221,6 +226,7 @@ export class IconCache {
   }
 
   private async load(id: number, timeoutMs: number, poisonOnAbort: boolean): Promise<LoadResult> {
+    if (!isValidItemId(id)) return { url: null, serverDown: false };
     const ctrl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
