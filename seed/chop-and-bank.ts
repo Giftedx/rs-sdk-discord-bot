@@ -21,14 +21,11 @@ while (Date.now() < deadline && trips < MAX_TRIPS) {
   if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
   const p = sdk.getState()!.player!;
   if (sdk.getInventory().length < 28) {
-    if (p.worldX < 3160) {
+    if (Math.hypot(p.worldX - TREES.x, p.worldZ - TREES.z) > 15) {
       const wr = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true });
       if (wr === 'combat') return `attacked on the way to the trees; chopped ${chopped}, banked ${banked}`;
       if (wr === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
       if (wr !== 'ok') break;
-    } else if (Math.hypot(p.worldX - TREES.x, p.worldZ - TREES.z) > 15) {
-      const w = await bot.walkTo(TREES.x, TREES.z);
-      if (!w.success) { console.log(`walk to trees: ${w.message}`); if (++fails >= 3) break; continue; }
     }
     if (Date.now() >= deadline) break;
     const r = await bot.chopTree(/^tree$/i);

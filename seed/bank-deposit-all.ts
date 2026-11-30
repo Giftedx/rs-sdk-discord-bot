@@ -41,6 +41,7 @@ if ((p.level ?? 0) > 0 || p.worldZ > 6400) {
 const bank = BANKS.filter(b => b.ok(p.worldX, p.worldZ)).sort((a, b) => Math.hypot(a.x - p.worldX, a.z - p.worldZ) - Math.hypot(b.x - p.worldX, b.z - p.worldZ))[0]!;
 const wr = await helpers.safeWalkTo(bot, sdk, { x: bank.x, z: bank.z }, { deadline, startLifeId: p.lifeId });
 if (wr === 'dead') return 'lost player state or died';
+if (wr !== 'ok') return `could not reach the ${bank.name} bank: ${wr}`;
 const open = await bot.openBank();
 if (!open.success) return `could not open the ${bank.name} bank: ${open.message}`;
 const res = await helpers.depositAllExcept(bot, sdk, it => keepMatch(it.name), { deadline, maxDeposits: MAX_DEPOSITS });

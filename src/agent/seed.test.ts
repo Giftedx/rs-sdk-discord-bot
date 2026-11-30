@@ -663,4 +663,64 @@ describe('seed script behavior fixes', () => {
     expect((usedLocs[0] as { x: number }).x).toBe(3227);
     expect(smithRes).toContain('smelted 1 bronze bars');
   });
+
+  test('F-021: chop-and-bank from Varrock (worldX >= 3160) routes via safeWaypoints avoiding Dark Wizards and stops on combat', async () => {
+    const inv = [{ slot: 0, id: 2, name: 'Bronze axe' }];
+    const walks: [number, number][] = [];
+    let pos = { x: 3185, z: 3436 };
+    let chops = 0;
+    const expectedRoute = helpers.safeWaypoints(pos, { x: 3195, z: 3220 }).map(p => [p.x, p.z] as [number, number]);
+    const res = await runSeed('chop-and-bank', {
+      walkTo: async (x: number, z: number) => {
+        walks.push([x, z]);
+        pos = { x, z };
+        return { success: true };
+      },
+      chopTree: async () => { chops++; return { success: false, message: 'fail' }; },
+    }, {
+      getState: () => ({ player: { worldX: pos.x, worldZ: pos.z, isDead: false, lifeId: 1, combat: { inCombat: false } } }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+    });
+    expect(walks.slice(0, expectedRoute.length)).toEqual(expectedRoute);
+    expect(walks.every(([x, z]) => !(x >= 3200 && x <= 3245 && z >= 3350 && z <= 3385))).toBe(true);
+    expect(chops).toBe(5);
+    expect(res).toContain('chopped 0 logs');
+
+    // Combat mid-walk from Varrock (worldX >= 3160) aborts safely before chopping.
+    let inCombat = false;
+    let combatChops = 0;
+    const combatRes = await runSeed('chop-and-bank', {
+      walkTo: async () => { inCombat = true; return { success: true }; },
+      chopTree: async () => { combatChops++; return { success: true }; },
+    }, {
+      getState: () => ({ player: { worldX: 3185, worldZ: 3436, isDead: false, lifeId: 1, combat: { inCombat } } }),
+      getInventory: () => inv,
+      findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
+      findEquipmentItem: () => null,
+    });
+    expect(combatChops).toBe(0);
+    expect(combatRes).toContain('attacked on the way to the trees');
+  });
+
+  test('F-027: bank-deposit-all returns cleanly without calling openBank when safeWalkTo fails', async () => {
+    const inv = [
+      { slot: 0, id: 1, name: 'Bronze axe' },
+      { slot: 1, id: 2, name: 'Logs' },
+    ];
+    let openBankCalls = 0;
+    const res = await runSeed('bank-deposit-all', {
+      walkTo: async () => ({ success: false, message: 'path blocked' }),
+      openBank: async () => { openBankCalls++; return { success: true }; },
+      closeBank: async () => ({ success: true }),
+      depositItem: async () => ({ success: true }),
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => inv,
+    });
+    expect(openBankCalls).toBe(0);
+    expect(res).toContain('failed');
+    expect(res).not.toContain('could not open');
+  });
 });
