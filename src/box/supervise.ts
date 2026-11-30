@@ -69,6 +69,27 @@ export interface BoxProcessAdapter {
   signal(sig: 'TERM' | 'KILL'): void | BoxReapResult | Promise<BoxReapResult | void>;
   /** Performs one post-exit reap sweep (e.g. pkill -KILL). Supervise loops up to 5 times. */
   reapSweep(): BoxReapResult | Promise<BoxReapResult>;
+  /** Lists surviving PIDs owned by the box user, or null if listing failed/unavailable. */
+  listPids?(): number[] | null | Promise<number[] | null>;
+}
+
+/**
+ * Returns true only when `adapter.listPids()` succeeds and every surviving BOX_USER PID is inside
+ * `subCgroup.pids()`. Fails closed (`false`) if PID listing is unavailable, returns `null`, or throws.
+ */
+export async function allBoxPidsInSubCgroup(
+  adapter: Pick<BoxProcessAdapter, 'listPids'> | undefined,
+  subCgroup: JobCgroup | undefined,
+): Promise<boolean> {
+  if (!adapter?.listPids || !subCgroup) return false;
+  try {
+    const uidPids = await adapter.listPids();
+    if (uidPids === null) return false;
+    const subPids = new Set(subCgroup.pids());
+    return uidPids.every(pid => subPids.has(pid));
+  } catch {
+    return false;
+  }
 }
 
 export interface LockoutVerdict {
@@ -266,7 +287,14 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
 
     await opts.afterPostExitReap?.();
 
+    const subPidsAliveBeforeCheck = subCgroup ? subCgroup.pids().length > 0 : false;
+    const uidTrappedInSubCgroup =
+      sweepsExhausted &&
+      !criticalFailure &&
+      subPidsAliveBeforeCheck &&
+      (await allBoxPidsInSubCgroup(adapter, subCgroup));
     const subPidsAlive = subCgroup ? subCgroup.pids().length > 0 : false;
+    const uidSweepsEscaped = sweepsExhausted && !uidTrappedInSubCgroup;
     let lockout: LockoutVerdict;
     if (criticalFailure) {
       lockout = {
@@ -278,7 +306,7 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
     } else if (subPidsAlive || cgroupKillFailed || sweepsExhausted || (exitOutcome === 'stuck' && !subCgroup && !adapter)) {
       lockout = {
         lockedOut: true,
-        permanent: !(subCgroup && subPidsAlive && !sweepsExhausted),
+        permanent: !(subCgroup && subPidsAlive && !uidSweepsEscaped),
         reason: exitOutcome === 'stuck'
           ? 'previous job did not exit after SIGKILL sweeps and processes remain alive'
           : 'orphan job processes remained alive after post-exit SIGKILL sweeps',

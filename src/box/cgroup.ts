@@ -40,6 +40,44 @@ export interface JobCgroup {
   remove(): CgroupResult;
 }
 
+/**
+ * Creates a per-job sub-cgroup and applies resource limits, failing closed (and removing the
+ * sub-cgroup) if creation or required limits (`memoryBytes`/`pids`) fail, while reporting `cpu`
+ * limit failures via `onCpuLimitFailure` as non-fatal warnings.
+ */
+export function createLimitedJobCgroup(
+  parent: JobCgroup,
+  name: string,
+  limits?: JobLimits,
+  onCpuLimitFailure?: (reason: string) => void,
+): CgroupResult<JobCgroup> {
+  const created = parent.createJobCgroup(name);
+  if (!created.ok) {
+    return no(`Cannot create per-job cgroup (fail-closed): ${created.reason}`);
+  }
+  const sub = created.value;
+  if (limits) {
+    if (limits.memoryBytes !== undefined || limits.pids !== undefined) {
+      const reqLim = sub.setLimits({
+        ...(limits.memoryBytes !== undefined ? { memoryBytes: limits.memoryBytes } : {}),
+        ...(limits.pids !== undefined ? { pids: limits.pids } : {}),
+      });
+      if (!reqLim.ok) {
+        const rm = sub.remove();
+        if (!rm.ok) {
+          return no(`Cannot set per-job cgroup limits (fail-closed): ${reqLim.reason} (cleanup failed: ${rm.reason})`);
+        }
+        return no(`Cannot set per-job cgroup limits (fail-closed): ${reqLim.reason}`);
+      }
+    }
+    if (limits.cpu !== undefined) {
+      const cpuLim = sub.setLimits({ cpu: limits.cpu });
+      if (!cpuLim.ok) onCpuLimitFailure?.(cpuLim.reason);
+    }
+  }
+  return { ok: true, value: sub };
+}
+
 const REQUIRED = ['memory', 'pids'];
 const SUB_CGROUP_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const REAP_POLLS = 3;

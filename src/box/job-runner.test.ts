@@ -1504,4 +1504,124 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(activeCalls).toBe(1);
     expect(logs.some(l => l.includes('cgroup cpu setLimits failed'))).toBe(true);
   });
+
+  test('F-011: boxdSocket mode calls setJobActive(false) immediately on abort and deadline without waiting for boxd kill grace', async () => {
+    const { createServer } = await import('node:net');
+    const root = fakeRootWithHelpers();
+
+    // 1. Abort clears jobActive immediately before fake boxd sends result after kill grace.
+    const sockAbort = join(root, 'boxd-f011-abort.sock');
+    const eventsAbort: string[] = [];
+    let abortSeen!: () => void;
+    const abortSeenPromise = new Promise<void>(r => { abortSeen = r; });
+    const srvAbort = createServer(socket => {
+      let buf = '';
+      socket.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        let nl = buf.indexOf('\n');
+        while (nl >= 0) {
+          const msg = JSON.parse(buf.slice(0, nl)) as { type: string };
+          buf = buf.slice(nl + 1);
+          if (msg.type === 'run') {
+            socket.write('{"type":"started","pid":123}\n');
+          } else if (msg.type === 'abort') {
+            eventsAbort.push('boxd:abort-received');
+            abortSeen();
+            setTimeout(() => {
+              eventsAbort.push('boxd:send-result');
+              socket.write(`${JSON.stringify({
+                type: 'result',
+                exitCode: -1,
+                stdout: '',
+                stderr: '',
+                stdoutDropped: 0,
+                stderrDropped: 0,
+                timedOut: false,
+                aborted: true,
+                durationMs: 80,
+              })}\n`);
+            }, 80);
+          }
+          nl = buf.indexOf('\n');
+        }
+      });
+    });
+    await new Promise<void>(r => srvAbort.listen(sockAbort, r));
+    try {
+      let flagClearedAtAbort = false;
+      const runner = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f011-abort'),
+        account: 'abc',
+        bootToken: 'tok-1234',
+        secrets: [],
+        boxdSocket: sockAbort,
+        proxy: {
+          port: 1,
+          setJobActive: a => { eventsAbort.push(`active:${a}`); },
+          waitIdle: () => { eventsAbort.push('waitIdle'); },
+        },
+      });
+      const ac = new AbortController();
+      const runPromise = runner.run('return 1;', 10_000, ac.signal);
+      await Bun.sleep(20);
+      ac.abort('stop');
+      await abortSeenPromise;
+      await Bun.sleep(10);
+      flagClearedAtAbort = eventsAbort.includes('active:false') && !eventsAbort.includes('boxd:send-result');
+      const r = await runPromise;
+      expect(r.aborted).toBe(true);
+      expect(flagClearedAtAbort).toBe(true);
+      expect(eventsAbort.indexOf('active:false')).toBeLessThan(eventsAbort.indexOf('boxd:send-result'));
+    } finally {
+      await new Promise<void>(r => srvAbort.close(() => r()));
+    }
+
+    // 2. Job deadline timer clears jobActive at limit even if fake boxd lingers past limit.
+    const sockDeadline = join(root, 'boxd-f011-deadline.sock');
+    const eventsDeadline: string[] = [];
+    const srvDeadline = createServer(socket => {
+      socket.once('data', () => {
+        socket.write('{"type":"started","pid":124}\n');
+        setTimeout(() => {
+          eventsDeadline.push('boxd:send-result');
+          socket.write(`${JSON.stringify({
+            type: 'result',
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            stdoutDropped: 0,
+            stderrDropped: 0,
+            timedOut: true,
+            aborted: false,
+            durationMs: 1120,
+          })}\n`);
+        }, 1_120);
+      });
+    });
+    await new Promise<void>(r => srvDeadline.listen(sockDeadline, r));
+    try {
+      const runner = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-f011-deadline'),
+        account: 'abc',
+        bootToken: 'tok-1234',
+        secrets: [],
+        boxdSocket: sockDeadline,
+        proxy: {
+          port: 1,
+          setJobActive: a => { eventsDeadline.push(`active:${a}`); },
+        },
+      });
+      // jobLimitMs clamps minimum timeoutMs to 1_000 ms; verify active:false fires before 1_120 ms boxd result.
+      const runPromise = runner.run('return 1;', 1_000);
+      await Bun.sleep(1_050);
+      expect(eventsDeadline).toContain('active:false');
+      expect(eventsDeadline).not.toContain('boxd:send-result');
+      const r = await runPromise;
+      expect(r.timedOut).toBe(true);
+    } finally {
+      await new Promise<void>(r => srvDeadline.close(() => r()));
+    }
+  });
 });

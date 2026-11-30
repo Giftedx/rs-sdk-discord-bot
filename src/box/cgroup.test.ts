@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectOwnCgroup, prepareJobCgroup } from './cgroup';
+import { createLimitedJobCgroup, detectOwnCgroup, prepareJobCgroup, type JobCgroup } from './cgroup';
 
 let dir: string;
 let root: string;
@@ -333,4 +333,59 @@ test('createJobCgroup creates isolated sub-cgroup, supports remove, and fallback
   const kr = sub2.value.killAll();
   expect(kr.ok).toBe(false);
   if (!kr.ok) expect(kr.reason).toContain('EPERM');
+});
+
+test('F-020: createLimitedJobCgroup enforces required limits fail-closed with cleanup and treats cpu failure as warning', () => {
+  let removed = 0;
+  let failRequired = true;
+  const cpuWarns: string[] = [];
+  const sub: JobCgroup = {
+    path: '/tmp/cg/job-1',
+    controllers: ['memory', 'pids'],
+    setLimits: lim => {
+      if (lim.memoryBytes !== undefined || lim.pids !== undefined) {
+        return failRequired ? { ok: false, reason: 'memory.max EACCES' } : { ok: true };
+      }
+      if (lim.cpu !== undefined) {
+        return { ok: false, reason: 'cpu unavailable' };
+      }
+      return { ok: true };
+    },
+    addProcess: () => ({ ok: true }),
+    pids: () => [],
+    killAll: () => ({ ok: true }),
+    createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+    remove: () => { removed++; return { ok: true }; },
+  };
+  const parent: JobCgroup = {
+    path: '/tmp/cg',
+    controllers: ['memory', 'pids'],
+    setLimits: () => ({ ok: true }),
+    addProcess: () => ({ ok: true }),
+    pids: () => [],
+    killAll: () => ({ ok: true }),
+    createJobCgroup: () => ({ ok: true, value: sub }),
+    remove: () => ({ ok: true }),
+  };
+
+  const failRes = createLimitedJobCgroup(
+    parent,
+    'job-1',
+    { memoryBytes: 1024, pids: 16, cpu: { quotaUs: 50_000, periodUs: 100_000 } },
+    r => cpuWarns.push(r),
+  );
+  expect(failRes.ok).toBe(false);
+  if (!failRes.ok) expect(failRes.reason).toContain('Cannot set per-job cgroup limits (fail-closed): memory.max EACCES');
+  expect(removed).toBe(1);
+  expect(cpuWarns).toEqual([]);
+
+  failRequired = false;
+  const okRes = createLimitedJobCgroup(
+    parent,
+    'job-2',
+    { memoryBytes: 1024, pids: 16, cpu: { quotaUs: 50_000, periodUs: 100_000 } },
+    r => cpuWarns.push(r),
+  );
+  expect(okRes.ok).toBe(true);
+  expect(cpuWarns).toEqual(['cpu unavailable']);
 });

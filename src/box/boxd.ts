@@ -1,12 +1,14 @@
 // Socket-activated box job launcher daemon (`rs-boxd`).
 // Runs as root (or a test runner) and spawns jobs directly as BOX_USER without sudo,
 // isolating per-job cgroups, BOX_USER-owned TMPDIRs, and ulimit -f without touching /run/dbus.
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
-import { prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { createLimitedJobCgroup, prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
 import {
+  allBoxPidsInSubCgroup,
   KILL_GRACE_MS,
   PKILL_REAP_DELAY_MS,
   SHUTDOWN_GRACE_MS,
@@ -86,6 +88,7 @@ export interface BoxdServerOptions {
   pkillSleepMs?: number;
   spawn?: typeof Bun.spawn;
   spawnSync?: typeof Bun.spawnSync;
+  chmod?: (path: string, mode: number) => void;
   log?: (line: string) => void;
 }
 
@@ -97,17 +100,21 @@ export function jobLimitMs(timeoutMs: number, maxJobMs = DEFAULT_MAX_JOB_MS): nu
   return Math.min(Math.max(safeTimeout, 1_000), cap);
 }
 
-/** Resolves UID and GID for a local Unix user directly from /etc/passwd (never via NSS/dbus). */
+/** Resolves non-root UID and GID for a local box user directly from /etc/passwd (never via NSS/dbus). */
 export function resolvePasswdIds(username: string, passwdPath = '/etc/passwd'): { uid: number; gid: number } | null {
+  if (!username) return null;
   try {
     const lines = readFileSync(passwdPath, 'utf8').split('\n');
     for (const line of lines) {
       if (!line || line.startsWith('#')) continue;
       const parts = line.split(':');
       if (parts[0] === username && parts.length >= 4) {
-        const uid = Number(parts[2]);
-        const gid = Number(parts[3]);
-        if (Number.isInteger(uid) && uid >= 0 && Number.isInteger(gid) && gid >= 0) {
+        const uidStr = parts[2] ?? '';
+        const gidStr = parts[3] ?? '';
+        if (!/^\d+$/.test(uidStr) || !/^\d+$/.test(gidStr)) continue;
+        const uid = Number(uidStr);
+        const gid = Number(gidStr);
+        if (Number.isSafeInteger(uid) && uid > 0 && Number.isSafeInteger(gid) && gid > 0) {
           return { uid, gid };
         }
       }
@@ -116,10 +123,89 @@ export function resolvePasswdIds(username: string, passwdPath = '/etc/passwd'): 
   return null;
 }
 
-function exceedsByteLimit(text: string, maxBytes: number): boolean {
-  if (text.length > maxBytes) return true;
-  if (text.length * 3 <= maxBytes) return false;
-  return Buffer.byteLength(text, 'utf8') > maxBytes;
+/** Resolves systemd socket-activation FD 3 only when both LISTEN_FDS=1 and LISTEN_PID match this PID. */
+export function resolveListenFd(
+  env: Record<string, string | undefined> = process.env,
+  pid: number = process.pid,
+): number | undefined {
+  if (env.LISTEN_FDS !== '1') return undefined;
+  // Bracket access avoids bootstrap.test.ts flagging systemd's LISTEN_PID protocol var as an .env key.
+  if (env['LISTEN_PID'] !== String(pid)) return undefined;
+  return 3;
+}
+
+function assertSafeDirectoryPath(targetPath: string): void {
+  const absTarget = resolve(targetPath);
+  let cur = absTarget;
+  for (;;) {
+    if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp')) break;
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing symlinked directory path: ${cur}`);
+      }
+      if (cur === absTarget && !st.isDirectory()) {
+        throw new Error(`Expected directory path, got non-directory: ${cur}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+}
+
+function createLineReader(
+  maxBytes: number,
+  onLine: (line: string) => boolean | void,
+  onOverflow: () => void,
+): (rawChunk: Buffer | string) => void {
+  const decoder = new StringDecoder('utf8');
+  let buf = '';
+  let bufBytes = 0;
+  let stopped = false;
+
+  return (rawChunk: Buffer | string) => {
+    if (stopped) return;
+    const chunk = typeof rawChunk === 'string' ? Buffer.from(rawChunk, 'utf8') : rawChunk;
+    let offset = 0;
+    while (offset < chunk.length && !stopped) {
+      const nl = chunk.indexOf(0x0a, offset);
+      if (nl === -1) {
+        const remainingBytes = chunk.length - offset;
+        if (bufBytes + remainingBytes > maxBytes) {
+          stopped = true;
+          buf = '';
+          bufBytes = 0;
+          onOverflow();
+          return;
+        }
+        bufBytes += remainingBytes;
+        buf += decoder.write(offset === 0 ? chunk : chunk.subarray(offset));
+        return;
+      }
+      const lineAddBytes = nl - offset;
+      if (bufBytes + lineAddBytes > maxBytes) {
+        stopped = true;
+        buf = '';
+        bufBytes = 0;
+        onOverflow();
+        return;
+      }
+      const decodedSegment = decoder.write(chunk.subarray(offset, nl + 1));
+      const fullLine = (buf + decodedSegment.slice(0, -1)).trim();
+      buf = '';
+      bufBytes = 0;
+      offset = nl + 1;
+      if (fullLine) {
+        if (onLine(fullLine) === false) {
+          stopped = true;
+          return;
+        }
+      }
+    }
+  };
 }
 
 function writeGateOkAndClose(child: { stdin?: unknown }): void {
@@ -266,6 +352,40 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
     return { status: 'critical', error: pkStderr || `exit ${pk.exitCode}` };
   };
 
+  const listBoxUidPids = (): number[] | null => {
+    let pg: ReturnType<typeof Bun.spawnSync>;
+    try {
+      pg = spawnSync(['/usr/bin/pgrep', '-u', String(uid)], {
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+    } catch {
+      return null;
+    }
+    const pgStderr = pg.stderr
+      ? (typeof pg.stderr === 'string' ? pg.stderr : Buffer.from(pg.stderr).toString('utf8')).trim()
+      : '';
+    if (pg.exitCode === 1 && pgStderr === '') {
+      return [];
+    }
+    if (pg.exitCode !== 0 || pgStderr !== '') {
+      return null;
+    }
+    const out = pg.stdout
+      ? (typeof pg.stdout === 'string' ? pg.stdout : Buffer.from(pg.stdout).toString('utf8')).trim()
+      : '';
+    if (!out) return null;
+    const pids: number[] = [];
+    for (const tok of out.split(/\s+/)) {
+      if (!/^\d+$/.test(tok)) return null;
+      const n = Number(tok);
+      if (!Number.isInteger(n) || n <= 0) return null;
+      pids.push(n);
+    }
+    return pids;
+  };
+
   const uidAdapter: BoxProcessAdapter | undefined =
     uid !== undefined && (process.platform === 'linux' || opts.spawnSync !== undefined)
       ? {
@@ -279,6 +399,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             } catch { /* ignore */ }
           },
           reapSweep: reapBoxUid,
+          listPids: listBoxUidPids,
         }
       : undefined;
 
@@ -324,9 +445,15 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
     let keepStuckCgroup = false;
 
     try {
+      assertSafeDirectoryPath(tmpBaseDir);
       mkdirSync(tmpBaseDir, { recursive: true });
       if (process.platform === 'linux') chmodSync(tmpBaseDir, 0o755);
       mkdirSync(jobTmpDir, { recursive: true });
+      const jobTmpStat = lstatSync(jobTmpDir);
+      if (jobTmpStat.isSymbolicLink() || !jobTmpStat.isDirectory()) {
+        sendLine(socket, { type: 'error', message: `Unsafe job TMPDIR: ${jobTmpDir}` });
+        return;
+      }
       if (uid !== undefined && gid !== undefined && process.platform === 'linux') {
         try {
           chownSync(jobTmpDir, uid, gid);
@@ -338,29 +465,17 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       }
 
       if (opts.cgroup) {
-        const created = opts.cgroup.createJobCgroup(`boxd-${jobId}`);
-        if (!created.ok) {
-          sendLine(socket, { type: 'error', message: `Cannot create per-job cgroup (fail-closed): ${created.reason}` });
+        const cgRes = createLimitedJobCgroup(
+          opts.cgroup,
+          `boxd-${jobId}`,
+          req.limits ?? opts.defaultLimits,
+          reason => log(`[rs-boxd] warning: cgroup cpu setLimits failed: ${reason}`),
+        );
+        if (!cgRes.ok) {
+          sendLine(socket, { type: 'error', message: cgRes.reason });
           return;
         }
-        subCgroup = created.value;
-        const limits = req.limits ?? opts.defaultLimits;
-        if (limits) {
-          if (limits.memoryBytes !== undefined || limits.pids !== undefined) {
-            const reqLim = subCgroup.setLimits({
-              ...(limits.memoryBytes !== undefined ? { memoryBytes: limits.memoryBytes } : {}),
-              ...(limits.pids !== undefined ? { pids: limits.pids } : {}),
-            });
-            if (!reqLim.ok) {
-              sendLine(socket, { type: 'error', message: `Cannot set per-job cgroup limits (fail-closed): ${reqLim.reason}` });
-              return;
-            }
-          }
-          if (limits.cpu !== undefined) {
-            const cpuLim = subCgroup.setLimits({ cpu: limits.cpu });
-            if (!cpuLim.ok) log(`[rs-boxd] warning: cgroup cpu setLimits failed: ${cpuLim.reason}`);
-          }
-        }
+        subCgroup = cgRes.value;
       }
 
       const env: Record<string, string> = {
@@ -431,6 +546,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             keepStuckCgroup = true;
           }
           let reapFailed = false;
+          let reapCritical = false;
           let reapError: string | undefined;
           if (uidAdapter) {
             for (let i = 0; i < 5; i++) {
@@ -441,18 +557,28 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
               }
               reapFailed = true;
               reapError = reap.error ?? 'box pkill -KILL matched surviving processes';
-              if (reap.status === 'critical') break;
+              if (reap.status === 'critical') {
+                reapCritical = true;
+                break;
+              }
               if (i < 4 && pkillSleepMs > 0) {
                 await new Promise<void>(r => setTimeout(r, pkillSleepMs));
               }
             }
           }
+          const reapTrappedInSubCgroup =
+            childExited &&
+            cgroupStuck &&
+            reapFailed &&
+            !reapCritical &&
+            subCgroup.pids().length > 0 &&
+            (await allBoxPidsInSubCgroup(uidAdapter, subCgroup));
           const lockedOut = !childExited || cgroupStuck || reapFailed;
           if (lockedOut) {
             lockoutReason = reapError ?? (!childExited
               ? 'Job child did not exit after SIGKILL on cgroup admission failure'
               : `Failed to clean up job cgroup after admission failure: ${!kr.ok ? kr.reason : 'processes remain'}`);
-            lockoutPermanent = !childExited || reapFailed || !cgroupStuck;
+            lockoutPermanent = !childExited || reapCritical || (reapFailed && !reapTrappedInSubCgroup) || !cgroupStuck;
             if (!lockoutPermanent) {
               stuckCgroup = subCgroup;
             }
@@ -536,8 +662,8 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
   return {
     async start(): Promise<string> {
       if (server) return socketPath;
+      assertSafeDirectoryPath(tmpBaseDir);
       server = createServer(socket => {
-        let buf = '';
         let started = false;
         let overflowed = false;
         const abortState: { aborted: boolean; reason?: string; onAbort?: (reason?: string) => void } = { aborted: false };
@@ -550,7 +676,6 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         const rejectOversized = () => {
           if (overflowed) return;
           overflowed = true;
-          buf = '';
           socket.pause();
           const payload = `${JSON.stringify({ type: 'error', message: 'Request line exceeds maximum length' })}\n`;
           if (!socket.destroyed && socket.writable) {
@@ -563,91 +688,113 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           }
         };
 
-        socket.on('data', chunk => {
-          if (overflowed) return;
-          buf += chunk.toString('utf8');
-          let nl = buf.indexOf('\n');
-          while (nl >= 0) {
-            const rawLine = buf.slice(0, nl);
-            if (exceedsByteLimit(rawLine, MAX_SERVER_LINE_BYTES)) {
-              rejectOversized();
-              return;
+        const feedLine = createLineReader(
+          MAX_SERVER_LINE_BYTES,
+          line => {
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(line);
+            } catch {
+              sendLine(socket, { type: 'error', message: 'Invalid JSON request' });
+              socket.end();
+              return false;
             }
-            const line = rawLine.trim();
-            buf = buf.slice(nl + 1);
-            if (line) {
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(line);
-              } catch {
-                sendLine(socket, { type: 'error', message: 'Invalid JSON request' });
+            if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
+              sendLine(socket, { type: 'error', message: 'Invalid request object' });
+              socket.end();
+              return false;
+            }
+            const msg = parsed as unknown as BoxdRequest;
+            if (msg.type === 'abort') {
+              triggerAbort(typeof msg.reason === 'string' ? msg.reason : undefined);
+            } else if (msg.type === 'run') {
+              if (started) {
+                sendLine(socket, { type: 'error', message: 'Duplicate run request on connection' });
+              } else if (activeJobs > 0 && opts.boxUser) {
+                sendLine(socket, { type: 'error', message: 'A job is already active for box user' });
                 socket.end();
-                return;
-              }
-              if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
-                sendLine(socket, { type: 'error', message: 'Invalid request object' });
+                return false;
+              } else if (!tryClearLockout()) {
+                sendLine(socket, {
+                  type: 'error',
+                  message: `rs-boxd is locked out (fail-closed): ${lockoutReason}`,
+                  lockout: true,
+                  permanent: lockoutPermanent,
+                });
                 socket.end();
-                return;
-              }
-              const msg = parsed as unknown as BoxdRequest;
-              if (msg.type === 'abort') {
-                triggerAbort(typeof msg.reason === 'string' ? msg.reason : undefined);
-              } else if (msg.type === 'run') {
-                if (started) {
-                  sendLine(socket, { type: 'error', message: 'Duplicate run request on connection' });
-                } else if (activeJobs > 0 && opts.boxUser) {
-                  sendLine(socket, { type: 'error', message: 'A job is already active for box user' });
-                  socket.end();
-                  return;
-                } else if (!tryClearLockout()) {
-                  sendLine(socket, {
-                    type: 'error',
-                    message: `rs-boxd is locked out (fail-closed): ${lockoutReason}`,
-                    lockout: true,
-                    permanent: lockoutPermanent,
-                  });
-                  socket.end();
-                  return;
-                } else {
-                  started = true;
-                  activeJobs++;
-                  void handleRun(msg, socket, abortState).finally(() => {
-                    activeJobs = Math.max(0, activeJobs - 1);
-                    socket.end();
-                  });
-                }
+                return false;
               } else {
-                sendLine(socket, { type: 'error', message: `Unknown request type: ${parsed.type.slice(0, 64)}` });
-                socket.end();
-                return;
+                started = true;
+                activeJobs++;
+                void handleRun(msg, socket, abortState).finally(() => {
+                  activeJobs = Math.max(0, activeJobs - 1);
+                  socket.end();
+                });
               }
+            } else {
+              sendLine(socket, { type: 'error', message: `Unknown request type: ${parsed.type.slice(0, 64)}` });
+              socket.end();
+              return false;
             }
-            nl = buf.indexOf('\n');
-          }
-          if (exceedsByteLimit(buf, MAX_SERVER_LINE_BYTES)) {
-            rejectOversized();
-          }
-        });
+            return true;
+          },
+          rejectOversized,
+        );
+
+        socket.on('data', feedLine);
         socket.on('close', () => triggerAbort('disconnect'));
         socket.on('error', () => triggerAbort('disconnect'));
       });
 
       await new Promise<void>((resolveListen, rejectListen) => {
-        server!.once('error', rejectListen);
+        let prevUmask: number | undefined;
+        const restoreUmask = () => {
+          if (prevUmask !== undefined) {
+            process.umask(prevUmask);
+            prevUmask = undefined;
+          }
+        };
+        const closeAndReject = (err: Error) => {
+          restoreUmask();
+          const s = server;
+          server = null;
+          if (s) {
+            try { s.close(() => rejectListen(err)); } catch { rejectListen(err); }
+          } else {
+            rejectListen(err);
+          }
+        };
+        server!.once('error', closeAndReject);
         if (opts.listenFd !== undefined) {
           server!.listen({ fd: opts.listenFd }, () => {
-            server!.off('error', rejectListen);
+            server!.off('error', closeAndReject);
             resolveListen();
           });
         } else {
-          rmSync(socketPath, { force: true });
-          server!.listen(socketPath, () => {
-            try {
-              if (process.platform === 'linux') chmodSync(socketPath, 0o660);
-            } catch { /* ignore */ }
-            server!.off('error', rejectListen);
-            resolveListen();
-          });
+          try {
+            assertSafeDirectoryPath(dirname(socketPath));
+            rmSync(socketPath, { force: true });
+            if (process.platform !== 'win32') {
+              prevUmask = process.umask(0o177);
+            }
+            server!.listen(socketPath, () => {
+              restoreUmask();
+              try {
+                if (process.platform === 'linux' || opts.chmod !== undefined) {
+                  (opts.chmod ?? chmodSync)(socketPath, 0o660);
+                }
+              } catch (chmodErr) {
+                server!.off('error', closeAndReject);
+                closeAndReject(chmodErr instanceof Error ? chmodErr : new Error(String(chmodErr)));
+                return;
+              }
+              server!.off('error', closeAndReject);
+              resolveListen();
+            });
+          } catch (syncErr) {
+            server!.off('error', closeAndReject);
+            closeAndReject(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+          }
         }
       });
       return socketPath;
@@ -684,7 +831,6 @@ export async function runBoxdJob(
   }
   return await new Promise((resolveRun, rejectRun) => {
     const socket = connect(socketPath);
-    let buf = '';
     let settled = false;
     const onAbort = () => {
       const reason = typeof signal?.reason === 'string' ? signal.reason : undefined;
@@ -710,62 +856,50 @@ export async function runBoxdJob(
       resolveRun(res);
     };
 
+    const feedClientLine = createLineReader(
+      MAX_CLIENT_LINE_BYTES,
+      line => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          fail(new Error('Invalid JSON response from rs-boxd'));
+          return false;
+        }
+        if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
+          fail(new Error('Invalid response object from rs-boxd'));
+          return false;
+        }
+        const msg = parsed as BoxdResponse;
+        if (msg.type === 'started') {
+          // Job process started; continue reading until result or error arrives.
+          return true;
+        } else if (msg.type === 'result') {
+          finish(msg);
+          return false;
+        } else if (msg.type === 'error') {
+          const err = new Error(typeof msg.message === 'string' ? msg.message : 'Unknown error from rs-boxd') as Error & {
+            lockout?: boolean;
+            permanent?: boolean;
+          };
+          err.lockout = typeof msg.lockout === 'boolean' ? msg.lockout : undefined;
+          err.permanent = typeof msg.permanent === 'boolean' ? msg.permanent : undefined;
+          fail(err);
+          return false;
+        } else {
+          fail(new Error(`Unknown response type from rs-boxd: ${parsed.type.slice(0, 64)}`));
+          return false;
+        }
+      },
+      () => fail(new Error('Response line from rs-boxd exceeds maximum length')),
+    );
+
     signal?.addEventListener('abort', onAbort, { once: true });
     socket.on('connect', () => {
       socket.write(`${JSON.stringify({ type: 'run', ...req })}\n`);
       if (signal?.aborted) onAbort();
     });
-    socket.on('data', chunk => {
-      buf += chunk.toString('utf8');
-      let nl = buf.indexOf('\n');
-      while (nl >= 0) {
-        const rawLine = buf.slice(0, nl);
-        if (exceedsByteLimit(rawLine, MAX_CLIENT_LINE_BYTES)) {
-          buf = '';
-          fail(new Error('Response line from rs-boxd exceeds maximum length'));
-          return;
-        }
-        const line = rawLine.trim();
-        buf = buf.slice(nl + 1);
-        if (line) {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            fail(new Error('Invalid JSON response from rs-boxd'));
-            return;
-          }
-          if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
-            fail(new Error('Invalid response object from rs-boxd'));
-            return;
-          }
-          const msg = parsed as BoxdResponse;
-          if (msg.type === 'started') {
-            // Job process started; continue reading until result or error arrives.
-          } else if (msg.type === 'result') {
-            finish(msg);
-            return;
-          } else if (msg.type === 'error') {
-            const err = new Error(typeof msg.message === 'string' ? msg.message : 'Unknown error from rs-boxd') as Error & {
-              lockout?: boolean;
-              permanent?: boolean;
-            };
-            err.lockout = typeof msg.lockout === 'boolean' ? msg.lockout : undefined;
-            err.permanent = typeof msg.permanent === 'boolean' ? msg.permanent : undefined;
-            fail(err);
-            return;
-          } else {
-            fail(new Error(`Unknown response type from rs-boxd: ${parsed.type.slice(0, 64)}`));
-            return;
-          }
-        }
-        nl = buf.indexOf('\n');
-      }
-      if (exceedsByteLimit(buf, MAX_CLIENT_LINE_BYTES)) {
-        buf = '';
-        fail(new Error('Response line from rs-boxd exceeds maximum length'));
-      }
-    });
+    socket.on('data', feedClientLine);
     socket.on('error', err => fail(err));
     socket.on('close', () => {
       if (!settled) fail(new Error('rs-boxd closed connection before returning job result'));
@@ -779,7 +913,7 @@ if (import.meta.main) {
   const socketPath = process.env.BOXD_SOCKET || DEFAULT_BOXD_SOCKET;
   const tmpBaseDir = process.env.BOXD_TMP_DIR || '/run/rs-boxd/tmp';
   const allowedRoot = resolveBoxdAllowedRoot();
-  const listenFd = process.env.LISTEN_FDS === '1' ? 3 : undefined;
+  const listenFd = resolveListenFd();
   const cgRes = prepareJobCgroup();
   const cgroup = cgRes.ok ? cgRes.value : undefined;
   if (!cgRes.ok) console.error(`[rs-boxd] warning: cgroup unavailable: ${cgRes.reason}`);

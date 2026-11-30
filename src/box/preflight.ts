@@ -236,16 +236,190 @@ function stripCode(code: string, keepStrings = false): string {
   return out;
 }
 
+function receiverPattern(name: 'bot' | 'sdk'): string {
+  return `(?:(?<![A-Za-z0-9_$.])(?:\\(\\s*)+${name}\\b(?:\\s*!)?(?:\\s*\\))+|\\b${name}\\b)(?:\\s*!)?`;
+}
+
+const BOT_RECEIVER = receiverPattern('bot');
+const SDK_RECEIVER = receiverPattern('sdk');
+
 const BLOCKED_CALL_RE = new RegExp(
-  `\\b(?:bot\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|sdk\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\b` +
-  `|\\b(?:bot\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_BOT_METHODS.join('|')})['"\`]\\s*\\]|sdk\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_SDK_METHODS.join('|')})['"\`]\\s*\\])`,
+  `(?:${BOT_RECEIVER}\\s*\\??\\.\\s*(?:${BLOCKED_BOT_METHODS.join('|')})|${SDK_RECEIVER}\\s*\\??\\.\\s*(?:${BLOCKED_SDK_METHODS.join('|')}))\\b` +
+  `|(?:${BOT_RECEIVER}\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_BOT_METHODS.join('|')})['"\`]\\s*\\]|${SDK_RECEIVER}\\s*(?:\\?\\.\\s*)?\\[\\s*['"\`](?:${BLOCKED_SDK_METHODS.join('|')})['"\`]\\s*\\])`,
   'g',
 );
 
-const COMMAND_CHAT_SAY_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendSay|say)\s*(?:\?\.)?\s*\(\s*(['"`])\s*::/;
-const PM_CALL_START_RE = /\b(?:sdk\s*\??\.\s*)?(?:sendPrivateMessage|dm)\s*(?:\?\.)?\s*\(/g;
+const COMMAND_CHAT_SAY_RE = /(?:\b(?:sendSay|say)\b|\[\s*(['"`])(?:sendSay|say)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(\s*(['"`])\s*::/;
+const PM_CALL_START_RE = /(?:\b(?:sendPrivateMessage|dm)\b|\[\s*(['"`])(?:sendPrivateMessage|dm)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(/g;
 const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/g;
-const LOOP_EXIT_RE = /\b(?:break|return|throw|Date\.now|deadline|MAX_MS|timeout)\b/;
+const INNER_LOOP_KEYWORDS = new Set(['for', 'while', 'switch']);
+const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
+
+function hasLoopExit(scope: string): boolean {
+  let i = 0;
+  // Advance past the outer loop header (`do`, `while (...)`, or `for (...)`) into its body.
+  if (scope.startsWith('do') && /\s|\{/.test(scope[2] ?? '')) {
+    i = 2;
+  } else {
+    const openParen = scope.indexOf('(');
+    if (openParen !== -1) {
+      let depth = 0;
+      for (i = openParen; i < scope.length; i++) {
+        if (scope[i] === '(') depth++;
+        else if (scope[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  type BraceKind = 'block' | 'fn' | 'inner_loop';
+  const braceStack: BraceKind[] = [];
+  const parenStack: Array<'fn' | 'inner_loop' | 'control' | 'expr'> = [];
+  let fnDepth = 0;
+  let innerLoopDepth = 0;
+  let pendingInnerStmt = false;
+  let prevToken = '';
+  let prevPrevToken = '';
+  let afterArrow = false;
+  let lastParenKind: 'fn' | 'inner_loop' | 'control' | 'expr' | null = null;
+  let inReturnType = false;
+  let outerBodyStarted = false;
+
+  const pushBrace = (kind: BraceKind) => {
+    braceStack.push(kind);
+    if (kind === 'fn') fnDepth++;
+    else if (kind === 'inner_loop') innerLoopDepth++;
+  };
+
+  while (i < scope.length) {
+    const ch = scope[i]!;
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '=' && scope[i + 1] === '>') {
+      afterArrow = true;
+      lastParenKind = null;
+      inReturnType = false;
+      prevPrevToken = prevToken;
+      prevToken = '=>';
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      while (i < scope.length && /[A-Za-z0-9_$]/.test(scope[i]!)) i++;
+      const word = scope.slice(start, i);
+      if (parenStack.length === 0 && !inReturnType && !afterArrow) {
+        if ((word === 'return' || word === 'throw') && fnDepth === 0) return true;
+        if (word === 'break' && fnDepth === 0 && innerLoopDepth === 0 && !pendingInnerStmt) return true;
+      }
+      if (word === 'do' && parenStack.length === 0 && outerBodyStarted) {
+        pendingInnerStmt = true;
+      }
+      if (word !== 'async' && word !== 'await' && !inReturnType) {
+        lastParenKind = null;
+      }
+      prevPrevToken = prevToken;
+      prevToken = word;
+      afterArrow = false;
+      continue;
+    }
+    if (ch === '(') {
+      let kind: 'fn' | 'inner_loop' | 'control' | 'expr' = 'expr';
+      if (prevToken === 'function' || (prevToken === '*' && prevPrevToken === 'function')) {
+        kind = 'fn';
+      } else if (INNER_LOOP_KEYWORDS.has(prevToken) || (prevToken === 'await' && prevPrevToken === 'for')) {
+        kind = 'inner_loop';
+      } else if (CONTROL_BLOCK_KEYWORDS.has(prevToken)) {
+        kind = 'control';
+      } else if (/^[A-Za-z_$]/.test(prevToken) && prevPrevToken !== '.' && prevPrevToken !== 'new') {
+        kind = 'fn';
+      }
+      parenStack.push(kind);
+      lastParenKind = null;
+      inReturnType = false;
+      afterArrow = false;
+      prevPrevToken = prevToken;
+      prevToken = '(';
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      const popped = parenStack.pop() ?? 'expr';
+      if (parenStack.length === 0) {
+        lastParenKind = popped;
+        inReturnType = false;
+        if (popped === 'inner_loop') pendingInnerStmt = true;
+      }
+      afterArrow = false;
+      prevPrevToken = prevToken;
+      prevToken = ')';
+      i++;
+      continue;
+    }
+    if (ch === ':' && parenStack.length === 0 && lastParenKind === 'fn') {
+      inReturnType = true;
+      prevPrevToken = prevToken;
+      prevToken = ':';
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      outerBodyStarted = true;
+      let kind: BraceKind = 'block';
+      if (afterArrow || (lastParenKind === 'fn' && parenStack.length === 0)) {
+        kind = 'fn';
+      } else if (
+        (lastParenKind === 'inner_loop' && parenStack.length === 0) ||
+        prevToken === 'do'
+      ) {
+        kind = 'inner_loop';
+      }
+      if (braceStack.length === 0 && kind === 'inner_loop' && prevToken === 'do') {
+        kind = 'block';
+      }
+      pendingInnerStmt = false;
+      afterArrow = false;
+      lastParenKind = null;
+      inReturnType = false;
+      pushBrace(kind);
+      prevPrevToken = prevToken;
+      prevToken = '{';
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      const popped = braceStack.pop();
+      if (popped === 'fn') fnDepth--;
+      else if (popped === 'inner_loop') innerLoopDepth--;
+      pendingInnerStmt = false;
+      afterArrow = false;
+      lastParenKind = null;
+      inReturnType = false;
+      prevPrevToken = prevToken;
+      prevToken = '}';
+      i++;
+      continue;
+    }
+    if (ch === ';' && parenStack.length === 0) {
+      pendingInnerStmt = false;
+    }
+    if (ch !== ':' && !inReturnType) {
+      lastParenKind = null;
+    }
+    afterArrow = false;
+    prevPrevToken = prevToken;
+    prevToken = ch;
+    i++;
+  }
+  return false;
+}
 
 function findMatchingOpenBrace(code: string, closeIdx: number): number {
   let depth = 0;
@@ -415,7 +589,7 @@ export function preflightJobCode(code: string): PreflightResult {
   for (const m of noCommentsOrStrings.matchAll(INFINITE_LOOP_RE)) {
     const start = m.index!;
     const scope = extractLoopScope(noCommentsOrStrings, start, start + m[0].length);
-    if (!LOOP_EXIT_RE.test(scope)) {
+    if (!hasLoopExit(scope)) {
       errors.push('Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition.');
       break;
     }

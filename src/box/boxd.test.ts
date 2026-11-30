@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlin
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolvePasswdIds, runBoxdJob } from './boxd';
+import { buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolveListenFd, resolvePasswdIds, runBoxdJob } from './boxd';
 import type { JobCgroup } from './cgroup';
 
 const dirs: string[] = [];
@@ -1000,6 +1000,327 @@ describe('rs-boxd', () => {
       expect(logs.some(l => l.includes('cgroup cpu setLimits failed'))).toBe(true);
     } finally {
       await srv.stop();
+    }
+  });
+
+  test('F-010: recoverable stuckCgroup lockout remains recoverable when uidAdapter is active and pgrep shows all PIDs inside subCgroup', async () => {
+    const dir = makeTmpDir('boxd-f010-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    // 1. Trapped PID inside subCgroup with boxUid + spawnSync wired -> recoverable (permanent: false), then recovers once PID clears.
+    const sockRec = join(dir, 'rec.sock');
+    let stuckAlive = true;
+    let escapedPid = false;
+    let stuckRemoved = false;
+    let subSeq = 0;
+    let spawns = 0;
+    const makeSub = (id: number): JobCgroup => ({
+      path: join(dir, 'cg-f010', `sub-${id}`),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => (id === 1 && stuckAlive ? [77777] : []),
+      killAll: () => (id === 1 && stuckAlive ? { ok: false, reason: 'still alive' } : { ok: true }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => { if (id === 1) stuckRemoved = true; return { ok: true }; },
+    });
+    const parentCg: JobCgroup = {
+      path: join(dir, 'cg-f010'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: true, value: makeSub(++subSeq) }),
+      remove: () => ({ ok: true }),
+    };
+
+    const srv = createBoxdServer({
+      socketPath: sockRec,
+      tmpBaseDir: join(dir, 'tmp-rec'),
+      allowedRoot: dir,
+      boxUid: 1005,
+      boxGid: 1006,
+      pkillSleepMs: 2,
+      cgroup: parentCg,
+      spawn: (() => {
+        spawns++;
+        return {
+          pid: 77777,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+      spawnSync: ((cmd: string[]) => {
+        if (cmd[0] === '/usr/bin/pgrep') {
+          if (stuckAlive) {
+            return {
+              exitCode: 0,
+              stdout: Buffer.from(escapedPid ? '77777\n88888\n' : '77777\n', 'utf8'),
+              stderr: Buffer.from('', 'utf8'),
+            } as unknown as ReturnType<typeof Bun.spawnSync>;
+          }
+          return { exitCode: 1, stdout: Buffer.from(''), stderr: Buffer.from('') } as unknown as ReturnType<typeof Bun.spawnSync>;
+        }
+        // pkill -KILL -u 1005
+        return {
+          exitCode: stuckAlive || escapedPid ? 0 : 1,
+          stderr: Buffer.from('', 'utf8'),
+        } as unknown as ReturnType<typeof Bun.spawnSync>;
+      }) as unknown as typeof Bun.spawnSync,
+    });
+    await srv.start();
+    try {
+      let err1: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        err1 = e as Error & { lockout?: boolean; permanent?: boolean };
+      }
+      expect(err1?.lockout).toBe(true);
+      expect(err1?.permanent).toBe(false);
+      expect(stuckRemoved).toBe(false);
+
+      // Once stuck PID clears from subCgroup and pgrep/pkill see clean UID, next job recovers and succeeds.
+      stuckAlive = false;
+      const okRes = await runBoxdJob(sockRec, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(okRes.exitCode).toBe(0);
+      expect(stuckRemoved).toBe(true);
+      expect(spawns).toBe(2);
+    } finally {
+      await srv.stop();
+    }
+
+    // 2. When pgrep reports a surviving BOX_USER PID outside subCgroup, lockout must remain permanent: true.
+    const sockEsc = join(dir, 'esc.sock');
+    let escSubSeq = 0;
+    const escSub = (): JobCgroup => ({
+      path: join(dir, 'cg-esc', `sub-${++escSubSeq}`),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: true }),
+      pids: () => [77777],
+      killAll: () => ({ ok: false, reason: 'still alive' }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => ({ ok: true }),
+    });
+    const srvEsc = createBoxdServer({
+      socketPath: sockEsc,
+      tmpBaseDir: join(dir, 'tmp-esc'),
+      allowedRoot: dir,
+      boxUid: 1005,
+      boxGid: 1006,
+      pkillSleepMs: 2,
+      cgroup: {
+        path: join(dir, 'cg-esc'),
+        controllers: ['memory', 'pids'],
+        setLimits: () => ({ ok: true }),
+        addProcess: () => ({ ok: true }),
+        pids: () => [],
+        killAll: () => ({ ok: true }),
+        createJobCgroup: () => ({ ok: true, value: escSub() }),
+        remove: () => ({ ok: true }),
+      },
+      spawn: (() => ({
+        pid: 77777,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdin: { write: () => 3, end: () => 0 },
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+      spawnSync: ((cmd: string[]) => {
+        if (cmd[0] === '/usr/bin/pgrep') {
+          return {
+            exitCode: 0,
+            stdout: Buffer.from('77777\n88888\n', 'utf8'),
+            stderr: Buffer.from('', 'utf8'),
+          } as unknown as ReturnType<typeof Bun.spawnSync>;
+        }
+        return { exitCode: 0, stderr: Buffer.from('', 'utf8') } as unknown as ReturnType<typeof Bun.spawnSync>;
+      }) as unknown as typeof Bun.spawnSync,
+    });
+    await srvEsc.start();
+    try {
+      let errEsc: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sockEsc, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        errEsc = e as Error & { lockout?: boolean; permanent?: boolean };
+      }
+      expect(errEsc?.lockout).toBe(true);
+      expect(errEsc?.permanent).toBe(true);
+    } finally {
+      await srvEsc.stop();
+    }
+  });
+
+  test('F-012: resolvePasswdIds rejects empty, whitespace, non-digit, and zero UID/GID entries fail-closed', () => {
+    const dir = makeTmpDir('boxd-f012-');
+    const pw = join(dir, 'passwd');
+    writeFileSync(pw, [
+      'root:x:0:0:root:/root:/bin/bash',
+      'emptyuid:x::1006:box:/home/emptyuid:/usr/sbin/nologin',
+      'spacegid:x:1005: :box:/home/spacegid:/usr/sbin/nologin',
+      'padded:x: 1005 :1006:box:/home/padded:/usr/sbin/nologin',
+      'signed:x:+1005:1006:box:/home/signed:/usr/sbin/nologin',
+      'zerouid:x:0:1006:box:/home/zerouid:/usr/sbin/nologin',
+      'zerogid:x:1005:0:box:/home/zerogid:/usr/sbin/nologin',
+      'valid:x:1005:1006:box:/home/valid:/usr/sbin/nologin',
+    ].join('\n'));
+
+    expect(resolvePasswdIds('root', pw)).toBeNull();
+    expect(resolvePasswdIds('emptyuid', pw)).toBeNull();
+    expect(resolvePasswdIds('spacegid', pw)).toBeNull();
+    expect(resolvePasswdIds('padded', pw)).toBeNull();
+    expect(resolvePasswdIds('signed', pw)).toBeNull();
+    expect(resolvePasswdIds('zerouid', pw)).toBeNull();
+    expect(resolvePasswdIds('zerogid', pw)).toBeNull();
+    expect(resolvePasswdIds('', pw)).toBeNull();
+    expect(resolvePasswdIds('valid', pw)).toEqual({ uid: 1005, gid: 1006 });
+
+    expect(() => createBoxdServer({
+      socketPath: join(dir, 'bad.sock'),
+      tmpBaseDir: join(dir, 'tmp-bad'),
+      boxUser: 'emptyuid',
+      passwdPath: pw,
+    })).toThrow(/fail-closed/i);
+
+    expect(() => createBoxdServer({
+      socketPath: join(dir, 'zero.sock'),
+      tmpBaseDir: join(dir, 'tmp-zero'),
+      boxUser: 'zerouid',
+      passwdPath: pw,
+    })).toThrow(/fail-closed/i);
+  });
+
+  test('F-014: rejects symlinked tmpBaseDir, checks LISTEN_PID, fails closed on socket chmod error, and handles split UTF-8 chunks without unbounded buffering', async () => {
+    const dir = makeTmpDir('boxd-f014-');
+    const targetDir = join(dir, 'real-target');
+    mkdirSync(targetDir, { recursive: true });
+    const symTmp = join(dir, 'sym-tmp');
+    symlinkSync(targetDir, symTmp, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    // (a) Symlinked tmpBaseDir and symlinked parent of tmpBaseDir are rejected fail-closed.
+    const srvSym = createBoxdServer({
+      socketPath: join(dir, 'sym1.sock'),
+      tmpBaseDir: symTmp,
+      allowedRoot: dir,
+    });
+    await expect(srvSym.start()).rejects.toThrow(/symlink/i);
+
+    const srvSymChild = createBoxdServer({
+      socketPath: join(dir, 'sym2.sock'),
+      tmpBaseDir: join(symTmp, 'nested'),
+      allowedRoot: dir,
+    });
+    await expect(srvSymChild.start()).rejects.toThrow(/symlink/i);
+
+    // (b) chmod failure on non-fd socket listen fails closed instead of ignoring.
+    const sockChmod = join(dir, 'chmod-fail.sock');
+    const srvChmod = createBoxdServer({
+      socketPath: sockChmod,
+      tmpBaseDir: join(dir, 'tmp-chmod'),
+      allowedRoot: dir,
+      chmod: () => { throw new Error('EPERM chmod failed'); },
+    });
+    await expect(srvChmod.start()).rejects.toThrow(/EPERM chmod failed/);
+    await srvChmod.stop();
+
+    // (c) LISTEN_FDS === '1' requires LISTEN_PID === String(process.pid).
+    expect(resolveListenFd({ LISTEN_FDS: '1', LISTEN_PID: String(process.pid) }, process.pid)).toBe(3);
+    expect(resolveListenFd({ LISTEN_FDS: '1' }, process.pid)).toBeUndefined();
+    expect(resolveListenFd({ LISTEN_FDS: '1', LISTEN_PID: String(process.pid + 1) }, process.pid)).toBeUndefined();
+    expect(resolveListenFd({ LISTEN_FDS: '2', LISTEN_PID: String(process.pid) }, process.pid)).toBeUndefined();
+
+    // (d) Multi-byte UTF-8 character split across chunks decodes intact (no U+FFFD) on both server and client.
+    const echoJob = join(dir, 'echo-telemetry.ts');
+    writeFileSync(echoJob, 'console.log(process.env.TELEMETRY ?? "");\n');
+    const sockUtf8 = join(dir, 'utf8.sock');
+    const srvUtf8 = createBoxdServer({
+      socketPath: sockUtf8,
+      tmpBaseDir: join(dir, 'tmp-utf8'),
+      allowedRoot: dir,
+    });
+    await srvUtf8.start();
+    try {
+      const { connect } = await import('node:net');
+      // Split a 4-byte emoji inside a JSON run request across two socket writes.
+      const fullPayload = Buffer.from(
+        `${JSON.stringify({
+          type: 'run',
+          file: echoJob,
+          cwd: dir,
+          env: { TELEMETRY: 'hi-😀-end' },
+          timeoutMs: 5_000,
+        })}\n`,
+        'utf8',
+      );
+      const splitAt = fullPayload.indexOf(Buffer.from('😀', 'utf8')) + 2;
+
+      const resText = await new Promise<string>((resolveConn, rejectConn) => {
+        const c = connect(sockUtf8);
+        c.on('connect', () => {
+          c.write(fullPayload.subarray(0, splitAt));
+          setTimeout(() => {
+            c.write(fullPayload.subarray(splitAt));
+          }, 15);
+        });
+        let out = '';
+        c.on('data', d => { out += d.toString('utf8'); });
+        c.on('close', () => resolveConn(out));
+        c.on('error', rejectConn);
+      });
+      const resultMsg = resText
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as { type: string; stdout?: string })
+        .find(m => m.type === 'result');
+      expect(resultMsg?.stdout?.trim()).toBe('hi-😀-end');
+    } finally {
+      await srvUtf8.stop();
+    }
+
+    // Client socket reader decodes a 4-byte UTF-8 character split across two server chunks.
+    const sockClientUtf8 = join(dir, 'client-utf8.sock');
+    const fakeClientSrv = createServer(socket => {
+      socket.once('data', () => {
+        const msg = Buffer.from(
+          `${JSON.stringify({
+            type: 'result',
+            exitCode: 0,
+            stdout: 'hi 😀!',
+            stderr: '',
+            stdoutDropped: 0,
+            stderrDropped: 0,
+            timedOut: false,
+            aborted: false,
+            durationMs: 1,
+          })}\n`,
+          'utf8',
+        );
+        const emojiIdx = msg.indexOf(Buffer.from('😀', 'utf8'));
+        socket.write(msg.subarray(0, emojiIdx + 2));
+        setTimeout(() => {
+          socket.write(msg.subarray(emojiIdx + 2));
+        }, 15);
+      });
+    });
+    await new Promise<void>(r => fakeClientSrv.listen(sockClientUtf8, r));
+    try {
+      const res = await runBoxdJob(sockClientUtf8, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      expect(res.stdout).toBe('hi 😀!');
+    } finally {
+      await new Promise<void>(r => fakeClientSrv.close(() => r()));
     }
   });
 });

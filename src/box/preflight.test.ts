@@ -107,4 +107,40 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { break; } while (true) {}').errors).toHaveLength(1);
     expect(preflightJobCode('while (true) { if (Date.now() > deadline) break; }').errors).toEqual([]);
   });
+
+  test('F-019: catches non-null/parenthesized receivers, bracket say/dm command injection, and nested false-positive loop exits', () => {
+    // Non-null assertion and parenthesized receiver bypasses.
+    expect(preflightJobCode('await bot!.attackPlayer("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode('await (bot).attackPlayer("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode('await (bot!).attackPlayer("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode('await ((bot))!.attackPlayer("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode("await bot!['attackPlayer']('x');").errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode("await (bot)['attackPlayer']('x');").errors.some(e => e.includes('attackPlayer'))).toBe(true);
+    expect(preflightJobCode('await sdk!.sendAcceptTrade();').errors.some(e => e.includes('sendAcceptTrade'))).toBe(true);
+    expect(preflightJobCode('await (sdk).sendTradeRequest("x");').errors.some(e => e.includes('sendTradeRequest'))).toBe(true);
+    expect(preflightJobCode("await (sdk)!['sendSpellOnTarget'](p, 1152);").errors.some(e => e.includes('sendSpellOnTarget'))).toBe(true);
+
+    // Bracket-indexed say / dm command injection.
+    expect(preflightJobCode("await bot['say']('::bank');").errors).toHaveLength(1);
+    expect(preflightJobCode('await sdk["sendSay"]?.(" ::pickup 995");').errors).toHaveLength(1);
+    expect(preflightJobCode("await (bot)['say']('::noclip');").errors).toHaveLength(1);
+    expect(preflightJobCode("await bot!.say('::bank');").errors).toHaveLength(1);
+    expect(preflightJobCode("await bot['dm'](target, '::tele 3222 3218');").errors).toHaveLength(1);
+    expect(preflightJobCode("await sdk['sendPrivateMessage']('a,b', '::bank');").errors).toHaveLength(1);
+
+    // Nested false-positive loop exits must still fail.
+    expect(preflightJobCode('while (true) { const timeout = 1; }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const deadline = Date.now() + 1000; }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const f = () => { return 1; }; f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { items.forEach(() => { return; }); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function inner(): void { return; } inner(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { for (let i = 0; i < 3; i++) { break; } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case 1: break; } }').errors).toHaveLength(1);
+
+    // Valid code remains allowed.
+    expect(preflightJobCode('while (true) { const f = () => { return 1; }; if (f()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { for (const x of arr) { if (x) break; } return; }').errors).toEqual([]);
+    expect(preflightJobCode("await bot['say']('hello ::friend'); await bot['dm'](target, 'hello');").errors).toEqual([]);
+    expect(preflightJobCode('const ok = helpers.safe(bot).attack(); return ok;').errors).toEqual([]);
+  });
 });

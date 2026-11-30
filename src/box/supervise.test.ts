@@ -339,4 +339,73 @@ describe('superviseChild', () => {
       keepSubCgroup: false,
     });
   });
+
+  test('F-010: keeps stuckCgroup lockout recoverable when all surviving UID PIDs are inside subCgroup, and permanent when any UID PID escapes or listPids fails', async () => {
+    const baseChild = (pid: number): SupervisedChild => ({
+      pid,
+      exitCode: 0,
+      exited: Promise.resolve(0),
+      stdout: streamOf(''),
+      stderr: streamOf(''),
+      kill: () => {},
+    });
+
+    // 1. All surviving UID PIDs are trapped inside subCgroup -> recoverable (permanent: false).
+    const trappedRes = await superviseChild({
+      child: baseChild(701),
+      timeoutMs: 5_000,
+      pkillSleepMs: 1,
+      subCgroup: makeFakeCgroup({
+        pids: () => [701],
+        killAll: () => ({ ok: false, reason: 'still alive' }),
+      }),
+      adapter: {
+        signal: () => ({ status: 'clean' }),
+        reapSweep: () => ({ status: 'matched' }),
+        listPids: () => [701],
+      },
+      log: () => {},
+    });
+    expect(trappedRes.lockout.lockedOut).toBe(true);
+    expect(trappedRes.lockout.permanent).toBe(false);
+    expect(trappedRes.lockout.keepSubCgroup).toBe(true);
+
+    // 2. An extra UID PID exists outside subCgroup -> permanent (permanent: true).
+    const escapedRes = await superviseChild({
+      child: baseChild(702),
+      timeoutMs: 5_000,
+      pkillSleepMs: 1,
+      subCgroup: makeFakeCgroup({
+        pids: () => [702],
+        killAll: () => ({ ok: false, reason: 'still alive' }),
+      }),
+      adapter: {
+        signal: () => ({ status: 'clean' }),
+        reapSweep: () => ({ status: 'matched' }),
+        listPids: () => [702, 799],
+      },
+      log: () => {},
+    });
+    expect(escapedRes.lockout.lockedOut).toBe(true);
+    expect(escapedRes.lockout.permanent).toBe(true);
+
+    // 3. listPids fails (returns null) -> fail closed permanent: true.
+    const failedListRes = await superviseChild({
+      child: baseChild(703),
+      timeoutMs: 5_000,
+      pkillSleepMs: 1,
+      subCgroup: makeFakeCgroup({
+        pids: () => [703],
+        killAll: () => ({ ok: false, reason: 'still alive' }),
+      }),
+      adapter: {
+        signal: () => ({ status: 'clean' }),
+        reapSweep: () => ({ status: 'matched' }),
+        listPids: () => null,
+      },
+      log: () => {},
+    });
+    expect(failedListRes.lockout.lockedOut).toBe(true);
+    expect(failedListRes.lockout.permanent).toBe(true);
+  });
 });
