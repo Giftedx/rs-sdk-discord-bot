@@ -22,7 +22,7 @@ import { eventText, type GameEvent } from '../events/diff';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
-import type { CompactState as WakeState, WakeScheduler } from '../orchestrator/wakes';
+import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator/wakes';
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { bounded, errText } from '../shared/runtime';
@@ -50,7 +50,7 @@ export interface Shared {
   secrets: string[];
   accounts?: string[];
   log(line: string): void;
-  wakes: WakeScheduler;
+  wakes: WakeCoordinator;
   withLock: ReturnType<typeof createKeyedLock>;
   lockoutFor?: (g: GuildConfig) => LockoutCoordinator;
   lockout?: LockoutCoordinator;
@@ -63,6 +63,51 @@ const STATE_FRESH_MS = 30_000;
 const SHUTDOWN_WAIT_IDLE_CAP_MS = 3_000;
 const SHUTDOWN_DRAIN_CAP_MS = 2_500;
 const ATTACH_RETRY_MS = [4_000, 8_000, 16_000, 32_000];
+
+function threadHostFor(ch: Parameters<typeof logThreadHost>[0]): ReturnType<typeof logThreadHost> {
+  type ThreadCol = { find?(fn: (t: unknown) => boolean): unknown; values?(): Iterable<unknown> };
+  const patchThreads = (col: ThreadCol | undefined) => {
+    if (!col || typeof col.values !== 'function') return col;
+    const origFind = typeof col.find === 'function' ? col.find.bind(col) : undefined;
+    return new Proxy(col, {
+      get(target, prop, receiver) {
+        if (prop === 'find') {
+          return (fn: (t: unknown) => boolean) => origFind?.(fn) ?? [...col.values!()].find(fn);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  };
+  const threads = ch.threads;
+  if (!threads) return logThreadHost(ch);
+  const wrapFetch = <T extends (...args: never[]) => Promise<{ threads: unknown }>>(fn: T) =>
+    async (...args: Parameters<T>) => {
+      const res = await fn.apply(threads, args);
+      return new Proxy(res, {
+        get(target, prop, receiver) {
+          if (prop === 'threads') return patchThreads(target.threads as ThreadCol | undefined);
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    };
+  const patched = new Proxy(ch, {
+    get(target, prop, receiver) {
+      if (prop !== 'threads') return Reflect.get(target, prop, receiver);
+      return new Proxy(threads, {
+        get(tTarget, tProp, tReceiver) {
+          if (tProp === 'fetchActive' && typeof threads.fetchActive === 'function') {
+            return wrapFetch(threads.fetchActive as never);
+          }
+          if (tProp === 'fetchArchived' && typeof threads.fetchArchived === 'function') {
+            return wrapFetch(threads.fetchArchived as never);
+          }
+          return Reflect.get(tTarget, tProp, tReceiver);
+        },
+      });
+    },
+  });
+  return logThreadHost(patched);
+}
 
 export type Guild = Awaited<ReturnType<typeof startGuild>>;
 
@@ -253,8 +298,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
 
-  const xpSamples = (): SkillSample[] =>
-    db.snapshotsSince<WakeState>(g.name, Date.now() - XP_RATE_WINDOW_MS)
+  const skillSamples = (since: number): SkillSample[] =>
+    db.snapshotsSince<WakeState>(g.name, since)
       .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
       .map(s => ({ time: s.time, skills: s.state.skills }));
 
@@ -298,7 +343,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       tabReason: link.tabReason(),
       frame: link.latestFrame()?.png ?? null,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
-      xpSamples: xpSamples(),
+      xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS),
       lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
       lastEventAt: lastVisibleEvent?.time,
       startedAt: cur?.startedAt,
@@ -343,27 +388,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
       // Resolve thread links best-effort for StatusCard thread buttons/ephemeral links.
       try {
-        type ThreadCandidate = { id: string; name: string; parentId: string | null; locked?: boolean | null; url?: string };
-        type ThreadCollection = { find?(fn: (t: ThreadCandidate) => boolean): ThreadCandidate | undefined; values?(): Iterable<ThreadCandidate> };
-        const findIn = (col: ThreadCollection | undefined, name: string): ThreadCandidate | undefined => {
-          if (!col) return undefined;
-          const match = (t: ThreadCandidate) => t.name === name && t.parentId === ch.id && !t.locked;
-          if (typeof col.values === 'function') return [...col.values()].find(match);
-          if (typeof col.find === 'function') return col.find(match);
-          return undefined;
-        };
-        const active = await ch.threads?.fetchActive?.();
-        let logT = findIn(active?.threads as unknown as ThreadCollection | undefined, cfg.logThreadName);
-        let galT = findIn(active?.threads as unknown as ThreadCollection | undefined, cfg.galleryThreadName);
-        if ((!logT || !galT) && ch.threads?.fetchArchived) {
-          const archived = await ch.threads.fetchArchived({ limit: 10 });
-          const archCol = archived?.threads as unknown as ThreadCollection | undefined;
-          logT ??= findIn(archCol, cfg.logThreadName);
-          galT ??= findIn(archCol, cfg.galleryThreadName);
-        }
-        const urlOf = (t: { id: string; url?: string }) => t.url ?? (ch.guildId ? `https://discord.com/channels/${ch.guildId}/${t.id}` : null);
-        if (logT) ctx.logThreadInfo = { id: logT.id, url: urlOf(logT) };
-        if (galT) ctx.galleryThreadInfo = { id: galT.id, url: urlOf(galT) };
+        const discoveryHost = threadHostFor(ch);
+        const [logT, galT] = await Promise.all([
+          discoveryHost.findThread(cfg.logThreadName),
+          discoveryHost.findThread(cfg.galleryThreadName),
+        ]);
+        if (logT?.id) ctx.logThreadInfo = { id: logT.id, url: logT.url ?? null };
+        if (galT?.id) ctx.galleryThreadInfo = { id: galT.id, url: galT.url ?? null };
       } catch { /* optional thread discovery */ }
 
       const dynamicSecrets = { secrets: secretList, names: allAccounts, embedNames: true };
@@ -399,9 +430,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           void ctx.card?.update();
         },
       });
-      const skillSamples = (since: number): SkillSample[] => db.snapshotsSince<WakeState>(g.name, since)
-        .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
-        .map(s => ({ time: s.time, skills: s.state.skills }));
       ctx.posts = new MainPosts({
         channel: postChannel(ch),
         ...dynamicSecrets,

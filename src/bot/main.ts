@@ -15,17 +15,17 @@ import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb, type OrchestratorDb } from '../orchestrator/db';
-import { createWakeScheduler } from '../orchestrator/wakes';
+import { createWakeCoordinator } from '../orchestrator/wakes';
 import {
   createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle, retryUntil,
 } from '../shared/concurrency';
 import { errText } from '../shared/runtime';
 import type { GuildConfig } from '../shared/game-config';
-import { DISCORD_MAX, sanitizeDiscordText } from '../shared/sanitize';
+import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
-import { loadBotConfig, type BotConfig } from './config';
+import { boxLockKey, loadBotConfig, type BotConfig } from './config';
 import { startGuild, type Guild } from './guild';
 import { isCancelEmoji, type RoleCheckMember } from './router';
 
@@ -57,8 +57,6 @@ export function mentionsBot(userIds: Iterable<string>, roleIds: Iterable<string>
   if (botRoleId !== null) for (const id of roleIds) if (id === botRoleId) return true;
   return false;
 }
-
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Strips mentions of the bot (or all mentions when no botIds are given). */
 export function stripMentions(content: string, botIds?: readonly (string | null | undefined)[]): string {
@@ -189,6 +187,97 @@ export interface BotMainDeps {
   now?: () => number;
 }
 
+function collectStraySplitPasswords(
+  cfg: BotConfig,
+  env: Record<string, string | undefined>,
+  root: string,
+): { names: string[]; values: string[] } {
+  if (!cfg.gamelink) return { names: [], values: [] };
+  const names: string[] = [];
+  const values: string[] = [];
+  if (env.RS_PASSWORD) { names.push('RS_PASSWORD'); values.push(env.RS_PASSWORD); }
+  if (env.GUILDS_FILE) {
+    try {
+      const p = isAbsolute(env.GUILDS_FILE) ? env.GUILDS_FILE : resolve(root, env.GUILDS_FILE);
+      const list = JSON.parse(readFileSync(p, 'utf8'));
+      if (Array.isArray(list)) {
+        for (const e of list) {
+          const envName = typeof (e as { passwordEnv?: unknown })?.passwordEnv === 'string' ? (e as { passwordEnv: string }).passwordEnv : '';
+          const val = envName ? env[envName] : undefined;
+          if (val) { names.push(envName); values.push(val); }
+        }
+      }
+    } catch { /* already validated by loadBotConfig */ }
+  }
+  return { names: [...new Set(names)], values };
+}
+
+function initJobCgroup(
+  cfg: BotConfig,
+  prepareCgroup: typeof prepareJobCgroup,
+  log: (line: string) => void,
+): JobCgroup | null {
+  const cg = prepareCgroup();
+  if (!cg.ok) {
+    log(`job limits are off: ${cg.reason}`);
+    return null;
+  }
+  const cgroup = cg.value;
+  const lim = cfg.jobLimits;
+  const base = cgroup.setLimits({ memoryBytes: lim.memoryBytes, pids: lim.pids });
+  if (!base.ok) log(`job limits not set: ${base.reason}`);
+  const cpu = cgroup.setLimits({ cpu: { quotaUs: lim.cpuPercent * 1_000, periodUs: 100_000 } });
+  if (!cpu.ok) log(`job CPU limit not set: ${cpu.reason}`);
+  log(`job cgroup ${cgroup.path}: memory ${lim.memoryBytes / 1_048_576} MB, ${lim.pids} processes, ${cpu.ok ? `${lim.cpuPercent}% CPU` : 'no CPU limit'} for all jobs together`);
+  return cgroup;
+}
+
+async function registerGuildSlashCommands(
+  c: Client<true>,
+  guilds: readonly Guild[],
+  cfg: BotConfig,
+  env: Record<string, string | undefined>,
+  log: (line: string) => void,
+): Promise<void> {
+  if (cfg.registerSlashCommands === false || env.DISCORD_REGISTER_SLASH_COMMANDS === '0') return;
+  const registeredGuildIds = new Set<string>();
+  for (const g of guilds) {
+    const ch = c.channels?.cache?.get(g.channelId) as { guild?: { id: string; commands?: { set(cmds: unknown[]): Promise<unknown> } } } | undefined;
+    const dGuild = ch?.guild;
+    if (dGuild && !registeredGuildIds.has(dGuild.id) && typeof dGuild.commands?.set === 'function') {
+      registeredGuildIds.add(dGuild.id);
+      await dGuild.commands.set(SLASH_COMMANDS).catch(err => log(`slash command registration failed: ${errText(err)}`));
+    }
+  }
+  if (registeredGuildIds.size === 0 && c.guilds?.cache) {
+    for (const dGuild of c.guilds.cache.values()) {
+      if (!registeredGuildIds.has(dGuild.id) && typeof (dGuild as { commands?: { set(cmds: unknown[]): Promise<unknown> } }).commands?.set === 'function') {
+        registeredGuildIds.add(dGuild.id);
+        await (dGuild as { commands: { set(cmds: unknown[]): Promise<unknown> } }).commands.set(SLASH_COMMANDS)
+          .catch(err => log(`slash command registration failed: ${errText(err)}`));
+      }
+    }
+  }
+}
+
+function pruneOldDbData(db: OrchestratorDb, now: number, log: (line: string) => void): void {
+  try {
+    const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
+    if (n > 0) log(`pruned ${n} old snapshot(s)`);
+    const e = db.pruneEvents(now - EVENT_KEEP_MS);
+    if (e > 0) log(`pruned ${e} old event(s)`);
+    const before90d = now - 90 * 24 * 3_600_000;
+    const ins = db.pruneOldInstructions(before90d);
+    if (ins > 0) log(`pruned ${ins} old instruction(s)`);
+    const sp = db.pruneOldSpend(before90d);
+    if (sp > 0) log(`pruned ${sp} old spend row(s)`);
+    db.maintenance();
+    Bun.gc(false);
+  } catch (err) {
+    log(`prune failed: ${errText(err)}`);
+  }
+}
+
 export interface BotMainHandle {
   shutdown: (code: number) => Promise<void>;
   tick: () => void;
@@ -236,26 +325,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
   }
 
-  const straySplitPasswords = (() => {
-    if (!cfg.gamelink) return { names: [] as string[], values: [] as string[] };
-    const names: string[] = [];
-    const values: string[] = [];
-    if (env.RS_PASSWORD) { names.push('RS_PASSWORD'); values.push(env.RS_PASSWORD); }
-    if (env.GUILDS_FILE) {
-      try {
-        const p = isAbsolute(env.GUILDS_FILE) ? env.GUILDS_FILE : resolve(root, env.GUILDS_FILE);
-        const list = JSON.parse(readFileSync(p, 'utf8'));
-        if (Array.isArray(list)) {
-          for (const e of list) {
-            const envName = typeof (e as { passwordEnv?: unknown })?.passwordEnv === 'string' ? (e as { passwordEnv: string }).passwordEnv : '';
-            const val = envName ? env[envName] : undefined;
-            if (val) { names.push(envName); values.push(val); }
-          }
-        }
-      } catch { /* already validated by loadBotConfig */ }
-    }
-    return { names: [...new Set(names)], values };
-  })();
+  const straySplitPasswords = collectStraySplitPasswords(cfg, env, root);
 
   const baseSecrets = [
     ...cfg.guilds.map(g => g.game.account.password), ...straySplitPasswords.values, cfg.discordToken, gamelinkToken,
@@ -280,19 +350,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const recovered = db.recoverAfterRestart();
   if (recovered > 0) log(`${recovered} instruction(s) that ran at the last stop wait in the queue again`);
 
-  let cgroup: JobCgroup | null = null;
-  const cg = (deps.prepareCgroup ?? prepareJobCgroup)();
-  if (!cg.ok) {
-    log(`job limits are off: ${cg.reason}`);
-  } else {
-    cgroup = cg.value;
-    const lim = cfg.jobLimits;
-    const base = cgroup.setLimits({ memoryBytes: lim.memoryBytes, pids: lim.pids });
-    if (!base.ok) log(`job limits not set: ${base.reason}`);
-    const cpu = cgroup.setLimits({ cpu: { quotaUs: lim.cpuPercent * 1_000, periodUs: 100_000 } });
-    if (!cpu.ok) log(`job CPU limit not set: ${cpu.reason}`);
-    log(`job cgroup ${cgroup.path}: memory ${lim.memoryBytes / 1_048_576} MB, ${lim.pids} processes, ${cpu.ok ? `${lim.cpuPercent}% CPU` : 'no CPU limit'} for all jobs together`);
-  }
+  const cgroup = initJobCgroup(cfg, deps.prepareCgroup ?? prepareJobCgroup, log);
 
   const guilds: Guild[] = [];
   const guildByName = new Map<string, Guild>();
@@ -301,7 +359,15 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
-  const reactionLimiter = createRateLimit(5, 10_000, nowFn, 512);
+  const reactionLimiters = new Map<string, ReturnType<typeof createRateLimit>>();
+  const reactionLimiterFor = (guildName: string) => {
+    let limiter = reactionLimiters.get(guildName);
+    if (!limiter) {
+      limiter = createRateLimit(5, 10_000, nowFn, 512);
+      reactionLimiters.set(guildName, limiter);
+    }
+    return limiter;
+  };
   let ticker: ReturnType<typeof setInterval> | null = null;
   let watchdog: WatchdogHandle | null = null;
   let unregister = () => {};
@@ -509,7 +575,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const input = await reactionInput(reaction, user, {
         shouldCheckUser: (messageId, emoji) =>
           (isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null,
-        allowUser: reactionLimiter,
+        allowUser: reactionLimiterFor(g.name),
       });
       if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));
     });
@@ -539,26 +605,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           }),
         ),
       ).then(async () => {
-        if (cfg.registerSlashCommands !== false && env.DISCORD_REGISTER_SLASH_COMMANDS !== '0') {
-          const registeredGuildIds = new Set<string>();
-          for (const g of guilds) {
-            const ch = c.channels?.cache?.get(g.channelId) as { guild?: { id: string; commands?: { set(cmds: unknown[]): Promise<unknown> } } } | undefined;
-            const dGuild = ch?.guild;
-            if (dGuild && !registeredGuildIds.has(dGuild.id) && typeof dGuild.commands?.set === 'function') {
-              registeredGuildIds.add(dGuild.id);
-              await dGuild.commands.set(SLASH_COMMANDS).catch(err => log(`slash command registration failed: ${errText(err)}`));
-            }
-          }
-          if (registeredGuildIds.size === 0 && c.guilds?.cache) {
-            for (const dGuild of c.guilds.cache.values()) {
-              if (!registeredGuildIds.has(dGuild.id) && typeof (dGuild as { commands?: { set(cmds: unknown[]): Promise<unknown> } }).commands?.set === 'function') {
-                registeredGuildIds.add(dGuild.id);
-                await (dGuild as { commands: { set(cmds: unknown[]): Promise<unknown> } }).commands.set(SLASH_COMMANDS)
-                  .catch(err => log(`slash command registration failed: ${errText(err)}`));
-              }
-            }
-          }
-        }
+        await registerGuildSlashCommands(c, guilds, cfg, env, log);
         resolveReady();
       });
     });
@@ -669,11 +716,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         : readFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'API.md'), 'utf8');
       const lockouts = new Map<string, LockoutCoordinator>();
       const lockoutFor = (g: GuildConfig): LockoutCoordinator => {
-        const key = cfg.boxdSocket
-          ? `boxd:${cfg.boxdSocket}`
-          : g.boxUser
-            ? `box:${g.boxUser}`
-            : `guild:${g.name}`;
+        const key = boxLockKey(cfg.boxdSocket, g);
         let coord = lockouts.get(key);
         if (!coord) {
           coord = createLockoutCoordinator();
@@ -696,7 +739,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         secrets: baseSecrets,
         accounts,
         log,
-        wakes: createWakeScheduler({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
+        wakes: createWakeCoordinator({ watchdogMs: cfg.watchdogMs, notesReviewHourUtc: cfg.notesReviewHourUtc }),
         withLock: createKeyedLock(),
         lockoutFor,
         cardSemaphore: createSemaphore(4),
@@ -807,7 +850,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     healthPollInFlight = true;
     try {
       for (const { socketPath: sock, link: subLink } of gamelinkLinks) {
-        const h = await subLink.health?.();
+        let h: Awaited<ReturnType<NonNullable<GameLink['health']>>> | undefined;
+        try {
+          h = await subLink.health?.();
+        } catch (err) {
+          log(`health poll failed (${sock}): ${errText(err)}`);
+          continue;
+        }
         if (!h || lifecycle.isShuttingDown()) continue;
         if (h.browser?.connected === false) {
           void sendNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
@@ -861,6 +910,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           }
         }
       }
+    } catch (err) {
+      log(`health poll failed: ${errText(err)}`);
     } finally {
       healthPollInFlight = false;
     }
@@ -904,21 +955,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
     if (now - lastPrune > 3_600_000) {
       lastPrune = now;
-      try {
-        const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
-        if (n > 0) log(`pruned ${n} old snapshot(s)`);
-        const e = db.pruneEvents(now - EVENT_KEEP_MS);
-        if (e > 0) log(`pruned ${e} old event(s)`);
-        const before90d = now - 90 * 24 * 3_600_000;
-        const ins = db.pruneOldInstructions(before90d);
-        if (ins > 0) log(`pruned ${ins} old instruction(s)`);
-        const sp = db.pruneOldSpend(before90d);
-        if (sp > 0) log(`pruned ${sp} old spend row(s)`);
-        db.maintenance();
-        Bun.gc(false);
-      } catch (err) {
-        log(`prune failed: ${errText(err)}`);
-      }
+      pruneOldDbData(db, now, log);
     }
   };
 

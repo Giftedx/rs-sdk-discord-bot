@@ -2,6 +2,7 @@
 // seen-window tracking, wake scheduling, and frame capture lifecycle.
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
+import { errText } from '../shared/runtime';
 import type { GuildContext } from './guild-context';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
@@ -54,7 +55,7 @@ export function createGuildPoller(ctx: GuildContext) {
         db.setSeen(guildName, key, value);
         lastSeenJson[key] = json;
       } catch (err) {
-        log(`${key} not saved: ${err instanceof Error ? err.message : String(err)}`);
+        log(`${key} not saved: ${errText(err)}`);
       }
     }
   }
@@ -70,8 +71,10 @@ export function createGuildPoller(ctx: GuildContext) {
         pendingDeathFrame = null;
         ctx.emit(e, false, undefined, df);
       }
-    } else {
-      pendingDeathFrame = null;
+    }
+    pendingDeathFrame = null;
+    if (ctx.current === null && !link.framesActive()) {
+      ctx.recentFrames.length = 0;
     }
   }
 
@@ -101,7 +104,7 @@ export function createGuildPoller(ctx: GuildContext) {
 
     const curId = ctx.current?.row.id ?? null;
     if (curId !== null && curId !== lastInstructionId) {
-      ctx.recentFrames.length = 0;
+      if (pendingDeathFrame === null) ctx.recentFrames.length = 0;
       lastInstructionId = curId;
     }
     if (ctx.current !== null || link.framesActive()) {
@@ -126,7 +129,7 @@ export function createGuildPoller(ctx: GuildContext) {
     if (cs && state) {
       ctx.itemIds.learn(state.inventory);
       if (state.equipment) ctx.itemIds.learn(state.equipment);
-      rememberSeen(state as unknown as InfoState);
+      rememberSeen(state);
 
       let bankDelta: Record<string, number> | undefined;
       if (state.bank && (state.bank.isOpen || state.bank.items.length > 0)) {
@@ -155,6 +158,7 @@ export function createGuildPoller(ctx: GuildContext) {
           const df = pendingDeathFrame;
           pendingDeathFrame = null;
           ctx.emit(e, false, undefined, df);
+          if (ctx.current === null && !link.framesActive()) ctx.recentFrames.length = 0;
           if (ctx.current) {
             ctx.pushAlert(`Account died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
           }
@@ -216,7 +220,7 @@ export function createGuildPoller(ctx: GuildContext) {
     if (wantFrames && !link.framesActive()) link.startFrames();
     if (!wantFrames && link.framesActive()) link.stopFrames();
     if (ctx.current === null && !link.framesActive()) {
-      ctx.recentFrames.length = 0;
+      if (pendingDeathFrame === null) ctx.recentFrames.length = 0;
       const stale = link.latestFrame();
       lastBufferedFrameAt = stale?.at ?? -1;
       lastBufferedFramePng = stale?.png ?? null;

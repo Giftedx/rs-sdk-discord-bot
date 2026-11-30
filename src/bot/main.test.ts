@@ -1036,4 +1036,114 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(withInjected.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(false);
     await h3.shutdown(0);
   });
+
+  test('F-033: pollHealth() catches link.health() rejections without triggering unhandledRejection shutdown', async () => {
+    let now = 1_000_000;
+    let healthCalls = 0;
+    const baseDeps = makeDeps().deps;
+    const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+    const ctx = makeDeps({
+      now: () => now,
+      healthPollMs: 1_000,
+      readTokenFile: () => 'gl-token-1234',
+      loadConfig: () => ({
+        ...cfgBase,
+        gamelink: { socketPath: '/run/gl-1.sock', tokenFile: '/etc/gl/token' },
+      }),
+      connectGameLink: async () => ({
+        guilds: new Map([['main', {
+          name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+          startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+          waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        }]]),
+        health: async (): Promise<GamelinkHealthSnapshot> => {
+          healthCalls++;
+          if (healthCalls === 1) throw new Error('socket timeout');
+          return { authFailures: 0, browser: { connected: true, pid: 123, processCount: 1, pssMb: 120 }, shm: null, guilds: { main: { cardErrors: 0 } } };
+        },
+        close: async () => {},
+      }),
+    });
+
+    const handle = await runBot(ctx.deps);
+    now += 2_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(healthCalls).toBe(1);
+    expect(ctx.exits).toEqual([]);
+    expect(ctx.logs.some(l => l.includes('health poll failed') && l.includes('socket timeout'))).toBe(true);
+
+    // Subsequent poll still runs and recovers.
+    now += 2_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(healthCalls).toBe(2);
+    expect(ctx.exits).toEqual([]);
+    await handle.shutdown(0);
+  });
+
+  test('F-037: reaction rate limit is scoped per guild so guild A does not exhaust guild B budget', async () => {
+    const reactionsByGuild: Record<string, string[]> = { g1: [], g2: [] };
+    const baseDeps = makeDeps().deps;
+    const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+    const gBase = cfgBase.guilds[0]!;
+    const db = openDb(':memory:');
+
+    const mkGuildLink = (name: string): LocalGuildLink => ({
+      name, account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+      proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+      latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+      startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+      reconnectProxy: () => {}, close: async () => {}, state: () => null,
+    });
+
+    const ctx = makeDeps({
+      openDb: () => db,
+      loadConfig: () => ({
+        ...cfgBase,
+        guilds: [
+          { ...gBase, name: 'g1', channelId: '111111111111111111', dataDir: join(cfgBase.dataDir, 'g1') },
+          { ...gBase, name: 'g2', channelId: '222222222222222222', dataDir: join(cfgBase.dataDir, 'g2') },
+        ],
+      }),
+      openLocalGameLink: async () => ({
+        guilds: new Map([['g1', mkGuildLink('g1')], ['g2', mkGuildLink('g2')]]),
+        close: async () => {},
+      }),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {},
+        onReaction: async input => { reactionsByGuild[g.name]!.push(input.messageId); },
+        onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+    });
+
+    const handle = await runBot(ctx.deps);
+    const id1 = db.enqueueInstruction('g1', 'alice', 'task 1', 'instruction', { userId: 'u1' });
+    db.setMessageId(id1, 'msg-g1');
+    const id2 = db.enqueueInstruction('g2', 'alice', 'task 2', 'instruction', { userId: 'u1' });
+    db.setMessageId(id2, 'msg-g2');
+
+    const client = ctx.clients[0]!;
+    for (let i = 0; i < 6; i++) {
+      client.emit(Events.MessageReactionAdd,
+        { message: { id: 'msg-g1', channelId: '111111111111111111' }, emoji: { name: '👍' } },
+        { id: 'u-voter', bot: false, partial: false });
+    }
+    client.emit(Events.MessageReactionAdd,
+      { message: { id: 'msg-g2', channelId: '222222222222222222' }, emoji: { name: '👍' } },
+      { id: 'u-voter', bot: false, partial: false });
+
+    await new Promise(r => setTimeout(r, 20));
+    expect(reactionsByGuild.g1).toHaveLength(5);
+    expect(reactionsByGuild.g2).toEqual(['msg-g2']);
+    await handle.shutdown(0);
+  });
 });

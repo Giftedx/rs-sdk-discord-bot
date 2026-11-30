@@ -176,6 +176,25 @@ describe('GUILDS_FILE', () => {
       /GAMELINK_TOKEN_FILE must be set when gamelinkSocket is used in GUILDS_FILE/,
     );
   });
+  test('F-013: BOXD_SOCKET fails closed when GUILDS_FILE configures distinct boxUser values', () => {
+    const withBoxd = { ...env, BOXD_SOCKET: '/run/rs-boxd/boxd.sock' };
+    // entries[0] inherits BOX_USER ('rsbox'), entries[1] overrides boxUser ('rsbox2') -> fail closed.
+    expect(() => load(entries, withBoxd)).toThrow(/BOXD_SOCKET/);
+
+    // Global BOX_USER ('rsbox') differs from uniform GUILDS_FILE boxUser ('rsbox2') -> fail closed.
+    const uniformOverride = [
+      { ...entries[0], boxUser: 'rsbox2' },
+      { ...entries[1], boxUser: 'rsbox2' },
+    ];
+    expect(() => load(uniformOverride, withBoxd)).toThrow(/BOXD_SOCKET/);
+
+    // Same boxUser across all guilds (inherited from BOX_USER or uniform without global BOX_USER) succeeds.
+    const sameInherited = [entries[0], { ...entries[1], boxUser: undefined }];
+    expect(load(sameInherited, withBoxd).guilds.map(g => g.boxUser)).toEqual(['rsbox', 'rsbox']);
+
+    const { BOX_USER: _, ...noGlobalBox } = withBoxd;
+    expect(load(uniformOverride, noGlobalBox).guilds.map(g => g.boxUser)).toEqual(['rsbox2', 'rsbox2']);
+  });
 });
 
 describe('MILESTONE_LEVELS', () => {

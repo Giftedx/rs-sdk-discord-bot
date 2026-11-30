@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { parseNotesReviewHour } from '../orchestrator/wakes';
 import {
-  absPath, access, checkDemo, ConfigError, int, loadConfig, num, parseBoolFlag,
+  absPath, access, checkDemo, ConfigError, DEFAULT_MAX_JOB_MIN, int, loadConfig, MAX_JOB_MIN, num, parseBoolFlag,
   parseBoxUser, parseOptionalSnowflake, readGuildsFile, SNOWFLAKE, type Config,
 } from '../shared/config';
 import {
@@ -144,6 +144,13 @@ export function loadBotConfig(
   if (env.BOT_ALLOW_UNSANDBOXED !== '1' && guilds.some(g => !g.boxUser)) {
     throw new ConfigError('BOX_USER must be set (docs/deploy-server.md#the-box-user). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
   }
+  // rs-boxd binds one BOX_USER for all requests; distinct per-guild boxUser overrides cannot be honored.
+  if (boxdSocket !== null) {
+    const distinctBoxUsers = new Set(guilds.map(g => g.boxUser));
+    if (distinctBoxUsers.size > 1 || (boxUser !== null && guilds.some(g => g.boxUser !== boxUser))) {
+      throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides');
+    }
+  }
   // In split mode the bot never keeps a game password, even when the environment has one.
   if (gamelink) guilds = guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, password: '' } } }));
   const first = guilds[0]!;
@@ -219,8 +226,18 @@ export function parseLevels(raw: string | undefined): number[] | null {
   return [...new Set(levels.map(Number))].sort((a, b) => a - b);
 }
 
-const DEFAULT_MAX_JOB_MIN = 15;
-const MAX_JOB_MIN = 60;
+/** Shared serialization/lockout key for a guild's sandbox runner. */
+export function boxLockKey(
+  boxdSocket: string | null | undefined,
+  guildCfg: Pick<GuildConfig, 'boxUser' | 'name'>,
+): string {
+  return boxdSocket
+    ? `boxd:${boxdSocket}`
+    : guildCfg.boxUser
+      ? `box:${guildCfg.boxUser}`
+      : `guild:${guildCfg.name}`;
+}
+
 /** AI_MAX_JOB_MIN: a whole number of minutes, 1..60, default 15. Throws on a bad value. */
 function parseMaxJobMin(value: string | undefined): number {
   if (value === undefined || value.trim() === '') return DEFAULT_MAX_JOB_MIN;

@@ -13,7 +13,7 @@ import type { CompactState as EventState, GameEvent } from '../events/diff';
 import type { GuildLink } from '../gamelink/link';
 import type { Budget, BudgetStatus } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
-import type { WakeScheduler } from '../orchestrator/wakes';
+import type { WakeCoordinator } from '../orchestrator/wakes';
 import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -25,6 +25,7 @@ export interface JobSignal {
   signal: AbortSignal;
   abort(reason: string): void;
   reason(): string | null;
+  dispose(): void;
 }
 
 export interface RunningInstruction {
@@ -49,7 +50,7 @@ export interface GuildContext {
   readonly store: Store;
   readonly knowledge: KnowledgeChunk[] | KnowledgePack;
   readonly apiReference: string;
-  readonly wakes: WakeScheduler;
+  readonly wakes: WakeCoordinator;
   readonly withLock: ReturnType<typeof createKeyedLock>;
   readonly cardSemaphore: ReturnType<typeof createSemaphore>;
   readonly itemIds: ReturnType<typeof createItemIdBook>;

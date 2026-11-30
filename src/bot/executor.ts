@@ -11,13 +11,12 @@ import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
-import { WAKE_KINDS, type WakeKind } from '../orchestrator/wakes';
-import type { GuildConfig } from '../shared/game-config';
-import { asBuffer, errText } from '../shared/runtime';
+import { asBuffer, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
-import { showCardKind, type InfoState } from './info-cards';
+import { showCardKind } from './info-cards';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine,
 } from './receipt';
@@ -55,7 +54,34 @@ export function jobSignal(instruction: AbortSignal): JobSignal {
     signal: ctl.signal,
     abort(reason: string) { if (!ctl.signal.aborted) { why = reason; ctl.abort(); } },
     reason: () => why,
+    dispose() { instruction.removeEventListener('abort', onAbort); },
   };
+}
+
+async function deliverDoneMessage(
+  msg: Awaited<ReturnType<TextChannel['send']>> | null,
+  ch: TextChannel,
+  done: { content: string; components: never[]; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
+  log: (line: string) => void,
+): Promise<void> {
+  const sendFallback = () =>
+    ch.send(done).catch(() => (done.files.length > 0 ? ch.send({ ...done, files: [] }).catch(() => {}) : Promise.resolve()));
+  if (!msg) {
+    await sendFallback();
+    return;
+  }
+  await msg.edit(done).catch(async err => {
+    if (cardIsGone(err)) {
+      await sendFallback();
+      return;
+    }
+    log(`edit failed: ${errText(err)}`);
+    if (done.files.length > 0) {
+      const editedWithoutFiles = await msg.edit({ ...done, files: [] }).then(() => true, () => false);
+      if (editedWithoutFiles) return;
+    }
+    await sendFallback();
+  });
 }
 
 /** The short context that goes before each wake of the AI. */
@@ -155,11 +181,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       const startXp = scriptName ? totalSkillXp(ctx.freshState()) : null;
       let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
       try {
-        const lockKey = cfg.boxdSocket
-          ? `boxd:${cfg.boxdSocket}`
-          : guildCfg.boxUser
-            ? `box:${guildCfg.boxUser}`
-            : `guild:${guildCfg.name}`;
+        const lockKey = boxLockKey(cfg.boxdSocket, guildCfg);
         let entered = false;
         try {
           result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
@@ -182,6 +204,7 @@ export function createGuildExecutor(ctx: GuildContext) {
         }
         return result;
       } finally {
+        js.dispose();
         if (ctx.current) ctx.current.job = null;
         ctx.script = null;
         if (scriptName) {
@@ -332,16 +355,17 @@ export function createGuildExecutor(ctx: GuildContext) {
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
       if (cur.requeuedByShutdown) return;
-      if (ctx.stopping || (abort.signal.reason === 'shutdown' && result.stopReason === 'aborted')) {
+      if (result.stopReason === 'aborted' && (ctx.stopping || abort.signal.reason === 'shutdown')) {
         cur.requeuedByShutdown = true;
         try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
+      if (ctx.stopping) return;
 
       const fresh = ctx.freshState();
-      if (fresh) ctx.rememberSeen(fresh as unknown as InfoState);
+      if (fresh) ctx.rememberSeen(fresh);
       const endState = fresh ? eventState(fresh) : null;
       const ended = endedOf(result.stopReason);
       ctx.lastReceipt = buildReceipt({
@@ -415,11 +439,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       const done = { content: clean(text), components: [], files, allowedMentions: { parse: [] as [] } };
       await pendingEdit;
       if (ctx.stopping) return;
-      if (msg) {
-        await msg.edit(done).catch(err => (cardIsGone(err) ? ch.send(done).catch(() => {}) : log(`edit failed: ${errText(err)}`)));
-      } else {
-        await ch.send(done).catch(() => {});
-      }
+      await deliverDoneMessage(msg, ch, done, log);
       ctx.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' ? row.user : undefined);
     } finally {
       if (backstop) clearTimeout(backstop);

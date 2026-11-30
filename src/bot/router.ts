@@ -17,7 +17,7 @@ import { STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
-  type BankSeen, type GeSeen, type InfoKind, type InfoState, type ShopSeen, type TradeSeen,
+  type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import type { CardRequest } from './receipt';
 
@@ -27,7 +27,8 @@ const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 256;
-const DESTRUCTIVE_RE = /\b(?:drop|discard|throw\s+away|give\s+away|destroy|high\s*alch|low\s*alch|alch|sell\s+(?:my|all|everything|gear|items)|empty|clear|wilderness|wildy|stake|reset|delete)\b/i;
+const MAX_PENDING_CONFIRMS_PER_USER = 4;
+const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped|s)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
 
 /** The longest instruction text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
@@ -160,6 +161,7 @@ export function createGuildRouter(ctx: GuildContext) {
   const ambientClassifySemaphore = createSemaphore(1, 4);
   const questionLimit = createRateLimit(1, QUESTION_COOLDOWN_MS);
   const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
+  const queueCommandLimit = createRateLimit(10, 60_000);
   const cancelReactLimit = createRateLimit(5, 10_000);
   const guildQuestionSemaphore = createSemaphore(2);
   const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
@@ -235,7 +237,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   function infoCardOf(kind: InfoKind): { req: CardRequest; facts: string } | null {
     const now = Date.now();
-    const cur = ctx.freshState() as unknown as InfoState | null;
+    const cur = ctx.freshState();
     if (cur) ctx.rememberSeen(cur);
     const saved = <T,>(key: SeenKey) => db.getSeen<T>(guildCfg.name, key);
     let req: CardRequest | null = null;
@@ -382,17 +384,31 @@ export function createGuildRouter(ctx: GuildContext) {
     return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
   }
 
+  type DestructiveConfirmOutcome =
+    | { kind: 'prompt'; payload: { content: string; components: [ActionRowBuilder<ButtonBuilder>] } }
+    | { kind: 'limit'; content: string };
+
   function createDestructiveConfirm(req: {
     userId: string;
     author: string;
     text: string;
     messageId?: string;
-  }): { content: string; components: [ActionRowBuilder<ButtonBuilder>] } | null {
+  }): DestructiveConfirmOutcome | null {
     if (!cfg.confirmDestructive || guildCfg.allowedRoleId !== null || !DESTRUCTIVE_RE.test(req.text)) {
       return null;
     }
     const now = Date.now();
-    for (const [k, v] of pendingConfirms) if (v.expiresAt <= now) pendingConfirms.delete(k);
+    let userActive = 0;
+    for (const [k, v] of pendingConfirms) {
+      if (v.expiresAt <= now) pendingConfirms.delete(k);
+      else if (v.userId === req.userId) userActive++;
+    }
+    if (userActive >= MAX_PENDING_CONFIRMS_PER_USER) {
+      return {
+        kind: 'limit',
+        content: 'You already have too many pending confirmations. Confirm or cancel one first.',
+      };
+    }
     while (pendingConfirms.size >= MAX_PENDING_CONFIRMS) {
       const oldest = pendingConfirms.keys().next().value;
       if (oldest === undefined) break;
@@ -412,8 +428,11 @@ export function createGuildRouter(ctx: GuildContext) {
     );
     const preview = sliceCodePoints(clean(req.text), 140);
     return {
-      content: clean(`Confirm potentially destructive request: "${preview}"?`),
-      components: [row],
+      kind: 'prompt',
+      payload: {
+        content: clean(`Confirm potentially destructive request: "${preview}"?`),
+        components: [row],
+      },
     };
   }
 
@@ -427,7 +446,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-    const s = ctx.freshState() as unknown as InfoState | null;
+    const s = ctx.freshState();
     const goal = ctx.getGoal() ?? ctx.current?.row.text ?? 'Waiting for an instruction.';
     const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, clean(goal)) : null;
     let deferred = false;
@@ -572,30 +591,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (addr.kind === 'question') {
-      if (!questionLimit(message.author.id)) {
-        if (direct) await reply('Wait a few seconds before asking another question.');
-        return;
-      }
-      if (budget.overCap()) {
-        if (direct) await reply('My monthly spend cap is reached, so I cannot answer right now.');
-        return;
-      }
-      if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
-      const kind = addr.card !== undefined ? addr.card : pickInfoCard(text);
-      const info = kind ? infoCard(kind) : null;
-      const [answer, png] = await guildQuestionSemaphore.acquire(() =>
-        Promise.all([
-          answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
-          cfg.cards && info && !budget.overCap()
-            ? ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
-                log(`${info.req.kind} card not drawn: ${errText(err)}`);
-                return null;
-              })
-            : Promise.resolve(null),
-        ]),
-      );
-      if (ctx.stopping) return;
-      await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : []);
+      await handleQuestion(message, text, author, history, direct, addr.card, reply);
       return;
     }
 
@@ -611,18 +607,59 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    const confirmPrompt = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
-    if (confirmPrompt) {
-      await message.reply({
-        ...confirmPrompt,
-        allowedMentions: { parse: [], repliedUser: false },
-      }).catch(() => {});
+    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
+    if (confirmOutcome) {
+      if (confirmOutcome.kind === 'limit') {
+        await reply(confirmOutcome.content);
+      } else {
+        await message.reply({
+          ...confirmOutcome.payload,
+          allowedMentions: { parse: [], repliedUser: false },
+        }).catch(() => {});
+      }
       return;
     }
 
-    enqueueAndRun(author, ok.text, message.author.id, message.id);
-    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : ctx.current ? '⏳' : '✅';
+    const wasBusy = ctx.current !== null;
+    const id = enqueueAndRun(author, ok.text, message.author.id, message.id);
+    const startedNow = !wasBusy && ctx.current?.row.id === id;
+    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : startedNow ? '✅' : '⏳';
     await message.react(reactEmoji).catch(() => {});
+  }
+
+  async function handleQuestion(
+    message: Message,
+    text: string,
+    author: string,
+    history: ChannelLine[],
+    direct: boolean,
+    cardHint: InfoKind | null | undefined,
+    reply: (content: string, files?: AttachmentBuilder[]) => Promise<unknown>,
+  ): Promise<void> {
+    if (!questionLimit(message.author.id)) {
+      if (direct) await reply('Wait a few seconds before asking another question.');
+      return;
+    }
+    if (budget.overCap()) {
+      if (direct) await reply('My monthly spend cap is reached, so I cannot answer right now.');
+      return;
+    }
+    if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
+    const kind = cardHint !== undefined ? cardHint : pickInfoCard(text);
+    const info = kind ? infoCard(kind) : null;
+    const [answer, png] = await guildQuestionSemaphore.acquire(() =>
+      Promise.all([
+        answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
+        cfg.cards && info && !budget.overCap()
+          ? ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
+              log(`${info.req.kind} card not drawn: ${errText(err)}`);
+              return null;
+            })
+          : Promise.resolve(null),
+      ]),
+    );
+    if (ctx.stopping) return;
+    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : []);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -652,6 +689,95 @@ export function createGuildRouter(ctx: GuildContext) {
     }
   }
 
+  async function handleCardButton(
+    interaction: ButtonInteraction,
+    member: RoleCheckMember,
+    userId: string | undefined,
+    cardKind: InfoKind,
+  ): Promise<void> {
+    if (!allowed(member) && !canOperate(member)) {
+      await interaction.reply({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    if (!buttonLimit(userId ?? 'anon')) {
+      await interaction.reply({ content: 'Wait a few seconds before requesting another card.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    if (!cfg.cards) {
+      await interaction.reply({ content: 'Cards are turned off.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const info = infoCard(cardKind);
+    if (!info) {
+      await interaction.reply({ content: 'No fresh game state for that card yet.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
+    let deferred = false;
+    if (canDefer) {
+      try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        deferred = true;
+      } catch {
+        return;
+      }
+    }
+    const png = await ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
+      log(`${info.req.kind} card not drawn: ${errText(err)}`);
+      return null;
+    });
+    if (ctx.stopping) return;
+    const payload = png
+      ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }
+      : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
+    if (deferred) await interaction.editReply(payload).catch(() => {});
+    else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
+
+  async function handleConfirmButton(
+    interaction: ButtonInteraction,
+    member: RoleCheckMember,
+    userId: string | undefined,
+  ): Promise<void> {
+    const isConfirm = interaction.customId.startsWith(CONFIRM_INST_PREFIX);
+    const token = interaction.customId.slice(isConfirm ? CONFIRM_INST_PREFIX.length : CANCEL_INST_PREFIX.length);
+    const pending = pendingConfirms.get(token);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      pendingConfirms.delete(token);
+      await interaction.reply({ content: 'That confirmation prompt has expired.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    if (userId !== pending.userId && !canOperate(member)) {
+      await interaction.reply({ content: 'Only the requester or an operator can confirm or cancel that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    pendingConfirms.delete(token);
+    const clearConfirmButtons = async (content: string) => {
+      const opts = { content, allowedMentions: { parse: [] as [] } };
+      if (typeof interaction.update === 'function') {
+        await interaction.update({ ...opts, components: [] }).catch(() =>
+          interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {}));
+      } else {
+        await interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+    };
+    if (!isConfirm) {
+      await clearConfirmButtons('Request cancelled.');
+      return;
+    }
+    if (budget.overCap()) {
+      await clearConfirmButtons('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      return;
+    }
+    const ok = admit.check(pending.userId, pending.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, pending.userId));
+    if (!ok.ok) {
+      await clearConfirmButtons(ADMIT_TEXT[ok.reason]);
+      return;
+    }
+    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId);
+    await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
+  }
+
   async function onButton(interaction: ButtonInteraction): Promise<void> {
     if (ctx.stopping) return;
     const member = interaction.member as RoleCheckMember;
@@ -663,44 +789,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (CARD_BUTTON_IDS.has(interaction.customId as InfoKind)) {
-      const cardKind = interaction.customId as InfoKind;
-      if (!allowed(member) && !canOperate(member)) {
-        await interaction.reply({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      if (!buttonLimit(userId ?? 'anon')) {
-        await interaction.reply({ content: 'Wait a few seconds before requesting another card.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      if (!cfg.cards) {
-        await interaction.reply({ content: 'Cards are turned off.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      const info = infoCard(cardKind);
-      if (!info) {
-        await interaction.reply({ content: 'No fresh game state for that card yet.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-      let deferred = false;
-      if (canDefer) {
-        try {
-          await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-          deferred = true;
-        } catch {
-          return;
-        }
-      }
-      const png = await ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
-        log(`${info.req.kind} card not drawn: ${errText(err)}`);
-        return null;
-      });
-      if (ctx.stopping) return;
-      const payload = png
-        ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }
-        : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
-      if (deferred) await interaction.editReply(payload).catch(() => {});
-      else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await handleCardButton(interaction, member, userId, interaction.customId as InfoKind);
       return;
     }
 
@@ -748,44 +837,54 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (interaction.customId.startsWith(CONFIRM_INST_PREFIX) || interaction.customId.startsWith(CANCEL_INST_PREFIX)) {
-      const isConfirm = interaction.customId.startsWith(CONFIRM_INST_PREFIX);
-      const token = interaction.customId.slice(isConfirm ? CONFIRM_INST_PREFIX.length : CANCEL_INST_PREFIX.length);
-      const pending = pendingConfirms.get(token);
-      if (!pending || pending.expiresAt <= Date.now()) {
-        pendingConfirms.delete(token);
-        await interaction.reply({ content: 'That confirmation prompt has expired.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      if (userId !== pending.userId && !canOperate(member)) {
-        await interaction.reply({ content: 'Only the requester or an operator can confirm or cancel that.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      pendingConfirms.delete(token);
-      const clearConfirmButtons = async (content: string) => {
-        const opts = { content, allowedMentions: { parse: [] as [] } };
-        if (typeof interaction.update === 'function') {
-          await interaction.update({ ...opts, components: [] }).catch(() =>
-            interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {}));
-        } else {
-          await interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {});
-        }
-      };
-      if (!isConfirm) {
-        await clearConfirmButtons('Request cancelled.');
-        return;
-      }
-      if (budget.overCap()) {
-        await clearConfirmButtons('My monthly spend cap is reached, so I cannot take new requests until it resets.');
-        return;
-      }
-      const ok = admit.check(pending.userId, pending.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, pending.userId));
-      if (!ok.ok) {
-        await clearConfirmButtons(ADMIT_TEXT[ok.reason]);
-        return;
-      }
-      enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId);
-      await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
+      await handleConfirmButton(interaction, member, userId);
     }
+  }
+
+  async function handleQueueCommand(
+    interaction: ChatInputCommandInteraction,
+    member: RoleCheckMember,
+    userId: string | undefined,
+    author: string,
+  ): Promise<void> {
+    if (!allowed(member)) {
+      await interaction.reply({ content: 'You do not have the role that can talk to me.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const raw = interaction.options?.getString?.('instruction') ?? null;
+    if (raw === null || raw.trim() === '') {
+      const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+      const text = waiting.length > 0
+        ? capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800)
+        : 'Queue is empty.';
+      await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
+    const uid = userId ?? 'anon';
+    if (!queueCommandLimit(uid)) {
+      await interaction.reply({ content: 'Too many requests right now; wait a moment before sending another.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    if (budget.overCap()) {
+      await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
+    if (!ok.ok) {
+      await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const confirmOutcome = createDestructiveConfirm({ userId: uid, author, text: ok.text });
+    if (confirmOutcome) {
+      if (confirmOutcome.kind === 'limit') {
+        await interaction.reply({ content: confirmOutcome.content, flags: MessageFlags.Ephemeral }).catch(() => {});
+      } else {
+        await interaction.reply({ ...confirmOutcome.payload, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      }
+      return;
+    }
+    const id = enqueueAndRun(author, ok.text, uid);
+    await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -816,39 +915,9 @@ export function createGuildRouter(ctx: GuildContext) {
         await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      case 'queue': {
-        if (!allowed(member)) {
-          await interaction.reply({ content: 'You do not have the role that can talk to me.', flags: MessageFlags.Ephemeral }).catch(() => {});
-          return;
-        }
-        const raw = interaction.options?.getString?.('instruction') ?? null;
-        if (raw === null || raw.trim() === '') {
-          const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
-          const text = waiting.length > 0
-            ? capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800)
-            : 'Queue is empty.';
-          await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
-          return;
-        }
-        if (budget.overCap()) {
-          await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
-          return;
-        }
-        const uid = userId ?? 'anon';
-        const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
-        if (!ok.ok) {
-          await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
-          return;
-        }
-        const confirmPrompt = createDestructiveConfirm({ userId: uid, author, text: ok.text });
-        if (confirmPrompt) {
-          await interaction.reply({ ...confirmPrompt, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
-          return;
-        }
-        const id = enqueueAndRun(author, ok.text, uid);
-        await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      case 'queue':
+        await handleQueueCommand(interaction, member, userId, author);
         return;
-      }
       case 'cancel': {
         if (!allowed(member) && !canOperate(member)) {
           await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
