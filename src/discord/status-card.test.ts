@@ -1,23 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
-import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCard, type CardChannel, type CardMessage, type CardView } from './status-card';
-
-interface FakeRecent {
-  id: string;
-  content: string;
-  buttonIds: string[];
-}
+import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
 
 class FakeChannel implements CardChannel {
-  pinned: { id: string; content: string }[] = [];
+  pinned: RecentMessage[] = [];
   /** The newest messages of this bot, newest first. */
-  recent: FakeRecent[] = [];
+  recent: RecentMessage[] = [];
   recentError: Error | null = null;
   recentFetches = 0;
   sent: CardMessage[] = [];
   edits: { id: string; msg: CardMessage; opts?: { keepAttachment?: boolean } }[] = [];
   pins: string[] = [];
+  /** Every pin call, also the failed ones. */
+  pinAttempts: string[] = [];
   pinFails: boolean | Error = false;
   editFails = false;
   editError: Error | null = null;
@@ -39,6 +35,7 @@ class FakeChannel implements CardChannel {
     this.edits.push({ id, msg, opts });
   }
   async pin(id: string) {
+    this.pinAttempts.push(id);
     if (this.pinFails instanceof Error) throw this.pinFails;
     if (this.pinFails) throw new Error('Missing Permissions');
     this.pins.push(id);
@@ -54,6 +51,11 @@ const view: CardView = {
   running: true,
   frame: new Uint8Array([1, 2]),
 };
+
+/** A sent card as the channel returns it later: its id, text and the custom ids of its buttons. */
+function seen(m: CardMessage, id: string): RecentMessage {
+  return { id, content: m.content, buttonIds: m.buttons.filter((b) => !b.url).map((b) => b.id) };
+}
 
 function setup(secrets: string[] = []) {
   const ch = new FakeChannel();
@@ -84,8 +86,8 @@ describe('StatusCard', () => {
   test('reuses the old pinned card after a restart', async () => {
     const { ch, card } = setup();
     ch.pinned = [
-      { id: 'other', content: 'hello' },
-      { id: 'old', content: `**Status** ${CARD_MARKER}` },
+      { id: 'other', content: 'hello', buttonIds: [] },
+      { id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] },
     ];
     await card.init();
     expect(ch.sent).toHaveLength(0);
@@ -216,7 +218,7 @@ describe('StatusCard', () => {
         // A fresh StatusCard per bot run; the channel keeps the pinned card between runs.
         const card = new StatusCard({ channel: ch, view: () => view, secrets: [], names: [name], timers: new FakeTimers(), log: () => {} });
         await card.init();
-        ch.pinned = ch.sent.map((m, i) => ({ id: `m${i + 1}`, content: m.content }));
+        ch.pinned = ch.sent.map((m, i) => seen(m, `m${i + 1}`));
       }
       expect({ name, content: ch.sent[0]!.content.includes(CARD_MARKER) }).toEqual({ name, content: true });
       expect({ name, sends: ch.sent.length, pins: ch.pins.length }).toEqual({ name, sends: 1, pins: 1 });
@@ -266,7 +268,7 @@ describe('StatusCard', () => {
 
   test('a pinned card wins over a card among the recent messages, and the recent messages are not read', async () => {
     const { ch, card } = setup();
-    ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}` }];
+    ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
     ch.recent = [{ id: 'newer', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
     await card.init();
     expect(ch.sent).toHaveLength(0);
@@ -290,23 +292,124 @@ describe('StatusCard', () => {
     expect(ch.pins).toEqual(['m1']);
   });
 
-  test('when the recent messages cannot be read, the start sends and pins a new card as before and logs it once', async () => {
-    const { ch, card, logs, timers } = setup();
-    ch.recentError = new Error('Missing Access');
+  test('a pinned message of the bot that quotes the marker, or the card header without the Status button, is not taken for the card', async () => {
+    const { ch, card } = setup();
+    ch.pinned = [
+      // A pinned small-model answer that quotes the marker inside its text.
+      { id: 'answer', content: `The ${CARD_MARKER} shows my HP.`, buttonIds: [] },
+      // A pinned "Working on" message that echoes a request with the marker: a Stop button only.
+      { id: 'working', content: `**Working on** (from someone): ${CARD_MARKER}`, buttonIds: ['stop:1'] },
+      // A pinned answer that repeats the header: no Status button.
+      { id: 'echo', content: `**Status** ${CARD_MARKER} · fake`, buttonIds: [] },
+    ];
     await card.init();
+    expect(ch.edits).toHaveLength(0);
     expect(ch.sent).toHaveLength(1);
     expect(ch.pins).toEqual(['m1']);
+  });
+
+  test('a pinned card of the current format, with its timestamp and buttons, is found after a restart', async () => {
+    const first = setup();
+    first.setView({ ...view, updatedAt: 1_700_000_000_000, buttons: [{ id: 'skills', label: 'Skills' }, { id: 'log', label: 'Adventure Log', url: 'https://discord.com/channels/1/2' }] });
+    await first.card.init();
+    const ch = new FakeChannel();
+    ch.pinned = [{ id: 'quote', content: `see ${CARD_MARKER}`, buttonIds: [] }, seen(first.ch.sent[0]!, 'old')];
+    const card = new StatusCard({ channel: ch, view: () => view, secrets: [], timers: new FakeTimers(), log: () => {} });
+    await card.init();
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.edits.map((e) => e.id)).toEqual(['old']);
+    expect(ch.recentFetches).toBe(0);
+  });
+
+  test('a card found among the recent messages is pinned once per start, and not again on later edits', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    ch.recent = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
+    for (let run = 0; run < 2; run++) {
+      let tick = 0;
+      const card = new StatusCard({ channel: ch, view: () => ({ ...view, step: `run ${run} step ${tick}` }), secrets: [], timers, log: () => {} });
+      await card.init();
+      await card.instructionStarted();
+      for (let i = 0; i < 4; i++) {
+        tick++;
+        await timers.advance(15_000);
+      }
+      await card.instructionEnded();
+      expect({ run, pinAttempts: ch.pinAttempts }).toEqual({ run, pinAttempts: run === 0 ? ['old'] : ['old', 'old'] });
+    }
+    expect(ch.sent).toHaveLength(0);
+    expect(new Set(ch.edits.map((e) => e.id))).toEqual(new Set(['old']));
+  });
+
+  test('a failed pin of a card found among the recent messages is logged once and not tried again on each tick or edit', async () => {
+    for (const pinError of [new Error('Missing Permissions'), Object.assign(new Error('Maximum number of pins reached'), { code: 30003 })]) {
+      const { ch, card, logs, timers, setView } = setup();
+      ch.pinFails = pinError;
+      ch.recent = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
+      await card.init();
+      await card.instructionStarted();
+      for (let i = 0; i < 4; i++) {
+        setView({ ...view, step: `step ${i}` });
+        await timers.advance(15_000);
+      }
+      await card.instructionEnded();
+      setView({ ...view, step: 'after' });
+      await card.update();
+      expect(ch.pinAttempts).toEqual(['old']);
+      expect(logs.filter((l) => l.includes('pin failed'))).toHaveLength(1);
+      expect(ch.sent).toHaveLength(0);
+      expect(ch.edits.length).toBeGreaterThan(4);
+    }
+  });
+
+  test('when the recent messages cannot be read, the start sends no card and logs it once, and the next write looks again and reuses the card', async () => {
+    const { ch, card, logs, timers, setView } = setup();
+    ch.recentError = Object.assign(new Error('Service Unavailable'), { status: 503 });
+    await card.init();
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.edits).toHaveLength(0);
+    setView({ ...view, step: 'step 2' });
+    await card.update();
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.recentFetches).toBe(2);
+    expect(logs.filter((l) => l.includes('cannot read recent messages'))).toEqual(['status card: cannot read recent messages, the next write tries again: Service Unavailable']);
+
+    ch.recentError = null;
+    ch.recent = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
+    setView({ ...view, step: 'step 3' });
+    await card.update();
+    expect(ch.sent).toHaveLength(0);
+    expect(ch.edits.map((e) => e.id)).toEqual(['old']);
+    // Once the lookup works, the timer ticks read no messages.
     await card.instructionStarted();
+    for (let i = 0; i < 4; i++) {
+      setView({ ...view, step: `tick ${i}` });
+      await timers.advance(15_000);
+    }
+    await card.instructionEnded();
+    expect(ch.recentFetches).toBe(3);
+    expect(ch.sent).toHaveLength(0);
+    expect(new Set(ch.edits.map((e) => e.id))).toEqual(new Set(['old']));
+  });
+
+  test('when the recent messages can be read again and hold no card, the next write sends and pins one new card', async () => {
+    const { ch, card, timers } = setup();
+    ch.recentError = new Error('read ECONNRESET');
+    await card.init();
+    expect(ch.sent).toHaveLength(0);
+    ch.recentError = null;
+    await card.instructionStarted();
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.pins).toEqual(['m1']);
     await timers.advance(60_000);
     await card.instructionEnded();
     expect(ch.sent).toHaveLength(1);
-    expect(ch.recentFetches).toBe(1);
-    expect(logs.filter((l) => l.includes('cannot read recent messages'))).toEqual(['status card: cannot read recent messages, sending a new card: Missing Access']);
+    expect(ch.recentFetches).toBe(2);
   });
 
   test('update during init does not create a duplicate pinned card', async () => {
     const ch = new FakeChannel();
-    ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}` }];
+    ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
     let releaseFetch!: () => void;
     const gate = new Promise<void>((r) => { releaseFetch = r; });
     ch.fetchPinned = async () => { await gate; return ch.pinned; };
@@ -380,7 +483,7 @@ describe('secrets and cuts on the card', () => {
   test('init defers creating a new card when fetchPinned fails, and flattens newlines in cap', async () => {
     const ch = new FakeChannel();
     let failPins = true;
-    ch.pinned = [{ id: 'existing', content: `**Status** ${CARD_MARKER}` }];
+    ch.pinned = [{ id: 'existing', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
     ch.fetchPinned = async () => {
       if (failPins) throw new Error('503');
       return ch.pinned;

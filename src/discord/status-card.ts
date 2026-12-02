@@ -64,7 +64,7 @@ export interface CardMessage {
   buttons: CardButton[];
 }
 
-/** A recent message of this bot, with the custom ids of its buttons (link buttons have none). */
+/** A pinned or recent message of this bot, with the custom ids of its buttons (link buttons have none). */
 export interface RecentMessage {
   id: string;
   content: string;
@@ -73,7 +73,7 @@ export interface RecentMessage {
 
 /** The part of a Discord channel the card needs. fetchPinned and fetchRecent return only the messages of this bot. */
 export interface CardChannel {
-  fetchPinned(): Promise<{ id: string; content: string }[]>;
+  fetchPinned(): Promise<RecentMessage[]>;
   /** One page of the newest RECENT_CARD_LOOKUP channel messages, newest first. */
   fetchRecent(): Promise<RecentMessage[]>;
   send(msg: CardMessage): Promise<string>;
@@ -197,6 +197,8 @@ export class StatusCard {
   private busy: Promise<void> | null = null;
   private again = false;
   private lookupFailed = false;
+  /** The card was found among the recent messages, so it is not pinned: the next successful edit tries one pin. */
+  private pinAdopted = false;
   private stopped = false;
   private warned = new Set<string>();
   private lastContent: string | null = null;
@@ -213,41 +215,57 @@ export class StatusCard {
     return this.id;
   }
 
+  /**
+   * Looks for the card among the pins, then among the newest messages. False when a read failed: the bot
+   * sends no card then, and the next write looks again, so that a passing error does not add a second card.
+   */
   private async resolveCardId(): Promise<boolean> {
-    let old: { id: string } | undefined;
+    let old: RecentMessage | undefined;
     try {
       const pinned = await this.o.channel.fetchPinned();
-      old = pinned.find((m) => m.content.includes(CARD_MARKER));
-      this.lookupFailed = false;
+      old = pinned.find(isCard);
       this.warned.delete('fetch');
     } catch (err) {
       this.lookupFailed = true;
       this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
       return false;
     }
-    if (old) this.id = old.id;
-    else if (!this.id) await this.resolveRecentId();
+    if (old) {
+      this.id = old.id;
+      this.pinAdopted = false;
+    } else if (!this.id && !(await this.resolveRecentId())) {
+      this.lookupFailed = true;
+      return false;
+    }
+    this.lookupFailed = false;
     return true;
   }
 
   /**
    * A failed pin (missing permission, or the 50-pin cap) leaves the card unpinned. Looks for it among the
-   * newest messages, so that each restart does not send another card. Only a message that starts with the
-   * card header and carries the Status button counts: other messages of the bot can quote the header.
-   * When the messages cannot be read, the bot sends a new card, as without this lookup.
+   * newest messages, so that each restart does not send another card. False when they cannot be read.
    */
-  private async resolveRecentId(): Promise<void> {
+  private async resolveRecentId(): Promise<boolean> {
+    let recent: RecentMessage[];
     try {
-      const recent = await this.o.channel.fetchRecent();
-      const old = recent.find((m) => m.content.startsWith(CARD_HEADER) && m.buttonIds.includes(STATUS_ID));
-      if (old) this.id = old.id;
+      recent = await this.o.channel.fetchRecent();
       this.warned.delete('fetch-recent');
     } catch (err) {
-      this.warnOnce('fetch-recent', `status card: cannot read recent messages, sending a new card: ${errText(err)}`);
+      this.warnOnce('fetch-recent', `status card: cannot read recent messages, the next write tries again: ${errText(err)}`);
+      return false;
     }
+    const old = recent.find(isCard);
+    if (old) {
+      this.id = old.id;
+      this.pinAdopted = true;
+    }
+    return true;
   }
 
-  /** Finds the card of an earlier run by its marker, among the pins and then the newest messages, or sends and pins a new card. */
+  /**
+   * Finds the card of an earlier run by its header, among the pins and then the newest messages, or sends and
+   * pins a new card. When a read fails, it sends nothing and the next write looks again.
+   */
   init(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.busy) {
@@ -328,6 +346,7 @@ export class StatusCard {
     }
     const buttonsKey = JSON.stringify(semantic.buttons);
     if (this.id) {
+      const id = this.id;
       if (
         this.lastSemanticContent !== null
         && semantic.content === this.lastSemanticContent
@@ -338,15 +357,16 @@ export class StatusCard {
       }
       msg = rawView.updatedAt !== undefined ? renderCard(rawView, this.o.secrets, names, embedNames) : semantic;
       const keepAttachment = this.lastContent !== null && msg.frame === this.lastFrameRef;
+      let edited = false;
       try {
-        await this.o.channel.edit(this.id, msg, keepAttachment ? { keepAttachment: true } : undefined);
+        await this.o.channel.edit(id, msg, keepAttachment ? { keepAttachment: true } : undefined);
         this.warned.delete('edit-retry');
         this.warned.delete('edit');
         this.lastContent = msg.content;
         this.lastSemanticContent = semantic.content;
         this.lastButtonsKey = buttonsKey;
         this.lastFrameRef = msg.frame;
-        return;
+        edited = true;
       } catch (err) {
         // Only a deleted card gets a new one. Other errors (a 5xx, a reset, a timeout) keep the
         // card, and the next edit tries again: a new card for each error would fill the pins.
@@ -356,10 +376,19 @@ export class StatusCard {
         }
         this.warnOnce('edit', `status card: the card is gone, sending a new card: ${errText(err)}`);
         this.id = null;
+        this.pinAdopted = false;
         this.lastContent = null;
         this.lastSemanticContent = null;
         this.lastButtonsKey = null;
         this.lastFrameRef = undefined;
+      }
+      if (edited) {
+        // One pin per start for a card found among the recent messages: the permission or a free pin slot may be back.
+        if (this.pinAdopted) {
+          this.pinAdopted = false;
+          await this.pin(id);
+        }
+        return;
       }
     } else {
       msg = rawView.updatedAt !== undefined ? renderCard(rawView, this.o.secrets, names, embedNames) : semantic;
@@ -375,8 +404,13 @@ export class StatusCard {
       this.warnOnce('send', `status card: send failed: ${errText(err)}`);
       return;
     }
+    await this.pin(this.id);
+  }
+
+  /** A failed pin (missing permission, or the 50-pin cap) leaves the card unpinned; it is logged once. */
+  private async pin(id: string): Promise<void> {
     try {
-      await this.o.channel.pin(this.id);
+      await this.o.channel.pin(id);
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (code === 30003) {
@@ -392,6 +426,14 @@ export class StatusCard {
     this.warned.add(key);
     this.o.log(line);
   }
+}
+
+/**
+ * Only a message that starts with the card header and carries the Status button is the card: other
+ * messages of the bot (an answer, a "Working on" message) can quote the marker or the header.
+ */
+function isCard(m: RecentMessage): boolean {
+  return m.content.startsWith(CARD_HEADER) && m.buttonIds.includes(STATUS_ID);
 }
 
 // Discord's "Unknown Message" (code 10008): the card was deleted.

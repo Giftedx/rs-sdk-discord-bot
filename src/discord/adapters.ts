@@ -74,12 +74,12 @@ export function cardChannel(channel: TextChannel): CardChannel {
   return {
     async fetchPinned() {
       const own = channel.client.user?.id;
-      const out: { id: string; content: string }[] = [];
+      const out: RecentMessage[] = [];
       let before: Date | undefined;
       for (let page = 0; page < 5; page++) {
         const pins = await channel.messages.fetchPins({ limit: 50, ...(before ? { before } : {}) });
         for (const p of pins.items) {
-          if (p.message.author.id === own) out.push({ id: p.message.id, content: p.message.content });
+          if (p.message.author.id === own) out.push({ id: p.message.id, content: p.message.content, buttonIds: buttonIds(p.message) });
         }
         if (!pins.hasMore || pins.items.length === 0) break;
         before = pins.items[pins.items.length - 1]!.pinnedAt;
@@ -88,7 +88,7 @@ export function cardChannel(channel: TextChannel): CardChannel {
     },
     async fetchRecent() {
       const own = channel.client.user?.id;
-      // One page only: the card reads it once per start, when no pinned card is found.
+      // One page only: the card reads it once per start, when no pinned card is found (again on the next write after a failed read).
       const page = await channel.messages.fetch({ limit: RECENT_CARD_LOOKUP });
       const out: RecentMessage[] = [];
       for (const m of page.values()) {

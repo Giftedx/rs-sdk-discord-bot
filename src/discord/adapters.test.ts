@@ -29,14 +29,14 @@ describe('cardChannel', () => {
             return {
               hasMore: true,
               items: [
-                { message: { id: 'm1', author: { id: 'bot-1' }, content: 'mine 1' }, pinnedAt: d1 },
-                { message: { id: 'm2', author: { id: 'user-9' }, content: 'not mine' }, pinnedAt: d1 },
+                { message: { id: 'm1', author: { id: 'bot-1' }, content: 'mine 1', components: [] }, pinnedAt: d1 },
+                { message: { id: 'm2', author: { id: 'user-9' }, content: 'not mine', components: [] }, pinnedAt: d1 },
               ],
             };
           }
           return {
             hasMore: false,
-            items: [{ message: { id: 'm3', author: { id: 'bot-1' }, content: 'mine 2' }, pinnedAt: new Date(500) }],
+            items: [{ message: { id: 'm3', author: { id: 'bot-1' }, content: 'mine 2', components: [] }, pinnedAt: new Date(500) }],
           };
         },
       },
@@ -44,10 +44,58 @@ describe('cardChannel', () => {
 
     const cc = cardChannel(channel);
     expect(await cc.fetchPinned()).toEqual([
-      { id: 'm1', content: 'mine 1' },
-      { id: 'm3', content: 'mine 2' },
+      { id: 'm1', content: 'mine 1', buttonIds: [] },
+      { id: 'm3', content: 'mine 2', buttonIds: [] },
     ]);
     expect(calls).toEqual([{ limit: 50 }, { limit: 50, before: d1 }]);
+  });
+
+  test('fetchPinned keeps the button ids of own pinned messages, so the card lookup can require the Status button', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees real Message objects.
+    const client = new Client({ intents: [] });
+    const gets: string[] = [];
+    const raw = (id: string, authorId: string, content: string, components: unknown[] = []) => ({
+      id,
+      channel_id: 'c1',
+      content,
+      author: { id: authorId, username: authorId, discriminator: '0' },
+      attachments: [],
+      embeds: [],
+      components,
+      timestamp: new Date(0).toISOString(),
+      type: 0,
+    });
+    const row = (...buttons: Record<string, unknown>[]) => ({ type: 1, components: buttons });
+    (client.rest as unknown as { get: unknown }).get = async (route: string) => {
+      gets.push(route);
+      return {
+        has_more: false,
+        items: [
+          { pinned_at: new Date(2000).toISOString(), message: raw('m3', 'bot-1', 'The [status card] shows my HP.') },
+          { pinned_at: new Date(1500).toISOString(), message: raw('m2', 'user-9', '**Status** [status card]', [row({ type: 2, style: 2, custom_id: 'status', label: 'Status' })]) },
+          {
+            pinned_at: new Date(1000).toISOString(),
+            message: raw('m1', 'bot-1', '**Status** [status card]', [
+              row({ type: 2, style: 2, custom_id: 'status', label: 'Status' }, { type: 2, style: 5, url: 'https://discord.com/channels/1/2', label: 'Log' }),
+            ]),
+          },
+        ],
+      };
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      (client as unknown as { user: unknown }).user = { id: 'bot-1' };
+      const cc = cardChannel(host as unknown as TextChannel);
+      expect(await cc.fetchPinned()).toEqual([
+        { id: 'm3', content: 'The [status card] shows my HP.', buttonIds: [] },
+        { id: 'm1', content: '**Status** [status card]', buttonIds: ['status'] },
+      ]);
+      expect(gets).toEqual(['/channels/c1/messages/pins']);
+    } finally {
+      await client.destroy();
+    }
   });
 
   test('fetchRecent reads one page of the newest 50 channel messages and keeps only own messages with their button ids', async () => {
