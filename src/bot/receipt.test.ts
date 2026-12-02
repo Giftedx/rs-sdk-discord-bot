@@ -70,7 +70,7 @@ describe('buildReceipt', () => {
       instruction: 'make Hero42 chop @everyone', summary: `HERO42 used tok-secret-1 <@123> ${'x'.repeat(700)}`, turns: 3, costUsd: 0.1, durationMs: 5,
       changes: { skills: [], inventory: [{ name: 'Logs', before: 0, after: 2 }] },
     }, clean);
-    expect(r.instruction).toBe('make my character chop @​everyone');
+    expect(r.instruction).toBe('make my character chop @\u200beveryone');
     expect(r.summary).not.toContain('HERO42');
     expect(r.summary).not.toContain('tok-secret-1');
     expect(r.summary).not.toContain('<@123>');

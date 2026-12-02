@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator } from '../box/job-runner';
-import { STATUS_ID } from '../discord/status-card';
+import { RECENT_CARD_LOOKUP, STATUS_ID } from '../discord/status-card';
 import type { GameLink, GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
@@ -177,6 +177,8 @@ function makeFixture(opts: {
   };
 
   const sentCardIds: string[] = [];
+  // The options of each read of the newest channel messages (the status card lookup of an unpinned card).
+  const recentFetches: { limit?: number }[] = [];
   const channel = {
     id: gCfg.channelId,
     guildId: 'guild-1',
@@ -189,6 +191,8 @@ function makeFixture(opts: {
     },
     messages: {
       fetchPins: async () => ({ items: [], hasMore: false }),
+      // The newest messages as a discord.js Collection (a Map by id): none, so the card lookup finds no earlier card.
+      fetch: async (query: { limit?: number }) => { recentFetches.push(query); return new Map(); },
       edit: async (id: string, payload: { content?: string; components?: unknown[] }) => {
         if (payload.content) channelEdits.push({ id, content: payload.content, ...(payload.components !== undefined ? { components: payload.components } : {}) });
       },
@@ -248,7 +252,7 @@ function makeFixture(opts: {
   } as unknown as Client;
 
   return {
-    sh, gCfg, db, discord, channel, logs, gallerySent, logSent, logEdits, channelSent, channelEdits,
+    sh, gCfg, db, discord, channel, logs, gallerySent, logSent, logEdits, channelSent, channelEdits, recentFetches,
     setState: (next: { state: unknown; at: number } | null) => { currentState = next; },
     setBootToken: (next: string) => { bootToken = next; },
   };
@@ -1843,7 +1847,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       type: ChannelType.GuildText,
       client: { user: { id: 'bot-1' } },
       guild: { members: { fetch: async () => null } },
-      messages: { fetchPins: async () => ({ items: [], hasMore: false }), edit: async () => {}, pin: async () => {} },
+      messages: { fetchPins: async () => ({ items: [], hasMore: false }), fetch: async () => new Map(), edit: async () => {}, pin: async () => {} },
       threads: {
         fetchActive: async () => ({ threads: { values: () => [].values(), find: () => undefined } }),
         fetchArchived: async () => ({ threads: { size: 0, find: () => undefined, last: () => undefined }, hasMore: false }),
@@ -3846,7 +3850,7 @@ describe('links in AI- and game-derived bot messages', () => {
 
     const done = channelEdits.find(m => m.content.startsWith('**Done**'))!.content;
     expect(done).not.toContain('](https://evil.example');
-    expect(done).toContain('[your bank pin reset]​(<https://evil.example/phish>)');
+    expect(done).toContain('[your bank pin reset]\u200b(<https://evil.example/phish>)');
     expect(done).toContain('<https://evil.example/x>');
     await guild.stop();
     db.close();
@@ -3873,7 +3877,7 @@ describe('links in AI- and game-derived bot messages', () => {
 
     const working = channelSent.find(m => m.content.startsWith('**Working on**'))!.content;
     expect(working).not.toContain('](https://evil.example');
-    expect(working).toContain(']​(<https://evil.example/phish>)');
+    expect(working).toContain(']\u200b(<https://evil.example/phish>)');
     await modelStarted;
     release();
     await guild.stop();
@@ -3902,7 +3906,7 @@ describe('links in AI- and game-derived bot messages', () => {
       reply: async (p: { content: string }) => { replies.push(p.content); },
     } as unknown as Message, 'how do I reset my bank pin?', true, async () => [], 'bot');
 
-    expect(replies).toEqual(['See [your bank pin reset]​(<https://evil.example/phish>).']);
+    expect(replies).toEqual(['See [your bank pin reset]\u200b(<https://evil.example/phish>).']);
     await guild.stop();
     db.close();
   });
@@ -3948,5 +3952,19 @@ describe('gallery strip Frames in one-process mode', () => {
     expect((fx.gallerySent[0]!.files as { attachment: Uint8Array }[]).map(f => f.attachment)).toEqual([deathPng]);
     await guild.stop();
     fx.db.close();
+  });
+});
+
+describe('the status card at attach', () => {
+  test('with no pinned card, reads the newest channel messages once and sends a new card without a read failure', async () => {
+    const { sh, gCfg, db, discord, logs, channelSent, recentFetches } = makeFixture();
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+
+    expect(channelSent.filter(m => m.content.includes('[status card]'))).toHaveLength(1);
+    expect(logs.filter(l => l.includes('status card: cannot read'))).toEqual([]);
+    expect(recentFetches).toEqual([{ limit: RECENT_CARD_LOOKUP }]);
+    await guild.stop();
+    db.close();
   });
 });

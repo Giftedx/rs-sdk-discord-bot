@@ -224,6 +224,8 @@ function makeCanaryHarness(opts: {
     },
     messages: {
       fetchPins: async () => ({ items: [], hasMore: false }),
+      // The newest messages as a discord.js Collection (a Map by id): none, so the card lookup finds no earlier card.
+      fetch: async () => new Map(),
       edit: async (id: string, payload: { content?: string; components?: unknown[] }) => {
         channelEdits.push({ id, content: payload.content ?? '', ...(payload.components !== undefined ? { components: payload.components } : {}) });
       },
@@ -309,6 +311,10 @@ describe('E5 local-stack multi-feature canary', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Skills', 'Inventory', 'Equipment', 'Bank']);
     expect(rows[1]!.components.map(c => c.data.label)).toEqual(['GE', 'Nearby', 'Adventure Log ↗', 'Gallery ↗']);
+
+    // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
+    expect(h1.channelSent.filter(m => m.content.includes('[status card]'))).toHaveLength(1);
+    expect(h1.logs.filter(l => l.includes('status card: cannot read'))).toEqual([]);
 
     // Queue an active instruction via /queue -> starts running and sets persisted goal.
     const cmdReplies: { content?: string; flags?: number; components?: unknown[] }[] = [];
