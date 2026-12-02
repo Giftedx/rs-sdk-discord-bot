@@ -266,6 +266,43 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctx2.clients).toHaveLength(1);
   });
 
+  test('C11: a network error at login (DNS EAI_AGAIN) retries with a new client instead of stopping the bot', async () => {
+    let tries = 0;
+    const ctx = makeDeps({
+      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
+      loginFn: async c => {
+        tries++;
+        if (tries <= 2) throw Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' });
+        c.emit(Events.ClientReady, c);
+      },
+    });
+    const h = await runBot(ctx.deps);
+    expect(tries).toBe(3);
+    expect(ctx.clients).toHaveLength(3);
+    expect(ctx.clients.slice(0, 2).every(c => c.destroyed)).toBe(true);
+    expect(ctx.clients.map(c => c.contentIntent)).toEqual([true, true, true]);
+    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(ctx.exits).toEqual([]);
+    expect(ctx.logs.filter(l => l.includes('Discord login failed (getaddrinfo EAI_AGAIN discord.com)'))).toHaveLength(2);
+    await h.shutdown(0);
+  });
+
+  test('C11: a login error that is not a network error (bad token) stops the bot without a retry', async () => {
+    let tries = 0;
+    let resolveDone!: () => void;
+    const done = new Promise<void>(r => { resolveDone = r; });
+    const ctx = makeDeps({
+      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
+      exit: code => { ctx.exits.push(code); resolveDone(); },
+      loginFn: async () => { tries++; throw new Error('An invalid token was provided.'); },
+    });
+    await runBot(ctx.deps);
+    await done;
+    expect(tries).toBe(1);
+    expect(ctx.exits).toEqual([1]);
+    expect(ctx.notifications).toEqual([]);
+  });
+
   test('O5 + C7: seeds history once, fast-skips ambient chatter, and filters bots & unauthorized users', async () => {
     let fetchCalls = 0;
     const seen: { text: string; direct: boolean; history: unknown[] }[] = [];

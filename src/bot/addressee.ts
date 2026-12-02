@@ -141,14 +141,23 @@ export async function classifyMessageWithSystem(
   ask: (parts: { system: string; user: string }) => Promise<string>,
   log?: (line: string) => void,
 ): Promise<Addressee> {
+  // The reply length and its start tell an empty reply (refusal), a cut reply (max_tokens), and
+  // prose with no JSON apart, without logging the whole reply.
+  const shape = (raw: string) => `${raw.length} chars: ${JSON.stringify(raw.slice(0, 80))}`;
   try {
-    const raw = await ask(addresseeParts(input));
-    const { result, parsed } = parseAddresseeRaw(raw, input.direct);
-    if (!parsed) {
-      log?.('message sort failed: unparseable model reply');
-      return { ...result, failed: true };
+    const parts = addresseeParts(input);
+    // One bad reply is often a one-off: on 1 Dec 2026 a failed sort dropped a message that the
+    // same person sent again 9 s later, and that sort worked. Ask once more before falling back.
+    for (let attempt = 1; ; attempt++) {
+      const raw = await ask(parts);
+      const { result, parsed } = parseAddresseeRaw(raw, input.direct);
+      if (parsed) return result;
+      if (attempt >= 2) {
+        log?.(`message sort failed: unparseable model reply (${shape(raw)})`);
+        return { ...result, failed: true };
+      }
+      log?.(`message sort: unparseable model reply (${shape(raw)}); asking again`);
     }
-    return result;
   } catch (err) {
     log?.(`message sort failed: ${err instanceof Error ? err.message : String(err)}`);
     return { ...parseAddressee('', input.direct), failed: true };

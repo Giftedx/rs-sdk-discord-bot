@@ -191,8 +191,17 @@ export interface BotMainDeps {
   healthPollMs?: number;
   shutdownCapMs?: number;
   gamelinkRetry?: { deadlineMs?: number; delayMs?: number };
+  discordLoginRetry?: { deadlineMs?: number; delayMs?: number };
   revisionFs?: { read(p: string): string; remove(p: string): void };
   now?: () => number;
+}
+
+const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
+
+/** True for a DNS or socket error that can go away by itself (not a bad token or a refused intent). */
+export function isTransientNetworkError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return (typeof code === 'string' && TRANSIENT_NET_RE.test(code)) || TRANSIENT_NET_RE.test(errText(err));
 }
 
 function collectStraySplitPasswords(
@@ -946,8 +955,31 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
 
       let markSessionEstablished = attachHandlers(discord);
-      try {
+      // A failed login can leave the client half-open, so each retry uses a new client.
+      let clientFresh = true;
+      const loginOnce = async () => {
+        if (!clientFresh) {
+          await discord.destroy().catch(() => {});
+          if (lifecycle.isShuttingDown()) throw new Error('aborted');
+          discord = makeClient(readAll);
+          markSessionEstablished = attachHandlers(discord);
+        }
+        clientFresh = false;
         await discord.login(cfg.discordToken);
+      };
+      // A short DNS or network outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop
+      // the bot: 3 fast exits use up StartLimitBurst and systemd then stops restarting it.
+      // The deadline stays inside TimeoutStartSec=180 after the 120 s gamelink wait.
+      const loginDelayMs = deps.discordLoginRetry?.delayMs ?? 5_000;
+      const login = () => retryUntil(loginOnce, {
+        deadlineMs: deps.discordLoginRetry?.deadlineMs ?? 45_000,
+        delayMs: loginDelayMs,
+        signal: lifecycle.startupSignal,
+        shouldRetry: err => !lifecycle.isShuttingDown() && isTransientNetworkError(err),
+        onRetry: (err, n) => log(`Discord login failed (${errText(err)}); try ${n + 1} in ${Math.round(loginDelayMs / 1000)} s`),
+      });
+      try {
+        await login();
       } catch (err) {
         if (lifecycle.isShuttingDown()) return;
         if (readAll && /disallowed intents/i.test(errText(err))) {
@@ -957,7 +989,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           if (lifecycle.isShuttingDown()) return;
           discord = makeClient(false);
           markSessionEstablished = attachHandlers(discord);
-          await discord.login(cfg.discordToken);
+          clientFresh = true;
+          await login();
         } else {
           throw err;
         }

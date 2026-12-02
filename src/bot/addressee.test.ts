@@ -46,6 +46,23 @@ describe('classifyMessage', () => {
     expect(await classifyMessage({ ...input, direct: true }, async () => { throw new Error('down'); })).toEqual({ toBot: true, kind: 'instruction', failed: true });
     expect(await classifyMessage({ ...input, direct: true }, async () => '')).toEqual({ toBot: true, kind: 'instruction', failed: true });
   });
+  test('an unparseable reply is asked once more; the log shows the reply shape', async () => {
+    const replies = ['Sure! The message is', '{"to_bot": true, "kind": "question", "card": null}'];
+    const logged: string[] = [];
+    let calls = 0;
+    const r = await classifyMessage({ ...input, direct: true }, async () => replies[calls++]!, l => logged.push(l));
+    expect(calls).toBe(2);
+    expect(r).toEqual({ toBot: true, kind: 'question', card: null });
+    expect(logged).toEqual(['message sort: unparseable model reply (20 chars: "Sure! The message is"); asking again']);
+
+    // Two bad replies: the fallback, marked failed. The snippet is capped at 80 characters.
+    const long = 'x'.repeat(200);
+    const logged2: string[] = [];
+    let calls2 = 0;
+    expect(await classifyMessage(input, async () => { calls2++; return long; }, l => logged2.push(l))).toEqual({ toBot: false, kind: 'none', failed: true });
+    expect(calls2).toBe(2);
+    expect(logged2[1]).toBe(`message sort failed: unparseable model reply (200 chars: "${'x'.repeat(80)}")`);
+  });
   test('classifyMessageWithSystem separates static instructions from XML-wrapped data', async () => {
     let got: { system: string; user: string } | null = null;
     const r = await classifyMessageWithSystem(input, async parts => { got = parts; return '{"to_bot": true, "kind": "question", "card": null}'; });
