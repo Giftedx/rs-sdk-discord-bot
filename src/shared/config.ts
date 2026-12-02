@@ -131,7 +131,16 @@ export function checkDemo(game: Config, env: Record<string, string | undefined>)
   }
 }
 
+// The URL parser takes text that the shell scripts read differently (scripts/server-firewall.sh,
+// scripts/server-revision-check.sh): a backslash for a slash, any number of slashes after the scheme,
+// tabs and newlines anywhere, controls and spaces at the ends. Only plain scheme://host text is taken.
+const PLAIN_URL = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\\]/;
+const URL_BAD_CHAR = /[\\\u0000-\u0020\u007f]/;
+
 function parseUrl(name: string, raw: string): URL {
+  if (!PLAIN_URL.test(raw) || URL_BAD_CHAR.test(raw)) {
+    throw new ConfigError(`${name} must be a plain URL: scheme://host, with no backslash, white space or control character`);
+  }
   try {
     return new URL(raw);
   } catch {

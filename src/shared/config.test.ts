@@ -145,3 +145,24 @@ test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
   expect(DEFAULT_MAX_JOB_MIN).toBe(15);
   expect(MAX_JOB_MIN).toBe(60);
 });
+
+test('D-300: the game URLs must be plain scheme://host text, and the error names the variable only', () => {
+  const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org' };
+  // Plain URLs still pass, with a port, a path, a query or a fragment.
+  for (const page of ['https://game.example.org/bot', 'https://game.example.org:8443/bot?x=1#y']) {
+    expect(loadConfig({ ...base, RS_BOT_PAGE_URL: page }).botPageUrl).toBe(page);
+  }
+  expect(loadConfig({ ...base, RS_GATEWAY_URL: 'wss://game.example.org:7443/gateway' }).gatewayUrl).toBe('wss://game.example.org:7443/gateway');
+  // Text that the URL parser bends (a backslash, extra or missing slashes, white space, a control character).
+  const bent = [
+    'wss://game.example.org\\gateway', 'wss:\\\\game.example.org/gateway', 'wss:///game.example.org/gateway',
+    'wss:/game.example.org/gateway', 'wss://game.example.org/gate way', ' wss://game.example.org/gateway',
+    'wss://game.example.org/gateway\t', 'wss://game.example.org/gate\u0001way', 'wss://game.example.org/gate\u007fway',
+  ];
+  for (const gw of bent) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect({ gw, message: (err as Error).message }).toEqual({ gw, message: 'RS_GATEWAY_URL must be a plain URL: scheme://host, with no backslash, white space or control character' });
+  }
+});

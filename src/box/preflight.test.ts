@@ -404,9 +404,10 @@ describe('preflightJobCode & validateJobCode', () => {
     // The keyword itself still opens a do-while whose body holds the exit.
     expect(preflightJobCode('do { if (done) break; } while (true)').errors).toEqual([]);
     expect(preflightJobCode('x.y; do\n{ if (done) break; }\nwhile (true)').errors).toEqual([]);
-    // A dot that ends a decimal literal (`1.`) is part of the number: ASI ends `let n = 1.` at the newline, and the
-    // do after it is the keyword, so the break in its body leaves the do-while.
-    expect(validateJobCode('let n = 1.\ndo { if (await bot.chopTree()) break; } while (true)').errors).toEqual([]);
+    // D-301: a dot after a number is read as a property access too, even where it ends a decimal literal (`1.`) and
+    // ASI makes the do after it the keyword. That refuses such a do-while (fail closed). Reading the dot as part of
+    // the number needs a lexer: the one-character look-back of D-279 let `1e+5.` and `x\u{41}1.` through.
+    expect(preflightJobCode('let n = 1.\ndo { if (await bot.chopTree()) break; } while (true)').errors).toHaveLength(1);
     // After an identifier, a fraction, a hex literal or an exponent, the dot is a property access, so do is still a name.
     for (const recv of ['x1.do', '1.5.do', '0x1F.do', '1e5.do']) {
       const code = `for (const t of ts) { ${recv}\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
@@ -421,8 +422,14 @@ describe('preflightJobCode & validateJobCode', () => {
       expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
       expect({ lit, errors: preflightJobCode(code).errors.length }).toEqual({ lit, errors: 1 });
     }
-    // A lone 0 is a decimal literal, so `0.` ends at the newline and the do after it is the keyword.
-    expect(validateJobCode('for (const t of ts) { let n = 0.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }').errors).toEqual([]);
+    // A lone 0 too (fail closed, as for `1.`).
+    expect(preflightJobCode('for (const t of ts) { let n = 0.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }').errors).toHaveLength(1);
+    // A signed exponent is part of a complete number: the transpiler reads `1e+5.do` as `1e5 .do`.
+    for (const lit of ['1e+5', '1e-5', '.5e-1']) {
+      const code = `for (const t of ts) { let n = ${lit}.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ lit, errors: preflightJobCode(code).errors.length }).toEqual({ lit, errors: 1 });
+    }
     // D-295: an identifier can end in digits after a `\u{...}` escape (`x\u{41}1` is xA1) or a non-ASCII letter, so a
     // dot after those digits is a property access and the do after it is a name.
     for (const recv of ['x\\u{41}1', 'x\\u00411', '\u00e91']) {
@@ -430,6 +437,15 @@ describe('preflightJobCode & validateJobCode', () => {
       expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
       expect({ recv, errors: preflightJobCode(code).errors.length }).toEqual({ recv, errors: 1 });
     }
+    // D-302: a non-ASCII letter or a \u{...} escape before `do` makes it the end of a name (\u00e9do, \u03b1do, \u{41}do),
+    // not the keyword, so the block after it is a plain block and the while (true) after that has no exit.
+    for (const name of ['\u00e9do', '\u03b1do', '\\u{41}do', 'x\\u{41}do']) {
+      const code = `let \u00e9do = 1, \u03b1do = 2, Ado = 3, xAdo = 4;\nfor (const t of ts) { ${name}\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ name, errors: preflightJobCode(code).errors.length }).toEqual({ name, errors: 1 });
+    }
+    // A `}` that closes a block, not an escape, still leaves `do` as the keyword.
+    expect(validateJobCode('if (a) {}do { if (await bot.chopTree()) break; } while (true)').errors).toEqual([]);
   });
 
   test('D-271: the await/return look-back of the unawaited-call warning reads back only over white space, so many statements without semicolons stay linear', () => {

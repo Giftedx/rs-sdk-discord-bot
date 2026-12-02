@@ -2258,16 +2258,26 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
 
     // A # fragment ends the port as it ends the URL: loadConfig takes https://game.example.org:8443#x
     // and the bot page is on port 8443, so the rules allow 8443. A port after the # is no port to the bot.
-    for (const [page, port, dports] of [
-      ['https://game.example.org:8443#x', '8443', '443,7443,8443'],
-      ['https://game.example.org#x:8443', '', '443,7443'],
+    // The firewall reads each URL as the bot's URL parser does (new URL), even one that loadConfig refuses
+    // because its text is not plain scheme://host (D-300), so the two never disagree on a port.
+    for (const [page, port, dports, accepted] of [
+      ['https://game.example.org:8443#x', '8443', '443,7443,8443', true],
+      ['https://game.example.org#x:8443', '', '443,7443', true],
       // D-297: for https and wss a backslash ends the host as a slash does, and a tab or newline is dropped.
-      ['https://game.example.org\\x:9999', '', '443,7443'],
-      ['https://game.example.org:8443\\bot', '8443', '443,7443,8443'],
-      ['https://game.example.org:84\t43/bot', '8443', '443,7443,8443'],
+      ['https://game.example.org\\x:9999', '', '443,7443', false],
+      ['https://game.example.org:8443\\bot', '8443', '443,7443,8443', false],
+      ['https://game.example.org:84\t43/bot', '8443', '443,7443,8443', false],
+      // D-300: every / and \ right after the scheme is skipped, and spaces around the URL are dropped.
+      ['https://\\game.example.org:8443/bot', '8443', '443,7443,8443', false],
+      ['https:\\\\game.example.org:8443/bot', '8443', '443,7443,8443', false],
+      ['https:///game.example.org:8443/bot', '8443', '443,7443,8443', false],
+      ['https:/game.example.org:8443/bot', '8443', '443,7443,8443', false],
+      ['https://game.example.org:8443 ', '8443', '443,7443,8443', false],
     ] as const) {
-      const config = loadConfig({ RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org', RS_BOT_PAGE_URL: page });
-      expect({ page, port: new URL(config.botPageUrl).port }).toEqual({ page, port });
+      expect({ page, port: new URL(page).port }).toEqual({ page, port });
+      const env = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org', RS_BOT_PAGE_URL: page };
+      if (accepted) expect({ page, port: new URL(loadConfig(env).botPageUrl).port }).toEqual({ page, port });
+      else expect(() => loadConfig(env)).toThrow(new ConfigError('RS_BOT_PAGE_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
       for (const [file, extra] of [[`RS_BOT_PAGE_URL=${page}\n`, {}], ['', { RS_BOT_PAGE_URL: page }]] as const) {
         writeFileSync(p('gamelink.env'), `RS_SERVER_HOST=game.example.org\n${file}`);
         const r = fw(['game-egress'], { RS_GATEWAY_URL: '', RS_BOT_PAGE_URL: '', ...extra });

@@ -3,6 +3,8 @@
 # Usage: bash scripts/dev-stack.sh [start [--install]|stop]
 # Logs and PIDs go to measurements/raw/. Run it on Linux or in WSL2 as a non-root user.
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="${DEV_STACK_SERVER:-$ROOT/vendor/rs-sdk/server}"

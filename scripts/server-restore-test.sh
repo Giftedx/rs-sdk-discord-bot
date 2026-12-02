@@ -21,6 +21,8 @@
 #   SQLITE3              sqlite3 binary name or absolute path (default sqlite3)
 #   TMPDIR               Temporary directory for extraction (default /tmp)
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"
 BUN="${BUN:-/usr/local/bin/bun}"

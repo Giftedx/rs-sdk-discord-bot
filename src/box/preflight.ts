@@ -775,45 +775,33 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
   return code.length - 1;
 }
 
-// Whether the `.` at `dot` ends a decimal numeric literal (`0.`, `1.`, `10.`): one or more digits right before it,
-// not two or more that start with 0, and before those digits no ASCII letter, digit, `_`, `$`, `.` or `}`, and no
-// non-ASCII character other than white space. The `.` of `x1.`, `1.5.`, `.5.`, `0x1F.`, `1e5.`, `1n.` and
-// `x\u{41}1.` follows a name or a complete number, so it is a property access. So is the `.` after a run that starts with 0 (`00.`, `01.`,
-// `07.`): a legacy octal literal takes no fraction, and the transpiler reads `01.` as `1 .`, and `018.` as `18 .`
-// too. It reads a run that starts with 08 or 09 (`08.`, `091.`) as a decimal literal, but this treats that dot as
-// a property access too, which fails closed.
-// A numeric separator (`1_0.`) or a non-ASCII letter before the digits also reads as a property access.
-// It reads back only over the digits and one character before them.
-function dotEndsDecimalLiteral(code: string, dot: number): boolean {
-  let j = dot - 1;
-  if (j < 0 || !/[0-9]/.test(code[j]!)) return false;
-  while (j >= 0 && /[0-9]/.test(code[j]!)) j--;
-  if (dot - 1 - j > 1 && code[j + 1] === '0') return false;
-  if (j < 0) return true;
-  const c = code[j]!;
-  // A `}` before the digits can close a `\u{...}` escape inside an identifier (`x\u{41}1.` is `xA1.`), so it reads as
-  // a name too (D-295); a block that closes right before a number is equally rare, and this fails closed.
-  return !/[A-Za-z_$.}]/.test(c) && (c < '\u0080' || /\s/.test(c));
+// Whether the character at `i` can end an identifier: an ASCII letter, digit, `_` or `$`, a non-ASCII character
+// other than white space (JavaScript has no non-ASCII operators or punctuation), or the `}` that closes a
+// `\u{...}` escape inside a name (`x\u{41}do` is `xAdo`). It reads back at most the length of such an escape.
+function endsIdentifierAt(code: string, i: number): boolean {
+  const c = code[i]!;
+  if (/[A-Za-z0-9_$]/.test(c)) return true;
+  if (c >= '\u0080') return !/\s/.test(c);
+  return c === '}' && /\\u\{[0-9A-Fa-f]{1,6}$/.test(code.slice(Math.max(0, i - 9), i));
 }
 
 // The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only
-// over that white space and the word, and over the white space, `.` and digits before the word, never the rest of
-// the job (D-262): a regex over everything before `end` cost the number of loops times the job length. A letter,
-// digit, `_` or `$` before the `d` makes `do` part of a longer identifier (`undo`, `_do`, `$do`). Any other
-// character, a non-ASCII letter included, reads as a word boundary. A `do` after a `.` (`x.do`, `x?.do`, `x . do`,
-// `1.5.do`, `01.do`) is a property name, not the keyword (D-272), unless that `.` ends a decimal numeric literal
-// (see dotEndsDecimalLiteral; a run of two or more digits that starts with 0 never does): then the `.` belongs to
-// the number and the `do` is the keyword, as in `let n = 1.`, a newline, then `do { ... } while (true)`, where ASI
-// ends the statement after `1.` (D-279). On one line, `1.do` and `1. do` are syntax errors that the transpile step
-// of validateJobCode refuses.
+// over that white space and the word, and over the white space before the word and a short escape, never the rest
+// of the job (D-262): a regex over everything before `end` cost the number of loops times the job length. A `d`
+// right after a character that can end an identifier (see endsIdentifierAt) makes `do` part of a longer name
+// (`undo`, `_do`, `$do`, `\u00e9do`, `\u{41}do`; D-302). A `do` after a `.` (`x.do`, `x?.do`, `x . do`, `1.5.do`)
+// is a property name, not the keyword (D-272). That includes the dot that ends a decimal literal, as in
+// `let n = 1.`, a newline, then `do { ... } while (true)`, where ASI ends the statement after `1.`: such a do-while
+// is refused (fail closed), since telling that dot from the one after `1e+5` or `x\u{41}1` needs a lexer (D-301).
+// On one line, `1.do` and `1. do` are syntax errors that the transpile step of validateJobCode refuses.
 function doKeywordEndingAt(code: string, end: number): number {
   let k = end - 1;
   while (k >= 0 && /\s/.test(code[k]!)) k--;
   if (k < 1 || code[k] !== 'o' || code[k - 1] !== 'd') return -1;
-  if (k >= 2 && /[A-Za-z0-9_$]/.test(code[k - 2]!)) return -1;
+  if (k >= 2 && endsIdentifierAt(code, k - 2)) return -1;
   let before = k - 2;
   while (before >= 0 && /\s/.test(code[before]!)) before--;
-  if (before >= 0 && code[before] === '.' && !dotEndsDecimalLiteral(code, before)) return -1;
+  if (before >= 0 && code[before] === '.') return -1;
   return k - 1;
 }
 
@@ -834,7 +822,7 @@ function awaitOrReturnEndingAt(code: string, end: number): boolean {
 // Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
 // `readFrom` is the first index read back to find out: a `while` right after a `}` reads back to that block's `{`.
 // The look-back for `do` before that `{` is not counted against the budget: it reads the white space before the
-// `{`, the word, the white space before the word, and a `.` and the digits before it, runs that end at a different
+// `{`, the word, the white space before the word, a short escape and the `.` before it, runs that end at a different
 // `{` or `do` for each loop, so all of them together read the job at most once, plus a few characters per loop.
 function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
   if (code.slice(matchStart).startsWith('while')) {

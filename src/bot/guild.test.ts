@@ -4265,6 +4265,34 @@ describe('links in AI- and game-derived bot messages', () => {
     await guild.stop();
     db.close();
   });
+
+  test('D-304: the /queue cut leaves room for the > that wraps a link cut at the limit', async () => {
+    // Sized so that the 1800-code-point cut is exactly 2000 UTF-16 units and ends inside a wrapped link: closing
+    // that link takes one more unit, so a cut at the limit itself would give 2001.
+    const { sh, gCfg, db, discord } = makeFixture();
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+    db.enqueueInstruction(gCfg.name, 'alice', `[x](https://evil.invalid/p) ${'\u{1F600}'.repeat(200)}${'a'.repeat(32)}`);
+    db.enqueueInstruction(gCfg.name, 'bob', `https://evil.invalid/${'c'.repeat(1500)}`);
+    const replies: { content: string }[] = [];
+
+    await guild.onCommand({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(1);
+    const list = replies[0]!.content;
+    expect(list.length).toBeLessThanOrEqual(2_000);
+    expect(list).toMatch(/<https:\/\/evil\.invalid\/c+(?:\u2026)?>(?:\n\[\.\.\. cut \.\.\.\])?$/);
+    expect(list).toContain('[x]\u200b(<https://evil.invalid/p>)');
+    await guild.stop();
+    db.close();
+  });
 });
 
 describe('gallery strip Frames in one-process mode', () => {

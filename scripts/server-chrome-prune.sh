@@ -10,6 +10,8 @@
 # that version and deletes all other version directories. It does not delete a version while a
 # running process executes a file from it (a gamelink that has not restarted yet).
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 CHROME_ROOT="${CHROME_ROOT:-/opt/rs-chrome}"
 SERVER_ENV="${SERVER_ENV:-/opt/rs-discord-bot/server.env}"

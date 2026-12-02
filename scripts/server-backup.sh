@@ -77,6 +77,8 @@
 #     *.env root:rsgame 640; any other file root:root 600 (set its owner by hand). It replaces
 #     files of the same name, deletes nothing and skips links and directories.
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"

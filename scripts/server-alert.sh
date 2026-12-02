@@ -18,6 +18,8 @@
 #   SYSTEMCTL              systemctl binary name or path (default systemctl)
 #   CURL                   curl binary name or path (default curl)
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"

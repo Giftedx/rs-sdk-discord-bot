@@ -38,6 +38,8 @@
 # /usr/local/bin/bun, /opt/rs-chrome, /etc/apparmor.d/rsbot-chrome-for-testing and, when it
 # exists, the RS_CHROME_PATH line of /etc/rs-gamelink/gamelink.env.
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 BUN_VERSION=1.4.5
 BUN_ZIP_SHA256=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb

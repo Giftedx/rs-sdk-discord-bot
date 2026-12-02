@@ -111,12 +111,14 @@ case "$url" in
   *) die "the bot page URL must start with https:// or http://" ;;
 esac
 # What the log and errors show of a URL: its scheme, host and path, never userinfo, a query or a
-# fragment (the settings files also hold secrets). The fetches use the URL as it is.
+# fragment (the settings files also hold secrets). The fetches use the URL as it is. A password may hold
+# a raw /, ? or #, so everything up to the last @ is dropped before the cut at ? or #; a path or query
+# with an @ in it is cut short in the log, which shows less, never a secret.
 shown_url() {
-  local u="${1%%[?#]*}" rest auth
-  case "$u" in
-    *://*) rest="${u#*://}"; auth="${rest%%/*}"; printf '%s://%s%s' "${u%%://*}" "${auth##*@}" "${rest#"$auth"}" ;;
-    *) printf '%s' "$u" ;;
+  local rest
+  case "$1" in
+    *://*) rest="${1#*://}"; rest="${rest##*@}"; printf '%s://%s' "${1%%://*}" "${rest%%[?#]*}" ;;
+    *) printf '%s' "${1%%[?#]*}" ;;
   esac
 }
 shown="$(shown_url "$url")"
@@ -147,10 +149,12 @@ fi
 sed -E 's/(client\.js\?v=)[0-9A-Za-z_-]+/\1CACHEBUST/g' "$page" >"$norm_page"
 client_path="$(grep -oE '(\./)?bot/client\.js\?v=[0-9A-Za-z_-]+' "$page" | head -n 1 || true)"
 if [ -n "$client_path" ]; then
-  # client.js comes from the host of the bot page, with any userinfo of the setting.
+  # client.js comes from the host of the bot page, with any userinfo of the setting (up to its last @).
   scheme="${url%%://*}"
   hostpart="${url#*://}"
-  hostpart="${hostpart%%[/?#]*}"
+  userinfo=""
+  if [[ "$hostpart" == *@* ]]; then userinfo="${hostpart%@*}@"; hostpart="${hostpart##*@}"; fi
+  hostpart="$userinfo${hostpart%%[/?#]*}"
   client_rel="${client_path#./}"
   client_url="${scheme}://${hostpart}/${client_rel}"
   if ! fetch_url "$client_url" "$client_js"; then

@@ -432,11 +432,13 @@ game_host() {
 extract_url_port() {
   local url="$1" hostport port
   [ -n "$url" ] || return 0
-  # Read the URL as the bot's URL parser does: it drops every tab and newline, and for https and wss
-  # a backslash ends the host as a slash does.
+  # Read the URL as the bot's URL parser does (loadConfig takes only plain scheme://host text, but this
+  # reads any setting the same way): it drops every tab and newline and the controls and spaces at the
+  # ends, skips every / and \ after the scheme, and ends the host at a /, \, ? or #.
   url="${url//[$'\t\n\r']/}"
-  hostport="${url#*://}"; hostport="${hostport%%/*}"; hostport="${hostport%%\?*}"
-  hostport="${hostport%%#*}"; hostport="${hostport%%\\*}"
+  url="${url#"${url%%[![:cntrl:] ]*}"}"; url="${url%"${url##*[![:cntrl:] ]}"}"
+  hostport="${url#*:}"; hostport="${hostport#"${hostport%%[!/\\]*}"}"
+  hostport="${hostport%%[/\\?#]*}"; hostport="${hostport##*@}"
   case "$hostport" in
     *:*) port="${hostport##*:}" ;;
     *) return 0 ;;

@@ -711,6 +711,21 @@ test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its 
     expect(failed.code).toBe(1);
     expect(failed.out).toContain('could not fetch https://game.example.org/bot/client.js');
     for (const hidden of ['u:pw9', 'abc123']) expect({ hidden, shown: failed.out.includes(hidden) }).toEqual({ hidden, shown: false });
+
+    // D-305: a fragment with no query, and a password that holds a raw /, ? or # (the shell cannot tell where
+    // such userinfo ends, so everything up to the last @ is hidden), on the page line and the client.js error.
+    for (const [page, hidden] of [
+      ['https://u:pw9@game.example.org/bot#frag9', ['pw9', 'frag9']],
+      ['https://user:se?cret@game.example.org/bot', ['user', 'se?cret', 'cret']],
+      ['https://user:se#cret@game.example.org/bot', ['user', 'se#cret', 'cret']],
+      ['https://user:p/w0rd@game.example.org/bot', ['user', 'p/w0rd', 'w0rd']],
+    ] as const) {
+      for (const extra of [{}, { CLIENT_FAIL: '1' }] as Record<string, string>[]) {
+        const r = check({ RS_BOT_PAGE_URL: page, ...extra });
+        expect({ page, extra, shown: r.out.includes('https://game.example.org/bot') }).toEqual({ page, extra, shown: true });
+        for (const h of hidden) expect({ page, extra, h, leaked: r.out.includes(h) }).toEqual({ page, extra, h, leaked: false });
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -746,6 +761,48 @@ test('the alert unit gives the script time for its wait', () => {
   expect(alert).toContain('TimeoutStartSec=420');
   expect(read('../../scripts/server-alert.sh')).toContain('ALERT_WAIT_SEC="${ALERT_WAIT_SEC:-300}"');
 });
+
+test('D-303: every shell script runs in the C locale, set right after `set -euo pipefail`', () => {
+  // systemd passes the system locale (/etc/locale.conf) to its units: under tr_TR, [a-z] leaves out i.
+  const dir = path('../../scripts/');
+  const scripts = readdirSync(dir).filter(f => f.endsWith('.sh')).sort();
+  expect(scripts.length).toBeGreaterThanOrEqual(9);
+  for (const f of scripts) {
+    const text = read(`../../scripts/${f}`);
+    expect({ f, c: /\nset -euo pipefail\n(?:#.*\n)*export LC_ALL=C\n/.test(text) }).toEqual({ f, c: true });
+  }
+});
+
+test.skipIf(!bash)('D-303: the alert for a failed unit whose name holds an i is sent in every locale bash can switch to', () => {
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+  const dir = mkdtempSync(join(tmpdir(), 'rs-alert-locale-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  mkdirSync(join(dir, 'data'));
+  try {
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\n');
+    writeFileSync(p('systemctl'), '#!/usr/bin/env bash\necho failed\nexit 1\n');
+    writeFileSync(p('curl'), '#!/usr/bin/env bash\nfor a; do last="$a"; done\necho "$last" >>"$CURL_LOG"\nprintf 200\n');
+    chmodSync(p('systemctl'), 0o755);
+    chmodSync(p('curl'), 0o755);
+    for (const locale of locales) {
+      rmSync(p('curl.log'), { force: true });
+      rmSync(join(dir, 'data'), { recursive: true, force: true });
+      mkdirSync(join(dir, 'data'));
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-alert.sh'), 'rs-discord-bot.service'], {
+        env: {
+          ...process.env, LC_ALL: locale, APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('bot.env'),
+          ALERT_WAIT_SEC: '0', ALERT_FAILED_WAIT_SEC: '0', SYSTEMCTL: p('systemctl'), CURL: p('curl'), CURL_LOG: p('curl.log'),
+        },
+      });
+      const out = r.stdout.toString() + r.stderr.toString();
+      expect({ locale, unit: out.includes('rs-discord-bot.service'), unknown: out.includes('unknown unit') }).toEqual({ locale, unit: true, unknown: false });
+      expect({ locale, sent: existsSync(p('curl.log')) }).toEqual({ locale, sent: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test.skipIf(!bash)('alert: no message when active or recovered oneshot (inactive); alerts when failed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-alert-'));

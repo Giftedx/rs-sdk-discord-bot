@@ -14,6 +14,8 @@
 # file that is swapped in during the check is reported as drift, and is never followed or waited
 # on (a FIFO reads as empty). A symbolic link in a directory above that file is still followed.
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 SBIN_DIR="${SBIN_DIR:-/usr/local/sbin}"
