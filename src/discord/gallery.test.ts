@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { LogThread, LogThreadHost, ThreadSendOptions } from './adventure-log';
 import { FakeTimers } from '../testing/fake-timers';
+import { linkLeaks } from '../testing/link-leaks';
 import { GALLERY_THREAD_NAME, Gallery, isGalleryEvent } from './gallery';
 
 const PNG = new Uint8Array([1, 2, 3]);
@@ -163,12 +164,6 @@ describe('Gallery', () => {
     expect(sent[0]!.opts?.png).toEqual(override);
     expect(sent[0]!.opts?.extra).toEqual([extra1, extra2]);
   });
-});
-
-// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
-const linkLeaks = (s: string) => ({
-  masked: s.includes(']('),
-  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
 });
 
 describe('Gallery links from game text', () => {

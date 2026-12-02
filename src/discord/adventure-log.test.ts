@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { AdventureLog, LOG_THREAD_NAME, logLine, type LogThread, type LogThreadHost } from './adventure-log';
 import { FakeTimers } from '../testing/fake-timers';
+import { linkLeaks } from '../testing/link-leaks';
 
 class FakeHost implements LogThreadHost {
   existing: string[] = [];
@@ -536,12 +537,6 @@ describe('item gains and batches', () => {
     expect(thread2Sent).toEqual(['batch 3']);
     expect(adv.queued).toBe(0);
   });
-});
-
-// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
-const linkLeaks = (s: string) => ({
-  masked: s.includes(']('),
-  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
 });
 
 describe('AdventureLog links from AI and game text', () => {

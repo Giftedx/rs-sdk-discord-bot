@@ -82,15 +82,18 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
 
 /**
  * Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag: closed or
- * unclosed, with attributes, or with spaces around the slash. An AI reads markup leniently, so a
- * bare `</tag` before a newline must not read as the end of the data block.
+ * unclosed, with attributes, or with spaces or invisible format characters (zero-width space,
+ * soft hyphen, direction marks) around the slash. An AI reads markup leniently, so a bare `</tag`
+ * before a newline, or `<​/tag>`, must not read as the end of the data block.
  */
 export function wrapXmlData(tag: string, content: string): string {
   const t = escapeRe(tag);
+  // Spaces and format characters (\p{Cf}, matched per code point with the u flag) around the slash.
+  const gap = '[\\s\\p{Cf}]*';
   // A closing tag that ends on its own line becomes one escaped tag (attributes or junk dropped).
-  const closed = new RegExp(`<\\s*/\\s*${t}(?![\\w-])[^>\\n]*>`, 'gi');
+  const closed = new RegExp(`<${gap}/${gap}${t}(?![\\w-])[^>\\n]*>`, 'giu');
   // Any opener left over (no '>' on its line, or at the end) is escaped and the text after it kept.
-  const opener = new RegExp(`<\\s*/\\s*${t}(?![\\w-])`, 'gi');
+  const opener = new RegExp(`<${gap}/${gap}${t}(?![\\w-])`, 'giu');
   const safe = content.replace(closed, `&lt;/${tag}&gt;`).replace(opener, `&lt;/${tag}`);
   return `<${tag}>\n${safe}\n</${tag}>`;
 }

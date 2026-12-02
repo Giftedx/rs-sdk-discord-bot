@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
+import { linkLeaks } from '../testing/link-leaks';
 import { xpChartData } from '../cards/xp-chart';
 import { MainPosts, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, xpGains } from './posts';
 
@@ -407,12 +408,6 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(await posts.postRecap()).toBe(true);
     expect(sent[0]).toContain('Last 24 hours:');
   });
-});
-
-// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
-const linkLeaks = (s: string) => ({
-  masked: s.includes(']('),
-  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
 });
 
 describe('MainPosts links from AI and game text', () => {

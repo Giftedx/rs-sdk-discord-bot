@@ -1636,6 +1636,33 @@ describe('preserved thinking: the history-editing check', () => {
     expect((JSON.stringify(requests.at(-1)!.messages).match(/"type":"image"/g) ?? []).length).toBe(1);
   });
 
+  test('a look under the frame cap edits no history, so the next request replays the thinking written since the last prune', async () => {
+    let px = 0;
+    const { r, logs, requests } = await run(
+      Array.from({ length: 5 }, () => ['look', {}] as Step),
+      { frame: async () => new Uint8Array([++px]) },
+    );
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    const replayed = (req: { messages: Msg[] }) =>
+      req.messages.flatMap(m => (Array.isArray(m.content) ? m.content.filter(isThinking).map(keyOf) : []));
+    const frames = (req: { messages: Msg[] }) => (JSON.stringify(req.messages).match(/"type":"image"/g) ?? []).length;
+    // Requests 1-6: before any look, then after looks 1-5. Look 3 crosses the cap of 2 frames and
+    // prunes to 1 (dropping all thinking); look 4 brings it back to 2 with no edit, so the request
+    // after it replays the thinking the model wrote after the prune; look 5 crosses the cap again.
+    expect(requests.map(frames)).toEqual([0, 1, 2, 1, 2, 1]);
+    expect(requests.map(replayed)).toEqual([
+      [],
+      ['sig1', 'red1'],
+      ['sig1', 'red1', 'sig2', 'red2'],
+      [],
+      ['sig4', 'red4'],
+      [],
+    ]);
+    // The replayed thinking sits after the pruned frames, unchanged since the model wrote it.
+    expect(JSON.stringify(requests[4]!.messages)).toContain('(older screenshot omitted)');
+  });
+
   test('more than 60K characters of job output keeps replayed thinking valid', async () => {
     const { r, logs, requests } = await run(
       Array.from({ length: 12 }, (_, i) => ['run_code', { code: `return ${i}` }] as Step),

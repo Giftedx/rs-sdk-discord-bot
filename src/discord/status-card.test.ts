@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
+import { linkLeaks } from '../testing/link-leaks';
 import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCard, type CardChannel, type CardMessage, type CardView } from './status-card';
 
 class FakeChannel implements CardChannel {
@@ -572,12 +573,6 @@ describe('secrets and cuts on the card', () => {
       { id: 'b9', label: 'Nine' },
     ]);
   });
-});
-
-// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
-const linkLeaks = (s: string) => ({
-  masked: s.includes(']('),
-  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
 });
 
 describe('status card links from AI and game text', () => {
