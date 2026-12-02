@@ -196,13 +196,14 @@ const SIGNAL_BOX_STDERR_BYTES = 1_024;
 
 // Prepares a per-job temporary directory: prefers group-restricted 0o770 owned by
 // boxUser's primary GID (requires rsbot in boxUser's supplementary group on Linux),
-// falling back once with a warning to sticky 0o1777 if GID lookup or chgrp fails.
-// The warning names the cause and the fix, because a sudo-mode setup without that group
-// membership otherwise gets a world-writable TMPDIR for every job without noticing.
+// falling back to sticky 0o1777 if GID lookup or chgrp fails. A failed chgrp is logged at
+// error level (once per warnState, so once per runner): world-writable TMPDIRs are a security
+// degradation. The line names the cause and the fix, because a sudo-mode setup without that
+// group membership otherwise gets a world-writable TMPDIR for every job without noticing.
 export function prepareJobTmpDir(
   jobTmpDir: string,
   boxUser: string | null | undefined,
-  logWarn?: (line: string) => void,
+  logErr?: (line: string) => void,
   deps?: {
     platform?: string;
     passwdPath?: string;
@@ -236,8 +237,8 @@ export function prepareJobTmpDir(
   if (deps?.warnState?.warned) return;
   if (deps?.warnState) deps.warnState.warned = true;
   const cause = (chgrpError as NodeJS.ErrnoException | undefined)?.code ?? errText(chgrpError);
-  logWarn?.(
-    `[job-runner] warning: could not chgrp ${jobTmpDir} to ${boxUser} (${cause}); using mode 01777 fallback, so job TMPDIRs are world-writable. ` +
+  logErr?.(
+    `[job-runner] error: could not chgrp ${jobTmpDir} to ${boxUser} (${cause}); using mode 01777 fallback, so job TMPDIRs are world-writable. ` +
     `Add the bot's Unix user to the ${boxUser} group (usermod -aG ${boxUser} <bot user>) and restart the bot to get mode 0770.`,
   );
 }

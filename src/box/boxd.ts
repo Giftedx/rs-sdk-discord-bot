@@ -6,7 +6,8 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { DEFAULT_MAX_JOB_MIN, int, MAX_JOB_MIN } from '../shared/config';
+import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
+import { readJobLimits } from '../shared/job-limits';
 import { isPlainObject } from '../shared/runtime';
 import { createLimitedJobCgroup, prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
 import {
@@ -263,32 +264,39 @@ export function buildBoxdChildCommand(opts: {
 }
 
 /**
- * rs-boxd's own job limits from JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, with the same
- * defaults and ranges as the bot (src/bot/config.ts). An empty value takes the default; a
- * malformed or out-of-range value throws a ConfigError that names only the variable.
+ * rs-boxd's own job limits from JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, read by the same
+ * src/shared/job-limits.ts as the bot. An empty value takes the default; a malformed or
+ * out-of-range value throws a ConfigError that names only the variable.
  * cpu.max is set only when the cpu controller is delegated.
  */
 export function boxdLimitsFromEnv(
   env: Record<string, string | undefined>,
   controllers: readonly string[],
 ): JobLimits {
-  const memoryMb = int(env, 'JOB_MEMORY_MB', 1024, 64, 65_536);
-  const pids = int(env, 'JOB_PIDS', 256, 16, 32_768);
-  const cpuPercent = int(env, 'JOB_CPU_PERCENT', 100, 5, 6_400);
+  const { memoryBytes, pids, cpuPercent } = readJobLimits(env);
   return {
-    memoryBytes: memoryMb * 1024 * 1024,
+    memoryBytes,
     pids,
     ...(controllers.includes('cpu') ? { cpu: { quotaUs: cpuPercent * 1_000, periodUs: 100_000 } } : {}),
   };
 }
 
 const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+/** The kernel's cpu.max bounds: a quota of at least 1 ms and a period of 1 ms to 1 s (both in us). */
+const CPU_MAX_MIN_QUOTA_US = 1_000;
+const CPU_MAX_MIN_PERIOD_US = 1_000;
+const CPU_MAX_MAX_PERIOD_US = 1_000_000;
+const isKernelCpuMax = (quotaUs: number | 'max', periodUs: number): boolean =>
+  (quotaUs === 'max' || quotaUs >= CPU_MAX_MIN_QUOTA_US) &&
+  periodUs >= CPU_MAX_MIN_PERIOD_US && periodUs <= CPU_MAX_MAX_PERIOD_US;
 
 /**
  * The limits of one job: the client's request clamped to rs-boxd's own limits. rs-boxd's limits
  * are a ceiling that a client can only lower: an absent or 'max' field takes the ceiling, and a
  * larger value is cut to it. A field rs-boxd does not limit keeps the client's value. A request
  * that is not an object, or has a field that is not a positive integer (or 'max'), is refused.
+ * So is a cpu value outside the kernel's cpu.max bounds: the kernel would reject the write, and the
+ * job would run with no cpu.max at all instead of the ceiling.
  */
 export function clampJobLimits(
   requested: unknown,
@@ -317,6 +325,12 @@ export function clampJobLimits(
     const periodUs = isPlainObject(wantCpu) ? wantCpu.periodUs : undefined;
     if ((quotaUs !== 'max' && !isPositiveInt(quotaUs)) || !isPositiveInt(periodUs)) {
       return { ok: false, reason: 'Invalid job limits: cpu must be { quotaUs: positive integer or "max", periodUs: positive integer }' };
+    }
+    if (!isKernelCpuMax(quotaUs, periodUs)) {
+      return {
+        ok: false,
+        reason: `Invalid job limits: cpu must have quotaUs of at least ${CPU_MAX_MIN_QUOTA_US} (or "max") and periodUs from ${CPU_MAX_MIN_PERIOD_US} to ${CPU_MAX_MAX_PERIOD_US}`,
+      };
     }
     // A larger CPU share than the ceiling (quota/period, compared without division) takes the ceiling.
     const capQuota = capCpu?.quotaUs;

@@ -254,8 +254,10 @@ const PM_CALL_START_RE = /(?:\b(?:sendPrivateMessage|dm)\b|\[\s*(['"`])(?:sendPr
 const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/g;
 const INNER_LOOP_KEYWORDS = new Set(['for', 'while', 'switch']);
 const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
+// Tokens after which a `{` inside a return type opens an object type literal (`): {`, `| {`, `<{`, `, {`, `[{`).
+const TYPE_LITERAL_PREV_TOKENS = new Set([':', '|', '&', '<', ',', '[']);
 
-// The label right after `break` on the same line (a newline ends the statement by ASI), or null.
+// The label right after `break` or `continue` on the same line (a newline ends the statement by ASI), or null.
 function breakLabelAt(code: string, from: number): string | null {
   let j = from;
   while (j < code.length && (code[j] === ' ' || code[j] === '\t')) j++;
@@ -282,10 +284,30 @@ function isLabelDeclAt(code: string, wordEnd: number): boolean {
   }
 }
 
+// The labels written directly before the loop that starts at `start` (`a: b: while ...` gives a and b).
+// A `case x:` right before the loop is read as a label too, which only makes `continue x` count as no exit.
+function ownLabelsBefore(code: string, start: number): Set<string> {
+  const labels = new Set<string>();
+  let k = start - 1;
+  for (;;) {
+    while (k >= 0 && /\s/.test(code[k]!)) k--;
+    if (code[k] !== ':') return labels;
+    k--;
+    while (k >= 0 && /\s/.test(code[k]!)) k--;
+    const end = k + 1;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(code[k]!)) k--;
+    const word = code.slice(k + 1, end);
+    if (!/^[A-Za-z_$]/.test(word)) return labels;
+    labels.add(word);
+  }
+}
+
 // `break <label>` leaves the scanned loop from any inner loop, switch or block unless the label is
 // declared inside the loop (then it leaves only that inner statement). The loop's own labels and those
 // of enclosing loops and blocks are outside the scope, so a break to them always leaves the loop.
-function hasLoopExit(scope: string): boolean {
+// `continue <label>` leaves it in the same way, except for its own labels (`ownLabels`): continuing the
+// scanned loop itself stays in it.
+function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   let i = 0;
   // Advance past the outer loop header (`do`, `while (...)`, or `for (...)`) into its body.
   if (scope.startsWith('do') && /\s|\{/.test(scope[2] ?? '')) {
@@ -369,6 +391,10 @@ function hasLoopExit(scope: string): boolean {
           const label = breakLabelAt(scope, i);
           if (label !== null ? !innerLabels.has(label) : innerLoopDepth === 0 && !pendingInnerStmt) return true;
         }
+        if (word === 'continue' && fnDepth === 0) {
+          const label = breakLabelAt(scope, i);
+          if (label !== null && !innerLabels.has(label) && !ownLabels.has(label)) return true;
+        }
       }
       if (word === 'do' && parenStack.length === 0 && outerBodyStarted) {
         pendingInnerStmt = true;
@@ -443,6 +469,19 @@ function hasLoopExit(scope: string): boolean {
         ternaryStack[level]!--;
         lastParenKind = null;
       }
+    }
+    if (ch === '{' && inReturnType && TYPE_LITERAL_PREV_TOKENS.has(prevToken)) {
+      // `function f(): { a: number } { ... }`: this brace opens a type literal, not the function body.
+      i = findMatchingCloseBrace(scope, i) + 1;
+      prevPrevToken = prevToken;
+      prevToken = '}';
+      // The type then goes on (`| null`, `[]`, `>`) or the body `{` follows. A word next means the `:` was
+      // no return type (`case f(): { ... } return;`), so the skipped braces were a plain block.
+      if (/[A-Za-z_$]/.test(/\S/.exec(scope.slice(i))?.[0] ?? '')) {
+        inReturnType = false;
+        lastParenKind = null;
+      }
+      continue;
     }
     if (ch === '{') {
       outerBodyStarted = true;
@@ -527,20 +566,25 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
   return code.length - 1;
 }
 
-function extractLoopScope(code: string, matchStart: number, matchEnd: number): string {
-  // Handle `do { ... } while (true)` where the body precedes `while (...)`. The scope starts at `do`,
-  // so hasLoopExit scans the whole body instead of skipping its first parenthesised group as a header.
+// Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
+function loopStart(code: string, matchStart: number): number {
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;
     while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
     if (prev >= 0 && code[prev] === '}') {
       const openIdx = findMatchingOpenBrace(code, prev);
       const doMatch = openIdx >= 0 ? /\bdo\s*$/.exec(code.slice(0, openIdx)) : null;
-      if (doMatch) {
-        return code.slice(doMatch.index, matchEnd);
-      }
+      if (doMatch) return doMatch.index;
     }
   }
+  return matchStart;
+}
+
+function extractLoopScope(code: string, matchStart: number, matchEnd: number): string {
+  // Handle `do { ... } while (true)` where the body precedes `while (...)`. The scope starts at `do`,
+  // so hasLoopExit scans the whole body instead of skipping its first parenthesised group as a header.
+  const start = loopStart(code, matchStart);
+  if (start !== matchStart) return code.slice(start, matchEnd);
 
   let pos = matchEnd;
   while (pos < code.length && /\s/.test(code[pos]!)) pos++;
@@ -671,7 +715,8 @@ export function preflightJobCode(code: string): PreflightResult {
   for (const m of noCommentsOrStrings.matchAll(INFINITE_LOOP_RE)) {
     const start = m.index!;
     const scope = extractLoopScope(noCommentsOrStrings, start, start + m[0].length);
-    if (!hasLoopExit(scope)) {
+    const ownLabels = ownLabelsBefore(noCommentsOrStrings, loopStart(noCommentsOrStrings, start));
+    if (!hasLoopExit(scope, ownLabels)) {
       errors.push(
         'Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition: ' +
         'no `break`, `return` or `throw` that leaves this loop was found (a `break` inside an inner loop or `switch` ' +

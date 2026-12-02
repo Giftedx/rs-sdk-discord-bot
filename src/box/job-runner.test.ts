@@ -901,6 +901,27 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(warns[0]).toMatch(/restart the bot/i);
   });
 
+  test('the world-writable job TMPDIR fallback is a security degradation, so it is logged at error level once per runner', async () => {
+    const { prepareJobTmpDir } = await import('./job-runner');
+    const root = mkdtempSync(join(tmpdir(), 'tmp-prep-level-'));
+    const passwd = join(root, 'passwd');
+    writeFileSync(passwd, 'rsbox:x:1002:1002::/nonexistent:/usr/sbin/nologin\n');
+    const lines: string[] = [];
+    const warnState = { warned: false };
+    for (const name of ['job-a', 'job-b']) {
+      prepareJobTmpDir(join(root, name), 'rsbox', l => lines.push(l), {
+        platform: 'linux',
+        passwdPath: passwd,
+        chown: () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); },
+        chmod: () => {},
+        warnState,
+      });
+    }
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith('[job-runner] error: ');
+    expect(lines[0]).toContain('world-writable');
+  });
+
   test('B-09: job-runner executes via boxdSocket without sudo and propagates lockout', async () => {
     const { createBoxdServer } = await import('./boxd');
     const root = fakeRootWithHelpers();
@@ -1351,8 +1372,8 @@ describe('job runner hardening (C6, C12, E2)', () => {
       socketPath: sockShared,
       tmpBaseDir: join(root, 'boxd-f006-tmp'),
       allowedRoot: root,
-      // A box user that is neither root nor the test runner, so a real pkill can never target either.
-      boxUid: process.getuid?.() === 1005 ? 1007 : 1005,
+      // A box user that is neither root, the test runner nor any plausible account, so a real pkill can never target one.
+      boxUid: 2_147_483_000,
       boxGid: 1006,
       chown: () => {},
       pkillSleepMs: 2,
@@ -1591,13 +1612,16 @@ describe('job runner hardening (C6, C12, E2)', () => {
     // jobLimitMs clamps the limit to at least 1_000 ms; supervise's own kill backstop waits 15 s more.
     const runPromise = runner.run('return 1;', 1_000, ac.signal);
     try {
-      await Bun.sleep(1_100);
+      // The limit timer starts only after the job TMPDIR and env are ready, so poll instead of sleeping
+      // just past the limit: 5 s is room for a loaded runner and still far below the 16 s backstop.
+      const deadline = Date.now() + 5_000;
+      while (!events.includes('active:false') && Date.now() < deadline) await Bun.sleep(20);
       expect(events).toEqual(['active:true', 'active:false']);
     } finally {
       ac.abort('shutdown');
       await runPromise;
     }
-  });
+  }, 15_000);
 
   test('F-011: boxdSocket mode calls setJobActive(false) immediately on abort and deadline without waiting for boxd kill grace', async () => {
     const { createServer } = await import('node:net');

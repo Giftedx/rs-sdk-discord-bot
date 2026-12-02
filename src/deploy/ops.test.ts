@@ -304,6 +304,9 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'Environment=GAMELINK_GUILD=%i',
     'Environment=GAMELINK_SOCKET=/run/rs-gamelink/%i.sock',
     'Environment=GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token',
+    // As in rs-gamelink.service: exit 2 is a configuration error or a held lock, and a restart
+    // would fail the same way.
+    'RestartPreventExitStatus=2',
     'NoNewPrivileges=yes',
     'CapabilityBoundingSet=',
     'PrivateDevices=yes',
@@ -383,6 +386,10 @@ test('the rs-boxd copy is exactly src/box/boxd.ts and the modules it imports', (
 });
 
 test.skipIf(process.platform === 'win32')('the rs-boxd copy loads outside the checkout and ignores a bunfig.toml preload', () => {
+  // The Bun flags of the unit: the words of ExecStart between the Bun binary and the entry file.
+  const exec = (lines(read('../../deploy/systemd/rs-boxd.service')).find((x) => x.startsWith('ExecStart=')) ?? '').slice('ExecStart='.length).split(/\s+/);
+  const flags = exec.slice(1).filter((a) => a.startsWith('-'));
+  expect(flags).toContain('--config=/dev/null');
   const dir = mkdtempSync(join(tmpdir(), 'rs-boxd-copy-'));
   try {
     for (const rel of boxdFiles()) {
@@ -393,11 +400,24 @@ test.skipIf(process.platform === 'win32')('the rs-boxd copy loads outside the ch
     writeFileSync(join(dir, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
     writeFileSync(join(dir, 'preload.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'preloaded'))}, '1');\n`);
     writeFileSync(join(dir, 'load.ts'), "const m = await import('./src/box/boxd.ts');\nconsole.log(typeof m.createBoxdServer);\n");
-    const r = Bun.spawnSync([process.execPath, '--smol', '--no-env-file', '--config=/dev/null', join(dir, 'load.ts')], { cwd: dir, env: { PATH: process.env.PATH ?? '' } });
-    expect(r.stderr.toString()).toBe('');
-    expect(r.stdout.toString()).toBe('function\n');
-    expect(r.exitCode).toBe(0);
-    expect(existsSync(join(dir, 'preloaded'))).toBe(false);
+    const load = (args: string[]) => {
+      rmSync(join(dir, 'preloaded'), { force: true });
+      const r = Bun.spawnSync([process.execPath, ...args, join(dir, 'load.ts')], { cwd: dir, env: { PATH: process.env.PATH ?? '' } });
+      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), preloaded: existsSync(join(dir, 'preloaded')) };
+    };
+
+    // Positive control: without --config=/dev/null, Bun runs the preload of this bunfig.toml.
+    const control = load(flags.filter((a) => a !== '--config=/dev/null'));
+    expect(control.err).toBe('');
+    expect(control.code).toBe(0);
+    expect(control.preloaded).toBe(true);
+
+    // With the flags of the unit, the copy loads and the preload does not run.
+    const unit = load(flags);
+    expect(unit.err).toBe('');
+    expect(unit.out).toBe('function\n');
+    expect(unit.code).toBe(0);
+    expect(unit.preloaded).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

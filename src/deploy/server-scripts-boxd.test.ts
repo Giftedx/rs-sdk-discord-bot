@@ -3,7 +3,7 @@
 // They run bash with stand-ins for stat, systemd-analyze, curl, unzip, install and sudo, on
 // temporary directories. They are skipped when bash is not found.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,18 +29,24 @@ function run(args: string[], env: Record<string, string>, cwd?: string) {
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
 }
 
-const BOXD_FILES = ['src/box/boxd.ts', 'src/box/cgroup.ts', 'src/box/supervise.ts', 'src/shared/config.ts', 'src/shared/runtime.ts'];
+// The files of the root-owned rs-boxd copy, read from BOXD_FILES of scripts/server-deploy-check.sh,
+// so that the fixtures follow the list that the script checks.
+const BOXD_FILES = (/^BOXD_FILES=\(([^)]*)\)$/m.exec(readFileSync(script('server-deploy-check.sh'), 'utf8').replace(/\r\n/g, '\n'))?.[1] ?? '')
+  .split(/\s+/).filter(Boolean);
 
 // A split-mode server whose installed scripts, units and AppArmor profile match the repository.
 // The stat stand-in prints "root 0 755" unless BAD_STAT_PATH names the path it is asked about.
 function deployCheckFixture(p: (n: string) => string) {
-  for (const d of ['bin', 'repo/scripts', 'repo/deploy/systemd', 'repo/deploy/apparmor', 'repo/src/box', 'repo/src/shared', 'sbin', 'systemd'])
+  for (const d of ['bin', 'repo/scripts', 'repo/deploy/systemd', 'repo/deploy/apparmor', 'sbin', 'systemd'])
     mkdirSync(p(d), { recursive: true });
   writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
   writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
   writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
   writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
-  for (const rel of BOXD_FILES) writeFileSync(p(`repo/${rel}`), `// ${rel}\n`);
+  for (const rel of BOXD_FILES) {
+    mkdirSync(p(`repo/${rel}/..`), { recursive: true });
+    writeFileSync(p(`repo/${rel}`), `// ${rel}\n`);
+  }
   const units: Record<string, string> = {
     'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
     'rs-gamelink.service': '[Unit]\nDescription=gamelink\n',
@@ -85,6 +91,7 @@ function deployCheckFixture(p: (n: string) => string) {
 
 test.skipIf(!bash)('server-deploy-check reports drift of the root-owned rs-boxd copy only when rs-boxd.service is installed', () => {
   withDir(p => {
+    expect(BOXD_FILES).toContain('src/box/boxd.ts');
     const env = deployCheckFixture(p);
 
     // Without rs-boxd.service the copy is optional.
@@ -143,6 +150,59 @@ test.skipIf(!bash)('server-deploy-check reports drift of the root-owned rs-boxd 
   });
 }, 30_000);
 
+test.skipIf(!bash)('server-deploy-check hashes only regular files of the checkout: a FIFO there is drift, not a hang, and a symbolic link is drift, not read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-srv-boxd-'));
+  const p = (n: string) => fwd(join(dir, n));
+  const fifos = ['repo/scripts/server-backup.sh', 'repo/scripts/server-bootstrap.sh', 'repo/src/box/boxd.ts'];
+  // A reader that waits on a FIFO gets end of file once a writer opens and closes it.
+  const release = () => {
+    for (const rel of fifos) {
+      try { closeSync(openSync(p(rel), constants.O_WRONLY | constants.O_NONBLOCK)); } catch { /* no reader waits */ }
+    }
+  };
+  try {
+    const env = deployCheckFixture(p);
+    // rs-boxd.service is installed with a copy that matches, so the sources of the copy are compared too.
+    writeFileSync(p('systemd/rs-boxd.service'), readFileSync(p('repo/deploy/systemd/rs-boxd.service')));
+    writeFileSync(p('systemd/rs-boxd.socket'), readFileSync(p('repo/deploy/systemd/rs-boxd.socket')));
+    for (const rel of BOXD_FILES) {
+      mkdirSync(p(`rs-boxd/${rel}/..`), { recursive: true });
+      writeFileSync(p(`rs-boxd/${rel}`), readFileSync(p(`repo/${rel}`)));
+    }
+    expect(run([script('server-deploy-check.sh')], env()).code).toBe(0);
+
+    // rsbot can write the checkout. FIFOs in place of sources, and symbolic links to the installed
+    // files, whose bytes match.
+    for (const rel of fifos) {
+      rmSync(p(rel));
+      expect(run(['-c', `mkfifo "${p(rel)}"`], {}).code).toBe(0);
+    }
+    const links = { 'repo/scripts/server-firewall.sh': 'sbin/rs-server-firewall', 'repo/deploy/systemd/rs-backup.service': 'systemd/rs-backup.service' };
+    for (const [rel, target] of Object.entries(links)) {
+      rmSync(p(rel));
+      symlinkSync(p(target), p(rel));
+    }
+
+    const proc = Bun.spawn([bash!, script('server-deploy-check.sh')], { env: { ...process.env, ...env() }, stdout: 'pipe', stderr: 'pipe' });
+    let hung = false;
+    const timer = setTimeout(() => { hung = true; setInterval(release, 200).unref(); }, 10_000);
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    const code = await proc.exited;
+    clearTimeout(timer);
+    const out = stdout + stderr;
+
+    expect(hung).toBe(false);
+    expect(code).toBe(1);
+    for (const rel of [...fifos, ...Object.keys(links)]) expect(out).toContain(`${p(rel)} is not a regular non-symlink file`);
+    expect(out).not.toContain('ok     rs-server-firewall');
+    expect(out).not.toContain('ok     unit:rs-backup.service');
+    expect(out).not.toContain('ok     rs-boxd:src/box/boxd.ts');
+  } finally {
+    release();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test.skipIf(!bash)('server-deploy-check never runs a BUN_BIN that it flags as a symbolic link, not root-owned, or writable', () => {
   withDir(p => {
     const env = deployCheckFixture(p);
@@ -195,67 +255,81 @@ const bootstrapHarness = [
   'eval "$TEST_CMD"',
 ].join('\n');
 
+// A server for phase prepare: the stand-ins answer for apt, useradd, git, sudo, curl, unzip,
+// install and stat, the archive holds the verified binary, and the home of rsbot holds an older
+// binary that rsbot can rewrite.
+function bunPrepareFixture(p: (n: string) => string, dir: string) {
+  for (const d of ['bin', 'home/.bun/bin', 'usr-local-bin', 'tmp']) mkdirSync(p(d), { recursive: true });
+  writeFileSync(p('bun-linux-x64.zip'), 'stub-bun-zip');
+  const zipSha = new Bun.CryptoHasher('sha256').update(readFileSync(join(dir, 'bun-linux-x64.zip'))).digest('hex');
+  const verified = '#!/bin/sh\necho 1.4.5\n';
+  // An older binary in the home of rsbot, which rsbot can rewrite.
+  const rsbotOwned = '#!/bin/sh\necho "$0" >>"$TROJAN_LOG"\necho 1.4.5\n';
+  writeFileSync(p('home/.bun/bin/bun'), rsbotOwned);
+  chmodSync(p('home/.bun/bin/bun'), 0o755);
+
+  // chmod stand-in: the real chmod inside the test directory only.
+  const realChmod = Bun.which('chmod') ?? '/bin/chmod';
+  stub(p, 'chmod', `for a; do case "$a" in /*) case "$a" in "$TEST_ROOT"/*) ;; *) echo "chmod outside the test: $*" >>"$LOG"; exit 0 ;; esac ;; esac; done\nexec ${JSON.stringify(realChmod)} "$@"`);
+  stub(p, 'apt-get', 'echo "apt-get $*" >>"$LOG"');
+  stub(p, 'apt-cache', 'echo "  Candidate: 1.0"');
+  stub(p, 'useradd', 'echo "useradd $*" >>"$LOG"');
+  stub(p, 'id', '[ "${1:-}" = -nG ] && { echo rsbot; exit 0; }; echo "uid=1000(rsbot) gid=1000(rsbot) groups=1000(rsbot)"');
+  stub(p, 'git', 'echo "git $*" >>"$LOG"; [ "$1" = init ] && mkdir -p "${@: -1}"; exit 0');
+  stub(p, 'sudo', [
+    'if [ "${1:-}" = -u ]; then shift 2; fi',
+    'if [ "${1:-}" = -H ]; then shift; fi',
+    'exec "$@"',
+  ].join('\n'));
+  stub(p, 'curl', 'echo "curl $*" >>"$LOG"; out=""; while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift 2; continue; fi; shift; done; cp "$ZIP_SRC" "$out"');
+  stub(p, 'unzip', [
+    'dest=""',
+    'while [ $# -gt 0 ]; do if [ "$1" = -d ]; then dest="$2"; shift 2; continue; fi; shift; done',
+    'mkdir -p "$dest/bun-linux-x64"',
+    'printf "%s" "$VERIFIED_BIN" > "$dest/bun-linux-x64/bun"',
+    'chmod 755 "$dest/bun-linux-x64/bun"',
+    'if [ "${ZIP_SYMLINK:-}" = 1 ]; then ln -s /etc/passwd "$dest/bun-linux-x64/badlink"; fi',
+  ].join('\n'));
+  stub(p, 'install', [
+    'dir=0; mode=""; args=()',
+    'while [ $# -gt 0 ]; do',
+    '  case "$1" in',
+    '    -d) dir=1; shift ;;',
+    '    -o|-g) shift 2 ;;',
+    '    -m) mode="$2"; shift 2 ;;',
+    '    *) args+=("$1"); shift ;;',
+    '  esac',
+    'done',
+    'if [ "$dir" -eq 1 ]; then',
+    '  mkdir -p "${args[@]}"',
+    '  [ -n "$mode" ] && chmod "$mode" "${args[@]}"',
+    'else',
+    '  cp "${args[@]}"',
+    '  [ -n "$mode" ] && chmod "$mode" "${args[${#args[@]}-1]}"',
+    'fi',
+    'exit 0',
+  ].join('\n'));
+
+  // stat stand-in: BUN_STAT ("<uid> <gid> <mode> <links>", default "0 0 755 1") for BUN_BIN, the
+  // real stat for the rest.
+  const realStat = Bun.which('stat') ?? '/usr/bin/stat';
+  stub(p, 'stat', `for a; do last="$a"; done; if [ "$last" = "$TEST_BUN_BIN" ]; then echo "\${BUN_STAT-0 0 755 1}"; exit 0; fi\nexec ${JSON.stringify(realStat)} "$@"`);
+
+  const env = (extra: Record<string, string> = {}) => ({
+    PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+    HOME: p('home'), TMPDIR: p('tmp'), TEST_ROOT: fwd(dir), LOG: p('log'), TROJAN_LOG: p('trojan.log'),
+    BOOTSTRAP: script('server-bootstrap.sh'), LIB_SH: p('bootstrap-lib.sh'),
+    TEST_ZIP_SHA: zipSha, TEST_BUN_BIN: p('usr-local-bin/bun'), ZIP_SRC: p('bun-linux-x64.zip'), VERIFIED_BIN: verified,
+    TEST_CMD: 'prepare',
+    ...extra,
+  });
+
+  return { env, verified, rsbotOwned };
+}
+
 test.skipIf(!bash)('server-bootstrap prepare installs the root-owned Bun from the verified archive, never from the home of rsbot', () => {
   withDir((p, dir) => {
-    for (const d of ['bin', 'home/.bun/bin', 'usr-local-bin', 'tmp']) mkdirSync(p(d), { recursive: true });
-    writeFileSync(p('bun-linux-x64.zip'), 'stub-bun-zip');
-    const zipSha = new Bun.CryptoHasher('sha256').update(readFileSync(join(dir, 'bun-linux-x64.zip'))).digest('hex');
-    const verified = '#!/bin/sh\necho 1.4.5\n';
-    // An older binary in the home of rsbot, which rsbot can rewrite.
-    const rsbotOwned = '#!/bin/sh\necho "$0" >>"$TROJAN_LOG"\necho 1.4.5\n';
-    writeFileSync(p('home/.bun/bin/bun'), rsbotOwned);
-    chmodSync(p('home/.bun/bin/bun'), 0o755);
-
-    // chmod stand-in: the real chmod inside the test directory only.
-    const realChmod = Bun.which('chmod') ?? '/bin/chmod';
-    stub(p, 'chmod', `for a; do case "$a" in /*) case "$a" in "$TEST_ROOT"/*) ;; *) echo "chmod outside the test: $*" >>"$LOG"; exit 0 ;; esac ;; esac; done\nexec ${JSON.stringify(realChmod)} "$@"`);
-    stub(p, 'apt-get', 'echo "apt-get $*" >>"$LOG"');
-    stub(p, 'apt-cache', 'echo "  Candidate: 1.0"');
-    stub(p, 'useradd', 'echo "useradd $*" >>"$LOG"');
-    stub(p, 'id', '[ "${1:-}" = -nG ] && { echo rsbot; exit 0; }; echo "uid=1000(rsbot) gid=1000(rsbot) groups=1000(rsbot)"');
-    stub(p, 'git', 'echo "git $*" >>"$LOG"; [ "$1" = init ] && mkdir -p "${@: -1}"; exit 0');
-    stub(p, 'sudo', [
-      'if [ "${1:-}" = -u ]; then shift 2; fi',
-      'if [ "${1:-}" = -H ]; then shift; fi',
-      'exec "$@"',
-    ].join('\n'));
-    stub(p, 'curl', 'echo "curl $*" >>"$LOG"; out=""; while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift 2; continue; fi; shift; done; cp "$ZIP_SRC" "$out"');
-    stub(p, 'unzip', [
-      'dest=""',
-      'while [ $# -gt 0 ]; do if [ "$1" = -d ]; then dest="$2"; shift 2; continue; fi; shift; done',
-      'mkdir -p "$dest/bun-linux-x64"',
-      'printf "%s" "$VERIFIED_BIN" > "$dest/bun-linux-x64/bun"',
-      'chmod 755 "$dest/bun-linux-x64/bun"',
-      'if [ "${ZIP_SYMLINK:-}" = 1 ]; then ln -s /etc/passwd "$dest/bun-linux-x64/badlink"; fi',
-    ].join('\n'));
-    stub(p, 'install', [
-      'dir=0; mode=""; args=()',
-      'while [ $# -gt 0 ]; do',
-      '  case "$1" in',
-      '    -d) dir=1; shift ;;',
-      '    -o|-g) shift 2 ;;',
-      '    -m) mode="$2"; shift 2 ;;',
-      '    *) args+=("$1"); shift ;;',
-      '  esac',
-      'done',
-      'if [ "$dir" -eq 1 ]; then',
-      '  mkdir -p "${args[@]}"',
-      '  [ -n "$mode" ] && chmod "$mode" "${args[@]}"',
-      'else',
-      '  cp "${args[@]}"',
-      '  [ -n "$mode" ] && chmod "$mode" "${args[${#args[@]}-1]}"',
-      'fi',
-      'exit 0',
-    ].join('\n'));
-
-    const env = (extra: Record<string, string> = {}) => ({
-      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
-      HOME: p('home'), TMPDIR: p('tmp'), TEST_ROOT: fwd(dir), LOG: p('log'), TROJAN_LOG: p('trojan.log'),
-      BOOTSTRAP: script('server-bootstrap.sh'), LIB_SH: p('bootstrap-lib.sh'),
-      TEST_ZIP_SHA: zipSha, TEST_BUN_BIN: p('usr-local-bin/bun'), ZIP_SRC: p('bun-linux-x64.zip'), VERIFIED_BIN: verified,
-      TEST_CMD: 'prepare',
-      ...extra,
-    });
+    const { env, verified, rsbotOwned } = bunPrepareFixture(p, dir);
 
     const first = run(['-c', bootstrapHarness], env());
     expect(first.out).toContain('prepare done');
@@ -292,5 +366,27 @@ test.skipIf(!bash)('server-bootstrap prepare installs the root-owned Bun from th
     // harness changed no mode outside the test directory.
     expect(existsSync(p('trojan.log'))).toBe(false);
     expect(readFileSync(p('log'), 'utf8')).not.toContain('chmod outside the test');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-bootstrap prepare reinstalls a BUN_BIN with the verified bytes unless it is root:root mode 755 with one link', () => {
+  withDir((p, dir) => {
+    const { env, verified } = bunPrepareFixture(p, dir);
+    const installed = `installed ${p('usr-local-bin/bun')}`;
+    expect(run(['-c', bootstrapHarness], env()).out).toContain(installed);
+
+    // Same bytes, root:root, mode 755, one link: nothing to do.
+    const current = run(['-c', bootstrapHarness], env());
+    expect(current.code).toBe(0);
+    expect(current.out).not.toContain(installed);
+
+    // Same bytes, but another owner or group, a mode that others can write, a setuid bit, or a
+    // second hard link: phase prepare replaces the file with a new root-owned one.
+    for (const stat of ['1000 0 755 1', '0 1000 755 1', '0 0 775 1', '0 0 4755 1', '0 0 755 2', '']) {
+      const r = run(['-c', bootstrapHarness], env({ BUN_STAT: stat }));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(installed);
+      expect(readFileSync(p('usr-local-bin/bun'), 'utf8')).toBe(verified);
+    }
   });
 }, 30_000);

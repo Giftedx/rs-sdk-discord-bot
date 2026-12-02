@@ -10,16 +10,14 @@ import {
   DEFAULT_GAMELINK_SOCKET, parseGuildsFile,
   type GamelinkClientConfig, type GuildConfig,
 } from '../shared/game-config';
+import { readJobLimits, type JobLimitSettings } from '../shared/job-limits';
 import { errText } from '../shared/runtime';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export interface JobLimitConfig {
-  memoryBytes: number;
-  pids: number;
-  cpuPercent: number;
-}
+// JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, with the defaults and ranges rs-boxd uses too.
+export type JobLimitConfig = JobLimitSettings;
 
 export interface BotConfig {
   // The game settings of the first guild. Kept for callers that serve one guild.
@@ -198,11 +196,7 @@ export function loadBotConfig(
     userCooldownMs: num(env, 'USER_COOLDOWN_S', 30, 0, 3_600) * 1000,
     boxUser,
     boxBunPath: absPath('BOX_BUN_PATH', env.BOX_BUN_PATH || '/usr/local/bin/bun'),
-    jobLimits: {
-      memoryBytes: int(env, 'JOB_MEMORY_MB', 1024, 64, 65_536) * 1024 * 1024,
-      pids: int(env, 'JOB_PIDS', 256, 16, 32_768),
-      cpuPercent: int(env, 'JOB_CPU_PERCENT', 100, 5, 6_400),
-    },
+    jobLimits: readJobLimits(env),
     postsPerHour: int(env, 'DISCORD_POSTS_PER_HOUR', 4, 0, 60),
     milestoneLevels: parseLevels(env.MILESTONE_LEVELS),
     recapHourUtc: recapRaw === undefined || recapRaw.trim() === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),

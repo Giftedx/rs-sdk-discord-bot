@@ -20,7 +20,8 @@
 #                                     Remove the egress rules: of the box users, of the game user,
 #                                     or (no word) both. With --ufw, also disable ufw.
 #
-# PORTS: one port, a range or a list, such as 7790, 7790-7795 or 7790,7792. Default 7790.
+# PORTS: one port, a range or a list, such as 7790, 7790-7795 or 7790,7792. Default 7790. A port
+# with a leading zero (such as 07790) is refused, because iptables would read it as octal.
 # A bot with GUILDS_FILE uses PROXY_PORT + 0, 1, 2 and so on: give the whole range.
 # Egress rules: each box user (BOX_USERS, a list split by spaces or commas; default BOX_USER
 # or rsbox) can open a connection only to 127.0.0.1 on PORTS (the proxies), over TCP. The
@@ -30,7 +31,8 @@
 # "rsbox-a:7790,rsbox-b:7791") gives each box user only the proxy port of its own guild (guild n
 # of GUILDS_FILE uses PROXY_PORT + n). Each port must be in PORTS, and each box user of BOX_USERS
 # needs an entry; map users that BOX_USERS does not name are added. Without BOX_PORT_MAP, every
-# box user may reach every port in PORTS, and the script says that the isolation is off.
+# box user may reach every port in PORTS, and the script says that the isolation is off when
+# more than one box user or port is set.
 #
 # The rules are in their own chains (RSBOX-EGRESS and RSBOX-EGRESS6), with one jump from
 # OUTPUT. ufw does not flush these chains. Each run rebuilds the chains, so a second run makes
@@ -50,6 +52,10 @@
 # If the game host does not resolve and no populated game chain is there, the rules allow DNS
 # only (fail closed), and the script exits 1.
 set -euo pipefail
+# No pathname expansion: the lists from the environment (BOX_USERS, BOX_PORT_MAP, SSH_PORT and the
+# like) are split on spaces, and a * in them must stay a * rather than become file names of the
+# working directory. etc_env_files turns it on for its one pattern only.
+set -f
 
 BOX_USERS="$(echo "${BOX_USERS:-${BOX_USER:-rsbox}}" | tr "," " ")"
 BOX_PORT_MAP="$(echo "${BOX_PORT_MAP:-}" | tr "," " ")"
@@ -72,20 +78,28 @@ say() { echo "server-firewall: $*"; }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "run this script as root"; }
 
+# One port: a decimal number from 1 to 65535 without a leading zero. iptables reads a number with
+# a leading zero as octal (0100 is port 64, and 07790 is no number), so such a port would open
+# another port than the one written, or fail the rules.
+check_port() {
+  local p="$1"
+  if [[ "$p" =~ ^0[0-9]+$ ]]; then die "port must have no leading zero (iptables reads 0100 as octal, port 64), not '$p'"; fi
+  if ! [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$p" -gt 65535 ]; then die "port must be from 1 to 65535, not '$p'"; fi
+}
+
 check_ports() {
-  local spec="$1" part p start end slots=0
+  local spec="$1" part start end slots=0
   [[ "$spec" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || die "ports must be like 7790, 7790-7795 or 7790,7792, not '$spec'"
   for part in ${spec//,/ }; do
     if [[ "$part" == *-* ]]; then
       start="${part%-*}"
       end="${part#*-}"
-      if ! { [ "$start" -ge 1 ] && [ "$start" -le 65535 ]; }; then die "port must be from 1 to 65535, not '$start'"; fi
-      if ! { [ "$end" -ge 1 ] && [ "$end" -le 65535 ]; }; then die "port must be from 1 to 65535, not '$end'"; fi
+      check_port "$start"
+      check_port "$end"
       [ "$start" -le "$end" ] || die "port range start must be <= end, not '$part'"
       slots=$((slots + 2))
     else
-      p="$part"
-      if ! { [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; }; then die "port must be from 1 to 65535, not '$p'"; fi
+      check_port "$part"
       slots=$((slots + 1))
     fi
   done
@@ -205,13 +219,26 @@ check_box_port_map() {
     [[ "$entry" =~ ^([a-z_][a-z0-9_-]{0,31}):([0-9]{1,5})$ ]] || die "BOX_PORT_MAP entries must be like rsbox-a:7790, not '$entry'"
     u="${BASH_REMATCH[1]}"
     p="${BASH_REMATCH[2]}"
-    if [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then die "port must be from 1 to 65535, not '$p'"; fi
+    check_port "$p"
     port_in_spec "$p" "$ports" || die "BOX_PORT_MAP: port $p of $u is not in PORTS ($ports)"
     case " $BOX_USERS " in *" $u "*) ;; *) BOX_USERS="$BOX_USERS $u" ;; esac
   done
   for u in $BOX_USERS; do
     case " $BOX_PORT_MAP" in *" $u:"*) ;; *) die "box user $u has no port in BOX_PORT_MAP" ;; esac
   done
+}
+
+# True if BOX_USERS names more than one user.
+many_box_users() {
+  local -a box_list
+  read -ra box_list <<<"$BOX_USERS"
+  [ "${#box_list[@]}" -gt 1 ]
+}
+
+# $1 = PORTS (checked by check_ports). True if PORTS is a list or a range of more than one port.
+many_ports() {
+  [[ "$1" == *,* ]] && return 0
+  [[ "$1" == *-* ]] && [ "${1%-*}" -ne "${1#*-}" ]
 }
 
 box_rules4() {
@@ -238,13 +265,20 @@ box_rules6() {
   echo "COMMIT"
 }
 
-apply_egress() {
-  local ports="$1" u cmd entry
+# Checks what apply_egress needs: the iptables tools, BOX_PORT_MAP (whose users it adds to
+# BOX_USERS) and BOX_USERS. apply runs it before it changes ufw, so a bad list changes nothing.
+check_egress() {
+  local ports="$1" cmd
   for cmd in iptables ip6tables iptables-restore ip6tables-restore; do
     command -v "$cmd" >/dev/null || die "$cmd is not installed"
   done
   check_box_port_map "$ports"
   check_users
+}
+
+apply_egress() {
+  local ports="$1" u entry
+  check_egress "$ports"
 
   box_rules4 "$ports" | iptables-restore -w --noflush
   for u in $BOX_USERS; do
@@ -256,7 +290,10 @@ apply_egress() {
     done
   else
     say "iptables: $BOX_USERS may reach only 127.0.0.1 ports $ports/tcp; all else is rejected"
-    say "note: BOX_PORT_MAP is not set, so cross-guild isolation is off: each box user may reach every port in $ports"
+    # One box user and one port is one guild: nothing to isolate, so no note on every reload.
+    if many_box_users || many_ports "$ports"; then
+      say "note: BOX_PORT_MAP is not set, so cross-guild isolation is off: each box user may reach every port in $ports"
+    fi
   fi
 
   box_rules6 | ip6tables-restore -w --noflush
@@ -338,18 +375,34 @@ normalize_host() {
   printf '%s' "$h"
 }
 
+# Sets ETC_ENV_FILES to the per-guild files GAMELINK_ETC/*.env: regular files only, no symbolic
+# links and no .example. The script runs with set -f, so this turns pathname expansion on for this
+# one pattern.
+ETC_ENV_FILES=()
+etc_env_files() {
+  local f
+  local -a found=()
+  ETC_ENV_FILES=()
+  [ -d "$GAMELINK_ETC" ] || return 0
+  set +f
+  found=("$GAMELINK_ETC"/*.env)
+  set -f
+  for f in "${found[@]}"; do
+    if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
+    case "$f" in *.example) continue ;; esac
+    ETC_ENV_FILES+=("$f")
+  done
+}
+
 # Collect unique configured game hosts from RS_SERVER_HOST, GAMELINK_ENV, GAMELINK_ACCOUNT_ENV,
 # and per-guild GAMELINK_ETC/*.env files (skipping .example and non-regular/symlink entries).
 game_host() {
   local host f h seen=" "
   host="$(normalize_host "${RS_SERVER_HOST:-}")"
   local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV") hosts=()
-  if [ -z "$host" ] && [ -d "$GAMELINK_ETC" ]; then
-    for f in "$GAMELINK_ETC"/*.env; do
-      if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
-      case "$f" in *.example) continue ;; esac
-      files+=("$f")
-    done
+  if [ -z "$host" ]; then
+    etc_env_files
+    files+=("${ETC_ENV_FILES[@]}")
   fi
   if [ -n "$host" ]; then
     hosts+=("$host")
@@ -377,6 +430,10 @@ extract_url_port() {
     *) return 0 ;;
   esac
   [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+  # The bot reads the port of a URL in decimal (new URL('wss://h:08443').port is '8443'), and
+  # iptables would read a leading zero as octal: drop the zeros. Port 0 gets no rule.
+  port="${port#"${port%%[!0]*}"}"
+  [ -n "$port" ] || return 0
   printf '%s' "$port"
 }
 
@@ -385,13 +442,8 @@ extract_url_port() {
 game_ports() {
   local ports="$GAME_PORTS" name f port
   local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV")
-  if [ -d "$GAMELINK_ETC" ]; then
-    for f in "$GAMELINK_ETC"/*.env; do
-      if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
-      case "$f" in *.example) continue ;; esac
-      files+=("$f")
-    done
-  fi
+  etc_env_files
+  files+=("${ETC_ENV_FILES[@]}")
   for name in RS_GATEWAY_URL RS_BOT_PAGE_URL; do
     port="$(extract_url_port "${!name:-}")"
     if [ -n "$port" ]; then
@@ -483,8 +535,11 @@ write_game_rules() {
 
 # $1 = egress or refresh, $2 = seconds to wait for DNS when no populated game chain is there.
 apply_game_egress() {
-  local how="$1" wait="${2:-0}" hosts ips4 ips6 dns4 dns6 tries
+  local how="$1" wait="${2:-0}" hosts ips4 ips6 dns4 dns6 tries nap
   local ipt
+  # The wait below ends by the clock: SECONDS counts from here (bash takes SECONDS from the
+  # environment, so set it).
+  SECONDS=0
   for ipt in iptables ip6tables iptables-restore ip6tables-restore getent; do
     command -v "$ipt" >/dev/null || die "$ipt is not installed"
   done
@@ -509,15 +564,26 @@ apply_game_egress() {
     say "warning: $hosts does not resolve; $GAME_USER gets DNS only (fail closed)"
     if [ "$wait" -gt 0 ]; then
       # At boot DNS can answer later than network-online.target. Units ordered after this one
-      # (gamelink) wait for it, and the game user meanwhile reaches DNS only.
+      # (gamelink) wait for it, and the game user meanwhile reaches DNS only. The wait ends
+      # $wait seconds after the start by the clock, so slow lookups cannot stretch it: the start
+      # takes at most the wait plus one round of lookups, which TimeoutStartSec of
+      # rsgame-egress.service leaves time for. The count of tries also ends it, in case the clock
+      # is set back during the wait.
       write_game_rules
       tries=$(( (wait + GAME_DNS_RETRY_SEC - 1) / GAME_DNS_RETRY_SEC ))
       say "waiting up to ${wait} s for $hosts to resolve"
-      while [ -z "${ips4// /}${ips6// /}" ] && [ "$tries" -gt 0 ]; do
-        sleep "$GAME_DNS_RETRY_SEC"
+      while [ -z "${ips4// /}${ips6// /}" ] && [ "$tries" -gt 0 ] && [ "$SECONDS" -lt "$wait" ]; do
+        nap=$(( wait - SECONDS ))
+        if [ "$nap" -gt "$GAME_DNS_RETRY_SEC" ]; then nap="$GAME_DNS_RETRY_SEC"; fi
+        if [ "$nap" -lt 1 ]; then break; fi
+        sleep "$nap"
         tries=$((tries - 1))
         resolve_game_hosts "$hosts"
       done
+      # The resolvers can change while the network comes up (DHCP writes resolv.conf late), so the
+      # rules below allow those of this moment.
+      dns4="$(resolvers 4 | tr '\n' ' ')"
+      dns6="$(resolvers 6 | tr '\n' ' ')"
     fi
   fi
   write_game_rules
@@ -556,6 +622,7 @@ case "$mode" in
   apply)
     need_root
     port="${2:-$DEFAULT_PORT}"; check_ports "$port"
+    check_egress "$port"
     apply_ufw
     apply_egress "$port"
     if [ ! -e /etc/systemd/system/rsbox-egress.service ]; then

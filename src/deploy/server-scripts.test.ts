@@ -823,6 +823,10 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
   });
 }, 30_000);
 
+// The files of the root-owned rs-boxd copy, read from BOXD_FILES of scripts/server-deploy-check.sh.
+const boxdFiles = () => (/^BOXD_FILES=\(([^)]*)\)$/m.exec(readFileSync(script('server-deploy-check.sh'), 'utf8').replace(/\r\n/g, '\n'))?.[1] ?? '')
+  .split(/\s+/).filter(Boolean);
+
 test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-ins, symlinks, and unit/apparmor ownership and modes', () => {
   withDir((p, dir) => {
     mkdirSync(p('bin'));
@@ -891,7 +895,9 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     writeFileSync(p('systemd/rs-discord-bot.service.d/boxd.conf'), '[Service]\nNoNewPrivileges=yes\n');
     writeFileSync(p('systemd/ufw.service.d/rs-egress.conf'), '[Service]\nExecStartPost=-/usr/bin/systemctl reload\n');
     // rs-boxd.service runs the root-owned copy of src/box/boxd.ts and its imports in BOXD_LIB_DIR.
-    for (const rel of ['src/box/boxd.ts', 'src/box/cgroup.ts', 'src/box/supervise.ts', 'src/shared/config.ts', 'src/shared/runtime.ts']) {
+    const files = boxdFiles();
+    expect(files).toContain('src/box/boxd.ts');
+    for (const rel of files) {
       mkdirSync(p(`repo/${rel}/..`), { recursive: true });
       mkdirSync(p(`rs-boxd/${rel}/..`), { recursive: true });
       writeFileSync(p(`repo/${rel}`), `// ${rel}\n`);
@@ -1413,9 +1419,11 @@ test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_
       TEST_AA: p('apparmor'),
       TEST_ZIP_SHA: zipSha,
       ZIP_SRC: p('fake-chrome.zip'),
+      // The gamelink.env of split mode: absent here, so the host's /etc/rs-gamelink is never read.
+      GAMELINK_ENV: p('no-gamelink.env'),
     };
 
-    // chrome_group defaults to rsbot when /etc/rs-gamelink/gamelink.env is absent, and honours CHROME_GROUP.
+    // chrome_group defaults to rsbot when GAMELINK_ENV (/etc/rs-gamelink/gamelink.env) is absent, and honours CHROME_GROUP.
     const grpDefault = run(['-c', harness], { ...baseEnv, CHROME_GROUP: '', TEST_CMD: 'chrome_group' });
     expect(grpDefault.code).toBe(0);
     expect(grpDefault.out).toBe('rsbot');
@@ -1429,6 +1437,13 @@ test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_
     expect(ok.out).toContain('chrome done');
     expect(readFileSync(p('app/server.env'), 'utf8')).toContain(`RS_CHROME_PATH=${p('chrome')}/`);
     expect(existsSync(p('apparmor/rsbot-chrome-for-testing'))).toBe(true);
+
+    // Without CHROME_GROUP, chrome_group and install_chrome look at GAMELINK_ENV only: the trace
+    // names the temporary path and no path of the host's /etc/rs-gamelink.
+    const traced = run(['-x', '-c', harness], { ...baseEnv, CHROME_GROUP: '', TEST_CMD: 'install_chrome' });
+    expect(traced.code).toBe(0);
+    expect(traced.out).toContain(`'[' -e ${p('no-gamelink.env')} ']'`);
+    expect(traced.out).not.toContain('/etc/rs-gamelink');
 
     // check_protected rejects writable parent path and symlinks inside CHROME_ROOT.
     const writable = run(['-c', harness], {
@@ -1452,6 +1467,23 @@ test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_
     const zipSym = run(['-c', harness], { ...baseEnv, CHROME_GROUP: 'rsbot', ZIP_SYMLINK: '1', TEST_CMD: 'install_chrome' });
     expect(zipSym.code).toBe(1);
     expect(zipSym.out).toContain('the archive holds a symbolic link');
+
+    // Split mode: GAMELINK_ENV exists, so the Chrome group is rsgame, and install_chrome rewrites
+    // RS_CHROME_PATH in that file only, keeping its other lines and leaving no temporary file.
+    mkdirSync(p('etc-gamelink'));
+    writeFileSync(p('etc-gamelink/gamelink.env'), 'RS_SERVER_HOST=game.example.org\nexport RS_CHROME_PATH=/old/chrome\nRS_CHROME_PATH=/older/chrome\n');
+    const split = { ...baseEnv, CHROME_GROUP: '', GAMELINK_ENV: p('etc-gamelink/gamelink.env') };
+    const grpSplit = run(['-c', harness], { ...split, TEST_CMD: 'chrome_group' });
+    expect(grpSplit.code).toBe(0);
+    expect(grpSplit.out).toBe('rsgame');
+    const splitInstall = run(['-c', harness], { ...split, TEST_CMD: 'install_chrome' });
+    expect(splitInstall.code).toBe(0);
+    expect(splitInstall.out).toContain(`updated RS_CHROME_PATH in ${p('etc-gamelink/gamelink.env')}`);
+    const chromeBin = readFileSync(p('app/server.env'), 'utf8').trim().slice('RS_CHROME_PATH='.length);
+    expect(chromeBin.startsWith(`${p('chrome')}/`)).toBe(true);
+    expect(readFileSync(p('etc-gamelink/gamelink.env'), 'utf8')).toBe(`RS_SERVER_HOST=game.example.org\nRS_CHROME_PATH=${chromeBin}\n`);
+    expect((lstatSync(p('etc-gamelink/gamelink.env')).mode & 0o777).toString(8)).toBe('640');
+    expect(run(['-c', `ls -A "${p('etc-gamelink')}"`], {}).out).toBe('gamelink.env\n');
   });
 }, 30_000);
 
@@ -1654,6 +1686,44 @@ test.skipIf(!bash)('at a boot with DNS down, rsgame-egress keeps the game user t
     const reload = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GETENT_OUT: '', GETENT_COUNT: p('getent.count') }));
     expect(reload.code).toBe(1);
     expect(readFileSync(p('log'), 'utf8')).not.toContain('sleep');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('at a boot with slow DNS the wait for the game host ends by the clock, and a resolver that comes up during the wait gets DNS rules', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'sleep', 'echo "sleep $*" >>"$LOG"');
+    // The start of rsgame-egress.service: the wait plus one more round of lookups fits in TimeoutStartSec.
+    const unit = unitFile('rsgame-egress.service');
+    const exec = unitValue(unit, 'ExecStart').split(' ');
+    const wait = Number(exec[exec.indexOf('--wait') + 1]);
+    expect(Number(/^(\d+)min$/.exec(unitValue(unit, 'TimeoutStartSec'))?.[1]) * 60).toBeGreaterThanOrEqual(wait + 120);
+
+    // Each lookup takes a second of wall time and gets no answer. Two lookups (IPv4 and IPv6) already
+    // take the whole wait of 2 s, so the start does not make the 2 tries that GAME_DNS_RETRY_SEC=1 allows.
+    const realSleep = Bun.which('sleep') ?? '/bin/sleep';
+    stub(p, 'getent', `${JSON.stringify(realSleep)} 1`);
+    const slow = run([script('server-firewall.sh'), 'game-egress-refresh', '--wait', '2'], fwEnv(p, { GAME_DNS_RETRY_SEC: '1' }));
+    expect(slow.code).toBe(1);
+    expect(slow.out).toContain('does not resolve; rsgame gets DNS only (fail closed)');
+    expect((readFileSync(p('log'), 'utf8').match(/^sleep /gm) ?? []).length).toBeLessThan(2);
+
+    // The network comes up during the wait: DHCP writes a new resolver, then the game host resolves.
+    // The game rules that follow the wait allow DNS to the resolvers of that moment.
+    writeFileSync(p('log'), '');
+    stub(p, 'getent', [
+      'n=$(( $(cat "$GETENT_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$GETENT_COUNT"',
+      '[ "$n" -le 2 ] && exit 0',
+      'printf "nameserver 10.0.0.9\\n" >"$RESOLV_CONF"',
+      'printf "%s" "$GETENT_OUT"',
+    ].join('\n'));
+    const late = run([script('server-firewall.sh'), 'game-egress-refresh', '--wait', '600'], fwEnv(p, { GETENT_COUNT: p('getent.count') }));
+    expect(late.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    const rules = log.slice(log.lastIndexOf('== iptables-restore'));
+    expect(rules).toContain('-A RSGAME-EGRESS -d 10.0.0.9/32 -p udp --dport 53 -j ACCEPT');
+    expect(rules).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443 -j ACCEPT');
+    expect(rules).not.toContain('127.0.0.53');
   });
 }, 30_000);
 
@@ -1888,5 +1958,108 @@ test.skipIf(!bash)('egress refuses a port too large for the shell to compare and
       expect(r.out).toContain(`port must be from 1 to 65535, not '${huge}'`);
       expect(readFileSync(p('log'), 'utf8')).not.toContain('iptables-restore');
     }
+  });
+}, 30_000);
+
+test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptables reads as octal, is refused before any rule changes', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const fw = (args: string[], extra: Record<string, string>) => {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), ...args], fwEnv(p, extra));
+      return { ...r, log: readFileSync(p('log'), 'utf8') };
+    };
+
+    // iptables reads 0100 as port 64 and refuses 07791; the script refuses both and writes no rule.
+    for (const [args, extra, bad] of [
+      [['egress', '0100'], { BOX_USERS: 'rsbox' }, '0100'],
+      [['egress', '7790-07791'], { BOX_USERS: 'rsbox' }, '07791'],
+      [['egress', '7790,0100'], { BOX_USERS: 'rsbox' }, '0100'],
+      [['egress', '7790-7791'], { BOX_USERS: 'rsbox-a', BOX_PORT_MAP: 'rsbox-a:07790' }, '07790'],
+      [['game-egress'], { GAME_PORTS: '0443,7443' }, '0443'],
+    ] as const) {
+      const r = fw([...args], extra);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`port must have no leading zero (iptables reads 0100 as octal, port 64), not '${bad}'`);
+      expect(r.log).not.toContain('iptables-restore');
+    }
+
+    // The bot reads the port of a URL as a decimal number (new URL('wss://h:08443').port is '8443'),
+    // so the game rules allow port 8443 for RS_GATEWAY_URL=wss://game.example.org:08443/ws.
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=game.example.org\nRS_GATEWAY_URL=wss://game.example.org:08443/ws\nRS_BOT_PAGE_URL=https://game.example.org:0443/bot\n');
+    const url = fw(['game-egress'], {});
+    expect(url.code).toBe(0);
+    expect(url.log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443 -j ACCEPT\n');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('without BOX_PORT_MAP the cross-guild isolation note appears only when more than one Box user or Proxy port is set', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const note = 'cross-guild isolation is off';
+    const egress = (ports: string, users: string) => run([script('server-firewall.sh'), 'egress', ports], fwEnv(p, { BOX_USERS: users, BOX_PORT_MAP: '' }));
+
+    // One Box user and one Proxy port (one Guild): there is nothing to isolate, so no note on each reload.
+    for (const ports of ['7790', '7790-7790']) {
+      const one = egress(ports, 'rsbox');
+      expect(one.code).toBe(0);
+      expect(one.out).toContain('rsbox may reach only 127.0.0.1 ports');
+      expect(one.out).not.toContain(note);
+    }
+    // More than one Box user, or more than one Proxy port: the note says that each may reach every port.
+    for (const [ports, users] of [['7790-7791', 'rsbox'], ['7790,7792', 'rsbox'], ['7790', 'rsbox-a rsbox-b']] as const) {
+      const many = egress(ports, users);
+      expect(many.code).toBe(0);
+      expect(many.out).toContain(note);
+    }
+  });
+}, 30_000);
+
+test.skipIf(!bash)('firewall lists from the environment are split on spaces and commas only, and apply refuses a bad Box user list before ufw changes', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'ufw', 'echo "ufw $*" >>"$LOG"');
+    stub(p, 'ss', 'printf "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\\n"');
+    // File names that a * in a list would turn into, in the working directory of the script.
+    for (const name of ['users/rsbox', 'map/rsbox:7790', 'ports/22']) {
+      mkdirSync(p(`cwd/${name}/..`), { recursive: true });
+      writeFileSync(p(`cwd/${name}`), '');
+    }
+    const fw = (args: string[], cwd: string, extra: Record<string, string>) => {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), ...args], fwEnv(p, { SSH_PORT: '22', BOX_PORT_MAP: '', ...extra }), p(`cwd/${cwd}`));
+      return { ...r, log: readFileSync(p('log'), 'utf8') };
+    };
+
+    // A * stays a *: it names no Box user, no map entry and no SSH port, and no rule changes.
+    for (const [args, cwd, extra, msg] of [
+      [['egress', '7790'], 'users', { BOX_USERS: '*' }, "not a user name: '*'"],
+      [['egress', '7790'], 'map', { BOX_USERS: 'rsbox', BOX_PORT_MAP: 'rsbox:779*' }, "BOX_PORT_MAP entries must be like rsbox-a:7790, not 'rsbox:779*'"],
+      [['apply', '7790'], 'ports', { BOX_USERS: 'rsbox', SSH_PORT: '*' }, "not '*'"],
+    ] as const) {
+      const r = fw([...args], cwd, extra);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(msg);
+      expect(r.log).not.toContain('iptables-restore');
+      expect(r.log).not.toContain('ufw ');
+    }
+
+    // apply checks BOX_USERS and BOX_PORT_MAP before it touches ufw.
+    for (const [extra, msg] of [
+      [{ BOX_USERS: 'rsbox-a rsbox-c', BOX_PORT_MAP: 'rsbox-a:7790' }, 'box user rsbox-c has no port in BOX_PORT_MAP'],
+      [{ BOX_USERS: 'rsbox,BAD!' }, "not a user name: 'BAD!'"],
+    ] as const) {
+      const r = fw(['apply', '7790'], 'ports', extra);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(msg);
+      expect(r.log).not.toContain('ufw ');
+      expect(r.log).not.toContain('iptables-restore');
+    }
+
+    // A good list still applies ufw first, then the egress rules.
+    const ok = fw(['apply', '7790'], 'ports', { BOX_USERS: 'rsbox' });
+    expect(ok.code).toBe(0);
+    expect(ok.log).toContain('ufw allow 22/tcp\n');
+    expect(ok.log.indexOf('ufw --force enable')).toBeLessThan(ok.log.indexOf('== iptables-restore'));
   });
 }, 30_000);

@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { boxdLimitsFromEnv, buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolveListenFd, resolvePasswdIds, runBoxdJob } from './boxd';
 import type { JobCgroup, JobLimits } from './cgroup';
 
-// A box user that is neither root nor the test runner, so a real pkill/pgrep can never target either.
-const FAKE_BOX_UID = process.getuid?.() === 1005 ? 1007 : 1005;
+// A box user that is neither root, the test runner nor any plausible account, so a real pkill/pgrep can
+// never target a real user (createBoxdServer itself refuses uid 0 and the caller's uid).
+const FAKE_BOX_UID = 2_147_483_000;
 const FAKE_BOX_GID = 1006;
 
 const dirs: string[] = [];
@@ -417,6 +418,10 @@ describe('rs-boxd', () => {
     if (ownUid !== undefined) {
       expect(() => createBoxdServer({ ...base, boxUid: ownUid, boxGid: FAKE_BOX_GID, spawnSync: recordingSpawnSync })).toThrow(/box UID/);
     }
+    // The fixtures' fake box user is no plausible account (login, system and dynamic users stay at or below
+    // 65535), so a fixture that forgets its spawnSync fake cannot signal a real user's processes.
+    expect(FAKE_BOX_UID).toBeGreaterThan(65_535);
+    expect(FAKE_BOX_UID).toBeLessThan(2 ** 31);
     expect(() => createBoxdServer({ ...base, boxUid: FAKE_BOX_UID, boxGid: FAKE_BOX_GID, spawnSync: recordingSpawnSync })).not.toThrow();
   });
 
@@ -1197,9 +1202,21 @@ describe('rs-boxd', () => {
       expect(await limitsFor({ memoryBytes: 4 * GiB, pids: 10_000, cpu: { quotaUs: 400_000, periodUs: 100_000 } })).toEqual(ceiling);
       expect(await limitsFor({ memoryBytes: GiB / 4, pids: 64, cpu: { quotaUs: 25_000, periodUs: 50_000 } }))
         .toEqual({ memoryBytes: GiB / 4, pids: 64, cpu: { quotaUs: 25_000, periodUs: 50_000 } });
+      // The kernel's cpu.max bounds themselves are accepted.
+      expect((await limitsFor({ cpu: { quotaUs: 1_000, periodUs: 1_000_000 } })).cpu).toEqual({ quotaUs: 1_000, periodUs: 1_000_000 });
+      expect((await limitsFor({ cpu: { quotaUs: 1_000, periodUs: 1_000 } })).cpu).toEqual({ quotaUs: 1_000, periodUs: 1_000 });
 
       const spawnsBefore = spawns;
-      for (const bad of ['x', 7, [], { memoryBytes: -1 }, { pids: 1.5 }, { memoryBytes: '1G' }, { cpu: 'half' }, { cpu: { quotaUs: 50_000, periodUs: 0 } }]) {
+      // A cpu value the kernel rejects for cpu.max (quota under 1000 us, period outside 1000..1000000 us)
+      // would leave the job with no cpu.max at all, so it is refused rather than passed on.
+      const kernelRejected = [
+        { cpu: { quotaUs: 1, periodUs: 1 } },
+        { cpu: { quotaUs: 999, periodUs: 100_000 } },
+        { cpu: { quotaUs: 50_000, periodUs: 999 } },
+        { cpu: { quotaUs: 50_000, periodUs: 1_000_001 } },
+        { cpu: { quotaUs: 'max', periodUs: 1_000_001 } },
+      ];
+      for (const bad of ['x', 7, [], { memoryBytes: -1 }, { pids: 1.5 }, { memoryBytes: '1G' }, { cpu: 'half' }, { cpu: { quotaUs: 50_000, periodUs: 0 } }, ...kernelRejected]) {
         await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, limits: bad as JobLimits }))
           .rejects.toThrow(/Invalid job limits/);
       }
@@ -1274,7 +1291,7 @@ describe('rs-boxd', () => {
           }
           return { exitCode: 1, stdout: Buffer.from(''), stderr: Buffer.from('') } as unknown as ReturnType<typeof Bun.spawnSync>;
         }
-        // pkill -KILL -u 1005
+        // pkill -KILL -u FAKE_BOX_UID
         return {
           exitCode: stuckAlive || escapedPid ? 0 : 1,
           stderr: Buffer.from('', 'utf8'),

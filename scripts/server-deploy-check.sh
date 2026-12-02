@@ -9,7 +9,8 @@
 #
 # Exit 0 when every installed artifact matches the repository and systemd-analyze verify passes.
 # Exit 1 when any installed file differs from the repository, is missing, has unsafe permissions,
-# or fails verify.
+# or fails verify, or when a file of the checkout that it compares is not a regular file (it never
+# reads a FIFO, a device or a symbolic link there).
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
@@ -22,7 +23,7 @@ STAT="${STAT:-stat}"
 BOXD_LIB_DIR="${BOXD_LIB_DIR:-/usr/local/lib/rs-boxd}"
 # The root-owned copy that rs-boxd.service runs: src/box/boxd.ts and every module it imports, at
 # the same paths under BOXD_LIB_DIR. src/deploy/ops.test.ts checks that this is the import closure.
-BOXD_FILES=(src/box/boxd.ts src/box/cgroup.ts src/box/supervise.ts src/shared/config.ts src/shared/runtime.ts)
+BOXD_FILES=(src/box/boxd.ts src/box/cgroup.ts src/box/supervise.ts src/shared/config.ts src/shared/job-limits.ts src/shared/runtime.ts)
 
 say() { echo "rs-deploy-check: $*"; }
 fail_msg() { echo "rs-deploy-check: DRIFT $*" >&2; drift=$((drift + 1)); }
@@ -31,14 +32,27 @@ fail_msg() { echo "rs-deploy-check: DRIFT $*" >&2; drift=$((drift + 1)); }
 
 drift=0
 
+# True for a regular file that is not a symbolic link. Root runs this check, and rsbot can write the
+# checkout, so the check reads only such files there: a FIFO would hang the read, and a symbolic link
+# would make root read a file that the link names.
+regular_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
 compare_sha() {
   local label="$1" installed="$2" repo="$3" inst_sha repo_sha
-  if [ ! -e "$repo" ]; then
+  if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then
     fail_msg "$label: missing repository source $repo"
     return 0
   fi
-  if [ ! -e "$installed" ]; then
+  if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
     fail_msg "$label: missing installed file $installed"
+    return 0
+  fi
+  if ! regular_file "$repo"; then
+    fail_msg "$label: repository source $repo is not a regular non-symlink file"
+    return 0
+  fi
+  if ! regular_file "$installed"; then
+    fail_msg "$label: installed $installed is not a regular non-symlink file"
     return 0
   fi
   inst_sha="$(sha256sum "$installed" | cut -d ' ' -f 1)"
@@ -128,6 +142,10 @@ if [ "$bun_safe" -ne 1 ]; then
   say "skip   bun-version: $BUN_BIN failed the checks above, so it is not run"
 elif [ ! -x "$BUN_BIN" ]; then
   fail_msg "bun: $BUN_BIN is not executable"
+elif [ ! -e "$APP_DIR/scripts/server-bootstrap.sh" ] && [ ! -L "$APP_DIR/scripts/server-bootstrap.sh" ]; then
+  say "skip   bun-version: no $APP_DIR/scripts/server-bootstrap.sh to read BUN_VERSION from"
+elif ! regular_file "$APP_DIR/scripts/server-bootstrap.sh"; then
+  fail_msg "bun-version: $APP_DIR/scripts/server-bootstrap.sh is not a regular non-symlink file"
 elif [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
   want_bun="$(grep -E '^BUN_VERSION=' "$APP_DIR/scripts/server-bootstrap.sh" | head -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
   got_bun="$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"

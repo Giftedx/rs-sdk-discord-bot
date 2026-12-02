@@ -26,7 +26,8 @@
 #          /opt/rs-chrome to mode 0750 owned by root:<chrome-group> (rsgame in split mode,
 #          else rsbot; override with CHROME_GROUP), installs and loads the AppArmor profile
 #          that this script holds (profile_text), sets /home/rsbot/.cache to mode 700, and
-#          writes RS_CHROME_PATH to /opt/rs-discord-bot/server.env. After a puppeteer update
+#          writes RS_CHROME_PATH to /opt/rs-discord-bot/server.env and, in split mode, to
+#          /etc/rs-gamelink/gamelink.env (GAMELINK_ENV). After a puppeteer update
 #          that brings a new Chrome, change CHROME_VERSION and CHROME_ZIP_SHA256 (see the
 #          comment above them) and run it again.
 # create-account-env <name>: run as rsbot, not root (see create_account_env). Writes
@@ -34,7 +35,8 @@
 # Run the phases only as shown: root executes the script text that comes over SSH, never a
 # copy in /opt/rs-discord-bot, which rsbot can write.
 # Outside apt packages, /opt/rs-discord-bot and the home of rsbot, the script changes only
-# /usr/local/bin/bun, /opt/rs-chrome and /etc/apparmor.d/rsbot-chrome-for-testing.
+# /usr/local/bin/bun, /opt/rs-chrome, /etc/apparmor.d/rsbot-chrome-for-testing and, when it
+# exists, the RS_CHROME_PATH line of /etc/rs-gamelink/gamelink.env.
 set -euo pipefail
 
 BUN_VERSION=1.4.5
@@ -165,9 +167,11 @@ install_bun() {
     echo "refusing to continue: the Bun archive holds no bun-linux-x64/bun" >&2
     exit 1
   fi
-  # Replace a symbolic link or another file by a new root-owned file; the rename is atomic, so a
-  # running unit keeps its binary.
-  if [ -L "$BUN_BIN" ] || ! cmp -s "$new" "$BUN_BIN"; then
+  # Replace a symbolic link, another file, or a file with the right bytes but another owner, group
+  # or mode, or a second hard link, by a new root-owned file with mode 755 and one link; the rename
+  # is atomic, so a running unit keeps its binary.
+  if [ -L "$BUN_BIN" ] || ! cmp -s "$new" "$BUN_BIN" \
+    || [ "$(stat -c '%u %g %a %h' -- "$BUN_BIN" 2>/dev/null || true)" != '0 0 755 1' ]; then
     install -m 755 -o root -g root "$new" "$BUN_BIN.new"
     mv -f "$BUN_BIN.new" "$BUN_BIN"
     echo "installed $BUN_BIN"
@@ -229,6 +233,9 @@ CHROME_ROOT=/opt/rs-chrome
 PROFILE_NAME=rsbot-chrome-for-testing
 PROFILE_DEST=/etc/apparmor.d/$PROFILE_NAME
 SERVER_ENV=$APP_DIR/server.env
+# The gamelink environment of split mode (root:rsgame, mode 640). The tests point it into a
+# temporary directory; on a server it stays /etc/rs-gamelink/gamelink.env.
+GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
 
 # The profile text. deploy/apparmor/rsbot-chrome-for-testing is the readable copy in the
 # repository; src/deploy/bootstrap.test.ts checks that the two are identical.
@@ -257,12 +264,12 @@ profile rsbot-chrome-for-testing /opt/rs-chrome/*/chrome-linux64/chrome flags=(u
 PROFILE
 }
 
-# Choose the group allowed to enter CHROME_ROOT (0750 root:<group>): rsgame in split mode,
-# else rsbot in one-process mode. Override with CHROME_GROUP.
+# Choose the group allowed to enter CHROME_ROOT (0750 root:<group>): rsgame in split mode (when
+# GAMELINK_ENV exists), else rsbot in one-process mode. Override with CHROME_GROUP.
 chrome_group() {
   if [ -n "${CHROME_GROUP:-}" ]; then
     printf '%s' "$CHROME_GROUP"
-  elif [ -e /etc/rs-gamelink/gamelink.env ] && id -u rsgame >/dev/null 2>&1; then
+  elif [ -e "$GAMELINK_ENV" ] && id -u rsgame >/dev/null 2>&1; then
     printf 'rsgame'
   else
     printf 'rsbot'
@@ -383,14 +390,14 @@ install_chrome() {
   as_app 'mkdir -p "$HOME/.cache" && chmod 700 "$HOME/.cache" && stat -c "%A %U %n" "$HOME/.cache"'
   as_app "rm -rf \$HOME/.cache/puppeteer && test ! -e \$HOME/.cache/puppeteer && echo 'no puppeteer cache in the home of $APP_USER'"
   as_app "printf 'RS_CHROME_PATH=%s\n' '$dest_bin' > $SERVER_ENV && chmod 640 $SERVER_ENV && cat $SERVER_ENV"
-  if [ -e /etc/rs-gamelink/gamelink.env ]; then
-    CHROME_GL_TMP=$(mktemp /etc/rs-gamelink/.gamelink.env.XXXXXX)
-    grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' /etc/rs-gamelink/gamelink.env > "$CHROME_GL_TMP" || true
+  if [ -e "$GAMELINK_ENV" ]; then
+    CHROME_GL_TMP=$(mktemp "$(dirname -- "$GAMELINK_ENV")/.gamelink.env.XXXXXX")
+    grep -v -E '^[[:space:]]*(export[[:space:]]+)?RS_CHROME_PATH=' "$GAMELINK_ENV" > "$CHROME_GL_TMP" || true
     printf 'RS_CHROME_PATH=%s\n' "$dest_bin" >> "$CHROME_GL_TMP"
     chown root:rsgame "$CHROME_GL_TMP" && chmod 640 "$CHROME_GL_TMP"
-    mv -f "$CHROME_GL_TMP" /etc/rs-gamelink/gamelink.env
+    mv -f "$CHROME_GL_TMP" "$GAMELINK_ENV"
     CHROME_GL_TMP=""
-    echo "updated RS_CHROME_PATH in /etc/rs-gamelink/gamelink.env"
+    echo "updated RS_CHROME_PATH in $GAMELINK_ENV"
   fi
   trap - EXIT
   local line="[ -f $SERVER_ENV ] && set -a && . $SERVER_ENV && set +a"
