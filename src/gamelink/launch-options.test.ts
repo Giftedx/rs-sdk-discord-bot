@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer';
-import { browserLaunchEnv, browserLaunchOptions, ChromePathError, CHROMIUM_ARGS, launchBrowser, SandboxOffError } from './game-tab';
+import { browserLaunchEnv, browserLaunchOptions, ChromePathError, CHROMIUM_ARGS, launchBrowser, safePageUrl, SandboxOffError } from './game-tab';
 
 const CHROME = '/opt/rs-chrome/148.0.7778.97/chrome-linux64/chrome';
 const exists = (paths: string[]) => (p: string) => paths.includes(p);
@@ -117,4 +117,13 @@ test.skipIf(process.platform === 'win32')('the spawned browser arguments keep th
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('D-324: the bot page in game tab errors is its origin and path only, with no browser needed', () => {
+  // RS_BOT_PAGE_URL may carry basic-auth userinfo or a token in its query or fragment; the errors reach the log.
+  expect(safePageUrl('https://u:secret9@game.example.org:8443/bot?token=tok9#frag9')).toBe('https://game.example.org:8443/bot');
+  expect(safePageUrl('https://game.example.org/bot')).toBe('https://game.example.org/bot');
+  expect(safePageUrl('http://localhost:8888/bot?x=1')).toBe('http://localhost:8888/bot');
+  // A value that is no URL is named by its setting, never shown.
+  expect(safePageUrl('not a url secret9')).toBe('the bot page (RS_BOT_PAGE_URL)');
 });

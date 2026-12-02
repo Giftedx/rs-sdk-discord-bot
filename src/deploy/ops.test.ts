@@ -724,6 +724,8 @@ test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its 
       ['https://game.example.org/bot?u=a@b&token=SECRET9', hidden, ['SECRET9', 'b&token'], 'https://game.example.org/bot/client.js?v=abc123'],
       ['https://game.example.org/bot#a@SECRET9', hidden, ['SECRET9'], 'https://game.example.org/bot/client.js?v=abc123'],
       ['https://game.example.org/@bot', hidden, ['@bot'], 'https://game.example.org/bot/client.js?v=abc123'],
+      // D-325: a query right after the host also ends the authority, so client.js comes from the host root.
+      ['https://game.example.org?x=1', 'https://game.example.org', ['x=1'], 'https://game.example.org/bot/client.js?v=abc123'],
     ] as const) {
       for (const extra of [{}, { CLIENT_FAIL: '1' }] as Record<string, string>[]) {
         const r = check({ RS_BOT_PAGE_URL: page, ...extra });
