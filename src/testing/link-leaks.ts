@@ -1,7 +1,7 @@
 // Test helper: finds masked links ("[text](url)", whose shown text can name another site) and
 // URLs outside <...> (which Discord previews) in text the bot posts.
 
-export interface LinkLeaks {
+interface LinkLeaks {
   masked: boolean;
   bare: string[];
 }

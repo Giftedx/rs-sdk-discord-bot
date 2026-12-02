@@ -80,20 +80,29 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
   return cps.length > max ? `${cps.slice(0, Math.max(0, max - ellipsis.length)).join('')}${ellipsis}` : cps.join('');
 }
 
+// Invisible characters an AI skips: format characters (zero-width space, soft hyphen, direction
+// marks, tag characters) and other default-ignorable code points (variation selectors, the
+// combining grapheme joiner, Hangul fillers). With the u flag each matches as one code point.
+const INVISIBLE = '\\p{Cf}\\p{Default_Ignorable_Code_Point}';
+
 /**
  * Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag: closed or
- * unclosed, with attributes, or with spaces or invisible format characters (zero-width space,
- * soft hyphen, direction marks) around the slash. An AI reads markup leniently, so a bare `</tag`
- * before a newline, or `<​/tag>`, must not read as the end of the data block.
+ * unclosed, with attributes, with spaces or invisible characters around the slash, or with
+ * invisible characters inside the tag name. An AI reads markup leniently, so a bare `</tag`
+ * before a newline, `<U+200B/tag>` or `</ta<U+00AD>g>` must not read as the end of the data block.
  */
 export function wrapXmlData(tag: string, content: string): string {
-  const t = escapeRe(tag);
-  // Spaces and format characters (\p{Cf}, matched per code point with the u flag) around the slash.
-  const gap = '[\\s\\p{Cf}]*';
+  // The tag name, with any run of invisible characters allowed between its code points.
+  const t = Array.from(tag, escapeRe).join(`[${INVISIBLE}]*`);
+  // Spaces and invisible characters around the slash.
+  const gap = `[\\s${INVISIBLE}]*`;
+  // Only an ASCII letter, digit, '_' or '-' makes it a different tag. The lookahead turns case
+  // folding off: under the i and u flags [A-Za-z] (and \w) also match the Kelvin sign and long s.
+  const end = '(?-i:(?![A-Za-z0-9_-]))';
   // A closing tag that ends on its own line becomes one escaped tag (attributes or junk dropped).
-  const closed = new RegExp(`<${gap}/${gap}${t}(?![\\w-])[^>\\n]*>`, 'giu');
+  const closed = new RegExp(`<${gap}/${gap}${t}${end}[^>\\n]*>`, 'giu');
   // Any opener left over (no '>' on its line, or at the end) is escaped and the text after it kept.
-  const opener = new RegExp(`<${gap}/${gap}${t}(?![\\w-])`, 'giu');
+  const opener = new RegExp(`<${gap}/${gap}${t}${end}`, 'giu');
   const safe = content.replace(closed, `&lt;/${tag}&gt;`).replace(opener, `&lt;/${tag}`);
   return `<${tag}>\n${safe}\n</${tag}>`;
 }
