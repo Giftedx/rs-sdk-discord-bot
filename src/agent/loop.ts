@@ -178,11 +178,16 @@ export async function runInstruction(
     for (let i = response.content.length - 1; i >= 0; i--) {
       if (response.content[i]!.type === 'fallback') { lastFallbackIdx = i; break; }
     }
+    // After a mid-output fallback, the blocks the declined model wrote before the last fallback block
+    // that the next request may not replay are omitted: thinking, redacted_thinking and tool_use (and
+    // empty text). Text before the boundary, the fallback block itself (in place, since the API checks
+    // the thinking around it by its position) and everything after it are kept.
+    const omitBeforeFallback = (b: (typeof response.content)[number]): boolean =>
+      b.type === 'thinking' || b.type === 'redacted_thinking' || b.type === 'tool_use' || (b.type === 'text' && b.text.trim() === '');
     const assistantContent = lastFallbackIdx === -1
       ? response.content
-      : response.content.filter((b, i) => i >= lastFallbackIdx || (b.type !== 'tool_use' && !(b.type === 'text' && b.text.trim() === '')));
+      : response.content.filter((b, i) => i >= lastFallbackIdx || !omitBeforeFallback(b));
 
-    // Append the content (thinking and fallback boundary blocks stay in position; pre-fallback tool_use/empty text omitted).
     messages.push({ role: 'assistant', content: assistantContent as unknown as Extract<MessageParam, { role: 'assistant' }>['content'] });
 
     const uses = (lastFallbackIdx === -1 ? response.content : response.content.slice(lastFallbackIdx + 1))

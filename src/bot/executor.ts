@@ -127,8 +127,14 @@ export function wakeContextText(v: {
   ].join(' ');
 }
 
-export function createGuildExecutor(ctx: GuildContext) {
+export interface GuildExecutorOptions {
+  /** The per-turn time limit of one model call (default TURN_TIMEOUT_MS); tests shorten it. */
+  turnTimeoutMs?: number;
+}
+
+export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOptions = {}) {
   const { cfg, guildCfg, db, budget, runner, link, clean, cleanUntrusted, log } = ctx;
+  const turnTimeoutMs = opts.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   let inFlight: Promise<void> | null = null;
 
   function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
@@ -179,8 +185,8 @@ export function createGuildExecutor(ctx: GuildContext) {
       const reservation = budget.reserve?.(est);
       if (reservation === null) throw new Error('monthly spend cap reached');
       try {
-        // A call past TURN_TIMEOUT_MS fails as TurnTimeoutError (retried as a timeout), not as the SDK's user abort.
-        return await withTurnTimeout(signal, TURN_TIMEOUT_MS, s => ctx.anthropic.beta.messages.create(
+        // A call past the per-turn limit fails as TurnTimeoutError (retried as a timeout), not as the SDK's user abort.
+        return await withTurnTimeout(signal, turnTimeoutMs, s => ctx.anthropic.beta.messages.create(
           { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
           { maxRetries: 0, signal: s },
         ));

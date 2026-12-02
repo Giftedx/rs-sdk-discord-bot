@@ -387,7 +387,7 @@ describe('review wake', () => {
 });
 
 describe('screenshot pruning', () => {
-  test('keeps only the 2 newest look images across turns', async () => {
+  test('a third look crosses the cap of 2 look frames and prunes down to the newest one', async () => {
     let n = 0;
     const { d, calls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'look', input: {} }]),
@@ -399,12 +399,36 @@ describe('screenshot pruning', () => {
     expect(r.stopReason).toBe('finished');
     const lastMessages = (calls[3] as { messages: { role: string; content: unknown }[] }).messages;
     const serialized = JSON.stringify(lastMessages);
-    expect((serialized.match(/"type":"image"/g) ?? []).length).toBe(2);
-    expect(serialized).toContain('(older screenshot omitted)');
-    // Oldest image (byte 1 -> base64 "AQ==") was replaced; newer ones (Ag==, Aw==) remain.
+    expect((serialized.match(/"type":"image"/g) ?? []).length).toBe(1);
+    expect((serialized.match(/\(older screenshot omitted\)/g) ?? []).length).toBe(2);
+    // The two older frames (bytes 1 and 2 -> base64 "AQ==", "Ag==") were replaced; the newest (Aw==) remains.
     expect(serialized).not.toContain('"data":"AQ=="');
-    expect(serialized).toContain('"data":"Ag=="');
+    expect(serialized).not.toContain('"data":"Ag=="');
     expect(serialized).toContain('"data":"Aw=="');
+  });
+
+  test('frame pruning edits history once every 2 looks, and no request carries more than 2 frames', async () => {
+    let n = 0;
+    const looks = 8;
+    const { d, calls } = deps([
+      ...Array.from({ length: looks }, (_, i) => reply([{ type: 'tool_use', id: `t${i + 1}`, name: 'look', input: {} }])),
+      reply([{ type: 'tool_use', id: 'fin', name: 'finish', input: { summary: 'done' } }]),
+    ], { frame: async () => new Uint8Array([++n]), maxTurns: 20, maxInstructionUsd: 100 });
+    const r = await runInstruction(d, 'look around', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    const requests = calls as { messages: unknown[] }[];
+    expect(requests.length).toBe(looks + 1);
+    // requests[k] carries the results of looks 1..k. An edit is a request whose earlier messages differ from the
+    // request before it: each edit costs every replayed thinking block and restarts the messages prompt cache.
+    const edits: number[] = [];
+    for (let k = 1; k < requests.length; k++) {
+      const prev = requests[k - 1]!.messages;
+      if (JSON.stringify(requests[k]!.messages.slice(0, prev.length)) !== JSON.stringify(prev)) edits.push(k);
+    }
+    expect(edits).toEqual([3, 5, 7]);
+    for (const req of requests) {
+      expect((JSON.stringify(req.messages).match(/"type":"image"/g) ?? []).length).toBeLessThanOrEqual(2);
+    }
   });
 
   test('stops on max_tokens with zero tools as error, stops queued tools on abort, and refuses new job past deadline', async () => {
@@ -1445,6 +1469,33 @@ describe('Wave 4 ledger fixes (F-010, F-026, F-028)', () => {
     expect(userResults.role).toBe('user');
     expect(userResults.content.map(b => b.tool_use_id)).toEqual(['post_tu']);
   });
+
+  test('a mid-output fallback replays no thinking from before the fallback block and keeps the thinking after it', async () => {
+    const { d, calls, jobs } = deps([
+      reply([
+        { type: 'thinking', thinking: '', signature: 'sig_declined' },
+        { type: 'redacted_thinking', data: 'red_declined' },
+        { type: 'text', text: 'Chopping first.' },
+        { type: 'tool_use', id: 'pre_tu', name: 'run_code', input: { code: 'await bot.chopTree();' } },
+        { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal' } },
+        { type: 'thinking', thinking: '', signature: 'sig_fallback' },
+        { type: 'redacted_thinking', data: 'red_fallback' },
+        { type: 'tool_use', id: 'post_tu', name: 'run_code', input: { code: 'await bot.mineRock();' } },
+      ]),
+      reply([{ type: 'tool_use', id: 'fin', name: 'finish', input: { summary: 'recovered after fallback' } }]),
+    ]);
+
+    const r = await runInstruction(d, 'mine after fallback', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    expect(jobs).toEqual(['await bot.mineRock();']);
+
+    const replayed = (calls[1] as { messages: { role: string; content: Block[] }[] }).messages[1]!;
+    expect(replayed.role).toBe('assistant');
+    // Text before the boundary echoes normally; the fallback block stays where it appeared.
+    expect(replayed.content.map(b => b.type)).toEqual(['text', 'fallback', 'thinking', 'redacted_thinking', 'tool_use']);
+    expect(replayed.content.find(b => b.type === 'thinking')?.signature).toBe('sig_fallback');
+    expect(replayed.content.find(b => b.type === 'redacted_thinking')?.data).toBe('red_fallback');
+  });
 });
 
 describe('Stage 4 Wave 2 ledger fixes (F-023, F-024)', () => {
@@ -1580,8 +1631,9 @@ describe('preserved thinking: the history-editing check', () => {
     const { r, logs, requests } = await run([['look', {}], ['look', {}], ['look', {}]], { frame: async () => new Uint8Array([++px]) });
     expect(logs).toEqual([]);
     expect(r.stopReason).toBe('finished');
-    // Only the 2 newest screenshots stay in the conversation.
-    expect((JSON.stringify(requests.at(-1)!.messages).match(/"type":"image"/g) ?? []).length).toBe(2);
+    // The third look crossed the cap of 2 frames and pruned down to the newest one: that edit
+    // removed the replayed thinking, and the requests after it stayed valid.
+    expect((JSON.stringify(requests.at(-1)!.messages).match(/"type":"image"/g) ?? []).length).toBe(1);
   });
 
   test('more than 60K characters of job output keeps replayed thinking valid', async () => {

@@ -2,11 +2,21 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { errText, writeAtomic } from '../shared/runtime';
 
-// USD per 1M tokens: input, output, cache read, cache write (1.25 x input for 5m, 2 x input for 1h).
-const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
+/** USD per 1M tokens: input, output, cache read, cache write (1.25 x input for 5m, 2 x input for 1h). */
+interface Rates { in: number; out: number; cacheRead: number }
+
+interface ModelPrice extends Rates {
+  /**
+   * A second rate card for a prompt longer than `aboveTokens`. The prompt length counts input,
+   * cache reads and cache writes, and the card prices the whole request, reply included.
+   */
+  longPrompt?: Rates & { aboveTokens: number };
+}
+
+const PRICES: Record<string, ModelPrice> = {
   'claude-opus-5-5': { in: 4, out: 20, cacheRead: 0.2 },
   'claude-sonnet-5-5': { in: 2, out: 10, cacheRead: 0.1 },
-  'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01 },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01, longPrompt: { aboveTokens: 100_000, in: 0.5, out: 2.5, cacheRead: 0.05 } },
   'claude-fable-5-2': { in: 8, out: 40, cacheRead: 0.2 },
   // Server-side fallback targets (`fallbacks: 'default'`) and older models an operator may set.
   'claude-fable-5-1': { in: 10, out: 50, cacheRead: 0.25 },
@@ -26,7 +36,7 @@ const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
   'claude-haiku-4-5': { in: 1, out: 5, cacheRead: 0.1 },
 };
 // A model that is not in the table counts at the highest price, so the cap still holds.
-const FALLBACK = { in: 15, out: 75, cacheRead: 1.5 };
+const FALLBACK: ModelPrice = { in: 15, out: 75, cacheRead: 1.5 };
 
 export interface UsageLike {
   input_tokens: number;
@@ -39,11 +49,7 @@ export interface UsageLike {
   } | null;
 }
 
-/**
- * The price of a model ID. A suffix after a known ID (a dated snapshot such as `-20261015`) keeps
- * that price, but a version number is a different model: `claude-opus-4-8` is not `claude-opus-4`.
- */
-export function priceForModel(model: string): { in: number; out: number; cacheRead: number } {
+function modelPrice(model: string): ModelPrice {
   if (Object.hasOwn(PRICES, model)) return PRICES[model]!;
   let bestKey = '';
   for (const key of Object.keys(PRICES)) {
@@ -52,6 +58,17 @@ export function priceForModel(model: string): { in: number; out: number; cacheRe
     bestKey = key;
   }
   return bestKey ? PRICES[bestKey]! : FALLBACK;
+}
+
+/**
+ * The rate card of a model ID for a prompt of `promptTokens` (input + cache reads + cache writes).
+ * A suffix after a known ID (a dated snapshot such as `-20261015`) keeps that price, but a version
+ * number is a different model: `claude-opus-4-8` is not `claude-opus-4`.
+ */
+export function priceForModel(model: string, promptTokens = 0): Rates {
+  const p = modelPrice(model);
+  const card = p.longPrompt && promptTokens > p.longPrompt.aboveTokens ? p.longPrompt : p;
+  return { in: card.in, out: card.out, cacheRead: card.cacheRead };
 }
 
 /** One attempt of a server-side fallback request (an entry of `usage.iterations`). */
@@ -96,11 +113,11 @@ export function cacheCreationTokens(u: UsageLike): { c5m: number; c1h: number } 
 }
 
 export function costUsd(model: string, u: UsageLike): number {
-  const p = priceForModel(model);
   const input = safeTokens(u.input_tokens);
   const output = safeTokens(u.output_tokens);
   const cacheRead = safeTokens(u.cache_read_input_tokens);
   const { c5m, c1h } = cacheCreationTokens(u);
+  const p = priceForModel(model, input + cacheRead + c5m + c1h);
   return (
     input * p.in
     + output * p.out

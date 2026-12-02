@@ -7,7 +7,11 @@
 // thinking and redacted_thinking block in the same step, and says whether it edited anything.
 import type { MessageParam } from './types';
 
+// A request carries at most MAX_LOOK_IMAGES frames from look. Crossing that cap prunes down to the cap
+// minus LOOK_IMAGE_HEADROOM, so the edit (which costs every thinking block and restarts the messages
+// prompt cache) happens once every LOOK_IMAGE_HEADROOM + 1 looks rather than on every look.
 const MAX_LOOK_IMAGES = 2;
+const LOOK_IMAGE_HEADROOM = 1;
 const MAX_OLD_TEXT_CHARS = 4_000;
 const COMPACT_OLD_TEXT_CHARS = 400;
 const OMITTED_TOOL_TEXT = '(older tool result omitted)';
@@ -45,13 +49,8 @@ const afterEdit = (messages: MessageParam[], edited: boolean): boolean => {
   return edited;
 };
 
-/**
- * Replaces image blocks older than the newest `keep` screenshots in prior tool_result turns to bound context growth.
- * Returns true when it edited history (thinking blocks are then removed too).
- */
-export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): boolean {
-  let kept = 0;
-  let edited = false;
+/** Calls `visit` for each image block in tool_result turns, newest first. */
+function forEachToolResultImage(messages: MessageParam[], visit: (parts: unknown[], k: number) => void): void {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role !== 'user' || !Array.isArray(m.content)) continue;
@@ -59,16 +58,32 @@ export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES)
       const block = m.content[j] as { type?: unknown; content?: unknown };
       if (block.type !== 'tool_result' || !Array.isArray(block.content)) continue;
       for (let k = block.content.length - 1; k >= 0; k--) {
-        const part = block.content[k] as { type?: unknown };
-        if (part.type !== 'image') continue;
-        if (kept < keep) kept++;
-        else {
-          block.content[k] = { type: 'text', text: '(older screenshot omitted)' };
-          edited = true;
-        }
+        if ((block.content[k] as { type?: unknown }).type === 'image') visit(block.content, k);
       }
     }
   }
+}
+
+/**
+ * Bounds frame growth: when prior tool_result turns hold more than `cap` images, replaces all but
+ * the newest `keep` with a placeholder. Returns true when it edited history (thinking blocks
+ * are then removed too).
+ */
+export function pruneOldImages(
+  messages: MessageParam[],
+  cap = MAX_LOOK_IMAGES,
+  keep = Math.max(0, MAX_LOOK_IMAGES - LOOK_IMAGE_HEADROOM),
+): boolean {
+  let count = 0;
+  forEachToolResultImage(messages, () => { count++; });
+  if (count <= cap) return false;
+  let kept = 0;
+  let edited = false;
+  forEachToolResultImage(messages, (parts, k) => {
+    if (kept < keep) { kept++; return; }
+    parts[k] = { type: 'text', text: '(older screenshot omitted)' };
+    edited = true;
+  });
   return afterEdit(messages, edited);
 }
 
@@ -256,7 +271,7 @@ export function pruneOldToolResults(
 export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
   const original = JSON.stringify(messages);
   const before = original.length;
-  pruneOldImages(messages, 0);
+  pruneOldImages(messages, 0, 0);
   pruneOldToolResults(messages, 1, 10_000, 0);
   const afterKeep1 = JSON.stringify(messages).length;
   if (before - afterKeep1 < before * 0.2) {
