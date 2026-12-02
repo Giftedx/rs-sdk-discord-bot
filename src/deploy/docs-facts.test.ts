@@ -1293,9 +1293,23 @@ test('D-300: development.md and security.md give the plain-URL rule that loadCon
   const base = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: 'x', RS_SERVER_HOST: 'game.example.org' };
   expect(() => loadConfig({ ...base, RS_GATEWAY_URL: 'wss://game.example.org\\gateway' })).toThrow(new ConfigError('RS_GATEWAY_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
   expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'https:/game.example.org/bot' })).toThrow(new ConfigError('RS_BOT_PAGE_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
+  expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'HTTPS://game.example.org/bot' })).toThrow(ConfigError);
+  expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'https://game.example.org/b\u00a0ot' })).toThrow(ConfigError);
+  const rule = 'with the scheme in lower case, with no backslash, white space or control character';
   const dev = read('docs/development.md');
   for (const name of ['RS_GATEWAY_URL', 'RS_BOT_PAGE_URL']) {
-    expect(lineWith(dev, `| \`${name}\` |`)).toContain('`scheme://host`, with no backslash, white space or control character');
+    expect(lineWith(dev, `| \`${name}\` |`)).toContain(`\`scheme://host\` ${rule}`);
   }
-  expect(lineWith(security, '`RS_GATEWAY_URL` must be `wss://`')).toContain('plain `scheme://host` text with no backslash, white space or control character');
+  expect(lineWith(security, '`RS_GATEWAY_URL` must be `wss://`')).toContain(`plain \`scheme://host\` text ${rule}`);
+  // D-309: the settings row of running-the-bot.md and both URL comments of .env.example say it too.
+  expect(lineWith(running, '| `RS_SERVER_HOST`, `RS_GATEWAY_URL`, `RS_BOT_PAGE_URL` |')).toContain(`plain \`scheme://host\` text ${rule}`);
+  const env = read('.env.example');
+  for (const name of ['RS_GATEWAY_URL', 'RS_BOT_PAGE_URL']) {
+    const lines = env.split('\n');
+    const at = lines.findIndex((l) => l.startsWith(`#${name}=`));
+    let from = at;
+    while (from > 0 && lines[from - 1]!.startsWith('# ')) from--;
+    const comment = lines.slice(from, at).map((l) => l.slice(2)).join(' ');
+    expect({ name, said: comment.includes('Write it as plain `scheme://host` text with the scheme in lower case, with no backslash, white space or control character.') }).toEqual({ name, said: true });
+  }
 });

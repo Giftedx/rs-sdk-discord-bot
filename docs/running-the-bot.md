@@ -95,7 +95,7 @@ The bot and gamelink read these environment variables (`src/bot/config.ts`, `src
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `RS_ACCOUNT`, `RS_PASSWORD` | yes, without `GUILDS_FILE` | | Game account credentials. See [.env.example](../.env.example). |
-| `RS_SERVER_HOST`, `RS_GATEWAY_URL`, `RS_BOT_PAGE_URL` | | demo world | Game server host (`rs-sdk.maxbittker.com`), gateway (`wss://<host>/gateway`), and bot page (`https://<host>/bot`). `RS_SERVER_HOST` must be a host name of ASCII letters, digits, dots and hyphens that starts and ends with a letter or digit: no underscore, port or IPv6 literal. ASCII white space around it is dropped first, then trailing dots, and it is turned to lower case. |
+| `RS_SERVER_HOST`, `RS_GATEWAY_URL`, `RS_BOT_PAGE_URL` | | demo world | Game server host (`rs-sdk.maxbittker.com`), gateway (`wss://<host>/gateway`), and bot page (`https://<host>/bot`). `RS_SERVER_HOST` must be a host name of ASCII letters, digits, dots and hyphens that starts and ends with a letter or digit: no underscore, port or IPv6 literal. ASCII white space around it is dropped first, then trailing dots, and it is turned to lower case. `RS_GATEWAY_URL` and `RS_BOT_PAGE_URL` must be plain `scheme://host` text with the scheme in lower case, with no backslash, white space or control character. |
 | `RS_ALLOW_DEMO` | for demo world | | Must be `1` when connecting to `rs-sdk.maxbittker.com`. |
 | `RS_FPS` | | `15` | Game tab frame rate, from 10 to 50. |
 | `RS_CHROME_PATH` | | puppeteer Chrome | Absolute path to the Chrome binary. Server bootstrap writes this to `server.env`. |
