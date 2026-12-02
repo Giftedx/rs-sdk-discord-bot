@@ -1288,3 +1288,14 @@ test('D-299: security.md and the deploy guide say, as the deploy-check header do
   expect(lineWith(security, 'reads each checkout file through one open')).toContain('a symbolic link in a directory above it is still followed');
   expect(lineWith(deployServer, '| `scripts/server-deploy-check.sh`')).toContain('A symbolic link in a directory above that file is still followed.');
 });
+
+test('D-300: development.md and security.md give the plain-URL rule that loadConfig applies to the game URLs', () => {
+  const base = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: 'x', RS_SERVER_HOST: 'game.example.org' };
+  expect(() => loadConfig({ ...base, RS_GATEWAY_URL: 'wss://game.example.org\\gateway' })).toThrow(new ConfigError('RS_GATEWAY_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
+  expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'https:/game.example.org/bot' })).toThrow(new ConfigError('RS_BOT_PAGE_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
+  const dev = read('docs/development.md');
+  for (const name of ['RS_GATEWAY_URL', 'RS_BOT_PAGE_URL']) {
+    expect(lineWith(dev, `| \`${name}\` |`)).toContain('`scheme://host`, with no backslash, white space or control character');
+  }
+  expect(lineWith(security, '`RS_GATEWAY_URL` must be `wss://`')).toContain('plain `scheme://host` text with no backslash, white space or control character');
+});
