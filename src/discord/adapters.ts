@@ -4,8 +4,10 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ComponentType,
   MessageFlags,
   ThreadAutoArchiveDuration,
+  type Message,
   type MessageCreateOptions,
   type MessageReaction,
   type PartialMessageReaction,
@@ -19,7 +21,7 @@ import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
-import type { CardChannel, CardMessage } from './status-card';
+import { RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
 
@@ -56,6 +58,18 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
   return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [] };
 }
 
+/** The custom ids of the buttons in the action rows of a message. Link buttons have none. */
+function buttonIds(m: Message): string[] {
+  const ids: string[] = [];
+  for (const row of m.components) {
+    if (row.type !== ComponentType.ActionRow) continue;
+    for (const c of row.components) {
+      if (c.type === ComponentType.Button && c.customId) ids.push(c.customId);
+    }
+  }
+  return ids;
+}
+
 export function cardChannel(channel: TextChannel): CardChannel {
   return {
     async fetchPinned() {
@@ -69,6 +83,16 @@ export function cardChannel(channel: TextChannel): CardChannel {
         }
         if (!pins.hasMore || pins.items.length === 0) break;
         before = pins.items[pins.items.length - 1]!.pinnedAt;
+      }
+      return out;
+    },
+    async fetchRecent() {
+      const own = channel.client.user?.id;
+      // One page only: the card reads it once per start, when no pinned card is found.
+      const page = await channel.messages.fetch({ limit: RECENT_CARD_LOOKUP });
+      const out: RecentMessage[] = [];
+      for (const m of page.values()) {
+        if (m.author.id === own) out.push({ id: m.id, content: m.content, buttonIds: buttonIds(m) });
       }
       return out;
     },

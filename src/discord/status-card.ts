@@ -5,7 +5,11 @@ import { capCodePoints, DISCORD_MAX, sanitizeDiscordText, type SecretSource } fr
 import type { Handle, Logger, Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
+/** The constant start of every card. */
+const CARD_HEADER = `**Status** ${CARD_MARKER}`;
 export const STATUS_ID = 'status';
+/** How many of the newest channel messages the card reads, in one page, when no pinned card is found. */
+export const RECENT_CARD_LOOKUP = 50;
 export const MAX_CARD_BUTTONS = 10;
 export const CARD_INTERVAL_MS = 15_000;
 export const XP_RATE_WINDOW_MS = 15 * 60_000;
@@ -60,9 +64,18 @@ export interface CardMessage {
   buttons: CardButton[];
 }
 
-/** The part of a Discord channel the card needs. fetchPinned returns only the messages of this bot. */
+/** A recent message of this bot, with the custom ids of its buttons (link buttons have none). */
+export interface RecentMessage {
+  id: string;
+  content: string;
+  buttonIds: string[];
+}
+
+/** The part of a Discord channel the card needs. fetchPinned and fetchRecent return only the messages of this bot. */
 export interface CardChannel {
   fetchPinned(): Promise<{ id: string; content: string }[]>;
+  /** One page of the newest RECENT_CARD_LOOKUP channel messages, newest first. */
+  fetchRecent(): Promise<RecentMessage[]>;
   send(msg: CardMessage): Promise<string>;
   edit(id: string, msg: CardMessage, opts?: CardEditOptions): Promise<void>;
   pin(id: string): Promise<void>;
@@ -128,7 +141,7 @@ export function renderCard(
   const updatedRel = tsRel(v.updatedAt);
   // The header is constant text plus a timestamp. It skips the final redaction pass below: an account
   // name or secret such as "card" or "stat" would erase CARD_MARKER, and each restart would pin a new card.
-  const header = `**Status** ${CARD_MARKER}${updatedRel ? ` · ${updatedRel}` : ''}`;
+  const header = `${CARD_HEADER}${updatedRel ? ` · ${updatedRel}` : ''}`;
   const lines: string[] = [];
   // The mode follows the work: the bot keeps a goal text also while it waits.
   if (v.running) {
@@ -200,22 +213,41 @@ export class StatusCard {
     return this.id;
   }
 
-  private async resolvePinnedId(): Promise<boolean> {
+  private async resolveCardId(): Promise<boolean> {
+    let old: { id: string } | undefined;
     try {
       const pinned = await this.o.channel.fetchPinned();
-      const old = pinned.find((m) => m.content.includes(CARD_MARKER));
-      if (old) this.id = old.id;
+      old = pinned.find((m) => m.content.includes(CARD_MARKER));
       this.lookupFailed = false;
       this.warned.delete('fetch');
-      return true;
     } catch (err) {
       this.lookupFailed = true;
       this.warnOnce('fetch', `status card: cannot read pinned messages: ${errText(err)}`);
       return false;
     }
+    if (old) this.id = old.id;
+    else if (!this.id) await this.resolveRecentId();
+    return true;
   }
 
-  /** Finds the card of an earlier run by its marker, or sends and pins a new card. */
+  /**
+   * A failed pin (missing permission, or the 50-pin cap) leaves the card unpinned. Looks for it among the
+   * newest messages, so that each restart does not send another card. Only a message that starts with the
+   * card header and carries the Status button counts: other messages of the bot can quote the header.
+   * When the messages cannot be read, the bot sends a new card, as without this lookup.
+   */
+  private async resolveRecentId(): Promise<void> {
+    try {
+      const recent = await this.o.channel.fetchRecent();
+      const old = recent.find((m) => m.content.startsWith(CARD_HEADER) && m.buttonIds.includes(STATUS_ID));
+      if (old) this.id = old.id;
+      this.warned.delete('fetch-recent');
+    } catch (err) {
+      this.warnOnce('fetch-recent', `status card: cannot read recent messages, sending a new card: ${errText(err)}`);
+    }
+  }
+
+  /** Finds the card of an earlier run by its marker, among the pins and then the newest messages, or sends and pins a new card. */
   init(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.busy) {
@@ -223,7 +255,7 @@ export class StatusCard {
       return this.busy;
     }
     this.busy = (async () => {
-      if (!(await this.resolvePinnedId())) return;
+      if (!(await this.resolveCardId())) return;
       do {
         if (this.stopped) break;
         this.again = false;
@@ -271,7 +303,7 @@ export class StatusCard {
       do {
         if (this.stopped) break;
         this.again = false;
-        if (!this.id && this.lookupFailed && !(await this.resolvePinnedId())) break;
+        if (!this.id && this.lookupFailed && !(await this.resolveCardId())) break;
         await this.write();
       } while (this.again);
     })().finally(() => {

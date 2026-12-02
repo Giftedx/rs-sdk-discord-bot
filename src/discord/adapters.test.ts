@@ -14,6 +14,7 @@ import {
 } from 'discord.js';
 import { createRateLimit } from '../shared/concurrency';
 import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
+import { RECENT_CARD_LOOKUP } from './status-card';
 
 describe('cardChannel', () => {
   test('fetchPinned paginates and keeps only own messages', async () => {
@@ -47,6 +48,54 @@ describe('cardChannel', () => {
       { id: 'm3', content: 'mine 2' },
     ]);
     expect(calls).toEqual([{ limit: 50 }, { limit: 50, before: d1 }]);
+  });
+
+  test('fetchRecent reads one page of the newest 50 channel messages and keeps only own messages with their button ids', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees the request and real Message objects.
+    const client = new Client({ intents: [] });
+    const gets: { route: string; query: string }[] = [];
+    const author = (id: string) => ({ id, username: id, discriminator: '0' });
+    const raw = (id: string, authorId: string, content: string, components: unknown[] = []) => ({
+      id,
+      channel_id: 'c1',
+      content,
+      author: author(authorId),
+      attachments: [],
+      embeds: [],
+      components,
+      timestamp: new Date(0).toISOString(),
+      type: 0,
+    });
+    const row = (...buttons: Record<string, unknown>[]) => ({ type: 1, components: buttons });
+    (client.rest as unknown as { get: unknown }).get = async (route: string, o: { query?: URLSearchParams }) => {
+      gets.push({ route, query: o.query?.toString() ?? '' });
+      // Discord returns the newest message first.
+      return [
+        raw('m4', 'bot-1', 'I am chopping trees.'),
+        raw('m3', 'user-9', `**Status** [status card]`, [row({ type: 2, style: 2, custom_id: 'status', label: 'Status' })]),
+        raw('m2', 'bot-1', '**Working on** (from someone): chop', [row({ type: 2, style: 4, custom_id: 'stop:1', label: 'Stop' })]),
+        raw('m1', 'bot-1', '**Status** [status card]', [
+          row({ type: 2, style: 2, custom_id: 'status', label: 'Status' }, { type: 2, style: 5, url: 'https://discord.com/channels/1/2', label: 'Log' }),
+          row({ type: 2, style: 2, custom_id: 'skills', label: 'Skills' }),
+        ]),
+      ];
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      (client as unknown as { user: unknown }).user = { id: 'bot-1' };
+      const cc = cardChannel(host as unknown as TextChannel);
+      expect(await cc.fetchRecent()).toEqual([
+        { id: 'm4', content: 'I am chopping trees.', buttonIds: [] },
+        { id: 'm2', content: '**Working on** (from someone): chop', buttonIds: ['stop:1'] },
+        { id: 'm1', content: '**Status** [status card]', buttonIds: ['status', 'skills'] },
+      ]);
+      expect(gets).toEqual([{ route: '/channels/c1/messages', query: `limit=${RECENT_CARD_LOOKUP}` }]);
+      expect(RECENT_CARD_LOOKUP).toBe(50);
+    } finally {
+      await client.destroy();
+    }
   });
 
   test('send omits ActionRow when buttons are empty and supports up to 2 ActionRows (10 buttons)', async () => {
