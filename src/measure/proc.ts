@@ -106,9 +106,17 @@ export function clockTicksPerSecond(): number {
 
 export interface CpuReading { ticks: number; start: number; }
 
+export interface SampleDeltaOptions {
+  // The tree roots. A process outside the tree reaps them, so their ticks never reach a tree member.
+  roots?: Iterable<number>;
+  // True when a process that left the tree still runs (a double fork reparented it), so no tree member reaped it.
+  stillRunning?: (pid: number, start: number) => boolean;
+}
+
 export function computeSampleDelta(
   before: ReadonlyMap<number, CpuReading>,
   after: ReadonlyMap<number, CpuReading>,
+  opts: SampleDeltaOptions = {},
 ): { deltaTicks: number; cpuProcesses: number } {
   let deltaTicks = 0;
   let cpuProcesses = 0;
@@ -122,7 +130,15 @@ export function computeSampleDelta(
     }
     cpuProcesses++;
   }
-  return { deltaTicks, cpuProcesses };
+  // A tree member that reaps a child adds the child's lifetime ticks to its own
+  // cutime and cstime. The ticks the child had used before the window are
+  // already in `before`, so they come off again.
+  const roots = new Set(opts.roots ?? []);
+  for (const [pid, b] of before) {
+    if (after.has(pid) || roots.has(pid) || opts.stillRunning?.(pid, b.start)) continue;
+    deltaTicks -= b.ticks;
+  }
+  return { deltaTicks: Math.max(0, deltaTicks), cpuProcesses };
 }
 
 export const cleanExePath = (link: string): string =>
@@ -138,6 +154,13 @@ function readCpu(pids: number[]): Map<number, CpuReading> {
     } catch { /* malformed or truncated stat */ }
   }
   return out;
+}
+
+// The process with this PID and starttime still exists (it did not end, and the PID was not reused).
+function isRunning(pid: number, start: number): boolean {
+  const stat = readProcFile(`/proc/${pid}/stat`);
+  if (stat === '') return false;
+  try { return parseStartTime(stat) === start; } catch { return false; }
 }
 
 function trees(rootPids: number[]): number[] {
@@ -157,14 +180,23 @@ const isSharedCompanionBase = (base: string, browserBase: string): boolean =>
 // Chromium starts chrome_crashpad_handler with a double fork, so it leaves the
 // browser tree. A companion runs a program from the browser's directory, is not
 // in the tree, and started no earlier than the browser and at most maxGapTicks later.
+// Several gamelinks of one user (rs-gamelink@) run the same browser executable.
+// A process outside the tree that runs that executable belongs to a sibling
+// browser, and so does every candidate that started at or after that process.
 export function findCompanions(browser: ProcInfo, all: ProcInfo[], tree: ReadonlySet<number>, maxGapTicks: number): number[] {
   const dir = dirOf(browser.argv0);
   const browserBase = baseOf(browser.argv0);
   const shared = SHARED_BIN_DIRS.has(dir);
+  const firstSiblingStart = all.reduce(
+    (first, p) => !tree.has(p.pid) && p.argv0 === browser.argv0 && p.startTicks >= browser.startTicks
+      ? Math.min(first, p.startTicks) : first,
+    Infinity,
+  );
   return all
     .filter(p => !tree.has(p.pid) && dir !== '' && dirOf(p.argv0) === dir
       && (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase))
-      && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks)
+      && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks
+      && p.startTicks < firstSiblingStart)
     .map(p => p.pid);
 }
 
@@ -221,7 +253,7 @@ export async function sampleTrees(rootPids: number[], windowMs: number): Promise
   const after = readCpu(endPids);
   const elapsedMs = performance.now() - t0;
 
-  const { deltaTicks, cpuProcesses } = computeSampleDelta(before, after);
+  const { deltaTicks, cpuProcesses } = computeSampleDelta(before, after, { roots: rootPids, stillRunning: isRunning });
 
   let pssKb = 0;
   let processes = 0;

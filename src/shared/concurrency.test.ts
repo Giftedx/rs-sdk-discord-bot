@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import {
   createKeyedLock,
   createRateLimit,
@@ -333,6 +334,45 @@ describe('createShutdownLifecycle', () => {
     await new Promise(r => setTimeout(r, 60));
     expect(capEvents).toEqual(['onCap:done', 'exit:1']);
   });
+
+  // bun test keeps the event loop alive, so these cases need a process of their own.
+  async function runLifecycleProcess(options: string[]): Promise<{ code: number; stdout: string }> {
+    const script = [
+      `import { createShutdownLifecycle } from ${JSON.stringify(join(import.meta.dir, 'concurrency.ts'))};`,
+      `const lifecycle = createShutdownLifecycle({ ${options.join(', ')} });`,
+      'void lifecycle.shutdown(1);',
+    ].join('\n');
+    const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', script], {
+      env: { PATH: process.env.PATH ?? '' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const guard = setTimeout(() => proc.kill(), 10_000);
+    const code = await proc.exited.finally(() => clearTimeout(guard));
+    return { code, stdout: await new Response(proc.stdout).text() };
+  }
+
+  test('a fatal shutdown whose cleanup never settles runs onCap and exits with its code when nothing else keeps the process alive', async () => {
+    const { code, stdout } = await runLifecycleProcess([
+      'capMs: 50',
+      'cleanup: () => new Promise(() => {})',
+      "onCap: () => { console.log('onCap ran'); }",
+      'exit: code => process.exit(code)',
+    ]);
+    expect(stdout).toContain('onCap ran');
+    expect(code).toBe(1);
+  }, 15_000);
+
+  test('a shutdown whose cleanup settles does not keep the process alive until the cap', async () => {
+    const { code, stdout } = await runLifecycleProcess([
+      'capMs: 60_000',
+      'cleanup: async () => {}',
+      "onCap: () => { console.log('onCap ran'); }",
+      'exit: code => { console.log(`exit(${code})`); }',
+    ]);
+    expect(stdout).toBe('exit(1)\n');
+    expect(code).toBe(0);
+  }, 15_000);
 
   test('F-002: rejecting cleanup still clears cap timer and always calls exit', async () => {
     const exits: number[] = [];

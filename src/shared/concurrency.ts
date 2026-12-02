@@ -226,7 +226,9 @@ export function createShutdownLifecycle(opts: {
             }
           })();
         }, opts.capMs);
-        cap.unref?.();
+        // The cap stays referenced: cleanup clears it when it settles, and a
+        // cleanup that never settles must still end in onCap and exit(code)
+        // when no other handle keeps the event loop alive.
         opts.onShutdown?.();
         await startupDone?.catch(() => {});
         try {
