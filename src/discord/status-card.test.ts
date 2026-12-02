@@ -183,6 +183,42 @@ describe('StatusCard', () => {
     expect(ch.edits.length).toBeLessThanOrEqual(2);
   });
 
+  test('an account name or secret that occurs in the card header keeps the marker, so a restart reuses the pinned card', async () => {
+    // Every 3+ char substring of the header text, used as an account name.
+    const header = `Status ${CARD_MARKER}`.toLowerCase();
+    const names = new Set<string>();
+    for (let i = 0; i < header.length; i++) {
+      for (let j = i + 3; j <= header.length; j++) {
+        const n = header.slice(i, j);
+        if (/^[a-z0-9]+$/.test(n)) names.add(n);
+      }
+    }
+    expect(names.has('card')).toBe(true);
+    for (const name of names) {
+      const ch = new FakeChannel();
+      for (let run = 0; run < 2; run++) {
+        // A fresh StatusCard per bot run; the channel keeps the pinned card between runs.
+        const card = new StatusCard({ channel: ch, view: () => view, secrets: [], names: [name], timers: new FakeTimers(), log: () => {} });
+        await card.init();
+        ch.pinned = ch.sent.map((m, i) => ({ id: `m${i + 1}`, content: m.content }));
+      }
+      expect({ name, content: ch.sent[0]!.content.includes(CARD_MARKER) }).toEqual({ name, content: true });
+      expect({ name, sends: ch.sent.length, pins: ch.pins.length }).toEqual({ name, sends: 1, pins: 1 });
+      expect(ch.edits.map((e) => e.id)).toEqual(['m1']);
+    }
+    for (const secret of ['card', 'status', 'Status [status card]']) {
+      expect(renderCard(view, [secret]).content).toContain(CARD_MARKER);
+    }
+  });
+
+  test('account names and secrets in the goal, step and last event are still removed when the name occurs in the header', () => {
+    const m = renderCard({ ...view, goal: 'card hunter22', step: 'stat_1 walks', lastEvent: 'stat said hunter22' }, ['hunter22'], ['card', 'stat']);
+    const body = m.content.slice(m.content.indexOf('\n') + 1);
+    expect(body).not.toContain('hunter22');
+    expect(body).not.toMatch(/card|stat_1|stat said/i);
+    expect(body).toContain('my character');
+  });
+
   test('update during init does not create a duplicate pinned card', async () => {
     const ch = new FakeChannel();
     ch.pinned = [{ id: 'old', content: `**Status** ${CARD_MARKER}` }];
@@ -272,6 +308,16 @@ describe('secrets and cuts on the card', () => {
     expect(ch.sent).toHaveLength(0);
     expect(ch.edits.map((e) => e.id)).toEqual(['existing']);
     expect(ch.edits[0]!.msg.content).toContain('**line1 ⚠️ forged**');
+  });
+
+  test('currentSkill ignores a skill entry with negative XP, the same as the recap chart', () => {
+    const MIN = 60_000;
+    const withEntry = (xp: number | null) => [
+      { time: 0, skills: { Mining: { level: 5, xp: 900 }, ...(xp === null ? {} : { Woodcutting: { level: 30, xp } }) } },
+      { time: 5 * MIN, skills: { Mining: { level: 5, xp: 1_000 }, Woodcutting: { level: 30, xp: 13_000 } } },
+      { time: 10 * MIN, skills: { Mining: { level: 5, xp: 1_100 }, Woodcutting: { level: 30, xp: 13_300 } } },
+    ];
+    expect(currentSkill(withEntry(-50_000))).toEqual(currentSkill(withEntry(null)));
   });
 
   test('cap runs sanitizeDiscordText before stripping markdown/whitespace and slices by code points', () => {
@@ -525,5 +571,37 @@ describe('secrets and cuts on the card', () => {
       { id: 'b8', label: 'Eight' },
       { id: 'b9', label: 'Nine' },
     ]);
+  });
+});
+
+// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
+const linkLeaks = (s: string) => ({
+  masked: s.includes(']('),
+  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
+});
+
+describe('status card links from AI and game text', () => {
+  test('goal, step, last event and note show neither a masked link nor a link preview, and timestamps still render', () => {
+    const m = renderCard({
+      ...view,
+      goal: 'Go [here](https://evil.invalid/x)',
+      step: 'Claim at [runescape.com/claim](https://evil.invalid/p) https://evil.invalid/b',
+      lastEvent: 'see https://evil.invalid/e.',
+      note: '[n](http://evil.invalid/n)',
+      queuePreview: ['[q](https://evil.invalid/q)'],
+      startedAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_060_000,
+    }, []);
+    expect(linkLeaks(m.content)).toEqual({ masked: false, bare: [] });
+    expect(m.content).toContain('<https://evil.invalid/e>.');
+    expect(m.content).toContain('started <t:1700000000:R>');
+    expect(m.content).toContain(`${CARD_MARKER} · <t:1700000060:R>`);
+  });
+
+  test('a goal or script that ends with a URL keeps the bold and code marks outside the link', () => {
+    const m = renderCard({ ...view, goal: 'visit https://evil.invalid', script: 'https://evil.invalid/s' }, []);
+    expect(m.content).toContain('**visit <https://evil.invalid>**: ');
+    expect(m.content).toContain('(script `<https://evil.invalid/s>`)');
+    expect(linkLeaks(m.content)).toEqual({ masked: false, bare: [] });
   });
 });

@@ -80,9 +80,18 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
   return cps.length > max ? `${cps.slice(0, Math.max(0, max - ellipsis.length)).join('')}${ellipsis}` : cps.join('');
 }
 
-/** Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag. */
+/**
+ * Wraps untrusted text in XML-style data tags, neutralizing any embedded closing tag: closed or
+ * unclosed, with attributes, or with spaces around the slash. An AI reads markup leniently, so a
+ * bare `</tag` before a newline must not read as the end of the data block.
+ */
 export function wrapXmlData(tag: string, content: string): string {
-  const safe = content.replace(new RegExp(`</${tag}(?=[\\s/>])[^>]*>`, 'gi'), `&lt;/${tag}&gt;`);
+  const t = escapeRe(tag);
+  // A closing tag that ends on its own line becomes one escaped tag (attributes or junk dropped).
+  const closed = new RegExp(`<\\s*/\\s*${t}(?![\\w-])[^>\\n]*>`, 'gi');
+  // Any opener left over (no '>' on its line, or at the end) is escaped and the text after it kept.
+  const opener = new RegExp(`<\\s*/\\s*${t}(?![\\w-])`, 'gi');
+  const safe = content.replace(closed, `&lt;/${tag}&gt;`).replace(opener, `&lt;/${tag}`);
   return `<${tag}>\n${safe}\n</${tag}>`;
 }
 
@@ -99,6 +108,21 @@ export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DI
       : `${out.slice(0, max - 15).toWellFormed()}\n[... cut ...]`;
   }
   return out;
+}
+
+// A link already in <...> (Discord shows no preview for it), or a URL with an optional unclosed '<'
+// before it. The URL ends before trailing punctuation, as Discord's own URL rule does, and before
+// closing markdown marks (** __ ~~ || `): Discord parses those spans before links, so a mark taken
+// into the <...> would leave the link unwrapped inside the span.
+const LINK_RE = /<(?:https?|steam):\/\/[^\s<>]+>|<?((?:https?|steam):\/\/[^\s<>]*[^\s<>.,:;"')\]*_~|`])/gi;
+
+/**
+ * Makes text from the AI or the game safe to post as the bot: breaks masked links ("[text](url)",
+ * whose shown text can name another site) with a zero-width space, and puts each bare URL in <...>
+ * so Discord shows no preview. The URL itself stays visible and clickable. Idempotent.
+ */
+export function neutralizeLinks(text: string): string {
+  return text.replace(/\]\(/g, ']\u200b(').replace(LINK_RE, (m, url: string | undefined) => (url === undefined ? m : `<${url}>`));
 }
 
 // Replaces each name in any letter case, as a whole word. The game shows the account name with
@@ -119,6 +143,8 @@ export function redactNames(text: string, names: readonly string[], replacement:
  * name like "ant" cannot mutate an API key like "sk-ant-..." before secret matching runs).
  * Optionally strips embedded account substrings (`embedNames`, >= 3 chars) afterward so forms
  * like `bot_1` never leak while standalone occurrences still read as `replacement`.
+ * `breakLinks` (for text from the AI or the game) applies neutralizeLinks after every secret and
+ * name is gone, so no secret is split before it is matched, and keeps a URL cut at `max` wrapped.
  */
 export function sanitizeDiscordText(
   text: string,
@@ -127,6 +153,7 @@ export function sanitizeDiscordText(
   replacement = 'my character',
   max = DISCORD_MAX,
   embedNames = false,
+  breakLinks = false,
 ): string {
   // First pass: strip literal secrets without truncating yet.
   let out = sanitizeForDiscord(text, secrets, Number.MAX_SAFE_INTEGER);
@@ -144,5 +171,10 @@ export function sanitizeDiscordText(
       }
     }
   }
-  return sanitizeForDiscord(out, secrets, max);
+  if (!breakLinks) return sanitizeForDiscord(out, secrets, max);
+  out = neutralizeLinks(out);
+  // A cut can leave "<https://..." without its '>'. Wrapping again adds that one character, so on
+  // overflow cut that much earlier.
+  const res = neutralizeLinks(sanitizeForDiscord(out, secrets, max));
+  return res.length <= max ? res : neutralizeLinks(sanitizeForDiscord(out, secrets, Math.max(0, max - (res.length - max))));
 }

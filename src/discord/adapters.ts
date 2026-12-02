@@ -49,8 +49,11 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
       ),
     );
   }
-  const files = !keepAttachment && msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
-  return { content: msg.content, components, files, allowedMentions: NO_PINGS };
+  const base = { content: msg.content, components, allowedMentions: NO_PINGS };
+  // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
+  // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.
+  if (keepAttachment) return base;
+  return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [] };
 }
 
 export function cardChannel(channel: TextChannel): CardChannel {
@@ -75,7 +78,8 @@ export function cardChannel(channel: TextChannel): CardChannel {
     },
     async edit(id, msg, opts) {
       const payload = cardPayload(msg, opts?.keepAttachment);
-      // attachments: [] removes the old frame when replacing or clearing; omit it when keepAttachment is true to avoid re-uploading.
+      // attachments: [] removes the old frame when replacing or clearing. With keepAttachment the payload has
+      // neither `attachments` nor `files`, so Discord keeps the uploaded frame and nothing is re-uploaded.
       await channel.messages.edit(id, opts?.keepAttachment ? payload : { ...payload, attachments: [] });
     },
     async pin(id) {

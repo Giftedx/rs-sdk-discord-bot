@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
+import { xpChartData } from '../cards/xp-chart';
 import { MainPosts, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, xpGains } from './posts';
 
 const T0 = Date.UTC(2026, 0, 1, 10, 0, 0);
@@ -289,6 +290,20 @@ describe('MainPosts merge and recap from the events table', () => {
     ])).toEqual({ Attack: 500, Mining: 150 });
   });
 
+  test('the recap text and the recap chart count the same XP when a skill sample has negative XP', () => {
+    const now = T0;
+    const samples = [
+      { time: now - 20 * 3_600_000, skills: { Mining: { level: 5, xp: -500 }, Fishing: { level: 3, xp: 100 } } },
+      { time: now - 10 * 3_600_000, skills: { Mining: { level: 5, xp: 1_000 }, Fishing: { level: 3, xp: 300 } } },
+      { time: now - 1 * 3_600_000, skills: { Mining: { level: 6, xp: 2_000 }, Fishing: { level: 4, xp: 600 } } },
+    ];
+    const text = xpGains(samples);
+    const chart = xpChartData(samples, now, 24, 3)!;
+    const chartTotals = Object.fromEntries(chart.series.slice(1).map((s) => [s.name, s.values.reduce((a, b) => a + b, 0)]));
+    expect(text).toEqual(chartTotals);
+    expect(text).toEqual({ Mining: 1_000, Fishing: 500 });
+  });
+
   test('recap safely ignores malformed DB JSON event payloads and separates distinct items from coins', () => {
     const timers = new FakeTimers(T0);
     const posts = new MainPosts({
@@ -391,5 +406,20 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await posts.postRecap()).toBe(true);
     expect(sent[0]).toContain('Last 24 hours:');
+  });
+});
+
+// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
+const linkLeaks = (s: string) => ({
+  masked: s.includes(']('),
+  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
+});
+
+describe('MainPosts links from AI and game text', () => {
+  test('a receipt with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
+    const { sent, posts } = setup();
+    await posts.onEvent({ kind: 'instruction_done', instruction: 'go to [runescape.com](https://evil.invalid/p) https://evil.invalid/q', outcome: 'done' });
+    expect(sent[0]).toContain('Receipt:');
+    expect(linkLeaks(sent[0]!)).toEqual({ masked: false, bare: [] });
   });
 });

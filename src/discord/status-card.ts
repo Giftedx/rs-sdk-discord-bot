@@ -1,7 +1,7 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
-import type { SkillSample } from '../cards/schema';
+import { isValidSkillEntry, type SkillSample } from '../cards/schema';
 import { errText } from '../shared/runtime';
-import { capCodePoints, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import type { Handle, Logger, Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
@@ -81,9 +81,6 @@ export interface StatusCardOptions {
   intervalMs?: number;
 }
 
-const validSkillEntry = (k: { level: number; xp: number } | undefined): k is { level: number; xp: number } =>
-  k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1 && typeof k.xp === 'number' && Number.isFinite(k.xp);
-
 /** The skill with the most XP gained in the last 15 minutes of samples, and its XP per hour. */
 export function currentSkill(samples: SkillSample[], windowMs = XP_RATE_WINDOW_MS): { name: string; level: number; xpPerHour: number } | null {
   const sorted = samples.filter((s) => Number.isFinite(s.time)).sort((a, b) => a.time - b.time);
@@ -96,11 +93,11 @@ export function currentSkill(samples: SkillSample[], windowMs = XP_RATE_WINDOW_M
   if (span < MIN_RATE_SPAN_MS) return null;
   let best: { name: string; level: number; gain: number } | null = null;
   for (const [name, k] of Object.entries(last.skills)) {
-    if (!validSkillEntry(k)) continue;
+    if (!isValidSkillEntry(k)) continue;
     let baseXp: number | undefined;
     for (let i = startIdx; i < sorted.length; i++) {
       const entry = sorted[i]!.skills[name];
-      if (validSkillEntry(entry)) {
+      if (isValidSkillEntry(entry)) {
         baseXp = entry.xp;
         break;
       }
@@ -129,7 +126,10 @@ export function renderCard(
     return flat ? capCodePoints(flat, n) : '';
   };
   const updatedRel = tsRel(v.updatedAt);
-  const lines = [`**Status** ${CARD_MARKER}${updatedRel ? ` · ${updatedRel}` : ''}`];
+  // The header is constant text plus a timestamp. It skips the final redaction pass below: an account
+  // name or secret such as "card" or "stat" would erase CARD_MARKER, and each restart would pin a new card.
+  const header = `**Status** ${CARD_MARKER}${updatedRel ? ` · ${updatedRel}` : ''}`;
+  const lines: string[] = [];
   // The mode follows the work: the bot keeps a goal text also while it waits.
   if (v.running) {
     const step = cap(v.step) || 'working';
@@ -169,8 +169,10 @@ export function renderCard(
     buttons.push(b.url ? { id: b.id, label, url: b.url } : { id: b.id, label, ...(b.danger ? { danger: true } : {}) });
   }
 
+  // breakLinks: goal, step, script, last event and note come from the AI or the game.
+  const body = sanitizeDiscordText(lines.join('\n'), secrets, names, 'my character', DISCORD_MAX - header.length - 1, embedNames, true);
   return {
-    content: sanitizeDiscordText(lines.join('\n'), secrets, names, 'my character', undefined, embedNames),
+    content: `${header}\n${body}`,
     frame: v.frame,
     buttons,
   };

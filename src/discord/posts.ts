@@ -1,6 +1,6 @@
 // Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
 // A hard limit caps milestone, death, and receipt posts per hour; the daily recap is exempt (exemptCap = true) and controlled by DISCORD_RECAP_HOUR_UTC.
-import type { SkillSample, XpChartCard } from '../cards/schema';
+import { isValidSkillEntry, type SkillSample, type XpChartCard } from '../cards/schema';
 import { xpChartData } from '../cards/xp-chart';
 import { eventText, type GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
@@ -84,9 +84,6 @@ export interface Recap {
   xpBySkill?: { skill: string; xp: number }[];
 }
 
-const validSkillSampleEntry = (k: { level: number; xp: number } | undefined): k is { level: number; xp: number } =>
-  k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1 && typeof k.xp === 'number' && Number.isFinite(k.xp);
-
 /** XP gained per skill from the first to the last valid sample per skill. */
 export function xpGains(samples: SkillSample[]): Record<string, number> {
   const sorted = samples.filter((s) => Number.isFinite(s.time)).sort((a, b) => a.time - b.time);
@@ -95,7 +92,7 @@ export function xpGains(samples: SkillSample[]): Record<string, number> {
   const lastXp = new Map<string, number>();
   for (const s of sorted) {
     for (const [name, k] of Object.entries(s.skills)) {
-      if (!validSkillSampleEntry(k)) continue;
+      if (!isValidSkillEntry(k)) continue;
       if (!firstXp.has(name)) firstXp.set(name, k.xp);
       lastXp.set(name, k.xp);
     }
@@ -416,7 +413,7 @@ export class MainPosts {
       const extra = Array.isArray(rawExtra) ? rawExtra : rawExtra ? [rawExtra] : [];
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
-      const safe = sanitizeDiscordText(text, this.o.secrets, names, 'my character', undefined, embedNames);
+      const safe = sanitizeDiscordText(text, this.o.secrets, names, 'my character', undefined, embedNames, true);
       await this.o.channel.send(safe, png ?? undefined, { ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? false });
       return true;
     } catch (err) {

@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   AttachmentBuilder,
   ButtonStyle,
+  Client,
   MessageFlags,
+  MessageManager,
   ThreadAutoArchiveDuration,
   type MessageReaction,
   type PartialMessageReaction,
@@ -86,7 +88,7 @@ describe('cardChannel', () => {
     expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
   });
 
-  test('edit omits attachments and files when keepAttachment is true, and clears attachments otherwise', async () => {
+  test('edit omits the attachments and files keys when keepAttachment is true, and clears attachments otherwise', async () => {
     const edits: { id: string; payload: Record<string, unknown> }[] = [];
     const pinned: string[] = [];
     const channel = {
@@ -108,10 +110,60 @@ describe('cardChannel', () => {
 
     await cc.edit('m1', { content: 'c2', frame, buttons: [] }, { keepAttachment: true });
     expect('attachments' in edits[1]!.payload).toBe(false);
-    expect(edits[1]!.payload.files).toEqual([]);
+    // An empty `files` array would become `attachments: []` in discord.js and delete the frame.
+    expect('files' in edits[1]!.payload).toBe(false);
+
+    await cc.edit('m1', { content: 'c3', buttons: [] });
+    expect(edits[2]!.payload.attachments).toEqual([]);
+    expect(edits[2]!.payload.files).toEqual([]);
 
     await cc.pin('m1');
     expect(pinned).toEqual(['m1']);
+  });
+
+  test('status card edits keep, replace or clear the frame attachment in the REST PATCH body sent to Discord', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees the wire body.
+    const client = new Client({ intents: [] });
+    const patches: { body: { attachments?: { id: string }[] }; files: unknown[] }[] = [];
+    (client.rest as unknown as { patch: unknown }).patch = async (_route: string, o: { body: { attachments?: { id: string }[] }; files?: unknown[] }) => {
+      patches.push({ body: o.body, files: o.files ?? [] });
+      return {
+        id: 'm1',
+        channel_id: 'c1',
+        content: '',
+        author: { id: 'bot-1', username: 'bot', discriminator: '0' },
+        attachments: [],
+        embeds: [],
+        timestamp: new Date(0).toISOString(),
+        type: 0,
+      };
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      // The constructor is protected in the typings; a channel normally creates its own manager.
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      const cc = cardChannel(host as unknown as TextChannel);
+      const frame = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+
+      // Text-only change, same frame: Discord keeps every attachment when `attachments` is absent.
+      await cc.edit('m1', { content: 'idle', frame, buttons: [] }, { keepAttachment: true });
+      expect(patches[0]!.body.attachments).toBeUndefined();
+      expect(patches[0]!.files).toHaveLength(0);
+
+      // New frame: the old attachment is dropped and exactly one new file is listed.
+      await cc.edit('m1', { content: 'running', frame, buttons: [] });
+      expect(patches[1]!.body.attachments).toEqual([expect.objectContaining({ id: '0' })]);
+      expect(patches[1]!.body.attachments).toHaveLength(1);
+      expect(patches[1]!.files).toHaveLength(1);
+
+      // No frame: every attachment is removed.
+      await cc.edit('m1', { content: 'no frame', buttons: [] });
+      expect(patches[2]!.body.attachments).toEqual([]);
+      expect(patches[2]!.files).toHaveLength(0);
+    } finally {
+      await client.destroy();
+    }
   });
 });
 

@@ -149,6 +149,37 @@ describe('AdventureLog', () => {
     expect(log.queued).toBe(0);
   });
 
+  test('an append edit rejected with HTTP 400 (archived thread) sends the batch as a new message instead of dropping it', async () => {
+    const sent: string[] = [];
+    const edits: string[] = [];
+    const logs: string[] = [];
+    let archived = false;
+    const thread: LogThread = {
+      id: 'th-1',
+      send: async (content) => {
+        archived = false; // A new message to an unlocked archived thread unarchives it.
+        sent.push(content);
+        return `m${sent.length}`;
+      },
+      edit: async (_id, content) => {
+        if (archived) throw Object.assign(new Error('Cannot edit a message in an archived thread'), { status: 400, code: 50083 });
+        edits.push(content);
+      },
+    };
+    const host: LogThreadHost = { findThread: async () => thread, createThread: async () => thread };
+    const timers = new FakeTimers(0);
+    const log = new AdventureLog({ host, secrets: [], timers, log: (l) => logs.push(l) });
+    log.add('line one');
+    await timers.advance(0);
+    archived = true;
+    log.add('line two');
+    await timers.advance(10_000);
+    expect(edits).toEqual([]);
+    expect(sent).toEqual(['line one', 'line two']);
+    expect(log.queued).toBe(0);
+    expect(logs.filter((l) => l.includes('dropped'))).toEqual([]);
+  });
+
   test('preserves drops accrued mid-send and sanitizes before collapsing newlines with code-point slice', async () => {
     let releaseSend!: () => void;
     const sendGate = new Promise<void>((r) => { releaseSend = r; });
@@ -504,5 +535,28 @@ describe('item gains and batches', () => {
     expect(createCalls).toBe(1);
     expect(thread2Sent).toEqual(['batch 3']);
     expect(adv.queued).toBe(0);
+  });
+});
+
+// Masked links ("[text](url)") and URLs outside <...> (which Discord previews) in posted text.
+const linkLeaks = (s: string) => ({
+  masked: s.includes(']('),
+  bare: (s.match(/<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>]+/gi) ?? []).filter((m) => !m.startsWith('<')),
+});
+
+describe('AdventureLog links from AI and game text', () => {
+  test('a post with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
+    const { host, timers, log } = setup();
+    log.add('Claim your reward at [runescape.com/claim](https://evil.invalid/phish) or https://evil.invalid/b.');
+    await timers.advance(0);
+    expect(linkLeaks(host.messages[0]!)).toEqual({ masked: false, bare: [] });
+    expect(host.messages[0]).toContain('<https://evil.invalid/b>.');
+  });
+
+  test('a URL cut at the line limit is still wrapped', async () => {
+    const { host, timers, log } = setup();
+    log.add(`${'x'.repeat(280)} https://evil.invalid/${'a'.repeat(60)}`);
+    await timers.advance(0);
+    expect(linkLeaks(host.messages[0]!)).toEqual({ masked: false, bare: [] });
   });
 });
