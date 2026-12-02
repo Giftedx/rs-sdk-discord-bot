@@ -197,6 +197,34 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { const t = ok ? pick() : (a | b); break; }').errors).toEqual([]);
   });
 
+  test('a parenthesised type after extends in a return annotation does not hide the function body that follows it', () => {
+    // A return inside a nested function body never leaves the infinite loop.
+    expect(preflightJobCode('while (true) { function f(): T extends (A) ? B : C { return 1; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f(): T extends (A | B) ? C : D { return 1; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f(): <T extends (A | B)>(x: T) => T { return null; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const h = async (): T extends (A) ? B : C => { return; }; await h(); }').errors).toHaveLength(1);
+
+    // Real exits around such a function, and a class that extends a parenthesised expression, still count.
+    expect(preflightJobCode('while (true) { function f(): T extends (A) ? B : C { return 1; } if (f()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const h = async (): T extends (A) ? B : C => { return; }; if (await h()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { class K extends (B) { m() { return 1; } } if (new K().m()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { class K extends (B) {} break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case f(): class K extends (B) {} return; } }').errors).toEqual([]);
+  });
+
+  test('the ? of a conditional or optional type in a method return annotation is no ternary, so the method body stays hidden', () => {
+    // A return inside a nested method body never leaves the infinite loop.
+    expect(preflightJobCode('while (true) { const o = { m(): T extends (A) ? B : C { return 1; } }; o.m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { m(): T extends A ? B : C { return 1; } }; o.m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { m(): T extends A ? B : C { return 1; } } new C().m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { m(): [number, string?] { return 1; }, n(): void { return; } }; o.n(); }').errors).toHaveLength(1);
+
+    // Real exits around such a method, and ternaries after it, still count.
+    expect(preflightJobCode('while (true) { const o = { m(): T extends A ? B : C { return 1; } }; if (o.m()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const o = { m(): T extends A ? B : C { return 1; } }; const v = ok ? o.m() : null; break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const v = ok ? pick() : null; const o = { m(): A { return 1; } }; if (v) break; }').errors).toEqual([]);
+  });
+
   test('a call in a case label is no function, so the exits in that case body still count', () => {
     expect(preflightJobCode('outer: while (true) { switch (x) { case f(): { break outer; } } }').errors).toEqual([]);
     expect(preflightJobCode('while (true) { switch (x) { case f(): { return; } } }').errors).toEqual([]);
@@ -207,6 +235,49 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { switch (x) { case f(): { break; } } }').errors).toHaveLength(1);
     expect(preflightJobCode('outer: while (true) { switch (x) { case f(): { continue outer; } } }').errors).toHaveLength(1);
     expect(preflightJobCode('while (true) { switch (x) { case f(): { items.forEach(() => { return; }); } } }').errors).toHaveLength(1);
+  });
+
+  test('a call after await, an operator or a ternary in a case label is no function either, so the exits in that case body still count', () => {
+    expect(preflightJobCode('while (true) { switch (x) { case await f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case a + f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case await f(): return; } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case ok ? f() : g(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('outer: while (true) { switch (x) { case !f(): { break outer; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case await f(): case a + g(): { return; } } }').errors).toEqual([]);
+
+    // A break that leaves only the switch, a continue to the loop's own label, and an exit inside a nested function still fail.
+    expect(preflightJobCode('while (true) { switch (x) { case await f(): { break; } } }').errors).toHaveLength(1);
+    expect(preflightJobCode('outer: while (true) { switch (x) { case a + f(): { continue outer; } } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case await f(): { items.forEach(() => { return; }); } } }').errors).toHaveLength(1);
+    // A function or method written inside a case label, and a method named `case`, keep their return type and body.
+    expect(preflightJobCode('while (true) { switch (x) { case function (): void { return; }: y(); } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case { m(): void { return; } }.m(): y(); } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { case(): void { return; } } new C().case(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { case(): void { return; } }; o.case(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case 1: y = o.case; function g(): void { return; } } }').errors).toHaveLength(1);
+  });
+
+  test('a private name #case or an optional tuple element earlier in a switch leaves no case label open, so a later generator body stays hidden', () => {
+    // A named generator's return type is not exempt as a `function` parameter list is, so a label left open would expose its body.
+    expect(preflightJobCode('while (true) { switch (x) { case 1: let t: [A, B?] = v\n case 2: function* g(): Iterator<number> { return; } g() } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case 1: type T = [A, B?]\n case 2: function* g(): Iterator<number> { return; } g() } }').errors).toHaveLength(1);
+    expect(preflightJobCode('class K { #case = 0; async run() { while (true) { switch (x) { case 1: this.#case++; function* g(): Iterator<number> { return; } g(); } } } }').errors).toHaveLength(1);
+
+    // A real case label after them still ends at its own colon, so the exits in its case body count.
+    expect(preflightJobCode('while (true) { switch (x) { case 1: let t: [A, B?] = v\n case await f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('class K { #case = 0; async run() { while (true) { switch (x) { case 1: this.#case++; case await f(): { return; } } } } }').errors).toEqual([]);
+  });
+
+  test('a named generator keeps its return type in or after a case label, so its body stays hidden', () => {
+    expect(preflightJobCode('while (true) { switch (x) { case function* g(): Iterator<number> { return; }.name: g(); } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case async function* g(): AsyncIterator<number> { return; }.name: g(); } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case x as [A, B?]: function* g(): Iterator<number> { return; } g(); } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case x satisfies [A, B?]: function *g(): Iterator<number> { return; } g(); } }').errors).toHaveLength(1);
+
+    // A call in a case label is still no generator, and the exits after a generator still count.
+    expect(preflightJobCode('while (true) { switch (x) { case x * f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case function* g(): Iterator<number> { return; }.name: { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { function* g(): Iterator<number> { yield 1; } if (g().next().done) break; }').errors).toEqual([]);
   });
 
   test('F-019: catches non-null/parenthesized receivers, bracket say/dm command injection, and nested false-positive loop exits', () => {

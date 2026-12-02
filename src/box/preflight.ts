@@ -257,8 +257,9 @@ const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
 // Tokens after which a `{` inside a return type opens an object type literal (`): {`, `| {`, `<{`, `, {`, `[{`,
 // and `=> {` after the parameters of a function type).
 const TYPE_LITERAL_PREV_TOKENS = new Set([':', '|', '&', '<', ',', '[', '=>']);
-// Words after which a `(` inside a return type still opens a type (`new (x: T) => U`, `keyof (A | B)`).
-const TYPE_PAREN_PREV_WORDS = new Set(['new', 'keyof', 'readonly']);
+// Words after which a `(` inside a return type still opens a type (`new (x: T) => U`, `keyof (A | B)`,
+// `T extends (A | B) ? X : Y`).
+const TYPE_PAREN_PREV_WORDS = new Set(['new', 'keyof', 'readonly', 'extends']);
 
 // The label right after `break` or `continue` on the same line (a newline ends the statement by ASI), or null.
 function breakLabelAt(code: string, from: number): string | null {
@@ -335,7 +336,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   type BraceKind = 'block' | 'fn' | 'inner_loop';
   const braceStack: BraceKind[] = [];
   const parenStack: Array<'fn' | 'inner_loop' | 'control' | 'expr'> = [];
-  // Whether each open paren is the parameter list of a `function` (its `):` is always a return type).
+  // Whether each open paren is the parameter list of a `function` or generator (its `):` is always a return type).
   const parenDeclStack: boolean[] = [];
   // Whether each open paren is the parameter list of an async arrow (`async (x): T => ...`), whose return
   // type ends at its own `=>`.
@@ -344,6 +345,8 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   const ternaryStack: number[] = [0];
   let lastParenDecl = false;
   let lastParenArrow = false;
+  // Whether the last `*` followed `function`, so `function* g(` and `function *g(` open a generator's parameters.
+  let starAfterFunction = false;
   let fnDepth = 0;
   let innerLoopDepth = 0;
   let pendingInnerStmt = false;
@@ -352,6 +355,8 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   let afterArrow = false;
   let lastParenKind: 'fn' | 'inner_loop' | 'control' | 'expr' | null = null;
   let inReturnType = false;
+  // The brace depth of the switch body whose `case` label is still open (up to its own `:`), or -1.
+  let caseLabelDepth = -1;
   let outerBodyStarted = false;
   // Labels declared inside the scanned loop outside nested functions (each function has its own labels).
   const innerLabels = new Set<string>();
@@ -414,6 +419,19 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       if (word === 'do' && parenStack.length === 0 && outerBodyStarted) {
         pendingInnerStmt = true;
       }
+      if (
+        word === 'case' &&
+        parenStack.length === 0 &&
+        prevToken !== '.' &&
+        prevToken !== '#' &&
+        braceStack[braceStack.length - 1] === 'inner_loop'
+      ) {
+        // A case label opens directly in a switch body (a method named `case` sits in a class or object brace;
+        // `o.case` and `this.#case` are no labels). No ternary spans a `case` keyword, so a `?` counted
+        // earlier at this level (`let t: [A, B?] = v` without a semicolon) cannot keep the label open.
+        caseLabelDepth = braceStack.length;
+        ternaryStack[ternaryStack.length - 1] = 0;
+      }
       if (word !== 'async' && word !== 'await' && !inReturnType) {
         lastParenKind = null;
       }
@@ -439,12 +457,16 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         kind = 'inner_loop';
       } else if (CONTROL_BLOCK_KEYWORDS.has(prevToken)) {
         kind = 'control';
-      } else if (/^[A-Za-z_$]/.test(prevToken) && prevPrevToken !== '.' && prevPrevToken !== 'new' && prevPrevToken !== 'case') {
-        // A call in a case label (`case f(): ...`) is an expression: its `):` ends the label, not a return type.
+      } else if (/^[A-Za-z_$]/.test(prevToken) && prevPrevToken !== '.' && prevPrevToken !== 'new') {
         kind = 'fn';
       }
       parenStack.push(kind);
-      parenDeclStack.push(prevToken === 'function' || prevPrevToken === 'function' || (prevToken === '*' && prevPrevToken === 'function'));
+      parenDeclStack.push(
+        prevToken === 'function' ||
+          prevPrevToken === 'function' ||
+          (prevToken === '*' && prevPrevToken === 'function') ||
+          (prevPrevToken === '*' && starAfterFunction && /^[A-Za-z_$]/.test(prevToken)),
+      );
       parenArrowStack.push(prevToken === 'async');
       lastParenKind = null;
       inReturnType = false;
@@ -481,17 +503,26 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         i += 2;
         continue;
       }
-      // `?.` is optional chaining unless a digit follows (`c ?.5 : x`).
-      if (scope[i + 1] !== '.' || /[0-9]/.test(scope[i + 2] ?? '')) ternaryStack[ternaryStack.length - 1]!++;
+      // `?.` is optional chaining unless a digit follows (`c ?.5 : x`). In a return type, `?` belongs to a
+      // conditional or optional type (`T extends A ? B : C`, `[A, B?]`), so its `:` keeps the type going.
+      if (!inReturnType && (scope[i + 1] !== '.' || /[0-9]/.test(scope[i + 2] ?? ''))) ternaryStack[ternaryStack.length - 1]!++;
     }
     if (ch === ':' && parenStack.length === 0) {
       const level = ternaryStack.length - 1;
-      if (lastParenKind === 'fn' && (lastParenDecl || ternaryStack[level] === 0)) {
+      // The `:` that ends a case label is never a return type, so a call in the label (`case f():`,
+      // `case await f():`, `case a + f():`) does not turn the case body into a function body. The
+      // parameters of a `function` written in the label still take a return type.
+      const endsCaseLabel = caseLabelDepth === braceStack.length && ternaryStack[level] === 0;
+      if (lastParenKind === 'fn' && (lastParenDecl || (ternaryStack[level] === 0 && !endsCaseLabel))) {
         inReturnType = true;
         prevPrevToken = prevToken;
         prevToken = ':';
         i++;
         continue;
+      }
+      if (endsCaseLabel) {
+        caseLabelDepth = -1;
+        lastParenKind = null;
       }
       if (ternaryStack[level]! > 0) {
         ternaryStack[level]!--;
@@ -540,6 +571,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       const popped = braceStack.pop();
       if (popped === 'fn') fnDepth--;
       else if (popped === 'inner_loop') innerLoopDepth--;
+      if (braceStack.length < caseLabelDepth) caseLabelDepth = -1;
       if (ternaryStack.length > 1) ternaryStack.pop();
       pendingInnerStmt = false;
       afterArrow = false;
@@ -560,6 +592,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
     if (ch !== ':' && !inReturnType) {
       lastParenKind = null;
     }
+    if (ch === '*') starAfterFunction = prevToken === 'function';
     afterArrow = false;
     prevPrevToken = prevToken;
     prevToken = ch;
