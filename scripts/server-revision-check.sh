@@ -10,7 +10,8 @@
 # URL of the bot page: RS_BOT_PAGE_URL, else https://<RS_SERVER_HOST>/bot, else the demo world (the default of the bot). The script reads
 # these from the environment, else from ENV_FILE (default /opt/rs-discord-bot/secrets/bot.env).
 # It reads only these two names from the file. It does not log the URL query, and it puts no
-# secret on a command line.
+# secret on a command line. It reads RS_SERVER_HOST as the bot does (trimmed, in lower case,
+# without trailing dots) and refuses a value that is not a host name.
 #
 # On a changed hash it also:
 #   - writes FLAG_FILE (default data/revision-changed): one line "<time> <old hash> <new hash>",
@@ -24,6 +25,9 @@
 # Exit status: 0 when the page did not change, or on the first run; 0 when it changed (the
 # log line is the signal); 1 on an error.
 set -euo pipefail
+# The C locale keeps the sed and grep ranges ASCII: under tr_TR, [a-z] leaves out i, so a cachebust
+# token with an i would be cut short and a routine game-server restart would look like a new revision.
+export LC_ALL=C
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
@@ -54,6 +58,24 @@ read_env() {
   printf '%s' "$value"
 }
 
+# A host name as loadConfig of src/shared/config.ts reads it: trimmed, in lower case, and
+# without trailing dots. A copy of normalize_host in server-firewall.sh (src/deploy/ops.test.ts
+# checks that the two are the same).
+normalize_host() {
+  local LC_ALL=C h="$1"
+  h="${h#"${h%%[![:space:]]*}"}"
+  h="${h%"${h##*[![:space:]]}"}"
+  h="${h,,}"
+  while [[ "$h" == *. ]]; do h="${h%.}"; done
+  printf '%s' "$h"
+}
+
+# The host rule of loadConfig for a normalised host, in the C locale so that [a-z] is ASCII.
+is_host_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ ]]
+}
+
 DATA_DIR="${DATA_DIR:-$(read_env DATA_DIR "$ENV_FILE")}"
 DATA_DIR="${DATA_DIR:-data}"
 [[ "$DATA_DIR" = /* ]] || DATA_DIR="$APP_DIR/$DATA_DIR"
@@ -65,11 +87,14 @@ url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL "$ENV_FILE")}"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$GAMELINK_ENV")"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$ACCOUNT_ENV_FILE")"
 if [ -z "$url" ]; then
-  host="${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST "$ENV_FILE")}"
-  [ -n "$host" ] || host="$(read_env RS_SERVER_HOST "$GAMELINK_ENV")"
-  [ -n "$host" ] || host="$(read_env RS_SERVER_HOST "$ACCOUNT_ENV_FILE")"
+  host="$(normalize_host "${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST "$ENV_FILE")}")"
+  [ -n "$host" ] || host="$(normalize_host "$(read_env RS_SERVER_HOST "$GAMELINK_ENV")")"
+  [ -n "$host" ] || host="$(normalize_host "$(read_env RS_SERVER_HOST "$ACCOUNT_ENV_FILE")")"
   # Same default as src/shared/config.ts: the rs-sdk demo world.
-  url="https://${host:-rs-sdk.maxbittker.com}/bot"
+  host="${host:-rs-sdk.maxbittker.com}"
+  # The error names the setting only: the value can come from a file that holds secrets.
+  is_host_name "$host" || die "RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens"
+  url="https://$host/bot"
 fi
 case "$url" in
   https://*|http://*) ;;

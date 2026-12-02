@@ -1859,6 +1859,26 @@ test('the backup header says, as the script does, that bot.sqlite needs sqlite3 
   expect(header).not.toContain('If neither sqlite3 nor bun is available, the script keeps a plain file copy');
 });
 
+test.skipIf(!bash)('without sqlite3 and bun, the backup keeps a plain copy of a database other than bot.sqlite and its warning names both tools', () => {
+  withDir((p, dir) => {
+    backupStubs(p);
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data/alpha'), { recursive: true });
+    mkdirSync(p('bk'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    writeFileSync(p('app/data/alpha/notes.sqlite'), 'SQLite format 3\0plain');
+    const r = run([script('server-backup.sh')], {
+      PATH: stubPath(p), APP_DIR: 'app', BACKUP_DIR: 'bk', GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3', BUN: '/nonexistent-bun',
+    }, dir);
+    expect(r.out).toContain('rs-backup: warning: neither sqlite3 nor /nonexistent-bun is available; data/alpha/notes.sqlite is a plain copy and can be inconsistent\n');
+    expect(r.code).toBe(0);
+    mkdirSync(p('restore'));
+    expect(run(['-c', `tar -xzf "${newestArchive(dir)}" -C restore`], {}, dir).code).toBe(0);
+    expect(readFileSync(p('restore/data/alpha/notes.sqlite'), 'utf8')).toBe('SQLite format 3\0plain');
+  });
+}, 30_000);
+
 test.skipIf(!bash)('firewall apply allows the port that sshd listens on, and changes nothing when no SSH port to allow is listening', () => {
   withDir(p => {
     firewallStubs(p);
@@ -1938,7 +1958,15 @@ test.skipIf(!bash)('game egress accepts a game host the way loadConfig does: tra
     expect(env.out).toContain('game.example.org [');
     const bad = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: 'x;rm -rf.' }));
     expect(bad.code).toBe(1);
-    expect(bad.out).toContain('not a host name');
+    expect(bad.out).toContain('not a host name: RS_SERVER_HOST in the environment');
+    expect(bad.out).not.toContain('rm -rf');
+
+    // A bad value from a file: the error names the file, not the value.
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=game_x.example.org\n');
+    const badFile = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { GAMELINK_ACCOUNT_ENV: p('account.env'), GAMELINK_ETC: p('no-gl-etc') }));
+    expect(badFile.code).toBe(1);
+    expect(badFile.out).toContain(`not a host name: RS_SERVER_HOST in ${p('gamelink.env')}`);
+    expect(badFile.out).not.toContain('game_x');
   });
 }, 30_000);
 
@@ -1958,7 +1986,20 @@ test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same ga
     // A no-break space is not [[:space:]] to bash in any glibc locale, so the firewall keeps it.
     ['\u00a0game.example.org', 'refuse'],
     ['game.example.org\u00a0', 'refuse'],
+    // An em space is [[:space:]] to bash in a UTF-8 locale, but not to loadConfig.
+    ['\u2003game.example.org', 'refuse'],
+    // The Kelvin sign lowercases to an ASCII k in a UTF-8 locale; loadConfig checks the host first.
+    ['game.example.or\u212a', 'refuse'],
+    ['GAME.EXAMPLE.ORG', 'accept'],
+    // An upper-case I, which a tr_TR lower case would turn into a dotless i.
+    ['GAMING.EXAMPLE.ORG', 'accept'],
   ];
+  // The firewall runs under LC_ALL=C and each of C.UTF-8, en_US.UTF-8 and tr_TR.UTF-8 that this
+  // machine has. In those, bash's lower case and [[:space:]] reach past ASCII, [A-Za-z] can match the
+  // Kelvin sign, and under tr_TR [a-z] leaves out i; the firewall must give the C-locale answer.
+  // A locale counts when bash can switch to it: bash warns on stderr when it cannot.
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
   withDir(p => {
     firewallStubs(p);
     for (const [host, want] of hosts) {
@@ -1969,10 +2010,12 @@ test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same ga
         expect(err).toBeInstanceOf(ConfigError);
         config = 'refuse';
       }
-      const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: host }));
-      const firewall = r.code === 0 ? 'accept' : 'refuse';
-      if (firewall === 'refuse') expect(r.out).toContain('not a host name');
-      expect({ host, config, firewall }).toEqual({ host, config: want, firewall: want });
+      for (const locale of locales) {
+        const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: host, LC_ALL: locale }));
+        const firewall = r.code === 0 ? 'accept' : 'refuse';
+        if (firewall === 'refuse') expect(r.out).toContain('not a host name');
+        expect({ host, locale, config, firewall }).toEqual({ host, locale, config: want, firewall: want });
+      }
     }
   });
 }, 60_000);

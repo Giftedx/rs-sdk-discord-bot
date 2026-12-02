@@ -275,7 +275,7 @@ if [ -d "$stage/data" ]; then
       if [ "${rel##*/}" = bot.sqlite ]; then
         die "cannot back up $rel consistently: neither sqlite3 nor $BUN_BIN is available"
       fi
-      log "warning: sqlite3 is not installed; $rel is a plain copy and can be inconsistent"
+      log "warning: neither sqlite3 nor $BUN_BIN is available; $rel is a plain copy and can be inconsistent"
       continue
     fi
     rm -rf "$stage/$rel.consistent"

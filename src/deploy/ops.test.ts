@@ -532,6 +532,143 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
   }
 }, 30_000);
 
+test.skipIf(!bash)('revision check: without RS_BOT_PAGE_URL the bot page URL uses RS_SERVER_HOST as loadConfig reads it, and a bad host fails without its value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-host-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs the config it reads on stdin (the URL) and serves a page.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cat >>"$CURL_LOG"',
+      'printf "page" >"$out"',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const check = (env: Record<string, string>) => {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('curl.log'), { force: true });
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+        env: {
+          ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'),
+          STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+          ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+          RS_BOT_PAGE_URL: '', RS_SERVER_HOST: '',
+          ...env,
+        },
+      });
+      const fetched = existsSync(p('curl.log')) ? readFileSync(p('curl.log'), 'utf8') : '';
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), fetched };
+    };
+
+    // Trimmed, in lower case and without trailing dots, as src/shared/config.ts reads it.
+    const padded = check({ RS_SERVER_HOST: ' GAME.Example.org. ' });
+    expect(padded.out).toContain('first check of https://game.example.org/bot');
+    expect(padded.fetched).toBe('url = "https://game.example.org/bot"\n');
+    expect(padded.code).toBe(0);
+
+    // A host that is empty after the trim falls back to the default of the bot, the demo world.
+    for (const host of ['', '  ']) {
+      const demo = check({ RS_SERVER_HOST: host });
+      expect(demo.fetched).toBe('url = "https://rs-sdk.maxbittker.com/bot"\n');
+      expect(demo.code).toBe(0);
+    }
+
+    // loadConfig refuses these; the check fetches nothing and names the setting, not the value.
+    for (const host of ['game_x.example.org', '[2001:db8::1]', 'game.example.or\u212a']) {
+      const bad = check({ RS_SERVER_HOST: host });
+      expect(bad.code).toBe(1);
+      expect(bad.out).toContain('RS_SERVER_HOST');
+      expect(bad.out).not.toContain(host);
+      expect(bad.fetched).toBe('');
+    }
+
+    // An explicit RS_BOT_PAGE_URL is used as it is, and RS_SERVER_HOST is not read.
+    const explicit = check({ RS_BOT_PAGE_URL: 'https://Game.Example.org/bot', RS_SERVER_HOST: 'game_x.example.org' });
+    expect(explicit.fetched).toBe('url = "https://Game.Example.org/bot"\n');
+    expect(explicit.code).toBe(0);
+
+    // A value read from the gamelink or account file is normalised the same way. A value that is
+    // empty after the trim falls through to the next file; a bad one stops without its value.
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=   \n');
+    writeFileSync(p('acc.env'), 'RS_SERVER_HOST= Split.Example.org.\n');
+    const fromFiles = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(fromFiles.fetched).toBe('url = "https://split.example.org/bot"\n');
+    expect(fromFiles.code).toBe(0);
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=Game.Example.org.\n');
+    const fromGamelink = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(fromGamelink.fetched).toBe('url = "https://game.example.org/bot"\n');
+    expect(fromGamelink.code).toBe(0);
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=game_x.example.org\n');
+    const badFile = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(badFile.code).toBe(1);
+    expect(badFile.out).toContain('RS_SERVER_HOST');
+    expect(badFile.out).not.toContain('game_x');
+    expect(badFile.fetched).toBe('');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.skipIf(!bash)('revision check: a cachebust token with an i is stripped whole in every installed locale, so a game-server restart is no revision change', () => {
+  // Under tr_TR, [a-z] leaves out i: without the C locale the token "abci12" would be cut at the i,
+  // and a routine restart that changes the token would restart gamelink.
+  // A locale counts when bash can switch to it: bash warns on stderr when it cannot.
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-locale-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cfg="$(cat)"',
+      'if [[ "$cfg" == *"/bot/client.js"* ]]; then echo "$cfg" >>"$CLIENT_LOG"; printf "console.log(1);" >"$out"',
+      'else printf "%s" "$PAGE_TEXT" >"$out"; fi',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    for (const locale of locales) {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('client.log'), { force: true });
+      const run = (token: string) => {
+        const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+          env: {
+            ...process.env, LC_ALL: locale, CURL: p('curl'), CLIENT_LOG: p('client.log'),
+            PAGE_TEXT: `<script>import { Client } from './bot/client.js?v=${token}';</script>`,
+            STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+            ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+            RS_BOT_PAGE_URL: 'https://game.example.org/bot',
+          },
+        });
+        return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+      };
+      expect({ locale, out: run('abci12').out.includes('first check') }).toEqual({ locale, out: true });
+      const second = run('xyzi34');
+      expect({ locale, code: second.code, noChange: second.out.includes('no change') }).toEqual({ locale, code: 0, noChange: true });
+      // client.js is fetched with the whole token.
+      expect({ locale, log: readFileSync(p('client.log'), 'utf8') }).toEqual({
+        locale, log: 'url = "https://game.example.org/bot/client.js?v=abci12"\nurl = "https://game.example.org/bot/client.js?v=xyzi34"\n',
+      });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('the revision check and the game egress normalise a game host with the same normalize_host', () => {
+  const fn = (rel: string) => /^normalize_host\(\) \{\n[\s\S]*?\n\}$/m.exec(read(rel))?.[0];
+  const egress = fn('../../scripts/server-firewall.sh');
+  expect(egress).toBeDefined();
+  expect(fn('../../scripts/server-revision-check.sh')).toBe(egress);
+});
+
 test('the alert unit gives the script time for its wait', () => {
   const alert = lines(read('../../deploy/systemd/rs-alert@.service'));
   expect(alert).toContain('TimeoutStartSec=420');

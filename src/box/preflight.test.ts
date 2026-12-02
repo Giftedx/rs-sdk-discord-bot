@@ -395,6 +395,36 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { function f<T0, T1, T2>(x: T0): T0 { return x; } f(1); }').errors).toHaveLength(1);
   });
 
+  test('D-272: a property named do (x.do, x?.do) before a block is no do keyword, so a break in that block hides no exit-free loop after it', () => {
+    // ASI ends `x.do` as a statement; the block after it is a plain block, and the while (true) after that has no exit.
+    for (const recv of ['x.do', 'x?.do', 'x . do']) {
+      const code = `for (const t of ts) { ${recv}\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect({ recv, errors: preflightJobCode(code).errors.length }).toEqual({ recv, errors: 1 });
+    }
+    // The keyword itself still opens a do-while whose body holds the exit.
+    expect(preflightJobCode('do { if (done) break; } while (true)').errors).toEqual([]);
+    expect(preflightJobCode('x.y; do\n{ if (done) break; }\nwhile (true)').errors).toEqual([]);
+  });
+
+  test('D-271: the await/return look-back of the unawaited-call warning reads back only over white space, so many statements without semicolons stay linear', () => {
+    // A regex over the whole job before each `bot.` line cost the number of lines times the job length:
+    // 24 000 such lines (1.4 MB) took about 4.6 s, synchronously in the bot process.
+    const many = ('a'.repeat(40) + '\nbot.getEquipment()\n').repeat(24_000);
+    const started = performance.now();
+    expect(preflightJobCode(many).errors).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1500);
+    // The same warnings as before: a bot call right after await or return on the line above is awaited or returned.
+    const warn = (code: string) => preflightJobCode(code).warnings;
+    expect(warn('const x = await\nbot.chopTree()')).toEqual([]);
+    expect(warn('return\nbot.chopTree()')).toEqual([]);
+    expect(warn('x = await   \n\nbot.chopTree()')).toEqual([]);
+    expect(warn('xawait\nbot.chopTree()')).toEqual(['bot.chopTree() returns a Promise and appears unawaited.']);
+    expect(warn('_return\nbot.chopTree()')).toEqual(['bot.chopTree() returns a Promise and appears unawaited.']);
+    expect(warn('foo()\nbot.chopTree()')).toEqual(['bot.chopTree() returns a Promise and appears unawaited.']);
+    // As with the old \b, a $ before the word is a boundary.
+    expect(warn('$await\nbot.chopTree()')).toEqual([]);
+  });
+
   test('the exit check of deeply nested infinite loops stops at its read budget and fails closed with one error, while a long job with six nested loops passes', () => {
     // Each infinite loop's body was read again for an exit: 3600 nested `for(;;)` (32 KB) took about 3 s,
     // synchronously in the bot process.
@@ -427,6 +457,65 @@ describe('preflightJobCode & validateJobCode', () => {
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain('flatten or simplify the nested loops');
     }
+  });
+
+  test('the look-back for a do before each while after a block reads only the white space before that block, so many sibling loops in one job stay linear', () => {
+    // Each `while` after a `}` matched a regex against the whole job before its block: the cost grew with the
+    // number of loops times the job length, outside the loop-exit read budget. 8000 sibling loops after blocks
+    // full of the letter d (352 000 characters) took about 4.7 s, synchronously in the bot process.
+    const inputs = [
+      '{}while(true){break}'.repeat(4000),
+      '{dddddddddddddddddddddddd}while(true){break}'.repeat(8000),
+    ];
+    expect(inputs[0]!.length).toBe(80_000);
+    for (const code of inputs) {
+      const started = performance.now();
+      const { errors } = preflightJobCode(code);
+      expect(performance.now() - started).toBeLessThan(1500);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  test('a while after a block starts a do-while only when the word do, after any white space or comments, ends right before that block', () => {
+    // [job code, infinite-loop errors]. Most rows put the only exit on one side of the `}`, so reading the loop from
+    // the wrong place flips the result. Every row gives the same result as the regex look-back it replaced.
+    const rows: Array<[string, number]> = [
+      ['do{if(x)break}while(true)', 0],
+      ['do  \n { if (x) break; }\n while (true);', 0],
+      ['do\t\r\n  { if (x) break; } while (true)', 0],
+      ['do /* c */ { if (x) break; } while (true)', 0],
+      ['do // c\n{ if (x) break; } while (true)', 0],
+      ['x = 1;do { if (x) break; } while (true)', 0],
+      ['if (a) {}do { if (x) break; } while (true)', 0],
+      ['do { if (a) { b(); } if (x) break; } while (true)', 0],
+      ['do { do { if (x) break; } while (true); if (y) break; } while (true)', 0],
+      ['do { await bot.chopTree(); } while (true)', 1],
+      ['undo {} while(true)', 1],
+      ['undo { if (x) break; } while (true) {}', 1],
+      ['_do { if (x) break; } while (true) {}', 1],
+      ['dodo { if (x) break; } while (true) {}', 1],
+      ['do1 { if (x) break; } while (true) {}', 1],
+      ['const s = "do"; { if (x) break; } while (true) {}', 1],
+      ['$do {} while (true)', 1],
+      ['x.do {} while (true)', 1],
+      ['if (a) { b(); }\nwhile (true) { if (x) break; }', 0],
+      ['if (a) { if (x) break; }\nwhile (true) { b(); }', 1],
+      ['if (a) {} else { if (x) break; } while (true) {}', 1],
+      ['{ if (x) break; } while (true) {}', 1],
+    ];
+    for (const [code, count] of rows) {
+      const { errors } = preflightJobCode(code);
+      expect({ code, errors: errors.length }).toEqual({ code, errors: count });
+      for (const e of errors) expect(e).toContain('must include a deadline');
+    }
+  });
+
+  test('a $ before do makes one identifier, so the block after it is no do-while body and the while (true) after that block needs its own exit', () => {
+    // The regex look-back read `$do` as the keyword (`\b` holds between `$` and `d`), so a break in that block hid
+    // an infinite loop with no exit, and an exit in the loop's own body went unseen.
+    expect(() => validateJobCode('for (const t of ts) { $do\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }'))
+      .toThrow(/must include a deadline/);
+    expect(validateJobCode('const $do = 1;\n$do\n{}\nwhile (true) { if (await bot.chopTree()) break; }').errors).toEqual([]);
   });
 
   test('the ? of an optional class method is no ternary, so the method body stays hidden', () => {

@@ -365,9 +365,11 @@ read_env_file() {
 }
 
 # A host name as loadConfig of src/shared/config.ts reads it: trimmed, in lower case, and
-# without trailing dots, so every host that the bot and gamelink accept gets rules.
+# without trailing dots, so every host that the bot and gamelink accept gets rules. The C locale
+# keeps the trim and the lower case to ASCII, as in loadConfig: in a UTF-8 locale ${h,,} turns
+# the Kelvin sign into k, and under tr_TR it turns I into a dotless i.
 normalize_host() {
-  local h="$1"
+  local LC_ALL=C h="$1"
   h="${h#"${h%%[![:space:]]*}"}"
   h="${h%"${h##*[![:space:]]}"}"
   h="${h,,}"
@@ -397,26 +399,30 @@ etc_env_files() {
 # Collect unique configured game hosts from RS_SERVER_HOST, GAMELINK_ENV, GAMELINK_ACCOUNT_ENV,
 # and per-guild GAMELINK_ETC/*.env files (skipping .example and non-regular/symlink entries).
 game_host() {
-  local host f h seen=" "
+  # The C locale keeps the host rule ASCII, as in loadConfig: in a UTF-8 locale [A-Za-z] can match
+  # the Kelvin sign, and under tr_TR [a-z] leaves out i.
+  local LC_ALL=C host f h i seen=" "
   host="$(normalize_host "${RS_SERVER_HOST:-}")"
-  local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV") hosts=()
+  local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV") hosts=() from=()
   if [ -z "$host" ]; then
     etc_env_files
     files+=("${ETC_ENV_FILES[@]}")
   fi
   if [ -n "$host" ]; then
-    hosts+=("$host")
+    hosts+=("$host"); from+=("the environment")
   else
     for f in "${files[@]}"; do
       [ -r "$f" ] || continue
       h="$(normalize_host "$(read_env_file "$f" RS_SERVER_HOST)")"
       [ -n "$h" ] || continue
-      case "$seen" in *" $h "*) ;; *) hosts+=("$h"); seen="$seen$h " ;; esac
+      case "$seen" in *" $h "*) ;; *) hosts+=("$h"); from+=("$f"); seen="$seen$h " ;; esac
     done
   fi
-  [ "${#hosts[@]}" -gt 0 ] || hosts=("$DEFAULT_GAME_HOST")
-  for h in "${hosts[@]}"; do
-    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name: '$h'"
+  [ "${#hosts[@]}" -gt 0 ] || { hosts=("$DEFAULT_GAME_HOST"); from=("the default"); }
+  # The error names where the value came from, never the value (it can sit next to secrets).
+  for i in "${!hosts[@]}"; do
+    h="${hosts[$i]}"
+    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name: RS_SERVER_HOST in ${from[$i]}"
   done
   printf '%s\n' "${hosts[@]}"
 }

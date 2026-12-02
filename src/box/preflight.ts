@@ -753,16 +753,49 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
   return code.length - 1;
 }
 
+// The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only
+// over that white space and the word, never the rest of the job (D-262): a regex over everything before `end`
+// cost the number of loops times the job length. A letter, digit, `_` or `$` before the `d` makes `do` part of a
+// longer identifier (`undo`, `_do`, `$do`). Any other character, a non-ASCII letter included, reads as a word
+// boundary. A `do` after a `.` (`x.do`, `x?.do`, `x . do`) is a property name, never the keyword (D-272).
+function doKeywordEndingAt(code: string, end: number): number {
+  let k = end - 1;
+  while (k >= 0 && /\s/.test(code[k]!)) k--;
+  if (k < 1 || code[k] !== 'o' || code[k - 1] !== 'd') return -1;
+  if (k >= 2 && /[A-Za-z0-9_$]/.test(code[k - 2]!)) return -1;
+  let before = k - 2;
+  while (before >= 0 && /\s/.test(code[before]!)) before--;
+  if (before >= 0 && code[before] === '.') return -1;
+  return k - 1;
+}
+
+// True when the word `await` or `return` ends, after any white space, right before `end`. Like doKeywordEndingAt,
+// it reads back only over that white space and the word (D-271): the regex /\b(?:await|return)\s*$/ over
+// everything before `end` cost the number of such statements times the job length. As with that \b, a letter,
+// digit or `_` before the word makes it part of a longer identifier.
+function awaitOrReturnEndingAt(code: string, end: number): boolean {
+  let k = end - 1;
+  while (k >= 0 && /\s/.test(code[k]!)) k--;
+  for (const word of ['await', 'return']) {
+    const start = k - word.length + 1;
+    if (start >= 0 && code.startsWith(word, start) && (start === 0 || !/[A-Za-z0-9_]/.test(code[start - 1]!))) return true;
+  }
+  return false;
+}
+
 // Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
 // `readFrom` is the first index read back to find out: a `while` right after a `}` reads back to that block's `{`.
+// The look-back for `do` before that `{` is not counted against the budget: it reads the white space before the
+// `{`, the word and the white space before the word, runs that end at a different `{` or `do` for each loop, so all
+// of them together read the job at most once, plus a few characters per loop.
 function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;
     while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
     if (prev >= 0 && code[prev] === '}') {
       const openIdx = findMatchingOpenBrace(code, prev);
-      const doMatch = openIdx >= 0 ? /\bdo\s*$/.exec(code.slice(0, openIdx)) : null;
-      if (doMatch) return { start: doMatch.index, readFrom: doMatch.index };
+      const doStart = openIdx >= 0 ? doKeywordEndingAt(code, openIdx) : -1;
+      if (doStart !== -1) return { start: doStart, readFrom: doStart };
       return { start: matchStart, readFrom: Math.max(0, openIdx) };
     }
   }
@@ -944,7 +977,7 @@ export function preflightJobCode(code: string): PreflightResult {
     if (noCommentsOrStrings[idx] === '\n') {
       const top = bracketStack.at(-1);
       if (top === '(' || top === '[') continue;
-      if (/\b(?:await|return)\s*$/.test(noCommentsOrStrings.slice(0, idx))) continue;
+      if (awaitOrReturnEndingAt(noCommentsOrStrings, idx)) continue;
     }
     const method = m[1]!;
     if (SYNC_BOT_METHODS.has(method)) continue;
