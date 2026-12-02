@@ -602,6 +602,12 @@ test.skipIf(!bash)('revision check: without RS_BOT_PAGE_URL the bot page URL use
     const fromGamelink = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
     expect(fromGamelink.fetched).toBe('url = "https://game.example.org/bot"\n');
     expect(fromGamelink.code).toBe(0);
+    // A value that is only white space in the environment counts as unset, as in loadConfig and the
+    // firewall, so the bot env file is read next.
+    writeFileSync(p('bot.env'), 'RS_SERVER_HOST=Bot.Example.org\n');
+    const blankEnv = check({ RS_SERVER_HOST: '   ', ENV_FILE: p('bot.env'), GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(blankEnv.fetched).toBe('url = "https://bot.example.org/bot"\n');
+    expect(blankEnv.code).toBe(0);
     writeFileSync(p('gl.env'), 'RS_SERVER_HOST=game_x.example.org\n');
     const badFile = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
     expect(badFile.code).toBe(1);
@@ -667,6 +673,24 @@ test('the revision check and the game egress normalise a game host with the same
   const egress = fn('../../scripts/server-firewall.sh');
   expect(egress).toBeDefined();
   expect(fn('../../scripts/server-revision-check.sh')).toBe(egress);
+});
+
+test('the revision check header names each setting the script reads from a file, with its files in the order the script tries them', () => {
+  const text = read('../../scripts/server-revision-check.sh');
+  const header = text.slice(0, text.indexOf('\nset -euo pipefail\n'));
+  const code = text.slice(header.length);
+  // What the script reads: each read_env NAME "$FILE" call, in order. Every call names its file.
+  const calls = [...code.matchAll(/\bread_env (\S+)( "\$(\w+)")?/g)];
+  expect(calls.length).toBeGreaterThan(0);
+  const fromCode: Record<string, string[]> = {};
+  for (const [, name, , file] of calls) {
+    expect({ name, file }).toEqual({ name, file: expect.stringMatching(/^[A-Z_]+$/) });
+    (fromCode[name!] ??= []).push(file!);
+  }
+  // What the header says: one line "#   NAME: FILE, FILE" per name.
+  const fromHeader: Record<string, string[]> = {};
+  for (const [, name, files] of header.matchAll(/^# {3}([A-Z_]+): ([A-Z_]+(?:, [A-Z_]+)*)/gm)) fromHeader[name!] = files!.split(', ');
+  expect(fromHeader).toEqual(fromCode);
 });
 
 test('the alert unit gives the script time for its wait', () => {

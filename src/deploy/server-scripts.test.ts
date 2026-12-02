@@ -1840,6 +1840,15 @@ test('Dependabot updates bun.lock, keeps puppeteer pinned, and a weekly read-onl
   const ciBun = ci.jobs!.check!.steps!.find(s => s.uses?.startsWith('oven-sh/setup-bun@'))!;
   const audit = Bun.YAML.parse(repoFile('.github/workflows/audit.yml')) as Workflow;
   expect(Object.keys(audit.on ?? {}).sort()).toEqual(['schedule', 'workflow_dispatch']);
+  // Weekly: one cron entry with one minute and one hour, every day of the month and every month, and
+  // one day of the week.
+  const weekly = /^([0-9]|[1-5][0-9]) ([0-9]|1[0-9]|2[0-3]) \* \* ([0-6]|SUN|MON|TUE|WED|THU|FRI|SAT)$/;
+  for (const notWeekly of ['* * * * *', '17 6 * * *', '17 6 * * 1-5', '17 6 * * 1,4', '*/15 6 * * 1', '17 */6 * * 1', '17 6 1 * 1', '17 6 * 1 1']) {
+    expect(notWeekly).not.toMatch(weekly);
+  }
+  const schedule = audit.on?.schedule as Array<{ cron?: unknown }> | undefined;
+  expect(schedule?.length).toBe(1);
+  expect(schedule?.[0]?.cron).toMatch(weekly);
   expect(audit.permissions).toEqual({ contents: 'read' });
   const steps = Object.values(audit.jobs ?? {}).flatMap(j => j.steps ?? []);
   const auditBun = steps.find(s => s.uses?.startsWith('oven-sh/setup-bun@'))!;
@@ -1939,6 +1948,19 @@ test('rsbox-egress.service sends every port and box user change to a drop-in, ne
   expect(unitValue(unit, 'ExecStart')).toBe('/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}');
 });
 
+test('the rsbox-egress.service header quotes the whole reload command of the ufw drop-in that the guide installs with it', () => {
+  const unit = unitFile('rsbox-egress.service');
+  const header = unit.slice(0, unit.indexOf('\n[Unit]')).replace(/\n# */g, ' ');
+  // ufw-rs-egress.conf reloads both egress units when ufw.service starts or restarts (ExecStartPost=, which
+  // a reload of ufw.service does not run); the guide installs it in the same step as this unit, so it is
+  // no optional extra.
+  const reload = unitValue(unitFile('ufw-rs-egress.conf'), 'ExecStartPost').replace(/^-\/usr\/bin\//, '');
+  expect(reload).toBe('systemctl reload --no-block rsbox-egress.service rsgame-egress.service');
+  expect(header).toMatch(/\bthe ufw\.service drop-in ufw-rs-egress\.conf \([^)]*\bstep 3\b[^)]*\) also runs /);
+  expect(header).toContain(`also runs ${reload} when ufw.service starts or restarts`);
+  expect(header).not.toMatch(/optional ufw/i);
+});
+
 test.skipIf(!bash)('game egress accepts a game host the way loadConfig does: trailing dots and upper case are normalised', () => {
   withDir(p => {
     firewallStubs(p);
@@ -1970,6 +1992,13 @@ test.skipIf(!bash)('game egress accepts a game host the way loadConfig does: tra
   });
 }, 30_000);
 
+// The locales the firewall tests run under: C, and each of C.UTF-8, en_US.UTF-8 and tr_TR.UTF-8 that
+// this machine has. A locale counts when bash can switch to it: bash warns on stderr when it cannot.
+function firewallLocales() {
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  return ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+}
+
 test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same game hosts, so every host the bot and gamelink accept gets rules', () => {
   const long = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`;
   expect(long.length).toBe(253);
@@ -1997,9 +2026,7 @@ test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same ga
   // The firewall runs under LC_ALL=C and each of C.UTF-8, en_US.UTF-8 and tr_TR.UTF-8 that this
   // machine has. In those, bash's lower case and [[:space:]] reach past ASCII, [A-Za-z] can match the
   // Kelvin sign, and under tr_TR [a-z] leaves out i; the firewall must give the C-locale answer.
-  // A locale counts when bash can switch to it: bash warns on stderr when it cannot.
-  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
-  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+  const locales = firewallLocales();
   withDir(p => {
     firewallStubs(p);
     for (const [host, want] of hosts) {
@@ -2017,6 +2044,40 @@ test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same ga
         expect({ host, locale, config, firewall }).toEqual({ host, locale, config: want, firewall: want });
       }
     }
+  });
+}, 60_000);
+
+test.skipIf(!bash)('box egress and game egress accept a Box user and a game user whose names hold an i in every locale, and refuse a dotless i', () => {
+  // systemd hands the system locale (LANG of /etc/locale.conf) to rsbox-egress and rsgame-egress.
+  // Under tr_TR [a-z] leaves out i, so rsbox-mining would be refused and the unit would fail; under
+  // en_US.UTF-8 [a-z] takes in a dotless i. The firewall must give the C-locale answer in each.
+  withDir(p => {
+    firewallStubs(p);
+    const fw = (args: string[], extra: Record<string, string>) => {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), ...args], fwEnv(p, extra));
+      return { ...r, log: readFileSync(p('log'), 'utf8') };
+    };
+    // Accepted: the run exits 0 and writes the rule. Refused: it exits 1 with the message and writes no rule.
+    const accepted = (r: ReturnType<typeof fw>, ...rules: string[]) => r.code === 0 && rules.every(rule => r.log.includes(rule)) ? 'accept' : `code ${r.code}: ${r.out.trim()}`;
+    const refused = (r: ReturnType<typeof fw>, msg: string) => r.code === 1 && r.out.includes(msg) && !r.log.includes('iptables-restore') ? 'refuse' : `code ${r.code}: ${r.out.trim()}`;
+    const got = firewallLocales().map(locale => ({
+      locale,
+      boxUser: accepted(fw(['egress', '7790'], { BOX_USERS: 'rsbox-mining', BOX_PORT_MAP: '', LC_ALL: locale }),
+        'iptables -w -I OUTPUT 1 -m owner --uid-owner rsbox-mining -j RSBOX-EGRESS\n'),
+      boxPortMap: accepted(fw(['egress', '7790-7791'], { BOX_USERS: 'rsbox-mining', BOX_PORT_MAP: 'rsbox-mining:7791,rsbox-guild:7790', LC_ALL: locale }),
+        '-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp --dport 7790 -m owner --uid-owner rsbox-guild -j ACCEPT\n',
+        '-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp --dport 7791 -m owner --uid-owner rsbox-mining -j ACCEPT\n'),
+      gameUser: accepted(fw(['game-egress'], { GAME_USER: 'rsgaming', LC_ALL: locale }),
+        'iptables -w -I OUTPUT 1 -m owner --uid-owner rsgaming -j RSGAME-EGRESS\n'),
+      // A dotless i is no ASCII letter: each check refuses it and no rule changes.
+      dotlessBoxUser: refused(fw(['egress', '7790'], { BOX_USERS: 'rsbox-\u0131', BOX_PORT_MAP: '', LC_ALL: locale }), 'not a user name'),
+      dotlessBoxPortMap: refused(fw(['egress', '7790'], { BOX_USERS: 'rsbox', BOX_PORT_MAP: 'rsbox:7790,rsbox-\u0131:7790', LC_ALL: locale }), 'BOX_PORT_MAP entries must be like'),
+      dotlessGameUser: refused(fw(['game-egress'], { GAME_USER: 'rsgame-\u0131', LC_ALL: locale }), 'not a user name'),
+    }));
+    expect(got).toEqual(got.map(({ locale }) => ({
+      locale, boxUser: 'accept', boxPortMap: 'accept', gameUser: 'accept', dotlessBoxUser: 'refuse', dotlessBoxPortMap: 'refuse', dotlessGameUser: 'refuse',
+    })));
   });
 }, 60_000);
 
@@ -2194,6 +2255,22 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
     const padded = fw(['game-egress'], {});
     expect(padded.code).toBe(0);
     expect(padded.log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443 -j ACCEPT\n');
+
+    // A # fragment ends the port as it ends the URL: loadConfig takes https://game.example.org:8443#x
+    // and the bot page is on port 8443, so the rules allow 8443. A port after the # is no port to the bot.
+    for (const [page, port, dports] of [
+      ['https://game.example.org:8443#x', '8443', '443,7443,8443'],
+      ['https://game.example.org#x:8443', '', '443,7443'],
+    ] as const) {
+      const config = loadConfig({ RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org', RS_BOT_PAGE_URL: page });
+      expect({ page, port: new URL(config.botPageUrl).port }).toEqual({ page, port });
+      for (const [file, extra] of [[`RS_BOT_PAGE_URL=${page}\n`, {}], ['', { RS_BOT_PAGE_URL: page }]] as const) {
+        writeFileSync(p('gamelink.env'), `RS_SERVER_HOST=game.example.org\n${file}`);
+        const r = fw(['game-egress'], { RS_GATEWAY_URL: '', RS_BOT_PAGE_URL: '', ...extra });
+        const rule = r.log.match(/^-A RSGAME-EGRESS -d 203\.0\.113\.5\/32 .*$/m)?.[0];
+        expect({ page, file, code: r.code, rule }).toEqual({ page, file, code: 0, rule: `-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports ${dports} -j ACCEPT` });
+      }
+    }
   });
 }, 30_000);
 

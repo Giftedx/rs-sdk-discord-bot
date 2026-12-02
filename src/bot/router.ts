@@ -10,7 +10,7 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import { capCodePoints, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, capDiscordText, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
@@ -334,6 +334,7 @@ export function createGuildRouter(ctx: GuildContext) {
     return { req, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
   }
 
+  /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
   function statusText(includeOperatorInfo = false): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(guildCfg.name);
@@ -356,7 +357,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ? capUntrusted(timers.map(t => `${utcClock(t.due)} ${cleanUntrusted(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
     const safeGameState = clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
-    const threadParts = [ctx.logThreadInfo?.id ? `<#${ctx.logThreadInfo.id}>` : null, ctx.galleryThreadInfo?.id ? `<#${ctx.galleryThreadInfo.id}>` : null].filter(Boolean);
+    const threads = threadsLine();
     const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
     let scriptLine: string | null = null;
     if (includeOperatorInfo) {
@@ -367,16 +368,31 @@ export function createGuildRouter(ctx: GuildContext) {
         }
       } catch { /* ignore */ }
     }
-    return [
+    // clean() breaks every <#id> mention, so it runs on the lines before and after the Threads line,
+    // and the bot's own thread mentions are joined after it.
+    const head = clean([
       `**Now:** ${nowText}${goalText}${pausedText}`,
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
-      ...(threadParts.length > 0 ? [`**Threads:** ${threadParts.join(' · ')}`] : []),
-      ...(scriptLine ? [`**Scripts:** ${clean(scriptLine)}`] : []),
-      ...(healthLine ? [`**Health:** ${clean(healthLine)}`] : []),
+    ].join('\n'));
+    const tail = clean([
+      ...(scriptLine ? [`**Scripts:** ${scriptLine}`] : []),
+      ...(healthLine ? [`**Health:** ${healthLine}`] : []),
       `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
       '```', safeGameState, '```',
-    ].join('\n');
+    ].join('\n'));
+    const out = [head, ...(threads ? [threads] : []), tail].join('\n');
+    // The same cut as clean() makes at Discord's message limit.
+    return capDiscordText(out);
+  }
+
+  /**
+   * The Threads line of the Status reply: links to the bot's own Adventure log and Gallery threads,
+   * or null. Their mentions skip clean(), so a thread id is used only when it is a Discord id (all digits).
+   */
+  function threadsLine(): string | null {
+    const ids = [ctx.logThreadInfo?.id, ctx.galleryThreadInfo?.id].filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id));
+    return ids.length > 0 ? `**Threads:** ${ids.map(id => `<#${id}>`).join(' · ')}` : null;
   }
 
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
@@ -567,7 +583,8 @@ export function createGuildRouter(ctx: GuildContext) {
       .filter(b => b.length > 0)
       .map(b => new ActionRowBuilder<ButtonBuilder>().addComponents(b));
     const payload = {
-      content: clean(statusText(operator)),
+      // statusText() is already clean: a second clean() would break its thread mentions.
+      content: statusText(operator),
       ...(files.length > 0 ? { files } : {}),
       ...(components.length > 0 ? { components } : {}),
       allowedMentions: { parse: [] as [] },
@@ -955,8 +972,11 @@ export function createGuildRouter(ctx: GuildContext) {
     const raw = interaction.options?.getString?.('instruction') ?? null;
     if (raw === null || raw.trim() === '') {
       const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+      // A fired timer waits as a queue row whose text is the AI's timer note, so each row has its
+      // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
+      // the links are wrapped again after it.
       const text = waiting.length > 0
-        ? capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800)
+        ? neutralizeLinks(capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800))
         : 'Queue is empty.';
       await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;

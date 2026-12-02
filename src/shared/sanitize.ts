@@ -114,12 +114,15 @@ export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DI
   // Break mass mentions and user, role and channel mentions with a zero-width space.
   out = out.replace(/@(everyone|here)/gi, '@\u200b$1');
   out = out.replace(/<(@[!&]?|#)(\d+)>/g, '<\u200b$1$2>');
-  if (out.length > max) {
-    out = max <= 15
-      ? out.slice(0, Math.max(0, max)).toWellFormed()
-      : `${out.slice(0, max - 15).toWellFormed()}\n[... cut ...]`;
-  }
-  return out;
+  return capDiscordText(out, max);
+}
+
+/** Cuts text to `max` UTF-16 units, Discord's message limit by default, marking the cut; never splits a surrogate pair. */
+export function capDiscordText(text: string, max = DISCORD_MAX): string {
+  if (text.length <= max) return text;
+  return max <= 15
+    ? text.slice(0, Math.max(0, max)).toWellFormed()
+    : `${text.slice(0, max - 15).toWellFormed()}\n[... cut ...]`;
 }
 
 // A link already in <...> (Discord shows no preview for it), or a URL with an optional unclosed '<'

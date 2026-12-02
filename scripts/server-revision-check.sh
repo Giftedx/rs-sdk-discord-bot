@@ -7,11 +7,20 @@
 # line that starts with "REVISION CHANGED" (in the journal: journalctl -u rs-revision-check).
 # A new revision can break the vendored rs-sdk; check the bot before you let it play.
 #
-# URL of the bot page: RS_BOT_PAGE_URL, else https://<RS_SERVER_HOST>/bot, else the demo world (the default of the bot). The script reads
-# these from the environment, else from ENV_FILE (default /opt/rs-discord-bot/secrets/bot.env).
-# It reads only these two names from the file. It does not log the URL query, and it puts no
-# secret on a command line. It reads RS_SERVER_HOST as the bot does (trimmed, in lower case,
-# without trailing dots) and refuses a value that is not a host name.
+# URL of the bot page: RS_BOT_PAGE_URL, else https://<RS_SERVER_HOST>/bot, else the demo world
+# (the default of the bot). It reads RS_SERVER_HOST as the bot does (trimmed, in lower case,
+# without trailing dots) and refuses a value that is not a host name. It does not log the URL
+# query, and it puts no secret on a command line.
+#
+# Each name below comes from the environment when it is not empty there (RS_SERVER_HOST: not
+# empty after the trim), else from the first of its files, in this order, that gives it a value.
+# The script reads only these three names from the files (which also hold secrets), the last
+# NAME=value line of each, without running a file:
+#   RS_BOT_PAGE_URL: ENV_FILE, GAMELINK_ENV, ACCOUNT_ENV_FILE
+#   RS_SERVER_HOST: ENV_FILE, GAMELINK_ENV, ACCOUNT_ENV_FILE
+#   DATA_DIR: ENV_FILE (else data, under APP_DIR)
+# ENV_FILE defaults to /opt/rs-discord-bot/secrets/bot.env, GAMELINK_ENV to
+# /etc/rs-gamelink/gamelink.env and ACCOUNT_ENV_FILE to /opt/rs-discord-bot/secrets/account.env.
 #
 # On a changed hash it also:
 #   - writes FLAG_FILE (default data/revision-changed): one line "<time> <old hash> <new hash>",
@@ -87,7 +96,8 @@ url="${RS_BOT_PAGE_URL:-$(read_env RS_BOT_PAGE_URL "$ENV_FILE")}"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$GAMELINK_ENV")"
 [ -n "$url" ] || url="$(read_env RS_BOT_PAGE_URL "$ACCOUNT_ENV_FILE")"
 if [ -z "$url" ]; then
-  host="$(normalize_host "${RS_SERVER_HOST:-$(read_env RS_SERVER_HOST "$ENV_FILE")}")"
+  host="$(normalize_host "${RS_SERVER_HOST:-}")"
+  [ -n "$host" ] || host="$(normalize_host "$(read_env RS_SERVER_HOST "$ENV_FILE")")"
   [ -n "$host" ] || host="$(normalize_host "$(read_env RS_SERVER_HOST "$GAMELINK_ENV")")"
   [ -n "$host" ] || host="$(normalize_host "$(read_env RS_SERVER_HOST "$ACCOUNT_ENV_FILE")")"
   # Same default as src/shared/config.ts: the rs-sdk demo world.

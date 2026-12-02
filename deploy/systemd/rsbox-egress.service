@@ -12,8 +12,11 @@
 # how to install the copy. Install it again after each change to the script.
 # After=ufw.service: at boot, ufw adds its OUTPUT jumps first, and this unit then inserts
 # its jump above them. ExecReload= re-applies the rule without restarting units that
-# Requires=rsbox-egress.service (rsbox-egress-watch.timer calls systemctl reload; an optional
-# ufw.service drop-in can also run ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service).
+# Requires=rsbox-egress.service: rsbox-egress-watch.timer calls systemctl reload, and the
+# ufw.service drop-in ufw-rs-egress.conf (installed with this unit by step 3 of
+# docs/deploy-server.md#choose-one-process-or-split-mode) also runs
+# systemctl reload --no-block rsbox-egress.service rsgame-egress.service when ufw.service
+# starts or restarts; after `ufw reload`, rsbox-egress-watch.timer puts the jump back.
 [Unit]
 Description=Egress rules of the box users of the bot
 Wants=network-pre.target

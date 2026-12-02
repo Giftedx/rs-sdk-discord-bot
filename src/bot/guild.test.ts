@@ -3987,6 +3987,103 @@ describe('links in AI- and game-derived bot messages', () => {
     db.close();
   });
 
+  test('the Status button and /status reply link the Adventure log and Gallery threads, while an AI goal still cannot mention a channel or a user', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      fetchActiveThreads: () => [
+        { id: '223456789012345678', name: 'adventure-log', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/1/223456789012345678' },
+        { id: '323456789012345678', name: 'gallery', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/1/323456789012345678' },
+      ],
+    });
+    db.setGoal(gCfg.name, 'meet in <#123> and ask <@123>');
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    await guild.onCommand({
+      commandName: 'status',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: {},
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(2);
+    for (const { content } of replies) {
+      expect(content).toContain('\n**Threads:** <#223456789012345678> \u00b7 <#323456789012345678>\n');
+      expect(content).toContain('(goal: meet in <\u200b#123> and ask <\u200b@123>)');
+      expect(content).not.toContain('<#123>');
+      expect(content).not.toContain('<@123>');
+    }
+    await guild.stop();
+    db.close();
+  });
+
+  test('the Status reply keeps to the Discord message limit when its lines are full, with the threads joined after cleaning', async () => {
+    // statusText makes the 2000-unit cut itself now that the Threads line is joined after clean(); astral
+    // characters count two UTF-16 units each, so full Now, goal, Queue and Timers lines pass the limit.
+    const gameMessages = Array.from({ length: 14 }, (_, i) => ({ text: `msg${i}: ${'x'.repeat(70)}`, tick: i + 1 }));
+    const { sh, gCfg, db, discord } = makeFixture({
+      stateSnapshot: { at: Date.now(), state: { ...SAMPLE_STATE, gameMessages } },
+      fetchActiveThreads: () => [
+        { id: '223456789012345678', name: 'adventure-log', parentId: gCfg.channelId, locked: false },
+        { id: '323456789012345678', name: 'gallery', parentId: gCfg.channelId, locked: false },
+      ],
+    });
+    db.setGoal(gCfg.name, '\u{1F600}'.repeat(200));
+    // The first instruction may start running (the Now line); the others wait (the Queue line).
+    for (const who of ['alice', 'bob', 'carol']) db.enqueueInstruction(gCfg.name, who, '\u{1F600}'.repeat(400));
+    db.addTimer(gCfg.name, Date.now() + 60_000, '\u{1F600}'.repeat(300));
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+
+    expect(replies).toHaveLength(1);
+    const content = replies[0]!.content;
+    expect(content.length).toBeLessThanOrEqual(2000);
+    expect(content.endsWith('\n[... cut ...]')).toBe(true);
+    // The cut never splits a surrogate pair.
+    expect(content).toBe(content.toWellFormed());
+    await guild.stop();
+    db.close();
+  });
+
+  test('the Status reply links only a thread whose id is a Discord id', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      fetchActiveThreads: () => [
+        { id: '223456789012345678', name: 'adventure-log', parentId: gCfg.channelId, locked: false },
+        { id: '1> @everyone <#2', name: 'gallery', parentId: gCfg.channelId, locked: false },
+      ],
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.content).toContain('\n**Threads:** <#223456789012345678>\n');
+    expect(replies[0]!.content).not.toContain('@everyone');
+    await guild.stop();
+    db.close();
+  });
+
   test('the Status reply keeps a link wrapped when the cut of a long AI goal falls inside it', async () => {
     const { sh, gCfg, db, discord } = makeFixture();
     db.setGoal(gCfg.name, `${'a'.repeat(104)} https://evil.invalid/path`);
@@ -4048,6 +4145,64 @@ describe('links in AI- and game-derived bot messages', () => {
     expect(running).not.toContain('](http');
 
     releaseAgent!();
+    await guild.stop();
+    db.close();
+  });
+
+  test('the /queue list shows a fired AI timer note with its masked link broken and its bare link wrapped', async () => {
+    const { sh, gCfg, db, discord } = makeFixture();
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    // The poller fires a due timer as a queue row whose text is the AI-authored timer note.
+    guild.setPaused(true);
+    const note = 'see [x](https://evil.invalid/p) and https://evil.invalid/q';
+    const timerId = db.addTimer(gCfg.name, Date.now() - 1_000, note);
+    expect(db.fireTimer(timerId, gCfg.name, 'timer', note)).not.toBeNull();
+    const replies: { content: string }[] = [];
+
+    await guild.onCommand({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(1);
+    const list = replies[0]!.content;
+    expect(list).toContain('see [x]\u200b(<https://evil.invalid/p>)');
+    expect(list).toContain('<https://evil.invalid/q>');
+    expect(list).not.toContain('](http');
+    await guild.stop();
+    db.close();
+  });
+
+  test('the /queue list keeps a link wrapped when its cut falls inside a long AI timer note', async () => {
+    const { sh, gCfg, db, discord } = makeFixture();
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+    // Two fired timers whose notes fill the 1800-character list so that the cut falls inside the URL of the second.
+    const first = `${'a'.repeat(990)}`;
+    const second = `${'b'.repeat(770)} https://evil.invalid/${'c'.repeat(80)}`;
+    for (const note of [first, second]) {
+      const timerId = db.addTimer(gCfg.name, Date.now() - 1_000, note);
+      expect(db.fireTimer(timerId, gCfg.name, 'timer', note)).not.toBeNull();
+    }
+    const replies: { content: string }[] = [];
+
+    await guild.onCommand({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(1);
+    const list = replies[0]!.content;
+    expect(list).toMatch(/ <https:\/\/evil\.invalid\/c+\u2026>$/);
+    expect(list.length).toBeLessThanOrEqual(2_000);
     await guild.stop();
     db.close();
   });

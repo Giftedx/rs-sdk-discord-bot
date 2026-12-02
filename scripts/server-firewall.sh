@@ -53,6 +53,8 @@
 # If the game host does not resolve and no populated game chain is there, the rules allow DNS
 # only (fail closed), and the script exits 1.
 set -euo pipefail
+# The C locale throughout: under tr_TR [a-z] leaves out i, and under en_US.UTF-8 it takes in a dotless i.
+export LC_ALL=C
 # No pathname expansion: the lists from the environment (BOX_USERS, BOX_PORT_MAP, SSH_PORT and the
 # like) are split on spaces, and a * in them must stay a * rather than become file names of the
 # working directory. etc_env_files turns it on for its one pattern only.
@@ -431,6 +433,7 @@ extract_url_port() {
   local url="$1" hostport port
   [ -n "$url" ] || return 0
   hostport="${url#*://}"; hostport="${hostport%%/*}"; hostport="${hostport%%\?*}"
+  hostport="${hostport%%#*}"
   case "$hostport" in
     *:*) port="${hostport##*:}" ;;
     *) return 0 ;;

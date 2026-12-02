@@ -404,6 +404,25 @@ describe('preflightJobCode & validateJobCode', () => {
     // The keyword itself still opens a do-while whose body holds the exit.
     expect(preflightJobCode('do { if (done) break; } while (true)').errors).toEqual([]);
     expect(preflightJobCode('x.y; do\n{ if (done) break; }\nwhile (true)').errors).toEqual([]);
+    // A dot that ends a decimal literal (`1.`) is part of the number: ASI ends `let n = 1.` at the newline, and the
+    // do after it is the keyword, so the break in its body leaves the do-while.
+    expect(validateJobCode('let n = 1.\ndo { if (await bot.chopTree()) break; } while (true)').errors).toEqual([]);
+    // After an identifier, a fraction, a hex literal or an exponent, the dot is a property access, so do is still a name.
+    for (const recv of ['x1.do', '1.5.do', '0x1F.do', '1e5.do']) {
+      const code = `for (const t of ts) { ${recv}\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ recv, errors: preflightJobCode(code).errors.length }).toEqual({ recv, errors: 1 });
+    }
+    // A run of digits that starts with 0 is a legacy octal literal, which takes no fraction: the transpiler reads
+    // `01.` as `1 .do`, so the do after it is a name and the block's break hides the exit-free while (true) after it.
+    // It reads `018.` the same way, so a digit 8 or 9 in the run does not make the dot part of the number.
+    for (const lit of ['01', '00', '07', '018']) {
+      const code = `for (const t of ts) { let n = ${lit}.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ lit, errors: preflightJobCode(code).errors.length }).toEqual({ lit, errors: 1 });
+    }
+    // A lone 0 is a decimal literal, so `0.` ends at the newline and the do after it is the keyword.
+    expect(validateJobCode('for (const t of ts) { let n = 0.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }').errors).toEqual([]);
   });
 
   test('D-271: the await/return look-back of the unawaited-call warning reads back only over white space, so many statements without semicolons stay linear', () => {
@@ -423,6 +442,48 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(warn('foo()\nbot.chopTree()')).toEqual(['bot.chopTree() returns a Promise and appears unawaited.']);
     // As with the old \b, a $ before the word is a boundary.
     expect(warn('$await\nbot.chopTree()')).toEqual([]);
+  });
+
+  test('the :: client-command check of private messages reads the job once, so dm( text in a string literal and deeply nested dm calls stay linear', () => {
+    // Each `dm(` was read again from there: one inside a string literal read on to the end of the job, and each call
+    // of a nest read to its own closing paren, synchronously in the bot process. A saved script holds at most 40 000
+    // characters, but run_code takes a job of any length.
+    const jobs: Record<string, string> = {
+      'dm( in a string literal, 39 KB': `const s = "${'dm('.repeat(13_000)}";\nawait bot.chopTree();`,
+      'dm( in a string literal, 120 KB': `const s = "${'dm('.repeat(40_000)}";\nawait bot.chopTree();`,
+      'nested dm calls, 40 KB': `await sdk.${'dm('.repeat(9_999)}x${')'.repeat(9_999)};`,
+      'nested dm calls around a long argument, 118 KB': `await sdk.${'dm('.repeat(9_999)}[${'1, '.repeat(26_000)}]${')'.repeat(9_999)};`,
+    };
+    expect(jobs['dm( in a string literal, 39 KB']!.length).toBe(39_035);
+    expect(jobs['nested dm calls, 40 KB']!.length).toBe(40_008);
+    const slow: string[] = [];
+    for (const [name, code] of Object.entries(jobs)) {
+      const started = performance.now();
+      expect(validateJobCode(code).errors).toEqual([]);
+      const ms = performance.now() - started;
+      if (ms >= 1500) slow.push(`${name}: ${Math.round(ms)} ms`);
+    }
+    expect(slow).toEqual([]);
+
+    // Real calls are still read: nested, inside a template substitution, and after dm( text in a string literal.
+    const injected = [
+      "await sdk.dm(t, await sdk.dm(u, '::bank'));",
+      "await sdk.dm(await sdk.dm(u, 'hi'), '::bank');",
+      "const s = `${await sdk.dm(t, '::bank')}`;",
+      'const s = `a ${`b ${await sdk.dm(t, "::bank")}`} c`;',
+      'const s = "dm("; await sdk.dm(t, \'::bank\');',
+      "const s = `dm(`; await bot['dm'](t, ' ::bank');",
+      // A quote inside a regex literal is no string, so the second argument after it is still read.
+      "await sdk.dm(/\"/.source, '::bank');",
+    ];
+    for (const code of injected) expect({ code, errors: preflightJobCode(code).errors.length }).toEqual({ code, errors: 1 });
+    // The text of a string literal or template is no call, even when it reads like one.
+    const text = [
+      'const s = "dm(x, \'::y\')"; return s;',
+      "const s = `dm(${x}, '::y')`; return s;",
+      "const s = 'sendPrivateMessage(a, \"::b\")'; return s;",
+    ];
+    for (const code of text) expect({ code, errors: preflightJobCode(code).errors }).toEqual({ code, errors: [] });
   });
 
   test('the exit check of deeply nested infinite loops stops at its read budget and fails closed with one error, while a long job with six nested loops passes', () => {

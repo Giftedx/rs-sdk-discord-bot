@@ -40,15 +40,25 @@ const REGEX_PREFIX_KEYWORDS = new Set([
  * Strips comments and optionally string/template contents (while respecting /regex/ literals
  * including character classes and `${ ... }` expressions inside template literals) so static
  * pattern checks do not trip on comments, regexes, or static text while still inspecting template expressions.
+ * With `keepStrings` and `literals`, it also records where the output holds literal text: each string literal with
+ * its quotes, each run of template text (from a backtick or the `}` that closes a `${ ... }` up to the next `${` or
+ * closing backtick) and each regex literal, as [start, end) pairs of output offsets in order. A later scan can then
+ * skip literal text with the same reading of quotes and regexes, without lexing the job again.
  */
-function stripCode(code: string, keepStrings = false): string {
+function stripCode(code: string, keepStrings = false, literals?: number[]): string {
   let out = '';
   let i = 0;
   let canStartRegex = true;
   let inTemplate = false;
   let templateBuf = '';
+  // Where the current run of template text starts in `out`.
+  let templateTextStart = 0;
   const templateInterpStack: boolean[] = [];
   const templateBraceStack: number[] = [];
+  // Records the literal text from `start` to the current end of `out`.
+  const recordLiteral = (start: number) => {
+    if (keepStrings && literals && out.length > start) literals.push(start, out.length);
+  };
 
   while (i < code.length) {
     if (inTemplate) {
@@ -65,6 +75,7 @@ function stripCode(code: string, keepStrings = false): string {
         if (!keepStrings && !hadInterp && BLOCKED_METHOD_SET.has(templateBuf)) out += templateBuf;
         templateBuf = '';
         out += '`';
+        recordLiteral(templateTextStart);
         i++;
         inTemplate = false;
         canStartRegex = false;
@@ -73,6 +84,7 @@ function stripCode(code: string, keepStrings = false): string {
       if (c === '$' && code[i + 1] === '{') {
         templateInterpStack[templateInterpStack.length - 1] = true;
         templateBuf = '';
+        recordLiteral(templateTextStart);
         out += '${';
         i += 2;
         templateBraceStack.push(1);
@@ -133,7 +145,9 @@ function stripCode(code: string, keepStrings = false): string {
         j++;
       }
       if (closed) {
+        const start = out.length;
         out += keepStrings ? code.slice(i, j) : '/(?:)/';
+        recordLiteral(start);
         i = j;
         canStartRegex = false;
         continue;
@@ -156,12 +170,15 @@ function stripCode(code: string, keepStrings = false): string {
         if (c === quote) break;
       }
       const inner = lit.length >= 2 && lit.endsWith(quote) ? lit.slice(1, -1) : '';
+      const start = out.length;
       out += keepStrings || BLOCKED_METHOD_SET.has(inner) ? lit : `${quote}${quote}`;
+      recordLiteral(start);
       canStartRegex = false;
       continue;
     }
     // Template literal
     if (ch === '`') {
+      templateTextStart = out.length;
       out += '`';
       i++;
       inTemplate = true;
@@ -184,6 +201,7 @@ function stripCode(code: string, keepStrings = false): string {
         if (nextDepth === 0) {
           templateBraceStack.pop();
           inTemplate = true;
+          templateTextStart = out.length;
         } else {
           templateBraceStack[templateBraceStack.length - 1] = nextDepth;
           canStartRegex = false;
@@ -233,6 +251,8 @@ function stripCode(code: string, keepStrings = false): string {
     out += ch;
     i++;
   }
+  // A template left open at the end of the job is literal text up to there.
+  if (inTemplate) recordLiteral(templateTextStart);
   return out;
 }
 
@@ -251,6 +271,8 @@ const BLOCKED_CALL_RE = new RegExp(
 
 const COMMAND_CHAT_SAY_RE = /(?:\b(?:sendSay|say)\b|\[\s*(['"`])(?:sendSay|say)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(\s*(['"`])\s*::/;
 const PM_CALL_START_RE = /(?:\b(?:sendPrivateMessage|dm)\b|\[\s*(['"`])(?:sendPrivateMessage|dm)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(/g;
+// A private-message argument that starts with `::` after any white space, read from just after the comma before it.
+const PM_COMMAND_ARG_RE = /\s*(['"`])\s*::/y;
 const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/g;
 const INNER_LOOP_KEYWORDS = new Set(['for', 'while', 'switch']);
 const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
@@ -753,11 +775,35 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
   return code.length - 1;
 }
 
+// Whether the `.` at `dot` ends a decimal numeric literal (`0.`, `1.`, `10.`): one or more digits right before it,
+// not two or more that start with 0, and before those digits no ASCII letter, digit, `_`, `$` or `.`, and no
+// non-ASCII character other than white space. The `.` of `x1.`, `1.5.`, `.5.`, `0x1F.`, `1e5.` and `1n.` follows a
+// name or a complete number, so it is a property access. So is the `.` after a run that starts with 0 (`00.`, `01.`,
+// `07.`): a legacy octal literal takes no fraction, and the transpiler reads `01.` as `1 .`, and `018.` as `18 .`
+// too. It reads a run that starts with 08 or 09 (`08.`, `091.`) as a decimal literal, but this treats that dot as
+// a property access too, which fails closed.
+// A numeric separator (`1_0.`) or a non-ASCII letter before the digits also reads as a property access.
+// It reads back only over the digits and one character before them.
+function dotEndsDecimalLiteral(code: string, dot: number): boolean {
+  let j = dot - 1;
+  if (j < 0 || !/[0-9]/.test(code[j]!)) return false;
+  while (j >= 0 && /[0-9]/.test(code[j]!)) j--;
+  if (dot - 1 - j > 1 && code[j + 1] === '0') return false;
+  if (j < 0) return true;
+  const c = code[j]!;
+  return !/[A-Za-z_$.]/.test(c) && (c < '\u0080' || /\s/.test(c));
+}
+
 // The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only
-// over that white space and the word, never the rest of the job (D-262): a regex over everything before `end`
-// cost the number of loops times the job length. A letter, digit, `_` or `$` before the `d` makes `do` part of a
-// longer identifier (`undo`, `_do`, `$do`). Any other character, a non-ASCII letter included, reads as a word
-// boundary. A `do` after a `.` (`x.do`, `x?.do`, `x . do`) is a property name, never the keyword (D-272).
+// over that white space and the word, and over the white space, `.` and digits before the word, never the rest of
+// the job (D-262): a regex over everything before `end` cost the number of loops times the job length. A letter,
+// digit, `_` or `$` before the `d` makes `do` part of a longer identifier (`undo`, `_do`, `$do`). Any other
+// character, a non-ASCII letter included, reads as a word boundary. A `do` after a `.` (`x.do`, `x?.do`, `x . do`,
+// `1.5.do`, `01.do`) is a property name, not the keyword (D-272), unless that `.` ends a decimal numeric literal
+// (see dotEndsDecimalLiteral; a run of two or more digits that starts with 0 never does): then the `.` belongs to
+// the number and the `do` is the keyword, as in `let n = 1.`, a newline, then `do { ... } while (true)`, where ASI
+// ends the statement after `1.` (D-279). On one line, `1.do` and `1. do` are syntax errors that the transpile step
+// of validateJobCode refuses.
 function doKeywordEndingAt(code: string, end: number): number {
   let k = end - 1;
   while (k >= 0 && /\s/.test(code[k]!)) k--;
@@ -765,7 +811,7 @@ function doKeywordEndingAt(code: string, end: number): number {
   if (k >= 2 && /[A-Za-z0-9_$]/.test(code[k - 2]!)) return -1;
   let before = k - 2;
   while (before >= 0 && /\s/.test(code[before]!)) before--;
-  if (before >= 0 && code[before] === '.') return -1;
+  if (before >= 0 && code[before] === '.' && !dotEndsDecimalLiteral(code, before)) return -1;
   return k - 1;
 }
 
@@ -786,8 +832,8 @@ function awaitOrReturnEndingAt(code: string, end: number): boolean {
 // Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
 // `readFrom` is the first index read back to find out: a `while` right after a `}` reads back to that block's `{`.
 // The look-back for `do` before that `{` is not counted against the budget: it reads the white space before the
-// `{`, the word and the white space before the word, runs that end at a different `{` or `do` for each loop, so all
-// of them together read the job at most once, plus a few characters per loop.
+// `{`, the word, the white space before the word, and a `.` and the digits before it, runs that end at a different
+// `{` or `do` for each loop, so all of them together read the job at most once, plus a few characters per loop.
 function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;
@@ -841,70 +887,47 @@ function extractLoopScope(code: string, start: number, matchStart: number, match
   return code.slice(matchStart);
 }
 
-function hasPmCommandInjection(code: string): boolean {
-  for (const m of code.matchAll(PM_CALL_START_RE)) {
-    let i = m.index! + m[0].length;
-    let depth = 0;
-    let inQuote: string | null = null;
-    const templateBraceStack: number[] = [];
-    while (i < code.length) {
-      const ch = code[i]!;
-      if (inQuote) {
-        if (ch === '\\' && i + 1 < code.length) {
-          i += 2;
-          continue;
-        }
-        if (inQuote === '`' && ch === '$' && code[i + 1] === '{') {
-          templateBraceStack.push(1);
-          inQuote = null;
-          depth++;
-          i += 2;
-          continue;
-        }
-        if (ch === inQuote) inQuote = null;
-        i++;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === '`') {
-        inQuote = ch;
-        i++;
-        continue;
-      }
-      if (ch === '{' && templateBraceStack.length > 0) {
-        templateBraceStack[templateBraceStack.length - 1]!++;
-        depth++;
-        i++;
-        continue;
-      }
-      if (ch === '}' && templateBraceStack.length > 0) {
-        const nextDepth = templateBraceStack[templateBraceStack.length - 1]! - 1;
-        depth--;
-        i++;
-        if (nextDepth === 0) {
-          templateBraceStack.pop();
-          inQuote = '`';
-        } else {
-          templateBraceStack[templateBraceStack.length - 1] = nextDepth;
-        }
-        continue;
-      }
-      if (ch === '(' || ch === '[' || ch === '{') {
-        depth++;
-        i++;
-        continue;
-      }
-      if (ch === ')' || ch === ']' || ch === '}') {
-        if (depth === 0) break;
-        depth--;
-        i++;
-        continue;
-      }
-      if (ch === ',' && depth === 0) {
-        if (/^\s*(['"`])\s*::/.test(code.slice(i + 1))) return true;
-        break;
-      }
-      i++;
+// True when a `dm(` or `sendPrivateMessage(` call passes a second argument that starts with `::` (`dm(to, '::bank')`).
+// `code` has its comments stripped and its strings kept; `literals` holds where stripCode found literal text in it.
+// One walk over the job keeps a stack of the open parens, brackets and braces and steps over literal text, so a
+// `dm(` inside a string literal, template text or a regex literal is no call, while one inside a `${ ... }`
+// substitution is. Each call reads only the argument after the first comma at its own nesting level, and ends at the
+// first closer at that level. The call starts come from one run of PM_CALL_START_RE, and the check after a comma reads
+// only the white space, quote and white space that follow it, so the cost is linear in the job length. A fresh scan
+// from each `dm(` (D-278) read on to the end of the job from a `dm(` inside a string literal, and to its closing paren
+// from each call of a nest: the cost grew with the number of calls times the job length.
+function hasPmCommandInjection(code: string, literals: readonly number[]): boolean {
+  // Per open paren, bracket or brace: whether it opens the arguments of a call whose first argument is still open.
+  const open: boolean[] = [];
+  const calls = code.matchAll(PM_CALL_START_RE);
+  let call = calls.next();
+  let lit = 0;
+  let i = 0;
+  while (i < code.length) {
+    while (lit < literals.length && literals[lit + 1]! <= i) lit += 2;
+    if (lit < literals.length && literals[lit]! <= i) {
+      i = literals[lit + 1]!;
+      continue;
     }
+    // A call that starts before `i` starts inside literal text.
+    while (!call.done && call.value.index < i) call = calls.next();
+    if (!call.done && call.value.index === i) {
+      open.push(true);
+      i += call.value[0].length;
+      call = calls.next();
+      continue;
+    }
+    const ch = code[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') {
+      open.push(false);
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      open.pop();
+    } else if (ch === ',' && open.at(-1) === true) {
+      PM_COMMAND_ARG_RE.lastIndex = i + 1;
+      if (PM_COMMAND_ARG_RE.test(code)) return true;
+      open[open.length - 1] = false;
+    }
+    i++;
   }
   return false;
 }
@@ -920,7 +943,8 @@ export function preflightJobCode(code: string): PreflightResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const noCommentsOrStrings = stripCode(code, false);
-  const noCommentsKeepStrings = stripCode(code, true);
+  const literals: number[] = [];
+  const noCommentsKeepStrings = stripCode(code, true, literals);
 
   // 1. Blocked PvP / trade calls
   const blocked = [...new Set([...noCommentsOrStrings.matchAll(BLOCKED_CALL_RE)].map(m => m[0].replace(/(?:\?\.)?\s*\($/, '').replace(/\s+/g, '')))];
@@ -929,7 +953,7 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 2. Client command injection via chat ('::...')
-  if (COMMAND_CHAT_SAY_RE.test(noCommentsKeepStrings) || hasPmCommandInjection(noCommentsKeepStrings)) {
+  if (COMMAND_CHAT_SAY_RE.test(noCommentsKeepStrings) || hasPmCommandInjection(noCommentsKeepStrings, literals)) {
     errors.push('Chat messages starting with "::" are blocked client commands.');
   }
 
