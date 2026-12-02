@@ -72,6 +72,29 @@ describe('costUsd', () => {
     expect(existsSync(`${badTarget}.tmp.${process.pid}`)).toBe(false);
   });
 
+  test('server-side fallback models have their list price, not the legacy Opus 4 price', () => {
+    expect(costUsd('claude-sonnet-5', u)).toBeCloseTo(12);
+    expect(costUsd('claude-opus-5', u)).toBeCloseTo(30);
+    expect(costUsd('claude-opus-4-8', u)).toBeCloseTo(30);
+    expect(costUsd('claude-opus-4-7', u)).toBeCloseTo(30);
+    expect(costUsd('claude-fable-5-1', u)).toBeCloseTo(60);
+    expect(costUsd('claude-fable-5', u)).toBeCloseTo(60);
+    expect(costUsd('claude-opus-4-8-20261001', u)).toBeCloseTo(30);
+    const read = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 };
+    expect(costUsd('claude-sonnet-5', read)).toBeCloseTo(0.2);
+    expect(costUsd('claude-opus-5', read)).toBeCloseTo(0.5);
+    expect(costUsd('claude-opus-4-8', read)).toBeCloseTo(0.5);
+    expect(costUsd('claude-fable-5-1', read)).toBeCloseTo(0.25);
+    expect(costUsd('claude-fable-5', read)).toBeCloseTo(1);
+  });
+
+  test('a newer minor version of a family is not priced as the family base model', () => {
+    // 'claude-sonnet-4-7' is not a snapshot of 'claude-sonnet-4': an unknown model counts at the highest price.
+    expect(costUsd('claude-sonnet-4-7', u)).toBeCloseTo(90);
+    expect(costUsd('claude-sonnet-5-7', u)).toBeCloseTo(90);
+    expect(costUsd('claude-sonnet-4-5-20250929', u)).toBeCloseTo(18);
+  });
+
   test('unknown model fallback uses the highest table price (15/75/1.5)', () => {
     expect(priceForModel('unknown-model-v99')).toEqual({ in: 15, out: 75, cacheRead: 1.5 });
     expect(cacheCreationTokens({ input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 300, cache_creation: { ephemeral_1h_input_tokens: 200 } })).toEqual({ c5m: 100, c1h: 200 });

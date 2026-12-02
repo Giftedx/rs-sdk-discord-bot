@@ -3,7 +3,44 @@
 export const MAX_TRANSIENT_RETRIES = 3;
 export const TRANSIENT_BASE_MS = 500;
 export const MAX_RETRY_AFTER_MS = 30_000;
+/** Retries after a model call hit the per-turn time limit: each try can use the whole limit (minutes). */
+export const MAX_TURN_TIMEOUT_RETRIES = 1;
 export const MONTH_CAP_SUMMARY = 'The monthly spend cap is reached. I stopped.';
+
+/** A model call ran past the per-turn time limit of its caller. The instruction itself was not stopped. */
+export class TurnTimeoutError extends Error {
+  override name = 'TurnTimeoutError';
+  constructor(limitMs?: number, options?: ErrorOptions) {
+    const after = limitMs === undefined ? '' : ` after ${Math.round(limitMs / 1000)} s`;
+    super(`The model call timed out${after} (per-turn time limit).`, options);
+  }
+}
+
+/**
+ * The per-turn timeout as an error, or null. The SDK reports every aborted request signal as
+ * APIUserAbortError ('Request was aborted.', no cause), so call this only after checking that the
+ * instruction signal is not aborted: an abort then came from the per-turn time limit.
+ */
+export function turnTimeoutOf(err: unknown): TurnTimeoutError | null {
+  if (err instanceof TurnTimeoutError) return err;
+  if (err instanceof Error && err.name === 'APIUserAbortError') return new TurnTimeoutError(undefined, { cause: err });
+  return null;
+}
+
+/**
+ * Runs one model call under a per-turn time limit. When the limit fires and `signal` (the
+ * instruction) is live, the call fails with TurnTimeoutError, which the agent loop retries as a
+ * timeout. A stop of the instruction fails with the SDK's own abort error, as before.
+ */
+export async function withTurnTimeout<T>(signal: AbortSignal, limitMs: number, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const limit = AbortSignal.timeout(limitMs);
+  try {
+    return await call(AbortSignal.any([signal, limit]));
+  } catch (err) {
+    if (limit.aborted && !signal.aborted) throw new TurnTimeoutError(limitMs, { cause: err });
+    throw err;
+  }
+}
 
 function errorText(err: unknown): string {
   if (err instanceof Error) {
@@ -28,7 +65,7 @@ function extractApiStatus(err: unknown): number | null {
 function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const name = (err as { name?: unknown }).name;
-  if (name === 'TimeoutError' || name === 'APIConnectionTimeoutError') return true;
+  if (name === 'TimeoutError' || name === 'APIConnectionTimeoutError' || name === 'TurnTimeoutError') return true;
   const code = (err as { code?: unknown }).code;
   if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') return true;
   if (err instanceof Error && name !== 'AbortError' && /\btimed?\s*out\b/i.test(err.message)) return true;

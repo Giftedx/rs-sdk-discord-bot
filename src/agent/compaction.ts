@@ -1,4 +1,10 @@
 // Context window pruning and overflow compaction for agent conversation messages.
+//
+// Preserved thinking: a thinking block stays valid only while the system prompt, the tools and
+// every earlier message are unchanged since the model wrote it. Any edit of an earlier turn here
+// invalidates every later thinking block (a 400 on enforced accounts), while removing all thinking
+// blocks keeps the request valid. So each function that edits history also removes every
+// thinking and redacted_thinking block in the same step, and says whether it edited anything.
 import type { MessageParam } from './types';
 
 const MAX_LOOK_IMAGES = 2;
@@ -10,9 +16,42 @@ const MAX_TOTAL_TOOL_CHARS = 60_000;
 const PRUNE_TARGET_TOOL_CHARS = 30_000;
 const COMPACT_TOOL_INPUT_CHARS = 500;
 
-/** Replaces image blocks older than the newest `keep` screenshots in prior tool_result turns to bound context growth. */
-export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): void {
+const isThinkingBlock = (raw: unknown): boolean => {
+  const type = (raw as { type?: unknown }).type;
+  return type === 'thinking' || type === 'redacted_thinking';
+};
+
+/**
+ * Removes every thinking and redacted_thinking block from the history; text, tool_use and
+ * fallback blocks stay in place. An assistant message left with no blocks is removed.
+ * Returns true when anything was removed.
+ */
+export function stripThinkingBlocks(messages: MessageParam[]): boolean {
+  let removed = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== 'assistant' || !Array.isArray(m.content) || !m.content.some(isThinkingBlock)) continue;
+    removed = true;
+    const rest = m.content.filter(b => !isThinkingBlock(b));
+    if (rest.length > 0) m.content = rest;
+    else messages.splice(i, 1);
+  }
+  return removed;
+}
+
+/** Ends an edit of history: the edit invalidated every later thinking block, so all of them go. */
+const afterEdit = (messages: MessageParam[], edited: boolean): boolean => {
+  if (edited) stripThinkingBlocks(messages);
+  return edited;
+};
+
+/**
+ * Replaces image blocks older than the newest `keep` screenshots in prior tool_result turns to bound context growth.
+ * Returns true when it edited history (thinking blocks are then removed too).
+ */
+export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES): boolean {
   let kept = 0;
+  let edited = false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role !== 'user' || !Array.isArray(m.content)) continue;
@@ -23,10 +62,14 @@ export function pruneOldImages(messages: MessageParam[], keep = MAX_LOOK_IMAGES)
         const part = block.content[k] as { type?: unknown };
         if (part.type !== 'image') continue;
         if (kept < keep) kept++;
-        else block.content[k] = { type: 'text', text: '(older screenshot omitted)' };
+        else {
+          block.content[k] = { type: 'text', text: '(older screenshot omitted)' };
+          edited = true;
+        }
       }
     }
   }
+  return afterEdit(messages, edited);
 }
 
 const trimToolText = (s: string, maxChars = MAX_OLD_TEXT_CHARS, head = 1_500, tail = 1_000): string =>
@@ -86,7 +129,9 @@ function toolContextChars(messages: MessageParam[]): number {
   return total;
 }
 
-function rewriteToolResultTexts(messages: MessageParam[], indices: number[], mapText: (s: string) => string | null): void {
+/** Rewrites tool_result texts of the given turns. Returns true when any text changed. */
+function rewriteToolResultTexts(messages: MessageParam[], indices: number[], mapText: (s: string) => string | null): boolean {
+  let edited = false;
   for (const idx of indices) {
     const m = messages[idx]!;
     if (!Array.isArray(m.content)) continue;
@@ -95,33 +140,36 @@ function rewriteToolResultTexts(messages: MessageParam[], indices: number[], map
       if (block.type !== 'tool_result') continue;
       if (typeof block.content === 'string') {
         const next = mapText(block.content);
-        if (next === null) return;
-        block.content = next;
+        if (next === null) return edited;
+        if (next !== block.content) { block.content = next; edited = true; }
       } else if (Array.isArray(block.content)) {
         for (const item of block.content) {
           const part = item as { type?: unknown; text?: unknown };
           if (part.type === 'text' && typeof part.text === 'string') {
             const next = mapText(part.text);
-            if (next === null) return;
-            part.text = next;
+            if (next === null) return edited;
+            if (next !== part.text) { part.text = next; edited = true; }
           }
         }
       }
     }
   }
+  return edited;
 }
 
+/** Trims long string inputs of old tool_use blocks. Returns true when any input changed. */
 function compactAssistantToolInputs(
   messages: MessageParam[],
   indices: number[],
   shouldStop: () => boolean,
   onDelta: (saved: number) => void,
-): void {
+): boolean {
+  let edited = false;
   for (const idx of indices) {
     const m = messages[idx]!;
     if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
     for (const raw of m.content) {
-      if (shouldStop()) return;
+      if (shouldStop()) return edited;
       const block = raw as { type?: unknown; input?: unknown };
       if (block.type !== 'tool_use' || !block.input || typeof block.input !== 'object' || Array.isArray(block.input)) continue;
       const inputObj = block.input as Record<string, unknown>;
@@ -135,24 +183,27 @@ function compactAssistantToolInputs(
           mutated = true;
         }
       }
-      if (mutated) block.input = nextInput;
+      if (mutated) { block.input = nextInput; edited = true; }
     }
   }
+  return edited;
 }
 
 /**
  * Hysteresis context pruner: triggers when tool_result + assistant tool_use input text exceeds
  * `triggerChars` (60K) and compacts older turns down to `targetChars` (30K) in one pass so
- * subsequent turns stay prompt-cache-warm.
+ * subsequent turns stay prompt-cache-warm. Returns true when it edited history (thinking blocks
+ * are then removed too).
  */
 export function pruneOldToolResults(
   messages: MessageParam[],
   keepTurns = KEEP_TOOL_TURNS,
   targetChars = PRUNE_TARGET_TOOL_CHARS,
   triggerChars = MAX_TOTAL_TOOL_CHARS,
-): void {
+): boolean {
   let total = toolContextChars(messages);
-  if (total <= triggerChars) return;
+  if (total <= triggerChars) return false;
+  let edited = false;
 
   const userTurnIndices: number[] = [];
   const assistantTurnIndices: number[] = [];
@@ -170,12 +221,13 @@ export function pruneOldToolResults(
 
   if (oldUserIndices.length > 0) {
     const compactPass = (transform: (s: string) => string, stopWhenUnderBudget: boolean) => {
-      rewriteToolResultTexts(messages, oldUserIndices, s => {
+      const changed = rewriteToolResultTexts(messages, oldUserIndices, s => {
         if (stopWhenUnderBudget && total <= targetChars) return null;
         const next = transform(s);
         total -= s.length - next.length;
         return next;
       });
+      edited ||= changed;
     };
 
     compactPass(s => trimToolText(s), false);
@@ -184,22 +236,26 @@ export function pruneOldToolResults(
   }
 
   if (total > targetChars && oldAssistantIndices.length > 0) {
-    compactAssistantToolInputs(
+    const changed = compactAssistantToolInputs(
       messages,
       oldAssistantIndices,
       () => total <= targetChars,
       saved => { total -= saved; },
     );
+    edited ||= changed;
   }
+  return afterEdit(messages, edited);
 }
 
 /**
  * Overflow compaction: strips images and prunes old turns; if `keepTurns = 1` freed < 20% of
  * serialized bytes, falls back to `keepTurns = 0` and trims remaining large inputs/results to
- * head+tail summaries. Returns true only when serialized `messages` actually shrank.
+ * head+tail summaries. Any edit also removes every thinking block. Returns true only when
+ * serialized `messages` actually shrank.
  */
 export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
-  const before = JSON.stringify(messages).length;
+  const original = JSON.stringify(messages);
+  const before = original.length;
   pruneOldImages(messages, 0);
   pruneOldToolResults(messages, 1, 10_000, 0);
   const afterKeep1 = JSON.stringify(messages).length;
@@ -231,5 +287,6 @@ export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
       }
     }
   }
+  afterEdit(messages, JSON.stringify(messages) !== original);
   return JSON.stringify(messages).length < before;
 }

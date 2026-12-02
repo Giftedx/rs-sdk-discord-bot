@@ -1,6 +1,7 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
+import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import type { Store } from '../agent/store';
 import { isCardFrame } from '../cards/schema';
@@ -164,10 +165,11 @@ export function createGuildExecutor(ctx: GuildContext) {
       const reservation = budget.reserve?.(est);
       if (reservation === null) throw new Error('monthly spend cap reached');
       try {
-        return await ctx.anthropic.beta.messages.create(
+        // A call past TURN_TIMEOUT_MS fails as TurnTimeoutError (retried as a timeout), not as the SDK's user abort.
+        return await withTurnTimeout(signal, TURN_TIMEOUT_MS, s => ctx.anthropic.beta.messages.create(
           { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
-          { maxRetries: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]) },
-        );
+          { maxRetries: 0, signal: s },
+        ));
       } finally {
         budget.release?.(reservation);
       }

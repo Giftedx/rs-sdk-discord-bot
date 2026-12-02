@@ -231,8 +231,12 @@ export async function executeToolCall(
       break;
     }
     case 'save_script': {
-      const pf = deps.store.saveScript(str(input.name), str(input.description), str(input.code));
-      deps.onProgress(`Saved script \`${str(input.name)}\`.`);
+      // Validate before the store: a coerced empty body would replace a working script and clear its known-good mark.
+      if (typeof input.name !== 'string') throw new Error('name must be a string.');
+      if (typeof input.description !== 'string') throw new Error('description must be a string.');
+      if (typeof input.code !== 'string' || !input.code.trim()) throw new Error('code must be a non-empty string.');
+      const pf = deps.store.saveScript(input.name, input.description, input.code);
+      deps.onProgress(`Saved script \`${input.name}\`.`);
       content = pf?.warnings?.length ? `Saved. Preflight warnings:\n- ${pf.warnings.join('\n- ')}` : 'Saved.';
       break;
     }

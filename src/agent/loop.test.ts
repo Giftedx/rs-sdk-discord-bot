@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import Anthropic from '@anthropic-ai/sdk';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { REVIEW_TEXT } from '../orchestrator/wakes';
 import { createWikiIndex } from './knowledge';
 import { runInstruction, type AgentDeps } from './loop';
-import { createSpendTracker } from './spend';
+import { costUsd, createSpendTracker } from './spend';
 import { createStore } from './store';
 
 type Block = { type: string; [k: string]: unknown };
@@ -1257,25 +1258,46 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
 });
 
 describe('Wave 4 ledger fixes (F-010, F-026, F-028)', () => {
-  test('F-010: finalWrapUpTurn passes only FINAL_TURN_TOOLS schema to callModel', async () => {
+  test('F-010: the final wrap-up turn keeps the tool set unchanged and runs only FINAL_TURN_TOOLS', async () => {
+    // The tool set stays the same on every turn (preserved thinking binds it); the final-turn allowlist is enforced in code.
+    let jobs = 0;
+    let finalMsgs: { role: string; content: unknown }[] = [];
     const { d, calls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'game_state', input: {} }]),
-      reply([{ type: 'tool_use', id: 't2', name: 'finish', input: { summary: 'done' } }]),
-    ], { maxTurns: 2 });
+      reply([
+        { type: 'tool_use', id: 't2', name: 'run_code', input: { code: 'x' } },
+        { type: 'tool_use', id: 't3', name: 'finish', input: { summary: 'done' } },
+      ]),
+    ], { maxTurns: 2, runJob: async () => { jobs++; return { exitCode: 0, output: 'ok', timedOut: false, aborted: false, durationMs: 1 }; } });
+    const orig = d.callModel;
+    d.callModel = async (p, sig) => orig(p, sig).finally(() => { finalMsgs = p.messages as typeof finalMsgs; });
     const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
     expect(r.stopReason).toBe('finished');
+    expect(jobs).toBe(0);
     const turn1Tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
     const turn2Tools = (calls[1] as { tools: { name: string }[] }).tools.map(t => t.name);
     expect(turn1Tools).toContain('run_code');
-    expect(turn2Tools).toEqual(['notes_write', 'diary_append', 'finish']);
+    expect(turn2Tools).toEqual(turn1Tools);
+    const finalRes = finalMsgs.at(-1)!.content as { tool_use_id?: string; is_error?: boolean; content: string }[];
+    expect(finalRes.find(x => x.tool_use_id === 't2')).toMatchObject({ is_error: true, content: 'Final turn: only notes_write, diary_append, and finish are allowed.' });
+    expect(finalRes.find(x => x.tool_use_id === 't3')!.is_error).toBeUndefined();
 
+    let reviewMsgs: { role: string; content: unknown }[] = [];
     const { d: dReview, calls: reviewCalls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'notes_read', input: {} }]),
-      reply([{ type: 'tool_use', id: 't2', name: 'finish', input: { summary: 'done' } }]),
+      reply([
+        { type: 'tool_use', id: 't2', name: 'notes_read', input: {} },
+        { type: 'tool_use', id: 't3', name: 'finish', input: { summary: 'done' } },
+      ]),
     ], { maxTurns: 2, escalationModel: 'claude-fable-5-2' });
+    const origReview = dReview.callModel;
+    dReview.callModel = async (p, sig) => origReview(p, sig).finally(() => { reviewMsgs = p.messages as typeof reviewMsgs; });
     await runInstruction(dReview, REVIEW_TEXT, 'review', new AbortController().signal, 'review');
-    expect((reviewCalls[0] as { tools: { name: string }[] }).tools.map(t => t.name)).toContain('notes_read');
-    expect((reviewCalls[1] as { tools: { name: string }[] }).tools.map(t => t.name)).toEqual(['notes_write', 'diary_append', 'finish']);
+    const reviewTurn1 = (reviewCalls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+    expect(reviewTurn1).toContain('notes_read');
+    expect((reviewCalls[1] as { tools: { name: string }[] }).tools.map(t => t.name)).toEqual(reviewTurn1);
+    const reviewRes = reviewMsgs.at(-1)!.content as { tool_use_id?: string; is_error?: boolean; content: string }[];
+    expect(reviewRes.find(x => x.tool_use_id === 't2')).toMatchObject({ is_error: true, content: 'Final turn: only notes_write, diary_append, and finish are allowed.' });
   });
 
   test('F-010: omitQueueFromContext strips spoofed Timers inside queued messages while keeping real Timers trailer', async () => {
@@ -1481,5 +1503,282 @@ describe('Stage 4 Wave 2 ledger fixes (F-023, F-024)', () => {
     await runInstruction(dGoal, REVIEW_TEXT, 'review', new AbortController().signal, 'review');
     const goalMsg = (goalCalls[0] as { messages: { content: string }[] }).messages[0]!.content;
     expect(goalMsg).toContain('Goal: Fix Queue: bug. Game tab: in_game. HP 10/10.');
+  });
+});
+
+describe('preserved thinking: the history-editing check', () => {
+  // A mock Messages API that enforces the documented check (claude-api model-migration.md, Breaking change 3):
+  // a thinking block's signature binds the system prompt, the name-sorted tool set and every earlier message
+  // (earlier thinking blocks excluded; cache_control markers ignored), plus a chain to the thinking block before it.
+  // Removing a leading run, a trailing run or all thinking blocks keeps a request valid; any other edit is a 400.
+  type Step = [string, Record<string, unknown>] | Error;
+  type Msg = { role: string; content: unknown };
+  const isThinking = (b: unknown) => ['thinking', 'redacted_thinking'].includes((b as { type?: unknown }).type as string);
+  const keyOf = (b: { signature?: unknown; data?: unknown }) => String(b.signature ?? b.data);
+  const canon = (v: unknown) => JSON.stringify(v, (k, x) => (k === 'cache_control' ? undefined : x));
+  const visible = (content: unknown) => (Array.isArray(content) ? content.filter(b => !isThinking(b)) : content);
+
+  function bindingApi(script: Step[], served = 'claude-opus-5-5') {
+    const signed = new Map<string, { prefix: string; prev: string | null }>();
+    const requests: { tools: { name: string }[]; messages: Msg[] }[] = [];
+    let n = 0;
+    const prefixOf = (p: { system: unknown; tools: { name: string }[]; messages: Msg[] }, mi: number, bi: number) => {
+      const cur = p.messages[mi];
+      return canon({
+        system: p.system,
+        tools: [...p.tools].sort((a, b) => a.name.localeCompare(b.name)),
+        messages: p.messages.slice(0, mi).map(m => ({ role: m.role, content: visible(m.content) })),
+        partial: cur && Array.isArray(cur.content) ? visible(cur.content.slice(0, bi)) : [],
+      });
+    };
+    const reject = (where: string) => Object.assign(
+      new Error(`400 ${where}: Invalid \`signature\` in \`thinking\` block. The block is bound to a different conversation.`),
+      { status: 400 },
+    );
+    const callModel: AgentDeps['callModel'] = async params => {
+      const p = structuredClone(params) as unknown as { system: unknown; tools: { name: string }[]; messages: Msg[] };
+      requests.push(p);
+      let prev: string | null = null;
+      p.messages.forEach((m, mi) => {
+        if (!Array.isArray(m.content)) return;
+        m.content.forEach((b, bi) => {
+          if (!isThinking(b)) return;
+          const rec = signed.get(keyOf(b));
+          if (!rec || rec.prefix !== prefixOf(p, mi, bi) || (prev !== null && rec.prev !== prev)) throw reject(`messages.${mi}.content.${bi}`);
+          prev = keyOf(b);
+        });
+      });
+      const step = script[n] ?? ['finish', { summary: 'done' }];
+      n++;
+      if (step instanceof Error) throw step;
+      const content = [
+        { type: 'thinking', thinking: '', signature: `sig${n}` },
+        { type: 'redacted_thinking', data: `red${n}` },
+        { type: 'tool_use', id: `tu${n}`, name: step[0], input: step[1] },
+      ];
+      const next = { ...p, messages: [...p.messages, { role: 'assistant', content }] };
+      content.forEach((b, bi) => {
+        if (!isThinking(b)) return;
+        signed.set(keyOf(b), { prefix: prefixOf(next, p.messages.length, bi), prev });
+        prev = keyOf(b);
+      });
+      return { id: `m${n}`, type: 'message', role: 'assistant', model: served, content, stop_reason: 'tool_use',
+        usage: { input_tokens: 100, output_tokens: 10 } } as never;
+    };
+    return { callModel, requests };
+  }
+
+  const run = (script: Step[], over: Partial<AgentDeps> = {}) => {
+    const api = bindingApi(script);
+    const logs: string[] = [];
+    const { d } = deps([], { maxTurns: 25, maxInstructionUsd: 100, sleep: async () => {}, log: l => logs.push(l), callModel: api.callModel, ...over });
+    return runInstruction(d, 'look around and grind', 'alice', new AbortController().signal).then(r => ({ r, logs, requests: api.requests }));
+  };
+
+  test('a third look keeps replayed thinking valid', async () => {
+    let px = 0;
+    const { r, logs, requests } = await run([['look', {}], ['look', {}], ['look', {}]], { frame: async () => new Uint8Array([++px]) });
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    // Only the 2 newest screenshots stay in the conversation.
+    expect((JSON.stringify(requests.at(-1)!.messages).match(/"type":"image"/g) ?? []).length).toBe(2);
+  });
+
+  test('more than 60K characters of job output keeps replayed thinking valid', async () => {
+    const { r, logs, requests } = await run(
+      Array.from({ length: 12 }, (_, i) => ['run_code', { code: `return ${i}` }] as Step),
+      { runJob: async () => ({ exitCode: 0, output: 'y'.repeat(6_000), timedOut: false, aborted: false, durationMs: 1 }) },
+    );
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain('characters trimmed from earlier turn');
+  });
+
+  test('the final wrap-up turn sends the same tools and still runs only notes_write, diary_append and finish', async () => {
+    let jobs = 0;
+    const { r, logs, requests } = await run(
+      [['game_state', {}], ['game_state', {}], ['run_code', { code: 'x' }], ['finish', { summary: 'wrapped up' }]],
+      { maxTurns: 3, runJob: async () => { jobs++; return { exitCode: 0, output: 'ok', timedOut: false, aborted: false, durationMs: 1 }; } },
+    );
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('turn_cap');
+    expect(jobs).toBe(0);
+    for (const req of requests) expect(canon(req.tools)).toBe(canon(requests[0]!.tools));
+  });
+
+  test('overflow compaction after a prompt-too-long error keeps replayed thinking valid', async () => {
+    const { r, logs, requests } = await run([
+      ['notes_write', { text: 'a'.repeat(50_000) }],
+      ['game_state', {}],
+      Object.assign(new Error('prompt is too long: 210000 tokens > 200000 maximum'), { status: 400 }),
+    ]);
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(requests.length).toBe(4);
+  });
+});
+
+describe('spend of a server-side fallback turn', () => {
+  const recorder = () => {
+    const rows: { model: string; input: number; output: number }[] = [];
+    const spend: AgentDeps['spend'] = {
+      add: (model, usage) => {
+        rows.push({ model, input: usage.input_tokens, output: usage.output_tokens });
+        return costUsd(model, usage);
+      },
+      spentUsd: () => 0,
+      capUsd: 100,
+      overCap: () => false,
+    };
+    return { rows, spend };
+  };
+  const fallbackReply = (usage: Record<string, unknown>) => ({
+    id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5', stop_reason: 'tool_use', usage,
+    content: [
+      { type: 'fallback', from: { model: 'claude-sonnet-5-5' }, to: { model: 'claude-sonnet-5' } },
+      { type: 'tool_use', id: 'f1', name: 'finish', input: { summary: 'done' } },
+    ],
+  }) as never;
+
+  test('each attempt in usage.iterations is recorded at the price of the model that ran it', async () => {
+    const { rows, spend } = recorder();
+    const attempt = (type: string, model: string | null, input: number, output: number) =>
+      ({ type, model, input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null });
+    const { d } = deps([fallbackReply({
+      input_tokens: 40_000, output_tokens: 1_000,
+      iterations: [attempt('message', 'claude-sonnet-5-5', 40_000, 2_000), attempt('fallback_message', 'claude-sonnet-5', 40_000, 1_000)],
+    })], { model: 'claude-sonnet-5-5', spend });
+    const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    // Declined Sonnet 5.5 attempt: 40k x $2 + 2k x $10; served Sonnet 5 attempt: 40k x $2 + 1k x $10 (per MTok).
+    expect(r.usd).toBeCloseTo(0.19, 6);
+    expect(rows).toEqual([
+      { model: 'claude-sonnet-5-5', input: 40_000, output: 2_000 },
+      { model: 'claude-sonnet-5', input: 40_000, output: 1_000 },
+    ]);
+  });
+
+  test('a message attempt that names no model counts at the requested model; no iterations counts top-level usage at the served model', async () => {
+    const one = recorder();
+    const { d } = deps([fallbackReply({
+      input_tokens: 10_000, output_tokens: 100,
+      iterations: [
+        { type: 'message', model: null, input_tokens: 10_000, output_tokens: 500 },
+        { type: 'fallback_message', model: 'claude-sonnet-5', input_tokens: 10_000, output_tokens: 100 },
+      ],
+    })], { model: 'claude-sonnet-5-5', spend: one.spend });
+    await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(one.rows.map(x => x.model)).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5']);
+
+    // A sticky-routed turn without iterations: the top-level usage, at the model that produced the message.
+    const sticky = recorder();
+    const { d: dSticky } = deps([fallbackReply({ input_tokens: 40_000, output_tokens: 1_000 })], { model: 'claude-sonnet-5-5', spend: sticky.spend });
+    const r = await runInstruction(dSticky, 'x', 'alice', new AbortController().signal);
+    expect(sticky.rows).toEqual([{ model: 'claude-sonnet-5', input: 40_000, output: 1_000 }]);
+    expect(r.usd).toBeCloseTo(0.09, 6);
+  });
+});
+
+describe('per-turn time limit of a model call', () => {
+  const finishMessage = { id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+    content: [{ type: 'tool_use', id: 't', name: 'finish', input: { summary: 'ok' } }], usage: { input_tokens: 1, output_tokens: 1 } };
+  // A real SDK client whose fetch never leaves the process: the first `hang` calls wait until aborted, later calls finish.
+  const sdkClient = (hang: number) => {
+    let fetches = 0;
+    const fetch = (_url: unknown, init?: { signal?: AbortSignal | null }) => {
+      fetches++;
+      if (fetches <= hang) {
+        return new Promise<Response>((_res, rej) =>
+          init?.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')), { once: true }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(finishMessage), { status: 200, headers: { 'content-type': 'application/json' } }));
+    };
+    return { client: new Anthropic({ apiKey: 'x', fetch: fetch as never }), fetches: () => fetches };
+  };
+
+  test('a call that hits the time limit while the instruction is live is retried as a timeout', async () => {
+    // The executor's shape: the instruction signal combined with a per-turn AbortSignal.timeout.
+    const sdk = sdkClient(1);
+    const { d } = deps([], {
+      sleep: async () => {},
+      log: () => {},
+      callModel: (params, signal) => sdk.client.beta.messages.create(params, { maxRetries: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(20)]) }),
+    });
+    const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    expect(sdk.fetches()).toBe(2);
+  });
+
+  test('a repeated time limit is retried once and then says the request timed out', async () => {
+    let attempts = 0;
+    const { d } = deps([], {
+      sleep: async () => {},
+      log: () => {},
+      callModel: async () => { attempts++; throw new Anthropic.APIUserAbortError(); },
+    });
+    const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('error');
+    expect(r.summary).toBe('The AI request timed out. Please try again.');
+    expect(attempts).toBe(2);
+  });
+
+  test('a user stop during a model call still stops the instruction', async () => {
+    const ac = new AbortController();
+    let attempts = 0;
+    const sdk = sdkClient(10);
+    const { d } = deps([], {
+      sleep: async () => {},
+      log: () => {},
+      callModel: (params, signal) => {
+        attempts++;
+        setTimeout(() => ac.abort('user'), 5);
+        return sdk.client.beta.messages.create(params, { maxRetries: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) });
+      },
+    });
+    const r = await runInstruction(d, 'x', 'alice', ac.signal);
+    expect(r.stopReason).toBe('aborted');
+    expect(r.summary).toBe('Stopped by a user.');
+    expect(attempts).toBe(1);
+  });
+});
+
+describe('save_script input', () => {
+  test('a save without a code string fails and keeps the saved script and its known-good mark', async () => {
+    const bad: Record<string, unknown>[] = [
+      { name: 'walk-to', description: 'Walk somewhere', code: ['await bot.walkTo(1,2)'] },
+      { name: 'walk-to', description: 'Walk somewhere', code: '' },
+      { name: 'walk-to', description: 'Walk somewhere', code: '   \n' },
+      { name: 'walk-to', description: 'Walk somewhere', code: { a: 1 } },
+      { name: 'walk-to', description: 'Walk somewhere' },
+      { name: 'walk-to', description: 42, code: 'await bot.walkTo(3,4);' },
+      { name: ['walk-to'], description: 'Walk somewhere', code: 'await bot.walkTo(3,4);' },
+    ];
+    const { d, calls } = deps([
+      reply(bad.map((input, i) => ({ type: 'tool_use', id: `s${i}`, name: 'save_script', input }))),
+      reply([{ type: 'tool_use', id: 'fin', name: 'finish', input: { summary: 'done' } }]),
+    ]);
+    d.store.saveScript('walk-to', 'Walk somewhere', 'await bot.walkTo(1, 2);');
+    d.store.markScriptRun('walk-to', true);
+    const before = d.store.readScript('walk-to');
+    const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    const results = (calls[1] as { messages: { content: { tool_use_id: string; is_error?: boolean; content: string }[] }[] }).messages.at(-1)!.content;
+    for (let i = 0; i < 5; i++) expect(results.find(x => x.tool_use_id === `s${i}`)).toMatchObject({ is_error: true, content: 'code must be a non-empty string.' });
+    expect(results.find(x => x.tool_use_id === 's5')).toMatchObject({ is_error: true, content: 'description must be a string.' });
+    expect(results.find(x => x.tool_use_id === 's6')).toMatchObject({ is_error: true, content: 'name must be a string.' });
+    expect(d.store.readScript('walk-to')).toBe(before);
+    expect(d.store.listScripts().find(s => s.name === 'walk-to')?.knownGoodAt).toBeDefined();
+  });
+
+  test('a valid save replaces the script and clears its known-good mark', async () => {
+    const { d } = deps([
+      reply([{ type: 'tool_use', id: 's1', name: 'save_script', input: { name: 'walk-to', description: 'Walk', code: 'await bot.walkTo(3, 4);' } }]),
+      reply([{ type: 'tool_use', id: 'fin', name: 'finish', input: { summary: 'done' } }]),
+    ]);
+    d.store.saveScript('walk-to', 'Walk', 'await bot.walkTo(1, 2);');
+    d.store.markScriptRun('walk-to', true);
+    await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(d.store.readScript('walk-to')).toContain('walkTo(3, 4)');
+    expect(d.store.listScripts().find(s => s.name === 'walk-to')?.knownGoodAt).toBeUndefined();
   });
 });
