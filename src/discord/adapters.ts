@@ -4,8 +4,10 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ComponentType,
   MessageFlags,
   ThreadAutoArchiveDuration,
+  type Message,
   type MessageCreateOptions,
   type MessageReaction,
   type PartialMessageReaction,
@@ -19,7 +21,7 @@ import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
-import type { CardChannel, CardMessage } from './status-card';
+import { RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
 
@@ -49,23 +51,48 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
       ),
     );
   }
-  const files = !keepAttachment && msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [];
-  return { content: msg.content, components, files, allowedMentions: NO_PINGS };
+  const base = { content: msg.content, components, allowedMentions: NO_PINGS };
+  // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
+  // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.
+  if (keepAttachment) return base;
+  return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [] };
+}
+
+/** The custom ids of the buttons in the action rows of a message. Link buttons have none. */
+function buttonIds(m: Message): string[] {
+  const ids: string[] = [];
+  for (const row of m.components) {
+    if (row.type !== ComponentType.ActionRow) continue;
+    for (const c of row.components) {
+      if (c.type === ComponentType.Button && c.customId) ids.push(c.customId);
+    }
+  }
+  return ids;
 }
 
 export function cardChannel(channel: TextChannel): CardChannel {
   return {
     async fetchPinned() {
       const own = channel.client.user?.id;
-      const out: { id: string; content: string }[] = [];
+      const out: RecentMessage[] = [];
       let before: Date | undefined;
       for (let page = 0; page < 5; page++) {
         const pins = await channel.messages.fetchPins({ limit: 50, ...(before ? { before } : {}) });
         for (const p of pins.items) {
-          if (p.message.author.id === own) out.push({ id: p.message.id, content: p.message.content });
+          if (p.message.author.id === own) out.push({ id: p.message.id, content: p.message.content, buttonIds: buttonIds(p.message) });
         }
         if (!pins.hasMore || pins.items.length === 0) break;
         before = pins.items[pins.items.length - 1]!.pinnedAt;
+      }
+      return out;
+    },
+    async fetchRecent() {
+      const own = channel.client.user?.id;
+      // One page only: the card reads it once per start, when no pinned card is found (again on the next write after a failed read).
+      const page = await channel.messages.fetch({ limit: RECENT_CARD_LOOKUP });
+      const out: RecentMessage[] = [];
+      for (const m of page.values()) {
+        if (m.author.id === own) out.push({ id: m.id, content: m.content, buttonIds: buttonIds(m) });
       }
       return out;
     },
@@ -75,7 +102,8 @@ export function cardChannel(channel: TextChannel): CardChannel {
     },
     async edit(id, msg, opts) {
       const payload = cardPayload(msg, opts?.keepAttachment);
-      // attachments: [] removes the old frame when replacing or clearing; omit it when keepAttachment is true to avoid re-uploading.
+      // attachments: [] removes the old frame when replacing or clearing. With keepAttachment the payload has
+      // neither `attachments` nor `files`, so Discord keeps the uploaded frame and nothing is re-uploaded.
       await channel.messages.edit(id, opts?.keepAttachment ? payload : { ...payload, attachments: [] });
     },
     async pin(id) {

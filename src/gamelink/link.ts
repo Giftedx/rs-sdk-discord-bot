@@ -27,6 +27,11 @@ export interface GamelinkHealthSnapshot {
     proxyConnected?: boolean;
     cardErrors?: number;
     proxyAuthFailures?: number;
+    // Proxy slot counters (AuditStats): box connections refused with HTTP 429, idle unauthenticated
+    // ones evicted for a newer one, and ones closed for no sdk_connect within the handshake time.
+    proxyConnectionsRefused?: number;
+    proxyConnectionsEvicted?: number;
+    proxyHandshakeTimeouts?: number;
   }>;
 }
 
@@ -52,12 +57,11 @@ export interface GuildLink {
   // The newest state from the state tap and the time it came, or null.
   state(): { state: unknown; at: number } | null;
   // Raw JSON slice of `state` + timestamp, avoiding parse/stringify on every state tick.
+  // Required on a ServedGuildLink.
   rawState?(): { json: string; at: number } | null;
-  // Monotonic sequence number incremented on each state update.
+  // Monotonic sequence number incremented on each state update. Required on a ServedGuildLink.
   stateSeq?(): number;
   latestFrame(): StoredFrame | null;
-  // Buffered recent frame PNGs (oldest first), if available from the local frame store.
-  bufferedFrames?(): Uint8Array[];
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
   frame(): Promise<Uint8Array | null>;
   // A PNG of the game view around the player, at 2x with sharp pixels; null out of the game.
@@ -73,6 +77,8 @@ export interface GuildLink {
   // Null when there is no card tab.
   // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
   drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
+  // True when the tab left the game: it then stays out, with no relogin, until a relog (SIGHUP).
+  // False when the logout did not finish: the tab stays supervised as before the call.
   logout(): Promise<boolean>;
   // In-process: log out and stop the parts. Socket client: stop polling; gamelink keeps the session.
   close(): Promise<void>;
@@ -88,15 +94,27 @@ export interface GameLink {
   close(): Promise<void>;
 }
 
+// A guild link that serveGameLink serves (service.ts). The bot side fetches GET /state again only
+// when stateSeq changes (client.ts), so a served link counts its state messages; GET /state serves
+// rawState.
+export interface ServedGuildLink extends GuildLink {
+  rawState(): { json: string; at: number } | null;
+  stateSeq(): number;
+}
+
+export interface ServedGameLink extends GameLink {
+  readonly guilds: ReadonlyMap<string, ServedGuildLink>;
+}
+
 // The in-process link adds the operator actions of gamelink/main.ts (signals, not Discord).
-export interface LocalGuildLink extends GuildLink {
+export interface LocalGuildLink extends ServedGuildLink {
   // Logs the tab out, then a new supervisor logs it in after reloginDelayMs (SIGHUP).
   relog(firstLoginDelayMs?: number): Promise<boolean>;
   // Drops the gateway socket of the proxy and connects again (SIGUSR1).
   reconnectProxy(): void;
 }
 
-export interface LocalGameLink extends GameLink {
+export interface LocalGameLink extends ServedGameLink {
   readonly guilds: ReadonlyMap<string, LocalGuildLink>;
 }
 
@@ -424,7 +442,7 @@ async function startLocalGuild(
     tabStatus: currentTabStatus,
     tabReason: () => supervisor.reason(),
     proxyStatus: () => prx.status(),
-    auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {} },
+    auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {}, connectionsRefused: 0, connectionsEvicted: 0, handshakeTimeouts: 0 },
     rawState: () => (lastRawState === null || lastRawState === 'null' ? null : { json: lastRawState, at: lastStateAt }),
     stateSeq: () => stateSeq,
     state: () => {
@@ -443,7 +461,6 @@ async function startLocalGuild(
       return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };
     },
     latestFrame: () => store.latest(),
-    bufferedFrames: () => store.all().map(f => f.png),
     frame,
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;
@@ -482,7 +499,12 @@ async function startLocalGuild(
       store.stop();
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
-      if (out && epoch === myEpoch && !closing) postLogoutStatus = 'out_of_game';
+      if (epoch === myEpoch && !closing) {
+        if (out) postLogoutStatus = 'out_of_game';
+        // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
+        // unless the game refused the login: that supervisor stays stopped until a relog.
+        else if (postLogoutStatus === null && supervisor.status() !== 'login_refused') supervisor.start();
+      }
       emitEvent('status');
       return out;
     },

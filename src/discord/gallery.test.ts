@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { LogThread, LogThreadHost, ThreadSendOptions } from './adventure-log';
 import { FakeTimers } from '../testing/fake-timers';
+import { linkLeaks } from '../testing/link-leaks';
 import { GALLERY_THREAD_NAME, Gallery, isGalleryEvent } from './gallery';
 
 const PNG = new Uint8Array([1, 2, 3]);
@@ -162,5 +163,13 @@ describe('Gallery', () => {
     expect(resolved).toEqual([{ id: 'gal-9', url: 'https://discord.com/channels/1/gal-9' }]);
     expect(sent[0]!.opts?.png).toEqual(override);
     expect(sent[0]!.opts?.extra).toEqual([extra1, extra2]);
+  });
+});
+
+describe('Gallery links from game text', () => {
+  test('a death line with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
+    const { host, g } = setup();
+    expect(await g.onEvent({ kind: 'death', killer: '[Guard](https://evil.invalid/g) https://evil.invalid/k' })).toBe(true);
+    expect(linkLeaks(host.sent[0]!.content)).toEqual({ masked: false, bare: [] });
   });
 });

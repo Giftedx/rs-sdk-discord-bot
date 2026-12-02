@@ -36,12 +36,12 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 **For the channel:**
 - **Shared control.** Members queue instructions in plain words or with `/queue`. A `👍` reaction moves a waiting instruction up the queue, and `❌` or `/cancel` removes it.
-- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. A pinned status card updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
+- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. The status card, normally pinned, updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
 - **Focused threads and cards.** Level-ups, item gains, deaths, and finished instructions post to an adventure log or gallery thread. Main-channel posts, instruction receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
 
 **Under the hood:**
 - **Compounding scripts and memory.** The AI starts with starter seed scripts in `seed/`, reference pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. Across restarts, it saves reusable TypeScript scripts and logs `diary.md` entries. It also reads run counts, success rates, durations, and XP totals from `script_stats` so later wakes reuse what worked.
-- **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop. The AI wakes only on a new request, a finished job, a timer, low HP, death, a full inventory, or a stalled job (`WATCHDOG_MINUTES`).
+- **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop: the agent loop waits for the job, and the AI continues when the job ends or the progress watchdog (`WATCHDOG_MINUTES`) stops it. Without a new request, the AI wakes only for a timer, low HP, death, a full inventory, or the optional daily notes review.
 - **OS isolation and spend caps.** Split mode separates the Discord token, API key, game password, and AI code across three Unix users (`rsbot`, `rsgame`, and `rsbox`). A monthly USD cap (`AI_MONTHLY_CAP_USD`) stops new requests at 100% and switches to `SMALL_MODEL` at 80%.
 
 ## How it works
@@ -75,7 +75,7 @@ The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBi
 
 ## Requirements and status
 
-- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (Linux-only server-script tests skip on Windows).
+- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (tests that need bash, Linux, or Unix sockets skip on Windows, among them the server-script tests).
 - **Runtime and credentials:** Git, [Bun](https://bun.sh) 1.4.5, a Discord bot token with **Message Content Intent** enabled, and an Anthropic API key.
 - **Server resources:** In the [reference benchmark](docs/measurements.md), one account used about 1.1 GB RAM and 67% of one CPU core on a 4 vCPU / 8 GB server.
 - **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) are built and tested via `bun run check`. [docs/roadmap.md](docs/roadmap.md) separates live-verified features from features verified only in tests.
@@ -115,7 +115,7 @@ bun run stack:stop
 
 See [docs/development.md#local-stack](docs/development.md#local-stack) and [docs/running-the-bot.md#smoke-test-without-discord](docs/running-the-bot.md#smoke-test-without-discord) for details.
 
-### 3. Host on your own Discord server
+### 3. Host the bot for your own guild (Discord server)
 
 - Follow [docs/deploy-server.md](docs/deploy-server.md) to prepare Ubuntu 26.04 LTS with `BOX_USER` isolation, `systemd` units, backups, and firewalls.
 - Follow [docs/running-the-bot.md](docs/running-the-bot.md) to create the Discord application, configure secrets, and start the bot.
@@ -134,10 +134,10 @@ If you already have access to a running channel, see [docs/running-the-bot.md#pl
 | `/stop` | Slash command | Allowed role | Stop the running instruction and kill its job |
 | `/pause [paused]` | Slash command | Operator | Pause or resume new instructions and wakes |
 | `/cancel [id]` | Slash command | Requester / operator | Cancel your newest waiting request or a specific ID |
-| `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Pinned status card | Allowed role | Ephemeral status reply or drawn info card |
-| `Adventure Log ↗`, `Gallery ↗` | Pinned status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
+| `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Status card | Allowed role | Ephemeral status reply or drawn info card |
+| `Adventure Log ↗`, `Gallery ↗` | Status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
 | `Stop` | **Working on** message | Allowed role | Stop the active instruction and kill its job |
-| `Pause` / `Resume`, `Cancel: ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause or cancel a waiting row |
+| `Pause` / `Resume`, `Cancel: ...`, `Cancel timer (HH:MM UTC): ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause, cancel a waiting row, or remove a pending AI timer (operators only) |
 | `Confirm` / `Cancel` | Destructive-action prompt | Requester / operator | Confirm or discard a flagged request in open channels |
 
 </details>

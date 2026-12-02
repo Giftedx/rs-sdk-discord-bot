@@ -3,9 +3,9 @@
 # loopback connections are rejected; scripts/server-firewall.sh, "Game egress"). The addresses of the game host can
 # change, so rsgame-egress.timer runs this unit again each hour; a refresh keeps the open
 # connections. iptables rules do not persist over a reboot; this unit adds them at boot.
-# Install:
-#   sudo install -m 644 deploy/systemd/rsgame-egress.service deploy/systemd/rsgame-egress.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rsgame-egress.service rsgame-egress.timer
+# Install it with rsgame-egress-refresh.service and rsgame-egress.timer from your own clone over
+# ssh, never from /opt/rs-discord-bot, which rsbot can write: docs/deploy-server.md#split-mode
+# has the commands.
 # Remove the rules: sudo /usr/local/sbin/rs-server-firewall undo game
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
@@ -22,7 +22,13 @@ Type=oneshot
 RemainAfterExit=yes
 # The game host comes from RS_SERVER_HOST in /etc/rs-gamelink/gamelink.env (else the default).
 Environment=GAME_USER=rsgame
-ExecStart=/usr/local/sbin/rs-server-firewall game-egress-refresh
+# At boot, DNS can answer only after network-online.target. If the game host does not resolve and
+# no game rules are there yet, the start puts in the DNS-only rules (fail closed) and looks the host
+# up again for up to 10 minutes. rs-gamelink.service and rs-gamelink@.service are ordered after
+# this unit, so they start once the game rules are in. If the host still does not resolve, the unit
+# fails and OnFailure= alerts. ExecReload= (the hourly refresh) never waits.
+TimeoutStartSec=15min
+ExecStart=/usr/local/sbin/rs-server-firewall game-egress-refresh --wait 600
 ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh
 
 [Install]

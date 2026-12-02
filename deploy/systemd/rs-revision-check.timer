@@ -1,6 +1,5 @@
-# Install:
-#   sudo install -m 644 deploy/systemd/rs-revision-check.service deploy/systemd/rs-revision-check.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rs-revision-check.timer
+# Install it with rs-revision-check.service from your own clone over ssh, never from
+# /opt/rs-discord-bot, which rsbot can write: docs/deploy-server.md#timers-and-backups has the commands.
 [Unit]
 Description=Daily check of the game server client revision
 

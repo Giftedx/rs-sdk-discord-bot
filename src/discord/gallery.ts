@@ -83,7 +83,7 @@ export class Gallery {
       }
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
-      const text = sanitizeDiscordText(logLine(e), this.o.secrets, names, 'my character', undefined, embedNames);
+      const text = sanitizeDiscordText(logLine(e), this.o.secrets, names, 'my character', undefined, embedNames, true);
       const extra = (extraFrames ?? []).filter((f) => f && f.byteLength > 0);
       await thread.send(text, { png, ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? true });
       return true;

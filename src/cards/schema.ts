@@ -165,6 +165,16 @@ export interface SkillSample {
   skills: Record<string, { level: number; xp: number }>;
 }
 
+/**
+ * The one rule for a usable skill entry of a SkillSample: a finite level of at least 1 and finite,
+ * non-negative XP. The status card, the recap text and the recap chart all use it, so they count
+ * the same XP.
+ */
+export function isValidSkillEntry(k: { level: number; xp: number } | undefined): k is { level: number; xp: number } {
+  return k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1
+    && typeof k.xp === 'number' && Number.isFinite(k.xp) && k.xp >= 0;
+}
+
 /** XP gained per hour. Each series has one value per label. The first series is the total. */
 export interface XpChartCard {
   title: string;

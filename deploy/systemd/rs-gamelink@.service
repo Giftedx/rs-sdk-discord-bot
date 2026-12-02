@@ -30,6 +30,10 @@ EnvironmentFile=-/etc/rs-gamelink/gamelink.env
 EnvironmentFile=-/etc/rs-gamelink/%i.env
 ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts
 Restart=on-failure
+# Exit 2 is a configuration error (for example an instance whose guild is not in GUILDS_FILE) or a
+# lock held by another gamelink on this socket. A restart would fail the same way, so the
+# instance fails at once and alerts, as rs-gamelink.service does.
+RestartPreventExitStatus=2
 RestartSec=30
 TimeoutStopSec=40
 KillMode=mixed

@@ -2,7 +2,7 @@
 // A batch is appended to the last message (an edit) while that message is young and the text fits.
 import type { GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
-import { capCodePoints, DISCORD_MAX, redactSecrets, sanitizeDiscordText, sliceCodePoints, type SecretSource } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, neutralizeLinks, redactSecrets, sanitizeDiscordText, sliceCodePoints, type SecretSource } from '../shared/sanitize';
 import { cardIsGone } from './status-card';
 import type { Handle, Logger, Timers } from './types';
 
@@ -164,10 +164,12 @@ export class AdventureLog {
     if (this.stopped) return;
     const names = this.o.names ?? [];
     const embedNames = this.o.embedNames ?? names.length > 0;
-    const cleanText = sanitizeDiscordText(line, this.o.secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames);
+    // breakLinks: lines carry AI post text and game names.
+    const cleanText = sanitizeDiscordText(line, this.o.secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames, true);
     const flat = cleanText.toWellFormed().replace(/\s*\n\s*/g, ' ').trim();
     if (!flat) return;
-    const clean = capCodePoints(flat, LINE_MAX);
+    // The cut can leave "<https://..." without its '>', so wrap the links again after it.
+    const clean = neutralizeLinks(capCodePoints(flat, LINE_MAX));
     this.queue.push(clean);
     if (this.queue.length > this.maxQueue) {
       this.dropped += this.queue.length - this.maxQueue;
@@ -242,7 +244,10 @@ export class AdventureLog {
             await this.thread.edit(last!.id, appendedContent);
             this.last = { id: last!.id, content: appendedContent, at: last!.at };
           } catch (err) {
-            if (!cardIsGone(err)) throw err;
+            // A deleted message, or an HTTP 400 for the edit (such as 50083 for an archived thread), says
+            // nothing about the batch text, so the batch goes out as a new message. A 400 from that send
+            // still drops the batch below.
+            if (!cardIsGone(err) && !isHttp400(err)) throw err;
             this.last = null;
             const id = await this.thread.send(text, { silent: this.o.silent ?? true });
             this.last = typeof id === 'string' ? { id, content: text, at: now } : null;

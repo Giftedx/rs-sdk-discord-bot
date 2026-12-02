@@ -177,12 +177,13 @@ describe('parseGuildsFile', () => {
 
 describe('loadGameConfig with GUILDS_FILE', () => {
   test('filters by GAMELINK_GUILD and rejects unknown guild filter', () => {
+    // A per-guild gamelink listens on its guild's gamelinkSocket (see the gamelinkSocket test below).
     const guildsJson = JSON.stringify([
-      validEntry(),
+      validEntry({ gamelinkSocket: '/run/rs-gamelink/alpha.sock' }),
       validEntry({ name: 'beta', channelId: '999999999999999999', account: 'acct2', passwordEnv: 'PW_MISSING' }),
     ]);
     const cfg = loadGameConfig(
-      { ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json' },
+      { ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json', GAMELINK_SOCKET: '/run/rs-gamelink/alpha.sock' },
       '/root',
       () => guildsJson,
       'alpha',
@@ -191,10 +192,90 @@ describe('loadGameConfig with GUILDS_FILE', () => {
     expect(cfg.guilds[0]!.name).toBe('alpha');
 
     expect(() => loadGameConfig(
-      { ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json' },
+      { ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json', GAMELINK_SOCKET: '/run/rs-gamelink/alpha.sock' },
       '/root',
       () => guildsJson,
       'unknown',
     )).toThrow(/unknown GAMELINK_GUILD/);
+  });
+
+  // rs-gamelink.service (no GAMELINK_GUILD) serves every guild on GAMELINK_SOCKET. A guild with its
+  // own gamelinkSocket belongs to its own rs-gamelink@<guild> instance, which logs in the same
+  // account on the same proxy port, so the all-guild gamelink must not serve it.
+  test('the all-guild gamelink refuses guilds that have their own gamelinkSocket', () => {
+    const guildsJson = JSON.stringify([
+      validEntry({ gamelinkSocket: '/run/rs-gamelink/alpha.sock' }),
+      validEntry({ name: 'beta', channelId: '999999999999999999', account: 'acct2', passwordEnv: 'PW_BETA', gamelinkSocket: '/run/rs-gamelink/beta.sock' }),
+    ]);
+    const env = {
+      ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json',
+      GAMELINK_SOCKET: '/run/rs-gamelink/gamelink.sock', PROXY_PORT: '7790', RS_ALLOW_DEMO: '1',
+    };
+    let err: unknown;
+    try {
+      loadGameConfig(env, '/root', () => guildsJson);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(String(err)).toContain('alpha, beta');
+    expect(String(err)).toContain('rs-gamelink@');
+
+    // Each per-guild instance still serves only its guild, on the proxy port of its position.
+    for (const [name, port] of [['alpha', 7790], ['beta', 7791]] as const) {
+      const one = loadGameConfig({ ...env, GAMELINK_SOCKET: `/run/rs-gamelink/${name}.sock` }, '/root', () => guildsJson, name);
+      expect(one.guilds.map(g => [g.name, g.game.proxyPort])).toEqual([[name, port]]);
+    }
+
+    // A gamelinkSocket equal to GAMELINK_SOCKET names the all-guild gamelink itself.
+    const same = JSON.stringify([
+      validEntry({ gamelinkSocket: '/run/rs-gamelink/gamelink.sock' }),
+      validEntry({ name: 'beta', channelId: '999999999999999999', account: 'acct2', passwordEnv: 'PW_BETA' }),
+    ]);
+    expect(loadGameConfig(env, '/root', () => same).guilds.map(g => g.name)).toEqual(['alpha', 'beta']);
+  });
+
+  // rs-gamelink@<guild> listens on GAMELINK_SOCKET=/run/rs-gamelink/<guild>.sock, and the bot dials
+  // the guild's gamelinkSocket: a per-guild gamelink whose two differ would never be reached.
+  test('a per-guild gamelink refuses a guild whose gamelinkSocket is missing or is not its GAMELINK_SOCKET', () => {
+    const env = {
+      ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json',
+      GAMELINK_GUILD: 'alpha', GAMELINK_SOCKET: '/run/rs-gamelink/alpha.sock',
+    };
+    const file = (alpha: Record<string, unknown>) => JSON.stringify([
+      validEntry(alpha),
+      validEntry({ name: 'beta', channelId: '999999999999999999', account: 'acct2', passwordEnv: 'PW_BETA', gamelinkSocket: '/run/rs-gamelink/beta.sock' }),
+    ]);
+    for (const alpha of [{}, { gamelinkSocket: '/run/rs-gamelink/beta.sock' }, { gamelinkSocket: '/run/rs-gamelink/gamelink.sock' }]) {
+      let err: unknown;
+      try {
+        loadGameConfig(env, '/root', () => file(alpha));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ConfigError);
+      expect(String(err)).toContain('gamelinkSocket');
+      expect(String(err)).toContain('GAMELINK_SOCKET');
+      expect(String(err)).not.toContain('/run/rs-gamelink');   // names the variables, not their values
+    }
+    // A gamelinkSocket that resolves to GAMELINK_SOCKET is the instance itself.
+    for (const gamelinkSocket of ['/run/rs-gamelink/alpha.sock', '/run/rs-gamelink/../rs-gamelink/alpha.sock']) {
+      expect(loadGameConfig(env, '/root', () => file({ gamelinkSocket })).guilds.map(g => g.name)).toEqual(['alpha']);
+    }
+    // An unknown GAMELINK_GUILD is still named as unknown.
+    expect(() => loadGameConfig({ ...env, GAMELINK_GUILD: 'gamma' }, '/root', () => file({}))).toThrow(/unknown GAMELINK_GUILD/);
+  });
+
+  test('the all-guild gamelink names the gamelinkSocket problem before a missing per-guild password', () => {
+    // The password of beta is only in the environment of rs-gamelink@beta (/etc/rs-gamelink/beta.env).
+    const guildsJson = JSON.stringify([
+      validEntry(),
+      validEntry({ name: 'beta', channelId: '999999999999999999', account: 'acct2', passwordEnv: 'PW_ONLY_IN_BETA_ENV', gamelinkSocket: '/run/rs-gamelink/beta.sock' }),
+    ]);
+    expect(() => loadGameConfig(
+      { ...baseEnv, GAMELINK_TOKEN_FILE: '/etc/gl/token', GUILDS_FILE: 'guilds.json' },
+      '/root',
+      () => guildsJson,
+    )).toThrow(/GUILDS_FILE gives beta its own gamelinkSocket/);
   });
 });

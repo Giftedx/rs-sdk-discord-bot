@@ -195,21 +195,3 @@ test('transient checkRig errors can retry, while RigCheckError disables and clea
   expect(s.disabled).toBe(true);
   expect(s.latest()).toBeNull();
 });
-
-test('F-008: clear empties stored frames without stopping active capture', async () => {
-  let n = 1;
-  const { timers } = fakeTimers();
-  const s = createFrameStore({ source: { frame: async () => png(n++) }, timers });
-  s.start();
-  await flush();
-  await s.tick();
-  expect(s.all().map(f => f.png[0])).toEqual([1, 2]);
-  s.clear();
-  expect(s.active).toBe(true);
-  expect(s.latest()).toBeNull();
-  expect(s.all()).toEqual([]);
-  await s.tick();
-  expect(s.all().map(f => f.png[0])).toEqual([3]);
-  s.stop();
-  expect(s.all().map(f => f.png[0])).toEqual([3]);
-});

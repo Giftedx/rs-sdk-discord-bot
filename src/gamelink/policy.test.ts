@@ -34,6 +34,13 @@ test('drops a say message that starts with ::', () => {
   expect(createActionPolicy().check({ type: 'say', message: '::give 995 1' }, on)).toEqual({ allow: false, reason: 'client_command' });
   expect(createActionPolicy().check({ type: 'say', message: '  ::x' }, on)).toEqual({ allow: false, reason: 'client_command' });
 });
+test('drops a private message that starts with ::, the check that holds where preflight cannot see the text', () => {
+  // preflight reads the job's source only, and `sdk.dm(t, ':' + ':bank')` builds the text at run time.
+  const p = createActionPolicy();
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: '::give 995 1' }, on)).toEqual({ allow: false, reason: 'client_command' });
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: '  ::x' }, on)).toEqual({ allow: false, reason: 'client_command' });
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'a ::x' }, on).allow).toBe(true);
+});
 test('limits chat to 6 messages per minute across say and privateMessage', () => {
   const p = createActionPolicy();
   for (let i = 0; i < 6; i++) expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: i * 1000 }).allow).toBe(true);
@@ -300,4 +307,49 @@ test('F-001: enforces mandatory parameters and exact bounds for every allowed ac
 
   // Non-object / array inputs rejected
   expect(p.check([], on)).toEqual({ allow: false, reason: 'malformed' });
+});
+
+test('refuses oversized or control-character chat text, recipient names and reasons', () => {
+  const p = createActionPolicy({ chatPerMinute: 1000, actionsPerMinute: 1000 });
+  // Chat text: up to 512 characters, above the wire ceiling of ~509 (engine WorldConfig.ts), so
+  // every chunk the SDK's say()/dm() makes still passes.
+  expect(p.check({ type: 'say', message: 'x'.repeat(512) }, on).allow).toBe(true);
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'x'.repeat(512) }, on).allow).toBe(true);
+  for (const bad of ['x'.repeat(513), 'x'.repeat(15_000), 'line1\nline2', 'a\rb', 'a\u0000b', 'a\u2028b', 'a\u0085b']) {
+    expect(p.check({ type: 'say', message: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'privateMessage', targetName: 'friend', message: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // A command stays a command, whatever its length.
+  expect(p.check({ type: 'say', message: `::${'x'.repeat(600)}` }, on)).toEqual({ allow: false, reason: 'client_command' });
+  // Recipient: an account name has at most 12 characters.
+  expect(p.check({ type: 'privateMessage', targetName: 'a'.repeat(12), message: 'hi' }, on).allow).toBe(true);
+  for (const bad of ['a'.repeat(13), 'a'.repeat(30_000), 'fr\niend', 'fr\u0000end']) {
+    expect(p.check({ type: 'privateMessage', targetName: bad, message: 'hi' }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // Reason, on every action type: at most 256 characters, no control characters.
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200, reason: 'r'.repeat(256) }, on).allow).toBe(true);
+  expect(p.check({ type: 'wait', reason: 'SDK' }, on).allow).toBe(true);
+  for (const bad of ['r'.repeat(257), 'r'.repeat(60_000), 'SDK\n[Gateway] forged', 'a\u007fb']) {
+    expect(p.check({ type: 'walkTo', x: 3200, z: 3200, reason: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'none', reason: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});
+
+// Both texts go to the third-party gateway as is, like chat and reasons: a line break or another
+// control character could forge a line in a gateway log.
+test('refuses control-character or oversized searchGE queries and dialog page ids', () => {
+  const p = createActionPolicy({ actionsPerMinute: 1000 });
+  const dialog = (pageId: unknown) => ({ type: 'clickDialogOption', optionIndex: 1, guard: { pageId, componentId: 4900 } });
+  // searchGE query: at most 48 characters.
+  expect(p.check({ type: 'searchGE', query: 'rune scimitar' }, on).allow).toBe(true);
+  expect(p.check({ type: 'searchGE', query: 'q'.repeat(48) }, on).allow).toBe(true);
+  for (const bad of ['q'.repeat(49), 'logs\nforged line', 'a\rb', 'a\u0001b', 'a\u0000b', 'a\u007fb', 'a\u0085b', 'a\u2028b']) {
+    expect(p.check({ type: 'searchGE', query: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // Dialog page id: 1 to 256 characters.
+  expect(p.check(dialog('sess:1'), on).allow).toBe(true);
+  expect(p.check(dialog('p'.repeat(256)), on).allow).toBe(true);
+  for (const bad of ['', 'p'.repeat(257), 'a\nb', 'a\rb', 'a\u0001b', 'a\u0000b', 'a\u007fb', 'a\r\nb\u2028c']) {
+    expect(p.check(dialog(bad), on)).toEqual({ allow: false, reason: 'malformed' });
+  }
 });

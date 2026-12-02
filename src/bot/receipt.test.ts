@@ -70,7 +70,7 @@ describe('buildReceipt', () => {
       instruction: 'make Hero42 chop @everyone', summary: `HERO42 used tok-secret-1 <@123> ${'x'.repeat(700)}`, turns: 3, costUsd: 0.1, durationMs: 5,
       changes: { skills: [], inventory: [{ name: 'Logs', before: 0, after: 2 }] },
     }, clean);
-    expect(r.instruction).toBe('make my character chop @​everyone');
+    expect(r.instruction).toBe('make my character chop @\u200beveryone');
     expect(r.summary).not.toContain('HERO42');
     expect(r.summary).not.toContain('tok-secret-1');
     expect(r.summary).not.toContain('<@123>');
@@ -175,6 +175,16 @@ describe('cardLastEvent', () => {
     expect(long.length).toBeLessThanOrEqual(90);
     expect(long.endsWith('…')).toBe(true);
     expect(cardLastEvent([{ type: 'item_gain', text: 'x' }])).toBeNull();
+  });
+
+  test('labels an instruction Finished exactly when its Done message says Done', () => {
+    const last = (outcome: string) =>
+      cardLastEvent([{ type: 'instruction_done', text: 'x', data: receiptEvent('what is my combat level?', outcome) }]);
+    expect(last('no_tools: Your combat level is 50.')).toBe('Finished: what is my combat level?');
+    expect(last('finished: Chopped 28 logs.')).toBe('Finished: what is my combat level?');
+    expect(last('time_cap: This instruction used its time limit. I stopped.')).toBe('Ended: what is my combat level?');
+    expect(last('aborted: Stopped by a user.')).toBe('Ended: what is my combat level?');
+    expect(last('error: Error: boom')).toBe('Ended: what is my combat level?');
   });
 
   test('hides secrets and 3-char account names before cutting text', () => {

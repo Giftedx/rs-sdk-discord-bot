@@ -1,6 +1,10 @@
 # Socket-activated box job launcher daemon (runs jobs directly as BOX_USER without sudo).
 # Root runs this unit so it can drop privileges to rsbox, create per-job cgroups, and
 # isolate rsbox-owned TMPDIRs while rs-discord-bot.service runs with NoNewPrivileges=yes.
+# Root never runs code from /opt/rs-discord-bot, which rsbot can write: the unit runs the
+# root-owned copy of src/box/boxd.ts and its imports in /usr/local/lib/rs-boxd (the files are
+# BOXD_FILES in scripts/server-deploy-check.sh; docs/deploy-server.md shows how to install them),
+# starts there, and passes --config=/dev/null so that Bun reads no bunfig.toml.
 [Unit]
 Description=rs-sdk box job launcher daemon
 Requires=rs-boxd.socket rsbox-egress.service
@@ -13,16 +17,22 @@ StartLimitBurst=3
 [Service]
 Type=simple
 Delegate=yes
-WorkingDirectory=/opt/rs-discord-bot
+WorkingDirectory=/usr/local/lib/rs-boxd
 Environment=BOX_USER=rsbox
 Environment=BOX_BUN_PATH=/usr/local/bin/bun
 Environment=BOXD_SOCKET=/run/rs-boxd/boxd.sock
-ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts
+# The base of the job TMPDIRs. TemporaryFileSystem= below caps it; change both together.
+Environment=BOXD_TMP_DIR=/run/rs-boxd/tmp
+# Jobs run in the checkout; without this the allowed root would be the working directory.
+Environment=BOXD_ALLOWED_ROOT=/opt/rs-discord-bot
+ExecStart=/usr/local/bin/bun --smol --no-env-file --config=/dev/null /usr/local/lib/rs-boxd/src/box/boxd.ts
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20
 KillMode=mixed
-PrivateTmp=yes
+# Private tmpfs mounts with a size cap for the job TMPDIRs and for /tmp and /var/tmp, which jobs
+# share, so that jobs cannot fill the disk or the memory. They go away when the unit stops.
+TemporaryFileSystem=/run/rs-boxd/tmp:size=256M,mode=0755,nosuid /tmp:size=64M,mode=1777,nosuid /var/tmp:size=64M,mode=1777,nosuid
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
@@ -32,8 +42,14 @@ RuntimeDirectory=rs-boxd
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=/run/rs-boxd
-InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink -/opt/rs-discord-bot/secrets -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket
+# The backups hold the game passwords and the secrets; /run/systemd/private is the private
+# socket of the service manager, which a root process could use to start an unsandboxed unit.
+InaccessiblePaths=-/opt/rs-chrome -/etc/rs-gamelink -/opt/rs-discord-bot/secrets -/var/backups/rs-discord-bot -/dev/shm -/run/systemd/resolve/io.systemd.Resolve -/run/systemd/resolve/io.systemd.Resolve.Monitor -/run/dbus -/run/systemd/private -/home/rsgame -/home/rsbot/repo.git -/run/systemd/journal/socket
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL
+# rs-boxd needs no sudo: root drops to BOX_USER with setgid()/setuid(), which no_new_privs
+# allows. The jobs inherit the flag, so a setuid-root binary (sudo, su, pkexec) cannot give an
+# exploit in a job the capabilities above. A root unit gets no implied no_new_privs.
+NoNewPrivileges=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

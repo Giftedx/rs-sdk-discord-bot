@@ -75,6 +75,8 @@ export interface GuildContext {
   current: RunningInstruction | null;
 
   clean(text: string): string;
+  /** clean() plus broken masked links and wrapped bare URLs: for AI- and game-derived message bodies. */
+  cleanUntrusted(text: string): string;
   log(line: string): void;
   freshState(): BotWorldState | null;
   gameState(): string;

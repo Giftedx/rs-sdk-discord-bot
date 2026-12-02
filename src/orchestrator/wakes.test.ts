@@ -125,6 +125,17 @@ describe('wake scheduler', () => {
     expect(run(14 * MIN, st({ skills: { Fishing: { level: 10, xp: 1300 } } })).some(x => x.type === 'abort_job')).toBe(true);
   });
 
+  test('the progress watchdog tells the AI that pacing inside a 4-tile area is no progress', () => {
+    const w = createWakeCoordinator({ watchdogMs: 5 * MIN });
+    const run = (now: number, x: number) => w.tick(input({ now, instructionRunning: true, jobRunning: true, state: st({ x }) }));
+    run(0, 3200);
+    run(2 * MIN, 3203);
+    expect(run(5 * MIN, 3200).find(x => x.type === 'abort_job')).toEqual({
+      type: 'abort_job',
+      reason: 'No XP, inventory or floor change, and no move out of a 4-tile area, for 5 minutes',
+    });
+  });
+
   test('watchdog clock starts again with each new job', () => {
     const w = createWakeCoordinator({ watchdogMs: 2 * MIN });
     w.tick(input({ now: 0, jobRunning: true, instructionRunning: true }));
@@ -141,12 +152,34 @@ describe('wake scheduler', () => {
     expect(wakes).toBe(6);
     expect(w.tick(input({ guild: 'g2', now: 10 * MIN, dueTimers: due })).some(x => x.type === 'wake')).toBe(true);
     expect(w.tick(input({ now: 61 * MIN, dueTimers: due })).some(x => x.type === 'wake')).toBe(true);
-    // A trigger past the limit leaves an event and no wake.
+    // A trigger past the limit of death and low-HP wakes leaves an event and no wake.
     const v = createWakeCoordinator();
-    for (let i = 0; i < 6; i++) v.tick(input({ now: i, dueTimers: due }));
-    const t = v.tick(input({ now: 10, state: st({ hp: 5 }) }));
+    let triggerWakes = 0;
+    for (let i = 0; i < 6; i++) {
+      if (v.tick(input({ now: i * 10, state: st({ hp: 5 }) })).some(x => x.type === 'wake')) triggerWakes++;
+      v.tick(input({ now: i * 10 + 5, state: st({ hp: 40 }) }));
+    }
+    expect(triggerWakes).toBe(6);
+    const t = v.tick(input({ now: 100, state: st({ hp: 5 }) }));
     expect(t.some(x => x.type === 'wake')).toBe(false);
-    expect(t.find(x => x.type === 'event' && x.event === 'wake_skipped')).toBeDefined();
+    expect(t.find(x => x.type === 'event' && x.event === 'wake_skipped')).toEqual({
+      type: 'event', event: 'wake_skipped', text: 'No wake for "low_hp": at most 6 death and low-HP wakes per hour.',
+    });
+  });
+
+  test('timer wakes alone never use up the hourly room of low-HP and death wakes', () => {
+    const w = createWakeCoordinator();
+    const due = [{ id: 1, note: 'check again in 10 minutes' }];
+    let timerWakes = 0;
+    for (let i = 0; i < 6; i++) if (w.tick(input({ now: i * 9 * MIN, dueTimers: due })).some(x => x.type === 'wake')) timerWakes++;
+    expect(timerWakes).toBe(6);
+    expect(w.tick(input({ now: 55 * MIN, dueTimers: due })).some(x => x.type === 'wake')).toBe(false);
+    const lowHp = w.tick(input({ now: 55 * MIN + 1, state: st({ hp: 8 }) }));
+    expect(lowHp.find(x => x.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'low_hp' });
+    expect(lowHp.some(x => x.type === 'event' && x.event === 'wake_skipped')).toBe(false);
+    w.tick(input({ now: 56 * MIN, state: st({ hp: 40 }) }));
+    const death = w.tick(input({ now: 57 * MIN, state: st({ hp: 0 }) }));
+    expect(death.find(x => x.type === 'wake')).toMatchObject({ kind: 'trigger', trigger: 'death' });
   });
 
   test('no wake when the budget is used up, but the trigger event is still kept', () => {

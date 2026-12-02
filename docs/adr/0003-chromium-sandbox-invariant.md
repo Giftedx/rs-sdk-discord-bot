@@ -13,3 +13,4 @@ The game tab executes remote JavaScript from the game server inside the `rsgame`
 
 - `rs-gamelink.service` cannot set `RestrictNamespaces=` or `SystemCallFilter=`, because Chromium's sandbox requires user/PID namespaces and its own seccomp filter.
 - `/opt/rs-chrome` must stay `0750` `root:rsgame` (or `root:rsbot` in single-process mode) so unprivileged local users such as `rsbox` cannot execute the AppArmor-confined binary to gain user namespaces.
+- 2026-12-02 note: gamelink refuses to launch Chromium while `PUPPETEER_DANGEROUS_NO_SANDBOX` holds any value, because puppeteer would then add the flag that turns the sandbox off; the error names this ADR.

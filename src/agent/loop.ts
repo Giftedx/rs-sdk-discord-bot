@@ -6,11 +6,12 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { wrapXmlData } from '../shared/sanitize';
 import {
   defaultSleep, isMonthlySpendCapError, isPromptTooLongError, isTransientApiError,
-  MAX_RETRY_AFTER_MS, MAX_TRANSIENT_RETRIES, MONTH_CAP_SUMMARY, parseRetryAfterMs,
-  sanitizeApiErrorSummary, TRANSIENT_BASE_MS,
+  MAX_RETRY_AFTER_MS, MAX_TRANSIENT_RETRIES, MAX_TURN_TIMEOUT_RETRIES, MONTH_CAP_SUMMARY, parseRetryAfterMs,
+  sanitizeApiErrorSummary, TRANSIENT_BASE_MS, turnTimeoutOf,
 } from './api-errors';
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
+import { usageAttempts } from './spend';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
@@ -103,18 +104,20 @@ export async function runInstruction(
     if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
     if (turns >= deps.maxTurns) return done(`This instruction used its ${deps.maxTurns} turns. I stopped.`, 'turn_cap');
     turns++;
+    // The final turn keeps the same `tools` (an edit of the tool set invalidates every earlier thinking block);
+    // the budget warning tells the model, and the tool loop below runs only FINAL_TURN_TOOLS.
     const finalWrapUpTurn = deps.maxTurns > 1 && turns >= deps.maxTurns;
-    const turnTools = finalWrapUpTurn ? tools.filter(t => FINAL_TURN_TOOLS.has(t.name)) : tools;
 
     let response!: ModelMessage;
     let callErr: unknown = null;
+    let turnTimeouts = 0;
     for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
       try {
         response = await deps.callModel({
           model,
           max_tokens: 16_000,
           system: systemBlocks,
-          tools: turnTools,
+          tools,
           messages,
           output_config: { effort: deps.effort },
           cache_control: { type: 'ephemeral' },
@@ -123,8 +126,12 @@ export async function runInstruction(
         break;
       } catch (err) {
         if (signal.aborted) return stopped();
-        callErr = err;
-        if (attempt < MAX_TRANSIENT_RETRIES && isTransientApiError(err)) {
+        // The instruction is live, so an aborted request hit the per-turn time limit of callModel.
+        const turnTimeout = turnTimeoutOf(err);
+        callErr = turnTimeout ?? err;
+        if (turnTimeout) turnTimeouts++;
+        const retryable = turnTimeout ? turnTimeouts <= MAX_TURN_TIMEOUT_RETRIES : isTransientApiError(err);
+        if (attempt < MAX_TRANSIENT_RETRIES && retryable) {
           const expDelay = TRANSIENT_BASE_MS * 2 ** attempt * (0.5 + Math.random());
           const retryAfter = parseRetryAfterMs(err, now());
           const rawDelay = retryAfter !== null && retryAfter > 0 ? Math.max(expDelay, retryAfter) : expDelay;
@@ -151,7 +158,8 @@ export async function runInstruction(
       return done(sanitizeApiErrorSummary(callErr), 'error');
     }
     try {
-      usd += deps.spend.add(response.model ?? model, response.usage);
+      // One spend row per attempt: a server-side fallback bills the declined attempt and the fallback model's attempt.
+      for (const a of usageAttempts(model, response.model ?? model, response.usage)) usd += deps.spend.add(a.model, a.usage);
     } catch (err) {
       return done(`Failed to save spend: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
@@ -170,11 +178,16 @@ export async function runInstruction(
     for (let i = response.content.length - 1; i >= 0; i--) {
       if (response.content[i]!.type === 'fallback') { lastFallbackIdx = i; break; }
     }
+    // After a mid-output fallback, the blocks the declined model wrote before the last fallback block
+    // that the next request may not replay are omitted: thinking, redacted_thinking and tool_use (and
+    // empty text). Text before the boundary, the fallback block itself (in place, since the API checks
+    // the thinking around it by its position) and everything after it are kept.
+    const omitBeforeFallback = (b: (typeof response.content)[number]): boolean =>
+      b.type === 'thinking' || b.type === 'redacted_thinking' || b.type === 'tool_use' || (b.type === 'text' && b.text.trim() === '');
     const assistantContent = lastFallbackIdx === -1
       ? response.content
-      : response.content.filter((b, i) => i >= lastFallbackIdx || (b.type !== 'tool_use' && !(b.type === 'text' && b.text.trim() === '')));
+      : response.content.filter((b, i) => i >= lastFallbackIdx || !omitBeforeFallback(b));
 
-    // Append the content (thinking and fallback boundary blocks stay in position; pre-fallback tool_use/empty text omitted).
     messages.push({ role: 'assistant', content: assistantContent as unknown as Extract<MessageParam, { role: 'assistant' }>['content'] });
 
     const uses = (lastFallbackIdx === -1 ? response.content : response.content.slice(lastFallbackIdx + 1))
@@ -268,7 +281,8 @@ export async function runInstruction(
       }
     }
 
-    // All results of one turn go back in one user message.
+    // All results of one turn go back in one user message. The pruners edit only older turns, and an edit also
+    // removes every thinking block, so the next request replays no thinking block whose history changed.
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
     pruneOldToolResults(messages);

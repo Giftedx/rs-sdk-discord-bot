@@ -30,6 +30,10 @@ export async function readTail(
   const decoder = new TextDecoder();
   let text = '';
   let dropped = 0;
+  const trimToKeep = () => {
+    dropped += text.length - keep;
+    text = text.slice(-keep).toWellFormed();
+  };
   const onAbort = () => { void reader.cancel().catch(() => {}); };
   if (signal?.aborted) onAbort();
   else signal?.addEventListener('abort', onAbort, { once: true });
@@ -37,13 +41,12 @@ export async function readTail(
     for (;;) {
       const { done, value } = await reader.read();
       text += decoder.decode(value, { stream: !done });
-      if (text.length > keep * 2 || (done && text.length > keep)) {
-        dropped += text.length - keep;
-        text = text.slice(-keep).toWellFormed();
-      }
+      if (text.length > keep * 2 || (done && text.length > keep)) trimToKeep();
       if (done) return { text: text.toWellFormed(), dropped };
     }
   } catch {
+    // A stream error ends the read early; the result still keeps only the last `keep` characters.
+    if (text.length > keep) trimToKeep();
     return { text: text.toWellFormed(), dropped };
   } finally {
     signal?.removeEventListener('abort', onAbort);

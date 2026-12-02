@@ -6,7 +6,7 @@ export interface Sample {
   pssMb: number;                // sum of Pss at the end of the window
   cpuPercentOfOneCore: number;  // 100 = one core busy for the whole window
   processes: number;            // processes in the tree at the end of the window (the Pss count)
-  cpuProcesses: number;         // processes present at both ends of the window (the CPU count)
+  cpuProcesses: number;         // processes in the tree at the end of the window with a readable stat, new ones included (the CPU count)
   processesAtStart: number;
   pssUnreadable: number;        // end processes without a readable smaps_rollup (ended or no access)
   windowMs: number;             // measured length of the window
@@ -106,9 +106,24 @@ export function clockTicksPerSecond(): number {
 
 export interface CpuReading { ticks: number; start: number; }
 
+export interface SampleDeltaOptions {
+  // The tree roots. A process outside the tree reaps them, so their ticks never reach a tree member.
+  roots?: Iterable<number>;
+  // True when a process that left the tree still runs (a double fork reparented it), so no tree member reaped it.
+  stillRunning?: (pid: number, start: number) => boolean;
+}
+
+/** The CPU ticks the tree used inside the window, from a reading at each end.
+ *  Every process of `before` that is gone from `after` counts as reaped by a tree member, so its
+ *  `before` ticks come off (a reaping parent's cutime and cstime gained its lifetime ticks). Pass
+ *  `roots` and `stillRunning` to exempt the processes that no tree member reaps: with the default
+ *  `{}`, a tree root that ended inside the window takes its ticks off as well, so the delta comes
+ *  out too low. Pass disjoint trees: a root nested in another root's tree is reaped inside that
+ *  tree, so exempting it overcounts. */
 export function computeSampleDelta(
   before: ReadonlyMap<number, CpuReading>,
   after: ReadonlyMap<number, CpuReading>,
+  opts: SampleDeltaOptions = {},
 ): { deltaTicks: number; cpuProcesses: number } {
   let deltaTicks = 0;
   let cpuProcesses = 0;
@@ -122,7 +137,15 @@ export function computeSampleDelta(
     }
     cpuProcesses++;
   }
-  return { deltaTicks, cpuProcesses };
+  // A tree member that reaps a child adds the child's lifetime ticks to its own
+  // cutime and cstime. The ticks the child had used before the window are
+  // already in `before`, so they come off again.
+  const roots = new Set(opts.roots ?? []);
+  for (const [pid, b] of before) {
+    if (after.has(pid) || roots.has(pid) || opts.stillRunning?.(pid, b.start)) continue;
+    deltaTicks -= b.ticks;
+  }
+  return { deltaTicks: Math.max(0, deltaTicks), cpuProcesses };
 }
 
 export const cleanExePath = (link: string): string =>
@@ -138,6 +161,13 @@ function readCpu(pids: number[]): Map<number, CpuReading> {
     } catch { /* malformed or truncated stat */ }
   }
   return out;
+}
+
+// The process with this PID and starttime still exists (it did not end, and the PID was not reused).
+function isRunning(pid: number, start: number): boolean {
+  const stat = readProcFile(`/proc/${pid}/stat`);
+  if (stat === '') return false;
+  try { return parseStartTime(stat) === start; } catch { return false; }
 }
 
 function trees(rootPids: number[]): number[] {
@@ -157,14 +187,36 @@ const isSharedCompanionBase = (base: string, browserBase: string): boolean =>
 // Chromium starts chrome_crashpad_handler with a double fork, so it leaves the
 // browser tree. A companion runs a program from the browser's directory, is not
 // in the tree, and started no earlier than the browser and at most maxGapTicks later.
-export function findCompanions(browser: ProcInfo, all: ProcInfo[], tree: ReadonlySet<number>, maxGapTicks: number): number[] {
+// Several gamelinks of one user (rs-gamelink@) run the same browser executable.
+// A process outside the tree that runs that executable belongs to a sibling
+// browser, and so does every candidate that started at or after that process.
+// cgroupOf, when given, reads /proc/<pid>/cgroup ('' when unreadable). Each rs-gamelink@
+// unit has its own cgroup, which a double-forked crashpad keeps, so a process in another
+// cgroup than the browser is no companion and marks no sibling, whenever it started. It
+// is read only for the processes inside the window. When the browser's own cgroup cannot
+// be read, the start times alone decide.
+export function findCompanions(
+  browser: ProcInfo,
+  all: ProcInfo[],
+  tree: ReadonlySet<number>,
+  maxGapTicks: number,
+  cgroupOf?: (pid: number) => string,
+): number[] {
   const dir = dirOf(browser.argv0);
+  if (dir === '') return [];
   const browserBase = baseOf(browser.argv0);
   const shared = SHARED_BIN_DIRS.has(dir);
-  return all
-    .filter(p => !tree.has(p.pid) && dir !== '' && dirOf(p.argv0) === dir
-      && (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase))
-      && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks)
+  // Only a process that starts inside the window can be a companion or end the window early.
+  let inWindow = all.filter(p => !tree.has(p.pid) && dirOf(p.argv0) === dir
+    && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks);
+  const browserCgroup = cgroupOf?.(browser.pid) ?? '';
+  if (cgroupOf && browserCgroup !== '') inWindow = inWindow.filter(p => cgroupOf(p.pid) === browserCgroup);
+  const firstSiblingStart = inWindow.reduce(
+    (first, p) => (p.argv0 === browser.argv0 ? Math.min(first, p.startTicks) : first),
+    Infinity,
+  );
+  return inWindow
+    .filter(p => (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase)) && p.startTicks < firstSiblingStart)
     .map(p => p.pid);
 }
 
@@ -187,7 +239,8 @@ export function browserCompanions(browserPid: number, maxGapMs = 5_000): number[
   if (!browser) return [];
   const all = readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(Number)
     .map(readProcInfo).filter((p): p is ProcInfo => p !== null);
-  return findCompanions(browser, all, new Set(processTree(browserPid)), Math.round(maxGapMs / 1000 * clockTicksPerSecond()));
+  const cgroupOf = (pid: number) => readProcFile(`/proc/${pid}/cgroup`).trim();
+  return findCompanions(browser, all, new Set(processTree(browserPid)), Math.round(maxGapMs / 1000 * clockTicksPerSecond()), cgroupOf);
 }
 
 // Pss now, over the trees of the given roots.
@@ -221,7 +274,7 @@ export async function sampleTrees(rootPids: number[], windowMs: number): Promise
   const after = readCpu(endPids);
   const elapsedMs = performance.now() - t0;
 
-  const { deltaTicks, cpuProcesses } = computeSampleDelta(before, after);
+  const { deltaTicks, cpuProcesses } = computeSampleDelta(before, after, { roots: rootPids, stillRunning: isRunning });
 
   let pssKb = 0;
   let processes = 0;

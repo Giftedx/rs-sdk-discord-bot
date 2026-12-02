@@ -147,12 +147,41 @@ export function loadGameConfig(
   const tokenFile = env.GAMELINK_TOKEN_FILE ?? '';
   if (tokenFile === '') throw new ConfigError('GAMELINK_TOKEN_FILE must be set');
   const selectedGuild = (guildFilter ?? env.GAMELINK_GUILD)?.trim() || undefined;
+  const socketPath = absPath('GAMELINK_SOCKET', env.GAMELINK_SOCKET || DEFAULT_GAMELINK_SOCKET);
   let guilds: { name: string; game: Config }[];
   if (env.GUILDS_FILE) {
+    const text = readGuildsFile(env, rootDir, readFile);
+    // Without GAMELINK_GUILD this is the all-guild gamelink (rs-gamelink.service). A guild whose
+    // gamelinkSocket names another socket has its own rs-gamelink@<guild> instance, which logs in
+    // the same account and binds the same proxy port (ports follow the order of the file), so the
+    // all-guild gamelink refuses to start instead of racing that instance. This check runs before
+    // the password check, because such a guild's password is often only in its instance's env.
+    if (!selectedGuild) {
+      const own = parseGuildsFile(text, env, rootDir, null, false)
+        .filter(g => g.gamelinkSocket !== undefined && resolve(g.gamelinkSocket) !== resolve(socketPath))
+        .map(g => g.name);
+      if (own.length > 0) {
+        const one = own.length === 1;
+        throw new ConfigError(
+          `GUILDS_FILE gives ${own.join(', ')} ${one ? 'its' : 'their'} own gamelinkSocket: run rs-gamelink@<guild>.service for ${one ? 'it' : 'them'}, not the all-guild gamelink, or set GAMELINK_GUILD`,
+        );
+      }
+    }
     // The data directory and the box users are settings of the bot; gamelink does not use them.
     const requirePassword = selectedGuild ? (name: string) => name === selectedGuild : true;
-    guilds = parseGuildsFile(readGuildsFile(env, rootDir, readFile), env, rootDir, null, requirePassword)
-      .map(g => ({ name: g.name, game: g.game }));
+    const parsed = parseGuildsFile(text, env, rootDir, null, requirePassword);
+    // With GAMELINK_GUILD this is a per-guild gamelink (rs-gamelink@<guild>), listening on
+    // GAMELINK_SOCKET. The bot dials the guild's gamelinkSocket (else its own GAMELINK_SOCKET, the
+    // all-guild socket), so the two must name the same socket or the bot never reaches this one.
+    // An unknown GAMELINK_GUILD is named below.
+    const selected = selectedGuild ? parsed.find(g => g.name === selectedGuild) : undefined;
+    if (selected && selected.gamelinkSocket === undefined) {
+      throw new ConfigError(`GUILDS_FILE gives GAMELINK_GUILD "${selected.name}" no gamelinkSocket: set it to the GAMELINK_SOCKET of this gamelink`);
+    }
+    if (selected?.gamelinkSocket !== undefined && resolve(selected.gamelinkSocket) !== resolve(socketPath)) {
+      throw new ConfigError(`the gamelinkSocket of GAMELINK_GUILD "${selected.name}" in GUILDS_FILE is not GAMELINK_SOCKET: the bot would dial a socket that this gamelink does not listen on`);
+    }
+    guilds = parsed.map(g => ({ name: g.name, game: g.game }));
   } else {
     const game = loadConfig(env);
     checkDemo(game, env);
@@ -169,7 +198,7 @@ export function loadGameConfig(
     guilds,
     idleGuard: parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true),
     cards: parseBoolFlag(env, 'DISCORD_CARDS', true),
-    socketPath: absPath('GAMELINK_SOCKET', env.GAMELINK_SOCKET || DEFAULT_GAMELINK_SOCKET),
+    socketPath,
     tokenFile: absPath('GAMELINK_TOKEN_FILE', tokenFile),
   };
 }

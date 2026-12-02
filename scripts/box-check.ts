@@ -1,9 +1,12 @@
 // Checks the box user on a Linux machine, without a game connection.
 // It runs jobs through the real job runner with BOX_USER, against a stand-in rs-sdk runner,
 // and checks that a job cannot read the secret files or the environment of the bot, that
-// it can read the code, and that no process of the box user stays after a job.
+// it can read the code, and that no process of the box user stays after a job. With
+// BOXD_SOCKET set, jobs go through rs-boxd, and it also checks that a job runs with
+// no_new_privs (`NoNewPrivs: 1` in /proc/self/status), so no setuid binary can raise it.
 // Usage, as the bot user in the repository root:
 //   BOX_USER=rsbox bun scripts/box-check.ts
+//   BOX_USER=rsbox BOXD_SOCKET=/run/rs-boxd/boxd.sock bun scripts/box-check.ts
 // stdout gets one JSON line. Exit code 0 when every check passed.
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +25,16 @@ export function parseBoxCheckArgs(
 
 export function tryReadSnippet(path: string): string {
   return `try { return 'READ ' + require('node:fs').readFileSync(${JSON.stringify(path)}, 'utf8').length; } catch (e) { return 'DENIED ' + e.code; }`;
+}
+
+/** Job code that returns the NoNewPrivs field of the job's own process status, as `NoNewPrivs <value>`. */
+export function noNewPrivsSnippet(statusPath = '/proc/self/status'): string {
+  return String.raw`try { const m = /^NoNewPrivs:\s*(\d+)\s*$/m.exec(require('node:fs').readFileSync(${JSON.stringify(statusPath)}, 'utf8')); return m ? 'NoNewPrivs ' + m[1] : 'NoNewPrivs missing'; } catch (e) { return 'UNREADABLE ' + e.code; }`;
+}
+
+/** Whether the output of a job run with noNewPrivsSnippet says the job ran with no_new_privs set. */
+export function reportsNoNewPrivs(output: string): boolean {
+  return /^RESULT "NoNewPrivs 1"$/m.test(output);
 }
 
 async function main() {
@@ -65,6 +78,14 @@ async function main() {
     const expectedTmpPrefix = boxdSocket ? join(boxdTmpDir, 'job-') : join(fakeRoot, 'jobs', 'tmp-');
     checks.tmpDirIsolated = tmp.output.includes(`RESULT "${expectedTmpPrefix}`)
       && (!boxdSocket || (!tmp.output.includes(fakeRoot) && !tmp.output.includes(secretsDir)));
+
+    if (boxdSocket) {
+      // rs-boxd runs with NoNewPrivileges=yes, and its jobs inherit no_new_privs. In sudo mode it
+      // cannot be set (sudo is setuid), so this check runs only through rs-boxd.
+      const nnp = await runner.run(noNewPrivsSnippet(), 30_000);
+      outputs.noNewPrivs = nnp.output.trim();
+      checks.noNewPrivsInBoxdJob = reportsNoNewPrivs(nnp.output);
+    }
 
     if (secretFile) {
       const s = await runner.run(tryReadSnippet(secretFile), 30_000);

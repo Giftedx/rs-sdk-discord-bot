@@ -36,6 +36,29 @@ test('rejects the old host name and normalizes serverHost case', () => {
   expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'rs-sdk-demo.fly.dev.' })).toThrow(ConfigError);
   expect(loadConfig({ ...base, RS_SERVER_HOST: 'RS-SDK.MAXBITTKER.COM.' }).serverHost).toBe('rs-sdk.maxbittker.com');
 });
+test('RS_SERVER_HOST must be a host name of letters, digits, dots and hyphens, and the error names the variable only', () => {
+  const longest = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`;
+  expect(loadConfig({ ...base, RS_SERVER_HOST: longest }).serverHost).toBe(longest);
+  expect(loadConfig({ ...base, RS_SERVER_HOST: ' Game-1.Example.org.. ' }).serverHost).toBe('game-1.example.org');
+  for (const bad of ['game_x.example.org', '[2001:db8::1]', '-bad.example.org', 'bad.example.org-', `${longest}x`, 'game.example.org:443', 'gäme.example.org']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_SERVER_HOST: bad }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(String(err)).toContain('RS_SERVER_HOST must be a host name');
+    expect(String(err)).not.toContain(bad.trim().slice(0, 8));
+  }
+});
+test('RS_SERVER_HOST trims only the ASCII white space that the firewall trims, and refuses any other character, such as a no-break space or the Kelvin sign', () => {
+  expect(loadConfig({ ...base, RS_SERVER_HOST: '\t\n\v\f\r game.example.org \t\n\v\f\r' }).serverHost).toBe('game.example.org');
+  // U+00A0 no-break space, U+FEFF byte order mark, U+3000 ideographic space, and U+212A
+  // Kelvin sign, which toLowerCase() turns into an ASCII k.
+  for (const bad of ['\u00a0game.example.org', 'game.example.org\u00a0', '\ufeffgame.example.org', 'game.example.org\u3000', 'game.example.or\u212a']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_SERVER_HOST: bad }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(err).toEqual(new ConfigError('RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens'));
+  }
+});
 test('rejects an account name that is not lower-case alphanumeric, 1 to 12', () => {
   for (const bad of ['', 'Abc', 'has space', 'thirteenchars', 'a-b'])
     expect(() => loadConfig({ ...base, RS_ACCOUNT: bad })).toThrow(ConfigError);
@@ -121,4 +144,52 @@ test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
 
   expect(DEFAULT_MAX_JOB_MIN).toBe(15);
   expect(MAX_JOB_MIN).toBe(60);
+});
+
+test('D-300: the game URLs must be plain scheme://host text, and the error names the variable only', () => {
+  const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org' };
+  // Plain URLs still pass, with a port, a path or a query (a fragment is refused, D-317 below).
+  for (const page of ['https://game.example.org/bot', 'https://game.example.org:8443/bot?x=1']) {
+    expect(loadConfig({ ...base, RS_BOT_PAGE_URL: page }).botPageUrl).toBe(page);
+  }
+  expect(loadConfig({ ...base, RS_GATEWAY_URL: 'wss://game.example.org:7443/gateway' }).gatewayUrl).toBe('wss://game.example.org:7443/gateway');
+  // Text that the URL parser bends (a backslash, extra or missing slashes, white space, a control character).
+  const bent = [
+    'wss://game.example.org\\gateway', 'wss:\\\\game.example.org/gateway', 'wss:///game.example.org/gateway',
+    'wss:/game.example.org/gateway', 'wss://game.example.org/gate way', ' wss://game.example.org/gateway',
+    'wss://game.example.org/gateway\t', 'wss://game.example.org/gate\u0001way', 'wss://game.example.org/gate\u007fway',
+    // D-309: an upper-case scheme (the revision check reads only https:// and http://), and Unicode white space
+    // and controls (a no-break space, NEL, an ideographic space, a line separator).
+    'WSS://game.example.org/gateway', 'Wss://game.example.org/gateway', 'wss://game.example.org/gate\u00a0way',
+    'wss://game.example.org/gate\u0085way', 'wss://game.example.org/gate\u3000way', 'wss://game.example.org/gate\u2028way',
+    // D-312: any character outside printable ASCII, also in the host where the parser would map it away
+    // (a fullwidth letter, a soft hyphen, a zero-width space, a word joiner).
+    'wss://\uff47ame.example.org/gateway', 'wss://game.exa\u00admple.org/gateway', 'wss://game.exa\u200bmple.org/gateway',
+    'wss://game.example.org\u2060/gateway', 'wss://game.example.org/gat\u00e9way',
+  ];
+  const plain = 'RS_GATEWAY_URL must be a plain URL: a lower-case scheme://host in printable ASCII, with no backslash or space';
+  for (const gw of bent) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect({ gw, message: (err as Error).message }).toEqual({ gw, message: plain });
+  }
+  // D-312: the host as written must be the host the parser reads, with one @ at most before it, so the shell
+  // scripts (and curl) reach the same host: no percent escape, no second @, no IPv4 shorthand.
+  const asRead = 'RS_GATEWAY_URL must write its host as the URL parser reads it: one @ at most before it, and no percent escape';
+  for (const gw of ['wss://game.example%2Eorg/gateway', 'wss://game%2eexample.org/gateway', 'wss://u:p@ss@game.example.org/gateway', 'wss://a@b@game.example.org/gateway']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
+    expect({ gw, message: (err as Error | undefined)?.message }).toEqual({ gw, message: asRead });
+  }
+  // D-317: no # fragment: the game tab adds its query after the page URL, and a WebSocket URL takes none.
+  for (const [name, url] of [['RS_BOT_PAGE_URL', 'https://game.example.org/bot#x'], ['RS_GATEWAY_URL', 'wss://game.example.org/gateway#'], ['RS_BOT_PAGE_URL', 'https://game.example.org#x']] as const) {
+    let err: unknown;
+    try { loadConfig({ ...base, [name]: url }); } catch (e) { err = e; }
+    expect({ url, message: (err as Error | undefined)?.message }).toEqual({ url, message: `${name} must have no # fragment` });
+  }
+  // A host in upper case, with userinfo or with a port is still the host the parser reads.
+  for (const gw of ['wss://GAME.example.org/gateway', 'wss://u:p@game.example.org:7443/gateway']) {
+    expect(loadConfig({ ...base, RS_GATEWAY_URL: gw }).gatewayUrl).toBe(gw);
+  }
 });

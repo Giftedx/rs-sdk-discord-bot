@@ -7,7 +7,9 @@
 # temporary directory, checks that secrets/ and data/bot.sqlite are in it and that SQLite can
 # open the database ("PRAGMA integrity_check" must give "ok"), prints the sizes and removes the
 # temporary directory. It writes nothing to the live files of the bot.
-# SQLite: sqlite3 if it is installed, else bun:sqlite through BUN (default /usr/local/bin/bun).
+# SQLite: sqlite3 (SQLITE3) if it is installed, else bun:sqlite through BUN (default
+# /usr/local/bin/bun). The database comes from the live bot.sqlite, which rsbot writes, so either
+# one opens a private copy as nobody (runuser), never as root.
 #
 # Environment overrides:
 #   BACKUP_DIR           Archive directory when ARCHIVE is omitted (default /var/backups/rs-discord-bot)
@@ -16,11 +18,15 @@
 #   BACKUP_AGE_IDENTITY  Optional age identity file for decrypting .tar.gz.age archives
 #   AGE                  age binary name or path (default age)
 #   BUN                  Bun binary path for bun:sqlite fallback (default /usr/local/bin/bun)
+#   SQLITE3              sqlite3 binary name or absolute path (default sqlite3)
 #   TMPDIR               Temporary directory for extraction (default /tmp)
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/rs-discord-bot}"
 BUN="${BUN:-/usr/local/bin/bun}"
+SQLITE3="${SQLITE3:-sqlite3}"
 AGE_BIN="${AGE:-age}"
 BACKUP_AGE_IDENTITY="${BACKUP_AGE_IDENTITY:-}"
 DB_REL="${DB_REL:-data/bot.sqlite}"
@@ -98,31 +104,28 @@ if [ -f "$db" ] && [ ! -L "$db" ]; then
     say "FAILED ${DB_REL}-wal is present in the archive (inconsistent WAL backup)"
     fail=1
   fi
-  if command -v sqlite3 >/dev/null; then
-    check="$(sqlite3 -readonly "$db" 'PRAGMA integrity_check;' 2>&1 || true)"
-    tables="$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type = 'table';" 2>&1 || true)"
-  elif [ -x "$BUN" ]; then
+  if command -v "$SQLITE3" >/dev/null || [ -x "$BUN" ]; then
     js='import { Database } from "bun:sqlite";
 const db = new Database(process.argv[2], { readonly: true });
 const q = (s) => Object.values(db.query(s).get())[0];
 console.log(q("PRAGMA integrity_check"));
 console.log(q("SELECT count(*) FROM sqlite_master WHERE type = '"'"'table'"'"'"));'
-    if [ "${EUID:-1}" -eq 0 ]; then
-      dbtmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")" && pwd -P)"
-      cp "$db" "$dbtmp/check.sqlite"
-      [ -f "${db}-wal" ] && cp "${db}-wal" "$dbtmp/check.sqlite-wal"
-      [ -f "${db}-shm" ] && cp "${db}-shm" "$dbtmp/check.sqlite-shm"
-      printf '%s\n' "$js" > "$dbtmp/check.mjs"
-      chown -R nobody:nogroup "$dbtmp" 2>/dev/null || chown -R nobody "$dbtmp"
-      out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null ./check.mjs ./check.sqlite ) 2>&1 || true )"
+    dbtmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rs-restore-db.XXXXXX")" && pwd -P)"
+    cp "$db" "$dbtmp/check.sqlite"
+    [ -f "${db}-wal" ] && cp "${db}-wal" "$dbtmp/check.sqlite-wal"
+    [ -f "${db}-shm" ] && cp "${db}-shm" "$dbtmp/check.sqlite-shm"
+    printf '%s\n' "$js" > "$dbtmp/check.mjs"
+    chown -R nobody:nogroup "$dbtmp" 2>/dev/null || chown -R nobody "$dbtmp"
+    if command -v "$SQLITE3" >/dev/null; then
+      check="$( ( cd "$dbtmp" && runuser -u nobody -- "$SQLITE3" -readonly ./check.sqlite 'PRAGMA integrity_check;' ) 2>&1 || true )"
+      tables="$( ( cd "$dbtmp" && runuser -u nobody -- "$SQLITE3" -readonly ./check.sqlite "SELECT count(*) FROM sqlite_master WHERE type = 'table';" ) 2>&1 || true )"
     else
-      printf '%s\n' "$js" > "$tmp/check.mjs"
-      out="$( ( cd "$tmp" && "$BUN" --no-env-file --config=/dev/null ./check.mjs "./$DB_REL" ) 2>&1 || true )"
+      out="$( ( cd "$dbtmp" && runuser -u nobody -- "$BUN" --no-env-file --config=/dev/null ./check.mjs ./check.sqlite ) 2>&1 || true )"
+      check="$(sed -n 1p <<<"$out")"
+      tables="$(sed -n 2p <<<"$out")"
     fi
-    check="$(sed -n 1p <<<"$out")"
-    tables="$(sed -n 2p <<<"$out")"
   else
-    check="no sqlite3 and no $BUN"; tables=""
+    check="no $SQLITE3 and no $BUN"; tables=""
   fi
   if [ ! -s "$db" ]; then
     say "FAILED $DB_REL is empty (0 bytes)"; fail=1

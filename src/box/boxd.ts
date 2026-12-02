@@ -1,12 +1,13 @@
 // Socket-activated box job launcher daemon (`rs-boxd`).
 // Runs as root (or a test runner) and spawns jobs directly as BOX_USER without sudo,
 // isolating per-job cgroups, BOX_USER-owned TMPDIRs, and ulimit -f without touching /run/dbus.
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
+import { readJobLimits } from '../shared/job-limits';
 import { isPlainObject } from '../shared/runtime';
 import { createLimitedJobCgroup, prepareJobCgroup, type JobCgroup, type JobLimits } from './cgroup';
 import {
@@ -27,6 +28,10 @@ export const MAX_JOB_MS = MAX_JOB_MIN * 60_000;
 export const DEFAULT_MAX_JOB_MS = DEFAULT_MAX_JOB_MIN * 60_000;
 const MAX_SERVER_LINE_BYTES = 256 * 1024;
 const MAX_CLIENT_LINE_BYTES = 512 * 1024;
+/** The name of one job TMPDIR under tmpBaseDir: job-<rs-boxd pid>-<job sequence>. */
+const JOB_TMP_DIR_NAME = /^job-\d+-\d+$/;
+/** How long stop() lets a client read its last line on an ended connection before closing it. */
+const STOP_LINGER_MS = 1_000;
 
 export const BOX_ENV_NAMES = [
   'BOT_USERNAME',
@@ -91,6 +96,7 @@ export interface BoxdServerOptions {
   spawn?: typeof Bun.spawn;
   spawnSync?: typeof Bun.spawnSync;
   chmod?: (path: string, mode: number) => void;
+  chown?: (path: string, uid: number, gid: number) => void;
   log?: (line: string) => void;
 }
 
@@ -257,12 +263,144 @@ export function buildBoxdChildCommand(opts: {
   return bunCmd;
 }
 
+/**
+ * rs-boxd's own job limits from JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, read by the same
+ * src/shared/job-limits.ts as the bot. An empty value takes the default; a malformed or
+ * out-of-range value throws a ConfigError that names only the variable.
+ * cpu.max is set only when the cpu controller is delegated.
+ */
+export function boxdLimitsFromEnv(
+  env: Record<string, string | undefined>,
+  controllers: readonly string[],
+): JobLimits {
+  const { memoryBytes, pids, cpuPercent } = readJobLimits(env);
+  return {
+    memoryBytes,
+    pids,
+    ...(controllers.includes('cpu') ? { cpu: { quotaUs: cpuPercent * 1_000, periodUs: 100_000 } } : {}),
+  };
+}
+
+const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+/** The kernel's cpu.max bounds: a quota of at least 1 ms and a period of 1 ms to 1 s (both in us). */
+const CPU_MAX_MIN_QUOTA_US = 1_000;
+const CPU_MAX_MIN_PERIOD_US = 1_000;
+const CPU_MAX_MAX_PERIOD_US = 1_000_000;
+const isKernelCpuMax = (quotaUs: number | 'max', periodUs: number): boolean =>
+  (quotaUs === 'max' || quotaUs >= CPU_MAX_MIN_QUOTA_US) &&
+  periodUs >= CPU_MAX_MIN_PERIOD_US && periodUs <= CPU_MAX_MAX_PERIOD_US;
+
+/**
+ * The limits of one job: the client's request clamped to rs-boxd's own limits. rs-boxd's limits
+ * are a ceiling that a client can only lower: an absent or 'max' field takes the ceiling, and a
+ * larger value is cut to it. A field rs-boxd does not limit keeps the client's value. A request
+ * that is not an object, or has a field that is not a positive integer (or 'max'), is refused.
+ * So is a cpu value outside the kernel's cpu.max bounds: the kernel would reject the write, and the
+ * job would run with no cpu.max at all instead of the ceiling.
+ */
+export function clampJobLimits(
+  requested: unknown,
+  ceiling: JobLimits | undefined,
+): { ok: true; value: JobLimits | undefined } | { ok: false; reason: string } {
+  if (requested === undefined) return { ok: true, value: ceiling };
+  if (!isPlainObject(requested)) return { ok: false, reason: 'Invalid job limits: expected an object' };
+  const out: JobLimits = {};
+  for (const field of ['memoryBytes', 'pids'] as const) {
+    const want = requested[field];
+    const cap = ceiling?.[field];
+    if (want === undefined || want === 'max') {
+      if (cap !== undefined) out[field] = cap;
+    } else if (isPositiveInt(want)) {
+      out[field] = typeof cap === 'number' ? Math.min(want, cap) : want;
+    } else {
+      return { ok: false, reason: `Invalid job limits: ${field} must be a positive integer or "max"` };
+    }
+  }
+  const wantCpu = requested.cpu;
+  const capCpu = ceiling?.cpu;
+  if (wantCpu === undefined) {
+    if (capCpu !== undefined) out.cpu = capCpu;
+  } else {
+    const quotaUs = isPlainObject(wantCpu) ? wantCpu.quotaUs : undefined;
+    const periodUs = isPlainObject(wantCpu) ? wantCpu.periodUs : undefined;
+    if ((quotaUs !== 'max' && !isPositiveInt(quotaUs)) || !isPositiveInt(periodUs)) {
+      return { ok: false, reason: 'Invalid job limits: cpu must be { quotaUs: positive integer or "max", periodUs: positive integer }' };
+    }
+    if (!isKernelCpuMax(quotaUs, periodUs)) {
+      return {
+        ok: false,
+        reason: `Invalid job limits: cpu must have quotaUs of at least ${CPU_MAX_MIN_QUOTA_US} (or "max") and periodUs from ${CPU_MAX_MIN_PERIOD_US} to ${CPU_MAX_MAX_PERIOD_US}`,
+      };
+    }
+    // A larger CPU share than the ceiling (quota/period, compared without division) takes the ceiling.
+    const capQuota = capCpu?.quotaUs;
+    const overCap = capCpu !== undefined && typeof capQuota === 'number' &&
+      (quotaUs === 'max' || quotaUs * capCpu.periodUs > capQuota * periodUs);
+    out.cpu = overCap ? capCpu : { quotaUs, periodUs };
+  }
+  return { ok: true, value: out };
+}
+
 export function resolveBoxdAllowedRoot(
   env: Record<string, string | undefined> = process.env,
   cwd: string = process.cwd(),
 ): string {
   const configured = env.BOXD_ALLOWED_ROOT?.trim();
   return configured || cwd;
+}
+
+type BoxdResult = Extract<BoxdResponse, { type: 'result' }>;
+
+/** The UTF-8 size of `text` as the body of a JSON string literal (without its quotes). */
+function jsonStringBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text)) - 2;
+}
+
+/** The longest tail of `text` whose JSON string body fits in maxBytes. */
+function jsonTailWithin(text: string, maxBytes: number): string {
+  if (jsonStringBytes(text) <= maxBytes) return text;
+  let fits = 0;
+  let tooBig = text.length;
+  while (tooBig - fits > 1) {
+    const mid = (fits + tooBig) >>> 1;
+    if (jsonStringBytes(text.slice(-mid).toWellFormed()) <= maxBytes) fits = mid;
+    else tooBig = mid;
+  }
+  return fits === 0 ? '' : text.slice(-fits).toWellFormed();
+}
+
+/**
+ * Cuts the oldest characters of the pipe tails until the result line fits the client's line bound.
+ * JSON writes a control character as \u00XX (6 bytes), so two full PIPE_TAIL_CHARS tails can
+ * serialize to about 768 KB. The cut is added to the dropped counts, and the kept tails stay far
+ * larger than the job runner's OUTPUT_TAIL_CHARS, so client-side redaction still sees whole secrets.
+ */
+function fitResultLine(res: BoxdResult, maxLineBytes = MAX_CLIENT_LINE_BYTES): BoxdResult {
+  const lineBytes = (r: BoxdResult) => Buffer.byteLength(`${JSON.stringify(r)}\n`);
+  if (lineBytes(res) <= maxLineBytes) return res;
+  // Size the envelope with the largest dropped counts the cut can produce.
+  const envelope = lineBytes({
+    ...res,
+    stdout: '',
+    stderr: '',
+    stdoutDropped: res.stdoutDropped + res.stdout.length,
+    stderrDropped: res.stderrDropped + res.stderr.length,
+  });
+  const budget = Math.max(0, maxLineBytes - envelope);
+  const half = Math.floor(budget / 2);
+  const outBytes = jsonStringBytes(res.stdout);
+  const errBytes = jsonStringBytes(res.stderr);
+  const outBudget = outBytes <= half ? outBytes : errBytes <= half ? budget - errBytes : half;
+  const errBudget = budget - Math.min(outBytes, outBudget);
+  const stdout = jsonTailWithin(res.stdout, outBudget);
+  const stderr = jsonTailWithin(res.stderr, errBudget);
+  return {
+    ...res,
+    stdout,
+    stderr,
+    stdoutDropped: res.stdoutDropped + (res.stdout.length - stdout.length),
+    stderrDropped: res.stderrDropped + (res.stderr.length - stderr.length),
+  };
 }
 
 function sendLine(socket: Socket, msg: BoxdResponse): void {
@@ -304,6 +442,15 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
   const killGraceMs = opts.killGraceMs ?? KILL_GRACE_MS;
   const shutdownGraceMs = opts.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
 
+  // The reap and signal paths run `pkill -u <uid>`: an explicit uid 0 or the UID of rs-boxd itself
+  // would kill every root process or rs-boxd, so refuse them as resolvePasswdIds does (fail-closed).
+  if (opts.boxUid !== undefined && (!Number.isSafeInteger(opts.boxUid) || opts.boxUid <= 0 || opts.boxUid === process.getuid?.())) {
+    throw new Error('The box UID must be a positive integer other than root and the UID of rs-boxd (fail-closed)');
+  }
+  if (opts.boxGid !== undefined && (!Number.isSafeInteger(opts.boxGid) || opts.boxGid <= 0)) {
+    throw new Error('The box GID must be a positive integer other than root (fail-closed)');
+  }
+
   let uid = opts.boxUid;
   let gid = opts.boxGid;
   if (opts.boxUser && (uid === undefined || gid === undefined) && (process.platform === 'linux' || opts.passwdPath !== undefined)) {
@@ -319,7 +466,11 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
 
   let jobSeq = 0;
   let server: Server | null = null;
+  let stopping = false;
   let activeJobs = 0;
+  // Every open connection, so stop() can abort its job, and every running job, so stop() can wait for its cleanup.
+  const connections = new Set<{ socket: Socket; abort: (reason?: string) => void }>();
+  const activeRuns = new Set<Promise<void>>();
   let lockoutReason: string | null = null;
   let lockoutPermanent = false;
   let stuckCgroup: JobCgroup | null = null;
@@ -436,6 +587,11 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       sendLine(socket, { type: 'error', message: 'Job path escapes allowed root' });
       return;
     }
+    const limits = clampJobLimits(req.limits, opts.defaultLimits);
+    if (!limits.ok) {
+      sendLine(socket, { type: 'error', message: limits.reason });
+      return;
+    }
 
     const jobId = ++jobSeq;
     const jobTmpDir = join(tmpBaseDir, `job-${process.pid}-${jobId}`);
@@ -454,7 +610,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       }
       if (uid !== undefined && gid !== undefined && process.platform === 'linux') {
         try {
-          chownSync(jobTmpDir, uid, gid);
+          (opts.chown ?? chownSync)(jobTmpDir, uid, gid);
           chmodSync(jobTmpDir, 0o700);
         } catch (err) {
           sendLine(socket, { type: 'error', message: `Cannot chown job TMPDIR: ${err instanceof Error ? err.message : String(err)}` });
@@ -466,7 +622,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         const cgRes = createLimitedJobCgroup(
           opts.cgroup,
           `boxd-${jobId}`,
-          req.limits ?? opts.defaultLimits,
+          limits.value,
           reason => log(`[rs-boxd] warning: cgroup cpu setLimits failed: ${reason}`),
         );
         if (!cgRes.ok) {
@@ -625,7 +781,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           });
           return;
         }
-        sendLine(socket, {
+        sendLine(socket, fitResultLine({
           type: 'result',
           exitCode: res.exitCode,
           stdout: res.stdout,
@@ -635,7 +791,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           timedOut: res.timedOut,
           aborted: res.aborted,
           durationMs: res.durationMs,
-        });
+        }));
       } finally {
         abortState.onAbort = undefined;
       }
@@ -657,10 +813,35 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
     }
   };
 
+  // A job TMPDIR outlives its job only when rs-boxd stopped before handleRun's finally ran
+  // (for example a SIGKILL after TimeoutStopSec). rmSync unlinks a symlinked entry and never follows it.
+  const sweepStaleJobTmpDirs = () => {
+    let names: string[];
+    try {
+      names = readdirSync(tmpBaseDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log(`[rs-boxd] warning: cannot list ${tmpBaseDir} for stale job TMPDIRs: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+    for (const name of names) {
+      if (!JOB_TMP_DIR_NAME.test(name)) continue;
+      const stale = join(tmpBaseDir, name);
+      try {
+        rmSync(stale, { recursive: true, force: true });
+      } catch (err) {
+        log(`[rs-boxd] warning: failed to remove stale job TMPDIR ${stale}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
   return {
     async start(): Promise<string> {
       if (server) return socketPath;
       assertSafeDirectoryPath(tmpBaseDir);
+      sweepStaleJobTmpDirs();
+      stopping = false;
       server = createServer(socket => {
         let started = false;
         let overflowed = false;
@@ -671,6 +852,8 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
           abortState.reason = reason;
           abortState.onAbort?.(reason);
         };
+        const connection = { socket, abort: triggerAbort };
+        connections.add(connection);
         const rejectOversized = () => {
           if (overflowed) return;
           overflowed = true;
@@ -708,6 +891,10 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             } else if (msg.type === 'run') {
               if (started) {
                 sendLine(socket, { type: 'error', message: 'Duplicate run request on connection' });
+              } else if (stopping) {
+                sendLine(socket, { type: 'error', message: 'rs-boxd is shutting down' });
+                socket.end();
+                return false;
               } else if (activeJobs > 0 && opts.boxUser) {
                 sendLine(socket, { type: 'error', message: 'A job is already active for box user' });
                 socket.end();
@@ -724,10 +911,12 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
               } else {
                 started = true;
                 activeJobs++;
-                void handleRun(msg, socket, abortState).finally(() => {
+                const run = handleRun(msg, socket, abortState).finally(() => {
                   activeJobs = Math.max(0, activeJobs - 1);
+                  activeRuns.delete(run);
                   socket.end();
                 });
+                activeRuns.add(run);
               }
             } else {
               sendLine(socket, { type: 'error', message: `Unknown request type: ${parsed.type.slice(0, 64)}` });
@@ -740,7 +929,10 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         );
 
         socket.on('data', feedLine);
-        socket.on('close', () => triggerAbort('disconnect'));
+        socket.on('close', () => {
+          connections.delete(connection);
+          triggerAbort('disconnect');
+        });
         socket.on('error', () => triggerAbort('disconnect'));
       });
 
@@ -797,11 +989,28 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       });
       return socketPath;
     },
+    /**
+     * Stops accepting connections, aborts every active job with the reason 'shutdown' (so it gets
+     * the short shutdown grace), and waits until each job's TMPDIR and cgroup are cleaned up.
+     * server.close() waits for every connection, so stop() then closes idle ones at once and gives
+     * ended ones (a result line on its way) STOP_LINGER_MS before closing them too.
+     */
     async stop(): Promise<void> {
       if (!server) return;
       const s = server;
       server = null;
-      await new Promise<void>(r => s.close(() => r()));
+      stopping = true;
+      const closed = new Promise<void>(r => s.close(() => r()));
+      for (const c of connections) c.abort('shutdown');
+      await Promise.allSettled([...activeRuns]);
+      for (const c of connections) {
+        if (!c.socket.writableEnded) c.socket.destroy();
+      }
+      const linger = setTimeout(() => {
+        for (const c of connections) c.socket.destroy();
+      }, STOP_LINGER_MS);
+      await closed;
+      clearTimeout(linger);
       if (opts.listenFd === undefined && existsSync(socketPath)) {
         rmSync(socketPath, { force: true });
       }
@@ -916,18 +1125,15 @@ if (import.meta.main) {
   const cgroup = cgRes.ok ? cgRes.value : undefined;
   if (!cgRes.ok) console.error(`[rs-boxd] warning: cgroup unavailable: ${cgRes.reason}`);
 
-  const memMb = Number(process.env.JOB_MEMORY_MB ?? 1024);
-  const pids = Number(process.env.JOB_PIDS ?? 256);
-  const cpuPct = Number(process.env.JOB_CPU_PERCENT ?? 100);
-  const defaultLimits: JobLimits | undefined = cgroup
-    ? {
-        ...(Number.isFinite(memMb) && memMb > 0 ? { memoryBytes: memMb * 1024 * 1024 } : {}),
-        ...(Number.isFinite(pids) && pids > 0 ? { pids } : {}),
-        ...(cgroup.controllers.includes('cpu') && Number.isFinite(cpuPct) && cpuPct > 0
-          ? { cpu: { quotaUs: cpuPct * 1_000, periodUs: 100_000 } }
-          : {}),
-      }
-    : undefined;
+  // Fail closed on a malformed JOB_* value instead of starting jobs without that limit.
+  let envLimits: JobLimits;
+  try {
+    envLimits = boxdLimitsFromEnv(process.env, cgroup?.controllers ?? []);
+  } catch (err) {
+    console.error(`[rs-boxd] error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  const defaultLimits: JobLimits | undefined = cgroup ? envLimits : undefined;
 
   const srv = createBoxdServer({
     socketPath,

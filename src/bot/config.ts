@@ -10,16 +10,14 @@ import {
   DEFAULT_GAMELINK_SOCKET, parseGuildsFile,
   type GamelinkClientConfig, type GuildConfig,
 } from '../shared/game-config';
+import { readJobLimits, type JobLimitSettings } from '../shared/job-limits';
 import { errText } from '../shared/runtime';
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export interface JobLimitConfig {
-  memoryBytes: number;
-  pids: number;
-  cpuPercent: number;
-}
+// JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, with the defaults and ranges rs-boxd uses too.
+export type JobLimitConfig = JobLimitSettings;
 
 export interface BotConfig {
   // The game settings of the first guild. Kept for callers that serve one guild.
@@ -144,11 +142,12 @@ export function loadBotConfig(
   if (env.BOT_ALLOW_UNSANDBOXED !== '1' && guilds.some(g => !g.boxUser)) {
     throw new ConfigError('BOX_USER must be set (docs/deploy-server.md#the-box-user). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
   }
-  // rs-boxd binds one BOX_USER for all requests; distinct per-guild boxUser overrides cannot be honored.
+  // rs-boxd binds one BOX_USER for all requests; a per-guild boxUser other than BOX_USER cannot be honored,
+  // also when BOX_USER is unset here (rs-boxd then still runs its own), so it is refused, not ignored.
   if (boxdSocket !== null) {
     const distinctBoxUsers = new Set(guilds.map(g => g.boxUser));
-    if (distinctBoxUsers.size > 1 || (boxUser !== null && guilds.some(g => g.boxUser !== boxUser))) {
-      throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides');
+    if (distinctBoxUsers.size > 1 || guilds.some(g => g.boxUser !== boxUser)) {
+      throw new ConfigError('BOXD_SOCKET runs every job as the BOX_USER of rs-boxd.service: set BOX_USER to it and leave each guild boxUser unset or equal to it');
     }
   }
   // In split mode the bot never keeps a game password, even when the environment has one.
@@ -198,11 +197,7 @@ export function loadBotConfig(
     userCooldownMs: num(env, 'USER_COOLDOWN_S', 30, 0, 3_600) * 1000,
     boxUser,
     boxBunPath: absPath('BOX_BUN_PATH', env.BOX_BUN_PATH || '/usr/local/bin/bun'),
-    jobLimits: {
-      memoryBytes: int(env, 'JOB_MEMORY_MB', 1024, 64, 65_536) * 1024 * 1024,
-      pids: int(env, 'JOB_PIDS', 256, 16, 32_768),
-      cpuPercent: int(env, 'JOB_CPU_PERCENT', 100, 5, 6_400),
-    },
+    jobLimits: readJobLimits(env),
     postsPerHour: int(env, 'DISCORD_POSTS_PER_HOUR', 4, 0, 60),
     milestoneLevels: parseLevels(env.MILESTONE_LEVELS),
     recapHourUtc: recapRaw === undefined || recapRaw.trim() === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),

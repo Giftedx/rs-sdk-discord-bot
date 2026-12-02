@@ -1,41 +1,12 @@
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
+import { createPidAlive, type PidAliveRuntime } from '../shared/pid-lock';
 import { launchBrowser, type BrowserLaunchOpts } from './game-tab';
 
-export interface PidAliveRuntime {
-  platform?: NodeJS.Platform;
-  kill?: (pid: number, signal: 0) => void;
-  readCmdline?: (path: string) => string;
-}
-
-export function createPidAlive(rt: PidAliveRuntime = {}): (pid: number) => boolean {
-  const platform = rt.platform ?? process.platform;
-  const kill = rt.kill ?? ((pid: number, signal: 0) => { process.kill(pid, signal); });
-  const readCmdline = rt.readCmdline ?? ((path: string) => readFileSync(path, 'utf8'));
-  return (pid: number): boolean => {
-    try {
-      kill(pid, 0);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EPERM') {
-        // On Linux gamelink runs under its own dedicated UID, so EPERM means a different UID's process.
-        return platform !== 'linux';
-      }
-      return false;
-    }
-    if (platform === 'linux') {
-      try {
-        const cmd = readCmdline(`/proc/${pid}/cmdline`);
-        return cmd.includes('gamelink') || cmd.includes('bun');
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-        return true;
-      }
-    }
-    return true;
-  };
-}
+// The pid check lives in src/shared/pid-lock.ts with the lock file that the bot shares.
+export { createPidAlive, type PidAliveRuntime };
 
 const defaultPidAlive = createPidAlive();
 

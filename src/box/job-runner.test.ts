@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redactSecrets } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
-import { DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
+import { BOXD_MAX_FILE_BLOCKS, DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
 import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 import { readTail, SHUTDOWN_GRACE_MS } from './supervise';
 
@@ -74,6 +74,17 @@ describe('job runner helpers', () => {
     expect(cmd.slice(5, 9)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox']);
     expect(cmd).toContain('TMPDIR=/tmp/job-2');
     expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
+  });
+
+  test('jobCommand with a box user and no cgroup still caps job file size like rs-boxd', () => {
+    const cmd = jobCommand({ boxUser: 'rsbox', tmpDir: '/tmp/job-3' }, '/j.ts');
+    const dashDash = cmd.indexOf('--');
+    expect(cmd.slice(0, 4)).toEqual(['/usr/bin/sudo', '-n', '-u', 'rsbox']);
+    expect(cmd.slice(dashDash + 1, dashDash + 3)).toEqual(['/bin/sh', '-c']);
+    expect(cmd[dashDash + 3]).toBe(`ulimit -f ${BOXD_MAX_FILE_BLOCKS}; exec "$@"`);
+    expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
+    // Without a box user (a development run) the command stays the bare Bun child.
+    expect(jobCommand({}, '/j.ts')).toEqual([process.execPath, '--smol', '--no-env-file', '/j.ts']);
   });
 
   test('redactSecrets and tail', () => {
@@ -738,7 +749,7 @@ describe('job runner hardening (C6, C12, E2)', () => {
     const root = fakeRootWithHelpers();
     const logs: string[] = [];
     let subRemoved = false;
-    let cleanupSpawned = false;
+    const cleanupCmds: string[][] = [];
     const subPath = join(root, 'cg-tmp', 'job-1');
     const subCg = {
       path: subPath,
@@ -761,8 +772,13 @@ describe('job runner hardening (C6, C12, E2)', () => {
       remove: () => ({ ok: true as const }),
     };
     const scratch = join(root, 'scratch-eacces');
-    let locker: ReturnType<typeof Bun.spawn> | null = null;
-    const getLocker = () => locker;
+    const tmpDir = join(scratch, 'tmp-1');
+    const { readdirSync, rmSync: realRm } = await import('node:fs');
+    // Both removals of tmp-1 fail (before and after the rsbox cleanup), as for an entry rsbot cannot unlink.
+    const rmUnremovable = ((path: string, rmOpts?: Parameters<typeof realRm>[1]) => {
+      if (path === tmpDir) throw Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: 'EACCES' });
+      realRm(path, rmOpts);
+    }) as typeof realRm;
     const runner = createJobRunner({
       rootDir: root,
       scratchDir: scratch,
@@ -773,6 +789,7 @@ describe('job runner hardening (C6, C12, E2)', () => {
       cgroup: parentCg,
       proxy: { port: 1, setJobActive: () => {} },
       log: l => logs.push(l),
+      fs: { rmSync: rmUnremovable },
       spawn: ((cmd: string[]) => {
         if (cmd.includes('/usr/bin/pkill')) {
           return {
@@ -785,42 +802,11 @@ describe('job runner hardening (C6, C12, E2)', () => {
           } as never;
         }
         if (cmd.includes('/bin/sh') && !cmd.at(-1)?.endsWith('.ts')) {
-          cleanupSpawned = true;
-          if (locker) {
-            locker.kill('SIGKILL');
-            return {
-              pid: 3,
-              exitCode: 0,
-              exited: locker.exited.then(() => 0),
-              kill: () => {},
-            } as never;
-          }
-          const targetDir = cmd.at(-1)!;
-          try { chmodSync(targetDir, 0o755); chmodSync(join(targetDir, 'sub'), 0o755); } catch { /* ignore */ }
+          cleanupCmds.push(cmd);
           return { pid: 3, exitCode: 0, exited: Promise.resolve(0), kill: () => {} } as never;
-        }
-        const tmpDir = join(scratch, 'tmp-1');
-        if (process.platform === 'win32') {
-          // A child process with cwd=tmpDir holds a Windows directory handle so rmSync throws EBUSY.
-          locker = Bun.spawn([process.execPath, '-e', 'console.log("locked"); setTimeout(() => {}, 10000);'], {
-            cwd: tmpDir,
-            stdin: 'ignore',
-            stdout: 'pipe',
-            stderr: 'ignore',
-          });
-          return {
-            pid: 1,
-            exitCode: 0,
-            exited: (locker.stdout as ReadableStream<Uint8Array>).getReader().read().then(() => 0),
-            stdout: new ReadableStream({ start(c) { c.close(); } }),
-            stderr: new ReadableStream({ start(c) { c.close(); } }),
-            kill: () => {},
-          } as never;
         }
         mkdirSync(join(tmpDir, 'sub'), { recursive: true });
         writeFileSync(join(tmpDir, 'sub', 'f'), 'x');
-        chmodSync(join(tmpDir, 'sub'), 0o555);
-        chmodSync(tmpDir, 0o555);
         return {
           pid: 1,
           exitCode: 0,
@@ -831,13 +817,15 @@ describe('job runner hardening (C6, C12, E2)', () => {
         } as never;
       }) as unknown as typeof Bun.spawn,
     });
-    try {
-      await runner.run('return 1;', 5_000);
-      expect(subRemoved).toBe(true);
-      expect(cleanupSpawned).toBe(true);
-    } finally {
-      getLocker()?.kill('SIGKILL');
-    }
+    await runner.run('return 1;', 5_000);
+    expect(subRemoved).toBe(true);
+    expect(cleanupCmds).toEqual([boxCleanupCommand({ boxUser: 'rsbox' }, tmpDir)!]);
+    // The quarantine stays inside scratchDir, where the next start-up cleanup retries it.
+    expect(existsSync(tmpDir)).toBe(false);
+    const quarantined = readdirSync(scratch).filter(n => n.startsWith('.quarantine-tmp-1-'));
+    expect(quarantined).toHaveLength(1);
+    expect(existsSync(join(scratch, quarantined[0]!, 'sub', 'f'))).toBe(true);
+    expect(logs.some(l => l.startsWith(`[job-runner] error: quarantined unremovable jobTmpDir to ${join(scratch, quarantined[0]!)}`) && l.includes('EACCES'))).toBe(true);
   });
 
   test('prepareJobTmpDir chowns to boxUser GID with 0770 and falls back once to 01777 on EPERM', async () => {
@@ -891,6 +879,47 @@ describe('job runner hardening (C6, C12, E2)', () => {
     });
     expect(missingChmod).toEqual([0o1777]);
     expect(missingWarns).toEqual([]);
+  });
+
+  test('the world-writable job TMPDIR fallback names the missing box-user group membership and its fix', async () => {
+    const { prepareJobTmpDir } = await import('./job-runner');
+    const root = mkdtempSync(join(tmpdir(), 'tmp-prep-hint-'));
+    const passwd = join(root, 'passwd');
+    writeFileSync(passwd, 'rsbox:x:1002:1002::/nonexistent:/usr/sbin/nologin\n');
+    const warns: string[] = [];
+    prepareJobTmpDir(join(root, 'job-eperm'), 'rsbox', l => warns.push(l), {
+      platform: 'linux',
+      passwdPath: passwd,
+      chown: () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); },
+      chmod: () => {},
+      warnState: { warned: false },
+    });
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain('01777 fallback');
+    expect(warns[0]).toContain('EPERM');
+    expect(warns[0]).toContain('usermod -aG rsbox');
+    expect(warns[0]).toMatch(/restart the bot/i);
+  });
+
+  test('the world-writable job TMPDIR fallback is a security degradation, so it is logged at error level once per runner', async () => {
+    const { prepareJobTmpDir } = await import('./job-runner');
+    const root = mkdtempSync(join(tmpdir(), 'tmp-prep-level-'));
+    const passwd = join(root, 'passwd');
+    writeFileSync(passwd, 'rsbox:x:1002:1002::/nonexistent:/usr/sbin/nologin\n');
+    const lines: string[] = [];
+    const warnState = { warned: false };
+    for (const name of ['job-a', 'job-b']) {
+      prepareJobTmpDir(join(root, name), 'rsbox', l => lines.push(l), {
+        platform: 'linux',
+        passwdPath: passwd,
+        chown: () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); },
+        chmod: () => {},
+        warnState,
+      });
+    }
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith('[job-runner] error: ');
+    expect(lines[0]).toContain('world-writable');
   });
 
   test('B-09: job-runner executes via boxdSocket without sudo and propagates lockout', async () => {
@@ -974,10 +1003,17 @@ describe('job runner hardening (C6, C12, E2)', () => {
     // Verify cleanupJobTmpDir invokes child-scoped cleanup and rmSync removes tmp-1 without quarantining.
     const root = fakeRootWithHelpers();
     const scratch = join(root, 'scratch-f005');
+    const tmpDir = join(scratch, 'tmp-1');
     const logs: string[] = [];
     const cleanupCmds: string[][] = [];
-    let locker: ReturnType<typeof Bun.spawn> | null = null;
-    const getLocker = () => locker;
+    let tmpRmCalls = 0;
+    // The first removal of tmp-1 fails, as for rsbox-owned entries rsbot cannot unlink; the rsbox cleanup then empties it.
+    const rmOnceDenied = ((path: string, rmOpts?: Parameters<typeof rmSync>[1]) => {
+      if (path === tmpDir && ++tmpRmCalls === 1) {
+        throw Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: 'EACCES' });
+      }
+      rmSync(path, rmOpts);
+    }) as typeof rmSync;
     const runner = createJobRunner({
       rootDir: root,
       scratchDir: scratch,
@@ -987,6 +1023,7 @@ describe('job runner hardening (C6, C12, E2)', () => {
       boxUser: 'rsbox',
       proxy: { port: 1, setJobActive: () => {} },
       log: l => logs.push(l),
+      fs: { rmSync: rmOnceDenied },
       spawn: ((spawnCmd: string[]) => {
         if (spawnCmd.includes('/usr/bin/pkill')) {
           return {
@@ -1001,48 +1038,14 @@ describe('job runner hardening (C6, C12, E2)', () => {
         if (spawnCmd.includes('/bin/sh') && !spawnCmd.at(-1)?.endsWith('.ts')) {
           cleanupCmds.push(spawnCmd);
           const targetDir = spawnCmd.at(-1)!;
-          if (locker) {
-            locker.kill('SIGKILL');
-            return {
-              pid: 3,
-              exitCode: 0,
-              exited: locker.exited.then(() => {
-                rmSync(join(targetDir, '.dotdir'), { recursive: true, force: true });
-                rmSync(join(targetDir, 'sub'), { recursive: true, force: true });
-                return 0;
-              }),
-              kill: () => {},
-            } as never;
-          }
-          chmodSync(join(targetDir, 'sub'), 0o755);
-          chmodSync(join(targetDir, '.dotdir'), 0o755);
           rmSync(join(targetDir, 'sub'), { recursive: true, force: true });
           rmSync(join(targetDir, '.dotdir'), { recursive: true, force: true });
           return { pid: 3, exitCode: 0, exited: Promise.resolve(0), kill: () => {} } as never;
         }
-        const tmpDir = join(scratch, 'tmp-1');
         mkdirSync(join(tmpDir, 'sub'), { recursive: true });
         writeFileSync(join(tmpDir, 'sub', 'f'), 'x');
         mkdirSync(join(tmpDir, '.dotdir'), { recursive: true });
         writeFileSync(join(tmpDir, '.dotdir', '.env'), 'y');
-        if (process.platform === 'win32') {
-          locker = Bun.spawn([process.execPath, '-e', 'console.log("locked"); setTimeout(() => {}, 10000);'], {
-            cwd: tmpDir,
-            stdin: 'ignore',
-            stdout: 'pipe',
-            stderr: 'ignore',
-          });
-          return {
-            pid: 1,
-            exitCode: 0,
-            exited: (locker.stdout as ReadableStream<Uint8Array>).getReader().read().then(() => 0),
-            stdout: new ReadableStream({ start(c) { c.close(); } }),
-            stderr: new ReadableStream({ start(c) { c.close(); } }),
-            kill: () => {},
-          } as never;
-        }
-        chmodSync(join(tmpDir, 'sub'), 0o555);
-        chmodSync(join(tmpDir, '.dotdir'), 0o555);
         return {
           pid: 1,
           exitCode: 0,
@@ -1053,15 +1056,91 @@ describe('job runner hardening (C6, C12, E2)', () => {
         } as never;
       }) as unknown as typeof Bun.spawn,
     });
-    try {
-      await runner.run('return 1;', 5_000);
-      expect(cleanupCmds.length).toBe(1);
-      expect(cleanupCmds[0]!.at(-1)).toBe(join(scratch, 'tmp-1'));
-      expect(existsSync(join(scratch, 'tmp-1'))).toBe(false);
-      expect(logs.some(l => l.includes('quarantined'))).toBe(false);
-    } finally {
-      getLocker()?.kill('SIGKILL');
-    }
+    await runner.run('return 1;', 5_000);
+    expect(tmpRmCalls).toBe(2);
+    expect(cleanupCmds.length).toBe(1);
+    expect(cleanupCmds[0]!.at(-1)).toBe(tmpDir);
+    expect(existsSync(tmpDir)).toBe(false);
+    expect(logs.some(l => l.includes('quarantined'))).toBe(false);
+  });
+
+  test('an unremovable scratchDir at start-up is handed to the box-user cleanup command and then removed', async () => {
+    const root = fakeRootWithHelpers();
+    const scratch = join(root, 'scratch-startup');
+    mkdirSync(join(scratch, 'tmp-9', 'deep'), { recursive: true });
+    writeFileSync(join(scratch, 'tmp-9', 'deep', 'left-by-box'), 'x');
+    const { rmSync: realRm } = await import('node:fs');
+    const rmCalls: string[] = [];
+    const syncCmds: string[][] = [];
+    const logs: string[] = [];
+    createJobRunner({
+      rootDir: root,
+      scratchDir: scratch,
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      proxy: { port: 1, setJobActive: () => {} },
+      log: l => logs.push(l),
+      fs: {
+        rmSync: ((path: string, rmOpts?: Parameters<typeof realRm>[1]) => {
+          rmCalls.push(path);
+          if (path === scratch && rmCalls.filter(p => p === scratch).length === 1) {
+            throw Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: 'EACCES' });
+          }
+          realRm(path, rmOpts);
+        }) as typeof realRm,
+      },
+      spawnSync: ((cmd: string[]) => {
+        syncCmds.push(cmd);
+        return { exitCode: 0, success: true } as unknown as ReturnType<typeof Bun.spawnSync>;
+      }) as unknown as typeof Bun.spawnSync,
+    });
+    expect(syncCmds).toEqual([boxCleanupCommand({ boxUser: 'rsbox' }, scratch)!]);
+    expect(rmCalls.filter(p => p === scratch)).toHaveLength(2);
+    expect(existsSync(join(scratch, 'tmp-9'))).toBe(false);
+    expect(existsSync(scratch)).toBe(true);
+    expect(logs.some(l => l.includes('quarantined'))).toBe(false);
+  });
+
+  test('a scratchDir that stays unremovable is quarantined inside scratchDir, never beside it, and logged as an error', async () => {
+    const root = fakeRootWithHelpers();
+    const scratch = join(root, 'jobs');
+    mkdirSync(join(scratch, 'tmp-4'), { recursive: true });
+    writeFileSync(join(scratch, 'tmp-4', 'left-by-box'), 'x');
+    const { readdirSync, rmSync: realRm } = await import('node:fs');
+    const syncCmds: string[][] = [];
+    const logs: string[] = [];
+    createJobRunner({
+      rootDir: root,
+      scratchDir: scratch,
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      proxy: { port: 1, setJobActive: () => {} },
+      log: l => logs.push(l),
+      fs: {
+        rmSync: ((path: string, rmOpts?: Parameters<typeof realRm>[1]) => {
+          if (path === scratch) throw Object.assign(new Error(`EBUSY: resource busy, rm '${path}'`), { code: 'EBUSY' });
+          realRm(path, rmOpts);
+        }) as typeof realRm,
+      },
+      spawnSync: ((cmd: string[]) => {
+        syncCmds.push(cmd);
+        return { exitCode: 1, success: false } as unknown as ReturnType<typeof Bun.spawnSync>;
+      }) as unknown as typeof Bun.spawnSync,
+    });
+    expect(syncCmds).toHaveLength(1);
+    // Nothing beside scratchDir: the backup drops only a directory named jobs, and no later cleanup looks there.
+    expect(readdirSync(root).filter(n => n.startsWith('jobs'))).toEqual(['jobs']);
+    const quarantined = readdirSync(scratch).filter(n => n.startsWith('.quarantine-'));
+    expect(quarantined).toHaveLength(1);
+    expect(existsSync(join(scratch, quarantined[0]!, 'tmp-4', 'left-by-box'))).toBe(true);
+    expect(existsSync(join(scratch, 'tmp-4'))).toBe(false);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toStartWith(`[job-runner] error: quarantined unremovable scratchDir to ${join(scratch, quarantined[0]!)}`);
+    expect(logs[0]).toContain('EBUSY');
   });
 
   test('F-008: post-exit pkill -KILL loop waits pkillSleepMs between code=0 sweeps before locking out', async () => {
@@ -1293,8 +1372,10 @@ describe('job runner hardening (C6, C12, E2)', () => {
       socketPath: sockShared,
       tmpBaseDir: join(root, 'boxd-f006-tmp'),
       allowedRoot: root,
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      // A box user that is neither root, the test runner nor any plausible account, so a real pkill can never target one.
+      boxUid: 2_147_483_000,
+      boxGid: 1006,
+      chown: () => {},
       pkillSleepMs: 2,
       spawn: (() => ({
         pid: 4444,
@@ -1504,6 +1585,43 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(activeCalls).toBe(1);
     expect(logs.some(l => l.includes('cgroup cpu setLimits failed'))).toBe(true);
   });
+
+  test('a local job child that outlives its limit loses the job flag at the limit, not after the kill backstop', async () => {
+    const root = fakeRootWithHelpers();
+    const events: string[] = [];
+    let resolveExit!: (code: number) => void;
+    const child = {
+      pid: 7701,
+      exitCode: null as number | null,
+      exited: new Promise<number>(r => { resolveExit = r; }),
+      stdout: new ReadableStream({ start(c) { c.close(); } }),
+      stderr: new ReadableStream({ start(c) { c.close(); } }),
+      kill: () => { child.exitCode = 143; resolveExit(143); },
+    };
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-local-deadline'),
+      account: 'abc',
+      bootToken: 'tok-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: a => { events.push(`active:${a}`); } },
+      log: () => {},
+      spawn: (() => child) as unknown as typeof Bun.spawn,
+    });
+    const ac = new AbortController();
+    // jobLimitMs clamps the limit to at least 1_000 ms; supervise's own kill backstop waits 15 s more.
+    const runPromise = runner.run('return 1;', 1_000, ac.signal);
+    try {
+      // The limit timer starts only after the job TMPDIR and env are ready, so poll instead of sleeping
+      // just past the limit: 5 s is room for a loaded runner and still far below the 16 s backstop.
+      const deadline = Date.now() + 5_000;
+      while (!events.includes('active:false') && Date.now() < deadline) await Bun.sleep(20);
+      expect(events).toEqual(['active:true', 'active:false']);
+    } finally {
+      ac.abort('shutdown');
+      await runPromise;
+    }
+  }, 15_000);
 
   test('F-011: boxdSocket mode calls setJobActive(false) immediately on abort and deadline without waiting for boxd kill grace', async () => {
     const { createServer } = await import('node:net');

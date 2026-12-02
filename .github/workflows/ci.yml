@@ -40,8 +40,11 @@ jobs:
       - run: bun audit --audit-level=high
       - run: bunx tsc --noEmit
       - run: bun run lint:boundaries
-      # GitHub's Ubuntu runners include shellcheck.
-      - run: shellcheck scripts/*.sh
+      # GitHub's Ubuntu runners include shellcheck. The scripts also pass shellcheck 0.9.0 (the
+      # Ubuntu 24.04 package) with no check disabled in a .shellcheckrc or on the command line; each
+      # inline "# shellcheck disable=" gives its reason after a second "#" on the same line. The
+      # version line shows the release used here.
+      - run: shellcheck --version && shellcheck scripts/*.sh
       - name: Verify systemd units
         run: |
           tmp=$(mktemp -d)
@@ -79,6 +82,15 @@ jobs:
             printf '@{exec_path}=/opt/rs-chrome/*/chrome-linux64/chrome\n' >> "$aa_tmp/tunables/global"
             PATH="/usr/sbin:/sbin:$PATH" apparmor_parser -Q -K -b "$aa_tmp" deploy/apparmor/rsbot-chrome-for-testing
           fi
+      # The game-host, user-name, alert and revision-check tests in src/deploy/ also run under each of en_US.UTF-8 and
+      # tr_TR.UTF-8 that bash can switch to: there, bash ranges and lower case reach past ASCII.
+      - name: Generate test locales
+        run: |
+          sudo locale-gen en_US.UTF-8 tr_TR.UTF-8
+          for l in en_US.UTF-8 tr_TR.UTF-8; do
+            out=$(LC_ALL=$l bash -c : 2>&1)
+            [ -z "$out" ] || { echo "$out"; exit 1; }
+          done
       - run: bun test
 
   windows:

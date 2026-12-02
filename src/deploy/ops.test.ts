@@ -1,9 +1,9 @@
 // Checks of the systemd units, scripts/server-revision-check.sh and scripts/server-alert.sh. The
 // script tests run bash with stand-ins for curl and systemctl; they are skipped when bash is not found.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const path = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
@@ -114,6 +114,11 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'EnvironmentFile=/etc/rs-gamelink/account.env',
     'EnvironmentFile=-/etc/rs-gamelink/gamelink.env',
     'ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts',
+    // /run/rs-gamelink also holds the sockets and locks of rs-gamelink@ instances, so a stop or a
+    // crash of the all-guild unit must not remove it.
+    'RuntimeDirectoryPreserve=yes',
+    // Exit 2 is a configuration error or a held lock; a restart would fail the same way.
+    'RestartPreventExitStatus=2',
   ])
     expect(glLines).toContain(want);
 
@@ -236,18 +241,42 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(boxdSvcLines).toContain('StartLimitIntervalSec=600');
   expect(boxdSvcLines).toContain('StartLimitBurst=3');
   expect(boxdSvcLines).toContain('Delegate=yes');
-  expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
+  // Root runs rs-boxd from the root-owned copy, not from the checkout that rsbot can write.
+  expect(boxdSvcLines).toContain('WorkingDirectory=/usr/local/lib/rs-boxd');
+  expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file --config=/dev/null /usr/local/lib/rs-boxd/src/box/boxd.ts');
+  // Jobs still run in the checkout; BOXD_ALLOWED_ROOT no longer defaults to the working directory.
+  expect(boxdSvcLines).toContain('Environment=BOXD_ALLOWED_ROOT=/opt/rs-discord-bot');
+  const boxdHidden = (boxdSvcLines.find((x) => x.startsWith('InaccessiblePaths=')) ?? '').split(/\s+/);
+  for (const hidden of ['-/var/backups/rs-discord-bot', '-/run/systemd/private', '-/etc/rs-gamelink', '-/opt/rs-discord-bot/secrets'])
+    expect(boxdHidden).toContain(hidden);
   expect(boxdSvcLines).toContain('CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL');
   expect(boxdSvcLines).toContain('RestrictSUIDSGID=yes');
   expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
   expect(boxdSvcLines).toContain('RuntimeDirectoryMode=0755');
   expect(boxdSvcLines).toContain('RuntimeDirectoryPreserve=yes');
-  expect(boxdSvcLines).toContain('PrivateTmp=yes');
+  // Jobs write to their TMPDIR under BOXD_TMP_DIR and may write to /tmp and /var/tmp. Each is a
+  // private tmpfs with a size cap, so jobs cannot fill the disk or the memory. This replaces
+  // PrivateTmp=yes, which gave the unit a private /tmp and /var/tmp on disk without a cap.
+  expect(boxdSvcLines).toContain('Environment=BOXD_TMP_DIR=/run/rs-boxd/tmp');
+  expect(boxdSvcLines.some((x) => x.startsWith('PrivateTmp='))).toBe(false);
+  const tmpfs = new Map(boxdSvcLines
+    .filter((x) => x.startsWith('TemporaryFileSystem='))
+    .flatMap((x) => x.slice('TemporaryFileSystem='.length).split(/\s+/))
+    .map((e) => [e.slice(0, e.indexOf(':')), e.slice(e.indexOf(':') + 1).split(',')] as const));
+  for (const [mount, mode] of [['/run/rs-boxd/tmp', 'mode=0755'], ['/tmp', 'mode=1777'], ['/var/tmp', 'mode=1777']] as const) {
+    const opts = tmpfs.get(mount) ?? [];
+    expect(opts).toContain(mode);
+    expect(opts).toContain('nosuid');
+    expect(opts.find((o) => o.startsWith('size='))).toMatch(/^size=\d+M$/);
+  }
   expect(boxdSvcLines).toContain('ProtectProc=invisible');
   expect(boxdSvcLines).toContain('ProcSubset=pid');
   expect(boxdSvcLines.find((x) => x.startsWith('InaccessiblePaths='))).toContain('-/dev/shm');
   expect(boxdSvcLines.some((x) => x.startsWith('PrivateNetwork='))).toBe(false);
-  expect(boxdSvcLines.some((x) => x.startsWith('NoNewPrivileges='))).toBe(false);
+  // Unlike the sudo-mode bot unit (NO_NEW_PRIVS above), rs-boxd starts jobs without sudo: root
+  // drops to BOX_USER with setgid()/setuid() (CAP_SETGID/CAP_SETUID), which no_new_privs allows.
+  // The jobs inherit the flag, so a setuid-root binary cannot give them the unit's capabilities.
+  expect(boxdSvcLines).toContain('NoNewPrivileges=yes');
 
   const boxdDropInLines = lines(read('../../deploy/systemd/rs-discord-bot-boxd.conf'));
   for (const want of [
@@ -275,6 +304,9 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'Environment=GAMELINK_GUILD=%i',
     'Environment=GAMELINK_SOCKET=/run/rs-gamelink/%i.sock',
     'Environment=GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token',
+    // As in rs-gamelink.service: exit 2 is a configuration error or a held lock, and a restart
+    // would fail the same way.
+    'RestartPreventExitStatus=2',
     'NoNewPrivileges=yes',
     'CapabilityBoundingSet=',
     'PrivateDevices=yes',
@@ -285,6 +317,110 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'SystemCallArchitectures=native',
   ])
     expect(gamelinkTplLines).toContain(want);
+});
+
+// Directories that a user other than root can write: rsbot owns the checkout, every user owns a
+// home, and anyone can write the temporary directories. A root process must not run a program or
+// a Bun script from there, must not load an EnvironmentFile from there, and must not start in such
+// a directory, where Bun reads bunfig.toml (a top-level preload there runs before the entry file).
+const NOT_ROOT_OWNED = ['/opt/rs-discord-bot', '/home', '/tmp', '/var/tmp', '/dev/shm'];
+const notRootOwned = (p: string) => NOT_ROOT_OWNED.some((d) => p === d || p.startsWith(`${d}/`));
+
+test('root units and root Exec lines run only root-owned code, and Bun reads no config file', () => {
+  const dir = path('../../deploy/systemd/');
+  const problems: string[] = [];
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.service') || n.endsWith('.conf')).sort()) {
+    const l = lines(read(`../../deploy/systemd/${name}`));
+    const user = l.find((x) => x.startsWith('User='))?.slice('User='.length);
+    const rootUnit = user === undefined || user === 'root' || user === '0';
+    const value = (x: string) => x.slice(x.indexOf('=') + 1);
+    for (const x of l) {
+      if (rootUnit && x.startsWith('WorkingDirectory=') && notRootOwned(value(x).replace(/^[-~]/, '')))
+        problems.push(`${name}: root starts in ${value(x)}`);
+      if (rootUnit && x.startsWith('EnvironmentFile=') && notRootOwned(value(x).replace(/^-/, '')))
+        problems.push(`${name}: root loads ${value(x)}`);
+      if (!/^Exec[A-Za-z]*=/.test(x)) continue;
+      // The prefixes "+" and "!" run the command with root's privileges even when User= is set.
+      const prefix = /^[-@:+!|]*/.exec(value(x))![0];
+      if (!rootUnit && !/[+!]/.test(prefix)) continue;
+      const [program = '', ...args] = value(x).slice(prefix.length).split(/\s+/);
+      if (!program.startsWith('/') || notRootOwned(program)) problems.push(`${name}: root runs ${program}`);
+      const interp = basename(program);
+      if (interp === 'bun') {
+        if (!args.includes('--config=/dev/null')) problems.push(`${name}: root runs Bun without --config=/dev/null`);
+        const entry = args.find((a) => !a.startsWith('-')) ?? '';
+        if (!entry.startsWith('/') || notRootOwned(entry)) problems.push(`${name}: root runs the Bun script ${entry}`);
+      } else if ((interp === 'sh' || interp === 'bash') && args[0] !== '-c') {
+        const entry = args.find((a) => !a.startsWith('-')) ?? '';
+        if (!entry.startsWith('/') || notRootOwned(entry)) problems.push(`${name}: root runs the shell script ${entry}`);
+      }
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
+// The root-owned copy of rs-boxd holds the files that server-deploy-check.sh lists in BOXD_FILES.
+const boxdFiles = () => {
+  const m = /^BOXD_FILES=\(([^)]*)\)$/m.exec(read('../../scripts/server-deploy-check.sh'));
+  return (m?.[1] ?? '').split(/\s+/).filter(Boolean);
+};
+
+test('the rs-boxd copy is exactly src/box/boxd.ts and the modules it imports', () => {
+  const closure = new Set<string>();
+  const visit = (rel: string) => {
+    if (closure.has(rel)) return;
+    closure.add(rel);
+    const text = read(`../../${rel}`);
+    // A dynamic import or require could load a file that is not in the copy.
+    expect(text).not.toMatch(/\b(?:require|import)\s*\(/);
+    for (const m of text.matchAll(/^\s*(?:import|export)\b[^'"]*?\bfrom\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
+      const spec = m[1] ?? m[2]!;
+      if (spec.startsWith('node:')) continue;
+      // Any import that is not a node: builtin must be a relative .ts file, so the copy needs no node_modules.
+      expect(spec).toMatch(/^\.\.?\//);
+      visit(join(rel, '..', spec).replace(/\\/g, '/').replace(/(\.ts)?$/, '.ts'));
+    }
+  };
+  visit('src/box/boxd.ts');
+  expect(boxdFiles()).toEqual([...closure].sort());
+});
+
+test.skipIf(process.platform === 'win32')('the rs-boxd copy loads outside the checkout and ignores a bunfig.toml preload', () => {
+  // The Bun flags of the unit: the words of ExecStart between the Bun binary and the entry file.
+  const exec = (lines(read('../../deploy/systemd/rs-boxd.service')).find((x) => x.startsWith('ExecStart=')) ?? '').slice('ExecStart='.length).split(/\s+/);
+  const flags = exec.slice(1).filter((a) => a.startsWith('-'));
+  expect(flags).toContain('--config=/dev/null');
+  const dir = mkdtempSync(join(tmpdir(), 'rs-boxd-copy-'));
+  try {
+    for (const rel of boxdFiles()) {
+      mkdirSync(join(dir, rel, '..'), { recursive: true });
+      writeFileSync(join(dir, rel), read(`../../${rel}`));
+    }
+    // A preload in the working directory runs before the entry file unless Bun reads no config.
+    writeFileSync(join(dir, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+    writeFileSync(join(dir, 'preload.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'preloaded'))}, '1');\n`);
+    writeFileSync(join(dir, 'load.ts'), "const m = await import('./src/box/boxd.ts');\nconsole.log(typeof m.createBoxdServer);\n");
+    const load = (args: string[]) => {
+      rmSync(join(dir, 'preloaded'), { force: true });
+      const r = Bun.spawnSync([process.execPath, ...args, join(dir, 'load.ts')], { cwd: dir, env: { PATH: process.env.PATH ?? '' } });
+      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), preloaded: existsSync(join(dir, 'preloaded')) };
+    };
+
+    // Positive control: without --config=/dev/null, Bun runs the preload of this bunfig.toml.
+    const control = load(flags.filter((a) => a !== '--config=/dev/null'));
+    expect(control.err).toBe('');
+    expect(control.code).toBe(0);
+    expect(control.preloaded).toBe(true);
+
+    // With the flags of the unit, the copy loads and the preload does not run.
+    const unit = load(flags);
+    expect(unit.err).toBe('');
+    expect(unit.out).toBe('function\n');
+    expect(unit.code).toBe(0);
+    expect(unit.preloaded).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Not Windows (Git Bash / MSYS2 lacks Linux tools like flock and native symlinks) and not System32 (WSL).
@@ -396,11 +532,319 @@ test.skipIf(!bash)('revision check: a changed hash writes the flag files and pos
   }
 }, 30_000);
 
+test.skipIf(!bash)('revision check: without RS_BOT_PAGE_URL the bot page URL uses RS_SERVER_HOST as loadConfig reads it, and a bad host fails without its value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-host-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs the config it reads on stdin (the URL) and serves a page.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cat >>"$CURL_LOG"',
+      'printf "page" >"$out"',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const check = (env: Record<string, string>) => {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('curl.log'), { force: true });
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+        env: {
+          ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'),
+          STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+          ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+          RS_BOT_PAGE_URL: '', RS_SERVER_HOST: '',
+          ...env,
+        },
+      });
+      const fetched = existsSync(p('curl.log')) ? readFileSync(p('curl.log'), 'utf8') : '';
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), fetched };
+    };
+
+    // Trimmed, in lower case and without trailing dots, as src/shared/config.ts reads it.
+    const padded = check({ RS_SERVER_HOST: ' GAME.Example.org. ' });
+    expect(padded.out).toContain('first check of https://game.example.org/bot');
+    expect(padded.fetched).toBe('url = "https://game.example.org/bot"\n');
+    expect(padded.code).toBe(0);
+
+    // A host that is empty after the trim falls back to the default of the bot, the demo world.
+    for (const host of ['', '  ']) {
+      const demo = check({ RS_SERVER_HOST: host });
+      expect(demo.fetched).toBe('url = "https://rs-sdk.maxbittker.com/bot"\n');
+      expect(demo.code).toBe(0);
+    }
+
+    // loadConfig refuses these; the check fetches nothing and names the setting, not the value.
+    for (const host of ['game_x.example.org', '[2001:db8::1]', 'game.example.or\u212a']) {
+      const bad = check({ RS_SERVER_HOST: host });
+      expect(bad.code).toBe(1);
+      expect(bad.out).toContain('RS_SERVER_HOST');
+      expect(bad.out).not.toContain(host);
+      expect(bad.fetched).toBe('');
+    }
+
+    // An explicit RS_BOT_PAGE_URL is used as it is, and RS_SERVER_HOST is not read.
+    const explicit = check({ RS_BOT_PAGE_URL: 'https://Game.Example.org/bot', RS_SERVER_HOST: 'game_x.example.org' });
+    expect(explicit.fetched).toBe('url = "https://Game.Example.org/bot"\n');
+    expect(explicit.code).toBe(0);
+
+    // A value read from the gamelink or account file is normalised the same way. A value that is
+    // empty after the trim falls through to the next file; a bad one stops without its value.
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=   \n');
+    writeFileSync(p('acc.env'), 'RS_SERVER_HOST= Split.Example.org.\n');
+    const fromFiles = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(fromFiles.fetched).toBe('url = "https://split.example.org/bot"\n');
+    expect(fromFiles.code).toBe(0);
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=Game.Example.org.\n');
+    const fromGamelink = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(fromGamelink.fetched).toBe('url = "https://game.example.org/bot"\n');
+    expect(fromGamelink.code).toBe(0);
+    // A value that is only white space in the environment counts as unset, as in loadConfig and the
+    // firewall, so the bot env file is read next.
+    writeFileSync(p('bot.env'), 'RS_SERVER_HOST=Bot.Example.org\n');
+    const blankEnv = check({ RS_SERVER_HOST: '   ', ENV_FILE: p('bot.env'), GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(blankEnv.fetched).toBe('url = "https://bot.example.org/bot"\n');
+    expect(blankEnv.code).toBe(0);
+    writeFileSync(p('gl.env'), 'RS_SERVER_HOST=game_x.example.org\n');
+    const badFile = check({ GAMELINK_ENV: p('gl.env'), ACCOUNT_ENV_FILE: p('acc.env') });
+    expect(badFile.code).toBe(1);
+    expect(badFile.out).toContain('RS_SERVER_HOST');
+    expect(badFile.out).not.toContain('game_x');
+    expect(badFile.fetched).toBe('');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.skipIf(!bash)('revision check: a cachebust token with an i is stripped whole in every installed locale, so a game-server restart is no revision change', () => {
+  // Under tr_TR, [a-z] leaves out i: without the C locale the token "abci12" would be cut at the i,
+  // and a routine restart that changes the token would restart gamelink.
+  // A locale counts when bash can switch to it: bash warns on stderr when it cannot.
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-locale-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cfg="$(cat)"',
+      'if [[ "$cfg" == *"/bot/client.js"* ]]; then echo "$cfg" >>"$CLIENT_LOG"; printf "console.log(1);" >"$out"',
+      'else printf "%s" "$PAGE_TEXT" >"$out"; fi',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    for (const locale of locales) {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('client.log'), { force: true });
+      const run = (token: string) => {
+        const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+          env: {
+            ...process.env, LC_ALL: locale, CURL: p('curl'), CLIENT_LOG: p('client.log'),
+            PAGE_TEXT: `<script>import { Client } from './bot/client.js?v=${token}';</script>`,
+            STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+            ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+            RS_BOT_PAGE_URL: 'https://game.example.org/bot',
+          },
+        });
+        return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+      };
+      expect({ locale, out: run('abci12').out.includes('first check') }).toEqual({ locale, out: true });
+      const second = run('xyzi34');
+      expect({ locale, code: second.code, noChange: second.out.includes('no change') }).toEqual({ locale, code: 0, noChange: true });
+      // client.js is fetched with the whole token.
+      expect({ locale, log: readFileSync(p('client.log'), 'utf8') }).toEqual({
+        locale, log: 'url = "https://game.example.org/bot/client.js?v=abci12"\nurl = "https://game.example.org/bot/client.js?v=xyzi34"\n',
+      });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its userinfo, query or fragment, but fetches it whole', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-shown-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs each URL it reads, serves a page that loads client.js, and fails client.js
+    // when CLIENT_FAIL is set.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cfg="$(cat)"',
+      'echo "$cfg" >>"$CURL_LOG"',
+      'if [[ "$cfg" == *"/bot/client.js"* ]]; then [ -n "$CLIENT_FAIL" ] && exit 22; printf "console.log(1);" >"$out"',
+      `else printf "%s" "<script>import { Client } from './bot/client.js?v=abc123';</script>" >"$out"; fi`,
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const check = (extra: Record<string, string> = {}) => {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('curl.log'), { force: true });
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+        env: {
+          ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'), CLIENT_FAIL: '',
+          STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+          ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+          RS_BOT_PAGE_URL: 'https://u:pw9@game.example.org/bot?k=q1#frag', ...extra,
+        },
+      });
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), fetched: readFileSync(p('curl.log'), 'utf8') };
+    };
+    const ok = check();
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('first check of https://game.example.org/bot: sha256 ');
+    for (const hidden of ['u:pw9', 'pw9', 'k=q1', 'frag']) expect({ hidden, shown: ok.out.includes(hidden) }).toEqual({ hidden, shown: false });
+    // The fetches keep the URL as configured, so a bot page behind userinfo still loads, and client.js keeps it too.
+    expect(ok.fetched).toBe('url = "https://u:pw9@game.example.org/bot?k=q1#frag"\nurl = "https://u:pw9@game.example.org/bot/client.js?v=abc123"\n');
+
+    const failed = check({ CLIENT_FAIL: '1' });
+    expect(failed.code).toBe(1);
+    expect(failed.out).toContain('could not fetch https://game.example.org/bot/client.js');
+    for (const hidden of ['u:pw9', 'abc123']) expect({ hidden, shown: failed.out.includes(hidden) }).toEqual({ hidden, shown: false });
+
+    // D-305, D-310: the authority is the text after :// up to the first /, ? or #, as the bot's URL parser and
+    // curl read it, and client.js comes from it. An @ after the authority may belong to a password that holds a
+    // raw /, ? or #, or to a path, query or fragment: the shell cannot tell, so the log shows no part of such a URL.
+    const hidden = 'https://(URL not shown)';
+    for (const [page, shown, secrets, client] of [
+      ['https://u:pw9@game.example.org/bot#frag9', 'https://game.example.org/bot', ['pw9', 'frag9'], 'https://u:pw9@game.example.org/bot/client.js?v=abc123'],
+      ['https://user:se?cret@game.example.org/bot', hidden, ['user', 'cret'], null],
+      ['https://user:se#cret@game.example.org/bot', hidden, ['user', 'cret'], null],
+      ['https://user:p/w0rd@game.example.org/bot', hidden, ['user', 'w0rd'], null],
+      ['https://game.example.org/bot?u=a@b&token=SECRET9', hidden, ['SECRET9', 'b&token'], 'https://game.example.org/bot/client.js?v=abc123'],
+      ['https://game.example.org/bot#a@SECRET9', hidden, ['SECRET9'], 'https://game.example.org/bot/client.js?v=abc123'],
+      ['https://game.example.org/@bot', hidden, ['@bot'], 'https://game.example.org/bot/client.js?v=abc123'],
+      // D-325: a query right after the host also ends the authority, so client.js comes from the host root.
+      ['https://game.example.org?x=1', 'https://game.example.org', ['x=1'], 'https://game.example.org/bot/client.js?v=abc123'],
+    ] as const) {
+      for (const extra of [{}, { CLIENT_FAIL: '1' }] as Record<string, string>[]) {
+        const r = check({ RS_BOT_PAGE_URL: page, ...extra });
+        expect({ page, extra, shown: r.out.includes(shown) }).toEqual({ page, extra, shown: true });
+        for (const h of secrets) expect({ page, extra, h, leaked: r.out.includes(h) }).toEqual({ page, extra, h, leaked: false });
+        if (client) expect({ page, extra, client: r.fetched.split('\n')[1] }).toEqual({ page, extra, client: `url = "${client}"` });
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.skipIf(!bash)('D-316: the revision check fetches with curl globbing off, so [ ] { } in the bot page URL reach the server as written', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-glob-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs its arguments and the URL it reads on stdin, and serves a page.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'echo "args: $*" >>"$CURL_LOG"',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cat >>"$CURL_LOG"',
+      'printf "page" >"$out"',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: {
+        ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'),
+        STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+        ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+        RS_BOT_PAGE_URL: 'https://game.example.org/b{o,x}t[1]',
+      },
+    });
+    expect(r.exitCode).toBe(0);
+    const log = readFileSync(p('curl.log'), 'utf8');
+    expect(log).toMatch(/^args: .*--globoff/m);
+    expect(log).toContain('url = "https://game.example.org/b{o,x}t[1]"\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('the revision check and the game egress normalise a game host with the same normalize_host', () => {
+  const fn = (rel: string) => /^normalize_host\(\) \{\n[\s\S]*?\n\}$/m.exec(read(rel))?.[0];
+  const egress = fn('../../scripts/server-firewall.sh');
+  expect(egress).toBeDefined();
+  expect(fn('../../scripts/server-revision-check.sh')).toBe(egress);
+});
+
+test('the revision check header names each setting the script reads from a file, with its files in the order the script tries them', () => {
+  const text = read('../../scripts/server-revision-check.sh');
+  const header = text.slice(0, text.indexOf('\nset -euo pipefail\n'));
+  const code = text.slice(header.length);
+  // What the script reads: each read_env NAME "$FILE" call, in order. Every call names its file.
+  const calls = [...code.matchAll(/\bread_env (\S+)( "\$(\w+)")?/g)];
+  expect(calls.length).toBeGreaterThan(0);
+  const fromCode: Record<string, string[]> = {};
+  for (const [, name, , file] of calls) {
+    expect({ name, file }).toEqual({ name, file: expect.stringMatching(/^[A-Z_]+$/) });
+    (fromCode[name!] ??= []).push(file!);
+  }
+  // What the header says: one line "#   NAME: FILE, FILE" per name.
+  const fromHeader: Record<string, string[]> = {};
+  for (const [, name, files] of header.matchAll(/^# {3}([A-Z_]+): ([A-Z_]+(?:, [A-Z_]+)*)/gm)) fromHeader[name!] = files!.split(', ');
+  expect(fromHeader).toEqual(fromCode);
+});
+
 test('the alert unit gives the script time for its wait', () => {
   const alert = lines(read('../../deploy/systemd/rs-alert@.service'));
   expect(alert).toContain('TimeoutStartSec=420');
   expect(read('../../scripts/server-alert.sh')).toContain('ALERT_WAIT_SEC="${ALERT_WAIT_SEC:-300}"');
 });
+
+test('D-303: every shell script runs in the C locale, set right after `set -euo pipefail`', () => {
+  // systemd passes the system locale (/etc/locale.conf) to its units: under tr_TR, [a-z] leaves out i.
+  const dir = path('../../scripts/');
+  const scripts = readdirSync(dir).filter(f => f.endsWith('.sh')).sort();
+  expect(scripts.length).toBeGreaterThanOrEqual(9);
+  for (const f of scripts) {
+    const text = read(`../../scripts/${f}`);
+    expect({ f, c: /\nset -euo pipefail\n(?:#.*\n)*export LC_ALL=C\n/.test(text) }).toEqual({ f, c: true });
+  }
+});
+
+test.skipIf(!bash)('D-303: the alert for a failed unit whose name holds an i is sent in every locale bash can switch to', () => {
+  const usable = (l: string) => Bun.spawnSync([bash!, '-c', 'LC_ALL=$1; :', '_', l]).stderr.toString() === '';
+  const locales = ['C', ...['C.UTF-8', 'en_US.UTF-8', 'tr_TR.UTF-8'].filter(usable)];
+  const dir = mkdtempSync(join(tmpdir(), 'rs-alert-locale-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  mkdirSync(join(dir, 'data'));
+  try {
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\n');
+    writeFileSync(p('systemctl'), '#!/usr/bin/env bash\necho failed\nexit 1\n');
+    writeFileSync(p('curl'), '#!/usr/bin/env bash\nfor a; do last="$a"; done\necho "$last" >>"$CURL_LOG"\nprintf 200\n');
+    chmodSync(p('systemctl'), 0o755);
+    chmodSync(p('curl'), 0o755);
+    for (const locale of locales) {
+      rmSync(p('curl.log'), { force: true });
+      rmSync(join(dir, 'data'), { recursive: true, force: true });
+      mkdirSync(join(dir, 'data'));
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-alert.sh'), 'rs-discord-bot.service'], {
+        env: {
+          ...process.env, LC_ALL: locale, APP_DIR: dir.replace(/\\/g, '/'), ENV_FILE: p('bot.env'),
+          ALERT_WAIT_SEC: '0', ALERT_FAILED_WAIT_SEC: '0', SYSTEMCTL: p('systemctl'), CURL: p('curl'), CURL_LOG: p('curl.log'),
+        },
+      });
+      const out = r.stdout.toString() + r.stderr.toString();
+      expect({ locale, unit: out.includes('rs-discord-bot.service'), unknown: out.includes('unknown unit') }).toEqual({ locale, unit: true, unknown: false });
+      expect({ locale, sent: existsSync(p('curl.log')) }).toEqual({ locale, sent: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test.skipIf(!bash)('alert: no message when active or recovered oneshot (inactive); alerts when failed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-alert-'));

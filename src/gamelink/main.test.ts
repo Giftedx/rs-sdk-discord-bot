@@ -242,15 +242,18 @@ describe('runGamelinkMain', () => {
   });
 
   test('loadGameConfig with GAMELINK_GUILD=alt requires only alt password while validating all guilds', async () => {
-    const guildsJson = JSON.stringify([
+    // The per-guild gamelink of alt listens on alt's gamelinkSocket, its GAMELINK_SOCKET.
+    const guildsFor = (altSocket: string | undefined) => JSON.stringify([
       { name: 'main', channelId: '123456789012345678', allowEveryone: true, account: 'mainacct', passwordEnv: 'PW_MAIN' },
-      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'altacct', passwordEnv: 'PW_ALT' },
+      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'altacct', passwordEnv: 'PW_ALT', gamelinkSocket: altSocket },
     ]);
+    const guildsJson = guildsFor('/run/rs-gamelink/alt.sock');
     const baseEnv = {
       RS_SERVER_HOST: 'game.example.org',
       GUILDS_FILE: '/etc/rs-discord-bot/guilds.json',
       GAMELINK_TOKEN_FILE: '/etc/rs-gamelink/token',
       GAMELINK_GUILD: 'alt',
+      GAMELINK_SOCKET: '/run/rs-gamelink/alt.sock',
     };
 
     const cfg = loadGameConfig({ ...baseEnv, PW_ALT: 'altsecret1' }, '/r', () => guildsJson);
@@ -264,7 +267,7 @@ describe('runGamelinkMain', () => {
 
     const dupGuildsJson = JSON.stringify([
       { name: 'main', channelId: '123456789012345678', allowEveryone: true, account: 'sameacct', passwordEnv: 'PW_MAIN' },
-      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'sameacct', passwordEnv: 'PW_ALT' },
+      { name: 'alt', channelId: '123456789012345679', allowEveryone: true, account: 'sameacct', passwordEnv: 'PW_ALT', gamelinkSocket: '/run/rs-gamelink/alt.sock' },
     ]);
     expect(() => loadGameConfig({ ...baseEnv, PW_ALT: 'altsecret1' }, '/r', () => dupGuildsJson)).toThrow(ConfigError);
 
@@ -272,7 +275,7 @@ describe('runGamelinkMain', () => {
     tempDirs.push(dir);
     const guildsPath = join(dir, 'guilds.json');
     const tokenPath = join(dir, 'token');
-    writeFileSync(guildsPath, guildsJson);
+    writeFileSync(guildsPath, guildsFor(join(dir, 'gl.sock')));
     writeFileSync(tokenPath, 't'.repeat(40));
 
     let opened: string[] = [];
@@ -300,6 +303,30 @@ describe('runGamelinkMain', () => {
     });
     expect(exits).toEqual([]);
     expect(opened).toEqual(['alt']);
+
+    // Without a gamelinkSocket for alt the bot would dial another socket: exit 2 before anything starts.
+    writeFileSync(guildsPath, guildsFor(undefined));
+    const refusedExits: number[] = [];
+    const errs: string[] = [];
+    let openedAgain = false;
+    await runGamelinkMain({
+      env: {
+        RS_SERVER_HOST: 'game.example.org',
+        GUILDS_FILE: guildsPath,
+        GAMELINK_TOKEN_FILE: tokenPath,
+        GAMELINK_SOCKET: join(dir, 'gl.sock'),
+        GAMELINK_GUILD: 'alt',
+        PW_ALT: 'altsecret1',
+      },
+      acquireLock: () => () => {},
+      openLink: async () => { openedAgain = true; return { guilds: new Map(), close: async () => {} } as unknown as LocalGameLink; },
+      exit: code => { refusedExits.push(code); },
+      writeErr: line => { errs.push(line); },
+      registerSignals: () => () => {},
+    });
+    expect(refusedExits).toEqual([2]);
+    expect(openedAgain).toBe(false);
+    expect(errs.some(e => e.includes('gamelinkSocket') && e.includes('GAMELINK_SOCKET'))).toBe(true);
   });
 
   test('log redacts account names and embedded variants without corrupting <account> placeholder', async () => {

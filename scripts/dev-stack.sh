@@ -3,6 +3,8 @@
 # Usage: bash scripts/dev-stack.sh [start [--install]|stop]
 # Logs and PIDs go to measurements/raw/. Run it on Linux or in WSL2 as a non-root user.
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="${DEV_STACK_SERVER:-$ROOT/vendor/rs-sdk/server}"
@@ -30,7 +32,7 @@ stop_stack() {
   local name pid
   while read -r name pid; do
     [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
-    kill -TERM -- "-$pid" 2>/dev/null && echo "stopping $name (pgid $pid)" || true
+    if kill -TERM -- "-$pid" 2>/dev/null; then echo "stopping $name (pgid $pid)"; fi
   done <"$PIDS"
   for _ in $(seq 1 20); do
     local alive=0
@@ -43,7 +45,7 @@ stop_stack() {
   done
   while read -r name pid; do
     [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || continue
-    kill -KILL -- "-$pid" 2>/dev/null && echo "killed $name (pgid $pid)" || true
+    if kill -KILL -- "-$pid" 2>/dev/null; then echo "killed $name (pgid $pid)"; fi
   done <"$PIDS"
   rm -f "$PIDS"
   echo "dev stack stopped"

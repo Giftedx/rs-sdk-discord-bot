@@ -1,16 +1,22 @@
 # Egress rules of the box user: rsbox can reach only the proxy on 127.0.0.1:7790.
 # iptables rules do not persist over a reboot, so this unit adds them again at boot.
-# Install:
-#   sudo install -m 644 deploy/systemd/rsbox-egress.service deploy/systemd/rsbox-egress-watch.service deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
-# If PROXY_PORT in secrets/bot.env is not 7790, change the port below too.
+# Install it with rsbox-egress-watch.service, rsbox-egress-watch.timer and the ufw.service drop-in
+# ufw-rs-egress.conf (the same step installs all four) from your own clone over ssh, never from
+# /opt/rs-discord-bot, which rsbot can write: docs/deploy-server.md#choose-one-process-or-split-mode
+# has the commands.
+# If PROXY_PORT in secrets/bot.env is not 7790, or there are more box users or guilds, set
+# PROXY_PORTS, BOX_USERS and BOX_PORT_MAP in a drop-in (sudo systemctl edit rsbox-egress.service;
+# see [Service] below). Keep this file as the repository has it: deploy-check compares the two.
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
 # how to install the copy. Install it again after each change to the script.
 # After=ufw.service: at boot, ufw adds its OUTPUT jumps first, and this unit then inserts
 # its jump above them. ExecReload= re-applies the rule without restarting units that
-# Requires=rsbox-egress.service (rsbox-egress-watch.timer calls systemctl reload; an optional
-# ufw.service drop-in can also run ExecStartPost=-/usr/bin/systemctl reload --no-block rsbox-egress.service).
+# Requires=rsbox-egress.service: rsbox-egress-watch.timer calls systemctl reload, and the
+# ufw.service drop-in ufw-rs-egress.conf (installed with this unit by step 3 of
+# docs/deploy-server.md#choose-one-process-or-split-mode) also runs
+# systemctl reload --no-block rsbox-egress.service rsgame-egress.service when ufw.service
+# starts or restarts; after `ufw reload`, rsbox-egress-watch.timer puts the jump back.
 [Unit]
 Description=Egress rules of the box users of the bot
 Wants=network-pre.target
@@ -22,9 +28,11 @@ OnFailure=rs-alert@%n.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Override BOX_USERS or PROXY_PORTS via a systemd drop-in (`sudo systemctl edit rsbox-egress.service`
+# Override BOX_USERS, PROXY_PORTS or BOX_PORT_MAP via a systemd drop-in (`sudo systemctl edit rsbox-egress.service`
 # / /etc/systemd/system/rsbox-egress.service.d/override.conf) instead of editing this unit inline:
 # list every box user and every proxy port (PROXY_PORT, or PROXY_PORT..PROXY_PORT+guilds-1 with GUILDS_FILE).
+# With one box user per guild, also set BOX_PORT_MAP=user:port,... (guild n uses PROXY_PORT + n), so
+# each box user can reach only the proxy of its own guild. Unset, every box user reaches every port.
 Environment=BOX_USERS=rsbox
 Environment=PROXY_PORTS=7790
 ExecStart=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}

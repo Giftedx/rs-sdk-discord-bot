@@ -18,6 +18,8 @@
 #   SYSTEMCTL              systemctl binary name or path (default systemctl)
 #   CURL                   curl binary name or path (default curl)
 set -euo pipefail
+# The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
+export LC_ALL=C
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
 ENV_FILE="${ENV_FILE:-$APP_DIR/secrets/bot.env}"
@@ -54,7 +56,7 @@ token="$(read_env DISCORD_TOKEN)"
 # Alerts go to a private operator channel only, never to the channel where people play.
 channel="$(read_env ALERT_CHANNEL_ID)"
 if [ -z "$channel" ]; then echo "rs-alert: $unit failed; ALERT_CHANNEL_ID is not set, so no Discord message"; exit 0; fi
-[ -n "$token" ] && [[ "$channel" =~ ^[0-9]{17,20}$ ]] || { echo "rs-alert: DISCORD_TOKEN or ALERT_CHANNEL_ID is not valid" >&2; exit 1; }
+if [ -z "$token" ] || ! [[ "$channel" =~ ^[0-9]{17,20}$ ]]; then echo "rs-alert: DISCORD_TOKEN or ALERT_CHANNEL_ID is not valid" >&2; exit 1; fi
 if [ "$channel" = "$(read_env DISCORD_CHANNEL_ID)" ]; then echo "rs-alert: ALERT_CHANNEL_ID is the player channel; no Discord message" >&2; exit 0; fi
 guilds_file="${GUILDS_FILE:-$(read_env GUILDS_FILE)}"
 if [ -n "$guilds_file" ]; then

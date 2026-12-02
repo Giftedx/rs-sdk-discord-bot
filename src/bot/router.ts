@@ -10,10 +10,10 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import { capCodePoints, hasVisible, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
-import { STOP_BTN_PREFIX } from './executor';
+import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
@@ -25,6 +25,8 @@ const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
 const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
+const REFUSAL_REPLY_USER_MS = 30_000;
+const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 256;
 const MAX_PENDING_CONFIRMS_PER_USER = 4;
@@ -101,8 +103,32 @@ export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
 export const PAUSE_BTN_ID = 'pause_toggle';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
+export const CANCEL_TIMER_BTN_PREFIX = 'cancel_timer:';
 export const CONFIRM_INST_PREFIX = 'confirm_inst:';
 export const CANCEL_INST_PREFIX = 'cancel_inst:';
+
+/** A due time as the Status list shows it, e.g. `14:05 UTC`. */
+const utcClock = (ms: number): string => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
+
+/** Discord's button label limit, which discord.js checks in UTF-16 units. */
+const BUTTON_LABEL_MAX = 80;
+const BUTTON_LABEL_TEXT_CODE_POINTS = 60;
+
+/**
+ * A button label of a fixed `prefix` and untrusted `text`: at most 60 code points of the text and
+ * at most 80 UTF-16 units in all, cut on whole code points so an emoji is never split in half.
+ */
+function buttonLabel(prefix: string, text: string): string {
+  const capped = capCodePoints(text, BUTTON_LABEL_TEXT_CODE_POINTS);
+  if (prefix.length + capped.length <= BUTTON_LABEL_MAX) return `${prefix}${capped}`;
+  const room = BUTTON_LABEL_MAX - prefix.length - 1;
+  let kept = '';
+  for (const cp of capped) {
+    if (kept.length + cp.length > room) break;
+    kept += cp;
+  }
+  return `${prefix}${kept}…`;
+}
 
 const CARD_BUTTON_IDS = new Set<InfoKind>([
   SKILLS_BTN_ID,
@@ -121,7 +147,11 @@ const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   return m ? (m[1]!.toLowerCase() as 'pause' | 'resume') : null;
 };
 
-
+/** Discord's REST answer that the user is not in the guild: Unknown Member (10007) or Unknown User (10013). */
+const isNotAMember = (err: unknown): boolean => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 10007 || code === 10013;
+};
 
 export type RoleCheckMember =
   | GuildMember
@@ -153,7 +183,7 @@ const hasManagePerms = (member: RoleCheckMember): boolean => {
 };
 
 export function createGuildRouter(ctx: GuildContext) {
-  const { cfg, guildCfg, db, budget, link, clean, log } = ctx;
+  const { cfg, guildCfg, db, budget, link, clean, cleanUntrusted, log } = ctx;
   const operatorRoleId = guildCfg.operatorRoleId ?? cfg.operatorRoleId ?? null;
   const admit = createAdmission({ max: cfg.queueMax, userCooldownMs: cfg.userCooldownMs });
   const classifyLimit = createRateLimit(10, 60_000);
@@ -163,6 +193,15 @@ export function createGuildRouter(ctx: GuildContext) {
   const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
   const queueCommandLimit = createRateLimit(10, 60_000);
   const cancelReactLimit = createRateLimit(5, 10_000);
+  // Refusal and limit replies spend no model call, so they need their own bound: else anyone who can
+  // post fills the channel (and the bot's message bucket) with one bot reply per mention.
+  // A member gets at most one refusal and one queue or confirmation limit reply per window: a limit
+  // reply does not silence the "Too many requests" notice that may follow it. All share the guild bound.
+  const refusalUserLimit = createRateLimit(1, REFUSAL_REPLY_USER_MS);
+  const limitReplyUserLimit = createRateLimit(1, REFUSAL_REPLY_USER_MS);
+  const refusalGuildLimit = createRateLimit(REFUSAL_REPLIES_PER_GUILD_MINUTE, 60_000);
+  const mayReplyRefusal = (userId: string, kind: 'refusal' | 'limit' = 'refusal'): boolean =>
+    (kind === 'limit' ? limitReplyUserLimit : refusalUserLimit)(userId) && refusalGuildLimit(guildCfg.name);
   const guildQuestionSemaphore = createSemaphore(2);
   const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
   let confirmSeq = 0;
@@ -189,7 +228,18 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     const ch = ctx.channel;
     if (!ch?.guild) return undefined;
-    const member = (await ch.guild.members.fetch({ user: userId, force: true, cache: false }).catch(() => null)) as RoleCheckMember;
+    let member: RoleCheckMember;
+    try {
+      member = (await ch.guild.members.fetch({ user: userId, force: true, cache: false })) as RoleCheckMember;
+    } catch (err) {
+      // Only Discord's own "not a member" answer is remembered. Any other failure (an outage, DNS)
+      // denies this one check and asks again next time, so a recovered REST API is used at once.
+      if (!isNotAMember(err)) {
+        log(`member fetch failed: ${errText(err)}`);
+        return null;
+      }
+      member = null;
+    }
     memberCache.delete(userId);
     memberCache.set(userId, { member, at: ts });
     while (memberCache.size > 1_024) memberCache.delete(memberCache.keys().next().value as string);
@@ -284,6 +334,7 @@ export function createGuildRouter(ctx: GuildContext) {
     return { req, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
   }
 
+  /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
   function statusText(includeOperatorInfo = false): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(guildCfg.name);
@@ -292,17 +343,21 @@ export function createGuildRouter(ctx: GuildContext) {
     const current = ctx.current;
     const goal = ctx.getGoal();
     const capLine = (s: string, n: number) => capCodePoints(s, n);
-    const nowText = capLine(clean(current ? current.row.text : 'nothing'), 180);
-    const goalText = goal ? ` (goal: ${capLine(clean(goal), 120)})` : '';
+    // The goal and the timer notes are AI text, and a fired timer runs as a queue row whose text is
+    // its note, so the Now, goal, Queue and Timers text all have their links neutralised. The cut can
+    // leave "<https://..." without its '>', so the links are wrapped again after it.
+    const capUntrusted = (s: string, n: number) => neutralizeLinks(capLine(s, n));
+    const nowText = capUntrusted(cleanUntrusted(current ? current.row.text : 'nothing'), 180);
+    const goalText = goal ? ` (goal: ${capUntrusted(cleanUntrusted(goal), 120)})` : '';
     const pausedText = paused ? ' [PAUSED]' : '';
     const queueText = waiting.length
-      ? capLine(waiting.map((w, i) => `${i + 1}. ${clean(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
+      ? capUntrusted(waiting.map((w, i) => `${i + 1}. ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
       : 'empty';
     const timerText = timers.length
-      ? capLine(timers.map(t => `${new Date(t.due).toISOString().slice(11, 16)} UTC ${clean(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
+      ? capUntrusted(timers.map(t => `${utcClock(t.due)} ${cleanUntrusted(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
     const safeGameState = clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
-    const threadParts = [ctx.logThreadInfo?.id ? `<#${ctx.logThreadInfo.id}>` : null, ctx.galleryThreadInfo?.id ? `<#${ctx.galleryThreadInfo.id}>` : null].filter(Boolean);
+    const threads = threadsLine();
     const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
     let scriptLine: string | null = null;
     if (includeOperatorInfo) {
@@ -313,16 +368,31 @@ export function createGuildRouter(ctx: GuildContext) {
         }
       } catch { /* ignore */ }
     }
-    return [
+    // clean() breaks every <#id> mention, so it runs on the lines before and after the Threads line,
+    // and the bot's own thread mentions are joined after it.
+    const head = clean([
       `**Now:** ${nowText}${goalText}${pausedText}`,
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
-      ...(threadParts.length > 0 ? [`**Threads:** ${threadParts.join(' · ')}`] : []),
-      ...(scriptLine ? [`**Scripts:** ${clean(scriptLine)}`] : []),
-      ...(healthLine ? [`**Health:** ${clean(healthLine)}`] : []),
+    ].join('\n'));
+    const tail = clean([
+      ...(scriptLine ? [`**Scripts:** ${scriptLine}`] : []),
+      ...(healthLine ? [`**Health:** ${healthLine}`] : []),
       `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
       '```', safeGameState, '```',
-    ].join('\n');
+    ].join('\n'));
+    const out = [head, ...(threads ? [threads] : []), tail].join('\n');
+    // The same cut as clean() makes at Discord's message limit.
+    return capDiscordText(out);
+  }
+
+  /**
+   * The Threads line of the Status reply: links to the bot's own Adventure log and Gallery threads,
+   * or null. Their mentions skip clean(), so a thread id is used only when it is a Discord id (all digits).
+   */
+  function threadsLine(): string | null {
+    const ids = [ctx.logThreadInfo?.id, ctx.galleryThreadInfo?.id].filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id));
+    return ids.length > 0 ? `**Threads:** ${ids.map(id => `<#${id}>`).join(' · ')}` : null;
   }
 
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
@@ -351,15 +421,23 @@ export function createGuildRouter(ctx: GuildContext) {
   });
 
   function tryCancelRow(row: InstructionRow | null, userId: string | undefined, operatorAuthorized: boolean): boolean {
-    if (!row || row.guild !== guildCfg.name || row.status !== 'waiting' || row.wake !== 'instruction') return false;
+    if (!row || row.guild !== guildCfg.name || row.status !== 'waiting') return false;
+    // A timer wake has no requester: only an operator may take it out of the queue.
+    if (row.wake === 'timer') return operatorAuthorized && db.cancelWaiting(row.id);
+    if (row.wake !== 'instruction') return false;
     const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
     if (!isRequester && !operatorAuthorized) return false;
     return db.cancelWaiting(row.id);
   }
 
-  function stopCurrentWork(): { stopped: boolean; replyText: string } {
+  /**
+   * Stops the instruction that was running when the stop was sent (`target`, read before any await),
+   * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
+   */
+  function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
+    if (target === null) return { stopped: false, replyText: 'I am not doing anything right now.' };
     const cur = ctx.current;
-    if (!cur) return { stopped: false, replyText: 'I am not doing anything right now.' };
+    if (!cur || cur.row.id !== target) return { stopped: false, replyText: 'That instruction already ended.' };
     if (cur.agent) {
       cur.abort.abort('user');
       return { stopped: true, replyText: 'Okay, I am stopping what I was doing.' };
@@ -477,11 +555,12 @@ export function createGuildRouter(ctx: GuildContext) {
           .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
       );
     }
-    const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'instruction');
+    const waiting = db.listQueue(guildCfg.name)
+      .filter(r => r.status === 'waiting' && (r.wake === 'instruction' || (operator && r.wake === 'timer')));
     for (const w of waiting) {
       if (rowButtons.length >= 5) break;
       if (!operator && w.userId !== userId) continue;
-      const label = `Cancel: ${capCodePoints(clean(w.text).replace(/\s+/g, ' '), 60)}`;
+      const label = buttonLabel('Cancel: ', clean(w.text).replace(/\s+/g, ' '));
       rowButtons.push(
         new ButtonBuilder()
           .setCustomId(`${CANCEL_BTN_PREFIX}${w.id}`)
@@ -489,9 +568,23 @@ export function createGuildRouter(ctx: GuildContext) {
           .setStyle(ButtonStyle.Danger),
       );
     }
-    const components = rowButtons.length > 0 ? [new ActionRowBuilder<ButtonBuilder>().addComponents(rowButtons)] : [];
+    // Operators can remove any pending AI timer, so a timer that re-arms itself cannot outlive them.
+    // Each label names the due time the Status list shows, so timers with the same note can be told apart.
+    const timerButtons = operator
+      ? db.listTimers(guildCfg.name).slice(0, MAX_PENDING_TIMERS).map(t => new ButtonBuilder()
+          .setCustomId(`${CANCEL_TIMER_BTN_PREFIX}${t.id}`)
+          .setLabel(buttonLabel(`Cancel timer (${utcClock(t.due)}): `, clean(t.note).replace(/\s+/g, ' ')))
+          .setStyle(ButtonStyle.Danger))
+      : [];
+    // Discord takes at most 5 buttons per row and 5 rows: one control row plus up to two timer rows.
+    const timerRows: ButtonBuilder[][] = [];
+    for (let i = 0; i < timerButtons.length; i += 5) timerRows.push(timerButtons.slice(i, i + 5));
+    const components = [rowButtons, ...timerRows]
+      .filter(b => b.length > 0)
+      .map(b => new ActionRowBuilder<ButtonBuilder>().addComponents(b));
     const payload = {
-      content: clean(statusText(operator)),
+      // statusText() is already clean: a second clean() would break its thread mentions.
+      content: statusText(operator),
       ...(files.length > 0 ? { files } : {}),
       ...(components.length > 0 ? { components } : {}),
       allowedMentions: { parse: [] as [] },
@@ -505,11 +598,18 @@ export function createGuildRouter(ctx: GuildContext) {
 
   async function onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
     if (ctx.stopping) return;
-    const reply = (content: string, files: AttachmentBuilder[] = []) =>
-      message.reply({ content: clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+    // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
+    const stopTarget = ctx.current?.row.id ?? null;
+    // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
+    const reply = (content: string, files: AttachmentBuilder[] = [], untrusted = false) =>
+      message.reply({ content: untrusted ? cleanUntrusted(content) : clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+    // Past its bound, a refusal or limit reply stays silent.
+    const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
+      if (mayReplyRefusal(message.author.id, kind)) await reply(content);
+    };
 
     if (!ctx.channel) {
-      if (direct) await reply('I am not ready in this channel. The server log has the reason.');
+      if (direct) await refuse('I am not ready in this channel. The server log has the reason.');
       return;
     }
     const member = message.member as RoleCheckMember;
@@ -518,7 +618,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
     if (direct && (isAllowed || isOperator) && isUnambiguousStop(text)) {
-      await reply(stopCurrentWork().replyText);
+      await reply(stopCurrentWork(stopTarget).replyText);
       return;
     }
 
@@ -532,16 +632,16 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (!isAllowed) {
-      if (direct) await reply('You do not have the role that can talk to me.');
+      if (direct) await refuse('You do not have the role that can talk to me.');
       return;
     }
 
     if (budget.overCap()) {
       if (direct && isPlainStop(text)) {
-        await reply(stopCurrentWork().replyText);
+        await reply(stopCurrentWork(stopTarget).replyText);
         return;
       }
-      if (direct) await reply('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      if (direct) await refuse('My monthly spend cap is reached, so I cannot take new requests until it resets.');
       return;
     }
 
@@ -550,9 +650,9 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!classifyLimit(message.author.id)) {
       if (direct) {
         if (isPlainStop(text)) {
-          await reply(stopCurrentWork().replyText);
+          await reply(stopCurrentWork(stopTarget).replyText);
         } else {
-          await reply('Too many requests right now; wait a moment before sending another.');
+          await refuse('Too many requests right now; wait a moment before sending another.');
         }
       }
       return;
@@ -580,37 +680,38 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await reply('Sorry, I cannot understand messages right now. Try again in a minute.');
+        await refuse('Sorry, I cannot understand messages right now. Try again in a minute.');
         return;
       }
       addr.kind = 'stop';
     }
     if (addr.kind === 'stop') {
-      await reply(stopCurrentWork().replyText);
+      await reply(stopCurrentWork(stopTarget).replyText);
       return;
     }
 
     if (addr.kind === 'question') {
-      await handleQuestion(message, text, author, history, direct, addr.card, reply);
+      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
       return;
     }
 
     // C13: Re-check budget cap after small-model classification before enqueuing.
     if (budget.overCap()) {
-      await reply('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      await refuse('My monthly spend cap is reached, so I cannot take new requests until it resets.');
       return;
     }
 
+    // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
     const ok = admit.check(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
     if (!ok.ok) {
-      await reply(ADMIT_TEXT[ok.reason]);
+      await refuse(ADMIT_TEXT[ok.reason], 'limit');
       return;
     }
 
     const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
     if (confirmOutcome) {
       if (confirmOutcome.kind === 'limit') {
-        await reply(confirmOutcome.content);
+        await refuse(confirmOutcome.content, 'limit');
       } else {
         await message.reply({
           ...confirmOutcome.payload,
@@ -634,14 +735,15 @@ export function createGuildRouter(ctx: GuildContext) {
     history: ChannelLine[],
     direct: boolean,
     cardHint: InfoKind | null | undefined,
-    reply: (content: string, files?: AttachmentBuilder[]) => Promise<unknown>,
+    reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean) => Promise<unknown>,
+    refuse: (content: string) => Promise<void>,
   ): Promise<void> {
     if (!questionLimit(message.author.id)) {
-      if (direct) await reply('Wait a few seconds before asking another question.');
+      if (direct) await refuse('Wait a few seconds before asking another question.');
       return;
     }
     if (budget.overCap()) {
-      if (direct) await reply('My monthly spend cap is reached, so I cannot answer right now.');
+      if (direct) await refuse('My monthly spend cap is reached, so I cannot answer right now.');
       return;
     }
     if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
@@ -659,7 +761,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ]),
     );
     if (ctx.stopping) return;
-    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : []);
+    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : [], true);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -836,6 +938,22 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
+    if (interaction.customId.startsWith(CANCEL_TIMER_BTN_PREFIX)) {
+      if (!canOperate(member)) {
+        await interaction.reply({ content: 'Only an operator can remove timers.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      const id = Number(interaction.customId.slice(CANCEL_TIMER_BTN_PREFIX.length));
+      if (Number.isInteger(id) && id > 0 && db.deleteTimerForGuild(guildCfg.name, id)) {
+        log(`timer ${id} removed by an operator`);
+        void ctx.card?.update();
+        await interaction.reply({ content: `Removed timer #${id}.`, flags: MessageFlags.Ephemeral }).catch(() => {});
+      } else {
+        await interaction.reply({ content: 'That timer is no longer pending.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+      return;
+    }
+
     if (interaction.customId.startsWith(CONFIRM_INST_PREFIX) || interaction.customId.startsWith(CANCEL_INST_PREFIX)) {
       await handleConfirmButton(interaction, member, userId);
     }
@@ -854,8 +972,12 @@ export function createGuildRouter(ctx: GuildContext) {
     const raw = interaction.options?.getString?.('instruction') ?? null;
     if (raw === null || raw.trim() === '') {
       const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+      // A fired timer waits as a queue row whose text is the AI's timer note, so each row has its
+      // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
+      // the links are wrapped again after it. The list is cut at 1800 code points and then at
+      // Discord's limit in UTF-16 units (an astral character counts two), with room for that '>'.
       const text = waiting.length > 0
-        ? capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${clean(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800)
+        ? neutralizeLinks(capDiscordText(capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800), DISCORD_MAX - 2))
         : 'Queue is empty.';
       await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
@@ -902,7 +1024,7 @@ export function createGuildRouter(ctx: GuildContext) {
           await interaction.reply({ content: 'You do not have the role that can stop me.', flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
-        await interaction.reply({ content: clean(stopCurrentWork().replyText), flags: MessageFlags.Ephemeral }).catch(() => {});
+        await interaction.reply({ content: clean(stopCurrentWork(ctx.current?.row.id ?? null).replyText), flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       case 'pause': {

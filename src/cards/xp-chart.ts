@@ -1,12 +1,9 @@
 // Builds the data of the XP chart card from stored skill samples: XP gained in each hour of a period,
 // for the total and for the skills with the most XP gained.
-import type { SkillSample, XpChartCard } from './schema';
+import { isValidSkillEntry, type SkillSample, type XpChartCard } from './schema';
 
 const HOUR = 3_600_000;
 const MAX_XP = 200_000_000;
-
-const validSkill = (k: { level: number; xp: number } | undefined): k is { level: number; xp: number } =>
-  k !== undefined && typeof k.level === 'number' && Number.isFinite(k.level) && k.level >= 1 && typeof k.xp === 'number' && Number.isFinite(k.xp) && k.xp >= 0;
 
 const clampXp = (v: number): number => Math.max(0, Math.min(MAX_XP, Math.round(v)));
 
@@ -28,7 +25,7 @@ export function xpChartData(samples: SkillSample[], now: number, hours = 24, top
   const baselines: number[] = [];
   for (const s of sorted) {
     for (const [name, k] of Object.entries(s.skills)) {
-      if (!validSkill(k)) continue;
+      if (!isValidSkillEntry(k)) continue;
       if (!skillIndex.has(name)) {
         skillIndex.set(name, skillNames.length);
         skillNames.push(name);
@@ -44,7 +41,7 @@ export function xpChartData(samples: SkillSample[], now: number, hours = 24, top
   let p = 0;
   while (p < sorted.length && sorted[p]!.time <= edges[0]!) {
     for (const [name, k] of Object.entries(sorted[p]!.skills)) {
-      if (!validSkill(k)) continue;
+      if (!isValidSkillEntry(k)) continue;
       const idx = skillIndex.get(name);
       if (idx !== undefined) cur[idx] = k.xp;
     }
@@ -60,7 +57,7 @@ export function xpChartData(samples: SkillSample[], now: number, hours = 24, top
     const end = edges[i + 1]!;
     while (p < sorted.length && sorted[p]!.time <= end) {
       for (const [name, k] of Object.entries(sorted[p]!.skills)) {
-        if (!validSkill(k)) continue;
+        if (!isValidSkillEntry(k)) continue;
         const idx = skillIndex.get(name);
         if (idx !== undefined) cur[idx] = k.xp;
       }

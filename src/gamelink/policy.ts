@@ -28,6 +28,15 @@ export const LOGOUT_COMPONENT = 2458;
 export const MAX_LOC_ID = 0xffff;
 const INVENTORY_INTERFACE_ID = 3214;
 const MAX_DIALOG_PAGE_ID_LEN = 256;
+const MAX_GE_QUERY_LEN = 48;
+// Free text goes to the third-party gateway as is, so it is bounded. Chat: above the wire ceiling
+// of ~509 characters (engine WorldConfig.ts maxMessageLength), so every SDK say()/dm() chunk passes.
+const MAX_CHAT_TEXT_LEN = 512;
+const MAX_ACCOUNT_NAME_LEN = 12;
+const MAX_REASON_LEN = 256;
+// C0, DEL, C1 and the Unicode line and paragraph separators: none belongs in chat, a name, a reason,
+// a searchGE query or a dialog page id.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 const ACTION_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   none: ['reason'],
@@ -86,6 +95,8 @@ const isIntRange = (v: unknown, min: number, max: number): v is number =>
 const isOption1To5 = (v: unknown): v is number => isIntRange(v, 1, 5);
 const isBackpackSlot = (v: unknown): v is number => isIntRange(v, 0, 27);
 const isEquipmentSlot = (v: unknown): v is number => isIntRange(v, 0, 13);
+const isBoundedText = (v: unknown, maxLen: number): v is string =>
+  typeof v === 'string' && v.length <= maxLen && !CONTROL_CHARS.test(v);
 
 /** Returns a fresh action object containing only allowlisted primitive fields (plus validated `guard` shape). */
 export function sanitizeAction(raw: unknown): Record<string, unknown> {
@@ -116,7 +127,7 @@ export function sanitizeAction(raw: unknown): Record<string, unknown> {
 }
 
 function validateAllowedAction(a: Record<string, unknown>, type: string): 'ok' | 'malformed' | 'logout_component' | 'client_command' {
-  if (a.reason !== undefined && typeof a.reason !== 'string') return 'malformed';
+  if (a.reason !== undefined && !isBoundedText(a.reason, MAX_REASON_LEN)) return 'malformed';
   switch (type) {
     case 'none':
     case 'closeShop':
@@ -159,12 +170,12 @@ function validateAllowedAction(a: Record<string, unknown>, type: string): 'ok' |
       if (a.optionIndex !== undefined && !isUint16(a.optionIndex)) return 'malformed';
       if (a.guard !== undefined) {
         if (!isPlainObject(a.guard)) return 'malformed';
-        if (typeof a.guard.pageId !== 'string' || a.guard.pageId.length === 0 || a.guard.pageId.length > MAX_DIALOG_PAGE_ID_LEN) return 'malformed';
+        if (!isBoundedText(a.guard.pageId, MAX_DIALOG_PAGE_ID_LEN) || a.guard.pageId.length === 0) return 'malformed';
         if (!isUint16(a.guard.componentId)) return 'malformed';
       }
       return 'ok';
     case 'searchGE':
-      return typeof a.query === 'string' && a.query.length <= 48 ? 'ok' : 'malformed';
+      return isBoundedText(a.query, MAX_GE_QUERY_LEN) ? 'ok' : 'malformed';
     case 'clickComponent':
       if (!isUint16(a.componentId)) return 'malformed';
       return a.componentId === LOGOUT_COMPONENT ? 'logout_component' : 'ok';
@@ -208,10 +219,12 @@ function validateAllowedAction(a: Record<string, unknown>, type: string): 'ok' |
       return isInt32(a.value) ? 'ok' : 'malformed';
     case 'say':
       if (typeof a.message !== 'string') return 'malformed';
-      return a.message.trimStart().startsWith('::') ? 'client_command' : 'ok';
+      if (a.message.trimStart().startsWith('::')) return 'client_command';
+      return isBoundedText(a.message, MAX_CHAT_TEXT_LEN) ? 'ok' : 'malformed';
     case 'privateMessage':
       if (typeof a.targetName !== 'string' || typeof a.message !== 'string') return 'malformed';
-      return a.message.trimStart().startsWith('::') ? 'client_command' : 'ok';
+      if (a.message.trimStart().startsWith('::')) return 'client_command';
+      return isBoundedText(a.targetName, MAX_ACCOUNT_NAME_LEN) && isBoundedText(a.message, MAX_CHAT_TEXT_LEN) ? 'ok' : 'malformed';
     case 'togglePrayer':
       return isIntRange(a.prayerIndex, 0, 14) ? 'ok' : 'malformed';
     default:

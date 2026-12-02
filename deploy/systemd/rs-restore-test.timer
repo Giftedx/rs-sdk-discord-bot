@@ -1,6 +1,5 @@
-# Install:
-#   sudo install -m 644 deploy/systemd/rs-restore-test.service deploy/systemd/rs-restore-test.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rs-restore-test.timer
+# Install it with rs-restore-test.service from your own clone over ssh, never from
+# /opt/rs-discord-bot, which rsbot can write: docs/deploy-server.md#timers-and-backups has the commands.
 [Unit]
 Description=Weekly restore test of rs-discord-bot backup
 

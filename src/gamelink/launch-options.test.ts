@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test';
-import { browserLaunchEnv, browserLaunchOptions, ChromePathError, CHROMIUM_ARGS } from './game-tab';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import puppeteer from 'puppeteer';
+import { browserLaunchEnv, browserLaunchOptions, ChromePathError, CHROMIUM_ARGS, launchBrowser, safePageUrl, SandboxOffError } from './game-tab';
 
 const CHROME = '/opt/rs-chrome/148.0.7778.97/chrome-linux64/chrome';
 const exists = (paths: string[]) => (p: string) => paths.includes(p);
@@ -69,4 +73,57 @@ test('puppeteer does not handle the signals of the process', () => {
   expect(o.handleSIGINT).toBe(false);
   expect(o.handleSIGTERM).toBe(false);
   expect(o.handleSIGHUP).toBe(false);
+});
+
+// Puppeteer reads PUPPETEER_DANGEROUS_NO_SANDBOX from the environment of this process and then
+// adds the flag that turns the Chromium sandbox off (ADR-0003). The path below has no file, so no
+// browser can start here even without the guard.
+const NO_SANDBOX_ENV = 'PUPPETEER_DANGEROUS_NO_SANDBOX';
+const NO_CHROME = '/nonexistent/rs-chrome/chrome-linux64/chrome';
+
+async function withProcessEnv<T>(name: string, value: string, fn: () => Promise<T>): Promise<T> {
+  const before = process.env[name];
+  process.env[name] = value;
+  try {
+    return await fn();
+  } finally {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  }
+}
+
+test('launchBrowser refuses to start Chromium while puppeteer\'s sandbox-off switch is set', async () => {
+  const err = await withProcessEnv(NO_SANDBOX_ENV, 'true', () =>
+    Promise.resolve().then(() => launchBrowser({ executablePath: NO_CHROME })).then(() => null, (e: unknown) => e));
+  expect(err).toBeInstanceOf(SandboxOffError);
+  expect((err as Error).message).toContain(NO_SANDBOX_ENV);
+  expect(() => browserLaunchOptions({}, { env: { [NO_SANDBOX_ENV]: 'true' }, fileExists: exists([]) })).toThrow(SandboxOffError);
+});
+
+// A stand-in for Chrome records the arguments that puppeteer spawns it with, then exits: no browser
+// starts, so this checks the real launch arguments without a Chrome binary.
+test.skipIf(process.platform === 'win32')('the spawned browser arguments keep the sandbox on', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-launch-argv-'));
+  try {
+    const standIn = join(dir, 'chrome');
+    const argvFile = join(dir, 'argv.txt');
+    writeFileSync(standIn, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\nexit 1\n`);
+    chmodSync(standIn, 0o755);
+    const o = browserLaunchOptions({ executablePath: standIn, userDataDir: join(dir, 'profile') });
+    await puppeteer.launch(o).then(b => b.close(), () => {});
+    const argv = readFileSync(argvFile, 'utf8').split('\n');
+    expect(argv).toContain('--disable-crash-reporter');
+    expect(argv.filter(a => /no-sandbox|disable-setuid-sandbox/.test(a))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('D-324: the bot page in game tab errors is its origin and path only, with no browser needed', () => {
+  // RS_BOT_PAGE_URL may carry basic-auth userinfo or a token in its query or fragment; the errors reach the log.
+  expect(safePageUrl('https://u:secret9@game.example.org:8443/bot?token=tok9#frag9')).toBe('https://game.example.org:8443/bot');
+  expect(safePageUrl('https://game.example.org/bot')).toBe('https://game.example.org/bot');
+  expect(safePageUrl('http://localhost:8888/bot?x=1')).toBe('http://localhost:8888/bot');
+  // A value that is no URL is named by its setting, never shown.
+  expect(safePageUrl('not a url secret9')).toBe('the bot page (RS_BOT_PAGE_URL)');
 });

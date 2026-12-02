@@ -12,10 +12,12 @@
 // Without boxUser, the child runs as the same user as the bot: a known gap (docs/security.md).
 import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { errText } from '../shared/runtime';
 import { redactSecrets } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
 import {
   BOX_ENV_NAMES,
+  BOXD_MAX_FILE_BLOCKS,
   jobLimitMs,
   resolvePasswdIds,
   runBoxdJob,
@@ -64,7 +66,18 @@ export interface JobRunnerOptions {
   lockout?: LockoutCoordinator; // optional shared lockout coordinator across runners sharing boxUser or boxdSocket
   log?: (line: string) => void; // server log for internal runner warnings
   spawn?: typeof Bun.spawn;   // injectable for tests
+  spawnSync?: typeof Bun.spawnSync; // injectable for tests: runs the start-up scratchDir cleanup command
+  fs?: Partial<JobRunnerFs>;  // injectable for tests: the fs calls of the scratchDir and job TMPDIR cleanup paths
 }
+
+/** The fs calls of the cleanup paths, so tests can inject a failure for every UID and platform. */
+export interface JobRunnerFs {
+  existsSync: typeof existsSync;
+  renameSync: typeof renameSync;
+  rmSync: typeof rmSync;
+}
+
+const NODE_FS: JobRunnerFs = { existsSync, renameSync, rmSync };
 
 export interface LockoutState {
   lockoutReason: string | null;
@@ -130,23 +143,27 @@ export function createLockoutCoordinator(): LockoutCoordinator {
 // When cgroupProcsPath is set, a shell owned by the bot writes its own PID to cgroup.procs
 // and enforces ulimit -f before execing sudo/bun: cgroup v2 unprivileged delegation forbids moving
 // a root/boxUser PID after spawn, whereas cgroup membership and RLIMIT_FSIZE are inherited.
+// Without a cgroup, a box user's job still gets the same ulimit -f as an rs-boxd job, from a
+// /bin/sh that sudo starts as the box user (sudoers already allows /bin/sh for cleanup).
 export function jobCommand(
   opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'> & { tmpDir?: string },
   file: string,
 ): string[] {
+  const bunCmd = [opts.bunPath ?? (opts.boxUser ? '/usr/local/bin/bun' : process.execPath), '--smol', '--no-env-file', file];
   const base = !opts.boxUser
-    ? [opts.bunPath ?? process.execPath, '--smol', '--no-env-file', file]
+    ? bunCmd
     : [
         opts.sudoPath ?? '/usr/bin/sudo', '-n', '-u', opts.boxUser,
         `--preserve-env=${BOX_ENV_NAMES.join(',')}`,
         ...(opts.tmpDir ? [`TMPDIR=${opts.tmpDir}`] : []),
         '--',
-        opts.bunPath ?? '/usr/local/bin/bun', '--smol', '--no-env-file', file,
+        ...(opts.cgroupProcsPath ? [] : ['/bin/sh', '-c', `ulimit -f ${BOXD_MAX_FILE_BLOCKS}; exec "$@"`, 'rs-job-lim']),
+        ...bunCmd,
       ];
   if (!opts.cgroupProcsPath) return base;
   return [
     '/bin/sh', '-c',
-    'cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; ulimit -f 65536; exec "$@"',
+    `cg="$1"; shift; { echo $$ > "$cg"; } 2>/dev/null || { echo "[job-runner] error: cannot enter job cgroup $cg" >&2; exit 125; }; ulimit -f ${BOXD_MAX_FILE_BLOCKS}; exec "$@"`,
     'rs-job-cg', opts.cgroupProcsPath, ...base,
   ];
 }
@@ -179,11 +196,14 @@ const SIGNAL_BOX_STDERR_BYTES = 1_024;
 
 // Prepares a per-job temporary directory: prefers group-restricted 0o770 owned by
 // boxUser's primary GID (requires rsbot in boxUser's supplementary group on Linux),
-// falling back once with a warning to sticky 0o1777 if GID lookup or chgrp fails.
+// falling back to sticky 0o1777 if GID lookup or chgrp fails. A failed chgrp is logged at
+// error level (once per warnState, so once per runner): world-writable TMPDIRs are a security
+// degradation. The line names the cause and the fix, because a sudo-mode setup without that
+// group membership otherwise gets a world-writable TMPDIR for every job without noticing.
 export function prepareJobTmpDir(
   jobTmpDir: string,
   boxUser: string | null | undefined,
-  logWarn?: (line: string) => void,
+  logErr?: (line: string) => void,
   deps?: {
     platform?: string;
     passwdPath?: string;
@@ -204,22 +224,23 @@ export function prepareJobTmpDir(
     chmod(jobTmpDir, 0o1777);
     return;
   }
+  let chgrpError: unknown;
   try {
     (deps?.chown ?? chownSync)(jobTmpDir, -1, ids.gid);
     chmod(jobTmpDir, 0o770);
     return;
-  } catch {
+  } catch (err) {
     /* fall through to sticky-bit fallback when rsbot lacks supplementary group */
+    chgrpError = err;
   }
   chmod(jobTmpDir, 0o1777);
-  if (deps?.warnState) {
-    if (!deps.warnState.warned) {
-      deps.warnState.warned = true;
-      logWarn?.(`[job-runner] warning: could not chgrp ${jobTmpDir} to ${boxUser}; using mode 01777 fallback`);
-    }
-  } else {
-    logWarn?.(`[job-runner] warning: could not chgrp ${jobTmpDir} to ${boxUser}; using mode 01777 fallback`);
-  }
+  if (deps?.warnState?.warned) return;
+  if (deps?.warnState) deps.warnState.warned = true;
+  const cause = (chgrpError as NodeJS.ErrnoException | undefined)?.code ?? errText(chgrpError);
+  logErr?.(
+    `[job-runner] error: could not chgrp ${jobTmpDir} to ${boxUser} (${cause}); using mode 01777 fallback, so job TMPDIRs are world-writable. ` +
+    `Add the bot's Unix user to the ${boxUser} group (usermod -aG ${boxUser} <bot user>) and restart the bot to get mode 0770.`,
+  );
 }
 
 export interface WrapJobOptions {
@@ -363,28 +384,46 @@ interface RawExecutionResult {
   durationMs: number;
 }
 
+// Moves an unremovable scratchDir aside (a rename in the same parent) and then into a fresh
+// scratchDir, so the quarantine sits where the next start-up cleanup retries it and where the
+// backup's exclusion of each guild's `jobs` directory drops it. Throws if the first rename fails.
+function quarantineScratchDir(dir: string, cause: unknown, fs: JobRunnerFs, logErr: (line: string) => void): void {
+  const stamp = Date.now();
+  const aside = `${dir}.quarantine-${stamp}`;
+  fs.renameSync(dir, aside);
+  const inside = join(dir, `.quarantine-${stamp}`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    fs.renameSync(aside, inside);
+  } catch (moveErr) {
+    logErr(`[job-runner] error: quarantined unremovable scratchDir to ${aside} outside scratchDir (remove it by hand): ${errText(cause)}; moving it into scratchDir failed: ${errText(moveErr)}`);
+    return;
+  }
+  logErr(`[job-runner] error: quarantined unremovable scratchDir to ${inside}: ${errText(cause)}`);
+}
+
 function cleanupStartupScratch(
   dir: string,
   boxUser: string | null | undefined,
   boxCleanupCmd: (targetDir: string) => string[],
   logErr: (line: string) => void,
+  fs: JobRunnerFs,
+  spawnSync: typeof Bun.spawnSync,
 ): void {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
     return;
   } catch (err) {
     if (boxUser) {
       try {
-        Bun.spawnSync(boxCleanupCmd(dir), { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
-        rmSync(dir, { recursive: true, force: true });
+        spawnSync(boxCleanupCmd(dir), { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+        fs.rmSync(dir, { recursive: true, force: true });
         return;
       } catch { /* fall through to quarantine */ }
     }
     try {
-      if (existsSync(dir)) {
-        const q = `${dir}.quarantine-${Date.now()}`;
-        renameSync(dir, q);
-        logErr(`[job-runner] warning: quarantined unremovable scratchDir to ${q}: ${err instanceof Error ? err.message : String(err)}`);
+      if (fs.existsSync(dir)) {
+        quarantineScratchDir(dir, err, fs, logErr);
         return;
       }
     } catch { /* fall through */ }
@@ -399,24 +438,25 @@ async function cleanupJobTmpDir(
   boxCleanupCmd: (targetDir: string) => string[],
   spawn: typeof Bun.spawn,
   logErr: (line: string) => void,
+  fs: JobRunnerFs,
 ): Promise<void> {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
     return;
   } catch (err) {
     if (opts.boxUser) {
       try {
         const p = spawn(boxCleanupCmd(dir), { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', env: { PATH: '/usr/bin:/bin' } });
         await p.exited;
-        rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true });
         return;
       } catch { /* fall through to quarantine */ }
     }
     try {
-      if (existsSync(dir)) {
+      if (fs.existsSync(dir)) {
         const q = join(opts.scratchDir, `.quarantine-tmp-${jobId}-${Date.now()}`);
-        renameSync(dir, q);
-        logErr(`[job-runner] warning: quarantined unremovable jobTmpDir to ${q}: ${err instanceof Error ? err.message : String(err)}`);
+        fs.renameSync(dir, q);
+        logErr(`[job-runner] error: quarantined unremovable jobTmpDir to ${q}: ${errText(err)}`);
         return;
       }
     } catch { /* fall through */ }
@@ -539,6 +579,19 @@ function createRunLifecycle(
     return clearJobFlagPromise;
   };
 
+  // Both launch modes turn the job flag off at the job limit (and on abort), so the proxy refuses
+  // actions from then on; the kill backstop of supervise or rs-boxd still lets the job print its
+  // final state. Returns a function that disarms the timer and the abort listener.
+  const clearJobFlagAtLimit = (limitMs: number, signal: AbortSignal | undefined): (() => void) => {
+    const onAbort = () => { void clearJobFlag(); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => { void clearJobFlag(); }, limitMs);
+    return () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+  };
+
   const waitProxyIdle = (): Promise<void> => {
     if (!opts.proxy.waitIdle) return Promise.resolve();
     if (!waitIdlePromise) {
@@ -597,7 +650,7 @@ function createRunLifecycle(
     };
   };
 
-  return { clearJobFlag, waitProxyIdle, activateAndBuildEnv, formatJobResult };
+  return { clearJobFlag, clearJobFlagAtLimit, waitProxyIdle, activateAndBuildEnv, formatJobResult };
 }
 
 type RunLifecycle = ReturnType<typeof createRunLifecycle>;
@@ -617,9 +670,7 @@ async function runViaBoxd(params: {
   if (signal?.aborted) {
     return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
   }
-  const onAbort = () => { void lifecycle.clearJobFlag(); };
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const deadlineTimer = setTimeout(() => { void lifecycle.clearJobFlag(); }, limit);
+  const disarmFlagDeadline = lifecycle.clearJobFlagAtLimit(limit, signal);
   let res: Awaited<ReturnType<typeof runBoxdJob>>;
   try {
     res = await runBoxdJob(boxdSocket, {
@@ -638,8 +689,7 @@ async function runViaBoxd(params: {
     }
     throw err;
   } finally {
-    clearTimeout(deadlineTimer);
-    signal?.removeEventListener('abort', onAbort);
+    disarmFlagDeadline();
   }
   if (!lockout.isPermanent() && !lockout.stuckCgroup()) {
     lockout.tryClear();
@@ -672,6 +722,7 @@ async function runViaLocalChild(params: {
 
   let subCgroup: JobCgroup | undefined;
   let keepStuckSubCgroup = false;
+  let disarmFlagDeadline: (() => void) | undefined;
 
   try {
     prepareJobTmpDir(jobTmpDir, opts.boxUser, logErr, { warnState: tmpWarnState });
@@ -695,6 +746,7 @@ async function runViaLocalChild(params: {
     if (signal?.aborted) {
       return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
     }
+    disarmFlagDeadline = lifecycle.clearJobFlagAtLimit(limit, signal);
     const child = spawn(jobCommand({ ...opts, cgroupProcsPath: effectiveCgroupProcsPath, tmpDir: jobTmpDir }, file), {
       cwd: opts.rootDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
@@ -760,6 +812,7 @@ async function runViaLocalChild(params: {
     }
     return lifecycle.formatJobResult(res, { initialBootToken, bootToken }, effectiveCgroupProcsPath);
   } finally {
+    disarmFlagDeadline?.();
     if (subCgroup && !keepStuckSubCgroup) {
       const rm = subCgroup.remove();
       if (!rm.ok) logErr(`[job-runner] warning: failed to remove job cgroup: ${rm.reason}`);
@@ -774,6 +827,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const helpersPath = existsSync(candidateHelpersPath) ? candidateHelpersPath : undefined;
   const boxdSocket = (opts.boxdSocket ?? process.env.BOXD_SOCKET)?.trim() || undefined;
   const spawn = opts.spawn ?? Bun.spawn;
+  const spawnSync = opts.spawnSync ?? Bun.spawnSync;
+  const fs: JobRunnerFs = { ...NODE_FS, ...opts.fs };
   const pkillSleepMs = opts.pkillSleepMs ?? PKILL_REAP_DELAY_MS;
   const logErr = opts.log ?? console.error;
   let count = 0;
@@ -783,7 +838,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const tmpWarnState = { warned: false };
   const boxCleanupCmd = (dir: string) => boxCleanupCommand(opts, dir)!;
 
-  cleanupStartupScratch(opts.scratchDir, opts.boxUser, boxCleanupCmd, logErr);
+  cleanupStartupScratch(opts.scratchDir, opts.boxUser, boxCleanupCmd, logErr, fs, spawnSync);
   mkdirSync(opts.scratchDir, { recursive: true });
   // The box user reads the job files; it cannot write them.
   if (opts.boxUser) chmodSync(opts.scratchDir, 0o755);
@@ -856,7 +911,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
         running = false;
         activeJobId = null;
         try { rmSync(file, { force: true }); } catch { /* ignore */ }
-        await cleanupJobTmpDir(jobTmpDir, jobId, opts, boxCleanupCmd, spawn, logErr);
+        await cleanupJobTmpDir(jobTmpDir, jobId, opts, boxCleanupCmd, spawn, logErr, fs);
       }
     },
   };

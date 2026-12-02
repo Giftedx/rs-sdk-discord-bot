@@ -95,6 +95,7 @@ Local state tap: mean state JSON 25089 bytes, 2.46 state messages per second. Lo
 - **The game tab used about 3.5 times more CPU on the server than on the desktop.** The steady value was 57.0% of one core on the server, against 16.3% locally. No test separated the two possible causes. First, Chromium draws the game in software (`--disable-gpu`), and one virtual core of the server is slower than one core of the desktop. Second, the scene on the public server had other players and NPCs, and the local world had none.
 - **The start-up peak of the box stand-in on the server can read low.** The tool read 365.3 MB right after "ready". The local run measured a peak of about 491 MB. A memory limit for the box must allow for the peak.
 - **A real box can use more CPU than the box stand-in.** The box stand-in connects and waits. It runs no job.
+- **The CPU samples of this run can read high.** The run predates a fix to the CPU sampling in `src/measure/proc.ts`. When a process of the tree reaped a child during a sample window, the tool also counted the CPU time that the child had used before the window, because the `cutime` and `cstime` of the reaping parent gain the whole lifetime of the child. The tool now subtracts those earlier ticks. It is not known which samples of this run it affected. It could be part of the first `tab` sample (111.7%), which the end of the login also explains.
 
 ## Idle test
 

@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   AttachmentBuilder,
   ButtonStyle,
+  Client,
   MessageFlags,
+  MessageManager,
   ThreadAutoArchiveDuration,
   type MessageReaction,
   type PartialMessageReaction,
@@ -12,6 +14,7 @@ import {
 } from 'discord.js';
 import { createRateLimit } from '../shared/concurrency';
 import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
+import { RECENT_CARD_LOOKUP } from './status-card';
 
 describe('cardChannel', () => {
   test('fetchPinned paginates and keeps only own messages', async () => {
@@ -26,14 +29,14 @@ describe('cardChannel', () => {
             return {
               hasMore: true,
               items: [
-                { message: { id: 'm1', author: { id: 'bot-1' }, content: 'mine 1' }, pinnedAt: d1 },
-                { message: { id: 'm2', author: { id: 'user-9' }, content: 'not mine' }, pinnedAt: d1 },
+                { message: { id: 'm1', author: { id: 'bot-1' }, content: 'mine 1', components: [] }, pinnedAt: d1 },
+                { message: { id: 'm2', author: { id: 'user-9' }, content: 'not mine', components: [] }, pinnedAt: d1 },
               ],
             };
           }
           return {
             hasMore: false,
-            items: [{ message: { id: 'm3', author: { id: 'bot-1' }, content: 'mine 2' }, pinnedAt: new Date(500) }],
+            items: [{ message: { id: 'm3', author: { id: 'bot-1' }, content: 'mine 2', components: [] }, pinnedAt: new Date(500) }],
           };
         },
       },
@@ -41,10 +44,106 @@ describe('cardChannel', () => {
 
     const cc = cardChannel(channel);
     expect(await cc.fetchPinned()).toEqual([
-      { id: 'm1', content: 'mine 1' },
-      { id: 'm3', content: 'mine 2' },
+      { id: 'm1', content: 'mine 1', buttonIds: [] },
+      { id: 'm3', content: 'mine 2', buttonIds: [] },
     ]);
     expect(calls).toEqual([{ limit: 50 }, { limit: 50, before: d1 }]);
+  });
+
+  test('fetchPinned keeps the button ids of own pinned messages, so the card lookup can require the Status button', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees real Message objects.
+    const client = new Client({ intents: [] });
+    const gets: string[] = [];
+    const raw = (id: string, authorId: string, content: string, components: unknown[] = []) => ({
+      id,
+      channel_id: 'c1',
+      content,
+      author: { id: authorId, username: authorId, discriminator: '0' },
+      attachments: [],
+      embeds: [],
+      components,
+      timestamp: new Date(0).toISOString(),
+      type: 0,
+    });
+    const row = (...buttons: Record<string, unknown>[]) => ({ type: 1, components: buttons });
+    (client.rest as unknown as { get: unknown }).get = async (route: string) => {
+      gets.push(route);
+      return {
+        has_more: false,
+        items: [
+          { pinned_at: new Date(2000).toISOString(), message: raw('m3', 'bot-1', 'The [status card] shows my HP.') },
+          { pinned_at: new Date(1500).toISOString(), message: raw('m2', 'user-9', '**Status** [status card]', [row({ type: 2, style: 2, custom_id: 'status', label: 'Status' })]) },
+          {
+            pinned_at: new Date(1000).toISOString(),
+            message: raw('m1', 'bot-1', '**Status** [status card]', [
+              row({ type: 2, style: 2, custom_id: 'status', label: 'Status' }, { type: 2, style: 5, url: 'https://discord.com/channels/1/2', label: 'Log' }),
+            ]),
+          },
+        ],
+      };
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      (client as unknown as { user: unknown }).user = { id: 'bot-1' };
+      const cc = cardChannel(host as unknown as TextChannel);
+      expect(await cc.fetchPinned()).toEqual([
+        { id: 'm3', content: 'The [status card] shows my HP.', buttonIds: [] },
+        { id: 'm1', content: '**Status** [status card]', buttonIds: ['status'] },
+      ]);
+      expect(gets).toEqual(['/channels/c1/messages/pins']);
+    } finally {
+      await client.destroy();
+    }
+  });
+
+  test('fetchRecent reads one page of the newest 50 channel messages and keeps only own messages with their button ids', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees the request and real Message objects.
+    const client = new Client({ intents: [] });
+    const gets: { route: string; query: string }[] = [];
+    const author = (id: string) => ({ id, username: id, discriminator: '0' });
+    const raw = (id: string, authorId: string, content: string, components: unknown[] = []) => ({
+      id,
+      channel_id: 'c1',
+      content,
+      author: author(authorId),
+      attachments: [],
+      embeds: [],
+      components,
+      timestamp: new Date(0).toISOString(),
+      type: 0,
+    });
+    const row = (...buttons: Record<string, unknown>[]) => ({ type: 1, components: buttons });
+    (client.rest as unknown as { get: unknown }).get = async (route: string, o: { query?: URLSearchParams }) => {
+      gets.push({ route, query: o.query?.toString() ?? '' });
+      // Discord returns the newest message first.
+      return [
+        raw('m4', 'bot-1', 'I am chopping trees.'),
+        raw('m3', 'user-9', `**Status** [status card]`, [row({ type: 2, style: 2, custom_id: 'status', label: 'Status' })]),
+        raw('m2', 'bot-1', '**Working on** (from someone): chop', [row({ type: 2, style: 4, custom_id: 'stop:1', label: 'Stop' })]),
+        raw('m1', 'bot-1', '**Status** [status card]', [
+          row({ type: 2, style: 2, custom_id: 'status', label: 'Status' }, { type: 2, style: 5, url: 'https://discord.com/channels/1/2', label: 'Log' }),
+          row({ type: 2, style: 2, custom_id: 'skills', label: 'Skills' }),
+        ]),
+      ];
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      (client as unknown as { user: unknown }).user = { id: 'bot-1' };
+      const cc = cardChannel(host as unknown as TextChannel);
+      expect(await cc.fetchRecent()).toEqual([
+        { id: 'm4', content: 'I am chopping trees.', buttonIds: [] },
+        { id: 'm2', content: '**Working on** (from someone): chop', buttonIds: ['stop:1'] },
+        { id: 'm1', content: '**Status** [status card]', buttonIds: ['status', 'skills'] },
+      ]);
+      expect(gets).toEqual([{ route: '/channels/c1/messages', query: `limit=${RECENT_CARD_LOOKUP}` }]);
+      expect(RECENT_CARD_LOOKUP).toBe(50);
+    } finally {
+      await client.destroy();
+    }
   });
 
   test('send omits ActionRow when buttons are empty and supports up to 2 ActionRows (10 buttons)', async () => {
@@ -86,7 +185,7 @@ describe('cardChannel', () => {
     expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
   });
 
-  test('edit omits attachments and files when keepAttachment is true, and clears attachments otherwise', async () => {
+  test('edit omits the attachments and files keys when keepAttachment is true, and clears attachments otherwise', async () => {
     const edits: { id: string; payload: Record<string, unknown> }[] = [];
     const pinned: string[] = [];
     const channel = {
@@ -108,10 +207,60 @@ describe('cardChannel', () => {
 
     await cc.edit('m1', { content: 'c2', frame, buttons: [] }, { keepAttachment: true });
     expect('attachments' in edits[1]!.payload).toBe(false);
-    expect(edits[1]!.payload.files).toEqual([]);
+    // An empty `files` array would become `attachments: []` in discord.js and delete the frame.
+    expect('files' in edits[1]!.payload).toBe(false);
+
+    await cc.edit('m1', { content: 'c3', buttons: [] });
+    expect(edits[2]!.payload.attachments).toEqual([]);
+    expect(edits[2]!.payload.files).toEqual([]);
 
     await cc.pin('m1');
     expect(pinned).toEqual(['m1']);
+  });
+
+  test('status card edits keep, replace or clear the frame attachment in the REST PATCH body sent to Discord', async () => {
+    // Real discord.js MessageManager: only the REST call is stubbed, so the test sees the wire body.
+    const client = new Client({ intents: [] });
+    const patches: { body: { attachments?: { id: string }[] }; files: unknown[] }[] = [];
+    (client.rest as unknown as { patch: unknown }).patch = async (_route: string, o: { body: { attachments?: { id: string }[] }; files?: unknown[] }) => {
+      patches.push({ body: o.body, files: o.files ?? [] });
+      return {
+        id: 'm1',
+        channel_id: 'c1',
+        content: '',
+        author: { id: 'bot-1', username: 'bot', discriminator: '0' },
+        attachments: [],
+        embeds: [],
+        timestamp: new Date(0).toISOString(),
+        type: 0,
+      };
+    };
+    try {
+      const host: Record<string, unknown> = { client, id: 'c1' };
+      // The constructor is protected in the typings; a channel normally creates its own manager.
+      const RealMessageManager = MessageManager as unknown as new (channel: unknown) => MessageManager;
+      host.messages = new RealMessageManager(host);
+      const cc = cardChannel(host as unknown as TextChannel);
+      const frame = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+
+      // Text-only change, same frame: Discord keeps every attachment when `attachments` is absent.
+      await cc.edit('m1', { content: 'idle', frame, buttons: [] }, { keepAttachment: true });
+      expect(patches[0]!.body.attachments).toBeUndefined();
+      expect(patches[0]!.files).toHaveLength(0);
+
+      // New frame: the old attachment is dropped and exactly one new file is listed.
+      await cc.edit('m1', { content: 'running', frame, buttons: [] });
+      expect(patches[1]!.body.attachments).toEqual([expect.objectContaining({ id: '0' })]);
+      expect(patches[1]!.body.attachments).toHaveLength(1);
+      expect(patches[1]!.files).toHaveLength(1);
+
+      // No frame: every attachment is removed.
+      await cc.edit('m1', { content: 'no frame', buttons: [] });
+      expect(patches[2]!.body.attachments).toEqual([]);
+      expect(patches[2]!.files).toHaveLength(0);
+    } finally {
+      await client.destroy();
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
@@ -472,6 +472,69 @@ describe('orchestrator db: since queries', () => {
     d.close();
   });
 
+  test('a pruned instruction leaves no copy of its text, requester or summary in the database file', () => {
+    const DAY = 24 * 3_600_000;
+    let t = 1_000 * DAY;
+    const file = tmpFile();
+    const d = openDb(file, () => t);
+    const secureDelete = (d.raw.query('PRAGMA secure_delete').get() as { secure_delete: number }).secure_delete;
+    const finished = d.enqueueInstruction('g1', 'BobDisplayName', 'MARKER_FINISHED_TEXT mine iron, my email is x@y', 'instruction', { userId: '333333333333333333' });
+    d.startInstruction(finished);
+    d.finishInstruction(finished, 'done', 'MARKER_SUMMARY mined 28 iron ore', 0.1);
+    // Later instructions share the pages of the pruned row, so those pages stay in use.
+    for (let i = 0; i < 30; i++) {
+      t += DAY;
+      const id = d.enqueueInstruction('g1', 'carol', `filler ${i}`);
+      d.startInstruction(id);
+      d.finishInstruction(id, 'done', `filler summary ${i}`, 0.01);
+    }
+    t += 90 * DAY;
+    expect(d.pruneOldInstructions(t - 90 * DAY)).toBeGreaterThanOrEqual(1);
+    expect(d.getInstruction(finished)).toBeNull();
+    d.maintenance();
+    d.close();
+    const bytes = readFileSync(file).toString('latin1') + (existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`).toString('latin1') : '');
+    for (const marker of ['MARKER_FINISHED_TEXT', 'MARKER_SUMMARY', 'BobDisplayName', '333333333333333333']) {
+      expect({ marker, inFile: bytes.includes(marker) }).toEqual({ marker, inFile: false });
+    }
+    expect(secureDelete).toBe(1);
+  });
+
+  test('a pruned instruction with a long text and summary leaves no copy in a database created without auto_vacuum', () => {
+    const DAY = 24 * 3_600_000;
+    let t = 1_000 * DAY;
+    const file = tmpFile();
+    // A bot.sqlite from a build before auto_vacuum: a table already exists, so openDb cannot switch
+    // auto_vacuum on, and freed pages go to the freelist instead of being truncated.
+    const legacy = new Database(file, { create: true });
+    legacy.exec('CREATE TABLE legacy_placeholder (x INTEGER);');
+    legacy.close();
+    const d = openDb(file, () => t);
+    // Over 4 KB each in UTF-8, so the text and summary need overflow pages.
+    const longText = `MARKER_LONG_TEXT ${'é'.repeat(3_000)}`;
+    const longSummary = `MARKER_LONG_SUMMARY ${'s'.repeat(5_000)}`;
+    const finished = d.enqueueInstruction('g1', 'BobDisplayName', longText, 'instruction', { userId: '333333333333333333' });
+    d.startInstruction(finished);
+    d.finishInstruction(finished, 'done', longSummary, 0.1);
+    for (let i = 0; i < 30; i++) {
+      t += DAY;
+      const id = d.enqueueInstruction('g1', 'carol', `filler ${i}`);
+      d.startInstruction(id);
+      d.finishInstruction(id, 'done', `filler summary ${i}`, 0.01);
+    }
+    t += 90 * DAY;
+    expect(d.pruneOldInstructions(t - 90 * DAY)).toBeGreaterThanOrEqual(1);
+    d.maintenance();
+    const autoVacuum = (d.raw.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number }).auto_vacuum;
+    const freelist = (d.raw.query('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count;
+    d.close();
+    expect({ autoVacuum, freedPagesKept: freelist > 0 }).toEqual({ autoVacuum: 0, freedPagesKept: true });
+    const bytes = readFileSync(file).toString('latin1') + (existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`).toString('latin1') : '');
+    for (const marker of ['MARKER_LONG_TEXT', 'MARKER_LONG_SUMMARY', 's'.repeat(64), 'BobDisplayName', '333333333333333333']) {
+      expect({ marker, inFile: bytes.includes(marker) }).toEqual({ marker, inFile: false });
+    }
+  });
+
   test('F-018: chmodDbFiles hardens db, wal, and shm files to 0o600 on POSIX and ignores ENOENT', () => {
     const calls: { path: string; mode: number }[] = [];
     chmodDbFiles('/tmp/test.sqlite', {
@@ -500,6 +563,100 @@ describe('orchestrator db: since queries', () => {
     if (process.platform !== 'win32') {
       expect(statSync(file).mode & 0o777).toBe(0o600);
     }
+    d.close();
+  });
+});
+
+describe('orchestrator db: data of a guild that is no longer configured', () => {
+  const DAY = 24 * 3_600_000;
+  const rowsOf = (d: ReturnType<typeof openDb>, guild: string) => {
+    const count = (sql: string) => (d.raw.query(sql).get(guild) as { n: number }).n;
+    return {
+      instructions: count('SELECT COUNT(*) AS n FROM instructions WHERE guild = ?'),
+      queueVotes: count('SELECT COUNT(*) AS n FROM queue_votes WHERE instruction_id IN (SELECT id FROM instructions WHERE guild = ?)'),
+      timers: count('SELECT COUNT(*) AS n FROM timers WHERE guild = ?'),
+      guildState: count('SELECT COUNT(*) AS n FROM guild_state WHERE guild = ?'),
+      seen: count('SELECT COUNT(*) AS n FROM seen WHERE guild = ?'),
+      scriptStats: count('SELECT COUNT(*) AS n FROM script_stats WHERE guild = ?'),
+    };
+  };
+  const seedGuild = (d: ReturnType<typeof openDb>, guild: string) => {
+    const waiting = d.enqueueInstruction(guild, 'AliceDisplayName', 'MARKER_WAITING_TEXT please mine iron', 'instruction', { userId: '111111111111111111' });
+    d.setMessageId(waiting, '999999999999999999');
+    d.addQueueVote(waiting, '222222222222222222');
+    const review = d.enqueueInstruction(guild, 'review', 'tidy notes', 'review');
+    d.startInstruction(review);
+    d.finishInstruction(review, 'done', 'notes tidied', 0.01);
+    d.setGoal(guild, 'MARKER_GOAL get 99 mining for Alice');
+    d.setPaused(guild, true);
+    d.addTimer(guild, 10_000 * DAY, 'MARKER_TIMER check the furnace');
+    d.setSeen(guild, 'bank', { items: [1] });
+    d.recordScriptRun(guild, 'mine-and-bank', { ok: true, durationMs: 1_000 });
+    return waiting;
+  };
+
+  test('a guild left out of the configuration has its queue stopped at once and all its rows deleted after the retention period', () => {
+    let t = 1_000 * DAY;
+    const d = openDb(tmpFile(), () => t);
+    const orphanWaiting = seedGuild(d, 'oldguild');
+    const keptWaiting = seedGuild(d, 'g1');
+    const detachedWaiting = seedGuild(d, 'g2');
+    const configured = ['g1', 'g2'];
+
+    d.pruneOrphanGuilds(configured, t - 90 * DAY);
+    expect(d.getInstruction(orphanWaiting)?.status).toBe('stopped');
+    expect(d.getInstruction(orphanWaiting)?.endedAt).toBe(t);
+    expect(d.listQueue('oldguild')).toEqual([]);
+
+    // A day short of the retention period nothing more is deleted.
+    t += 89 * DAY;
+    d.pruneOrphanGuilds(configured, t - 90 * DAY);
+    d.pruneOldInstructions(t - 90 * DAY);
+    expect(rowsOf(d, 'oldguild')).toEqual({ instructions: 2, queueVotes: 1, timers: 1, guildState: 1, seen: 1, scriptStats: 1 });
+
+    t += 2 * DAY;
+    d.pruneOrphanGuilds(configured, t - 90 * DAY);
+    d.pruneOldInstructions(t - 90 * DAY);
+    expect(rowsOf(d, 'oldguild')).toEqual({ instructions: 0, queueVotes: 0, timers: 0, guildState: 0, seen: 0, scriptStats: 0 });
+
+    // The configured guilds, a detached one included, keep their waiting rows and the rest.
+    for (const [guild, id] of [['g1', keptWaiting], ['g2', detachedWaiting]] as const) {
+      expect(d.getInstruction(id)?.status).toBe('waiting');
+      expect(d.getQueueVotes(id)).toEqual(['222222222222222222']);
+      expect(d.getGoal(guild)).toBe('MARKER_GOAL get 99 mining for Alice');
+      expect(d.isPaused(guild)).toBe(true);
+      expect(rowsOf(d, guild)).toEqual({ instructions: 2, queueVotes: 1, timers: 1, guildState: 1, seen: 1, scriptStats: 1 });
+    }
+    d.close();
+  });
+
+  test('a guild that is configured again within the retention period keeps its goal, pause, timers and script stats', () => {
+    let t = 1_000 * DAY;
+    const d = openDb(tmpFile(), () => t);
+    const waiting = seedGuild(d, 'g2');
+    seedGuild(d, 'g1');
+    d.pruneOrphanGuilds(['g1'], t - 90 * DAY);
+    t += 60 * DAY;
+    d.pruneOrphanGuilds(['g1', 'g2'], t - 90 * DAY);
+    t += 60 * DAY;
+    d.pruneOrphanGuilds(['g1', 'g2'], t - 90 * DAY);
+    expect(d.getGoal('g2')).toBe('MARKER_GOAL get 99 mining for Alice');
+    expect(d.isPaused('g2')).toBe(true);
+    expect(d.listTimers('g2')).toHaveLength(1);
+    expect(d.listScriptStats('g2')).toHaveLength(1);
+    expect(d.getSeen('g2', 'bank')).not.toBeNull();
+    // Its queue was stopped while it was left out.
+    expect(d.getInstruction(waiting)?.status).toBe('stopped');
+    d.close();
+  });
+
+  test('an empty configured set deletes nothing', () => {
+    const t = 1_000 * DAY;
+    const d = openDb(tmpFile(), () => t);
+    const waiting = seedGuild(d, 'g1');
+    d.pruneOrphanGuilds([], t + 1);
+    expect(d.getInstruction(waiting)?.status).toBe('waiting');
+    expect(rowsOf(d, 'g1')).toEqual({ instructions: 2, queueVotes: 1, timers: 1, guildState: 1, seen: 1, scriptStats: 1 });
     d.close();
   });
 });

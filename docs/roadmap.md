@@ -2,7 +2,7 @@
 
 The work has seven milestones. Each one builds on the one before. All seven are built. [design.md](design.md) describes the parts.
 
-"Live" means the part ran on the real server or in a real Discord server. "Not yet live" means the code and its tests are in this repository, but the part has not run on the server yet.
+"Live" means the part ran on the real server or in a real guild. "Not yet live" means the code and its tests are in this repository, but the part has not run on the server yet. A change made after the last deploy is not live until it runs there, even in a row whose part is live; [security.md](security.md) lists the paths that no live run has checked, and section 9 of [design.md](design.md) splits the systemd units the same way as this table.
 
 | Milestone | Delivers | Live | Not yet live |
 |---|---|---|---|

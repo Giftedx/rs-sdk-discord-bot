@@ -29,6 +29,9 @@ Group=rsgate
 SupplementaryGroups=rsgame
 RuntimeDirectory=rs-gamelink
 RuntimeDirectoryMode=0750
+# rs-gamelink@ instances keep their sockets and locks in the same directory, so a stop or a crash
+# of this unit must not remove it. A stale socket or lock of this unit is replaced at start.
+RuntimeDirectoryPreserve=yes
 UMask=0077
 WorkingDirectory=/opt/rs-discord-bot
 Environment=GAMELINK_SOCKET=/run/rs-gamelink/gamelink.sock
@@ -37,6 +40,10 @@ EnvironmentFile=/etc/rs-gamelink/account.env
 EnvironmentFile=-/etc/rs-gamelink/gamelink.env
 ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts
 Restart=on-failure
+# Exit 2 is a configuration error (for example a GUILDS_FILE whose guilds have their own
+# gamelinkSocket and so belong to rs-gamelink@ instances) or a lock held by another gamelink on
+# this socket. A restart would fail the same way, so the unit fails at once and alerts.
+RestartPreventExitStatus=2
 # More than 10 s, so that a new login does not follow the old session at once.
 RestartSec=30
 # Gamelink logs every account out of the game on SIGTERM; give it time.

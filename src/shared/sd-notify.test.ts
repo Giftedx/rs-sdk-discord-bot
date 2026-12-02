@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import type { Pointer } from 'bun:ffi';
+import { dlopen, FFIType, ptr, type Pointer } from 'bun:ffi';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AF_UNIX, encodeSockaddrUn, sdNotify, SOCK_CLOEXEC, SOCK_DGRAM, startWatchdog, SUN_PATH_MAX, type LibcNotifySymbols } from './sd-notify';
 
 describe('sd-notify', () => {
@@ -84,6 +88,44 @@ describe('sd-notify', () => {
     expect(closedFd).toBe(42);
     expect(capturedLen).toBe(Buffer.byteLength('READY=1', 'utf8'));
     expect(capturedAddrLen).toBe(2 + 1 + Buffer.byteLength('systemd.test.notify', 'utf8'));
+  });
+
+  // The real libc path behind Type=notify and WatchdogSec. The test binds its own
+  // local sockets and passes NOTIFY_SOCKET in env, so it never reaches systemd.
+  test.skipIf(process.platform !== 'linux')('sdNotify delivers READY=1 through the real libc FFI to a filesystem and an abstract notify socket', () => {
+    const MSG_DONTWAIT = 0x40;
+    const libc = dlopen('libc.so.6', {
+      socket: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      bind: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+      recv: { args: [FFIType.i32, FFIType.ptr, FFIType.u64, FFIType.i32], returns: FFIType.i64 },
+      close: { args: [FFIType.i32], returns: FFIType.i32 },
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'rs-sd-notify-'));
+    try {
+      for (const socketPath of [join(dir, 'notify.sock'), `@rs-sd-notify-test-${process.pid}-${randomUUID()}`]) {
+        const encoded = encodeSockaddrUn(socketPath);
+        expect(encoded).not.toBeNull();
+        const fd = libc.symbols.socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        expect(fd).toBeGreaterThanOrEqual(0);
+        try {
+          expect(libc.symbols.bind(fd, ptr(encoded!.addr), encoded!.addrlen)).toBe(0);
+          const fallbackCalls: string[] = [];
+          const sent = sdNotify('READY=1', {
+            env: { NOTIFY_SOCKET: socketPath },
+            fallbackSpawn: (_sock, state) => { fallbackCalls.push(state); return false; },
+          });
+          const buf = new Uint8Array(64);
+          const n = Number(libc.symbols.recv(fd, ptr(buf), buf.byteLength, MSG_DONTWAIT));
+          expect({ sent, fallbackCalls, received: n > 0 ? new TextDecoder().decode(buf.subarray(0, n)) : n })
+            .toEqual({ sent: true, fallbackCalls: [], received: 'READY=1' });
+        } finally {
+          libc.symbols.close(fd);
+        }
+      }
+    } finally {
+      libc.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('sdNotify handles invalid/unreachable sockets safely without throwing or spawning fallback', () => {

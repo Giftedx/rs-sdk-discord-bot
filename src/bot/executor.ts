@@ -1,6 +1,7 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
+import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import type { Store } from '../agent/store';
 import { isCardFrame } from '../cards/schema';
@@ -30,6 +31,20 @@ const HEADER_TEXT_MAX = 250;
 const MAX_RECEIPT_NEWLINES = 11;
 
 export const STOP_BTN_PREFIX = 'stop_current:';
+/** The most AI timers a guild may hold pending at once. */
+export const MAX_PENDING_TIMERS = 10;
+
+/**
+ * True when only a shutdown interrupted the instruction, so it runs again after the restart.
+ * An AbortController keeps its first reason: after a user Stop or the time cap, the later
+ * abort('shutdown') changes nothing, and the instruction stays stopped.
+ */
+const interruptedOnlyByShutdown = (cur: RunningInstruction): boolean =>
+  !cur.abort.signal.aborted || cur.abort.signal.reason === 'shutdown';
+
+/** The summary of an instruction that a user or the time cap stopped before its loop returned. */
+const stoppedSummary = (cur: RunningInstruction): string =>
+  cur.abort.signal.reason === 'time_cap' ? 'This instruction used its time limit. I stopped.' : 'Stopped by a user.';
 
 const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
   capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
@@ -112,8 +127,14 @@ export function wakeContextText(v: {
   ].join(' ');
 }
 
-export function createGuildExecutor(ctx: GuildContext) {
-  const { cfg, guildCfg, db, budget, runner, link, clean, log } = ctx;
+export interface GuildExecutorOptions {
+  /** The per-turn time limit of one model call (default TURN_TIMEOUT_MS); tests shorten it. */
+  turnTimeoutMs?: number;
+}
+
+export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOptions = {}) {
+  const { cfg, guildCfg, db, budget, runner, link, clean, cleanUntrusted, log } = ctx;
+  const turnTimeoutMs = opts.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   let inFlight: Promise<void> | null = null;
 
   function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
@@ -164,10 +185,11 @@ export function createGuildExecutor(ctx: GuildContext) {
       const reservation = budget.reserve?.(est);
       if (reservation === null) throw new Error('monthly spend cap reached');
       try {
-        return await ctx.anthropic.beta.messages.create(
+        // A call past the per-turn limit fails as TurnTimeoutError (retried as a timeout), not as the SDK's user abort.
+        return await withTurnTimeout(signal, turnTimeoutMs, s => ctx.anthropic.beta.messages.create(
           { ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } as typeof params,
-          { maxRetries: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]) },
-        );
+          { maxRetries: 0, signal: s },
+        ));
       } finally {
         budget.release?.(reservation);
       }
@@ -233,7 +255,7 @@ export function createGuildExecutor(ctx: GuildContext) {
     canEscalate: () => !budget.status().routineOnly,
     consumeAlerts: () => ctx.pendingAlerts.splice(0),
     setTimer: (minutes, note) => {
-      if (db.listTimers(guildCfg.name).length >= 10) throw new Error('at most 10 pending timers per guild');
+      if (db.listTimers(guildCfg.name).length >= MAX_PENDING_TIMERS) throw new Error(`at most ${MAX_PENDING_TIMERS} pending timers per guild`);
       db.addTimer(guildCfg.name, Date.now() + minutes * 60_000, note);
       log(`timer set for ${minutes} min`);
     },
@@ -292,7 +314,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       const from = wake === 'instruction' ? `from ${row.user}` : `${wake} wake`;
       const safeRowText = capHeaderText(clean(row.text));
       const header = `**Working on** (${from}): ${safeRowText}`;
-      const body = () => clean(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
+      const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
       const stopComponents = [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
@@ -304,7 +326,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       const msg = await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
         .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       if (ctx.stopping || abort.signal.aborted) {
-        if (abort.signal.reason === 'shutdown' || ctx.stopping) {
+        if (interruptedOnlyByShutdown(cur)) {
           if (!cur.requeuedByShutdown) {
             cur.requeuedByShutdown = true;
             try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
@@ -313,7 +335,7 @@ export function createGuildExecutor(ctx: GuildContext) {
           db.finishInstruction(row.id, 'stopped', 'Stopped before start.', 0);
           if (msg) {
             await msg.edit({
-              content: clean(`**Stopped** (${from}): ${safeRowText}\nStopped before start.`),
+              content: cleanUntrusted(`**Stopped** (${from}): ${safeRowText}\nStopped before start.`),
               components: [],
               allowedMentions: { parse: [] },
             }).catch(() => {});
@@ -355,7 +377,7 @@ export function createGuildExecutor(ctx: GuildContext) {
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
       if (cur.requeuedByShutdown) return;
-      if (result.stopReason === 'aborted' && (ctx.stopping || abort.signal.reason === 'shutdown')) {
+      if (result.stopReason === 'aborted' && interruptedOnlyByShutdown(cur)) {
         cur.requeuedByShutdown = true;
         try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
         log(`instruction ${row.id} runs again after the restart`);
@@ -429,14 +451,14 @@ export function createGuildExecutor(ctx: GuildContext) {
 
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
-      const cleanedSummary = clean(result.summary);
+      const cleanedSummary = cleanUntrusted(result.summary);
       const newlineCount = (cleanedSummary.match(/\n/g) ?? []).length;
       const fullOnCard = receiptPng !== null && ended === 'done' && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
       const head = `**${ended === 'done' ? 'Done' : ended === 'stopped' ? 'Stopped' : 'Failed'}** (${from}): ${safeRowText}`;
       const text = fullOnCard
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`;
-      const done = { content: clean(text), components: [], files, allowedMentions: { parse: [] as [] } };
+      const done = { content: cleanUntrusted(text), components: [], files, allowedMentions: { parse: [] as [] } };
       await pendingEdit;
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
@@ -465,11 +487,15 @@ export function createGuildExecutor(ctx: GuildContext) {
     const ended = await Promise.race([running.then(() => true), new Promise<false>(r => { t = setTimeout(() => r(false), ctx.stopWaitMs ?? STOP_WAIT_MS); })]);
     clearTimeout(t);
     if (!ended) {
-      if (ctx.current?.agent) {
+      const cur = ctx.current;
+      if (cur?.agent && !interruptedOnlyByShutdown(cur)) {
+        log('the stopped instruction did not end in time; it stays stopped');
+        try { db.finishInstruction(cur.row.id, 'stopped', stoppedSummary(cur), 0); } catch { /* db is gone */ }
+      } else if (cur?.agent) {
         log('the instruction did not end in time; it runs again after the restart');
-        if (!ctx.current.requeuedByShutdown) {
-          ctx.current.requeuedByShutdown = true;
-          try { db.requeueAfterShutdown(ctx.current.row.id); } catch { /* recovery requeues it */ }
+        if (!cur.requeuedByShutdown) {
+          cur.requeuedByShutdown = true;
+          try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
         }
       } else {
         log('the instruction wrap-up did not end in time; its result was already saved');

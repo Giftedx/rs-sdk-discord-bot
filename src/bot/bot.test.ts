@@ -188,12 +188,17 @@ describe('GUILDS_FILE', () => {
     ];
     expect(() => load(uniformOverride, withBoxd)).toThrow(/BOXD_SOCKET/);
 
-    // Same boxUser across all guilds (inherited from BOX_USER or uniform without global BOX_USER) succeeds.
+    // The same boxUser across all guilds, inherited from BOX_USER, succeeds.
     const sameInherited = [entries[0], { ...entries[1], boxUser: undefined }];
     expect(load(sameInherited, withBoxd).guilds.map(g => g.boxUser)).toEqual(['rsbox', 'rsbox']);
 
+    // D-320: a uniform per-guild boxUser with BOX_USER unset is refused too: rs-boxd runs every job as the
+    // BOX_USER of rs-boxd.service, so the per-guild value would be ignored silently (running-the-bot.md: every
+    // guild's boxUser must be unset or equal to BOX_USER, or the bot refuses to start).
     const { BOX_USER: _, ...noGlobalBox } = withBoxd;
-    expect(load(uniformOverride, noGlobalBox).guilds.map(g => g.boxUser)).toEqual(['rsbox2', 'rsbox2']);
+    expect(() => load(uniformOverride, noGlobalBox)).toThrow(/BOXD_SOCKET/);
+    // The error says what to change, not only that the values clash.
+    expect(() => load(uniformOverride, noGlobalBox)).toThrow('set BOX_USER to it and leave each guild boxUser unset or equal to it');
   });
 });
 

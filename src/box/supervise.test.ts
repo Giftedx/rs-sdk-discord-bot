@@ -61,6 +61,35 @@ describe('superviseChild', () => {
     expect(res.stderrDropped).toBe(0);
   });
 
+  test('keeps only the 64k tail when a job output pipe errors after more than the window', async () => {
+    // Two chunks stay under the in-loop trim threshold (2x the window), then the pipe errors.
+    const chunks = [`${'a'.repeat(40_000)}`, `${'b'.repeat(39_992)}TAIL_OUT`];
+    let pulls = 0;
+    const erroringStream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const chunk = chunks[pulls++];
+        if (chunk !== undefined) c.enqueue(encoder.encode(chunk));
+        else c.error(new Error('pipe broke'));
+      },
+    });
+    const child: SupervisedChild = {
+      pid: 110,
+      exitCode: 0,
+      exited: Promise.resolve(0),
+      stdout: erroringStream,
+      stderr: streamOf(''),
+      kill: () => {},
+    };
+
+    const res = await superviseChild({ child, timeoutMs: 5_000 });
+
+    const total = chunks.join('').length;
+    expect(total).toBeGreaterThan(64_000);
+    expect(res.stdout.length).toBe(64_000);
+    expect(res.stdout.endsWith('TAIL_OUT')).toBe(true);
+    expect(res.stdoutDropped).toBe(total - 64_000);
+  });
+
   test('fires deadlineTimer, sends TERM then escalates to KILL after killGraceMs', async () => {
     const events: string[] = [];
     let resolveExit!: (code: number) => void;

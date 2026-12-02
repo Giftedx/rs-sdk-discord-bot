@@ -4,9 +4,9 @@ import { createRateLimit } from '../shared/concurrency';
 import { errText } from '../shared/runtime';
 import type { Logger } from './types';
 
-/** The thumbs-up emoji with or without a skin tone. */
+/** The thumbs-up emoji with or without a skin tone, and with or without a trailing U+FE0F (variation selector-16). */
 export function isThumbsUp(emoji: string | null | undefined): boolean {
-  return typeof emoji === 'string' && /^\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?️?$/u.test(emoji);
+  return typeof emoji === 'string' && /^\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?$/u.test(emoji);
 }
 
 /** The waiting ids in order, with `id` one place earlier. Unchanged when `id` is first, absent, or blocked by an immovable item. */
