@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { Subprocess } from 'bun';
-import { chmodSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, linkSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -158,16 +158,17 @@ test.skipIf(process.platform !== 'linux')('browserCompanions and readTreesPss le
   const dir = mkdtempSync(join(tmpdir(), 'rs-companions-'));
   const procs: Subprocess[] = [];
   try {
-    const sleepBin = Bun.which('sleep');
-    if (!sleepBin) throw new Error('sleep not found on PATH');
+    // The stand-ins are the Bun binary that runs this test, under the browser's file names: it is
+    // always there and, unlike a multicall coreutils (uutils on Ubuntu 26.04, busybox), does not
+    // pick its behaviour from its file name. /proc/<pid>/exe, which findCompanions reads, names the
+    // link that was executed. A hard link costs nothing; a copy is the fallback across file systems.
+    const bunBin = process.execPath;
     for (const name of ['chrome', 'chrome_crashpad_handler']) {
-      copyFileSync(sleepBin, join(dir, name));
-      chmodSync(join(dir, name), 0o755);
+      const target = join(dir, name);
+      try { linkSync(bunBin, target); } catch { copyFileSync(bunBin, target); chmodSync(target, 0o755); }
     }
-    // argv[0] stays 'sleep': a multicall coreutils (uutils on Ubuntu 26.04, busybox) picks the
-    // utility by argv[0], while /proc/<pid>/exe, which findCompanions reads, is still the copy.
     const start = (name: string) => {
-      const p = Bun.spawn([join(dir, name), '30'], { argv0: 'sleep', stdout: 'ignore', stderr: 'ignore' });
+      const p = Bun.spawn([join(dir, name), '-e', 'setTimeout(() => {}, 30_000)'], { stdout: 'ignore', stderr: 'ignore' });
       procs.push(p);
       return p;
     };
