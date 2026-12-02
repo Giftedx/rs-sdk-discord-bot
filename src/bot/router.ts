@@ -653,7 +653,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await reply('Sorry, I cannot understand messages right now. Try again in a minute.');
+        await refuse('Sorry, I cannot understand messages right now. Try again in a minute.');
         return;
       }
       addr.kind = 'stop';
@@ -664,13 +664,13 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (addr.kind === 'question') {
-      await handleQuestion(message, text, author, history, direct, addr.card, reply);
+      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
       return;
     }
 
     // C13: Re-check budget cap after small-model classification before enqueuing.
     if (budget.overCap()) {
-      await reply('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      await refuse('My monthly spend cap is reached, so I cannot take new requests until it resets.');
       return;
     }
 
@@ -708,13 +708,14 @@ export function createGuildRouter(ctx: GuildContext) {
     direct: boolean,
     cardHint: InfoKind | null | undefined,
     reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean) => Promise<unknown>,
+    refuse: (content: string) => Promise<void>,
   ): Promise<void> {
     if (!questionLimit(message.author.id)) {
-      if (direct) await reply('Wait a few seconds before asking another question.');
+      if (direct) await refuse('Wait a few seconds before asking another question.');
       return;
     }
     if (budget.overCap()) {
-      if (direct) await reply('My monthly spend cap is reached, so I cannot answer right now.');
+      if (direct) await refuse('My monthly spend cap is reached, so I cannot answer right now.');
       return;
     }
     if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});

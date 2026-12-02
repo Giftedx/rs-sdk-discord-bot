@@ -185,6 +185,10 @@ const MIGRATIONS: string[] = [
   // Partial index for lastVisibleEvent (skipping item_gain/wake_skipped scans) and per-guild timer index.
   `CREATE INDEX IF NOT EXISTS events_visible_guild_id ON events (guild, id DESC) WHERE type NOT IN ('item_gain', 'wake_skipped');
    CREATE INDEX IF NOT EXISTS timers_guild_due ON timers (guild, due, id);`,
+  // Since when a guild that has rows here is missing from the configuration (removed from GUILDS_FILE
+  // or renamed); null while it is configured. pruneOrphanGuilds() deletes its rows once that is
+  // longer ago than the instruction retention.
+  `ALTER TABLE guild_state ADD COLUMN unconfigured_since INTEGER;`,
 ];
 
 const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 ELSE 1 END";
@@ -244,6 +248,10 @@ export function openDb(path: string, now: () => number = Date.now) {
     try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
   }
   db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
+  // A DELETE overwrites the freed cell bytes on pages that stay in use, so the Discord text, display
+  // names and summaries that pruning removes are not left in the file (or in its backups). FAST
+  // costs no extra I/O. The setting is per connection, so every open sets it.
+  db.exec('PRAGMA secure_delete = FAST;');
   migrate(db);
   chmodDbFiles(path);
 
@@ -508,6 +516,41 @@ export function openDb(path: string, now: () => number = Date.now) {
         `).run(before).changes;
         db.query('DELETE FROM queue_votes WHERE instruction_id NOT IN (SELECT id FROM instructions)').run();
         return deleted;
+      })();
+    },
+    /**
+     * Rows of guilds that are not in `configured` (removed from GUILDS_FILE, or renamed: the guild
+     * key is its name). Their waiting and running instructions stop now, so they never run and the
+     * instruction retention covers them. A guild missing since before `before` loses every row it
+     * has here: instructions (the newest review too), queue votes, timers, goal and pause, seen
+     * values and script stats. A guild configured again before that keeps them, except its stopped
+     * queue. Configured guilds are never touched, detached ones included. Returns the count of
+     * stopped instructions and the purged guild names.
+     */
+    pruneOrphanGuilds(configured: readonly string[], before: number): { stopped: number; purged: string[] } {
+      // An empty set would make every guild an orphan: never act on it.
+      if (configured.length === 0) return { stopped: 0, purged: [] };
+      const inSet = configured.map(() => '?').join(', ');
+      return db.transaction(() => {
+        const t = now();
+        const orphans = (db.query(`
+          SELECT guild FROM instructions UNION SELECT guild FROM timers UNION SELECT guild FROM guild_state
+          UNION SELECT guild FROM seen UNION SELECT guild FROM script_stats
+        `).all() as { guild: string }[]).map(r => r.guild).filter(g => !configured.includes(g));
+        db.query(`UPDATE guild_state SET unconfigured_since = NULL WHERE unconfigured_since IS NOT NULL AND guild IN (${inSet})`).run(...configured);
+        const mark = db.query('INSERT INTO guild_state (guild, paused, unconfigured_since) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET unconfigured_since = COALESCE(guild_state.unconfigured_since, excluded.unconfigured_since)');
+        for (const g of orphans) mark.run(g, t);
+        const stopped = db.query(`UPDATE instructions SET status = 'stopped', ended_at = ?, summary = 'Stopped: this guild is no longer configured.' WHERE status IN ('waiting', 'running') AND guild NOT IN (${inSet})`)
+          .run(t, ...configured).changes;
+        const purged = (db.query(`SELECT guild FROM guild_state WHERE unconfigured_since < ? AND guild NOT IN (${inSet}) ORDER BY guild`).all(before, ...configured) as { guild: string }[]).map(r => r.guild);
+        for (const g of purged) {
+          for (const table of ['instructions', 'timers', 'seen', 'script_stats', 'guild_state']) {
+            db.query(`DELETE FROM ${table} WHERE guild = ?`).run(g);
+          }
+          pausedCache.delete(g);
+        }
+        if (purged.length > 0) db.query('DELETE FROM queue_votes WHERE instruction_id NOT IN (SELECT id FROM instructions)').run();
+        return { stopped, purged };
       })();
     },
     pruneOldSpend(before: number): number {

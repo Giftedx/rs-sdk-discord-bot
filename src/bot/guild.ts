@@ -64,6 +64,15 @@ const SHUTDOWN_WAIT_IDLE_CAP_MS = 3_000;
 const SHUTDOWN_DRAIN_CAP_MS = 2_500;
 const ATTACH_RETRY_MS = [4_000, 8_000, 16_000, 32_000];
 
+// Discord API errors that no retry fixes: Unknown Channel, Missing Access, Missing Permissions.
+const PERMANENT_DISCORD_CODES = new Set([10003, 50001, 50013]);
+
+/** True for a Discord API error that stays until someone changes the channel or the bot's access. */
+export function isPermanentDiscordError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'number' && PERMANENT_DISCORD_CODES.has(code);
+}
+
 export type Guild = Awaited<ReturnType<typeof startGuild>>;
 
 export async function startGuild(sh: Shared, g: GuildConfig) {
@@ -321,19 +330,27 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     tabReason: () => link.tabReason(),
     proxyStatus: () => link.proxyStatus(),
 
-    async attach(discord: Client, onFatal: (why: string) => void): Promise<void> {
+    // onFatal gets the fetch error too, so that the bot can tell a permanent refusal from a
+    // transient failure. Keep the `why` texts: src/bot/main.ts matches them.
+    async attach(discord: Client, onFatal: (why: string, err?: unknown) => void): Promise<void> {
       if (ctx.stopping) return;
       let ch: Awaited<ReturnType<Client['channels']['fetch']>>;
       try {
-        ch = await retryBackoff(() => discord.channels.fetch(g.channelId), {
+        // A permanent refusal ends the retries at once: it comes back the same on every try.
+        const fetched = await retryBackoff(() => discord.channels.fetch(g.channelId).then(
+          channel => ({ channel }),
+          err => { if (isPermanentDiscordError(err)) return { refused: err }; throw err; },
+        ), {
           delaysMs: ATTACH_RETRY_MS,
           signal: attachAbort.signal,
           onRetry: (err, n) => log(`channel fetch failed (try ${n} of ${ATTACH_RETRY_MS.length + 1}): ${errText(err)}`),
         });
+        if ('refused' in fetched) throw fetched.refused;
+        ch = fetched.channel;
       } catch (err) {
         if (ctx.stopping) return;
         log(`ALERT the channel cannot be fetched: ${errText(err)}`);
-        onFatal('channel fetch failed');
+        onFatal('channel fetch failed', err);
         return;
       }
       if (ctx.stopping) return;

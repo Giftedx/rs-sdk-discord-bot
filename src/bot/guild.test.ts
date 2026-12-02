@@ -767,6 +767,26 @@ describe('Wave 2 bot behaviors in guild', () => {
     db.close();
   });
 
+  test('a channel that Discord reports as unknown or out of reach fails attach at once and hands the error to onFatal', async () => {
+    for (const code of [10003, 50001, 50013]) {
+      const fatal: { why: string; err: unknown }[] = [];
+      const { sh, gCfg, db, logs } = makeFixture();
+      const refusal = Object.assign(new Error(`Discord refused the channel (${code})`), { code });
+      let fetches = 0;
+      const refusingDiscord = { channels: { fetch: async () => { fetches++; throw refusal; } } } as unknown as Client;
+      const guild = await startGuild(sh, gCfg);
+      const started = Date.now();
+      await guild.attach(refusingDiscord, (why, err) => fatal.push({ why, err }));
+      expect(fatal).toEqual([{ why: 'channel fetch failed', err: refusal }]);
+      // No retry: the 4 s first backoff never ran.
+      expect(fetches).toBe(1);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(logs.some(l => l.includes('ALERT the channel cannot be fetched'))).toBe(true);
+      await guild.stop();
+      db.close();
+    }
+  });
+
   test('I15: stop() requeues active agent instruction when STOP_WAIT_MS times out', async () => {
     let agentEntered!: () => void;
     const entered = new Promise<void>(r => { agentEntered = r; });
@@ -3562,6 +3582,50 @@ describe('refusal and limit replies', () => {
     for (let i = 0; i < 20; i++) await guild.onMessage(outsiderSays('u1', `m-over-${i}`, replies), `chop trees ${i}`, true, async () => [], 'bot');
     expect(smallCalls).toBe(10);
     expect(replies).toEqual(['Too many requests right now; wait a moment before sending another.']);
+    await guild.stop();
+    db.close();
+  });
+});
+
+describe('refusal replies after the message sort', () => {
+  test('a failed sort, the question cooldown and the cap reached after the sort each reply once per user, not once per message', async () => {
+    let db!: ReturnType<typeof openDb>;
+    let guildName = '';
+    const reply = (text: string) => ({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' });
+    const fx = makeFixture({
+      anthropicCreate: async params => {
+        if (!String(params.system ?? '').includes('You sort messages')) return reply('A lobster heals 12 hitpoints.');
+        const said = JSON.stringify(params.messages);
+        if (said.includes('garble')) throw new Error('model down');
+        if (said.includes('lobster')) return reply('{"to_bot":true,"kind":"question","card":null}');
+        // Sorting this request crosses the monthly cap.
+        db.recordSpend({ guild: guildName, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 100, time: Date.now() });
+        return reply('{"to_bot":true,"kind":"instruction"}');
+      },
+    });
+    db = fx.db;
+    guildName = fx.gCfg.name;
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const says = (uid: string, id: string, replies: string[]) => ({
+      id, channel: {}, author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    }) as unknown as Message;
+
+    const sortFailed: string[] = [];
+    for (let i = 0; i < 5; i++) await guild.onMessage(says('u1', `m-garble-${i}`, sortFailed), `garble ${i}`, true, async () => [], 'bot');
+    expect(sortFailed).toEqual(['Sorry, I cannot understand messages right now. Try again in a minute.']);
+
+    const questions: string[] = [];
+    for (let i = 0; i < 5; i++) await guild.onMessage(says('u2', `m-lobster-${i}`, questions), `how much does a lobster heal ${i}?`, true, async () => [], 'bot');
+    expect(questions).toEqual(['A lobster heals 12 hitpoints.', 'Wait a few seconds before asking another question.']);
+
+    const capped: string[] = [];
+    for (let i = 0; i < 3; i++) await guild.onMessage(says('u3', `m-mine-${i}`, capped), `mine iron ${i}`, true, async () => [], 'bot');
+    expect(capped).toEqual(['My monthly spend cap is reached, so I cannot take new requests until it resets.']);
+    expect(db.countWaiting(guildName)).toBe(0);
     await guild.stop();
     db.close();
   });

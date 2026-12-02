@@ -582,7 +582,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
   });
 
   describe('a guild whose channel stays unreachable at attach', () => {
-    const twoGuilds = (attachFor: (name: string, onFatal: (why: string) => void) => Promise<void>) => {
+    const twoGuilds = (attachFor: (name: string, onFatal: (why: string, err?: unknown) => void) => Promise<void>, over: Partial<BotMainDeps> = {}) => {
       const baseDeps = makeDeps().deps;
       const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
       const gBase = cfgBase.guilds[0]!;
@@ -632,6 +632,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           ctx.clients.push(c);
           return c as unknown as Client;
         },
+        ...over,
       });
       const alerts: string[] = [];
       const mention = (channelId: string, id: string, content: string) => ({
@@ -684,6 +685,21 @@ describe('runBot lifecycle, routing, and resilience', () => {
       await handle.shutdown(0);
     });
 
+    test('in a multi-guild bot, a channel fetch that Discord answers with Unknown Channel detaches that guild', async () => {
+      const t = twoGuilds(async (name, onFatal) => {
+        if (name === 'g2') onFatal('channel fetch failed', Object.assign(new Error('Unknown Channel'), { code: 10003 }));
+      });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.ctx.exits).toEqual([]);
+      expect(t.ctx.notifications).toEqual(['READY=1']);
+      expect(handle.guilds.map(g => g.name)).toEqual(['g1']);
+      expect(t.stopped).toEqual(['g2']);
+      expect(t.alerts.some(m => m.includes('[g2] channel fetch failed') && m.includes('detached'))).toBe(true);
+      await handle.shutdown(0);
+      expect(t.ctx.exits).toEqual([0]);
+    });
+
     test('in a multi-guild bot, a transient channel fetch failure still exits so that systemd restarts the bot', async () => {
       const t = twoGuilds(async (name, onFatal) => { if (name === 'g2') onFatal('channel fetch failed'); });
       await runBot(t.ctx.deps);
@@ -691,6 +707,117 @@ describe('runBot lifecycle, routing, and resilience', () => {
       expect(t.ctx.exits).toEqual([1]);
       expect(t.ctx.notifications).toEqual([]);
       expect(t.ctx.logs.some(l => l.includes('[g2] channel fetch failed: exit so that systemd restarts the bot'))).toBe(true);
+    });
+
+    test('the hourly prune stops the queue of a guild left out of GUILDS_FILE and deletes its rows after 90 days; a detached guild keeps its data', async () => {
+      const DAY = 24 * 3_600_000;
+      let nowMs = 1_000 * DAY;
+      let db!: ReturnType<typeof openDb>;
+      const ids: Record<string, number> = {};
+      const t = twoGuilds(async (name, onFatal) => { if (name === 'g2') onFatal('channel is not a text channel'); }, {
+        now: () => nowMs,
+        openDb: p => {
+          db = openDb(p, () => nowMs);
+          for (const guild of ['oldguild', 'g1', 'g2']) {
+            ids[guild] = db.enqueueInstruction(guild, 'AliceDisplayName', 'MARKER_WAITING_TEXT please mine iron', 'instruction', { userId: '111111111111111111' });
+            db.addQueueVote(ids[guild]!, '222222222222222222');
+            db.setGoal(guild, 'MARKER_GOAL get 99 mining for Alice');
+            db.addTimer(guild, 2_000 * DAY, 'MARKER_TIMER check the furnace');
+          }
+          return db;
+        },
+      });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(handle.guilds.map(g => g.name)).toEqual(['g1']);
+      const rows = (guild: string) => ({
+        instructions: (db.raw.query('SELECT COUNT(*) AS n FROM instructions WHERE guild = ?').get(guild) as { n: number }).n,
+        votes: (db.raw.query('SELECT COUNT(*) AS n FROM queue_votes WHERE instruction_id = ?').get(ids[guild]!) as { n: number }).n,
+        timers: db.listTimers(guild).length,
+        goal: db.getGoal(guild),
+      });
+
+      handle.tick();
+      expect(db.getInstruction(ids.oldguild!)?.status).toBe('stopped');
+      expect(t.ctx.logs.some(l => l.includes('stopped 1 instruction(s) of guilds that are no longer configured'))).toBe(true);
+      expect(db.getInstruction(ids.g1!)?.status).toBe('waiting');
+      expect(db.getInstruction(ids.g2!)?.status).toBe('waiting');
+
+      nowMs += 91 * DAY;
+      handle.tick();
+      expect(rows('oldguild')).toEqual({ instructions: 0, votes: 0, timers: 0, goal: null });
+      expect(t.ctx.logs.some(l => l.includes('deleted the data of guilds that are no longer configured: oldguild'))).toBe(true);
+      for (const guild of ['g1', 'g2']) {
+        expect(db.getInstruction(ids[guild]!)?.status).toBe('waiting');
+        expect(rows(guild)).toEqual({ instructions: 1, votes: 1, timers: 1, goal: 'MARKER_GOAL get 99 mining for Alice' });
+      }
+      await handle.shutdown(0);
+    });
+
+    test('in split mode, the /health counters of a detached guild raise no operator alert; the bot logs once that it is detached', async () => {
+      let nowMs = 5_000_000;
+      const base = makeDeps().deps;
+      const cfgBase = base.loadConfig!(base.env!, base.root!);
+      const gBase = cfgBase.guilds[0]!;
+      const glGuild = (name: string) => ({
+        name, account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+        tabStatus: () => 'in_game' as const, tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct' as const, lastError: null, reconnects: 0 }),
+        latestFrame: () => null, frame: async () => null, portrait: async () => null,
+        framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+        setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+        drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+      });
+      let g2Counters = { cardErrors: 0, proxyAuthFailures: 0, proxyConnectionsRefused: 0 };
+      let g1Counters = { cardErrors: 0, proxyAuthFailures: 0, proxyConnectionsRefused: 0 };
+      const t = twoGuilds(async (name, onFatal) => { if (name === 'g2') onFatal('channel is not a text channel'); }, {
+        now: () => nowMs,
+        healthPollMs: 1_000,
+        openDb: () => openDb(':memory:'),
+        loadConfig: () => ({
+          ...cfgBase,
+          alertChannelId: '999999999999999999',
+          gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+          guilds: [
+            { ...gBase, name: 'g1', channelId: '111111111111111111', dataDir: join(cfgBase.dataDir, 'g1') },
+            { ...gBase, name: 'g2', channelId: '222222222222222222', dataDir: join(cfgBase.dataDir, 'g2') },
+          ],
+        }),
+        readTokenFile: () => 'x'.repeat(32),
+        connectGameLink: async () => ({
+          guilds: new Map([['g1', glGuild('g1')], ['g2', glGuild('g2')]]),
+          health: async (): Promise<GamelinkHealthSnapshot> => ({
+            authFailures: 0,
+            browser: { connected: true, pid: 100, processCount: 1, pssMb: 256 },
+            shm: null,
+            guilds: { g1: g1Counters, g2: g2Counters },
+          }),
+          close: async () => {},
+        }),
+      });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(handle.guilds.map(g => g.name)).toEqual(['g1']);
+      const alertsBefore = t.alerts.length;
+
+      g2Counters = { cardErrors: 3, proxyAuthFailures: 2, proxyConnectionsRefused: 4 };
+      handle.tick();
+      await new Promise(r => setTimeout(r, 20));
+      nowMs += 2_000;
+      g2Counters = { cardErrors: 5, proxyAuthFailures: 3, proxyConnectionsRefused: 6 };
+      handle.tick();
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.alerts.slice(alertsBefore).filter(m => m.includes('[g2]'))).toEqual([]);
+      expect(t.ctx.logs.filter(l => l.includes('ALERT [g2]') && !l.includes('detached and takes no requests'))).toEqual([]);
+      expect(t.ctx.logs.filter(l => l.includes('[g2] gamelink /health counters are ignored: this guild is detached'))).toHaveLength(1);
+
+      // A served guild still alerts.
+      nowMs += 2_000;
+      g1Counters = { cardErrors: 1, proxyAuthFailures: 0, proxyConnectionsRefused: 0 };
+      handle.tick();
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.alerts.filter(m => m.includes('[g1] Card rendering errors increased (0 -> 1)'))).toHaveLength(1);
+      await handle.shutdown(0);
     });
 
     test('when every guild of a multi-guild bot is unreachable, the bot exits', async () => {
@@ -716,6 +843,46 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await runBot(ctx.deps);
     expect(ctx.exits).toEqual([1]);
     expect(ctx.notifications).toEqual([]);
+  });
+
+  test('the replies to an unreadable or empty mention are rate limited per user and per guild', async () => {
+    let nowMs = 7_000_000;
+    const ctx = makeDeps({ now: () => nowMs, openDb: () => openDb(':memory:') });
+    const handle = await runBot(ctx.deps);
+    const replies: { user: string; text: string }[] = [];
+    const mention = (id: string, user: string, content: string) => ({
+      id, channelId: '123456789012345678', content,
+      channel: { id: '123456789012345678', messages: { fetch: async () => new Map() } },
+      author: { id: user, username: user, bot: false },
+      member: { displayName: user, roles: ['role-ok'] },
+      attachments: new Map(),
+      guild: { members: { me: { roles: { botRole: null } } } },
+      mentions: { users: new Map([['bot-1', {}]]), roles: new Map(), repliedUser: null },
+      reference: null,
+      reply: async (p: { content: string }) => { replies.push({ user, text: p.content }); },
+    });
+    const client = ctx.clients[0]!;
+    // One member: an unreadable mention (no content without the Message Content intent) and a bare mention.
+    for (let i = 0; i < 4; i++) client.emit(Events.MessageCreate, mention(`a${i}`, 'u1', ''));
+    // The fake bot id is not a snowflake, so a bare mention reads as blank text.
+    for (let i = 0; i < 4; i++) client.emit(Events.MessageCreate, mention(`b${i}`, 'u1', '  '));
+    await new Promise(r => setTimeout(r, 20));
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.text).toStartWith('I cannot read that message.');
+
+    // Many members: at most 10 replies a minute in the guild.
+    for (let i = 0; i < 30; i++) client.emit(Events.MessageCreate, mention(`c${i}`, `u-${i}`, '  '));
+    await new Promise(r => setTimeout(r, 20));
+    expect(replies).toHaveLength(10);
+    expect(replies.slice(1).every(r => r.text === 'Give me an instruction.')).toBe(true);
+
+    // A minute later the member is answered again.
+    nowMs += 61_000;
+    client.emit(Events.MessageCreate, mention('d1', 'u1', '  '));
+    await new Promise(r => setTimeout(r, 20));
+    expect(replies.at(-1)).toEqual({ user: 'u1', text: 'Give me an instruction.' });
+    expect(replies).toHaveLength(11);
+    await handle.shutdown(0);
   });
 
   test('the addressee classifier is told the bot\'s server nickname, falling back to its username', async () => {
@@ -1171,6 +1338,61 @@ describe('runBot lifecycle, routing, and resilience', () => {
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
     expect(alertMessages).toHaveLength(2);
+    await handle.shutdown(0);
+  });
+
+  test('an alert still on its way when its condition clears starts no cooldown, so the next occurrence alerts at once', async () => {
+    let nowMs = 6_000_000;
+    let tab: 'in_game' | 'login_refused' = 'login_refused';
+    const posted: string[] = [];
+    let sendGate: Promise<void> | null = null;
+    const ctx = makeDeps({
+      now: () => nowMs,
+      openDb: () => openDb(':memory:'),
+      loadConfig: (e, r) => ({ ...makeDeps().deps.loadConfig!(e, r), alertChannelId: '999999999999999999' }),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => tab, tabReason: () => 'bad pass',
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? { send: async (p: { content: string }) => { await sendGate; posted.push(p.content); } }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+
+    // The game refuses the login; Discord is slow to take the alert.
+    let openGate!: () => void;
+    sendGate = new Promise<void>(r => { openGate = r; });
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(posted).toEqual([]);
+
+    // The login recovers while the post is still on its way, then Discord takes the post.
+    nowMs += 5_000;
+    tab = 'in_game';
+    handle.tick();
+    openGate();
+    await new Promise(r => setTimeout(r, 20));
+    expect(posted.filter(m => m.includes('[main] Game login refused'))).toHaveLength(1);
+
+    // The login is refused again well inside the 30 min cooldown: the late post set no cooldown.
+    nowMs += 5_000;
+    tab = 'login_refused';
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(posted.filter(m => m.includes('[main] Game login refused'))).toHaveLength(2);
     await handle.shutdown(0);
   });
 

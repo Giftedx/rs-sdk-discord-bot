@@ -27,7 +27,7 @@ import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notif
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
-import { startGuild, type Guild } from './guild';
+import { isPermanentDiscordError, startGuild, type Guild } from './guild';
 import { isCancelEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
@@ -218,15 +218,10 @@ function collectStraySplitPasswords(
   return { names: [...new Set(names)], values };
 }
 
-// Discord API errors that no retry fixes: Unknown Channel, Missing Access, Missing Permissions.
-const PERMANENT_DISCORD_CODES = new Set([10003, 50001, 50013]);
-
 /** True when a guild's channel cannot be used until someone changes the channel, the bot's access
  *  or GUILDS_FILE: a channel that is not a text channel, or a permanent Discord API error. */
 function isPermanentAttachFailure(why: string, err?: unknown): boolean {
-  if (why === 'channel is not a text channel') return true;
-  const code = (err as { code?: unknown } | null | undefined)?.code;
-  return typeof code === 'number' && PERMANENT_DISCORD_CODES.has(code);
+  return why === 'channel is not a text channel' || isPermanentDiscordError(err);
 }
 
 function initJobCgroup(
@@ -277,13 +272,18 @@ async function registerGuildSlashCommands(
   }
 }
 
-function pruneOldDbData(db: OrchestratorDb, now: number, log: (line: string) => void): void {
+// `configured` holds every guild of the configuration, detached ones included: only a guild that is
+// no longer configured (removed from GUILDS_FILE or renamed) loses its queue, and its rows after 90 days.
+function pruneOldDbData(db: OrchestratorDb, now: number, configured: readonly string[], log: (line: string) => void): void {
   try {
     const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
     if (n > 0) log(`pruned ${n} old snapshot(s)`);
     const e = db.pruneEvents(now - EVENT_KEEP_MS);
     if (e > 0) log(`pruned ${e} old event(s)`);
     const before90d = now - 90 * 24 * 3_600_000;
+    const orphans = db.pruneOrphanGuilds(configured, before90d);
+    if (orphans.stopped > 0) log(`stopped ${orphans.stopped} instruction(s) of guilds that are no longer configured`);
+    if (orphans.purged.length > 0) log(`deleted the data of guilds that are no longer configured: ${orphans.purged.join(', ')}`);
     const ins = db.pruneOldInstructions(before90d);
     if (ins > 0) log(`pruned ${ins} old instruction(s)`);
     const sp = db.pruneOldSpend(before90d);
@@ -395,10 +395,16 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const guildByName = new Map<string, Guild>();
   const byChannel = new Map<string, Guild>();
   const detachedStops: Promise<void>[] = [];
+  const detachedNames = new Set<string>();
   const gamelinkLinks: { socketPath: string; link: GameLink }[] = [];
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
+  // The replies to an unreadable or empty mention spend no model call: bound them like the router's
+  // refusals, one per user every 30 s and 10 a minute per guild. Past the bound the bot stays silent.
+  const refusalUserLimit = createRateLimit(1, 30_000, nowFn);
+  const refusalGuildLimit = createRateLimit(10, 60_000, nowFn);
+  const mayRefuse = (guildName: string, userId: string) => refusalUserLimit(`${guildName}:${userId}`) && refusalGuildLimit(guildName);
   const reactionLimiters = new Map<string, ReturnType<typeof createRateLimit>>();
   const reactionLimiterFor = (guildName: string) => {
     let limiter = reactionLimiters.get(guildName);
@@ -507,6 +513,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
   let lastHealthPollAt = 0;
   let healthPollInFlight = false;
+  const healthIgnoredGuilds = new Set<string>();
 
   type AlertAttempt = { result: Promise<boolean> };
   const alertInFlight = new Map<string, AlertAttempt>();
@@ -585,6 +592,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   // Stops a guild whose channel the bot cannot use and removes it from routing, ticks and slash
   // command registration. The other guilds keep serving; the operator gets an alert.
   const detachGuild = async (g: Guild, why: string): Promise<void> => {
+    detachedNames.add(g.name);
     const i = guilds.indexOf(g);
     if (i >= 0) guilds.splice(i, 1);
     guildByName.delete(g.name);
@@ -633,7 +641,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (!readAll && !direct) return;
 
       if (message.content === '' && message.attachments.size === 0) {
-        if (direct) {
+        if (direct && mayRefuse(g.name, message.author.id)) {
           await message.reply({
             content: `I cannot read that message. Mention me as a user: type @${client.user.username} and pick the entry with my picture, not the role.`,
             allowedMentions: { parse: [], repliedUser: false },
@@ -644,7 +652,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
       const stripped = stripMentions(message.content, [botId, botRoleId]);
       if (stripped === '') {
-        if (direct) {
+        if (direct && mayRefuse(g.name, message.author.id)) {
           await message.reply({ content: 'Give me an instruction.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
         }
         return;
@@ -1012,6 +1020,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         for (const [gName, gh] of Object.entries(h.guilds ?? {})) {
           const g = guildByName.get(gName);
+          // A guild that this bot does not serve, a detached one included, has no channel here: its
+          // counters raise no alert. The gamelink still keeps its account logged in to the game.
+          if (!g) {
+            if (!healthIgnoredGuilds.has(gName)) {
+              healthIgnoredGuilds.add(gName);
+              log(detachedNames.has(gName)
+                ? `[${gName}] gamelink /health counters are ignored: this guild is detached. Remove it from the GUILDS_FILE of the gamelink too, or its account stays logged in to the game.`
+                : `[${gName}] gamelink /health counters are ignored: this bot does not serve this guild`);
+            }
+            continue;
+          }
           const parts: string[] = [];
           if (h.browser?.connected === false) parts.push('browser down');
           if (typeof pss === 'number') parts.push(`PSS ${Math.round(pss)}MB`);
@@ -1033,7 +1052,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             const prevErrs = lastCardErrors.get(gName) ?? 0;
             if (gh.cardErrors > prevErrs) {
               noticeCounterRise(lastCardErrors, gName, gh.cardErrors,
-                sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g?.channelId));
+                sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g.channelId));
             } else {
               lastCardErrors.set(gName, gh.cardErrors);
             }
@@ -1042,7 +1061,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             const prevProxyAuth = lastProxyAuthFailures.get(gName) ?? 0;
             if (gh.proxyAuthFailures > prevProxyAuth) {
               noticeCounterRise(lastProxyAuthFailures, gName, gh.proxyAuthFailures,
-                sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g?.channelId));
+                sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g.channelId));
             } else {
               lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
             }
@@ -1050,7 +1069,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           const prevSlotEvents = lastProxySlotEvents.get(gName) ?? 0;
           if (slotEvents > prevSlotEvents) {
             noticeCounterRise(lastProxySlotEvents, gName, slotEvents,
-              sendNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g?.channelId));
+              sendNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g.channelId));
           } else {
             lastProxySlotEvents.set(gName, slotEvents);
           }
@@ -1101,7 +1120,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
     if (now - lastPrune > 3_600_000) {
       lastPrune = now;
-      pruneOldDbData(db, now, log);
+      pruneOldDbData(db, now, cfg.guilds.map(g => g.name), log);
     }
   };
 
