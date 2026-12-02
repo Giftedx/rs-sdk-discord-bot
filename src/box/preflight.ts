@@ -777,19 +777,23 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
 
 // Whether the character at `i` can end an identifier: an ASCII letter, digit, `_` or `$`, a non-ASCII character
 // other than white space (JavaScript has no non-ASCII operators or punctuation), or the `}` that closes a
-// `\u{...}` escape inside a name (`x\u{41}do` is `xAdo`). It reads back at most the length of such an escape.
+// `\u{...}` escape inside a name (`x\u{41}do` is `xAdo`; the escape may have any number of leading zeros, D-308).
+// It reads back over the hex digits of such an escape, a run that ends at this one `}`.
 function endsIdentifierAt(code: string, i: number): boolean {
   const c = code[i]!;
   if (/[A-Za-z0-9_$]/.test(c)) return true;
   if (c >= '\u0080') return !/\s/.test(c);
-  return c === '}' && /\\u\{[0-9A-Fa-f]{1,6}$/.test(code.slice(Math.max(0, i - 9), i));
+  if (c !== '}') return false;
+  let j = i - 1;
+  while (j >= 0 && /[0-9A-Fa-f]/.test(code[j]!)) j--;
+  return j < i - 1 && j >= 2 && code[j] === '{' && code[j - 1] === 'u' && code[j - 2] === '\\';
 }
 
 // The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only
 // over that white space and the word, and over the white space before the word and a short escape, never the rest
 // of the job (D-262): a regex over everything before `end` cost the number of loops times the job length. A `d`
 // right after a character that can end an identifier (see endsIdentifierAt) makes `do` part of a longer name
-// (`undo`, `_do`, `$do`, `\u00e9do`, `\u{41}do`; D-302). A `do` after a `.` (`x.do`, `x?.do`, `x . do`, `1.5.do`)
+// (`undo`, `_do`, `$do`, `\u00e9do`, `\u{41}do`; D-302), and so does a `#` (`this.#do`). A `do` after a `.` (`x.do`, `x?.do`, `x . do`, `1.5.do`)
 // is a property name, not the keyword (D-272). That includes the dot that ends a decimal literal, as in
 // `let n = 1.`, a newline, then `do { ... } while (true)`, where ASI ends the statement after `1.`: such a do-while
 // is refused (fail closed), since telling that dot from the one after `1e+5` or `x\u{41}1` needs a lexer (D-301).
@@ -798,7 +802,8 @@ function doKeywordEndingAt(code: string, end: number): number {
   let k = end - 1;
   while (k >= 0 && /\s/.test(code[k]!)) k--;
   if (k < 1 || code[k] !== 'o' || code[k - 1] !== 'd') return -1;
-  if (k >= 2 && endsIdentifierAt(code, k - 2)) return -1;
+  // A `#` right before `do` makes it a private name (`this.#do`, D-308).
+  if (k >= 2 && (endsIdentifierAt(code, k - 2) || code[k - 2] === '#')) return -1;
   let before = k - 2;
   while (before >= 0 && /\s/.test(code[before]!)) before--;
   if (before >= 0 && code[before] === '.') return -1;

@@ -158,6 +158,10 @@ test('D-300: the game URLs must be plain scheme://host text, and the error names
     'wss://game.example.org\\gateway', 'wss:\\\\game.example.org/gateway', 'wss:///game.example.org/gateway',
     'wss:/game.example.org/gateway', 'wss://game.example.org/gate way', ' wss://game.example.org/gateway',
     'wss://game.example.org/gateway\t', 'wss://game.example.org/gate\u0001way', 'wss://game.example.org/gate\u007fway',
+    // D-309: an upper-case scheme (the revision check reads only https:// and http://), and Unicode white space
+    // and controls (a no-break space, NEL, an ideographic space, a line separator).
+    'WSS://game.example.org/gateway', 'Wss://game.example.org/gateway', 'wss://game.example.org/gate\u00a0way',
+    'wss://game.example.org/gate\u0085way', 'wss://game.example.org/gate\u3000way', 'wss://game.example.org/gate\u2028way',
   ];
   for (const gw of bent) {
     let err: unknown;

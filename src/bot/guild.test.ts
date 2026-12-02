@@ -3493,6 +3493,35 @@ describe('operator control of AI timers', () => {
     await guild.stop();
     db.close();
   });
+
+  test('D-311: the Status reply gives an operator, and only an operator, a Cancel button for a waiting timer wake', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({ operatorRoleId: OPERATOR_ROLE });
+    db.setPaused(gCfg.name, true);
+    const timerId = db.addTimer(gCfg.name, Date.now() - 1, 'check the furnace');
+    const rowId = db.fireTimer(timerId, gCfg.name, 'timer', 'check the furnace')!;
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    type Reply = { content?: string; components?: { components: { data: { custom_id?: string } }[] }[] };
+    const status = async (roles: string[]) => {
+      const replies: Reply[] = [];
+      await guild.onButton({
+        customId: STATUS_ID, member: { roles }, user: { id: 'u-op' },
+        reply: async (p: Reply) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      return (replies[0]?.components ?? []).flatMap(r => r.components.map(c => c.data.custom_id));
+    };
+    expect(await status([])).not.toContain(`${CANCEL_BTN_PREFIX}${rowId}`);
+    expect(await status([OPERATOR_ROLE])).toContain(`${CANCEL_BTN_PREFIX}${rowId}`);
+
+    const clicks: Reply[] = [];
+    await guild.onButton({
+      customId: `${CANCEL_BTN_PREFIX}${rowId}`, member: { roles: [OPERATOR_ROLE] }, user: { id: 'u-op' },
+      reply: async (p: Reply) => { clicks.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(db.getInstruction(rowId)?.status).not.toBe('waiting');
+    await guild.stop();
+    db.close();
+  });
 });
 
 describe('a direct message the sort calls no request', () => {

@@ -133,9 +133,11 @@ export function checkDemo(game: Config, env: Record<string, string | undefined>)
 
 // The URL parser takes text that the shell scripts read differently (scripts/server-firewall.sh,
 // scripts/server-revision-check.sh): a backslash for a slash, any number of slashes after the scheme,
-// tabs and newlines anywhere, controls and spaces at the ends. Only plain scheme://host text is taken.
-const PLAIN_URL = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\\]/;
-const URL_BAD_CHAR = /[\\\u0000-\u0020\u007f]/;
+// tabs and newlines anywhere, controls and spaces at the ends. Only plain scheme://host text is taken,
+// with the scheme in lower case (the revision check reads only https:// and http://) and no backslash,
+// white space or control character anywhere (Unicode ones too: a no-break space, NEL, U+2028).
+const PLAIN_URL = /^[a-z][a-z0-9+.-]*:\/\/[^/\\]/;
+const URL_BAD_CHAR = /[\\\p{Cc}\p{White_Space}]/u;
 
 function parseUrl(name: string, raw: string): URL {
   if (!PLAIN_URL.test(raw) || URL_BAD_CHAR.test(raw)) {

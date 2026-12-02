@@ -439,10 +439,16 @@ describe('preflightJobCode & validateJobCode', () => {
     }
     // D-302: a non-ASCII letter or a \u{...} escape before `do` makes it the end of a name (\u00e9do, \u03b1do, \u{41}do),
     // not the keyword, so the block after it is a plain block and the while (true) after that has no exit.
-    for (const name of ['\u00e9do', '\u03b1do', '\\u{41}do', 'x\\u{41}do']) {
+    // D-308: an escape may have any number of leading zeros (`\u{0000041}`), and `#do` is a private name.
+    for (const name of ['\u00e9do', '\u03b1do', '\\u{41}do', 'x\\u{41}do', 'x\\u{0000041}do', '\\u{00000000041}do']) {
       const code = `let \u00e9do = 1, \u03b1do = 2, Ado = 3, xAdo = 4;\nfor (const t of ts) { ${name}\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
       expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
       expect({ name, errors: preflightJobCode(code).errors.length }).toEqual({ name, errors: 1 });
+    }
+    for (const recv of ['this.#do', 'o?.#do']) {
+      const code = `class C { #do = 1; m(ts: any[], o: C) { for (const t of ts) { ${recv}\n{ if (t) break; }\nwhile (true) { bot.chopTree(); } } } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ recv, errors: preflightJobCode(code).errors.length }).toEqual({ recv, errors: 1 });
     }
     // A `}` that closes a block, not an escape, still leaves `do` as the keyword.
     expect(validateJobCode('if (a) {}do { if (await bot.chopTree()) break; } while (true)').errors).toEqual([]);

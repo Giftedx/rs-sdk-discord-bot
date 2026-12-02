@@ -712,18 +712,24 @@ test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its 
     expect(failed.out).toContain('could not fetch https://game.example.org/bot/client.js');
     for (const hidden of ['u:pw9', 'abc123']) expect({ hidden, shown: failed.out.includes(hidden) }).toEqual({ hidden, shown: false });
 
-    // D-305: a fragment with no query, and a password that holds a raw /, ? or # (the shell cannot tell where
-    // such userinfo ends, so everything up to the last @ is hidden), on the page line and the client.js error.
-    for (const [page, hidden] of [
-      ['https://u:pw9@game.example.org/bot#frag9', ['pw9', 'frag9']],
-      ['https://user:se?cret@game.example.org/bot', ['user', 'se?cret', 'cret']],
-      ['https://user:se#cret@game.example.org/bot', ['user', 'se#cret', 'cret']],
-      ['https://user:p/w0rd@game.example.org/bot', ['user', 'p/w0rd', 'w0rd']],
+    // D-305, D-310: the authority is the text after :// up to the first /, ? or #, as the bot's URL parser and
+    // curl read it, and client.js comes from it. An @ after the authority may belong to a password that holds a
+    // raw /, ? or #, or to a path, query or fragment: the shell cannot tell, so the log shows no part of such a URL.
+    const hidden = 'https://(URL not shown)';
+    for (const [page, shown, secrets, client] of [
+      ['https://u:pw9@game.example.org/bot#frag9', 'https://game.example.org/bot', ['pw9', 'frag9'], 'https://u:pw9@game.example.org/bot/client.js?v=abc123'],
+      ['https://user:se?cret@game.example.org/bot', hidden, ['user', 'cret'], null],
+      ['https://user:se#cret@game.example.org/bot', hidden, ['user', 'cret'], null],
+      ['https://user:p/w0rd@game.example.org/bot', hidden, ['user', 'w0rd'], null],
+      ['https://game.example.org/bot?u=a@b&token=SECRET9', hidden, ['SECRET9', 'b&token'], 'https://game.example.org/bot/client.js?v=abc123'],
+      ['https://game.example.org/bot#a@SECRET9', hidden, ['SECRET9'], 'https://game.example.org/bot/client.js?v=abc123'],
+      ['https://game.example.org/@bot', hidden, ['@bot'], 'https://game.example.org/bot/client.js?v=abc123'],
     ] as const) {
       for (const extra of [{}, { CLIENT_FAIL: '1' }] as Record<string, string>[]) {
         const r = check({ RS_BOT_PAGE_URL: page, ...extra });
-        expect({ page, extra, shown: r.out.includes('https://game.example.org/bot') }).toEqual({ page, extra, shown: true });
-        for (const h of hidden) expect({ page, extra, h, leaked: r.out.includes(h) }).toEqual({ page, extra, h, leaked: false });
+        expect({ page, extra, shown: r.out.includes(shown) }).toEqual({ page, extra, shown: true });
+        for (const h of secrets) expect({ page, extra, h, leaked: r.out.includes(h) }).toEqual({ page, extra, h, leaked: false });
+        if (client) expect({ page, extra, client: r.fetched.split('\n')[1] }).toEqual({ page, extra, client: `url = "${client}"` });
       }
     }
   } finally {

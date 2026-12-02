@@ -111,13 +111,17 @@ case "$url" in
   *) die "the bot page URL must start with https:// or http://" ;;
 esac
 # What the log and errors show of a URL: its scheme, host and path, never userinfo, a query or a
-# fragment (the settings files also hold secrets). The fetches use the URL as it is. A password may hold
-# a raw /, ? or #, so everything up to the last @ is dropped before the cut at ? or #; a path or query
-# with an @ in it is cut short in the log, which shows less, never a secret.
+# fragment (the settings files also hold secrets). The fetches use the URL as it is. The authority is
+# the text after :// up to the first /, ? or #, as the bot's URL parser and curl read it. An @ after
+# the authority may belong to a password that holds a raw /, ? or # (or to a path, query or fragment):
+# the shell cannot tell, so no part of such a URL is shown.
 shown_url() {
-  local rest
+  local rest auth tail
   case "$1" in
-    *://*) rest="${1#*://}"; rest="${rest##*@}"; printf '%s://%s' "${1%%://*}" "${rest%%[?#]*}" ;;
+    *://*)
+      rest="${1#*://}"; auth="${rest%%[/?#]*}"; tail="${rest#"$auth"}"
+      if [[ "$tail" == *@* ]]; then printf '%s://(URL not shown)' "${1%%://*}"
+      else printf '%s://%s%s' "${1%%://*}" "${auth##*@}" "${tail%%[?#]*}"; fi ;;
     *) printf '%s' "${1%%[?#]*}" ;;
   esac
 }
@@ -149,18 +153,18 @@ fi
 sed -E 's/(client\.js\?v=)[0-9A-Za-z_-]+/\1CACHEBUST/g' "$page" >"$norm_page"
 client_path="$(grep -oE '(\./)?bot/client\.js\?v=[0-9A-Za-z_-]+' "$page" | head -n 1 || true)"
 if [ -n "$client_path" ]; then
-  # client.js comes from the host of the bot page, with any userinfo of the setting (up to its last @).
+  # client.js comes from the authority of the bot page (its userinfo included), as the bot reads it.
   scheme="${url%%://*}"
   hostpart="${url#*://}"
-  userinfo=""
-  if [[ "$hostpart" == *@* ]]; then userinfo="${hostpart%@*}@"; hostpart="${hostpart##*@}"; fi
-  hostpart="$userinfo${hostpart%%[/?#]*}"
+  hostpart="${hostpart%%[/?#]*}"
   client_rel="${client_path#./}"
   client_url="${scheme}://${hostpart}/${client_rel}"
+  # When the page URL is not shown, neither is the authority it gave to client.js.
+  if [ "$shown" = "${scheme}://(URL not shown)" ]; then client_shown="$shown"; else client_shown="$(shown_url "$client_url")"; fi
   if ! fetch_url "$client_url" "$client_js"; then
-    die "could not fetch $(shown_url "$client_url")"
+    die "could not fetch $client_shown"
   fi
-  [ -s "$client_js" ] || die "$(shown_url "$client_url") returned an empty file"
+  [ -s "$client_js" ] || die "$client_shown returned an empty file"
   hash="$(cat "$norm_page" "$client_js" | sha256sum | cut -d ' ' -f 1)"
 else
   hash="$(sha256sum "$norm_page" | cut -d ' ' -f 1)"
