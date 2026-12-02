@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { connect as netConnect } from 'node:net';
+import { connect as netConnect, createServer as netCreateServer, type AddressInfo, type Socket } from 'node:net';
 import { startFakeGateway, type FakeGateway } from '../testing/fake-gateway';
 import { createActionPolicy } from './policy';
 import { BOX_BUFFER_LIMIT_BYTES, MAX_BOX_CONNECTIONS, MAX_IN_FLIGHT, MAX_UNAUTHED_CONNECTIONS, PREEMPT_RELAY_TEXT, defaultReconnectDelayMs, directGatewayUrl, extractRawSdkState, rebuildAction, sendLimited, startProxy, type ProxyHandle, type ProxyTimers } from './proxy';
@@ -578,7 +578,35 @@ function fakeClock() {
     }
     t = end;
   };
-  return { timers, advance };
+  // now: the virtual time, for opts.now. dues: the due times of the pending timers.
+  return { timers, advance, now: () => t, dues: () => [...pending.values()].map(p => p.due) };
+}
+
+// A TCP relay in front of the fake gateway. blackhole() drops every byte, both ways, on the
+// sockets open at the time, and sends no FIN: the network path of a half-open gateway socket.
+async function startTcpRelay() {
+  let targetPort = 0;
+  const pairs = new Set<{ a: Socket; b: Socket; dead: boolean }>();
+  const server = netCreateServer(a => {
+    const b = netConnect(targetPort, '127.0.0.1');
+    const pair = { a, b, dead: false };
+    pairs.add(pair);
+    a.on('data', d => { if (!pair.dead) b.write(d); });
+    b.on('data', d => { if (!pair.dead) a.write(d); });
+    const end = () => { pairs.delete(pair); a.destroy(); b.destroy(); };
+    for (const s of [a, b]) { s.on('close', end); s.on('error', end); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+  cleanups.push(() => {
+    for (const p of pairs) { p.a.destroy(); p.b.destroy(); }
+    server.close();
+  });
+  const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    // For SetupOptions.urls: the proxy dials the relay, which dials the fake gateway.
+    urls: (gwUrl: string) => { targetPort = Number(new URL(gwUrl).port); return { upstreamUrl: url, directUpstreamUrl: null }; },
+    blackhole() { for (const p of pairs) p.dead = true; },
+  };
 }
 
 test('a gateway that answers sdk_connect after a slow but valid login connects on the default handshake timeout', async () => {
@@ -626,6 +654,40 @@ test('a ready gateway socket with no message for staleMs after live state messag
   expect(proxy.status().reconnects).toBe(1);
 });
 
+// The gateway sends nothing while the Account is out of the game, so only a ping finds a socket
+// whose network path died without a FIN in that time (staleMs needs live state messages).
+test('a gateway socket that goes half-open while the Account is out of the game is closed after a missed pong and reconnected', async () => {
+  const clock = fakeClock();
+  const relay = await startTcpRelay();
+  const taps: unknown[] = [];
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, reconnectDelayMs: () => 20, onState: s => taps.push(s), urls: relay.urls });
+  gw.send({ type: 'sdk_state', state: { tick: 4242 } });   // the replay of the last state message; no game tick follows
+  await waitFor(() => taps.length === 1);
+  relay.blackhole();
+  clock.advance(30_000);                                   // the default pingMs: a ping goes out and is lost
+  clock.advance(15_000);                                   // the default pongTimeoutMs
+  expect(proxy.status()).toMatchObject({ connected: false, lastError: 'no pong from the gateway within 15000 ms' });
+  clock.advance(20);
+  await waitFor(() => proxy.upstreamConnected());
+  expect(gw.connectCount).toBe(2);
+  expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 1 });
+});
+
+test('an idle Account whose gateway answers each ping keeps its gateway connection while no state messages flow', async () => {
+  const clock = fakeClock();
+  const relay = await startTcpRelay();
+  const taps: unknown[] = [];
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, onState: s => taps.push(s), urls: relay.urls });
+  gw.send({ type: 'sdk_state', state: { tick: 4242 } });   // the replay of the last state message; no game tick follows
+  await waitFor(() => taps.length === 1);
+  for (let i = 0; i < 10; i++) {                           // five minutes, five times the default staleMs
+    clock.advance(30_000);                                 // a ping goes out; its pong deadline is armed
+    await waitFor(() => clock.dues().includes(clock.now() + 30_000));   // the pong came: the next ping is armed
+  }
+  expect(gw.connectCount).toBe(1);
+  expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 0 });
+});
+
 // link.ts passes only onRawState, so live state takes the raw fast path, which must count state
 // messages for staleMs exactly like the parse path above.
 test('on the raw state fast path, a ready gateway that replays the last state message and then stays silent keeps its connection', async () => {
@@ -665,6 +727,24 @@ test('on the raw state fast path, a ready gateway socket with no message for sta
   expect(proxy.status().reconnects).toBe(1);
 });
 
+// After sdk_connected the gateway replays its last state message with the time it got it
+// (gateway.ts stateReceivedAt); after a /logout or a refused login that state can be minutes old.
+test('the state tap dates a replayed state message by the gateway stateReceivedAt, on both tap paths', async () => {
+  const NOW = 10_000_000;
+  const OLD = NOW - 5 * 60_000;
+  for (const path of ['raw', 'parse'] as const) {
+    const taps: number[] = [];
+    const onTap = (_: unknown, at: number) => { taps.push(at); };
+    const { gw } = await setup({ now: () => NOW, ...(path === 'raw' ? { onRawState: onTap } : { onState: onTap }) });
+    gw.send({ type: 'sdk_state', state: { tick: 4242 }, stateReceivedAt: OLD });           // the replay
+    gw.send({ type: 'sdk_state', state: { tick: 4243 }, stateReceivedAt: NOW + 60_000 });  // a gateway clock ahead
+    gw.send({ type: 'sdk_state', state: { tick: 4244 } });                                // no time given
+    gw.send({ type: 'sdk_state', state: { tick: 4245 }, stateReceivedAt: 'soon' });
+    await waitFor(() => taps.length === 4);
+    expect({ path, taps }).toEqual({ path, taps: [OLD, NOW, NOW, NOW] });
+  }
+});
+
 test('"Bot disconnected" stops the silence timer until live state messages flow again', async () => {
   const ft = fakeTimers();
   const { gw, proxy } = await setup({ timers: ft.timers, reconnectDelayMs: () => 20 });
@@ -674,6 +754,7 @@ test('"Bot disconnected" stops the silence timer until live state messages flow 
   // The game tab closed its gateway socket: no state message comes until it is back.
   gw.send({ type: 'sdk_error', error: 'Bot disconnected' });
   await waitFor(() => !ft.has(60_000));
+  expect(ft.has(30_000)).toBe(true);           // the default pingMs: pings check the socket meanwhile
   ft.fire(60_000);
   expect(proxy.status()).toMatchObject({ connected: true, reconnects: 0 });
   // The game tab is back: the gateway sends sdk_connected again, then live ticks (no replay).
@@ -1008,6 +1089,13 @@ test('caps unauthenticated box sockets at MAX_UNAUTHED_CONNECTIONS by evicting t
   await Bun.sleep(30);
   expect([unauthed[2], unauthed[3], late, over].every(b => !b!.isClosed())).toBe(true);
   expect(proxy.auditStats?.()).toMatchObject({ connectionsEvicted: 1, connectionsRefused: 0 });
+  // The close of the evicted socket frees no second slot: the cap still holds, so one more socket
+  // evicts exactly the next oldest idle one.
+  const next = await opened();
+  expect(proxy.auditStats?.()).toMatchObject({ connectionsEvicted: 2, connectionsRefused: 0 });
+  await unauthed[2]!.closed;
+  await Bun.sleep(30);
+  expect([unauthed[3], late, over, next].every(b => !b!.isClosed())).toBe(true);
 });
 
 test('counts and audits a box socket closed for no sdk_connect within the handshake timeout', async () => {

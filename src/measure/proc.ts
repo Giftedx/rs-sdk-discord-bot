@@ -6,7 +6,7 @@ export interface Sample {
   pssMb: number;                // sum of Pss at the end of the window
   cpuPercentOfOneCore: number;  // 100 = one core busy for the whole window
   processes: number;            // processes in the tree at the end of the window (the Pss count)
-  cpuProcesses: number;         // processes present at both ends of the window (the CPU count)
+  cpuProcesses: number;         // processes in the tree at the end of the window with a readable stat, new ones included (the CPU count)
   processesAtStart: number;
   pssUnreadable: number;        // end processes without a readable smaps_rollup (ended or no access)
   windowMs: number;             // measured length of the window
@@ -113,6 +113,12 @@ export interface SampleDeltaOptions {
   stillRunning?: (pid: number, start: number) => boolean;
 }
 
+/** The CPU ticks the tree used inside the window, from a reading at each end.
+ *  Every process of `before` that is gone from `after` counts as reaped by a tree member, so its
+ *  `before` ticks come off (a reaping parent's cutime and cstime gained its lifetime ticks). Pass
+ *  `roots` and `stillRunning` to exempt the processes that no tree member reaps: with the default
+ *  `{}`, a tree root that ended inside the window takes its ticks off as well, so the delta comes
+ *  out too low. Pass disjoint trees: a root nested in another root's tree counts only once. */
 export function computeSampleDelta(
   before: ReadonlyMap<number, CpuReading>,
   after: ReadonlyMap<number, CpuReading>,
@@ -183,20 +189,33 @@ const isSharedCompanionBase = (base: string, browserBase: string): boolean =>
 // Several gamelinks of one user (rs-gamelink@) run the same browser executable.
 // A process outside the tree that runs that executable belongs to a sibling
 // browser, and so does every candidate that started at or after that process.
-export function findCompanions(browser: ProcInfo, all: ProcInfo[], tree: ReadonlySet<number>, maxGapTicks: number): number[] {
+// cgroupOf, when given, reads /proc/<pid>/cgroup ('' when unreadable). Each rs-gamelink@
+// unit has its own cgroup, which a double-forked crashpad keeps, so a process in another
+// cgroup than the browser is no companion and marks no sibling, whenever it started. It
+// is read only for the processes inside the window. When the browser's own cgroup cannot
+// be read, the start times alone decide.
+export function findCompanions(
+  browser: ProcInfo,
+  all: ProcInfo[],
+  tree: ReadonlySet<number>,
+  maxGapTicks: number,
+  cgroupOf?: (pid: number) => string,
+): number[] {
   const dir = dirOf(browser.argv0);
+  if (dir === '') return [];
   const browserBase = baseOf(browser.argv0);
   const shared = SHARED_BIN_DIRS.has(dir);
-  const firstSiblingStart = all.reduce(
-    (first, p) => !tree.has(p.pid) && p.argv0 === browser.argv0 && p.startTicks >= browser.startTicks
-      ? Math.min(first, p.startTicks) : first,
+  // Only a process that starts inside the window can be a companion or end the window early.
+  let inWindow = all.filter(p => !tree.has(p.pid) && dirOf(p.argv0) === dir
+    && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks);
+  const browserCgroup = cgroupOf?.(browser.pid) ?? '';
+  if (cgroupOf && browserCgroup !== '') inWindow = inWindow.filter(p => cgroupOf(p.pid) === browserCgroup);
+  const firstSiblingStart = inWindow.reduce(
+    (first, p) => (p.argv0 === browser.argv0 ? Math.min(first, p.startTicks) : first),
     Infinity,
   );
-  return all
-    .filter(p => !tree.has(p.pid) && dir !== '' && dirOf(p.argv0) === dir
-      && (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase))
-      && p.startTicks >= browser.startTicks && p.startTicks - browser.startTicks <= maxGapTicks
-      && p.startTicks < firstSiblingStart)
+  return inWindow
+    .filter(p => (!shared || isSharedCompanionBase(baseOf(p.argv0), browserBase)) && p.startTicks < firstSiblingStart)
     .map(p => p.pid);
 }
 
@@ -219,7 +238,8 @@ export function browserCompanions(browserPid: number, maxGapMs = 5_000): number[
   if (!browser) return [];
   const all = readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(Number)
     .map(readProcInfo).filter((p): p is ProcInfo => p !== null);
-  return findCompanions(browser, all, new Set(processTree(browserPid)), Math.round(maxGapMs / 1000 * clockTicksPerSecond()));
+  const cgroupOf = (pid: number) => readProcFile(`/proc/${pid}/cgroup`).trim();
+  return findCompanions(browser, all, new Set(processTree(browserPid)), Math.round(maxGapMs / 1000 * clockTicksPerSecond()), cgroupOf);
 }
 
 // Pss now, over the trees of the given roots.

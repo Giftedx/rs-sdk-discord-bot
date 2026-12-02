@@ -169,8 +169,19 @@ export function loadGameConfig(
     }
     // The data directory and the box users are settings of the bot; gamelink does not use them.
     const requirePassword = selectedGuild ? (name: string) => name === selectedGuild : true;
-    guilds = parseGuildsFile(text, env, rootDir, null, requirePassword)
-      .map(g => ({ name: g.name, game: g.game }));
+    const parsed = parseGuildsFile(text, env, rootDir, null, requirePassword);
+    // With GAMELINK_GUILD this is a per-guild gamelink (rs-gamelink@<guild>), listening on
+    // GAMELINK_SOCKET. The bot dials the guild's gamelinkSocket (else its own GAMELINK_SOCKET, the
+    // all-guild socket), so the two must name the same socket or the bot never reaches this one.
+    // An unknown GAMELINK_GUILD is named below.
+    const selected = selectedGuild ? parsed.find(g => g.name === selectedGuild) : undefined;
+    if (selected && selected.gamelinkSocket === undefined) {
+      throw new ConfigError(`GUILDS_FILE gives GAMELINK_GUILD "${selected.name}" no gamelinkSocket: set it to the GAMELINK_SOCKET of this gamelink`);
+    }
+    if (selected?.gamelinkSocket !== undefined && resolve(selected.gamelinkSocket) !== resolve(socketPath)) {
+      throw new ConfigError(`the gamelinkSocket of GAMELINK_GUILD "${selected.name}" in GUILDS_FILE is not GAMELINK_SOCKET: the bot would dial a socket that this gamelink does not listen on`);
+    }
+    guilds = parsed.map(g => ({ name: g.name, game: g.game }));
   } else {
     const game = loadConfig(env);
     checkDemo(game, env);

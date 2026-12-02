@@ -61,10 +61,6 @@ export interface GuildLink {
   // Monotonic sequence number incremented on each state update.
   stateSeq?(): number;
   latestFrame(): StoredFrame | null;
-  // Deprecated: no link implements it. Gallery strips come from the bot's own list of frames read
-  // through latestFrame(), which the bot clears at instruction ends and when idle, so one-process
-  // and split mode post the same strips. Kept optional only until src/bot/guild.ts stops calling it.
-  bufferedFrames?(): Uint8Array[];
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
   frame(): Promise<Uint8Array | null>;
   // A PNG of the game view around the player, at 2x with sharp pixels; null out of the game.
@@ -492,8 +488,9 @@ async function startLocalGuild(
       const out = await gameTab.logout().catch(() => false);
       if (epoch === myEpoch && !closing) {
         if (out) postLogoutStatus = 'out_of_game';
-        // The account may still be in the game: supervision (status, idle guard, relogin) goes on.
-        else if (postLogoutStatus === null) supervisor.start();
+        // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
+        // unless the game refused the login: that supervisor stays stopped until a relog.
+        else if (postLogoutStatus === null && supervisor.status() !== 'login_refused') supervisor.start();
       }
       emitEvent('status');
       return out;

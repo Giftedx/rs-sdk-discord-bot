@@ -72,11 +72,23 @@ test('computeSampleDelta takes nothing off for a tree root that ended or a proce
   expect(computeSampleDelta(before, after, { roots: [1], stillRunning })).toEqual({ deltaTicks: 40, cpuProcesses: 1 });
 });
 
-// A shell burns CPU with `yes` for about 1 s, then kills and reaps it. The
-// window starts about 0.9 s in and lasts 0.5 s, so at most about 0.1 s of the
-// burn falls inside it. One `yes` cannot use more than one core in the window.
+test('computeSampleDelta without roots treats a tree root that ended as reaped inside the tree', () => {
+  const before = new Map([
+    [1, { ticks: 500, start: 1 }],  // tree root: ends in the window, reaped outside the tree
+    [2, { ticks: 100, start: 2 }],
+  ]);
+  const after = new Map([[2, { ticks: 700, start: 2 }]]);
+  expect(computeSampleDelta(before, after)).toEqual({ deltaTicks: 100, cpuProcesses: 1 });
+  expect(computeSampleDelta(before, after, { roots: [1] })).toEqual({ deltaTicks: 600, cpuProcesses: 1 });
+});
+
+// A shell burns CPU with `yes` for about 1 s: `timeout` kills and reaps it, and the
+// shell reaps `timeout`. The window starts about 0.9 s in and lasts 0.5 s, so at
+// most about 0.1 s of the burn falls inside it. One `yes` cannot use more than one
+// core in the window. `timeout`, not the shell, ends `yes`, so a slow shell that
+// gets root.kill() before then leaves no `yes` burning a core after the test.
 test.skipIf(process.platform !== 'linux')('sampleTrees does not count CPU that a reaped child used before the window', async () => {
-  const root = Bun.spawn(['bash', '-c', 'yes > /dev/null & P=$!; sleep 1; kill $P; wait $P; sleep 3'], { stdout: 'ignore', stderr: 'ignore' });
+  const root = Bun.spawn(['bash', '-c', 'timeout 1 yes > /dev/null; sleep 3'], { stdout: 'ignore', stderr: 'ignore' });
   try {
     await Bun.sleep(900);
     const sample = await sampleTrees([root.pid], 500);
@@ -149,6 +161,42 @@ test('findCompanions leaves out a sibling browser of another gamelink and that b
     { pid: 250, argv0: `${dir}/chrome_crashpad_handler`, startTicks: 10_123 },   // beta crashpad
   ];
   expect(findCompanions(alpha, all, new Set([100, 101]), 500)).toEqual([150]);
+});
+
+// systemd starts every rs-gamelink@ instance together, and each instance runs in its own cgroup.
+// A sibling browser can start in the same clock tick as this one, or just before it so that its
+// crashpad and renderers start inside this browser's window.
+test('findCompanions tells a sibling gamelink\'s browser processes apart by cgroup when they start in the same tick or just before', () => {
+  const dir = '/opt/rs-chrome/chrome-linux64';
+  const alphaCg = '0::/system.slice/system-rs\\x2dgamelink.slice/rs-gamelink@alpha.service\n';
+  const betaCg = '0::/system.slice/system-rs\\x2dgamelink.slice/rs-gamelink@beta.service\n';
+  const alpha = { pid: 100, argv0: `${dir}/chrome`, startTicks: 10_000 };
+  const tree = new Set([100, 101]);
+  const alphaOwn = [
+    alpha,
+    { pid: 101, argv0: `${dir}/chrome`, startTicks: 10_002 },                    // alpha zygote (in the tree)
+    { pid: 150, argv0: `${dir}/chrome_crashpad_handler`, startTicks: 10_003 },   // alpha crashpad (companion)
+  ];
+  const cgroups: Record<number, string> = { 100: alphaCg, 101: alphaCg, 150: alphaCg };
+  const cgroupOf = (pid: number) => cgroups[pid] ?? '';
+
+  // Beta started 0.1 s before alpha; its crashpad and renderers start inside alpha's window.
+  const before = [
+    { pid: 200, argv0: `${dir}/chrome`, startTicks: 9_990 },                     // beta browser
+    { pid: 250, argv0: `${dir}/chrome_crashpad_handler`, startTicks: 10_001 },   // beta crashpad
+    { pid: 201, argv0: `${dir}/chrome`, startTicks: 10_050 },                    // beta renderer
+    { pid: 202, argv0: `${dir}/chrome`, startTicks: 10_052 },                    // beta renderer
+  ];
+  for (const p of before) cgroups[p.pid] = betaCg;
+  expect(findCompanions(alpha, [...alphaOwn, ...before], tree, 500, cgroupOf)).toEqual([150]);
+
+  // Gamma started in the same clock tick as alpha.
+  const sameTick = [
+    { pid: 300, argv0: `${dir}/chrome`, startTicks: 10_000 },                    // gamma browser
+    { pid: 350, argv0: `${dir}/chrome_crashpad_handler`, startTicks: 10_004 },   // gamma crashpad
+  ];
+  for (const p of sameTick) cgroups[p.pid] = '0::/system.slice/system-rs\\x2dgamelink.slice/rs-gamelink@gamma.service\n';
+  expect(findCompanions(alpha, [...alphaOwn, ...sameTick], tree, 500, cgroupOf)).toEqual([150]);
 });
 
 // Copies of sleep stand in for the browser and its crashpad handler. The test

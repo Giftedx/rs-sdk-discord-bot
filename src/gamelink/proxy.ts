@@ -13,7 +13,9 @@ export interface ProxyOptions {
   bootToken: string;                // the box sends this in the `password` field of sdk_connect
   listenPort: number;               // 0 picks a free port
   policy: ActionPolicy;
-  onState?: (state: unknown, receivedAtMs: number) => void;   // the state tap
+  // The state tap. receivedAtMs: the gateway's stateReceivedAt when it is a time not after now(),
+  // else now(); the replayed state message after each sdk_connected keeps its own, older time.
+  onState?: (state: unknown, receivedAtMs: number) => void;
   onRawState?: (rawStateJson: string, receivedAtMs: number) => void;
   onStatusChange?: () => void;
   reconnectDelayMs?: () => number;  // default: 11_000 + random 0..5_000
@@ -23,6 +25,12 @@ export interface ProxyOptions {
   // auth, then up to 1 s outdated-client lookup). A gateway socket without sdk_connected by then is closed.
   upstreamHandshakeTimeoutMs?: number;
   staleMs?: number;                 // default 60_000: a ready gateway socket with live state messages, then no message for this long, is closed
+  // Default 30_000: a ready gateway socket with no live state messages (the Account is out of the
+  // game, or no live tick came yet) gets a ping after this long without a message or a pong.
+  pingMs?: number;
+  // Default 15_000: such a socket with no pong and no message this long after its ping is closed.
+  // Measured on now(), so a timer that fires early does not close a live socket.
+  pongTimeoutMs?: number;
   maxReconnectDelayMs?: number;     // default 300_000: the cap of the backoff after a refused login
   directReprobeMs?: number;         // default 300_000: cooldown before re-probing direct gateway after fallback
   directReprobeReconnects?: number; // default 5: max relay reconnects before re-probing direct gateway
@@ -225,6 +233,12 @@ function scanJsonValueEnd(s: string, start: number): number | null {
 /** Extracts the raw JSON value slice of `"state"` from a top-level `sdk_state` JSON object
  *  without recursively parsing or allocating nested state objects. */
 export function extractRawSdkState(text: string): string | null {
+  return scanSdkState(text)?.state ?? null;
+}
+
+// The raw `state` slice and the raw `stateReceivedAt` slice (null when absent) of a top-level
+// `sdk_state` JSON object, or null when the text is not one.
+function scanSdkState(text: string): { state: string; receivedAt: string | null } | null {
   let i = skipWs(text, 0);
   if (text.charCodeAt(i) !== 123) return null; // '{'
   i = skipWs(text, i + 1);
@@ -232,6 +246,7 @@ export function extractRawSdkState(text: string): string | null {
   let sawSdkState = false;
   let stateStart = -1;
   let stateEnd = -1;
+  let receivedAt: string | null = null;
   while (i < text.length) {
     if (text.charCodeAt(i) !== 34) return null;
     const keyRes = scanJsonStringEnd(text, i);
@@ -268,6 +283,8 @@ export function extractRawSdkState(text: string): string | null {
     } else if (key === 'state') {
       stateStart = i;
       stateEnd = valEnd;
+    } else if (key === 'stateReceivedAt') {
+      receivedAt = text.slice(i, valEnd);
     }
     i = skipWs(text, valEnd);
     const sep = text.charCodeAt(i);
@@ -282,7 +299,18 @@ export function extractRawSdkState(text: string): string | null {
     }
     return null;
   }
-  return sawSdkState && stateStart !== -1 ? text.slice(stateStart, stateEnd) : null;
+  return sawSdkState && stateStart !== -1 ? { state: text.slice(stateStart, stateEnd), receivedAt } : null;
+}
+
+const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+// The time to tap a state message with: the gateway's stateReceivedAt when it is a positive finite
+// number not after nowMs, else nowMs. After each sdk_connected the gateway replays its last state
+// message, which can be minutes old (gateway.ts); it must not look just received.
+function tapTimeMs(stateReceivedAt: unknown, nowMs: number): number {
+  return typeof stateReceivedAt === 'number' && Number.isFinite(stateReceivedAt) && stateReceivedAt > 0 && stateReceivedAt <= nowMs
+    ? stateReceivedAt
+    : nowMs;
 }
 
 export function createAuditLimiter(
@@ -318,6 +346,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 5_000;
   const upstreamHandshakeTimeoutMs = opts.upstreamHandshakeTimeoutMs ?? UPSTREAM_HANDSHAKE_TIMEOUT_MS;
   const staleMs = opts.staleMs ?? 60_000;
+  const pingMs = opts.pingMs ?? 30_000;
+  const pongTimeoutMs = opts.pongTimeoutMs ?? 15_000;
   const maxReconnectDelayMs = opts.maxReconnectDelayMs ?? 300_000;
   const log = (line: string) => { try { opts.log?.(`gamelink proxy: ${line}`); } catch { /* a failing log must not stop the proxy */ } };
   const notifyStatus = () => { try { opts.onStatusChange?.(); } catch { /* ignore listener errors */ } };
@@ -331,7 +361,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
   let reconnectTimer: unknown = null;
-  let upstreamTimer: unknown = null;         // the handshake timeout, then the stale timer
+  let upstreamTimer: unknown = null;         // the handshake timeout, then the ping or the stale timer
   let refusals = 0;                          // consecutive refused logins
   let lastError: string | null = null;
   let attempts = 0;
@@ -422,10 +452,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   };
 
   const clearUpstreamTimer = () => { if (upstreamTimer !== null) { timers.clearTimeout(upstreamTimer); upstreamTimer = null; } };
-  const armUpstreamTimer = (ws: WebSocket, ms: number, reason: string) => {
+  const setUpstreamTimer = (ms: number, fn: () => void) => {
     clearUpstreamTimer();
-    upstreamTimer = timers.setTimeout(() => { upstreamTimer = null; dropUpstream(ws, reason, false); }, ms);
+    upstreamTimer = timers.setTimeout(() => { upstreamTimer = null; fn(); }, ms);
   };
+  const armUpstreamTimer = (ws: WebSocket, ms: number, reason: string) => setUpstreamTimer(ms, () => dropUpstream(ws, reason, false));
 
   const scheduleReconnect = (refused: boolean) => {
     if (stopped || reconnectTimer !== null) return;
@@ -484,13 +515,48 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     // The gateway has no heartbeat: it sends a state message only per game tick, so it is silent
     // while the account is out of the game. Right after sdk_connected it replays the last state
     // message once. So staleMs applies only from the second state message on this socket (live
-    // ticks) until "Bot disconnected", and a half-open socket is still found while in the game.
+    // ticks) until "Bot disconnected". Until then the socket is pinged instead (the gateway, and
+    // the relay in front of it, answer each ping), so a half-open socket is found in or out of the game.
     let stateMessages = 0;
     let staleWatch = false;
+    let pingSentAt: number | null = null;      // the now() of the unanswered ping, or null
     const armStale = () => armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+    const onPingTimer = () => {
+      const t = now();
+      if (pingSentAt === null) {
+        // Bun's client WebSocket has ping(); the DOM type of the global WebSocket does not.
+        try { (ws as unknown as Bun.WebSocket).ping(); } catch { dropUpstream(ws, 'the gateway connection closed before a ping', false); return; }
+        pingSentAt = t;
+        setUpstreamTimer(pongTimeoutMs, onPingTimer);
+        return;
+      }
+      const waited = t - pingSentAt;
+      if (waited >= pongTimeoutMs) {
+        dropUpstream(ws, `no pong from the gateway within ${pongTimeoutMs} ms`, false);
+        return;
+      }
+      if (waited < 0) pingSentAt = t;          // the clock went back: count from now
+      setUpstreamTimer(waited < 0 ? pongTimeoutMs : pongTimeoutMs - waited, onPingTimer);
+    };
+    // The next ping waits pingMs.
+    const armPing = () => {
+      pingSentAt = null;
+      setUpstreamTimer(pingMs, onPingTimer);
+    };
+    // A message restarts the stale timer or the ping wait; a pong or a ping only the ping wait,
+    // so staleMs still closes a socket on which live state messages stopped.
+    const noteMessage = () => {
+      if (upstream !== ws || !upstreamReady) return;
+      if (staleWatch) armStale();
+      else armPing();
+    };
+    const noteControlFrame = () => {
+      if (upstream === ws && upstreamReady && !staleWatch) armPing();
+    };
     const noteStateMessage = () => {
       if (!upstreamReady || staleWatch || ++stateMessages < 2) return;
       staleWatch = true;
+      pingSentAt = null;
       armStale();
     };
     armUpstreamTimer(ws, upstreamHandshakeTimeoutMs, `no sdk_connected from the gateway within ${upstreamHandshakeTimeoutMs} ms`);
@@ -503,16 +569,19 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         dropUpstream(ws, 'the gateway connection closed before sdk_connect', false);
       }
     };
+    ws.addEventListener('pong', noteControlFrame);
+    ws.addEventListener('ping', noteControlFrame);
     ws.onmessage = event => {
       if (upstream !== ws) return;
-      if (staleWatch) armStale();
+      noteMessage();
       if (typeof event.data !== 'string') return;
       const text = event.data;
       if (upstreamReady && !opts.onState && opts.onRawState && text.includes('"sdk_state"')) {
-        const rawState = extractRawSdkState(text);
-        if (rawState !== null) {
+        const scanned = scanSdkState(text);
+        if (scanned !== null) {
           noteStateMessage();
-          try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
+          const sentAt = scanned.receivedAt !== null && JSON_NUMBER_RE.test(scanned.receivedAt) ? Number(scanned.receivedAt) : null;
+          try { opts.onRawState(scanned.state, tapTimeMs(sentAt, now())); } catch { /* a failing tap must not stop the relay */ }
           sendToBox(text, true);
           return;
         }
@@ -525,7 +594,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           refusals = 0;
           lastError = null;
           log(`connected to the gateway (${route()})`);
-          clearUpstreamTimer();                // the handshake timeout; staleMs waits for live state
+          armPing();                           // ends the handshake timeout; staleMs waits for live state
           notifyStatus();
         } else {
           // A subsequent sdk_connected while already ready means the bot reconnected;
@@ -549,10 +618,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           if (isBotDisconnected) {
             clearInFlight();
             notifyIdle();
-            // No game tab feeds the gateway now: silence is normal until live state flows again.
+            // No game tab feeds the gateway now: silence is normal until live state flows again,
+            // and pings check the socket meanwhile.
             staleWatch = false;
             stateMessages = 0;
-            clearUpstreamTimer();
+            armPing();
           } else if (hasActionId(id)) {
             if (completeAction(id)) notifyIdle();
           }
@@ -566,12 +636,13 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
       if (msg.type === 'sdk_state') {
         noteStateMessage();
+        const at = tapTimeMs(msg.stateReceivedAt, now());
         if (opts.onRawState) {
           const rawState = extractRawSdkState(text) ?? JSON.stringify(msg.state) ?? 'null';
-          try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
+          try { opts.onRawState(rawState, at); } catch { /* a failing tap must not stop the relay */ }
         }
         if (opts.onState) {
-          try { opts.onState(msg.state, now()); } catch { /* a failing tap must not stop the relay */ }
+          try { opts.onState(msg.state, at); } catch { /* a failing tap must not stop the relay */ }
         }
       }
       sendToBox(text, msg.type === 'sdk_state');

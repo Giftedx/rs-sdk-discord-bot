@@ -1,9 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import type { Browser } from 'puppeteer';
 import type { Config } from '../shared/config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { GameTab } from './game-tab';
-import { FRAME_FRESH_MS, openLocalGameLink, relogAll, WAIT_IDLE_CAP_MS, type LocalGameLink, type LocalGuildLink } from './link';
+import { FRAME_FRESH_MS, openLocalGameLink, relogAll, WAIT_IDLE_CAP_MS, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
 import type { ProxyHandle } from './proxy';
 
 // The game config of gamelink only: split mode keeps Discord and Anthropic settings out of it (ADR-0001).
@@ -700,6 +700,60 @@ describe('openLocalGameLink', () => {
     await link.close();
   });
 
+  test('a logout that fails after the game refused the login does not restart supervision of the game tab', async () => {
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => 'Invalid username or password.',
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => false,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'login_refused'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('login_refused');
+    // The refused supervisor stopped its own check timer; a failed logout must not start a new one.
+    const intervals = spyOn(globalThis, 'setInterval');
+    try {
+      expect(await g.logout()).toBe(false);
+      expect(intervals).not.toHaveBeenCalled();
+    } finally {
+      intervals.mockRestore();
+    }
+    expect(g.tabStatus()).toBe('login_refused');
+    await link.close();
+  });
+
   test('openLocalGameLink serves frame-store frames through latestFrame() and exposes WAIT_IDLE_CAP_MS', async () => {
     expect(WAIT_IDLE_CAP_MS).toBe(30_000);
     const pb: ProfiledBrowser = {
@@ -795,9 +849,12 @@ describe('openLocalGameLink', () => {
     for (let i = 0; i < 40 && g.latestFrame() === null; i++) await Bun.sleep(5);
     expect(g.latestFrame()?.png).toEqual(new Uint8Array([1]));
     // Instruction 1 ends. A later idle death or level-up builds its gallery strip from what the
-    // link offers; in split mode that is nothing from the ended instruction, so here too.
+    // link offers; in split mode that is nothing from the ended instruction, so here too: the
+    // Guild link has no buffered frames member, only latestFrame().
     g.stopFrames();
-    expect(g.bufferedFrames?.() ?? []).toEqual([]);
+    const linkHasBufferedFrames: 'bufferedFrames' extends keyof GuildLink ? true : false = false;
+    expect(linkHasBufferedFrames).toBe(false);
+    expect('bufferedFrames' in g).toBe(false);
     await link.close();
   });
 
