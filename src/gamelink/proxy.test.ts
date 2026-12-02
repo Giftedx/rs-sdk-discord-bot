@@ -745,8 +745,9 @@ test('the state tap dates a replayed state message by the gateway stateReceivedA
   }
 });
 
-// Only the replay right after sdk_connected carries an old time. Live ticks are dated by the
-// gamelink host clock, so a Gateway clock behind it does not make every live State look stale.
+// Only the first state message after each sdk_connected (the replay, after the handshake) keeps its
+// stateReceivedAt. The live ticks after it are dated by the gamelink host clock, so a Gateway clock
+// behind it does not make every live State look stale.
 test('the state tap dates live ticks by the host clock when the Gateway clock is behind, and each sdk_connected replay by stateReceivedAt', async () => {
   const NOW = 10_000_000;
   const SKEW = 45_000;                           // the Gateway clock runs 45 s behind the gamelink host
@@ -760,6 +761,10 @@ test('the state tap dates live ticks by the host clock when the Gateway clock is
     gw.send({ type: 'sdk_state', state: { tick: 4244 }, stateReceivedAt: NOW - SKEW + 600 });
     await waitFor(() => taps.length === 3);
     // The game tab reconnects to the Gateway: sdk_connected again, then its first state message.
+    // The real Gateway sends no replay after this re-sent sdk_connected (gateway.ts
+    // completeBotConnection), so its first state message is live, with a stateReceivedAt near
+    // NOW - SKEW. The stale OLD + 1_200 below is made up and the real Gateway never sends it here: it
+    // only shows that the first state message after each sdk_connected keeps its stateReceivedAt.
     gw.send({ type: 'sdk_connected', success: true, maxMessageLength: 80 });
     gw.send({ type: 'sdk_state', state: { tick: 4245 }, stateReceivedAt: OLD + 1_200 });
     gw.send({ type: 'sdk_state', state: { tick: 4246 }, stateReceivedAt: NOW - SKEW + 1_800 });

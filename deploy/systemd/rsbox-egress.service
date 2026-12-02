@@ -1,8 +1,8 @@
 # Egress rules of the box user: rsbox can reach only the proxy on 127.0.0.1:7790.
 # iptables rules do not persist over a reboot, so this unit adds them again at boot.
-# Install:
-#   sudo install -m 644 deploy/systemd/rsbox-egress.service deploy/systemd/rsbox-egress-watch.service deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
+# Install it with rsbox-egress-watch.service and rsbox-egress-watch.timer from your own clone over
+# ssh, never from /opt/rs-discord-bot, which rsbot can write:
+# docs/deploy-server.md#choose-one-process-or-split-mode has the commands.
 # If PROXY_PORT in secrets/bot.env is not 7790, or there are more box users or guilds, set
 # PROXY_PORTS, BOX_USERS and BOX_PORT_MAP in a drop-in (sudo systemctl edit rsbox-egress.service;
 # see [Service] below). Keep this file as the repository has it: deploy-check compares the two.

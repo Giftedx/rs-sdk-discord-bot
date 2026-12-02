@@ -307,9 +307,11 @@ function scanSdkState(text: string): { state: string; receivedAt: string | null 
 
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
-// The time to tap the replayed state message with: the gateway's stateReceivedAt when it is a positive
-// finite number not after nowMs, else nowMs. After each sdk_connected the gateway replays its last
-// state message, which can be minutes old (gateway.ts); it must not look just received.
+// The time to tap the first state message after each sdk_connected with: the gateway's stateReceivedAt
+// when it is a positive finite number not after nowMs, else nowMs. After the handshake that message is
+// the gateway's replay of its last one, which can be minutes old (gateway.ts); it must not look just
+// received. When no replay comes (the sdk_connected the gateway re-sends after a game tab reconnect, or
+// a replay it skipped under network pressure), it is a live state message dated by the gateway clock.
 function tapTimeMs(stateReceivedAt: unknown, nowMs: number): number {
   return typeof stateReceivedAt === 'number' && Number.isFinite(stateReceivedAt) && stateReceivedAt > 0 && stateReceivedAt <= nowMs
     ? stateReceivedAt
@@ -523,9 +525,10 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     let stateMessages = 0;
     let staleWatch = false;
     let pingSentAt: number | null = null;      // the now() of the unanswered ping, or null
-    // Whether the next state message is the first one after an sdk_connected (the replay). Only that
-    // one is dated by the gateway's stateReceivedAt; live ticks take now(), so a gateway clock that
-    // runs behind this host does not make every live state look stale.
+    // Whether the next state message is the first state message after an sdk_connected. Only that one
+    // keeps the gateway's stateReceivedAt (tapTimeMs: when it is not after now()). After the handshake
+    // it is the replay; when no replay comes, it is a live state message. The state messages after it
+    // take now(), so a gateway clock that runs behind this host makes at most that one look stale.
     let replayNext = false;
     const stateTapTime = (stateReceivedAt: unknown): number => {
       const t = now();

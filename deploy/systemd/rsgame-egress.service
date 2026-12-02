@@ -3,9 +3,9 @@
 # loopback connections are rejected; scripts/server-firewall.sh, "Game egress"). The addresses of the game host can
 # change, so rsgame-egress.timer runs this unit again each hour; a refresh keeps the open
 # connections. iptables rules do not persist over a reboot; this unit adds them at boot.
-# Install:
-#   sudo install -m 644 deploy/systemd/rsgame-egress.service deploy/systemd/rsgame-egress.timer /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now rsgame-egress.service rsgame-egress.timer
+# Install it with rsgame-egress-refresh.service and rsgame-egress.timer from your own clone over
+# ssh, never from /opt/rs-discord-bot, which rsbot can write: docs/deploy-server.md#split-mode
+# has the commands.
 # Remove the rules: sudo /usr/local/sbin/rs-server-firewall undo game
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
