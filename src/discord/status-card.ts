@@ -407,10 +407,15 @@ export class StatusCard {
     await this.pin(this.id);
   }
 
-  /** A failed pin (missing permission, or the 50-pin cap) leaves the card unpinned; it is logged once. */
+  /**
+   * A failed pin (missing permission, or the 50-pin cap) leaves the card unpinned; it is logged once until
+   * a pin works, so that a later failed pin of a new card is logged again.
+   */
   private async pin(id: string): Promise<void> {
     try {
       await this.o.channel.pin(id);
+      this.warned.delete('pin');
+      this.warned.delete('pin-cap');
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       if (code === 30003) {

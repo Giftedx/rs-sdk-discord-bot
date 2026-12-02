@@ -225,6 +225,13 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { const v = ok ? pick() : null; const o = { m(): A { return 1; } }; if (v) break; }').errors).toEqual([]);
   });
 
+  test('a name between the ? and the : of a conditional return type declares no label, so a break to the enclosing label of that name still leaves the infinite loop', () => {
+    // `? B :` in the return annotation reads like the label declaration `B:` inside the loop.
+    expect(preflightJobCode('B: for (const a of as) { while (true) { function f(): T extends A ? B : { x: 1 } { return null; } if (y) break B; } }').errors).toEqual([]);
+    // A real label B declared inside the infinite loop still names an inner statement.
+    expect(preflightJobCode('while (true) { function f(): T extends A ? B : { x: 1 } { return null; } B: for (const t of ts) { if (t) break B; } }').errors).toHaveLength(1);
+  });
+
   test('a call in a case label is no function, so the exits in that case body still count', () => {
     expect(preflightJobCode('outer: while (true) { switch (x) { case f(): { break outer; } } }').errors).toEqual([]);
     expect(preflightJobCode('while (true) { switch (x) { case f(): { return; } } }').errors).toEqual([]);

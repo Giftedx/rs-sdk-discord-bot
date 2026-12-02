@@ -228,12 +228,16 @@ describe('wrapXmlData', () => {
     const kept: [string, string][] = [
       ['untrusted_notes', 'x </untrusted_notesk> y'],
       ['untrusted_notes', 'x </untrusted_\u200bnotes_extra> y'],
+      // Emoji joined by U+200D, one with U+FE0F, in the text before a closing tag of another name.
+      ['untrusted_notes', 'family \u{1f468}\u200d\u{1f469}\u200d\u{1f467} and \u{1f3f3}\ufe0f\u200d\u{1f308} </div>'],
       // The joiner and variation selector of an emoji are invisible, but the emoji itself is not, so
       // one between the letters of the tag name makes another name.
-      ['untrusted_notes', 'family\u{1f468}\u200d\u{1f469}\u200d\u{1f467} and \u{1f3f3}\ufe0f\u200d\u{1f308} </untrusted_\u{1f3f3}\ufe0f\u200d\u{1f308}notes>'],
+      ['untrusted_notes', 'family \u{1f468}\u200d\u{1f469}\u200d\u{1f467} and \u{1f3f3}\ufe0f\u200d\u{1f308} </untrusted_\u{1f3f3}\ufe0f\u200d\u{1f308}notes>'],
       ['untrusted_notes', 'a < b / c <'],
       ['untrusted_notes', '/'],
       ['untrusted_notes', '<'],
+      // A joiner and a space around the slash, then a shorter name than the tag: no closing tag of it.
+      ['untrusted_notes', '<\u200d/ notes'],
       // A joiner and a space around the slash, the whole tag name, then "_": another tag, unclosed.
       ['untrusted_notes', '<\u200d/ untrusted_notes_extra'],
     ];
@@ -258,7 +262,7 @@ describe('wrapXmlData', () => {
     // An invisible character right after the name is none of these, so the closing tag is escaped,
     // even though with the invisible characters skipped it reads as another tag, untrusted_notes_extra.
     expect(wrapXmlData('untrusted_notes', 'x </untrusted_notes\u200b_extra> y')).toBe('<untrusted_notes>\nx &lt;/untrusted_notes&gt; y\n</untrusted_notes>');
-    expect(wrapXmlData('untrusted_notes', 'x </untrusted_notes\u200b_extra\ny')).toContain('x &lt;/untrusted_notes\u200b_extra\ny');
+    expect(wrapXmlData('untrusted_notes', 'x </untrusted_notes\u200b_extra\ny')).toBe('<untrusted_notes>\nx &lt;/untrusted_notes\u200b_extra\ny\n</untrusted_notes>');
   });
 });
 

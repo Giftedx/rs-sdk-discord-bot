@@ -15,9 +15,11 @@ export interface ProxyOptions {
   policy: ActionPolicy;
   // The state tap. receivedAtMs: now(), except for the first state message after each sdk_connected,
   // which keeps the gateway's stateReceivedAt when that is a time not after now(). After the handshake
-  // that message is the gateway's replay of its last one. When no replay comes (the sdk_connected the
-  // gateway re-sends after a game tab reconnect, or a replay it skipped under network pressure), it is
-  // a live state message and takes the gateway clock, which can run behind this host; later ones take now().
+  // that message is normally the gateway's replay of its last one. When no replay comes, it is a live
+  // state message and takes the gateway clock, which can run behind this host; later ones take now().
+  // No replay comes, for example, after the sdk_connected the gateway sends each time a game tab
+  // connects (its first connect or a reconnect), after a handshake while the gateway holds no state
+  // message for the account yet, or when the gateway skips the replay under network pressure.
   onState?: (state: unknown, receivedAtMs: number) => void;
   onRawState?: (rawStateJson: string, receivedAtMs: number) => void;
   onStatusChange?: () => void;
@@ -309,9 +311,11 @@ const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 // The time to tap the first state message after each sdk_connected with: the gateway's stateReceivedAt
 // when it is a positive finite number not after nowMs, else nowMs. After the handshake that message is
-// the gateway's replay of its last one, which can be minutes old (gateway.ts); it must not look just
-// received. When no replay comes (the sdk_connected the gateway re-sends after a game tab reconnect, or
-// a replay it skipped under network pressure), it is a live state message dated by the gateway clock.
+// normally the gateway's replay of its last one, which can be minutes old (gateway.ts); it must not look
+// just received. When no replay comes, it is a live state message dated by the gateway clock. That
+// happens, for example, after the sdk_connected the gateway sends each time a game tab connects (its
+// first connect or a reconnect), after a handshake while the gateway holds no state message for the
+// account yet, or when the gateway skips the replay under network pressure.
 function tapTimeMs(stateReceivedAt: unknown, nowMs: number): number {
   return typeof stateReceivedAt === 'number' && Number.isFinite(stateReceivedAt) && stateReceivedAt > 0 && stateReceivedAt <= nowMs
     ? stateReceivedAt
@@ -518,17 +522,19 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     upstreamReady = false;
     let wsError: string | null = null;
     // The gateway has no heartbeat: it sends a state message only per game tick, so it is silent
-    // while the account is out of the game. Right after sdk_connected it replays the last state
-    // message once. So staleMs applies only from the second state message on this socket (live
-    // ticks) until "Bot disconnected". Until then the socket is pinged instead (the gateway, and
-    // the relay in front of it, answer each ping), so a half-open socket is found in or out of the game.
+    // while the account is out of the game. Right after the sdk_connected of a handshake it normally
+    // replays the last state message once (only when it holds one). So staleMs applies only from the
+    // second state message on this socket (by then live ticks flow, replay or not) until "Bot
+    // disconnected". Until then the socket is pinged instead (the gateway, and the relay in front
+    // of it, answer each ping), so a half-open socket is found in or out of the game.
     let stateMessages = 0;
     let staleWatch = false;
     let pingSentAt: number | null = null;      // the now() of the unanswered ping, or null
     // Whether the next state message is the first state message after an sdk_connected. Only that one
     // keeps the gateway's stateReceivedAt (tapTimeMs: when it is not after now()). After the handshake
-    // it is the replay; when no replay comes, it is a live state message. The state messages after it
-    // take now(), so a gateway clock that runs behind this host makes at most that one look stale.
+    // it is normally the replay; when no replay comes (tapTimeMs names examples), it is a live state
+    // message. The state messages after it take now(), so a gateway clock that runs behind this host
+    // makes at most that one look stale.
     let replayNext = false;
     const stateTapTime = (stateReceivedAt: unknown): number => {
       const t = now();

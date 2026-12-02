@@ -324,6 +324,9 @@ describe('StatusCard', () => {
   test('a card found among the recent messages is pinned once per start, and not again on later edits', async () => {
     const ch = new FakeChannel();
     const timers = new FakeTimers();
+    // The FakeChannel never moves a pinned id into `pinned`, so each start finds the card among the
+    // recent messages again, as after a failed pin, and pins it once more. A real channel lists the
+    // card among its pins after a pin that works, and the next start finds it there and does not pin it.
     ch.recent = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
     for (let run = 0; run < 2; run++) {
       let tick = 0;
@@ -359,6 +362,53 @@ describe('StatusCard', () => {
       expect(logs.filter((l) => l.includes('pin failed'))).toHaveLength(1);
       expect(ch.sent).toHaveLength(0);
       expect(ch.edits.length).toBeGreaterThan(4);
+    }
+  });
+
+  test('a card found among the recent messages that is gone at the first edit gets a new card, pinned once when sent and not again on later edits', async () => {
+    const { ch, card, logs, timers, setView } = setup();
+    ch.recent = [{ id: 'old', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] }];
+    ch.editError = Object.assign(new Error('Unknown Message'), { code: 10008 });
+    await card.init();
+    expect({ sent: ch.sent.length, pinAttempts: ch.pinAttempts }).toEqual({ sent: 1, pinAttempts: ['m1'] });
+    ch.editError = null;
+    await card.instructionStarted();
+    for (let i = 0; i < 4; i++) {
+      setView({ ...view, step: `step ${i}` });
+      await timers.advance(15_000);
+    }
+    await card.instructionEnded();
+    setView({ ...view, step: 'after' });
+    await card.update();
+    expect({ sent: ch.sent.length, pins: ch.pins, pinAttempts: ch.pinAttempts }).toEqual({ sent: 1, pins: ['m1'], pinAttempts: ['m1'] });
+    expect(ch.edits.length).toBeGreaterThan(4);
+    expect(new Set(ch.edits.map((e) => e.id))).toEqual(new Set(['m1']));
+    // One page of recent messages at the start, never on a timer tick.
+    expect(ch.recentFetches).toBe(1);
+    expect(logs).toEqual(['status card: the card is gone, sending a new card: Unknown Message']);
+  });
+
+  test('a failed pin after a successful pin is logged again, for a missing permission and for the 50-pin cap', async () => {
+    const cases: [Error, string][] = [
+      [new Error('Missing Permissions'), 'status card: pin failed (missing permission?): Missing Permissions'],
+      [Object.assign(new Error('Maximum number of pins reached'), { code: 30003 }), 'status card: pin failed (channel reached 50-pin cap, code 30003): Maximum number of pins reached'],
+    ];
+    for (const [pinError, line] of cases) {
+      const { ch, card, logs, setView } = setup();
+      // Every edit finds the card gone, so each write sends a new card and pins it.
+      ch.editError = Object.assign(new Error('Unknown Message'), { code: 10008 });
+      ch.pinFails = pinError;
+      await card.init();                       // m1: the pin fails
+      ch.pinFails = false;
+      setView({ ...view, step: 'step 2' });
+      await card.update();                     // m2: the pin works
+      ch.pinFails = pinError;
+      setView({ ...view, step: 'step 3' });
+      await card.update();                     // m3: the pin fails again
+      setView({ ...view, step: 'step 4' });
+      await card.update();                     // m4: the same failure again, not logged
+      expect({ pins: ch.pins, pinAttempts: ch.pinAttempts }).toEqual({ pins: ['m2'], pinAttempts: ['m1', 'm2', 'm3', 'm4'] });
+      expect({ line, logged: logs.filter((l) => l.includes('pin failed')) }).toEqual({ line, logged: [line, line] });
     }
   });
 

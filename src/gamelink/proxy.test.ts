@@ -625,8 +625,9 @@ test('a ready gateway that replays the last state message and then stays silent 
   const clock = fakeClock();
   const taps: unknown[] = [];
   const { gw, proxy } = await setup({ timers: clock.timers, onState: s => taps.push(s) });
-  // After sdk_connected the gateway replays the last state message once (gateway.ts). While the
-  // account is out of the game (after /logout, a refused login) no game tick makes a new one.
+  // After the sdk_connected of a handshake the gateway replays the last state message once when it
+  // holds one (gateway.ts). While the account is out of the game (after /logout, a refused login) no
+  // game tick makes a new one.
   gw.send({ type: 'sdk_state', state: { tick: 4242, inGame: true } });
   await waitFor(() => taps.length === 1);
   clock.advance(3 * 60_000);                     // three times the default staleMs
@@ -727,8 +728,9 @@ test('on the raw state fast path, a ready gateway socket with no message for sta
   expect(proxy.status().reconnects).toBe(1);
 });
 
-// After sdk_connected the gateway replays its last state message with the time it got it
-// (gateway.ts stateReceivedAt); after a /logout or a refused login that state can be minutes old.
+// After the sdk_connected of a handshake the gateway replays its last state message, when it holds
+// one, with the time it got it (gateway.ts stateReceivedAt); after a /logout or a refused login that
+// state can be minutes old.
 test('the state tap dates a replayed state message by the gateway stateReceivedAt, on both tap paths', async () => {
   const NOW = 10_000_000;
   const OLD = NOW - 5 * 60_000;
@@ -745,10 +747,10 @@ test('the state tap dates a replayed state message by the gateway stateReceivedA
   }
 });
 
-// Only the first state message after each sdk_connected (the replay, after the handshake) keeps its
-// stateReceivedAt. The live ticks after it are dated by the gamelink host clock, so a Gateway clock
-// behind it does not make every live State look stale.
-test('the state tap dates live ticks by the host clock when the Gateway clock is behind, and each sdk_connected replay by stateReceivedAt', async () => {
+// Only the first state message after each sdk_connected (normally the replay, after the handshake)
+// keeps its stateReceivedAt. The live ticks after it are dated by the gamelink host clock, so a
+// Gateway clock behind it does not make every live State look stale.
+test('the state tap dates live ticks by the host clock when the Gateway clock is behind, and the first state message after each sdk_connected by stateReceivedAt', async () => {
   const NOW = 10_000_000;
   const SKEW = 45_000;                           // the Gateway clock runs 45 s behind the gamelink host
   const OLD = NOW - SKEW - 5 * 60_000;
@@ -774,7 +776,9 @@ test('the state tap dates live ticks by the host clock when the Gateway clock is
 });
 
 // A replay is dated by stateReceivedAt only when that is a past time: a Gateway clock ahead of the
-// host would otherwise keep an old State looking fresh. The last replay shows each one was a replay.
+// host would otherwise keep an old State looking fresh. Each case below is the first state message
+// after an sdk_connected, the place of a replay; the last one, dated OLD, shows that place keeps a
+// past stateReceivedAt.
 test('the state tap dates a replayed state message by the host clock when its stateReceivedAt is in the future, missing or not a number, on both tap paths', async () => {
   const NOW = 10_000_000;
   const OLD = NOW - 5 * 60_000;

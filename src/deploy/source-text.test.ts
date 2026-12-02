@@ -5,16 +5,27 @@
 // after an emoji, and U+200D (zero-width joiner) between two emoji, stay literal, as in the status
 // card. The test reads the files from disk, not through git, so that it runs on every CI platform.
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 
-/** Directories whose text files are checked, walked recursively. At the root, the Markdown files and .env.example are checked. */
+/**
+ * Directories whose text files are checked, walked recursively. At the root, the Markdown files,
+ * .env.example and the config text files present are checked.
+ */
 const DIRS = ['src', 'scripts', 'deploy', 'docs', 'knowledge', 'seed', '.github'];
-const isRootFile = (name: string) => name.endsWith('.md') || name === '.env.example';
+const ROOT_TEXT_FILES = new Set([
+  '.env.example', 'package.json', 'tsconfig.json', 'bunfig.toml', '.gitignore', '.gitattributes', '.editorconfig',
+  '.dependency-cruiser.cjs', '.gitmodules',
+]);
+const isRootFile = (name: string) => name.endsWith('.md') || ROOT_TEXT_FILES.has(name);
 
-/** What .gitignore ignores (dependencies, secrets, logs, data), so that a local copy is never read. */
+/**
+ * What .gitignore ignores (dependencies, secrets, logs, data), so that a local copy is never read.
+ * These lists copy .gitignore by hand (plus .git itself): change them in the same commit as .gitignore.
+ */
 const IGNORED_DIRS = new Set(['node_modules', 'secrets', 'measurements', 'coverage', 'data', '.git', '.vscode', '.idea']);
 const IGNORED_FILE = /^(?:\.env(?:\..*)?|.*\.env|.*\.(?:pem|key|log)|id_rsa.*|id_ed25519.*|.*\.sqlite(?:-wal|-shm)?|\.DS_Store|Thumbs\.db)$/;
 const isIgnoredFile = (name: string) => name !== '.env.example' && IGNORED_FILE.test(name);
@@ -34,10 +45,7 @@ interface Hit { path: string; line: number; column: number; codePoint: number; b
  * the text right before it on its line. Write the character as an escape and remove its entry in the
  * same change: an entry that no longer matches fails the test.
  */
-const PENDING: { path: string; codePoint: number; after: string }[] = [
-  // The optional U+FE0F after a thumbs-up and its optional skin tone, in a regular expression.
-  { path: 'src/discord/queue-votes.ts', codePoint: VS16, after: '-\\u{1F3FF}]?' },
-];
+const PENDING: { path: string; codePoint: number; after: string }[] = [];
 
 const hex = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 const show = (h: Hit) => `${h.path}:${h.line}:${h.column} ${hex(h.codePoint)}`;
@@ -98,25 +106,48 @@ function textFiles(): string[] {
 // ignoreBOM keeps a byte order mark in the text, so that the scan reports it (U+FEFF).
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-let tree: { files: string[]; notUtf8: string[]; hits: Hit[] } | undefined;
+interface Scan { files: string[]; readErrors: string[]; notUtf8: string[]; hits: Hit[] }
 
-/** Reads and scans every text file once per run. */
-function scanTree(): { files: string[]; notUtf8: string[]; hits: Hit[] } {
-  if (tree) return tree;
-  const files = textFiles();
+/** The code of a failed read (ENOENT, EACCES), never its message or what the file holds. */
+const errorCode = (err: unknown): string => {
+  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? code : 'no error code';
+};
+
+/**
+ * Reads and scans `files`, paths relative to `root` with '/' separators. A file that cannot be read
+ * is reported as `path: code`, apart from a file that is read but is not UTF-8.
+ */
+function scanFiles(root: string, files: string[]): Scan {
+  const readErrors: string[] = [];
   const notUtf8: string[] = [];
   const hits: Hit[] = [];
   for (const path of files) {
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(join(root, path));
+    } catch (err) {
+      readErrors.push(`${path}: ${errorCode(err)}`);
+      continue;
+    }
     let text: string;
     try {
-      text = utf8.decode(readFileSync(join(ROOT, path)));
-    } catch {
+      text = utf8.decode(bytes);
+    } catch (err) {
+      if (!(err instanceof TypeError)) throw err;   // the fatal decoder throws a TypeError on bytes that are not UTF-8
       notUtf8.push(path);
       continue;
     }
     hits.push(...invisibleChars(path, text));
   }
-  tree = { files, notUtf8, hits };
+  return { files, readErrors, notUtf8, hits };
+}
+
+let tree: Scan | undefined;
+
+/** Reads and scans every text file once per run. */
+function scanTree(): Scan {
+  tree ??= scanFiles(ROOT, textFiles());
   return tree;
 }
 
@@ -151,18 +182,34 @@ describe('invisible characters in source text', () => {
     expect(scan(`${cp(0x2716)}${vs16}${vs16}`)).toEqual(['a.ts:1:3 U+FE0F']);
   });
 
-  test('the scan covers the source, script, deploy and document trees and skips binary files', () => {
+  test('a file that cannot be read is reported by its path and error code, apart from a file that is not UTF-8', () => {
+    const root = mkdtempSync(join(tmpdir(), 'source-text-'));
+    try {
+      // Latin-1 text: its last byte is not UTF-8. Neither report holds what the file holds.
+      writeFileSync(join(root, 'latin1.txt'), Buffer.concat([Buffer.from('do-not-print caf'), Buffer.from([0xe9])]));
+      const scan = scanFiles(root, ['latin1.txt', 'missing.ts']);
+      expect({ readErrors: scan.readErrors, notUtf8: scan.notUtf8 }).toEqual({ readErrors: ['missing.ts: ENOENT'], notUtf8: ['latin1.txt'] });
+      expect(JSON.stringify(scan)).not.toContain('do-not-print');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('the scan covers the source, script, deploy and document trees and the root config files, and skips binary files', () => {
     const { files } = scanTree();
     for (const path of [
       'src/bot/guild.test.ts', 'src/deploy/source-text.test.ts', 'scripts/server-backup.sh', 'scripts/backup-pull.ps1',
       'deploy/systemd/rs-discord-bot.service', 'deploy/apparmor/rsbot-chrome-for-testing', 'docs/design.md',
       'knowledge/runecrafting.md', 'seed/walk-to.ts', '.github/workflows/ci.yml', 'README.md', 'AGENTS.md', '.env.example',
+      'package.json', 'tsconfig.json', 'bunfig.toml', '.gitignore', '.gitattributes', '.editorconfig',
+      '.dependency-cruiser.cjs', '.gitmodules',
     ]) expect({ path, scanned: files.includes(path) }).toEqual({ path, scanned: true });
     expect(files.filter((f) => BINARY.test(f) || f.includes('node_modules/'))).toEqual([]);
   });
 
   test('text files hold no invisible characters outside emoji sequences', () => {
-    const { notUtf8, hits } = scanTree();
+    const { readErrors, notUtf8, hits } = scanTree();
+    expect(readErrors).toEqual([]);
     expect(notUtf8).toEqual([]);
     expect(hits.filter((h) => !isPending(h)).map(show)).toEqual([]);
   });

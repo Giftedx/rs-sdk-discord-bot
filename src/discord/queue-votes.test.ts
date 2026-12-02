@@ -20,6 +20,27 @@ describe('isThumbsUp', () => {
     expect(isThumbsUp('⏳')).toBe(false);
     expect(isThumbsUp(null)).toBe(false);
   });
+
+  test('with and without U+FE0F (variation selector-16) after the thumbs-up or its skin tone, and nothing else after it', () => {
+    // Discord may send the thumbs-up with U+FE0F, which renders as nothing. Accepted: after the
+    // thumbs-up or after its skin tone, once. Refused: before a skin tone, twice, U+FE0E (text
+    // presentation) in its place, another character after it, U+FE0F alone, or after a thumbs-down.
+    const cases: [string, boolean][] = [
+      ['\u{1F44D}', true],
+      ['\u{1F44D}\u{FE0F}', true],
+      ['\u{1F44D}\u{1F3FB}', true],
+      ['\u{1F44D}\u{1F3FF}\u{FE0F}', true],
+      ['\u{1F44D}\u{FE0F}\u{1F3FD}', false],
+      ['\u{1F44D}\u{FE0F}\u{FE0F}', false],
+      ['\u{1F44D}\u{FE0E}', false],
+      ['\u{1F44D}\u{FE0F}\u{200D}', false],
+      ['\u{1F44D}\u{FE0F}x', false],
+      ['\u{FE0F}', false],
+      ['\u{1F44E}\u{FE0F}', false],
+    ];
+    const hex = (s: string) => Array.from(s, (c) => c.codePointAt(0)!.toString(16).toUpperCase()).join(' ');
+    for (const [emoji, accepted] of cases) expect({ emoji: hex(emoji), accepted: isThumbsUp(emoji) }).toEqual({ emoji: hex(emoji), accepted });
+  });
 });
 
 function setup(allowed = new Set(['u1', 'u2'])) {
