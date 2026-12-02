@@ -10,7 +10,7 @@ Each section has a mark:
 
 ## 1. Intent
 
-**Built.** People in one Discord channel direct an AI in plain words. The AI plays one shared game account on an rs-sdk game server. Each Discord server gets its own account and its own channel.
+**Built.** People in one Discord channel direct an AI in plain words. The AI plays one shared game account on an rs-sdk game server. Each guild gets its own account and its own channel.
 
 The goal is a bot that is fun to watch and that plays well without help. People must see what the AI does. The AI has the abilities that help it stay focused on an instruction: saved scripts, notes, timers, game knowledge, and recovery from a stuck state.
 
@@ -220,7 +220,7 @@ Stated limits: the policy checks the action type, the structural bounds in `src/
 
 ## 8. Discord behaviour
 
-**Built** (`src/discord/`, `src/bot/router.ts`, wired in `src/bot/guild.ts`): the 2-row status card (9 wired buttons, cap `MAX_CARD_BUTTONS = 10`: **Status**, **Skills**, **Inventory**, **Equipment**, **Bank**, **GE**, **Nearby**, **Adventure Log ↗**, **Gallery ↗**), the adventure log thread, the gallery thread (including 3-frame death strips), the posts in the main channel with drawn cards, the daily recap, persisted queue votes, the `[Stop]` button on `Working on` messages, slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`), operator controls (`pause`/`resume` and `[Cancel]`/`❌`), and the receipt card on the message of each instruction. All text goes through `sanitizeDiscordText` with no pings, and text from the AI or the game also has its links neutralised (`neutralizeLinks` in `src/shared/sanitize.ts`). The pinned card, the posts with cards, the adventure log, questions and instructions ran live on a real Discord server. The daily recap, the gallery, slash commands, operator controls, and the queue votes have unit tests only.
+**Built** (`src/discord/`, `src/bot/router.ts`, wired in `src/bot/guild.ts`): the 2-row status card (9 wired buttons, cap `MAX_CARD_BUTTONS = 10`: **Status**, **Skills**, **Inventory**, **Equipment**, **Bank**, **GE**, **Nearby**, **Adventure Log ↗**, **Gallery ↗**), the adventure log thread, the gallery thread (including 3-frame death strips), the posts in the main channel with drawn cards, the daily recap, persisted queue votes, the `[Stop]` button on `Working on` messages, slash commands (`/status`, `/queue`, `/stop`, `/pause`, `/cancel`), operator controls (`pause`/`resume` and `[Cancel]`/`❌`), and the receipt card on the message of each instruction. All text goes through `sanitizeDiscordText` with no pings, and text from the AI or the game also has its links neutralised (`neutralizeLinks` in `src/shared/sanitize.ts`). The pinned card, the posts with cards, the adventure log, questions and instructions ran live in a real guild. The daily recap, the gallery, slash commands, operator controls, and the queue votes have unit tests only.
 
 People interact through plain words, slash commands, reactions, and status-card buttons across the channel, status card, adventure log, gallery, and main posts:
 

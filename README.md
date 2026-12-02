@@ -115,7 +115,7 @@ bun run stack:stop
 
 See [docs/development.md#local-stack](docs/development.md#local-stack) and [docs/running-the-bot.md#smoke-test-without-discord](docs/running-the-bot.md#smoke-test-without-discord) for details.
 
-### 3. Host on your own Discord server
+### 3. Host the bot for your own guild (Discord server)
 
 - Follow [docs/deploy-server.md](docs/deploy-server.md) to prepare Ubuntu 26.04 LTS with `BOX_USER` isolation, `systemd` units, backups, and firewalls.
 - Follow [docs/running-the-bot.md](docs/running-the-bot.md) to create the Discord application, configure secrets, and start the bot.

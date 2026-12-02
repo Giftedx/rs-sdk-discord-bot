@@ -391,6 +391,18 @@ describe('design.md and the agent loop', () => {
 });
 
 describe('the glossary', () => {
+  test('the README, design.md, running-the-bot.md and deploy-server.md call a Discord community a guild, with Discord\'s own word only in brackets after it', () => {
+    expect(read('GLOSSARY.md')).toMatch(/^\*\*Guild\*\*:\n.+\n_Avoid_: server,/m);
+    for (const rel of ['README.md', 'docs/design.md', 'docs/running-the-bot.md', 'docs/deploy-server.md']) {
+      const lines = read(rel).split('\n').filter((l) => /\bDiscord servers?\b/i.test(l.replace(/\bguild \(Discord server\)/g, '')));
+      expect({ rel, lines }).toEqual({ rel, lines: [] });
+    }
+    // Where the reader acts in Discord's own screens, its word stays beside the guild.
+    const invite = lineWith(running, 'Open the invite URL');
+    expect({ invite, guild: invite.includes('guild (Discord server)') }).toEqual({ invite, guild: true });
+    expect(read('README.md')).toMatch(/^### 3\. .*\bguild \(Discord server\)$/m);
+  });
+
   test('no entry uses a word that it tells writers to avoid', () => {
     const glossary = read('GLOSSARY.md');
     const entries = [...glossary.matchAll(/^\*\*(.+)\*\*:\n(.+)\n_Avoid_: (.+)$/gm)];
@@ -968,6 +980,32 @@ describe('the shellcheck rule of CI and the contributor docs', () => {
 });
 
 describe('the game host', () => {
+  test('the settings row of running-the-bot.md and the comment of .env.example give the RS_SERVER_HOST rule that the configuration applies', () => {
+    const base = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: 'x' };
+    // ASCII white space around the name is dropped first, then trailing dots; the name is turned to lower case.
+    // So a dot before a trailing space stays, and the space is refused.
+    expect(loadConfig({ ...base, RS_SERVER_HOST: '\t Game-1.Example.org.. \r\n' }).serverHost).toBe('game-1.example.org');
+    expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'game.example.org. .' })).toThrow(ConfigError);
+    // Only ASCII letters, digits, dots and hyphens, starting and ending with a letter or digit.
+    for (const bad of ['game_1.example.org', 'game.example.org:7443', '[2001:db8::1]', '-game.example.org', 'game-.example.org-', 'bücher.example.org', ' game.example.org']) {
+      expect(() => loadConfig({ ...base, RS_SERVER_HOST: bad })).toThrow(new ConfigError('RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens'));
+    }
+    // The comment lines right above the commented-out setting.
+    const env = read('.env.example').split('\n');
+    const at = env.findIndex((l) => l.startsWith('#RS_SERVER_HOST='));
+    expect(at).toBeGreaterThan(0);
+    let from = at;
+    while (from > 0 && env[from - 1]!.startsWith('# ')) from--;
+    const comment = env.slice(from, at).map((l) => l.slice(2)).join(' ');
+    const row = lineWith(running, '| `RS_SERVER_HOST`');
+    expect(row).toContain('`RS_SERVER_HOST` must be a host name');
+    for (const [where, text] of [['.env.example', comment], ['running-the-bot.md', row]] as const) {
+      for (const words of ['ASCII letters, digits, dots and hyphens', 'starts and ends with a letter or digit', 'no underscore, port or IPv6 literal', 'ASCII white space around it is dropped first, then trailing dots', 'lower case']) {
+        expect({ where, words, named: text.includes(words) }).toEqual({ where, words, named: true });
+      }
+    }
+  });
+
   test('development.md and security.md give the RS_SERVER_HOST rule that the configuration and the server firewall apply', () => {
     const base = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: 'x' };
     // Checked after trimming, lower case and dropping trailing dots.

@@ -17,7 +17,7 @@ For 24/7 Ubuntu hosting with `systemd`, `BOX_USER`, and split-mode isolation, se
 2. On the **Bot** page, reset the token and copy it. This value is `DISCORD_TOKEN`. Keep it secret.
 3. On the **Bot** page, enable **Message Content Intent** and save. If you skip this step, the bot answers only messages that mention it and logs a notice at start.
 4. On the **OAuth2** page, create an invite URL with the `bot` and `applications.commands` scopes. Grant these permissions: View Channels, Send Messages, Read Message History, Add Reactions, Attach Files, Pin Messages, Create Public Threads, and Send Messages in Threads. The bot pins its status card with Pin Messages and, with Read Message History, finds it again after a restart among the pinned messages, or among the newest 50 messages of the channel when the pin failed. It tries once per start to pin a card that it found unpinned, so the card is pinned again once the permission or a free pin slot is back. Without Pin Messages the card stays unpinned, and once 50 newer messages follow it in the channel, the next start posts a new card. The bot deletes no messages, so it does not need Manage Messages. The bot also requests the Guild Message Reactions intent. That intent requires no portal setting.
-5. Open the invite URL and add the bot to your Discord server.
+5. Open the invite URL and add the bot to your guild (Discord server).
 6. In Discord, enable Developer Mode. Right-click the target channel and copy its ID. This value is `DISCORD_CHANNEL_ID`.
 
 ## Run locally
@@ -95,7 +95,7 @@ The bot and gamelink read these environment variables (`src/bot/config.ts`, `src
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `RS_ACCOUNT`, `RS_PASSWORD` | yes, without `GUILDS_FILE` | | Game account credentials. See [.env.example](../.env.example). |
-| `RS_SERVER_HOST`, `RS_GATEWAY_URL`, `RS_BOT_PAGE_URL` | | demo world | Game server host (`rs-sdk.maxbittker.com`), gateway (`wss://<host>/gateway`), and bot page (`https://<host>/bot`). |
+| `RS_SERVER_HOST`, `RS_GATEWAY_URL`, `RS_BOT_PAGE_URL` | | demo world | Game server host (`rs-sdk.maxbittker.com`), gateway (`wss://<host>/gateway`), and bot page (`https://<host>/bot`). `RS_SERVER_HOST` must be a host name of ASCII letters, digits, dots and hyphens that starts and ends with a letter or digit: no underscore, port or IPv6 literal. ASCII white space around it is dropped first, then trailing dots, and it is turned to lower case. |
 | `RS_ALLOW_DEMO` | for demo world | | Must be `1` when connecting to `rs-sdk.maxbittker.com`. |
 | `RS_FPS` | | `15` | Game tab frame rate, from 10 to 50. |
 | `RS_CHROME_PATH` | | puppeteer Chrome | Absolute path to the Chrome binary. Server bootstrap writes this to `server.env`. |
@@ -205,7 +205,7 @@ With more than one guild, a guild whose channel cannot work at start is detached
 ## Limits of this version
 
 - Without `BOX_USER`, AI-written code can read the bot's secrets. Even with `BOX_USER`, cgroup limits require `Delegate=yes` and network limits require the firewall script ([security.md](security.md)).
-- On a real Discord server, live runs covered the status card, card posts, adventure log, questions, and instructions. Daily recap, gallery, slash commands, operator controls, and queue votes have unit tests only ([roadmap.md](roadmap.md)).
+- In a real guild, live runs covered the status card, card posts, adventure log, questions, and instructions. Daily recap, gallery, slash commands, operator controls, and queue votes have unit tests only ([roadmap.md](roadmap.md)).
 - Hourly wake counts, trigger state, and hourly post/gallery counts live in memory and reset on restart. Events, persisted goals (`guild_state.goal`), queue votes (`queue_votes`), and script telemetry (`script_stats`) persist in SQLite.
 - All guilds in one bot instance share one `RS_SERVER_HOST`.
 
