@@ -1280,3 +1280,11 @@ describe('the settings of the bot and of rs-boxd', () => {
     expect([...fromDoc].sort()).toEqual([...fromCode].sort());
   });
 });
+
+test('D-299: security.md and the deploy guide say, as the deploy-check header does, that only the file itself is not followed', () => {
+  // O_NOFOLLOW guards the last path component only, so a symbolic link in a directory above the file is still followed.
+  expect(deployCheck).toContain('iflag=nofollow,nonblock');
+  expect(deployCheck).toContain('A symbolic link in a directory above that file is still followed.');
+  expect(lineWith(security, 'reads each checkout file through one open')).toContain('a symbolic link in a directory above it is still followed');
+  expect(lineWith(deployServer, '| `scripts/server-deploy-check.sh`')).toContain('A symbolic link in a directory above that file is still followed.');
+});
