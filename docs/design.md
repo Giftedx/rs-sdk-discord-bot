@@ -168,7 +168,7 @@ The AI does not run all day. A wake is one queued pass of the agent loop. The or
 
 Jobs run inside a wake: the agent loop waits for each job, reads its result, and calls the model again. A wake ends when the AI calls `finish` or stops calling tools, at a cap (turns, time or spend), or on a stop. While a job runs, the orchestrator can stop it: a death, or low HP during combat, stops the job so that the loop reads the new state at once, and the progress watchdog stops a job that makes no XP, inventory or floor (plane) change and does not move out of a 4-tile area for `WATCHDOG_MINUTES`.
 
-Timer, full-inventory and review wakes share a limit of 6 per hour and guild. Death and low-HP wakes have their own limit of 6 per hour, so a chain of timers cannot use it up: up to 12 wakes per hour and guild in all. No timer, trigger or review wake starts while the guild is paused, after the daily allowance is used, or at the monthly cap.
+Timer, full-inventory and review wakes share a limit of 6 per hour and guild. Death and low-HP wakes have their own limit of 6 per hour, so a chain of timers cannot use it up: up to 12 wakes per hour and guild in all. No timer, trigger or review wake is queued while the guild is paused, after the daily allowance is used, or at the monthly cap.
 
 The orchestrator reads the triggers from the game state. It does not trust the output of the box for them. If the queue is empty, the account waits and the bot spends nothing.
 
@@ -211,10 +211,10 @@ The policy refuses:
 - A `say` or `privateMessage` text that starts with `::`. The client sends such a text as a command.
 - `clickComponent` and `clickComponentWithOption` with `componentId === 2458` (`LOGOUT_COMPONENT`), and `useInventoryItem` with `interfaceId === 2458`.
 - Out-of-range or malformed structural parameters (`wait.ticks`, `scan*` `radius`, `optionIndex`, `locId`, `walkTo` coordinates, item/equipment slots, `spellComponent`, `bankDeposit`/`bankWithdraw` `amount`, `submitCountDialog` `value`, `setTab` `tabIndex`, `togglePrayer` `prayerIndex`, and `searchGE` `query`); `src/gamelink/policy.ts` is the canonical source for every field bound.
-- Free text out of bounds (`malformed`): a `reason` above 256 characters, a `say` or `privateMessage` text above 512 (just above the wire limit of about 509), a `targetName` above 12, or any of them with a control character (C0, DEL, C1, U+2028 or U+2029).
+- Free text out of bounds (`malformed`): a `reason` above 256 characters, a `say` or `privateMessage` text above 512 (just above the wire limit of about 509), a `targetName` above 12, a `searchGE` `query` above 48, a `clickDialogOption` `guard.pageId` that is empty or above 256, or any of them with a control character (C0, DEL, C1, U+2028 or U+2029).
 - Every action while the job flag is off.
 - `say` and `privateMessage` above 6 messages per minute (`chat_rate`), and all actions above 300 per minute (`action_rate`).
-- In addition, `proxy.ts` caps box WebSocket connections (`MAX_BOX_CONNECTIONS = 16`, `MAX_UNAUTHED_CONNECTIONS = 4`; at the unauthenticated cap a new connection closes the oldest idle unauthenticated one) and tracked in-flight actions (`MAX_IN_FLIGHT = 256`), keeps an `actionId` only when it matches `^[\w.:-]{1,128}$` or is a finite number (else it makes a new one), and clamps finite `actionTimeoutMs` to `1_000..60_000` ms.
+- In addition, `proxy.ts` caps box WebSocket connections (`MAX_BOX_CONNECTIONS = 16`, `MAX_UNAUTHED_CONNECTIONS = 4`; at the unauthenticated cap a new connection closes the oldest idle unauthenticated one, or gets HTTP 429 while none has finished opening) and tracked in-flight actions (`MAX_IN_FLIGHT = 256`), keeps an `actionId` only when it matches `^[\w.:-]{1,128}$` or is a finite number (else it makes a new one), and clamps finite `actionTimeoutMs` to `1_000..60_000` ms.
 
 Stated limits: the policy checks the action type, the structural bounds in `src/gamelink/policy.ts`, `::` prefix, logout component/interface, and action/chat rates. It does not inspect economic or spatial intent, such as a sale of items at a low price or walking into a dangerous area. [security.md](security.md) lists what the policy cannot refuse, and has the whole security model.
 

@@ -24,7 +24,7 @@ Run `bun run check` before each commit (shorthand for `bun run typecheck && bun 
 bun run check
 ```
 
-- If you change a shell script, also run `shellcheck scripts/*.sh`. It must pass with no check disabled, with shellcheck 0.9.0 (the Ubuntu 24.04 package) or later. CI uses the shellcheck of the GitHub runner, whose version is not pinned.
+- If you change a shell script, also run `shellcheck scripts/*.sh`. It must pass with shellcheck 0.9.0 (the Ubuntu 24.04 package) or later, with no check disabled in a `.shellcheckrc` or on the command line. An inline `# shellcheck disable=` gives its reason after a second `#` on the same line. CI uses the shellcheck of the GitHub runner, whose version is not pinned.
 - If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
 - A change in behaviour needs a test.
 - Test on the local stack rather than against the demo world or another operator's game server.

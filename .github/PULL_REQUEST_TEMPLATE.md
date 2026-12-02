@@ -6,7 +6,7 @@
 ## Checks run
 
 - [ ] `bun run check` (`tsc --noEmit`, `bun run lint:boundaries`, and `bun test`) passed (if `src/gamelink/game-tab.ts` changed, state that the full `bun test` ran locally)
-- [ ] `shellcheck scripts/*.sh` passed with no check disabled, with shellcheck 0.9.0 or later (if any shell script changed)
+- [ ] `shellcheck scripts/*.sh` passed with shellcheck 0.9.0 or later, with no check disabled in a `.shellcheckrc` or on the command line, and each inline `# shellcheck disable=` gives its reason (if any shell script changed)
 - [ ] `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` passed (if `scripts/backup-pull.ps1` changed)
 - [ ] `systemd-analyze verify` passed (if any file under `deploy/systemd/` changed)
 - [ ] Added or updated tests for any change in behaviour

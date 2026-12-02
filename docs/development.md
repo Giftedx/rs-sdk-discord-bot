@@ -74,7 +74,7 @@ The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 - Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
 - Job `browser-tests` runs on Ubuntu. It installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 
-A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. GitHub turns off a scheduled workflow after 60 days without activity in the repository.
+A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
 
@@ -111,7 +111,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 |---|---|---|---|
 | `RS_ACCOUNT` | none, required | `^[a-z0-9]{1,12}$` | The account name. |
 | `RS_PASSWORD` | none, required | 1 to 20 characters (A-Za-z0-9) | The game password. |
-| `RS_SERVER_HOST` | `rs-sdk.maxbittker.com` | a host name | The game server. The default is the demo world. The configuration refuses the host name `rs-sdk-demo.fly.dev`. |
+| `RS_SERVER_HOST` | `rs-sdk.maxbittker.com` | a host name of letters, digits, dots and hyphens that starts and ends with a letter or digit | The game server. The default is the demo world. The configuration trims ASCII white space and drops trailing dots before it checks the name, and turns it to lower case after; any other character, such as a no-break space, is refused. It refuses an IPv6 literal or a name with an underscore, because the server firewall (`scripts/server-firewall.sh`) builds game egress rules only for such names. It also refuses the host name `rs-sdk-demo.fly.dev`. |
 | `RS_GATEWAY_URL` | `wss://<RS_SERVER_HOST>/gateway` | a WebSocket URL | The rs-sdk gateway. The proxy sends the password there. |
 | `RS_BOT_PAGE_URL` | `https://<RS_SERVER_HOST>/bot` | a URL | The bot page. The game tab sends the password there. |
 | `RS_FPS` | `15` | 10 to 50 | The client frame rate of the game tab. |

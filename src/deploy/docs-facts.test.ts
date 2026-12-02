@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { ConfigError, loadConfig } from '../shared/config';
 import { WAKE_KINDS } from '../shared/runtime';
 import * as sanitize from '../shared/sanitize';
 
@@ -107,6 +108,150 @@ function blockInstalls(body: string): RootInstall[] {
     const m = c.match(re);
     return m ? [{ dest: m[1]!, mode: m[2]!, src: m[3]! }] : [];
   });
+}
+
+/** The checkout that the bootstrap clones. rsbot owns it, so it can change any file in it. */
+const CHECKOUT = '/opt/rs-discord-bot';
+const inCheckout = (p: string) => p === CHECKOUT || p.startsWith(`${CHECKOUT}/`);
+/** `p` read from the directory `cwd`, when `p` is relative and `cwd` is known. */
+const resolvePath = (p: string, cwd: string | null) =>
+  cwd === null || /^[/~$]/.test(p) ? p : `${cwd.replace(/\/+$/, '')}/${p.replace(/^\.(?:\/|$)/, '')}`.replace(/\/+$/, '');
+
+/** The words of one stage of a shell pipeline, without quotes and redirections, and the files it reads on stdin. */
+function stageWords(stage: string): { words: string[]; stdin: string[] } {
+  const tokens = stage.replace(/['"]/g, ' ').split(/\s+/).filter((t) => t !== '');
+  const words: string[] = [];
+  const stdin: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const r = tokens[i]!.match(/^(?:\d*|&)(<|>>?)(&?\d*)(.*)$/);
+    if (!r) { words.push(tokens[i]!); continue; }
+    // `>/dev/null` and `< file` name their file; `2>&1` names none.
+    const file = r[3] || (r[2] ? '' : tokens[++i] ?? '');
+    if (r[1] === '<' && file !== '') stdin.push(file);
+  }
+  return { words, stdin };
+}
+
+/** The files that the cp, install, ln, mv or rsync at `words[at]` copies, moves or links to, and where it puts them. */
+function copyArgs(words: string[], at: number): { from: string[]; to: string } {
+  const args: string[] = [];
+  let target: string | null = null;
+  let options = true;
+  for (let i = at + 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (options && w === '--') { options = false; continue; }
+    if (options && w.startsWith('-') && w !== '-') {
+      if (w === '-t' || w === '--target-directory') target = words[++i] ?? '';
+      else if (w.startsWith('--target-directory=')) target = w.slice('--target-directory='.length);
+      else if (/^-[mogSe]$/.test(w)) i++; // install -m MODE -o OWNER -g GROUP, -S SUFFIX, rsync -e COMMAND
+      continue;
+    }
+    args.push(w);
+  }
+  if (target !== null) return { from: args, to: target };
+  // One argument: the copy or link goes into the working directory.
+  return args.length > 1 ? { from: args.slice(0, -1), to: args.at(-1)! } : { from: args, to: '.' };
+}
+
+/**
+ * The parts of the commands in the code blocks of a guide in which root puts a file of the checkout
+ * outside it, where root owns the copy or the link: cp, install, ln, mv or rsync from the checkout to
+ * a place outside it, `systemctl link` or `enable` of a unit file in the checkout, and tee fed from the
+ * checkout through a redirect or an earlier stage of its pipeline. A part run as rsbot is left out,
+ * since rsbot can write only where rsbot can. A relative path counts from the directory of an earlier
+ * cd as root: in the same command, or for a command run on the operator's machine, in the same block.
+ */
+function rootCopiesFromCheckout(guide: string): string[] {
+  const found: string[] = [];
+  for (const b of codeBlocks(guide)) {
+    let localCwd: string | null = null;
+    for (const c of commands(b.body)) {
+      const remote = /^\(?\s*ssh\s/.test(c);
+      // A redirect after a closing quote of an ssh command names a file on the operator's machine.
+      const sshStdin = remote ? [...c.matchAll(/['"]\s*<\s*"?([^"\s]+)/g)].map((m) => resolvePath(m[1]!, localCwd)) : [];
+      // The remote shell starts in the home directory of the ssh user.
+      let cwd: string | null = remote ? null : localCwd;
+      for (const part of c.split(/&&|\|\||[;()]/)) {
+        const texts = part.split('|');
+        const stages = texts.map(stageWords);
+        stages.forEach(({ words, stdin }, s) => {
+          if (/\b(?:sudo|runuser) -u rsbot\b/.test(texts[s]!)) return;
+          const at = (p: string) => inCheckout(resolvePath(p, cwd));
+          let copies = false;
+          words.forEach((w, i) => {
+            if (w === 'cd' && words[i + 1] !== undefined) cwd = resolvePath(words[i + 1]!, cwd);
+            if (['cp', 'install', 'ln', 'mv', 'rsync'].includes(w)) {
+              const { from, to } = copyArgs(words, i);
+              if (from.some(at) && !at(to)) copies = true;
+            }
+            if (w === 'systemctl') {
+              const [verb, ...units] = words.slice(i + 1).filter((x) => !x.startsWith('-'));
+              if (/^(?:link|enable|reenable)$/.test(verb ?? '') && units.some((u) => u.includes('/') && at(u))) copies = true;
+            }
+            if (w === 'tee') {
+              const to = words.slice(i + 1).filter((x) => !x.startsWith('-'));
+              const fed = [...stdin, ...stages.slice(0, s).flatMap((x) => [...x.words.filter((y) => y.includes('/')), ...x.stdin])];
+              if ((fed.some(at) || sshStdin.some(inCheckout)) && to.some((t) => !at(t))) copies = true;
+            }
+          });
+          if (copies) found.push(texts[s]!.trim());
+        });
+      }
+      if (!remote) localCwd = cwd;
+    }
+  }
+  return found;
+}
+
+/** The units of the bot: split mode, and one-process mode. */
+const BOT_UNITS = ['rs-discord-bot.service', 'rs-discord-bot-single.service'];
+
+type Mode = 'one-process' | 'split';
+/**
+ * The sections of docs/deploy-server.md that only one mode follows: the guide installs one of the two
+ * bot units, and the drop-in of rs-boxd is for the bot unit of split mode only.
+ */
+const MODE_SECTIONS: Record<Mode, string[]> = {
+  'one-process': ['### One-process mode'],
+  split: ['### Split mode', '### Optional: socket-activated `rs-boxd`'],
+};
+
+/**
+ * Each run of scripts/box-check.ts in the code blocks of a guide that an operator of `mode` follows
+ * (all but the sections of the other mode), with the bot units that the systemctl commands before it
+ * left running, and the prose between the code block before it and its own. Each unit counts on its
+ * own: stopping one bot unit leaves the other running.
+ */
+function boxCheckSites(guide: string, mode: Mode): { part: string; running: string[]; prose: string }[] {
+  const otherMode = MODE_SECTIONS[mode === 'split' ? 'one-process' : 'split'].flatMap((heading) => {
+    const text = section(guide, heading);
+    const from = text === '' ? -1 : guide.indexOf(text);
+    return from < 0 ? [] : [[from, from + text.length] as const];
+  });
+  const running = new Set<string>();
+  const sites: { part: string; running: string[]; prose: string }[] = [];
+  let prev = 0;
+  for (const b of codeBlocks(guide)) {
+    const prose = guide.slice(prev, b.start);
+    prev = b.end;
+    if (otherMode.some(([from, to]) => b.start >= from && b.start < to)) continue;
+    for (const c of commands(b.body)) {
+      for (const part of c.split(/&&|;/)) {
+        if (part.includes('scripts/box-check.ts')) sites.push({ part, running: [...running].sort(), prose });
+        const m = part.match(/\bsystemctl\s+(start|restart|stop|enable --now|disable --now)\s+(.+)/);
+        if (!m) continue;
+        const named = m[2]!.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter((t) => /^[\w@*.-]+$/.test(t));
+        for (const unit of named) {
+          const glob = new Bun.Glob(unit.includes('.') ? unit : `${unit}.service`);
+          for (const u of BOT_UNITS.filter((x) => glob.match(x))) {
+            if (m[1] === 'stop' || m[1] === 'disable --now') running.delete(u);
+            else running.add(u);
+          }
+        }
+      }
+    }
+  }
+  return sites;
 }
 
 /** The entries of the MIGRATIONS array of src/orchestrator/db.ts, from its source text. */
@@ -257,6 +402,12 @@ describe('the glossary', () => {
     }
   });
 
+  test('the roadmap calls a Discord community a guild where it says what "Live" means', () => {
+    expect(read('GLOSSARY.md')).toMatch(/^\*\*Guild\*\*:\n.+\n_Avoid_: server,/m);
+    const live = lineWith(read('docs/roadmap.md'), '"Live" means');
+    expect({ live, guild: live.includes('in a real guild'), server: /\bDiscord server\b/.test(live) }).toEqual({ live, guild: true, server: false });
+  });
+
   test('the drawn card entry does not say that no part of a drawn card comes from the game canvas, since the receipt card can hold a frame', () => {
     // The instruction_receipt card of the card tab puts the frame it is given into its drawing.
     const renderer = read('src/cards/renderer.ts');
@@ -293,6 +444,35 @@ describe('security.md and the system prompt', () => {
     }
   });
 
+  test('the wrapXmlData sentence says what an escaped closing tag drops: the text up to its > on the same line, never a later line', () => {
+    // A closing tag with its '>' on the same line becomes one escaped tag, and the text between its
+    // name and the '>' is gone. One with no '>' on its line keeps everything after it.
+    expect(sanitize.wrapXmlData('tag', 'a </tag junk> b')).toBe('<tag>\na &lt;/tag&gt; b\n</tag>');
+    expect(sanitize.wrapXmlData('tag', 'a </tag junk\nb > c')).toBe('<tag>\na &lt;/tag junk\nb > c\n</tag>');
+    const sentence = lineWith(security, '`wrapXmlData`');
+    for (const words of ['never swallows the lines after it', 'between the tag name and that `>`', 'is dropped']) {
+      expect({ words, named: sentence.includes(words) }).toEqual({ words, named: true });
+    }
+    expect(sentence).not.toContain('without deleting the text');
+  });
+
+  test('the untrusted-input paragraph names each data tag in which the bot nickname reaches the small model', () => {
+    // The classifier gets the nickname in <bot_name> and as the author of the bot's own lines in
+    // <history>; the question answer gets those lines too, whose author is the nickname (main.ts).
+    const addressee = read('src/bot/addressee.ts');
+    expect(addressee).toContain("wrapXmlData('bot_name', JSON.stringify(botName))");
+    expect(addressee).toContain('from: l.isBot ? botName : l.author');
+    expect(addressee).toContain("wrapXmlData('history', historyBody)");
+    const answer = read('src/bot/answer.ts');
+    expect(answer).toContain('JSON.stringify({ from: l.author, is_bot: l.isBot');
+    expect(answer).toContain("wrapXmlData('history', historyLines");
+    expect(read('src/bot/main.ts')).toContain('author: message.member?.displayName ?? message.author.username,');
+    const sentence = lineWith(security, 'anyone with Manage Nicknames there can set it');
+    for (const words of ['`<bot_name>`', '`<history>`', '`from`', 'question']) {
+      expect({ words, named: sentence.includes(words) }).toEqual({ words, named: true });
+    }
+  });
+
   test('the trusted vendor/rs-sdk bullet names each part of the submodule that the code runs or gives the AI', () => {
     const bullet = lineWith(section(security, '## Trust boundary'), 'The pinned `vendor/rs-sdk` submodule is trusted input');
     expect(bullet.length).toBeGreaterThan(0);
@@ -324,6 +504,26 @@ describe('security.md and the proxy', () => {
   test('the gateway handshake timeout of the proxy is the one that security.md gives', () => {
     const ms = Number(read('src/gamelink/proxy.ts').match(/const UPSTREAM_HANDSHAKE_TIMEOUT_MS = ([\d_]+);/)![1]!.replace(/_/g, ''));
     expect(lineWith(security, '`upstreamHandshakeTimeoutMs`')).toContain(`within ${ms / 1000} s (\`upstreamHandshakeTimeoutMs\``);
+  });
+
+  test('the slot caps bullet names the HTTP 429 at the unauthenticated cap while no unauthenticated socket has opened', () => {
+    // At the unauthenticated cap a newcomer evicts the oldest opened unauthenticated socket; with none
+    // opened yet (each upgraded but before its open handler), there is none to evict and it gets 429.
+    const proxy = read('src/gamelink/proxy.ts').replace(/\s+/g, ' ');
+    expect(proxy).toContain('const unauthedSockets = new Set<ServerWebSocket<BoxData>>(); // the opened ones');
+    // The total cap is the constant MAX_BOX_CONNECTIONS, or its test override maxBoxConnections.
+    const refused = /if \(openBoxConnections >= (?:maxBoxConnections|MAX_BOX_CONNECTIONS) \|\| \(unauthedFull && unauthedSockets\.size === 0\)\) \{ connectionsRefused\+\+;.{0,200}? return new Response\('too many connections', \{ status: 429 \}\);/;
+    expect({ refused: refused.test(proxy) }).toEqual({ refused: true });
+    const bullet = lineWith(security, '`MAX_UNAUTHED_CONNECTIONS = 4`');
+    const cap = bullet.slice(bullet.indexOf('At the unauthenticated cap'));
+    for (const words of ['closes the oldest idle unauthenticated socket', 'no unauthenticated socket has finished opening', 'HTTP 429']) {
+      expect({ words, named: cap.includes(words) }).toEqual({ words, named: true });
+    }
+    // The 429 of the unauthenticated cap is named before the sentence of the total cap.
+    expect(cap.indexOf('HTTP 429')).toBeLessThan(cap.indexOf('total cap'));
+    // design.md gives the same rule in short.
+    const short = lineWith(design, 'at the unauthenticated cap a new connection closes the oldest idle unauthenticated one');
+    expect(short).toContain('at the unauthenticated cap a new connection closes the oldest idle unauthenticated one, or gets HTTP 429 while none has finished opening');
   });
 });
 
@@ -403,6 +603,41 @@ describe('the stored data of the bot', () => {
   });
 });
 
+describe('running-the-bot.md and the bot', () => {
+  test('the bot lock paragraph says that another DATA_DIR alone does not make a second bot beside the bot service safe', () => {
+    // The bot locks DATA_DIR/bot.lock. Its Discord token, guild channel, account and box user have no lock.
+    const main = read('src/bot/main.ts');
+    expect(main.match(/\bacquireLock\(p\b/g)?.length).toBe(1);
+    expect(main).toContain("join(cfg.dataDir, 'bot.lock')");
+    const paragraph = lineWith(running, '`DATA_DIR/bot.lock`');
+    for (const words of ['only `DATA_DIR`', '`DISCORD_TOKEN`', 'guild channel', 'game account', '`BOX_USER`', 'stop the service first']) {
+      expect({ words, named: paragraph.includes(words) }).toEqual({ words, named: true });
+    }
+    expect(paragraph).not.toContain('give the manual run another `DATA_DIR`.');
+  });
+
+  test('the wakes bullet says that the daily allowance stops the queueing of wakes, and that only a pause or the monthly cap stops a queued wake from starting', () => {
+    // The wake planner queues no timer, trigger or review wake while the budget allows none (canWake
+    // is false once the daily allowance is used); runNext starts any queued row, an instruction too,
+    // unless the guild is paused or at the monthly cap.
+    expect(read('src/bot/poller.ts')).toContain('budgetOk: bStatus.canWake,');
+    const wakes = read('src/orchestrator/wakes.ts');
+    expect(wakes).toContain('if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;');
+    expect(wakes).toContain('if (started || input.instructionRunning || input.paused || !input.budgetOk) return actions;');
+    const runNext = functionSource(read('src/bot/executor.ts').replace(/^ {2}/gm, ''), 'runNext');
+    expect(runNext).toContain("constoverCap=budgetSnap?budgetSnap.blocked==='month_cap':budget.overCap();");
+    expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch||isPaused||overCap)return;');
+    const bullet = lineWith(section(running, '### Autonomous wakes and protections'), '- **Wakes.**');
+    for (const words of ['queues no new timer, trigger or review wake', 'safety wakes included', 'still runs', 'instructions from users still run until the monthly cap', 'No wake starts while the guild is paused or at the monthly cap']) {
+      expect({ words, named: bullet.includes(words) }).toEqual({ words, named: true });
+    }
+    expect(bullet).not.toMatch(/No wake starts[^.]*daily spend allowance/);
+    // Section 6 of design.md says the same of the wake rules.
+    const rule = lineWith(section(design, '## 6. The agent loop'), 'No timer, trigger or review wake');
+    expect(rule).toContain('No timer, trigger or review wake is queued while the guild is paused, after the daily allowance is used, or at the monthly cap.');
+  });
+});
+
 describe('the pinned rs-sdk commit', () => {
   test('THIRD_PARTY_NOTICES.md, design.md, development.md and the knowledge pages name the commit that is checked out', () => {
     const pin = read('THIRD_PARTY_NOTICES.md').match(/Pinned commit: `([0-9a-f]{40})`/)![1]!;
@@ -447,6 +682,33 @@ describe('deploy-server.md and the deploy scripts', () => {
         expect({ c, fromCheckout: /\b(?:cp|install)\b(?:\s+-\S+)*(?:\s+-[a-z]\s+\S+)*\s+\/opt\/rs-discord-bot\//.test(c) }).toEqual({ c, fromCheckout: false });
       }
     }
+    // Nor does root link a file of the checkout into place, tee it, or copy it in any other position.
+    expect(rootCopiesFromCheckout(deployServer)).toEqual([]);
+  });
+
+  test('the check of root copies from the checkout sees a link, a tee and a copy, and not an install from the clone or a copy by rsbot', () => {
+    const block = (c: string) => `\`\`\`bash\n${c}\n\`\`\`\n`;
+    const caught = [
+      "ssh <user>@<server> 'sudo systemctl link /opt/rs-discord-bot/deploy/systemd/rs-gamelink@.service && sudo ln -sf /opt/rs-discord-bot/deploy/systemd/rs-backup.timer /etc/systemd/system/rs-backup.timer'",
+      'sudo systemctl enable --now /opt/rs-discord-bot/deploy/systemd/rs-backup.timer',
+      'sudo ln -s /opt/rs-discord-bot/scripts/server-firewall.sh /usr/local/sbin/rs-server-firewall',
+      'sudo cp -a /opt/rs-discord-bot/deploy/systemd/rs-boxd.service /etc/systemd/system/',
+      'sudo install -m 644 -t /etc/systemd/system /opt/rs-discord-bot/deploy/systemd/rs-boxd.socket',
+      'sudo rsync -a /opt/rs-discord-bot/src/box/ /usr/local/lib/rs-boxd/',
+      'sudo -u rsbot cat /opt/rs-discord-bot/deploy/apparmor/rsbot-chrome-for-testing | sudo tee /etc/apparmor.d/rsbot-chrome-for-testing >/dev/null',
+      "ssh <user>@<server> 'sudo tee /etc/systemd/system/rs-backup.timer < /opt/rs-discord-bot/deploy/systemd/rs-backup.timer'",
+      'cd /opt/rs-discord-bot && sudo ln -s deploy/systemd/rs-backup.timer /etc/systemd/system/rs-backup.timer',
+      'cd /opt/rs-discord-bot\nsudo cp deploy/systemd/rs-backup.timer /etc/systemd/system/',
+    ];
+    const passed = [
+      `ssh <user>@<server> 'sudo tee /etc/systemd/system/rs-backup.timer.new >/dev/null && sudo chmod 644 /etc/systemd/system/rs-backup.timer.new && sudo mv -f /etc/systemd/system/rs-backup.timer.new /etc/systemd/system/rs-backup.timer' < deploy/systemd/rs-backup.timer`,
+      "ssh <user>@<server> \"sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && cp deploy/systemd/rs-backup.timer data/'\"",
+      'sudo -u rsbot cp /opt/rs-discord-bot/secrets/bot.env /opt/rs-discord-bot/data/bot.env.old',
+      'sudo systemctl enable --now rs-backup.timer',
+      'sudo cp /etc/systemd/system/rs-backup.timer /opt/rs-discord-bot/data/',
+    ];
+    for (const c of caught) expect({ c, caught: rootCopiesFromCheckout(block(c)).length > 0 }).toEqual({ c, caught: true });
+    for (const c of passed) expect({ c, found: rootCopiesFromCheckout(block(c)) }).toEqual({ c, found: [] });
   });
 
   test('root moves, copies or changes nothing in secrets/ or secrets/ itself, where rsbot can plant a symlink', () => {
@@ -579,28 +841,38 @@ describe('deploy-server.md and the deploy scripts', () => {
     // refuses a second job: a check beside a job of the bot breaks one of them.
     expect(read('src/box/boxd.ts')).toContain("'A job is already active for box user'");
     expect(boxKill(read('src/box/job-runner.ts'))).toEqual({ runAs: ['-u', 'opts.boxUser', '--'], args: ['-u', 'opts.boxUser'] });
-    const isBot = (unit: string) => ['rs-discord-bot.service', 'rs-discord-bot-single.service'].some((u) => new Bun.Glob(unit.includes('.') ? unit : `${unit}.service`).match(u));
-    let running = false;
-    let checks = 0;
-    let prev = 0;
-    for (const b of codeBlocks(deployServer)) {
-      const prose = deployServer.slice(prev, b.start);
-      prev = b.end;
-      for (const c of commands(b.body)) {
-        for (const part of c.split(/&&|;/)) {
-          if (part.includes('scripts/box-check.ts')) {
-            checks++;
-            expect({ part, running }).toEqual({ part, running: false });
-            expect(prose).toMatch(/\bbot is stopped\b/);
-          }
-          const m = part.match(/\bsystemctl\s+(start|restart|stop|enable --now|disable --now)\s+(.+)/);
-          if (!m) continue;
-          const units = m[2]!.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter((t) => /^[\w@*.-]+$/.test(t));
-          if (units.some(isBot)) running = m[1] === 'start' || m[1] === 'restart' || m[1] === 'enable --now';
-        }
+    // An operator follows the sections of one mode: the guide installs one bot unit, and the rs-boxd
+    // section puts its drop-in on the bot unit of split mode only.
+    expect(deployServer).toContain('Install **one** of `rs-discord-bot-single.service`');
+    for (const heading of Object.values(MODE_SECTIONS).flat()) expect({ heading, found: section(deployServer, heading) !== '' }).toEqual({ heading, found: true });
+    const boxd = section(deployServer, '### Optional: socket-activated `rs-boxd`');
+    expect(rootInstalls(boxd).map((i) => i.dest)).toContain('/etc/systemd/system/rs-discord-bot.service.d/boxd.conf');
+    expect(boxd).not.toContain('rs-discord-bot-single');
+    const checked = new Set<string>();
+    for (const mode of ['one-process', 'split'] as const) {
+      for (const { part, running, prose } of boxCheckSites(deployServer, mode)) {
+        checked.add(part);
+        expect({ mode, part, running }).toEqual({ mode, part, running: [] });
+        expect(prose).toMatch(/\bbot is stopped\b/);
       }
     }
-    expect(checks).toBeGreaterThan(1);
+    expect(checked.size).toBeGreaterThan(1);
+  });
+
+  test('the box-check order keeps each bot unit running until a command stops that unit', () => {
+    const guide = (...lines: string[]) => `The bot is stopped.\n\n\`\`\`bash\n${lines.join('\n')}\n\`\`\`\n`;
+    const check = "ssh <user>@<server> \"sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && BOX_USER=rsbox \\$HOME/.bun/bin/bun scripts/box-check.ts'\"";
+    const runningAtCheck = (...lines: string[]) => {
+      // The sample has no section of either mode, so both operators follow all of it.
+      const [oneProcess, split] = (['one-process', 'split'] as const).map((mode) => boxCheckSites(guide(...lines, check), mode).map((s) => s.running));
+      expect(oneProcess).toEqual(split!);
+      return split;
+    };
+    // Stopping the split-mode bot leaves the one-process bot running.
+    expect(runningAtCheck('sudo systemctl enable --now rs-discord-bot-single', 'sudo systemctl stop rs-discord-bot')).toEqual([['rs-discord-bot-single.service']]);
+    expect(runningAtCheck('sudo systemctl start rs-discord-bot rs-discord-bot-single', "ssh <user>@<server> 'sudo systemctl stop rs-discord-bot-single'")).toEqual([['rs-discord-bot.service']]);
+    expect(runningAtCheck('sudo systemctl restart rs-discord-bot-single', 'sudo systemctl stop rs-discord-bot*')).toEqual([[]]);
+    expect(runningAtCheck('sudo systemctl enable --now rs-discord-bot', 'sudo systemctl disable --now rs-discord-bot.service')).toEqual([[]]);
   });
 
   test('the restore header of server-backup.sh runs the commands of the first four restore steps of the guide', () => {
@@ -662,6 +934,70 @@ describe('CONTRIBUTING.md and the source text test', () => {
   });
 });
 
+describe('the shellcheck rule of CI and the contributor docs', () => {
+  test('no check is disabled in a .shellcheckrc or on the command line, each inline disable gives its reason, and CI, CONTRIBUTING.md and the PR template say so', () => {
+    // shellcheck reads a .shellcheckrc from the directory of each script and from its parents.
+    for (const dir of ['', 'scripts']) expect({ dir, rc: existsSync(join(ROOT, dir, '.shellcheckrc')) }).toEqual({ dir, rc: false });
+    const ci = read('.github/workflows/ci.yml').split('\n');
+    const runs = ci.filter((l) => /^\s*(?:- )?run:.*\bshellcheck\b/.test(l));
+    expect(runs.map((l) => l.trim())).toEqual(['- run: shellcheck --version && shellcheck scripts/*.sh']);
+    // An inline directive is `# shellcheck disable=SC1234`, then `# <reason>` on the same line.
+    let inline = 0;
+    for (const f of readdirSync(join(ROOT, 'scripts')).filter((n) => n.endsWith('.sh'))) {
+      for (const l of read(`scripts/${f}`).split('\n').filter((x) => /#\s*shellcheck\s+disable=/.test(x))) {
+        inline++;
+        expect({ f, l, reason: /#\s*shellcheck\s+disable=SC\d{4}(?:,SC\d{4})*\s+#\s*\S/.test(l) }).toEqual({ f, l, reason: true });
+      }
+    }
+    expect(inline).toBeGreaterThan(0);
+    // The comment lines right above the shellcheck step of CI.
+    let from = ci.indexOf(runs[0]!);
+    while (from > 0 && ci[from - 1]!.trimStart().startsWith('#')) from--;
+    const comment = ci.slice(from, ci.indexOf(runs[0]!)).map((l) => l.trim().replace(/^#\s?/, '')).join(' ');
+    const texts = [
+      ['ci.yml', comment],
+      ['CONTRIBUTING.md', lineWith(read('CONTRIBUTING.md'), 'also run `shellcheck scripts/*.sh`')],
+      ['PULL_REQUEST_TEMPLATE.md', lineWith(read('.github/PULL_REQUEST_TEMPLATE.md'), '`shellcheck scripts/*.sh`')],
+    ] as const;
+    for (const [where, text] of texts) {
+      for (const words of ['.shellcheckrc', 'on the command line', 'shellcheck disable=', 'reason']) {
+        expect({ where, words, named: text.includes(words) }).toEqual({ where, words, named: true });
+      }
+    }
+  });
+});
+
+describe('the game host', () => {
+  test('development.md and security.md give the RS_SERVER_HOST rule that the configuration and the server firewall apply', () => {
+    const base = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: 'x' };
+    // Checked after trimming, lower case and dropping trailing dots.
+    expect(loadConfig({ ...base, RS_SERVER_HOST: ' Game-1.Example.org.. ' }).serverHost).toBe('game-1.example.org');
+    for (const bad of ['[2001:db8::1]', 'game_1.example.org', '-game.example.org']) {
+      expect(() => loadConfig({ ...base, RS_SERVER_HOST: bad })).toThrow(new ConfigError('RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens'));
+    }
+    // The firewall stops on any other name, so it builds game egress rules only for such names.
+    const fw = read('scripts/server-firewall.sh');
+    expect(fw).toContain('=~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || die "not a host name');
+    const row = lineWith(read('docs/development.md'), '| `RS_SERVER_HOST` |');
+    const bullet = lineWith(security, '`RS_SERVER_HOST` must be a host name');
+    for (const [where, text] of [['development.md', row], ['security.md', bullet]] as const) {
+      for (const words of ['letters, digits, dots and hyphens', 'starts and ends with a letter or digit', 'trims', 'lower case', 'trailing dots', 'IPv6 literal', 'underscore', 'firewall']) {
+        expect({ where, words, named: text.includes(words) }).toEqual({ where, words, named: true });
+      }
+    }
+  });
+});
+
+describe('the weekly audit workflow', () => {
+  test('development.md and security.md give the 60-day rule for a scheduled workflow with its public-repository condition', () => {
+    expect(read('.github/workflows/audit.yml')).toMatch(/^\s*schedule:\s*$/m);
+    for (const rel of ['docs/development.md', 'docs/security.md']) {
+      const sentence = lineWith(read(rel), 'turns off a scheduled workflow after 60 days');
+      expect({ rel, public: sentence.includes('In a public repository, GitHub turns off a scheduled workflow after 60 days') }).toEqual({ rel, public: true });
+    }
+  });
+});
+
 describe('the comment headers of deploy/systemd/', () => {
   // Units and drop-ins only, as the guide installs them, so that a README or another note there is not read.
   const units = readdirSync(join(ROOT, 'deploy', 'systemd')).filter((f) => /\.(?:service|timer|socket|conf)$/.test(f)).sort();
@@ -710,6 +1046,24 @@ describe('the settings of the bot and of rs-boxd', () => {
       expect(l).toContain(`${tiles}-tile area`);
       expect(l).toContain('floor (plane)');
       expect(l).not.toContain('position');
+    }
+  });
+
+  test('the ALERT_CHANNEL_ID notes say that the alert for a detached guild goes only to the log while it is unset', () => {
+    // sendNotice falls back to the guild channel it is given; detachGuild gives none.
+    const main = read('src/bot/main.ts').replace(/\s+/g, ' ');
+    expect(main).toContain('const targetId = cfg.alertChannelId ?? guildChannelId;');
+    const detachAt = main.indexOf('const detachGuild = async');
+    const detach = main.slice(detachAt, main.indexOf('const stopped = g.stop()', detachAt));
+    expect({ noChannel: /\bvoid sendNotice\( `detach:\$\{g\.name\}`, `[^`]*`, \);/.test(detach) }).toEqual({ noChannel: true });
+    // The comment lines right above the commented-out setting.
+    const env = read('.env.example').split('\n');
+    const at = env.findIndex((l) => l.startsWith('#ALERT_CHANNEL_ID='));
+    let from = at;
+    while (from > 0 && env[from - 1]!.startsWith('# ')) from--;
+    const comment = env.slice(from, at).map((l) => l.slice(2)).join(' ');
+    for (const l of [comment, lineWith(running, '| `ALERT_CHANNEL_ID` |')]) {
+      expect({ l, detached: /\bdetached guild\b[^.]*\bonly\b[^.]*\blog\b|\bonly\b[^.]*\blog\b[^.]*\bdetached guild\b/.test(l) }).toEqual({ l, detached: true });
     }
   });
 
