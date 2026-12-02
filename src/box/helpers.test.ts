@@ -61,6 +61,28 @@ describe('depositAllExcept', () => {
     expect(logs).toEqual(['deposit Oak logs: bank full']);
   });
 
+  test('keeps every matching item when keep is a global or sticky RegExp', async () => {
+    for (const keep of [/axe/gi, /\w+ axe/y]) {
+      const items = [invItem(0, 'Iron axe', 1), invItem(1, 'Bronze axe', 2), invItem(2, 'Logs', 3)];
+      const depositedNames: string[] = [];
+      const sdk = {
+        getState: () => ({ player: alivePlayer() }),
+        getInventory: () => items,
+      } as unknown as HelperSdk;
+      const bot = {
+        depositItem: async (target: { id: number; name: string } | string | RegExp) => {
+          const name = typeof target === 'object' && target !== null && 'name' in target ? target.name : String(target);
+          depositedNames.push(name);
+          items.splice(items.findIndex(it => it.name === name), 1);
+          return { success: true };
+        },
+      };
+      const res = await depositAllExcept(bot, sdk, keep, { log: () => {} });
+      expect(depositedNames).toEqual(['Logs']);
+      expect(res).toEqual({ deposited: 1, failed: 0, remaining: 2 });
+    }
+  });
+
   test('breaks when deadline is reached before or during deposit loop', async () => {
     const items = [invItem(0, 'Logs', 1), invItem(1, 'Trout', 2), invItem(2, 'Coal', 3)];
     const deposited: string[] = [];

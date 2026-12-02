@@ -255,6 +255,36 @@ const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA
 const INNER_LOOP_KEYWORDS = new Set(['for', 'while', 'switch']);
 const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
 
+// The label right after `break` on the same line (a newline ends the statement by ASI), or null.
+function breakLabelAt(code: string, from: number): string | null {
+  let j = from;
+  while (j < code.length && (code[j] === ' ' || code[j] === '\t')) j++;
+  if (!/[A-Za-z_$]/.test(code[j] ?? '')) return null;
+  const start = j;
+  while (j < code.length && /[A-Za-z0-9_$]/.test(code[j]!)) j++;
+  return code.slice(start, j);
+}
+
+// Statements a `break <label>` can sit inside, so a label written before one of them can be a break target.
+const LABELLED_STATEMENT_RE = /^\s*:\s*(?:\{|(?:for|while|do|switch|if|try|with)(?![A-Za-z0-9_$]))/;
+const LABEL_CHAIN_RE = /^\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*(?=\s*:)/;
+
+// Whether the word ending at wordEnd is a label (`lbl: for ...`, `a: b: while ...`). The caller excludes
+// `obj.key:`, `cond ? x :` and `case x:`. An object key or type annotation followed by `{` can still
+// match; that only makes a break to an enclosing label of the same name count as no exit.
+function isLabelDeclAt(code: string, wordEnd: number): boolean {
+  let rest = code.slice(wordEnd);
+  for (;;) {
+    if (LABELLED_STATEMENT_RE.test(rest)) return true;
+    const chained = LABEL_CHAIN_RE.exec(rest);
+    if (!chained) return false;
+    rest = rest.slice(chained[0].length);
+  }
+}
+
+// `break <label>` leaves the scanned loop from any inner loop, switch or block unless the label is
+// declared inside the loop (then it leaves only that inner statement). The loop's own labels and those
+// of enclosing loops and blocks are outside the scope, so a break to them always leaves the loop.
 function hasLoopExit(scope: string): boolean {
   let i = 0;
   // Advance past the outer loop header (`do`, `while (...)`, or `for (...)`) into its body.
@@ -280,6 +310,11 @@ function hasLoopExit(scope: string): boolean {
   type BraceKind = 'block' | 'fn' | 'inner_loop';
   const braceStack: BraceKind[] = [];
   const parenStack: Array<'fn' | 'inner_loop' | 'control' | 'expr'> = [];
+  // Whether each open paren is the parameter list of a `function` (its `):` is always a return type).
+  const parenDeclStack: boolean[] = [];
+  // Open `?` of ternaries outside parens, per brace level, so `c ? pick() : x` is not a return type.
+  const ternaryStack: number[] = [0];
+  let lastParenDecl = false;
   let fnDepth = 0;
   let innerLoopDepth = 0;
   let pendingInnerStmt = false;
@@ -289,6 +324,8 @@ function hasLoopExit(scope: string): boolean {
   let lastParenKind: 'fn' | 'inner_loop' | 'control' | 'expr' | null = null;
   let inReturnType = false;
   let outerBodyStarted = false;
+  // Labels declared inside the scanned loop outside nested functions (each function has its own labels).
+  const innerLabels = new Set<string>();
 
   const pushBrace = (kind: BraceKind) => {
     braceStack.push(kind);
@@ -315,9 +352,23 @@ function hasLoopExit(scope: string): boolean {
       const start = i;
       while (i < scope.length && /[A-Za-z0-9_$]/.test(scope[i]!)) i++;
       const word = scope.slice(start, i);
+      if (
+        fnDepth === 0 &&
+        parenStack.length === 0 &&
+        prevToken !== '.' &&
+        prevToken !== '?' &&
+        prevToken !== 'case' &&
+        ternaryStack[ternaryStack.length - 1] === 0 &&
+        isLabelDeclAt(scope, i)
+      ) {
+        innerLabels.add(word);
+      }
       if (parenStack.length === 0 && !inReturnType && !afterArrow) {
         if ((word === 'return' || word === 'throw') && fnDepth === 0) return true;
-        if (word === 'break' && fnDepth === 0 && innerLoopDepth === 0 && !pendingInnerStmt) return true;
+        if (word === 'break' && fnDepth === 0) {
+          const label = breakLabelAt(scope, i);
+          if (label !== null ? !innerLabels.has(label) : innerLoopDepth === 0 && !pendingInnerStmt) return true;
+        }
       }
       if (word === 'do' && parenStack.length === 0 && outerBodyStarted) {
         pendingInnerStmt = true;
@@ -342,6 +393,7 @@ function hasLoopExit(scope: string): boolean {
         kind = 'fn';
       }
       parenStack.push(kind);
+      parenDeclStack.push(prevToken === 'function' || prevPrevToken === 'function' || (prevToken === '*' && prevPrevToken === 'function'));
       lastParenKind = null;
       inReturnType = false;
       afterArrow = false;
@@ -352,8 +404,10 @@ function hasLoopExit(scope: string): boolean {
     }
     if (ch === ')') {
       const popped = parenStack.pop() ?? 'expr';
+      const poppedDecl = parenDeclStack.pop() ?? false;
       if (parenStack.length === 0) {
         lastParenKind = popped;
+        lastParenDecl = poppedDecl;
         inReturnType = false;
         if (popped === 'inner_loop') pendingInnerStmt = true;
       }
@@ -363,12 +417,32 @@ function hasLoopExit(scope: string): boolean {
       i++;
       continue;
     }
-    if (ch === ':' && parenStack.length === 0 && lastParenKind === 'fn') {
-      inReturnType = true;
-      prevPrevToken = prevToken;
-      prevToken = ':';
-      i++;
-      continue;
+    if (ch === '?' && parenStack.length === 0) {
+      if (scope[i + 1] === '?') {
+        // `??` and `??=`: not a ternary.
+        prevPrevToken = prevToken;
+        prevToken = '??';
+        lastParenKind = null;
+        afterArrow = false;
+        i += 2;
+        continue;
+      }
+      // `?.` is optional chaining unless a digit follows (`c ?.5 : x`).
+      if (scope[i + 1] !== '.' || /[0-9]/.test(scope[i + 2] ?? '')) ternaryStack[ternaryStack.length - 1]!++;
+    }
+    if (ch === ':' && parenStack.length === 0) {
+      const level = ternaryStack.length - 1;
+      if (lastParenKind === 'fn' && (lastParenDecl || ternaryStack[level] === 0)) {
+        inReturnType = true;
+        prevPrevToken = prevToken;
+        prevToken = ':';
+        i++;
+        continue;
+      }
+      if (ternaryStack[level]! > 0) {
+        ternaryStack[level]!--;
+        lastParenKind = null;
+      }
     }
     if (ch === '{') {
       outerBodyStarted = true;
@@ -388,6 +462,7 @@ function hasLoopExit(scope: string): boolean {
       afterArrow = false;
       lastParenKind = null;
       inReturnType = false;
+      ternaryStack.push(0);
       pushBrace(kind);
       prevPrevToken = prevToken;
       prevToken = '{';
@@ -398,6 +473,7 @@ function hasLoopExit(scope: string): boolean {
       const popped = braceStack.pop();
       if (popped === 'fn') fnDepth--;
       else if (popped === 'inner_loop') innerLoopDepth--;
+      if (ternaryStack.length > 1) ternaryStack.pop();
       pendingInnerStmt = false;
       afterArrow = false;
       lastParenKind = null;
@@ -408,7 +484,11 @@ function hasLoopExit(scope: string): boolean {
       continue;
     }
     if (ch === ';' && parenStack.length === 0) {
+      // A statement ends here, so nothing before it can still be a return type or an open ternary.
       pendingInnerStmt = false;
+      inReturnType = false;
+      lastParenKind = null;
+      ternaryStack[ternaryStack.length - 1] = 0;
     }
     if (ch !== ':' && !inReturnType) {
       lastParenKind = null;
@@ -448,14 +528,16 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
 }
 
 function extractLoopScope(code: string, matchStart: number, matchEnd: number): string {
-  // Handle `do { ... } while (true)` where the body precedes `while (...)`.
+  // Handle `do { ... } while (true)` where the body precedes `while (...)`. The scope starts at `do`,
+  // so hasLoopExit scans the whole body instead of skipping its first parenthesised group as a header.
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;
     while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
     if (prev >= 0 && code[prev] === '}') {
       const openIdx = findMatchingOpenBrace(code, prev);
-      if (openIdx >= 0 && /\bdo\s*$/.test(code.slice(0, openIdx))) {
-        return code.slice(openIdx, matchEnd);
+      const doMatch = openIdx >= 0 ? /\bdo\s*$/.exec(code.slice(0, openIdx)) : null;
+      if (doMatch) {
+        return code.slice(doMatch.index, matchEnd);
       }
     }
   }
@@ -590,7 +672,11 @@ export function preflightJobCode(code: string): PreflightResult {
     const start = m.index!;
     const scope = extractLoopScope(noCommentsOrStrings, start, start + m[0].length);
     if (!hasLoopExit(scope)) {
-      errors.push('Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition.');
+      errors.push(
+        'Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition: ' +
+        'no `break`, `return` or `throw` that leaves this loop was found (a `break` inside an inner loop or `switch` ' +
+        'leaves only that one; use `break <label>` or `return`).',
+      );
       break;
     }
   }

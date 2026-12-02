@@ -245,7 +245,10 @@ export async function safeWalkTo(
   return walkRoute(bot, sdk, points, opts);
 }
 
-/** Deposits every distinct inventory item that does not match `keep`. */
+/**
+ * Deposits every distinct inventory item that does not match `keep`. A RegExp is tested from
+ * the start of each name, so a /g or /y flag cannot carry lastIndex from one item to the next.
+ */
 export async function depositAllExcept(
   bot: Pick<HelperBot, 'depositItem'>,
   sdk: HelperSdk,
@@ -256,7 +259,12 @@ export async function depositAllExcept(
     log?: (line: string) => void;
   } = {},
 ): Promise<{ deposited: number; failed: number; remaining: number }> {
-  const keepFn = typeof keep === 'function' ? keep : (item: InventoryItem) => keep.test(item.name);
+  const keepFn = typeof keep === 'function'
+    ? keep
+    : (item: InventoryItem) => {
+        keep.lastIndex = 0;
+        return keep.test(item.name);
+      };
   const log = opts.log ?? console.log;
   const maxDeposits = opts.maxDeposits ?? 28;
   const attempted = new Set<number>();

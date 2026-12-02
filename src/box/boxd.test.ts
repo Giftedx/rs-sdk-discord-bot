@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolveListenFd, resolvePasswdIds, runBoxdJob } from './boxd';
-import type { JobCgroup } from './cgroup';
+import { boxdLimitsFromEnv, buildBoxdChildCommand, createBoxdServer, isUnderRoot, resolveBoxdAllowedRoot, resolveListenFd, resolvePasswdIds, runBoxdJob } from './boxd';
+import type { JobCgroup, JobLimits } from './cgroup';
+
+// A box user that is neither root nor the test runner, so a real pkill/pgrep can never target either.
+const FAKE_BOX_UID = process.getuid?.() === 1005 ? 1007 : 1005;
+const FAKE_BOX_GID = 1006;
 
 const dirs: string[] = [];
 function makeTmpDir(prefix: string): string {
@@ -94,6 +98,69 @@ describe('rs-boxd', () => {
       const res = await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 30_000 }, ac.signal);
       expect(res.aborted).toBe(true);
       expect(res.durationMs).toBeLessThan(5_000);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test('stop aborts an active job with the shutdown grace and removes its job TMPDIR', async () => {
+    const dir = makeTmpDir('boxd-stop-');
+    const sock = join(dir, 'boxd.sock');
+    const tmpBase = join(dir, 'tmp');
+    const jobFile = join(dir, 'busy.ts');
+    writeFileSync(jobFile, 'await Bun.write(process.env.TMPDIR + "/scratch", "data"); console.log("ready"); await new Promise(r => setTimeout(r, 30_000));\n');
+
+    const srv = createBoxdServer({ socketPath: sock, tmpBaseDir: tmpBase, allowedRoot: dir, shutdownGraceMs: 100, log: () => {} });
+    await srv.start();
+    const { connect } = await import('node:net');
+    // A client that connected but never sent a request must not hold stop() open either.
+    const idle = connect(sock);
+    idle.on('error', () => {});
+    const ac = new AbortController();
+    const job = runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 30_000 }, ac.signal)
+      .then(res => res, (err: Error) => err);
+    try {
+      const deadline = Date.now() + 10_000;
+      const jobDirs = () => (existsSync(tmpBase) ? readdirSync(tmpBase).filter(n => n.startsWith('job-')) : []);
+      while (Date.now() < deadline && !jobDirs().some(n => existsSync(join(tmpBase, n, 'scratch')))) {
+        await Bun.sleep(20);
+      }
+      expect(jobDirs()).toHaveLength(1);
+
+      const stopped = await Promise.race([
+        srv.stop().then(() => 'stopped'),
+        Bun.sleep(5_000).then(() => 'still pending'),
+      ]);
+      expect(stopped).toBe('stopped');
+      expect(jobDirs()).toEqual([]);
+      const res = await job;
+      expect(res).not.toBeInstanceOf(Error);
+      expect((res as Awaited<ReturnType<typeof runBoxdJob>>).aborted).toBe(true);
+    } finally {
+      idle.destroy();
+      ac.abort('test cleanup');
+      await job;
+      await srv.stop();
+    }
+  }, 20_000);
+
+  test('start removes job TMPDIRs a previous rs-boxd process left behind without following symlinks', async () => {
+    const dir = makeTmpDir('boxd-sweep-');
+    const sock = join(dir, 'boxd.sock');
+    const tmpBase = join(dir, 'tmp');
+    mkdirSync(join(tmpBase, 'job-999-1', 'nested'), { recursive: true });
+    writeFileSync(join(tmpBase, 'job-999-1', 'nested', 'leftover'), 'x');
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep'), 'y');
+    symlinkSync(outside, join(tmpBase, 'job-999-2'));
+    mkdirSync(join(tmpBase, 'not-a-job'));
+
+    const srv = createBoxdServer({ socketPath: sock, tmpBaseDir: tmpBase, allowedRoot: dir, log: () => {} });
+    await srv.start();
+    try {
+      expect(readdirSync(tmpBase).sort()).toEqual(['not-a-job']);
+      expect(existsSync(join(outside, 'keep'))).toBe(true);
     } finally {
       await srv.stop();
     }
@@ -337,6 +404,22 @@ describe('rs-boxd', () => {
     })).not.toThrow();
   });
 
+  test('rs-boxd refuses an explicit box UID or GID that would point its pkill sweeps at root or at itself', () => {
+    const dir = makeTmpDir('boxd-uid-guard-');
+    const base = { socketPath: join(dir, 'boxd.sock'), tmpBaseDir: join(dir, 'tmp') };
+    const recordingSpawnSync = (() => ({ exitCode: 1, stderr: Buffer.from('') })) as unknown as typeof Bun.spawnSync;
+    // Even with every process call faked, uid 0 is refused: one missed fake would run `pkill -KILL -u 0`.
+    expect(() => createBoxdServer({ ...base, boxUid: 0, boxGid: FAKE_BOX_GID, spawnSync: recordingSpawnSync })).toThrow(/box UID/);
+    expect(() => createBoxdServer({ ...base, boxUid: -1, boxGid: FAKE_BOX_GID })).toThrow(/box UID/);
+    expect(() => createBoxdServer({ ...base, boxUid: 1.5, boxGid: FAKE_BOX_GID })).toThrow(/box UID/);
+    expect(() => createBoxdServer({ ...base, boxUid: FAKE_BOX_UID, boxGid: 0 })).toThrow(/box GID/);
+    const ownUid = process.getuid?.();
+    if (ownUid !== undefined) {
+      expect(() => createBoxdServer({ ...base, boxUid: ownUid, boxGid: FAKE_BOX_GID, spawnSync: recordingSpawnSync })).toThrow(/box UID/);
+    }
+    expect(() => createBoxdServer({ ...base, boxUid: FAKE_BOX_UID, boxGid: FAKE_BOX_GID, spawnSync: recordingSpawnSync })).not.toThrow();
+  });
+
   test('F-005: pkill reap sweeps sleep on exit 0 and fail closed on stderr or non-1 exit', async () => {
     const dir = makeTmpDir('boxd-pkill-');
     const jobFile = join(dir, 'ok.ts');
@@ -349,8 +432,9 @@ describe('rs-boxd', () => {
       const srv = createBoxdServer({
         socketPath: sock,
         tmpBaseDir: join(dir, `tmp-${Math.random().toString(36).slice(2)}`),
-        boxUid: process.getuid?.() ?? 1005,
-        boxGid: process.getgid?.() ?? 1006,
+        boxUid: FAKE_BOX_UID,
+        boxGid: FAKE_BOX_GID,
+        chown: () => {},
         pkillSleepMs: 5,
         spawn: (() => ({
           pid: 5555,
@@ -452,6 +536,31 @@ describe('rs-boxd', () => {
         .rejects.toThrow(/exceeds maximum length/i);
     } finally {
       await new Promise<void>(r => fakeSrv.close(() => r()));
+    }
+  });
+
+  test('a job result whose pipe tails are full of control characters still reaches the client', async () => {
+    const dir = makeTmpDir('boxd-ctl-');
+    const sock = join(dir, 'boxd.sock');
+    const jobFile = join(dir, 'escapes.ts');
+    // JSON.stringify writes each ESC as \u001b (6 bytes), so two 64k-char tails would serialize to about 768 KB.
+    writeFileSync(jobFile, 'process.stdout.write("\\x1b".repeat(70_000)); process.stderr.write("\\x1b".repeat(70_000));\n');
+    const srv = createBoxdServer({ socketPath: sock, tmpBaseDir: join(dir, 'tmp'), allowedRoot: dir, log: () => {} });
+    await srv.start();
+    try {
+      const res = await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 30_000 });
+      expect(res.type).toBe('result');
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout.length + res.stdoutDropped).toBe(70_000);
+      expect(res.stderr.length + res.stderrDropped).toBe(70_000);
+      expect(res.stdout).toBe('\x1b'.repeat(res.stdout.length));
+      expect(res.stderr).toBe('\x1b'.repeat(res.stderr.length));
+      // The kept tails stay far larger than OUTPUT_TAIL_CHARS, so client-side redaction still sees whole secrets.
+      expect(res.stdout.length).toBeGreaterThan(30_000);
+      expect(res.stderr.length).toBeGreaterThan(30_000);
+      expect(Buffer.byteLength(`${JSON.stringify(res)}\n`)).toBeLessThanOrEqual(512 * 1024);
+    } finally {
+      await srv.stop();
     }
   });
 
@@ -648,8 +757,9 @@ describe('rs-boxd', () => {
       tmpBaseDir: join(dir, 'tmp-conc'),
       allowedRoot: insideDir,
       boxUser: 'rsbox',
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
       spawn: (() => {
         firstStarted();
         return {
@@ -690,8 +800,9 @@ describe('rs-boxd', () => {
       socketPath: sockPerm,
       tmpBaseDir: join(dir, 'tmp-perm'),
       allowedRoot: dir,
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
       pkillSleepMs: 2,
       spawn: (() => {
         permSpawns++;
@@ -854,8 +965,9 @@ describe('rs-boxd', () => {
       tmpBaseDir: join(dir, 'tmp-fail'),
       allowedRoot: dir,
       boxUser: 'rsbox',
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
       cgroup: parentFail,
       spawn: (() => {
         if (events.length === 0) {
@@ -1003,6 +1115,100 @@ describe('rs-boxd', () => {
     }
   });
 
+  test('rs-boxd reads its job limits from JOB_* with the bot ranges and refuses malformed values by name', () => {
+    const MiB = 1024 * 1024;
+    expect(boxdLimitsFromEnv({}, ['memory', 'pids', 'cpu']))
+      .toEqual({ memoryBytes: 1024 * MiB, pids: 256, cpu: { quotaUs: 100_000, periodUs: 100_000 } });
+    expect(boxdLimitsFromEnv({}, ['memory', 'pids'])).toEqual({ memoryBytes: 1024 * MiB, pids: 256 });
+    // An empty value (Environment=JOB_MEMORY_MB=) takes the default, as the bot does.
+    expect(boxdLimitsFromEnv({ JOB_MEMORY_MB: '', JOB_PIDS: ' ' }, ['memory', 'pids'])).toEqual({ memoryBytes: 1024 * MiB, pids: 256 });
+    expect(boxdLimitsFromEnv({ JOB_MEMORY_MB: '2048', JOB_PIDS: '512', JOB_CPU_PERCENT: '50' }, ['memory', 'pids', 'cpu']))
+      .toEqual({ memoryBytes: 2048 * MiB, pids: 512, cpu: { quotaUs: 50_000, periodUs: 100_000 } });
+
+    const malformed: Array<[string, string]> = [
+      ['JOB_MEMORY_MB', '2G'], ['JOB_MEMORY_MB', '0'], ['JOB_MEMORY_MB', '1e9'], ['JOB_MEMORY_MB', '63'], ['JOB_MEMORY_MB', '1024.5'],
+      ['JOB_PIDS', '256 x'], ['JOB_PIDS', '15'], ['JOB_PIDS', '32769'],
+      ['JOB_CPU_PERCENT', 'all'], ['JOB_CPU_PERCENT', '4'], ['JOB_CPU_PERCENT', '6401'],
+    ];
+    for (const [name, value] of malformed) {
+      let message = '';
+      try {
+        boxdLimitsFromEnv({ [name]: value }, ['memory', 'pids', 'cpu']);
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      // Only the variable and its range: the configured value is never echoed.
+      expect(message).toMatch(new RegExp(`^${name} must be an? (?:integer|number) from \\d+ to \\d+$`));
+    }
+  });
+
+  test('rs-boxd job limits are a ceiling: a client can only lower them, and malformed limits are refused', async () => {
+    const dir = makeTmpDir('boxd-ceiling-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    const applied: JobLimits[] = [];
+    let spawns = 0;
+    const sub: JobCgroup = {
+      path: join(dir, 'cg', 'sub'),
+      controllers: ['memory', 'pids', 'cpu'],
+      setLimits: lim => { applied.push(lim); return { ok: true }; },
+      addProcess: () => ({ ok: true }),
+      pids: () => [],
+      killAll: () => ({ ok: true }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => ({ ok: true }),
+    };
+    const parent: JobCgroup = { ...sub, path: join(dir, 'cg'), setLimits: () => ({ ok: true }), createJobCgroup: () => ({ ok: true, value: sub }) };
+    const GiB = 1024 * 1024 * 1024;
+    const ceiling: JobLimits = { memoryBytes: GiB, pids: 256, cpu: { quotaUs: 100_000, periodUs: 100_000 } };
+    const sock = join(dir, 'ceiling.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: dir,
+      cgroup: parent,
+      defaultLimits: ceiling,
+      log: () => {},
+      spawn: (() => {
+        spawns++;
+        return {
+          pid: 4321,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdin: { write: () => 3, end: () => 0 },
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as unknown as ReturnType<typeof Bun.spawn>;
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    // The limits rs-boxd applies for one request, merged from its setLimits calls.
+    const limitsFor = async (limits: unknown): Promise<JobLimits> => {
+      applied.length = 0;
+      const res = await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, ...(limits === undefined ? {} : { limits: limits as JobLimits }) });
+      expect(res.exitCode).toBe(0);
+      return Object.assign({}, ...applied) as JobLimits;
+    };
+    try {
+      expect(await limitsFor(undefined)).toEqual(ceiling);
+      expect(await limitsFor({})).toEqual(ceiling);
+      expect(await limitsFor({ memoryBytes: 'max', pids: 'max', cpu: { quotaUs: 'max', periodUs: 100_000 } })).toEqual(ceiling);
+      expect(await limitsFor({ memoryBytes: 4 * GiB, pids: 10_000, cpu: { quotaUs: 400_000, periodUs: 100_000 } })).toEqual(ceiling);
+      expect(await limitsFor({ memoryBytes: GiB / 4, pids: 64, cpu: { quotaUs: 25_000, periodUs: 50_000 } }))
+        .toEqual({ memoryBytes: GiB / 4, pids: 64, cpu: { quotaUs: 25_000, periodUs: 50_000 } });
+
+      const spawnsBefore = spawns;
+      for (const bad of ['x', 7, [], { memoryBytes: -1 }, { pids: 1.5 }, { memoryBytes: '1G' }, { cpu: 'half' }, { cpu: { quotaUs: 50_000, periodUs: 0 } }]) {
+        await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, limits: bad as JobLimits }))
+          .rejects.toThrow(/Invalid job limits/);
+      }
+      expect(spawns).toBe(spawnsBefore);
+    } finally {
+      await srv.stop();
+    }
+  });
+
   test('F-010: recoverable stuckCgroup lockout remains recoverable when uidAdapter is active and pgrep shows all PIDs inside subCgroup', async () => {
     const dir = makeTmpDir('boxd-f010-');
     const jobFile = join(dir, 'ok.ts');
@@ -1040,8 +1246,9 @@ describe('rs-boxd', () => {
       socketPath: sockRec,
       tmpBaseDir: join(dir, 'tmp-rec'),
       allowedRoot: dir,
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
       pkillSleepMs: 2,
       cgroup: parentCg,
       spawn: (() => {
@@ -1113,8 +1320,9 @@ describe('rs-boxd', () => {
       socketPath: sockEsc,
       tmpBaseDir: join(dir, 'tmp-esc'),
       allowedRoot: dir,
-      boxUid: process.getuid?.() ?? 1005,
-      boxGid: process.getgid?.() ?? 1006,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
       pkillSleepMs: 2,
       cgroup: {
         path: join(dir, 'cg-esc'),
