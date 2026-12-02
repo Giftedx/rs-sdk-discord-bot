@@ -131,7 +131,7 @@ In split mode, one gamelink process (`src/gamelink/main.ts`, user `rsgame`) serv
 **Proxy. Built** (`src/gamelink/proxy.ts`). Each guild has its own proxy:
 
 - The proxy holds one `control` connection to the gateway and adds the real password there.
-- The proxy listens on one loopback port. It accepts a connection from the box with the boot token (capped at `MAX_BOX_CONNECTIONS = 16`, `MAX_UNAUTHED_CONNECTIONS = 4`, `MAX_IN_FLIGHT = 256`), and answers the `sdk_connect` of the box itself. At the unauthenticated cap, a new connection closes the oldest idle unauthenticated one instead of being refused; the total cap answers HTTP 429.
+- The proxy listens on one loopback port. It accepts a connection from the box with the boot token (capped at `MAX_BOX_CONNECTIONS = 16`, `MAX_UNAUTHED_CONNECTIONS = 4`, `MAX_IN_FLIGHT = 256`), and answers the `sdk_connect` of the box itself. At the unauthenticated cap, a new connection closes the oldest idle unauthenticated one, or gets HTTP 429 while none has finished opening; the total cap answers HTTP 429.
 - The boot token rotates on proxy start and after every job (`rotateBootToken()`).
 - A restart of the box causes no new login and no new `control` connection. A box that authenticates before the gateway connection is ready waits: the proxy holds its `sdk_connected` until the gateway is ready (the SDK waits up to 30 s for it).
 - The proxy relays state messages to the box and actions to the gateway, clamping `actionTimeoutMs` to `1_000..60_000` ms and synthesizing an `actionId` when absent (`rebuildAction()`).

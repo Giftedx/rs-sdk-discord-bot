@@ -153,13 +153,67 @@ function copyArgs(words: string[], at: number): { from: string[]; to: string } {
   return args.length > 1 ? { from: args.slice(0, -1), to: args.at(-1)! } : { from: args, to: '.' };
 }
 
+/** The files that a stage of a pipeline writes through `>` or `>>` (not `>&N` or a device of /dev), with the offset of each `>` in it. */
+function stageWrites(stage: string): { file: string; at: number }[] {
+  return [...stage.matchAll(/(?<![\w=<>&-])(?:\d+|&)?>>?(?![&>|(])\s*['"]?([^\s'"|;&()<>]+)/g)]
+    .filter((m) => !m[1]!.startsWith('/dev/'))
+    .map((m) => ({ file: m[1]!, at: m.index! + m[0].indexOf('>') }));
+}
+
+/** `text` cut at each match of the global pattern `sep`, as String.split cuts it, with the offset of each piece from `base`. */
+function splitAt(text: string, sep: RegExp, base = 0): { text: string; at: number }[] {
+  const out: { text: string; at: number }[] = [];
+  let from = 0;
+  for (const m of text.matchAll(sep)) {
+    out.push({ text: text.slice(from, m.index), at: base + from });
+    from = m.index! + m[0].length;
+  }
+  out.push({ text: text.slice(from), at: base + from });
+  return out;
+}
+
+/**
+ * The quotes of a shell command: for each character, the offset of the innermost quote around it (-1
+ * outside quotes), and for each opening quote, the offset of the quote around that one (-1 for none).
+ * A quote of the other kind inside a quote opens a nested one, as it does for the shell that the outer
+ * quote feeds (the remote shell of ssh, or sh -c).
+ */
+function quoteNesting(c: string): { inner: number[]; outer: Map<number, number> } {
+  const inner: number[] = [];
+  const outer = new Map<number, number>();
+  const open: number[] = [];
+  for (let i = 0; i < c.length; i++) {
+    if (c[i] === "'" || c[i] === '"') {
+      if (open.length > 0 && c[open.at(-1)!] === c[i]) open.pop();
+      else { outer.set(i, open.at(-1) ?? -1); open.push(i); }
+    }
+    inner.push(open.at(-1) ?? -1);
+  }
+  return { inner, outer };
+}
+
+/**
+ * Root writes from the checkout that the guide makes on purpose. Split-mode step 3 of
+ * docs/deploy-server.md moves the data file secrets/account.env to /etc/rs-gamelink: rsbot reads it
+ * (`sudo -u rsbot cat`), so a symbolic link that rsbot puts in secrets/ yields only what rsbot can
+ * read, and root's shell writes the copy through a redirect in root's own directory. The copy is data
+ * that gamelink reads, not a unit, script or profile that root runs. Root reading the file itself is
+ * still caught.
+ */
+const ROOT_DATA_COPIES = [{ from: `${CHECKOUT}/secrets/account.env`, to: '/etc/rs-gamelink/account.env' }];
+
 /**
  * The parts of the commands in the code blocks of a guide in which root puts a file of the checkout
  * outside it, where root owns the copy or the link: cp, install, ln, mv or rsync from the checkout to
- * a place outside it, `systemctl link` or `enable` of a unit file in the checkout, and tee fed from the
- * checkout through a redirect or an earlier stage of its pipeline. A part run as rsbot is left out,
- * since rsbot can write only where rsbot can. A relative path counts from the directory of an earlier
- * cd as root: in the same command, or for a command run on the operator's machine, in the same block.
+ * a place outside it, `systemctl link` or `enable` of a unit file in the checkout, tee fed from the
+ * checkout through a redirect or an earlier stage of its pipeline, dd with `if=` in the checkout and
+ * an `of=`, and a `>` or `>>` of a root shell to a path outside the checkout in a pipeline whose
+ * stages up to it read a path of the checkout. A part run as rsbot is left out, since rsbot can write
+ * only where rsbot can; but the shell that runs `sudo -u rsbot cmd > file` opens the file itself, so
+ * that redirect counts, unless it is one of ROOT_DATA_COPIES. A redirect inside the quoted command of
+ * a shell that rsbot runs is rsbot's, and an unquoted redirect after ssh writes a file on the
+ * operator's machine. A relative path counts from the directory of an earlier cd as root: in the same
+ * command, or for a command run on the operator's machine, in the same block.
  */
 function rootCopiesFromCheckout(guide: string): string[] {
   const found: string[] = [];
@@ -169,32 +223,54 @@ function rootCopiesFromCheckout(guide: string): string[] {
       const remote = /^\(?\s*ssh\s/.test(c);
       // A redirect after a closing quote of an ssh command names a file on the operator's machine.
       const sshStdin = remote ? [...c.matchAll(/['"]\s*<\s*"?([^"\s]+)/g)].map((m) => resolvePath(m[1]!, localCwd)) : [];
+      const quotes = quoteNesting(c);
+      /** Who opens the file of the redirect at offset `p` of the command, in the part that starts at `from`. */
+      const writer = (p: number, from: number): 'root' | 'rsbot' | 'operator' => {
+        const q = quotes.inner[p]!;
+        if (q < 0) return /(?:^|[\s|])ssh\s/.test(c.slice(from, p)) ? 'operator' : 'root';
+        // The command right before the quote runs the quoted text: the remote shell of ssh, sh -c, or sudo -u rsbot bash -lc.
+        const runner = c.slice(quotes.outer.get(q)! + 1, q).split(/&&|\|\||[;|()]/).at(-1)!;
+        return /\b(?:sudo|runuser)\s+(?:-\S+\s+)*-u\s+rsbot\b/.test(runner) ? 'rsbot' : 'root';
+      };
       // The remote shell starts in the home directory of the ssh user.
       let cwd: string | null = remote ? null : localCwd;
-      for (const part of c.split(/&&|\|\||[;()]/)) {
-        const texts = part.split('|');
-        const stages = texts.map(stageWords);
+      for (const part of splitAt(c, /&&|\|\||[;()]/g)) {
+        const texts = splitAt(part.text, /\|/g, part.at);
+        const stages = texts.map((t) => stageWords(t.text));
         stages.forEach(({ words, stdin }, s) => {
-          if (/\b(?:sudo|runuser) -u rsbot\b/.test(texts[s]!)) return;
           const at = (p: string) => inCheckout(resolvePath(p, cwd));
           let copies = false;
-          words.forEach((w, i) => {
-            if (w === 'cd' && words[i + 1] !== undefined) cwd = resolvePath(words[i + 1]!, cwd);
-            if (['cp', 'install', 'ln', 'mv', 'rsync'].includes(w)) {
-              const { from, to } = copyArgs(words, i);
-              if (from.some(at) && !at(to)) copies = true;
-            }
-            if (w === 'systemctl') {
-              const [verb, ...units] = words.slice(i + 1).filter((x) => !x.startsWith('-'));
-              if (/^(?:link|enable|reenable)$/.test(verb ?? '') && units.some((u) => u.includes('/') && at(u))) copies = true;
-            }
-            if (w === 'tee') {
-              const to = words.slice(i + 1).filter((x) => !x.startsWith('-'));
-              const fed = [...stdin, ...stages.slice(0, s).flatMap((x) => [...x.words.filter((y) => y.includes('/')), ...x.stdin])];
-              if ((fed.some(at) || sshStdin.some(inCheckout)) && to.some((t) => !at(t))) copies = true;
-            }
-          });
-          if (copies) found.push(texts[s]!.trim());
+          if (!/\b(?:sudo|runuser) -u rsbot\b/.test(texts[s]!.text)) {
+            words.forEach((w, i) => {
+              if (w === 'cd' && words[i + 1] !== undefined) cwd = resolvePath(words[i + 1]!, cwd);
+              if (['cp', 'install', 'ln', 'mv', 'rsync'].includes(w)) {
+                const { from, to } = copyArgs(words, i);
+                if (from.some(at) && !at(to)) copies = true;
+              }
+              if (w === 'systemctl') {
+                const [verb, ...units] = words.slice(i + 1).filter((x) => !x.startsWith('-'));
+                if (/^(?:link|enable|reenable)$/.test(verb ?? '') && units.some((u) => u.includes('/') && at(u))) copies = true;
+              }
+              if (w === 'tee') {
+                const to = words.slice(i + 1).filter((x) => !x.startsWith('-'));
+                const fed = [...stdin, ...stages.slice(0, s).flatMap((x) => [...x.words.filter((y) => y.includes('/')), ...x.stdin])];
+                if ((fed.some(at) || sshStdin.some(inCheckout)) && to.some((t) => !at(t))) copies = true;
+              }
+              if (w === 'dd') {
+                const operand = (k: string) => words.slice(i + 1).filter((x) => x.startsWith(`${k}=`)).map((x) => x.slice(k.length + 1));
+                if (operand('if').some(at) && operand('of').length > 0) copies = true;
+              }
+            });
+          }
+          // What this stage and the stages before it read: path words (also as the value of name=PATH) and stdin.
+          const read = stages.slice(0, s + 1).flatMap((x) => [...x.words.filter((y) => y.includes('/')).map((y) => y.replace(/^[\w-]+=(?=\/)/, '')), ...x.stdin]);
+          const fromCheckout = read.some(at) || sshStdin.some(inCheckout);
+          for (const { file, at: offset } of stageWrites(texts[s]!.text)) {
+            if (!fromCheckout || at(file) || writer(texts[s]!.at + offset, part.at) !== 'root') continue;
+            const dataCopy = s === 0 && ROOT_DATA_COPIES.some((d) => d.to === file && words.join(' ') === `sudo -u rsbot cat ${d.from}`);
+            if (!dataCopy) copies = true;
+          }
+          if (copies) found.push(texts[s]!.text.trim());
         });
       }
       if (!remote) localCwd = cwd;
@@ -313,6 +389,17 @@ describe('design.md and the agent loop', () => {
     const names = [...`${section(design, '## 8. Discord behaviour')}\n${security}`.matchAll(/`([a-z]\w*Links)`/g)].map((m) => m[1]!);
     expect(names.length).toBeGreaterThan(0);
     for (const n of new Set(names)) expect({ n, exported: typeof (sanitize as Record<string, unknown>)[n] }).toEqual({ n, exported: 'function' });
+  });
+
+  test('security.md names the /queue list among the texts whose links are neutralised, as the router neutralises it', () => {
+    // The waiting rows of the /queue reply include fired timer notes that the AI wrote.
+    const router = read('src/bot/router.ts');
+    const empty = router.indexOf(": 'Queue is empty.';");
+    expect(empty).toBeGreaterThan(0);
+    const list = router.slice(router.lastIndexOf('const text = waiting.length > 0', empty), empty);
+    expect(list).toContain('neutralizeLinks(');
+    const bullet = lineWith(security, 'that text also goes through `neutralizeLinks`');
+    expect(bullet).toContain('the `/queue` list, and small-model answers, that text also goes through `neutralizeLinks`');
   });
 
   test('the status card names both Discord permissions that finding and pinning the card need, and how far back it looks', () => {
@@ -518,7 +605,7 @@ describe('security.md and the proxy', () => {
     expect(lineWith(security, '`upstreamHandshakeTimeoutMs`')).toContain(`within ${ms / 1000} s (\`upstreamHandshakeTimeoutMs\``);
   });
 
-  test('the slot caps bullet names the HTTP 429 at the unauthenticated cap while no unauthenticated socket has opened', () => {
+  test('every line of design.md and security.md on the unauthenticated cap names the HTTP 429 while no unauthenticated socket has opened', () => {
     // At the unauthenticated cap a newcomer evicts the oldest opened unauthenticated socket; with none
     // opened yet (each upgraded but before its open handler), there is none to evict and it gets 429.
     const proxy = read('src/gamelink/proxy.ts').replace(/\s+/g, ' ');
@@ -536,6 +623,14 @@ describe('security.md and the proxy', () => {
     // design.md gives the same rule in short.
     const short = lineWith(design, 'at the unauthenticated cap a new connection closes the oldest idle unauthenticated one');
     expect(short).toContain('at the unauthenticated cap a new connection closes the oldest idle unauthenticated one, or gets HTTP 429 while none has finished opening');
+    // No line of either document says that the unauthenticated cap always closes a socket: each line
+    // that names the cap also names the HTTP 429 while no unauthenticated socket has finished opening.
+    const capLines = [['design.md', design], ['security.md', security]].flatMap(([where, text]) =>
+      text!.split('\n').filter((l) => /\bunauthenticated cap\b|`MAX_UNAUTHED_CONNECTIONS\b/i.test(l)).map((l) => [where!, l] as const));
+    expect(capLines.length).toBeGreaterThanOrEqual(3);
+    for (const [where, l] of capLines) {
+      expect({ where, l, opening: /\bfinished opening\b/.test(l), refused: /\bHTTP 429\b/.test(l) }).toEqual({ where, l, opening: true, refused: true });
+    }
   });
 });
 
@@ -628,6 +723,20 @@ describe('running-the-bot.md and the bot', () => {
     expect(paragraph).not.toContain('give the manual run another `DATA_DIR`.');
   });
 
+  test('the bot lock bullet of security.md keeps to one DATA_DIR and points to running-the-bot.md for the rest', () => {
+    // The lock stops a second bot on the same DATA_DIR only; a second bot with its own DATA_DIR and the
+    // same token, channel and account still drives the account (running-the-bot.md, "Run locally").
+    const main = read('src/bot/main.ts');
+    expect(main).toContain("join(cfg.dataDir, 'bot.lock')");
+    const bullet = lineWith(security, '`DATA_DIR/bot.lock`');
+    for (const words of ['two bots on one `DATA_DIR` cannot requeue each other\'s running instruction', 'The lock covers only `DATA_DIR`', '(running-the-bot.md#run-locally)']) {
+      expect({ words, named: bullet.includes(words) }).toEqual({ words, named: true });
+    }
+    expect(bullet).not.toMatch(/\bcannot drive one account\b/);
+    expect(headingAnchors(running)).toContain('run-locally');
+    expect(section(running, '## Run locally')).toContain(lineWith(running, '`DATA_DIR/bot.lock`'));
+  });
+
   test('the wakes bullet says that the daily allowance stops the queueing of wakes, and that only a pause or the monthly cap stops a queued wake from starting', () => {
     // The wake planner queues no timer, trigger or review wake while the budget allows none (canWake
     // is false once the daily allowance is used); runNext starts any queued row, an instruction too,
@@ -694,11 +803,12 @@ describe('deploy-server.md and the deploy scripts', () => {
         expect({ c, fromCheckout: /\b(?:cp|install)\b(?:\s+-\S+)*(?:\s+-[a-z]\s+\S+)*\s+\/opt\/rs-discord-bot\//.test(c) }).toEqual({ c, fromCheckout: false });
       }
     }
-    // Nor does root link a file of the checkout into place, tee it, or copy it in any other position.
+    // Nor does root link a file of the checkout into place, tee it, write it through a redirect or dd,
+    // or copy it in any other position (the account.env data copy of split mode aside).
     expect(rootCopiesFromCheckout(deployServer)).toEqual([]);
   });
 
-  test('the check of root copies from the checkout sees a link, a tee and a copy, and not an install from the clone or a copy by rsbot', () => {
+  test('the check of root copies from the checkout sees a link, a tee, a copy, a redirect and a dd, and not an install from the clone, a copy by rsbot or the account.env data copy', () => {
     const block = (c: string) => `\`\`\`bash\n${c}\n\`\`\`\n`;
     const caught = [
       "ssh <user>@<server> 'sudo systemctl link /opt/rs-discord-bot/deploy/systemd/rs-gamelink@.service && sudo ln -sf /opt/rs-discord-bot/deploy/systemd/rs-backup.timer /etc/systemd/system/rs-backup.timer'",
@@ -711,6 +821,15 @@ describe('deploy-server.md and the deploy scripts', () => {
       "ssh <user>@<server> 'sudo tee /etc/systemd/system/rs-backup.timer < /opt/rs-discord-bot/deploy/systemd/rs-backup.timer'",
       'cd /opt/rs-discord-bot && sudo ln -s deploy/systemd/rs-backup.timer /etc/systemd/system/rs-backup.timer',
       'cd /opt/rs-discord-bot\nsudo cp deploy/systemd/rs-backup.timer /etc/systemd/system/',
+      // A redirect of root's shell, and a dd, from a file of the checkout to a path outside it.
+      'cat /opt/rs-discord-bot/deploy/systemd/rs-backup.timer > /etc/systemd/system/rs-backup.timer',
+      "ssh <user>@<server> 'sudo dd if=/opt/rs-discord-bot/deploy/systemd/rs-backup.timer of=/etc/systemd/system/rs-backup.timer'",
+      `ssh <user>@<server> 'sudo -u rsbot cat /opt/rs-discord-bot/deploy/systemd/rs-backup.timer | sudo sh -c "cat > /etc/systemd/system/rs-backup.timer"'`,
+      'cd /opt/rs-discord-bot && cat deploy/systemd/rs-backup.timer >> /etc/systemd/system/rs-backup.timer',
+      // rsbot reads, but root's shell opens the target of the redirect.
+      'sudo -u rsbot cat /opt/rs-discord-bot/deploy/systemd/rs-backup.timer > /etc/systemd/system/rs-backup.timer',
+      // Root itself reads account.env, so a symbolic link in secrets/ could hand it another file.
+      '( umask 077; cat /opt/rs-discord-bot/secrets/account.env > /etc/rs-gamelink/account.env )',
     ];
     const passed = [
       `ssh <user>@<server> 'sudo tee /etc/systemd/system/rs-backup.timer.new >/dev/null && sudo chmod 644 /etc/systemd/system/rs-backup.timer.new && sudo mv -f /etc/systemd/system/rs-backup.timer.new /etc/systemd/system/rs-backup.timer' < deploy/systemd/rs-backup.timer`,
@@ -718,6 +837,14 @@ describe('deploy-server.md and the deploy scripts', () => {
       'sudo -u rsbot cp /opt/rs-discord-bot/secrets/bot.env /opt/rs-discord-bot/data/bot.env.old',
       'sudo systemctl enable --now rs-backup.timer',
       'sudo cp /etc/systemd/system/rs-backup.timer /opt/rs-discord-bot/data/',
+      // Split-mode step 3: rsbot reads the data file account.env and root writes the copy.
+      '( umask 077; sudo -u rsbot cat /opt/rs-discord-bot/secrets/account.env > /etc/rs-gamelink/account.env ) && sudo -u rsbot rm /opt/rs-discord-bot/secrets/account.env',
+      // The redirect after the closing quote of ssh writes a file on the operator's machine.
+      `( umask 077; ssh <user>@<server> 'sudo cat /opt/rs-discord-bot/secrets/account.env' > "$HOME/account.env" )`,
+      // The redirect inside the shell that rsbot runs is rsbot's.
+      `ssh <user>@<server> "sudo -u rsbot -H bash -lc 'cat /opt/rs-discord-bot/deploy/systemd/rs-backup.timer > /home/rsbot/rs-backup.timer'"`,
+      '( umask 027; openssl rand -hex 32 > /etc/rs-gamelink/token )',
+      'sudo dd if=/dev/zero of=/opt/rs-discord-bot/data/zero bs=1k count=1',
     ];
     for (const c of caught) expect({ c, caught: rootCopiesFromCheckout(block(c)).length > 0 }).toEqual({ c, caught: true });
     for (const c of passed) expect({ c, found: rootCopiesFromCheckout(block(c)) }).toEqual({ c, found: [] });
@@ -1023,6 +1150,29 @@ describe('the game host', () => {
         expect({ where, words, named: text.includes(words) }).toEqual({ where, words, named: true });
       }
     }
+    // The firewall error names the setting and where the value came from (the environment, a file or
+    // the default); the revision check error names the setting only. Neither prints the value.
+    expect(fw).toContain('|| die "not a host name: RS_SERVER_HOST in ${from[$i]}"');
+    const rev = read('scripts/server-revision-check.sh');
+    expect(rev).toContain('is_host_name "$host" || die "RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens"');
+    for (const [script, src] of [['server-firewall.sh', fw], ['server-revision-check.sh', rev]] as const) {
+      for (const [error] of src.matchAll(/\bdie "[^"]*RS_SERVER_HOST[^"]*"/g)) {
+        expect({ script, error, value: /\$\{?(?:h|host|hosts)\b/.test(error) }).toEqual({ script, error, value: false });
+      }
+    }
+    for (const words of ['the firewall with an error that names `RS_SERVER_HOST` and where it came from', 'the revision check with one that names `RS_SERVER_HOST` only', 'Neither error prints the value']) {
+      expect({ words, named: bullet.includes(words) }).toEqual({ words, named: true });
+    }
+    // Each sentence of the settings row is about its own subject: the revision check sits with the
+    // firewall, and the refusal of the retired host is the configuration's alone.
+    expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'rs-sdk-demo.fly.dev' })).toThrow(new ConfigError('RS_SERVER_HOST names a retired host; use rs-sdk.maxbittker.com'));
+    for (const src of [fw, rev]) expect(src).not.toContain('rs-sdk-demo.fly.dev');
+    const sentences = row.split('|')[4]!.trim().split(/(?<=\.) (?=[A-Z`])/);
+    const fwAt = sentences.findIndex((s) => s.includes('`scripts/server-firewall.sh`'));
+    const revAt = sentences.findIndex((s) => s.includes('`scripts/server-revision-check.sh`'));
+    expect({ fwAt, nextToFirewall: revAt === fwAt || revAt === fwAt + 1 }).toEqual({ fwAt, nextToFirewall: true });
+    const retired = sentences.find((s) => s.includes('`rs-sdk-demo.fly.dev`')) ?? '';
+    expect(retired).toStartWith('The configuration ');
   });
 });
 

@@ -82,7 +82,7 @@ jobs:
             printf '@{exec_path}=/opt/rs-chrome/*/chrome-linux64/chrome\n' >> "$aa_tmp/tunables/global"
             PATH="/usr/sbin:/sbin:$PATH" apparmor_parser -Q -K -b "$aa_tmp" deploy/apparmor/rsbot-chrome-for-testing
           fi
-      # The game-host and revision-check tests in src/deploy/ also run under each of en_US.UTF-8 and
+      # The game-host, user-name and revision-check tests in src/deploy/ also run under each of en_US.UTF-8 and
       # tr_TR.UTF-8 that bash can switch to: there, bash ranges and lower case reach past ASCII.
       - name: Generate test locales
         run: |
