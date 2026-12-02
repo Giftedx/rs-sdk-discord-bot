@@ -164,8 +164,10 @@ test.skipIf(process.platform !== 'linux')('browserCompanions and readTreesPss le
       copyFileSync(sleepBin, join(dir, name));
       chmodSync(join(dir, name), 0o755);
     }
+    // argv[0] stays 'sleep': a multicall coreutils (uutils on Ubuntu 26.04, busybox) picks the
+    // utility by argv[0], while /proc/<pid>/exe, which findCompanions reads, is still the copy.
     const start = (name: string) => {
-      const p = Bun.spawn([join(dir, name), '30'], { stdout: 'ignore', stderr: 'ignore' });
+      const p = Bun.spawn([join(dir, name), '30'], { argv0: 'sleep', stdout: 'ignore', stderr: 'ignore' });
       procs.push(p);
       return p;
     };
@@ -175,6 +177,10 @@ test.skipIf(process.platform !== 'linux')('browserCompanions and readTreesPss le
     start('chrome');                   // the browser of a sibling gamelink
     start('chrome_crashpad_handler');  // and its crashpad
     await Bun.sleep(100);
+    for (const p of procs) {
+      expect(p.exitCode, `stand-in ${readProcInfo(p.pid)?.argv0 ?? p.pid} ended early`).toBeNull();
+    }
+    expect(readProcInfo(alpha.pid)?.argv0).toBe(join(dir, 'chrome'));
 
     const companions = browserCompanions(alpha.pid);
     expect(companions).toEqual([alphaCrashpad.pid]);
