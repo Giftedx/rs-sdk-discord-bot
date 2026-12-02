@@ -26,7 +26,7 @@ import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { bounded, errText } from '../shared/runtime';
-import { capCodePoints, sanitizeDiscordText } from '../shared/sanitize';
+import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
@@ -64,51 +64,6 @@ const SHUTDOWN_WAIT_IDLE_CAP_MS = 3_000;
 const SHUTDOWN_DRAIN_CAP_MS = 2_500;
 const ATTACH_RETRY_MS = [4_000, 8_000, 16_000, 32_000];
 
-function threadHostFor(ch: Parameters<typeof logThreadHost>[0]): ReturnType<typeof logThreadHost> {
-  type ThreadCol = { find?(fn: (t: unknown) => boolean): unknown; values?(): Iterable<unknown> };
-  const patchThreads = (col: ThreadCol | undefined) => {
-    if (!col || typeof col.values !== 'function') return col;
-    const origFind = typeof col.find === 'function' ? col.find.bind(col) : undefined;
-    return new Proxy(col, {
-      get(target, prop, receiver) {
-        if (prop === 'find') {
-          return (fn: (t: unknown) => boolean) => origFind?.(fn) ?? [...col.values!()].find(fn);
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-  };
-  const threads = ch.threads;
-  if (!threads) return logThreadHost(ch);
-  const wrapFetch = <T extends (...args: never[]) => Promise<{ threads: unknown }>>(fn: T) =>
-    async (...args: Parameters<T>) => {
-      const res = await fn.apply(threads, args);
-      return new Proxy(res, {
-        get(target, prop, receiver) {
-          if (prop === 'threads') return patchThreads(target.threads as ThreadCol | undefined);
-          return Reflect.get(target, prop, receiver);
-        },
-      });
-    };
-  const patched = new Proxy(ch, {
-    get(target, prop, receiver) {
-      if (prop !== 'threads') return Reflect.get(target, prop, receiver);
-      return new Proxy(threads, {
-        get(tTarget, tProp, tReceiver) {
-          if (tProp === 'fetchActive' && typeof threads.fetchActive === 'function') {
-            return wrapFetch(threads.fetchActive as never);
-          }
-          if (tProp === 'fetchArchived' && typeof threads.fetchArchived === 'function') {
-            return wrapFetch(threads.fetchArchived as never);
-          }
-          return Reflect.get(tTarget, tProp, tReceiver);
-        },
-      });
-    },
-  });
-  return logThreadHost(patched);
-}
-
 export type Guild = Awaited<ReturnType<typeof startGuild>>;
 
 export async function startGuild(sh: Shared, g: GuildConfig) {
@@ -127,6 +82,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   const secretList = (): string[] => (link.bootToken ? [...sh.secrets, link.bootToken] : sh.secrets);
   const clean = (text: string) => sanitizeDiscordText(text, secretList, allAccounts, 'my character', undefined, true);
+  // For text from the AI or the game: a masked link could show one site and open another as the bot.
+  const cleanUntrusted = (text: string) => sanitizeDiscordText(text, secretList, allAccounts, 'my character', undefined, true, true);
   const lastGame = () => link.state() as { state: BotWorldState; at: number } | null;
 
   // C6: Per-guild sub-cgroup + per-job sub-cgroup inside createJobRunner.
@@ -203,11 +160,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     context: () => ({ guild: g.name, instructionId: ctx.current?.row.id ?? null }),
   });
 
+  // Strip frames come from the poller's own list of recent frames (read through latestFrame() and
+  // cleared at instruction ends and when idle), so one-process and split mode post the same strips.
   function collectStripFrames(skipLatest = false): Uint8Array[] {
-    const fromLink = link.bufferedFrames?.();
-    if (Array.isArray(fromLink) && fromLink.length > 0) {
-      return (skipLatest ? fromLink.slice(0, -1) : fromLink).slice(-2);
-    }
     const list = skipLatest ? ctx.recentFrames.slice(0, -1) : ctx.recentFrames;
     return list.slice(-2).map(f => f.png);
   }
@@ -240,7 +195,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     advLog: null,
     gallery: null,
     posts: null,
-    goal: savedGoal ? clean(savedGoal) : null,
+    // The goal is agent state: kept as the agent wrote it (secrets redacted), and cleaned only for display.
+    goal: savedGoal,
     step: null,
     script: null,
     lastReceipt: null,
@@ -251,14 +207,15 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     current: null,
 
     clean,
+    cleanUntrusted,
     log,
     freshState,
     gameState,
-    getGoal: () => (ctx.goal ? clean(ctx.goal) : null),
+    getGoal: () => ctx.goal,
     setGoal: t => {
-      const cleaned = clean(t);
-      ctx.goal = cleaned;
-      db.setGoal(g.name, cleaned);
+      const kept = redactSecrets(t, secretList);
+      ctx.goal = kept;
+      db.setGoal(g.name, kept);
     },
     pushAlert: alert => {
       if (ctx.pendingAlerts.length < 10) ctx.pendingAlerts.push(alert);
@@ -388,7 +345,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
       // Resolve thread links best-effort for StatusCard thread buttons/ephemeral links.
       try {
-        const discoveryHost = threadHostFor(ch);
+        const discoveryHost = logThreadHost(ch);
         const [logT, galT] = await Promise.all([
           discoveryHost.findThread(cfg.logThreadName),
           discoveryHost.findThread(cfg.galleryThreadName),

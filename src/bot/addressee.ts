@@ -106,7 +106,8 @@ function parseAddresseeRaw(raw: string, direct: boolean): { result: Addressee; p
     if (typeof o.to_bot !== 'boolean' && kind === null) continue;
     const toBot = direct || o.to_bot === true;
     if (!toBot) return { result: { toBot: false, kind: 'none' }, parsed: true };
-    const resolvedKind = kind === null || kind === 'none' ? (direct ? 'instruction' : 'question') : kind;
+    // For the bot but no request named ("rip lol" in reply to a death post): the cheap answer, never a game action.
+    const resolvedKind = kind === null || kind === 'none' ? 'question' : kind;
     let card: InfoKind | null | undefined;
     if (resolvedKind === 'question') {
       if (o.card === null) card = null;

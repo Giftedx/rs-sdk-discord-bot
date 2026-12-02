@@ -140,7 +140,10 @@ interface GuildState {
   nonPosProgress: string | null;
   posRing: { x: number; z: number }[];
   progressAt: number;
+  /** Times of timer, full-inventory and review wakes in the last hour. */
   wakes: number[];
+  /** Times of death and low-HP wakes in the last hour: a separate count, so timer wakes never block them. */
+  safetyWakes: number[];
   lastFullAt: number | null;
   // Fires once when the inventory gets full; arms again only after it has room.
   fullArmed: boolean;
@@ -169,6 +172,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         posRing: [],
         progressAt: now,
         wakes: [],
+        safetyWakes: [],
         lastFullAt: null,
         fullArmed: true,
         lastReviewAt: null,
@@ -227,6 +231,12 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
     return g.wakes.length < o.maxWakesPerHour;
   }
 
+  // Death and low-HP wakes have their own hourly count of the same size, so a timer chain cannot use it up.
+  function canRateSafetyWake(g: GuildState, now: number): boolean {
+    g.safetyWakes = g.safetyWakes.filter(t => now - t < 3_600_000);
+    return g.safetyWakes.length < o.maxWakesPerHour;
+  }
+
   return {
     options: o,
     /** Clears per-session snapshot/combat state on an explicit logout/relogin reset (never on transient null ticks). */
@@ -264,7 +274,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
           }
           if (!movedOut && now - g.progressAt >= o.watchdogMs) {
             const mins = Math.round(o.watchdogMs / 60_000);
-            actions.push({ type: 'abort_job', reason: `No change in XP, position or inventory for ${mins} minutes` });
+            actions.push({ type: 'abort_job', reason: `No XP, inventory or floor change, and no move out of a ${PACING_BOX_TILES}-tile area, for ${mins} minutes` });
             actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
             g.progressAt = now;
           }
@@ -279,7 +289,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
       const wakeBlockReason = (kind: TriggerKind): string | null => {
         if (input.paused) return `No wake for "${kind}": the bot is paused.`;
         if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;
-        if (!canRateWake(g, now)) return `No wake for "${kind}": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.`;
+        if (!canRateSafetyWake(g, now)) return `No wake for "${kind}": at most ${o.maxWakesPerHour} death and low-HP wakes per hour.`;
         return null;
       };
 
@@ -324,7 +334,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
           continue;
         }
         actions.push({ type: 'event', event: t.kind, text: t.text });
-        g.wakes.push(now);
+        g.safetyWakes.push(now);
         started = true;
         if (t.kind === 'death') g.pendingDeathWake = null;
         if (t.kind === 'low_hp') g.lowHpArmed = false;
@@ -338,7 +348,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         if (blockReason !== null) {
           actions.push({ type: 'event', event: 'wake_skipped', text: blockReason });
         } else {
-          g.wakes.push(now);
+          g.safetyWakes.push(now);
           started = true;
           actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: pending.text, trigger: 'death' });
         }
@@ -355,7 +365,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         && (g.lastFullAt === null || now - g.lastFullAt >= o.fullInventoryCooldownMs)) {
         g.lastFullAt = now;
         if (!canRateWake(g, now)) {
-          actions.push({ type: 'event', event: 'wake_skipped', text: `No wake for "inventory_full": at most ${o.maxWakesPerHour} timer and trigger wakes per hour.` });
+          actions.push({ type: 'event', event: 'wake_skipped', text: `No wake for "inventory_full": at most ${o.maxWakesPerHour} timer, full-inventory and review wakes per hour.` });
         } else {
           g.fullArmed = false;
           g.wakes.push(now);

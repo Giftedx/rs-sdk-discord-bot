@@ -177,6 +177,16 @@ describe('cardLastEvent', () => {
     expect(cardLastEvent([{ type: 'item_gain', text: 'x' }])).toBeNull();
   });
 
+  test('labels an instruction Finished exactly when its Done message says Done', () => {
+    const last = (outcome: string) =>
+      cardLastEvent([{ type: 'instruction_done', text: 'x', data: receiptEvent('what is my combat level?', outcome) }]);
+    expect(last('no_tools: Your combat level is 50.')).toBe('Finished: what is my combat level?');
+    expect(last('finished: Chopped 28 logs.')).toBe('Finished: what is my combat level?');
+    expect(last('time_cap: This instruction used its time limit. I stopped.')).toBe('Ended: what is my combat level?');
+    expect(last('aborted: Stopped by a user.')).toBe('Ended: what is my combat level?');
+    expect(last('error: Error: boom')).toBe('Ended: what is my combat level?');
+  });
+
   test('hides secrets and 3-char account names before cutting text', () => {
     const secret = 'hunter2secretvalue';
     const text = `${'word '.repeat(16)}${secret} and more words after it`;

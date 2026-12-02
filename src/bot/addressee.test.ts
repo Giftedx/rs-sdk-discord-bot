@@ -13,8 +13,15 @@ describe('parseAddressee', () => {
     expect(parseAddressee('{"to_bot": true, "kind": "question", "card": "unknown"}', false)).toEqual({ toBot: true, kind: 'question' });
   });
   test('a direct message is always for the bot', () => {
-    expect(parseAddressee('{"to_bot": false, "kind": "none"}', true)).toEqual({ toBot: true, kind: 'instruction' });
+    expect(parseAddressee('{"to_bot": false, "kind": "none"}', true).toBot).toBe(true);
     expect(parseAddressee('garbage', true)).toEqual({ toBot: true, kind: 'instruction' });
+  });
+  test('a direct message the sort calls no request, or gives no kind, is answered as a question', () => {
+    expect(parseAddressee('{"to_bot": false, "kind": "none"}', true)).toEqual({ toBot: true, kind: 'question' });
+    expect(parseAddressee('{"to_bot": true, "kind": "none"}', true)).toEqual({ toBot: true, kind: 'question' });
+    expect(parseAddressee('{"to_bot": true}', true)).toEqual({ toBot: true, kind: 'question' });
+    expect(parseAddressee('{"to_bot": true, "kind": "instruction"}', true)).toEqual({ toBot: true, kind: 'instruction' });
+    expect(parseAddressee('{"to_bot": true, "kind": "stop"}', true)).toEqual({ toBot: true, kind: 'stop' });
   });
   test('an unclear answer to an indirect message is not for the bot', () => {
     expect(parseAddressee('garbage', false)).toEqual({ toBot: false, kind: 'none' });

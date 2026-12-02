@@ -116,6 +116,8 @@ function makeCanaryHarness(opts: {
   let tabReasonVal: string | null = null;
   let stateSnap: { state: unknown; at: number } | null = { state: baseWorldState(), at: Date.now() };
   let framesList: Uint8Array[] = [PNG_1];
+  // Like the frame store: the newest Frame keeps its capture time until a new Frame is captured.
+  let framesAt = Date.now();
   let framesOn = false;
 
   const channelSent: { id: string; content: string; components?: unknown[] }[] = [];
@@ -133,8 +135,7 @@ function makeCanaryHarness(opts: {
     tabStatus: () => tabStatusVal,
     tabReason: () => tabReasonVal,
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
-    latestFrame: () => (framesList.length > 0 ? { at: Date.now(), png: framesList.at(-1)! } : null),
-    bufferedFrames: () => [...framesList],
+    latestFrame: () => (framesList.length > 0 ? { at: framesAt, png: framesList.at(-1)! } : null),
     frame: async () => framesList.at(-1) ?? null,
     portrait: async () => PNG_1,
     framesActive: () => framesOn,
@@ -193,6 +194,21 @@ function makeCanaryHarness(opts: {
   };
 
   let msgSeq = 0;
+  // Threads honour the discord.js Collection contract: find() and values() see the same threads.
+  const threadFake = (id: string, name: string) => ({
+    id,
+    name,
+    parentId: gCfg.channelId,
+    locked: false,
+    url: `https://discord.com/channels/guild-canary-1/${id}`,
+    send: async (p: { content: string; files?: { attachment: Uint8Array; name: string }[] }) => {
+      if (name === 'gallery') gallerySent.push({ content: p.content, ...(p.files ? { files: p.files } : {}) });
+      else logSent.push({ content: p.content });
+      return { id: 't-msg-1' };
+    },
+    messages: { edit: async () => {} },
+  });
+
   const channel = {
     id: gCfg.channelId,
     guildId: 'guild-canary-1',
@@ -214,26 +230,15 @@ function makeCanaryHarness(opts: {
       pin: async () => {},
     },
     threads: {
-      fetchActive: async () => ({
-        threads: {
-          values: () => [
-            { id: 't-log-1', name: 'adventure-log', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/guild-canary-1/t-log-1' },
-            { id: 't-gal-1', name: 'gallery', parentId: gCfg.channelId, locked: false, url: 'https://discord.com/channels/guild-canary-1/t-gal-1' },
-          ].values(),
-          find: () => undefined,
-        },
-      }),
-      fetchArchived: async () => ({ threads: { size: 0, find: () => undefined, last: () => undefined }, hasMore: false }),
-      create: async (opt: { name: string }) => ({
-        id: `t-${opt.name}`,
-        url: `https://discord.com/channels/guild-canary-1/t-${opt.name}`,
-        send: async (p: { content: string; files?: { attachment: Uint8Array; name: string }[] }) => {
-          if (opt.name === 'gallery') gallerySent.push({ content: p.content, ...(p.files ? { files: p.files } : {}) });
-          else logSent.push({ content: p.content });
-          return { id: 't-msg-1' };
-        },
-        messages: { edit: async () => {} },
-      }),
+      fetchActive: async () => {
+        const list = [threadFake('t-log-1', 'adventure-log'), threadFake('t-gal-1', 'gallery')];
+        return { threads: { values: () => list.values(), find: (fn: (t: unknown) => boolean) => list.find(fn) } };
+      },
+      fetchArchived: async () => {
+        const list: ReturnType<typeof threadFake>[] = [];
+        return { threads: { size: list.length, find: (fn: (t: unknown) => boolean) => list.find(fn), last: () => list.at(-1) }, hasMore: false };
+      },
+      create: async (opt: { name: string }) => threadFake(`t-${opt.name}`, opt.name),
     },
     send: async (payload: { content?: string; components?: unknown[] }) => {
       const id = `msg-${++msgSeq}`;
@@ -255,7 +260,7 @@ function makeCanaryHarness(opts: {
     root, sh, gCfg, db, discord, channelSent, channelEdits, gallerySent, logSent, membersMap, logs,
     setTab: (tab: typeof tabStatusVal, reason: string | null = null) => { tabStatusVal = tab; tabReasonVal = reason; },
     setState: (state: unknown) => { stateSnap = state ? { state, at: Date.now() } : null; },
-    setFrames: (frames: Uint8Array[]) => { framesList = frames; },
+    setFrames: (frames: Uint8Array[]) => { framesList = frames; framesAt = Date.now(); },
   };
 }
 
@@ -472,10 +477,27 @@ describe('E5 local-stack multi-feature canary', () => {
   });
 
   test('gallery 3-frame death strip + death enrichment across mid-tick death and logout', async () => {
-    const h = makeCanaryHarness({ cards: true });
-    h.setFrames([PNG_1, PNG_2, PNG_3]);
+    let modelStartedResolve!: () => void;
+    const modelStarted = new Promise<void>(r => { modelStartedResolve = r; });
+    let releaseModel!: () => void;
+    const h = makeCanaryHarness({
+      cards: true,
+      betaCreate: async () => {
+        await new Promise<void>(r => { releaseModel = r; modelStartedResolve(); });
+        return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+      },
+    });
     const guild = await startGuild(h.sh, h.gCfg);
     await guild.attach(h.discord, () => {});
+
+    // The strip Frames are the recent Frames the poller reads through latestFrame() during an instruction.
+    h.db.enqueueInstruction(h.gCfg.name, 'alice', 'fight the dark wizard', 'instruction', { userId: 'u1' });
+    guild.tick();
+    await modelStarted;
+    for (const frames of [[PNG_1], [PNG_1, PNG_2], [PNG_1, PNG_2, PNG_3]]) {
+      h.setFrames(frames);
+      guild.tick();
+    }
 
     // Tick 1: alive in Lumbridge with Dark wizard attacking nearby.
     h.setState(baseWorldState({
@@ -511,6 +533,7 @@ describe('E5 local-stack multi-feature canary', () => {
     const deathEvent = h.db.recentEvents(5, h.gCfg.name).find(e => e.type === 'death');
     expect(deathEvent?.data).toMatchObject({ kind: 'death', killer: 'Dark wizard' });
 
+    releaseModel();
     await guild.stop();
     h.db.close();
   });
@@ -535,6 +558,7 @@ describe('E5 local-stack multi-feature canary', () => {
         waitIdle: async () => true,
         proxyStatus: () => ({ connected: proxyConn, lastError: proxyConn ? null : 'socket closed', reconnects: 0, gateway: 'direct' as const }),
         state: () => null,
+        stateSeq: () => 0,
         latestFrame: () => null,
         frame: async () => null,
         portrait: async () => null,

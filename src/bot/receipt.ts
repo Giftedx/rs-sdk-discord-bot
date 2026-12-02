@@ -230,7 +230,8 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
   const d = r.data as { instruction?: unknown; outcome?: unknown } | null | undefined;
   if (r.type === 'instruction_done' && d && typeof d.instruction === 'string') {
     const outcome = typeof d.outcome === 'string' ? d.outcome : '';
-    raw = `${/^(finished|done)\b/i.test(outcome) ? 'Finished' : 'Ended'}: ${d.instruction}`;
+    // The outcome is `${stopReason}: ${summary}`: the same rule as the Done message decides the label.
+    raw = `${endedOf(outcome.split(':', 1)[0]!.trim()) === 'done' ? 'Finished' : 'Ended'}: ${d.instruction}`;
   }
   const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
