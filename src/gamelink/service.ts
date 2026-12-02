@@ -10,12 +10,13 @@
 //   POST /guilds/:name/card           {"kind", "data"}: PNG of a drawn card
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout
-import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, rmSync, statfsSync } from 'node:fs';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
 import { browserCompanions, readTreesPss } from '../measure/proc';
+import {
+  acquireLock as acquireSharedLock, defaultLockDeps as defaultSharedLockDeps, LockError, type DefaultLockRuntime, type LockDeps,
+} from '../shared/pid-lock';
 import { errText } from '../shared/runtime';
-import { createPidAlive } from './browser-profile';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GameLinkEvent, type GuildLink } from './link';
 import { createAuditLimiter, sha256Digest, tokenDigestEquals } from './proxy';
 
@@ -70,75 +71,11 @@ export interface StatusBody {
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
-export class LockError extends Error {}
+export { LockError, type DefaultLockRuntime, type LockDeps };
 
-export interface LockDeps {
-  pid: number;
-  // True when a process with this pid runs.
-  alive(pid: number): boolean;
-  // Creates the file only when it does not exist; throws an error with code EEXIST otherwise.
-  create(path: string, text: string): void;
-  read(path: string): string;
-  remove(path: string): void;
-  // Serializes stale-lock inspection and removal across competing processes.
-  reclaim?(path: string, fn: () => void): void;
-}
-
-const RECLAIM_STALE_MS = 5_000;
-
-export interface DefaultLockRuntime {
-  platform?: NodeJS.Platform;
-  kill?: (pid: number, signal: 0) => void;
-  readCmdline?: (path: string) => string;
-}
-
-export const defaultLockDeps = (rt: DefaultLockRuntime = {}): LockDeps => {
-  return {
-    pid: process.pid,
-    alive: createPidAlive(rt),
-    create(path, text) {
-      // Write to a unique sibling temp file and hardlink into place so there is no 0-byte window.
-      const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
-      try {
-        linkSync(tmp, path);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
-          writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
-        } else {
-          throw err;
-        }
-      } finally {
-        rmSync(tmp, { force: true });
-      }
-    },
-    read: path => readFileSync(path, 'utf8'),
-    remove: path => rmSync(path, { force: true }),
-    reclaim(path, fn) {
-      const dir = `${path}.reclaim`;
-      for (let i = 0; i < 2; i++) {
-        try {
-          mkdirSync(dir, { mode: 0o700 });
-          try { fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
-          return;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-          try {
-            if (Date.now() - lstatSync(dir).mtimeMs > RECLAIM_STALE_MS) {
-              const trash = `${dir}.old.${process.pid}.${randomBytes(4).toString('hex')}`;
-              renameSync(dir, trash);
-              rmSync(trash, { recursive: true, force: true });
-              continue;
-            }
-          } catch { continue; }
-          throw new LockError(`another gamelink is taking the lock ${path}`);
-        }
-      }
-      throw new LockError(`the lock ${path} cannot be taken`);
-    },
-  };
-};
+// The pid lock lives in src/shared/pid-lock.ts, which the bot shares. These bind its errors to
+// gamelink ("another gamelink runs ...").
+export const defaultLockDeps = (rt: DefaultLockRuntime = {}): LockDeps => defaultSharedLockDeps(rt, 'gamelink');
 
 /** The lock file of gamelink, derived from its socket path. */
 export const lockPathFor = (socketPath: string) =>
@@ -147,32 +84,9 @@ export const lockPathFor = (socketPath: string) =>
 /** Takes the lock file, so that a second gamelink refuses to start. A lock whose pid does not run
  *  is stale and is taken over. Returns the release function. */
 export function acquireLock(path: string, deps: LockDeps = defaultLockDeps()): () => void {
-  const tryReclaim = () => {
-    let text = '';
-    try { text = deps.read(path).trim(); } catch { return; /* removed meanwhile */ }
-    const pid = /^\d+$/.test(text) ? Number(text) : NaN;
-    if (Number.isInteger(pid) && pid > 0 && pid !== deps.pid && deps.alive(pid)) {
-      throw new LockError(`another gamelink runs (pid ${pid}, lock ${path})`);
-    }
-    deps.remove(path);
-  };
-  for (let i = 0; i < 2; i++) {
-    try {
-      deps.create(path, `${deps.pid}\n`);
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        try { if (deps.read(path).trim() === String(deps.pid)) deps.remove(path); } catch { /* already gone */ }
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
-    if (deps.reclaim) deps.reclaim(path, tryReclaim);
-    else tryReclaim();
-  }
-  throw new LockError(`the lock ${path} cannot be taken`);
+  return acquireSharedLock(path, deps, 'gamelink');
 }
+
 export function checkAuth(header: string | null, tokenDigest: Buffer): boolean {
   if (!header || !header.startsWith('Bearer ')) return false;
   return tokenDigestEquals(header.slice(7), tokenDigest);
@@ -408,6 +322,9 @@ function healthBody(ctx: RouteContext) {
       cardErrors: c.cardErrors,
       proxyAuthFailures: audit?.authFailures ?? 0,
       policyDenials: audit?.policyDenials ?? {},
+      proxyConnectionsRefused: audit?.connectionsRefused ?? 0,
+      proxyConnectionsEvicted: audit?.connectionsEvicted ?? 0,
+      proxyHandshakeTimeouts: audit?.handshakeTimeouts ?? 0,
     };
   }
   return {

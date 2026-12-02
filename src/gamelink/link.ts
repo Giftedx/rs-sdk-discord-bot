@@ -27,6 +27,11 @@ export interface GamelinkHealthSnapshot {
     proxyConnected?: boolean;
     cardErrors?: number;
     proxyAuthFailures?: number;
+    // Proxy slot counters (AuditStats): box connections refused with HTTP 429, idle unauthenticated
+    // ones evicted for a newer one, and ones closed for no sdk_connect within the handshake time.
+    proxyConnectionsRefused?: number;
+    proxyConnectionsEvicted?: number;
+    proxyHandshakeTimeouts?: number;
   }>;
 }
 
@@ -428,7 +433,7 @@ async function startLocalGuild(
     tabStatus: currentTabStatus,
     tabReason: () => supervisor.reason(),
     proxyStatus: () => prx.status(),
-    auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {} },
+    auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {}, connectionsRefused: 0, connectionsEvicted: 0, handshakeTimeouts: 0 },
     rawState: () => (lastRawState === null || lastRawState === 'null' ? null : { json: lastRawState, at: lastStateAt }),
     stateSeq: () => stateSeq,
     state: () => {

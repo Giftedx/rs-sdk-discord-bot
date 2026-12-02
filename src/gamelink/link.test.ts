@@ -741,6 +741,8 @@ describe('openLocalGameLink', () => {
       },
     });
     const g = link.guilds.get('main')!;
+    // A proxy without audit stats reports zero for every counter, the Proxy slot counters included.
+    expect(g.auditStats?.()).toEqual({ authFailures: 0, policyDenials: {}, connectionsRefused: 0, connectionsEvicted: 0, handshakeTimeouts: 0 });
     expect(g.latestFrame()).toBeNull();
     g.startFrames();
     for (let i = 0; i < 40 && g.latestFrame() === null; i++) await Bun.sleep(5);

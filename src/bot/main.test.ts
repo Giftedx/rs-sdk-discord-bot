@@ -1,12 +1,14 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Events, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gamelinkWaitReason } from '../gamelink/client';
 import type { GamelinkHealthSnapshot, LocalGameLink, LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
+import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
 import type { Guild } from './guild';
 import {
   createChannelHistoryBuffer, mentionsBot, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
@@ -182,19 +184,23 @@ function makeDeps(over: Partial<BotMainDeps> & {
 }
 
 describe('runBot lifecycle, routing, and resilience', () => {
-  test('E6 + C11 + I11: emits READY=1, handles Shard events, Invalidated, and logs sanitized stack on uncaughtException', async () => {
+  test('E6 + C11 + I11: emits READY=1, logs recoverable shard closes and shard errors without stopping, and logs sanitized stack on uncaughtException', async () => {
     const ctx = makeDeps();
     const handle = await runBot(ctx.deps);
     expect(ctx.notifications).toEqual(['READY=1']);
     expect(ctx.isAttached()).toBe(true);
 
+    // discord.js reports a recoverable close (1006, 4000, 4009, ...) as ShardReconnecting, never as ShardDisconnect.
     const client = ctx.clients[0]!;
-    client.emit(Events.ShardDisconnect, { code: 1006 }, 0);
     client.emit(Events.ShardReconnecting, 0);
     client.emit(Events.ShardResume, 0, 3);
-    expect(ctx.logs.some(l => l.includes('disconnected (code 1006)'))).toBe(true);
+    client.emit(Events.ShardError, new Error('socket hang up near tok-secret-value'), 0);
+    await new Promise(r => setTimeout(r, 20));
     expect(ctx.logs.some(l => l.includes('reconnecting'))).toBe(true);
     expect(ctx.logs.some(l => l.includes('resumed (3 replayed)'))).toBe(true);
+    expect(ctx.logs.some(l => l.includes('Discord shard 0 error: socket hang up'))).toBe(true);
+    expect(ctx.logs.some(l => l.includes('tok-secret-value'))).toBe(false);
+    expect(ctx.exits).toEqual([]);
 
     // Uncaught exception sanitizes secrets and triggers shutdown(1).
     ctx.signals().onUncaught(new Error('crash with tok-secret-value and boot-secret-9999'));
@@ -206,13 +212,18 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await handle.shutdown(0);
   });
 
-  test('C11: Events.Invalidated triggers shutdown(1)', async () => {
+  test.each([4004, 4014])('C11: a shard that Discord closes for good (code %d) after login stops the bot with exit 1', async code => {
     const ctx = makeDeps();
     await runBot(ctx.deps);
-    ctx.clients[0]!.emit(Events.Invalidated);
+    expect(ctx.notifications).toEqual(['READY=1']);
+    // discord.js emits ShardDisconnect only for unrecoverable close codes, and then never reconnects.
+    ctx.clients[0]!.emit(Events.ShardDisconnect, { code, reason: 'tok-secret-value', wasClean: true }, 0);
     await new Promise(r => setTimeout(r, 20));
     expect(ctx.exits).toEqual([1]);
     expect(ctx.isStopped()).toBe(true);
+    expect(ctx.isWatchdogStopped()).toBe(true);
+    expect(ctx.logs.some(l => l.includes(`Discord shard 0 disconnected for good (code ${code})`))).toBe(true);
+    expect(ctx.logs.some(l => l.includes('tok-secret-value'))).toBe(false);
   });
 
   test('C11: 4014 fallback retries without MessageContent intent, and skips retry if shutting down', async () => {
@@ -220,13 +231,19 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const ctx = makeDeps({
       loginFn: async c => {
         tries++;
-        if (tries === 1) throw new Error('Used disallowed intents');
+        if (tries === 1) {
+          // discord.js emits shardDisconnect {code: 4014} before login() rejects.
+          c.emit(Events.ShardDisconnect, { code: 4014, reason: '', wasClean: true }, 0);
+          throw new Error('Used disallowed intents');
+        }
         c.emit(Events.ClientReady, c);
       },
     });
     const h = await runBot(ctx.deps);
     expect(ctx.clients.map(c => c.contentIntent)).toEqual([true, false]);
     expect(ctx.notifications).toEqual(['READY=1']);
+    expect(ctx.exits).toEqual([]);
+    expect(h.isShuttingDown()).toBe(false);
     await h.shutdown(0);
 
     // Now test shutdown racing with 4014 login rejection: must NOT spawn 2nd client.
@@ -564,6 +581,313 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctxFail.logs.some(l => l.includes('attach failed: boom attach'))).toBe(true);
   });
 
+  describe('a guild whose channel stays unreachable at attach', () => {
+    const twoGuilds = (attachFor: (name: string, onFatal: (why: string) => void) => Promise<void>) => {
+      const baseDeps = makeDeps().deps;
+      const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+      const gBase = cfgBase.guilds[0]!;
+      const seen: { guild: string; text: string }[] = [];
+      const stopped: string[] = [];
+      const ticks: string[] = [];
+      const mkGuildLink = (name: string): LocalGuildLink => ({
+        name, account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+        startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+        reconnectProxy: () => {}, close: async () => {}, state: () => null,
+      });
+      const ctx = makeDeps({
+        loadConfig: () => ({
+          ...cfgBase,
+          alertChannelId: '999999999999999999',
+          guilds: [
+            { ...gBase, name: 'g1', channelId: '111111111111111111', dataDir: join(cfgBase.dataDir, 'g1') },
+            { ...gBase, name: 'g2', channelId: '222222222222222222', dataDir: join(cfgBase.dataDir, 'g2') },
+          ],
+        }),
+        openLocalGameLink: async () => ({
+          guilds: new Map([['g1', mkGuildLink('g1')], ['g2', mkGuildLink('g2')]]),
+          close: async () => {},
+        }),
+        startGuild: async (_sh, g) => ({
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          tabStatus: () => 'in_game', tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          attach: async (_c, onFatal) => attachFor(g.name, onFatal),
+          tick: () => { ticks.push(g.name); }, allowed: () => true,
+          onMessage: async (_m, text) => { seen.push({ guild: g.name, text }); },
+          onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+          setPaused: () => {}, isPaused: () => false, refreshCard: () => {},
+          stop: async () => { stopped.push(g.name); },
+        }),
+        createClient: content => {
+          const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+          (c as unknown as Record<string, unknown>).channels = {
+            cache: new Map(),
+            fetch: async (id: string) => (id === '999999999999999999'
+              ? { send: async (p: { content: string }) => { alerts.push(p.content); } }
+              : null),
+          };
+          ctx.clients.push(c);
+          return c as unknown as Client;
+        },
+      });
+      const alerts: string[] = [];
+      const mention = (channelId: string, id: string, content: string) => ({
+        id, channelId, content,
+        channel: { id: channelId, messages: { fetch: async () => new Map() } },
+        author: { id: 'u1', username: 'alice', bot: false },
+        member: { displayName: 'Alice', roles: ['role-ok'] },
+        attachments: new Map(),
+        guild: { members: { me: { roles: { botRole: null } } } },
+        mentions: { users: new Map([['bot-1', {}]]), roles: new Map(), repliedUser: null },
+        reference: null,
+        reply: async () => {},
+      });
+      return { ctx, seen, stopped, ticks, alerts, mention };
+    };
+
+    test('in a multi-guild bot, a channel that is not a text channel detaches that guild; the others keep serving and an operator alert goes out', async () => {
+      const t = twoGuilds(async (name, onFatal) => { if (name === 'g2') onFatal('channel is not a text channel'); });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.ctx.exits).toEqual([]);
+      expect(t.ctx.notifications).toEqual(['READY=1']);
+      expect(t.stopped).toEqual(['g2']);
+      expect(handle.guilds.map(g => g.name)).toEqual(['g1']);
+
+      const client = t.ctx.clients[0]!;
+      client.emit(Events.MessageCreate, t.mention('111111111111111111', '1', '<@bot-1> chop oaks'));
+      client.emit(Events.MessageCreate, t.mention('222222222222222222', '2', '<@bot-1> mine iron'));
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.seen).toEqual([{ guild: 'g1', text: '<@bot-1> chop oaks' }]);
+
+      handle.tick();
+      expect(t.ticks).toEqual(['g1']);
+      expect(t.ctx.logs.some(l => l.includes('ALERT [g2] channel is not a text channel'))).toBe(true);
+      expect(t.alerts.some(m => m.includes('[g2] channel is not a text channel') && m.includes('GUILDS_FILE'))).toBe(true);
+      await handle.shutdown(0);
+      expect(t.ctx.exits).toEqual([0]);
+    });
+
+    test('in a multi-guild bot, Discord refusing the channel (Missing Access) detaches that guild', async () => {
+      const t = twoGuilds(async name => {
+        if (name === 'g1') throw Object.assign(new Error('Missing Access'), { code: 50001 });
+      });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.ctx.exits).toEqual([]);
+      expect(t.ctx.notifications).toEqual(['READY=1']);
+      expect(handle.guilds.map(g => g.name)).toEqual(['g2']);
+      expect(t.stopped).toEqual(['g1']);
+      await handle.shutdown(0);
+    });
+
+    test('in a multi-guild bot, a transient channel fetch failure still exits so that systemd restarts the bot', async () => {
+      const t = twoGuilds(async (name, onFatal) => { if (name === 'g2') onFatal('channel fetch failed'); });
+      await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.ctx.exits).toEqual([1]);
+      expect(t.ctx.notifications).toEqual([]);
+      expect(t.ctx.logs.some(l => l.includes('[g2] channel fetch failed: exit so that systemd restarts the bot'))).toBe(true);
+    });
+
+    test('when every guild of a multi-guild bot is unreachable, the bot exits', async () => {
+      const t = twoGuilds(async (_name, onFatal) => { onFatal('channel is not a text channel'); });
+      await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(t.ctx.exits).toEqual([1]);
+      expect(t.ctx.notifications).toEqual([]);
+    });
+  });
+
+  test('a single-guild bot exits when its channel is not a text channel', async () => {
+    const ctx = makeDeps({
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async (_c, onFatal) => { onFatal('channel is not a text channel'); },
+        tick: () => {}, allowed: () => true, onMessage: async () => {}, onReaction: async () => {},
+        onButton: async () => {}, onCommand: async () => {}, setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+    });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([1]);
+    expect(ctx.notifications).toEqual([]);
+  });
+
+  test('the addressee classifier is told the bot\'s server nickname, falling back to its username', async () => {
+    const botNames: string[] = [];
+    const ctx = makeDeps({
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async (_m, _text, _direct, _loadHistory, botName) => { botNames.push(botName); },
+        onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+    });
+    const handle = await runBot(ctx.deps);
+    const mkMsg = (id: string, me: Record<string, unknown>) => ({
+      id, channelId: '123456789012345678', content: 'Bob, chop some oaks',
+      channel: { id: '123456789012345678', messages: { fetch: async () => new Map() } },
+      author: { id: 'u1', username: 'alice', bot: false },
+      member: { displayName: 'Alice', roles: ['role-ok'] },
+      attachments: new Map(),
+      guild: { members: { me: { roles: { botRole: null }, ...me } } },
+      mentions: { users: new Map(), roles: new Map(), repliedUser: null },
+      reference: null,
+      reply: async () => {},
+    });
+    ctx.clients[0]!.emit(Events.MessageCreate, mkMsg('1', { displayName: 'Bob' }));
+    ctx.clients[0]!.emit(Events.MessageCreate, mkMsg('2', {}));
+    await new Promise(r => setTimeout(r, 20));
+    expect(botNames).toEqual(['Bob', 'rs-bot']);
+    await handle.shutdown(0);
+  });
+
+  describe('split mode with a game password left in the bot environment', () => {
+    const splitBot = (guildsFile: (root: string) => string) => {
+      const base = makeDeps();
+      const cfgBase = base.deps.loadConfig!(base.deps.env!, base.deps.root!);
+      const root = base.deps.root!;
+      const ctx = makeDeps({
+        root,
+        env: {
+          DISCORD_TOKEN: 'tok-secret-value',
+          GUILDS_FILE: guildsFile(root),
+          PW_A: 'stray-pass-1234',
+          GAMELINK_SOCKET: '/run/rs-gamelink/gamelink.sock',
+        },
+        loadConfig: () => ({
+          ...cfgBase,
+          // In split mode the bot config never keeps a game password.
+          guilds: cfgBase.guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, password: '' } } })),
+          gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        }),
+        readTokenFile: () => 'x'.repeat(32),
+        connectGameLink: async o => {
+          o.log?.('gamelink echoed stray-pass-1234 back');
+          return {
+            guilds: new Map([['main', {
+              name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+              tabStatus: () => 'in_game' as const, tabReason: () => null,
+              proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+              latestFrame: () => null, frame: async () => null, portrait: async () => null,
+              framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+              setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+              drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+            }]]),
+            close: async () => {},
+          };
+        },
+      });
+      return ctx;
+    };
+    const guildsJson = JSON.stringify([{ name: 'main', channelId: '123456789012345678', account: 'hero1', passwordEnv: 'PW_A' }]);
+
+    test('warns about a GUILDS_FILE passwordEnv set in the bot environment and redacts its value (absolute path)', async () => {
+      const dir = makeTmp();
+      const file = join(dir, 'guilds.json');
+      writeFileSync(file, guildsJson);
+      const ctx = splitBot(() => file);
+      const handle = await runBot(ctx.deps);
+      expect(ctx.exits).toEqual([]);
+      expect(ctx.logs.some(l => l.includes('WARNING: split mode, but PW_A set in the environment of the bot'))).toBe(true);
+      expect(ctx.logs.some(l => l.includes('gamelink echoed') && l.includes('<secret>'))).toBe(true);
+      expect(ctx.logs.some(l => l.includes('stray-pass-1234'))).toBe(false);
+      await handle.shutdown(0);
+    });
+
+    test('warns about a GUILDS_FILE passwordEnv set in the bot environment and redacts its value (path relative to the root)', async () => {
+      const ctx = splitBot(root => {
+        writeFileSync(join(root, 'guilds.json'), guildsJson);
+        return 'guilds.json';
+      });
+      const handle = await runBot(ctx.deps);
+      expect(ctx.exits).toEqual([]);
+      expect(ctx.logs.some(l => l.includes('WARNING: split mode, but PW_A set in the environment of the bot'))).toBe(true);
+      expect(ctx.logs.some(l => l.includes('gamelink echoed') && l.includes('<secret>'))).toBe(true);
+      expect(ctx.logs.some(l => l.includes('stray-pass-1234'))).toBe(false);
+      await handle.shutdown(0);
+    });
+  });
+
+  test('a second bot on the same DATA_DIR refuses to start before it opens the database, and the running instruction stays running', async () => {
+    const probe = makeDeps().deps;
+    const dataDir = probe.loadConfig!(probe.env!, probe.root!).dataDir;
+    mkdirSync(dataDir, { recursive: true });
+    // The live bot: it runs an instruction and holds DATA_DIR/bot.lock.
+    const live = openDb(join(dataDir, 'bot.sqlite'));
+    const id = live.enqueueInstruction('main', 'alice', 'chop oaks', 'instruction', { userId: 'u1' });
+    expect(live.startInstruction(id)).toBe(true);
+    const startedAt = live.runningInstruction('main')?.startedAt;
+    const lockPath = join(dataDir, 'bot.lock');
+    writeFileSync(lockPath, `${process.pid}\n`);
+
+    let dbOpened = false;
+    const ctx = makeDeps({
+      loadConfig: (e, r) => ({ ...probe.loadConfig!(e, r), dataDir }),
+      // The second bot is another process: the live bot's pid is not its own.
+      acquireLock: p => acquireLock(p, { ...defaultLockDeps({}, 'bot'), pid: process.pid + 1, alive: pid => pid === process.pid }, 'bot'),
+      openDb: p => { dbOpened = true; return openDb(p); },
+    });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(dbOpened).toBe(false);
+    expect(ctx.clients).toHaveLength(0);
+    expect(ctx.logs.some(l => l.includes(`start refused: another bot runs (pid ${process.pid}, lock ${lockPath})`))).toBe(true);
+    const row = live.runningInstruction('main');
+    expect(row?.id).toBe(id);
+    expect(row?.startedAt).toBe(startedAt!);
+    live.close();
+    const raw = new Database(join(dataDir, 'bot.sqlite'), { readonly: true });
+    expect(raw.query('SELECT status, restarts FROM instructions WHERE id = ?').get(id)).toEqual({ status: 'running', restarts: 0 });
+    raw.close();
+    expect(readFileSync(lockPath, 'utf8')).toBe(`${process.pid}\n`);
+  });
+
+  test('the bot holds DATA_DIR/bot.lock while it runs, removes it at shutdown, and takes over a stale lock', async () => {
+    const ctx = makeDeps();
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    const lockPath = join(dataDir, 'bot.lock');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(lockPath, '99999999\n');
+    const handle = await runBot(ctx.deps);
+    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(readFileSync(lockPath, 'utf8')).toBe(`${process.pid}\n`);
+    await handle.shutdown(0);
+    expect(ctx.exits).toEqual([0]);
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  test('a bot stopped by the shutdown cap still releases DATA_DIR/bot.lock', async () => {
+    const ctx = makeDeps({
+      shutdownCapMs: 10,
+      openDb: () => openDb(':memory:'),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {},
+        stop: () => new Promise<void>(() => {}),
+      }),
+    });
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    const handle = await runBot(ctx.deps);
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(true);
+    void handle.shutdown(0);
+    await new Promise(r => setTimeout(r, 60));
+    expect(ctx.exits).toEqual([0]);
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
+  });
+
   test('CLI entrypoint executes runBot when invoked directly', async () => {
     const proc = Bun.spawn([process.execPath, '--no-env-file', 'src/bot/main.ts'], {
       cwd: resolve(import.meta.dir, '..', '..'),
@@ -675,6 +999,256 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(fetchAttempt).toBe(2); // cached non-null channel reused without re-fetching
     expect(alertMessages.some(m => m.includes('Browser disconnected'))).toBe(true);
 
+    await handle.shutdown(0);
+  });
+
+  test('an alert whose Discord delivery fails is posted once at the next poll while its condition stands', async () => {
+    let nowMs = 3_000_000;
+    let failSends = true;
+    let sendGate: Promise<void> | null = null;
+    const alertMessages: string[] = [];
+    let healthSnap: GamelinkHealthSnapshot = {
+      authFailures: 0,
+      browser: { connected: false, pid: 100, processCount: 1, pssMb: 512 },
+      shm: null,
+      guilds: { main: { cardErrors: 0, proxyAuthFailures: 0 } },
+    };
+    const ctx = makeDeps({
+      now: () => nowMs,
+      healthPollMs: 1_000,
+      openDb: () => openDb(':memory:'),
+      connectGameLink: async () => ({
+        guilds: new Map([['main', {
+          name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+          tabStatus: () => 'in_game' as const, tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          latestFrame: () => null, frame: async () => null, portrait: async () => null,
+          framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+          setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        }]]),
+        health: async () => healthSnap,
+        close: async () => {},
+      }),
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        alertChannelId: '999999999999999999',
+      }),
+      readTokenFile: () => 'x'.repeat(32),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? {
+                send: async (p: { content: string }) => {
+                  if (failSends) throw new Error('Discord 503');
+                  await sendGate;
+                  alertMessages.push(p.content);
+                },
+              }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+
+    // Poll 1: the browser is down and the gamelink auth failures rose, but Discord refuses both posts.
+    healthSnap = { ...healthSnap, authFailures: 2 };
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(0);
+    expect(ctx.logs.filter(l => l.includes('ALERT Browser disconnected'))).toHaveLength(1);
+
+    // A poll 5 s later does not hammer Discord or the journal: a failed post waits a minute.
+    nowMs += 5_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(ctx.logs.filter(l => l.includes('ALERT Browser disconnected'))).toHaveLength(1);
+
+    // Poll 2, one minute after the failed post: Discord is back, the conditions stand, so each alert is posted once,
+    // even when another poll comes while the posts are still on their way.
+    failSends = false;
+    let openGate!: () => void;
+    sendGate = new Promise<void>(r => { openGate = r; });
+    nowMs += 55_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    nowMs += 2_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    openGate();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages.filter(m => m.includes('Browser disconnected'))).toHaveLength(1);
+    expect(alertMessages.filter(m => m.includes('Gamelink auth failures increased (0 -> 2)'))).toHaveLength(1);
+
+    // Poll 3: delivered alerts keep their 30 min cooldown.
+    nowMs += 60_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(2);
+    await handle.shutdown(0);
+  });
+
+  test('a failed alert post is retried at the next health poll even when that /health answers faster than the last one', async () => {
+    const t0 = 3_000_000;
+    let nowMs = t0;
+    let healthLatencyMs = 30;
+    let failSends = true;
+    const alertMessages: string[] = [];
+    let healthSnap: GamelinkHealthSnapshot = {
+      authFailures: 0,
+      browser: { connected: false, pid: 100, processCount: 1, pssMb: 512 },
+      shm: null,
+      guilds: { main: { cardErrors: 0, proxyAuthFailures: 0 } },
+    };
+    // No healthPollMs override: the bot polls /health at its production interval.
+    const ctx = makeDeps({
+      now: () => nowMs,
+      openDb: () => openDb(':memory:'),
+      connectGameLink: async () => ({
+        guilds: new Map([['main', {
+          name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+          tabStatus: () => 'in_game' as const, tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          latestFrame: () => null, frame: async () => null, portrait: async () => null,
+          framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+          setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        }]]),
+        health: async () => { nowMs += healthLatencyMs; return healthSnap; },
+        close: async () => {},
+      }),
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        alertChannelId: '999999999999999999',
+      }),
+      readTokenFile: () => 'x'.repeat(32),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? {
+                send: async (p: { content: string }) => {
+                  if (failSends) throw new Error('Discord 503');
+                  alertMessages.push(p.content);
+                },
+              }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+
+    // Poll 1 at t0: /health takes 30 ms, and Discord refuses the browser and auth failure alerts.
+    healthSnap = { ...healthSnap, authFailures: 2 };
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(0);
+    expect(ctx.logs.filter(l => l.includes('alert not posted to Discord (browser:'))).toHaveLength(1);
+
+    // Poll 2 comes 2 ms late with a 10 ms /health, so the alerts are due 59 982 ms after the failed post.
+    failSends = false;
+    healthLatencyMs = 10;
+    nowMs = t0 + 60_002;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages.filter(m => m.includes('Browser disconnected'))).toHaveLength(1);
+    expect(alertMessages.filter(m => m.includes('Gamelink auth failures increased (0 -> 2)'))).toHaveLength(1);
+
+    // The ticks between polls post nothing more: delivered alerts keep their cooldown.
+    nowMs += 5_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    nowMs = t0 + 120_004;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(2);
+    await handle.shutdown(0);
+  });
+
+  test('a rise in the Proxy slot counters of a guild raises one operator alert and shows in the health summary', async () => {
+    let nowMs = 4_000_000;
+    const alertMessages: string[] = [];
+    let getHealth: ((g: string) => string | null) | undefined;
+    let slots = { proxyConnectionsRefused: 0, proxyConnectionsEvicted: 0, proxyHandshakeTimeouts: 0 };
+    const ctx = makeDeps({
+      now: () => nowMs,
+      healthPollMs: 1_000,
+      openDb: () => openDb(':memory:'),
+      connectGameLink: async () => ({
+        guilds: new Map([['main', {
+          name: 'main', account: 'hero1', proxyPort: 0, bootToken: 'tok-1234',
+          tabStatus: () => 'in_game' as const, tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          latestFrame: () => null, frame: async () => null, portrait: async () => null,
+          framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
+          setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
+          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        }]]),
+        health: async (): Promise<GamelinkHealthSnapshot> => ({
+          authFailures: 0,
+          browser: { connected: true, pid: 100, processCount: 1, pssMb: 256 },
+          shm: null,
+          guilds: { main: { cardErrors: 0, proxyAuthFailures: 0, ...slots } },
+        }),
+        close: async () => {},
+      }),
+      loadConfig: (e, r) => ({
+        ...makeDeps().deps.loadConfig!(e, r),
+        gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+        alertChannelId: '999999999999999999',
+      }),
+      readTokenFile: () => 'x'.repeat(32),
+      startGuild: async (sh, g) => {
+        getHealth = sh.getHealthSummary;
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          tabStatus: () => 'in_game', tabReason: () => null,
+          proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
+          refreshCard: () => {}, stop: async () => {},
+        };
+      },
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? { send: async (p: { content: string }) => { alertMessages.push(p.content); } }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(0);
+    expect(getHealth?.('main')).not.toContain('proxy refused');
+
+    slots = { proxyConnectionsRefused: 1, proxyConnectionsEvicted: 4, proxyHandshakeTimeouts: 2 };
+    nowMs += 2_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages.filter(m => m.includes('[main] Proxy slot counters increased (0 -> 7: refused 1, evicted 4, handshake timeouts 2)'))).toHaveLength(1);
+    expect(getHealth?.('main')).toContain('proxy refused 1, evicted 4, handshake timeouts 2');
+
+    // The same counters at the next poll raise nothing new.
+    nowMs += 2_000;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(1);
     await handle.shutdown(0);
   });
 

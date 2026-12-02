@@ -337,6 +337,34 @@ describe('gamelink socket', () => {
     }
   });
 
+  test('health forwards the Proxy slot counters of each guild, and zero when the link reports none', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'gl-health-slots-'));
+    const sock2 = join(dir2, 'gl.sock');
+    const counted: GuildLink = {
+      ...g,
+      auditStats: () => ({ authFailures: 1, policyDenials: {}, connectionsRefused: 2, connectionsEvicted: 5, handshakeTimeouts: 3 }),
+    };
+    const older: GuildLink = { ...g, name: 'old', auditStats: () => ({ authFailures: 0, policyDenials: {} }) };
+    const none: GuildLink = { ...g, name: 'none', auditStats: undefined };
+    const svc2 = serveGameLink({
+      link: { guilds: new Map([['main', counted], ['old', older], ['none', none]]), close: async () => {} },
+      socketPath: sock2,
+      token: TOKEN,
+      health: { readProcStats: () => null, readShmUsage: () => null },
+    });
+    try {
+      const h = await (await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit)).json() as {
+        guilds: Record<string, { proxyConnectionsRefused: number; proxyConnectionsEvicted: number; proxyHandshakeTimeouts: number }>;
+      };
+      expect(h.guilds.main).toMatchObject({ proxyConnectionsRefused: 2, proxyConnectionsEvicted: 5, proxyHandshakeTimeouts: 3 });
+      expect(h.guilds.old).toMatchObject({ proxyConnectionsRefused: 0, proxyConnectionsEvicted: 0, proxyHandshakeTimeouts: 0 });
+      expect(h.guilds.none).toMatchObject({ proxyConnectionsRefused: 0, proxyConnectionsEvicted: 0, proxyHandshakeTimeouts: 0 });
+    } finally {
+      await svc2.stop();
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
   test('GET /events requires Bearer auth, sends keepalive, and pushes SSE events over Unix socket', async () => {
     const dir2 = mkdtempSync(join(tmpdir(), 'gl-sse-'));
     const sock2 = join(dir2, 'gl.sock');

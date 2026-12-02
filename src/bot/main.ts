@@ -19,6 +19,7 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import {
   createKeyedLock, createRateLimit, createSemaphore, createShutdownLifecycle, retryUntil,
 } from '../shared/concurrency';
+import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
 import { errText } from '../shared/runtime';
 import type { GuildConfig } from '../shared/game-config';
 import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
@@ -33,6 +34,9 @@ const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
 const HEALTH_POLL_MS = 60_000;
 const ALERT_COOLDOWN_MS = 30 * 60_000;
+// Shorter than HEALTH_POLL_MS, so that a failed health alert is retried at the very next poll even
+// when that poll's /health answers faster than the last one; the tick still cannot hammer Discord.
+const ALERT_RETRY_MS = HEALTH_POLL_MS - TICK_MS;
 const DISCONNECT_ALERT_MS = 5 * 60_000;
 const SHM_ALERT_RATIO = 0.8;
 const PSS_SPIKE_MB = 2_048;
@@ -160,6 +164,8 @@ export interface BotMainDeps {
   root?: string;
   loadConfig?: (env: Record<string, string | undefined>, rootDir: string) => BotConfig;
   readTokenFile?: (path: string) => string;
+  // Takes DATA_DIR/bot.lock and returns its release; throws while another bot holds it.
+  acquireLock?: (path: string) => () => void;
   openDb?: (path: string) => OrchestratorDb;
   prepareCgroup?: typeof prepareJobCgroup;
   connectGameLink?: typeof connectGameLink;
@@ -210,6 +216,17 @@ function collectStraySplitPasswords(
     } catch { /* already validated by loadBotConfig */ }
   }
   return { names: [...new Set(names)], values };
+}
+
+// Discord API errors that no retry fixes: Unknown Channel, Missing Access, Missing Permissions.
+const PERMANENT_DISCORD_CODES = new Set([10003, 50001, 50013]);
+
+/** True when a guild's channel cannot be used until someone changes the channel, the bot's access
+ *  or GUILDS_FILE: a channel that is not a text channel, or a permanent Discord API error. */
+function isPermanentAttachFailure(why: string, err?: unknown): boolean {
+  if (why === 'channel is not a text channel') return true;
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'number' && PERMANENT_DISCORD_CODES.has(code);
 }
 
 function initJobCgroup(
@@ -343,9 +360,31 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   };
 
   mkdirSync(cfg.dataDir, { recursive: true });
+  // One bot per DATA_DIR: a second one would requeue the running instruction of the first in
+  // recoverAfterRestart() and drive the same account. Take the lock before opening the database.
+  let releaseLock: () => void;
+  try {
+    releaseLock = (deps.acquireLock ?? (p => acquireLock(p, defaultLockDeps({}, 'bot'), 'bot')))(join(cfg.dataDir, 'bot.lock'));
+  } catch (err) {
+    log(`start refused: ${errText(err)}`);
+    exit(2);
+    return {
+      shutdown: async () => {},
+      tick: () => {},
+      guilds: [],
+      client: () => null as unknown as Client,
+      isShuttingDown: () => true,
+    };
+  }
   const dbPath = join(cfg.dataDir, 'bot.sqlite');
   const REVISION_FLAG = join(cfg.dataDir, 'revision-changed');
-  const db = (deps.openDb ?? openDb)(dbPath);
+  let db: OrchestratorDb;
+  try {
+    db = (deps.openDb ?? openDb)(dbPath);
+  } catch (err) {
+    releaseLock();
+    throw err;
+  }
   for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) { try { chmodSync(p, 0o600); } catch { /* not created yet */ } }
   const recovered = db.recoverAfterRestart();
   if (recovered > 0) log(`${recovered} instruction(s) that ran at the last stop wait in the queue again`);
@@ -355,6 +394,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const guilds: Guild[] = [];
   const guildByName = new Map<string, Guild>();
   const byChannel = new Map<string, Guild>();
+  const detachedStops: Promise<void>[] = [];
   const gamelinkLinks: { socketPath: string; link: GameLink }[] = [];
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
@@ -380,6 +420,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     onCap: async () => {
       try { cgroup?.killAll(); } catch { /* no cgroup */ }
       await link?.forceClose?.().catch(() => {});
+      releaseLock();
     },
     onShutdown: () => log('shutting down'),
     cleanup: async () => {
@@ -388,7 +429,10 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       watchdog = null;
       if (ticker) clearInterval(ticker);
       ticker = null;
-      await Promise.all(guilds.map(g => g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`))));
+      await Promise.all([
+        ...guilds.map(g => g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`))),
+        ...detachedStops,
+      ]);
       if (cgroup) {
         const k = cgroup.killAll();
         if (!k.ok) log(`job cgroup not emptied: ${k.reason}`);
@@ -396,6 +440,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       await discord.destroy().catch(() => {});
       await link?.close().catch(() => {});
       try { db.close(); } catch { /* already closed */ }
+      releaseLock();
     },
     exit,
   });
@@ -450,6 +495,109 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     });
   };
 
+  // E4: Deduplicated health & disconnect monitoring alerts to ALERT_CHANNEL_ID or main channel.
+  const alertSentAt = new Map<string, number>();
+  const disconnectedSince = new Map<string, number>();
+  const lastCardErrors = new Map<string, number>();
+  const lastAuthFailures = new Map<string, number>();
+  const lastProxyAuthFailures = new Map<string, number>();
+  const lastProxySlotEvents = new Map<string, number>();
+  const prevPssBySocket = new Map<string, number>();
+  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
+  let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
+  let lastHealthPollAt = 0;
+  let healthPollInFlight = false;
+
+  type AlertAttempt = { result: Promise<boolean> };
+  const alertInFlight = new Map<string, AlertAttempt>();
+  const alertFailedAt = new Map<string, number>();
+  // A recovered condition clears its key, so that the next occurrence alerts at once.
+  const clearNotice = (key: string) => {
+    alertSentAt.delete(key);
+    alertInFlight.delete(key);
+    alertFailedAt.delete(key);
+  };
+  const postNotice = async (attempt: AlertAttempt, key: string, content: string, targetId: string, at: number): Promise<boolean> => {
+    try {
+      let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
+      if (cfg.alertChannelId) {
+        if (!alertChannelCache) {
+          alertChannelFetch ??= Promise.resolve(discord.channels?.fetch?.(cfg.alertChannelId))
+            .catch(() => null)
+            .then(fetched => {
+              const typed = (fetched ?? undefined) as typeof alertChannelCache | undefined;
+              if (typed) alertChannelCache = typed;
+              return typed;
+            })
+            .finally(() => { alertChannelFetch = null; });
+          ch = await alertChannelFetch;
+        } else {
+          ch = alertChannelCache;
+        }
+      } else {
+        ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
+      }
+      if (!ch || typeof ch.send !== 'function') throw new Error('no alert channel');
+      await ch.send({ content, allowedMentions: { parse: [] } });
+      if (alertInFlight.get(key) === attempt) {
+        alertSentAt.set(key, at);
+        alertFailedAt.delete(key);
+      }
+      return true;
+    } catch (err) {
+      log(`alert not posted to Discord (${key}): ${errText(err)}`);
+      if (alertInFlight.get(key) === attempt) alertFailedAt.set(key, at);
+      return false;
+    } finally {
+      if (alertInFlight.get(key) === attempt) alertInFlight.delete(key);
+    }
+  };
+  // The cooldown starts only once Discord took the post (or when there is no channel to post to).
+  // A failed post is tried again after ALERT_RETRY_MS. Resolves false when the alert was due but
+  // not delivered; a call while the same alert is being posted shares that outcome.
+  const sendNotice = (key: string, text: string, guildChannelId?: string): Promise<boolean> => {
+    const pending = alertInFlight.get(key);
+    if (pending) return pending.result;
+    const now = nowFn();
+    const prev = alertSentAt.get(key);
+    if (prev !== undefined && now - prev < ALERT_COOLDOWN_MS) return Promise.resolve(true);
+    const failedAt = alertFailedAt.get(key);
+    if (failedAt !== undefined && now - failedAt < ALERT_RETRY_MS) return Promise.resolve(false);
+    const noticePrefix = '⚠️ ';
+    const safe = sanitizeDiscordText(text, allSecrets, accounts, '<account>', DISCORD_MAX - noticePrefix.length, true);
+    log(`ALERT ${safe}`);
+    const targetId = cfg.alertChannelId ?? guildChannelId;
+    if (!targetId) {
+      alertSentAt.set(key, now);
+      return Promise.resolve(true);
+    }
+    const attempt = {} as AlertAttempt;
+    alertInFlight.set(key, attempt);
+    attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now);
+    return attempt.result;
+  };
+  // Edge-triggered alerts compare a counter with its last value. The last value advances only once
+  // the alert went out (or was deduplicated), so a lost post is retried at the next poll.
+  const noticeCounterRise = (last: Map<string, number>, k: string, value: number, notice: Promise<boolean>) => {
+    void notice.then(ok => { if (ok && (last.get(k) ?? 0) < value) last.set(k, value); });
+  };
+
+  // Stops a guild whose channel the bot cannot use and removes it from routing, ticks and slash
+  // command registration. The other guilds keep serving; the operator gets an alert.
+  const detachGuild = async (g: Guild, why: string): Promise<void> => {
+    const i = guilds.indexOf(g);
+    if (i >= 0) guilds.splice(i, 1);
+    guildByName.delete(g.name);
+    if (byChannel.get(g.channelId) === g) byChannel.delete(g.channelId);
+    void sendNotice(
+      `detach:${g.name}`,
+      `[${g.name}] ${why}: this guild is detached and takes no requests; the other guilds keep running. Fix the channel or remove the guild from GUILDS_FILE, then restart the bot.`,
+    );
+    const stopped = g.stop().catch(err => log(`[${g.name}] stop failed: ${errText(err)}`));
+    detachedStops.push(stopped);
+    await stopped;
+  };
+
   let readAll = cfg.readAll;
   let resolveReady!: () => void;
   let rejectReady!: (err: unknown) => void;
@@ -459,7 +607,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   });
   readyAttachedPromise.catch(() => {});
 
-  function attachHandlers(client: Client) {
+  // Returns a function that marks the Discord session of this client as established (login()
+  // resolved). Before that, a shard that closes for good is the login's to report: login() rejects,
+  // and a 4014 there falls back to mentions only.
+  function attachHandlers(client: Client): () => void {
+    let sessionEstablished = false;
     client.on(Events.MessageCreate, async (message: Message) => {
       const g = byChannel.get(message.channelId);
       if (!g || !client.user) return;
@@ -550,7 +702,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         return historyBuffer.getBefore(message.channelId, message.id, m => g.allowed(m));
       };
 
-      await g.onMessage(message, stripped, direct, loadHistory, client.user.username)
+      // The name people see and type for the bot in this server: its nickname, else its username.
+      const botName = message.guild?.members.me?.displayName || client.user.username;
+      await g.onMessage(message, stripped, direct, loadHistory, botName)
         .catch(err => log(`[${g.name}] message failed: ${errText(err)}`));
     });
 
@@ -591,32 +745,47 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     });
 
     client.once(Events.ClientReady, c => {
+      sessionEstablished = true;
       log(`Discord ready as ${c.user.tag}${readAll ? ', reading every message of the channel' : ', answering mentions only'}`);
-      const onFatal = (gName: string, why: string) => {
-        log(`[${gName}] ${why}: exit so that systemd restarts the bot`);
+      const detaching: Promise<void>[] = [];
+      // D-07: an attach failure exits so that systemd restarts the bot, except a permanent one in a
+      // bot that still serves other guilds: that guild is stopped and detached, and the others stay.
+      const onFatal = (g: Guild, why: string, err?: unknown) => {
+        if (!guilds.includes(g)) return; // detached already
+        if (guilds.length > 1 && isPermanentAttachFailure(why, err)) {
+          detaching.push(detachGuild(g, why));
+          return;
+        }
+        log(`[${g.name}] ${why}: exit so that systemd restarts the bot`);
         rejectReady(new Error(why));
         void shutdown(1);
       };
       void Promise.all(
-        guilds.map(g =>
-          g.attach(client, why => onFatal(g.name, why)).catch(err => {
+        [...guilds].map(g =>
+          g.attach(client, (why: string, err?: unknown) => onFatal(g, why, err)).catch(err => {
             log(`[${g.name}] attach failed: ${errText(err)}`);
-            onFatal(g.name, 'attach failed');
+            onFatal(g, 'attach failed', err);
           }),
         ),
       ).then(async () => {
+        await Promise.all(detaching);
         await registerGuildSlashCommands(c, guilds, cfg, env, log);
         resolveReady();
       });
     });
 
-    client.on(Events.Invalidated, () => {
-      log('Discord session invalidated');
+    // discord.js emits ShardDisconnect only for a close it will not recover from (4004 authentication
+    // failed, 4014 disallowed intents, ...) and then never reconnects. A bot without a gateway
+    // cannot hear messages, the Stop button or /stop, so it exits and systemd restarts it.
+    client.on(Events.ShardDisconnect, (event, id) => {
+      if (!sessionEstablished) {
+        log(`Discord shard ${id} disconnected (code ${event.code})`);
+        return;
+      }
+      log(`Discord shard ${id} disconnected for good (code ${event.code}): exit so that systemd restarts the bot`);
       void shutdown(1);
     });
-    client.on(Events.ShardDisconnect, (event, id) => {
-      log(`Discord shard ${id} disconnected (code ${event.code})`);
-    });
+    client.on(Events.ShardError, (err, id) => log(`Discord shard ${id} error: ${errText(err)}`));
     client.on(Events.ShardReconnecting, id => {
       log(`Discord shard ${id} reconnecting`);
     });
@@ -624,6 +793,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       log(`Discord shard ${id} resumed (${replayed} replayed)`);
     });
     client.on(Events.Error, err => log(`Discord error: ${errText(err)}`));
+    return () => { sessionEstablished = true; };
   }
 
   try {
@@ -758,7 +928,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       }
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
 
-      attachHandlers(discord);
+      let markSessionEstablished = attachHandlers(discord);
       try {
         await discord.login(cfg.discordToken);
       } catch (err) {
@@ -769,12 +939,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           await discord.destroy().catch(() => {});
           if (lifecycle.isShuttingDown()) return;
           discord = makeClient(false);
-          attachHandlers(discord);
+          markSessionEstablished = attachHandlers(discord);
           await discord.login(cfg.discordToken);
         } else {
           throw err;
         }
       }
+      markSessionEstablished();
 
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       await new Promise<void>((resolve, reject) => {
@@ -798,53 +969,6 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     return handleEarlyExit();
   }
 
-  // E4: Deduplicated health & disconnect monitoring alerts to ALERT_CHANNEL_ID or main channel.
-  const alertSentAt = new Map<string, number>();
-  const disconnectedSince = new Map<string, number>();
-  const lastCardErrors = new Map<string, number>();
-  const lastAuthFailures = new Map<string, number>();
-  const lastProxyAuthFailures = new Map<string, number>();
-  const prevPssBySocket = new Map<string, number>();
-  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
-  let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
-  let lastHealthPollAt = 0;
-  let healthPollInFlight = false;
-
-  const sendNotice = async (key: string, text: string, guildChannelId?: string) => {
-    const now = nowFn();
-    const prev = alertSentAt.get(key);
-    if (prev !== undefined && now - prev < ALERT_COOLDOWN_MS) return;
-    alertSentAt.set(key, now);
-    const noticePrefix = '⚠️ ';
-    const safe = sanitizeDiscordText(text, allSecrets, accounts, '<account>', DISCORD_MAX - noticePrefix.length, true);
-    log(`ALERT ${safe}`);
-    const targetId = cfg.alertChannelId ?? guildChannelId;
-    if (!targetId) return;
-    try {
-      let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
-      if (cfg.alertChannelId) {
-        if (!alertChannelCache) {
-          alertChannelFetch ??= Promise.resolve(discord.channels?.fetch?.(cfg.alertChannelId))
-            .catch(() => null)
-            .then(fetched => {
-              const typed = (fetched ?? undefined) as typeof alertChannelCache | undefined;
-              if (typed) alertChannelCache = typed;
-              return typed;
-            })
-            .finally(() => { alertChannelFetch = null; });
-          ch = await alertChannelFetch;
-        } else {
-          ch = alertChannelCache;
-        }
-      } else {
-        ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
-      }
-      if (ch && typeof ch.send === 'function') {
-        await ch.send({ content: `${noticePrefix}${safe}`, allowedMentions: { parse: [] } }).catch(() => {});
-      }
-    } catch { /* ignore notice send error */ }
-  };
-
   const pollHealth = async () => {
     if (healthPollInFlight || lifecycle.isShuttingDown() || gamelinkLinks.length === 0) return;
     healthPollInFlight = true;
@@ -861,14 +985,16 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         if (h.browser?.connected === false) {
           void sendNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
         } else if (h.browser?.connected === true) {
-          alertSentAt.delete(`browser:${sock}`);
+          clearNotice(`browser:${sock}`);
         }
         if (typeof h.authFailures === 'number' && Number.isFinite(h.authFailures)) {
           const prevAuth = lastAuthFailures.get(sock) ?? 0;
           if (h.authFailures > prevAuth) {
-            void sendNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`);
+            noticeCounterRise(lastAuthFailures, sock, h.authFailures,
+              sendNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`));
+          } else {
+            lastAuthFailures.set(sock, h.authFailures);
           }
-          lastAuthFailures.set(sock, h.authFailures);
         }
         if (h.shm && h.shm.totalBytes > 0) {
           const ratio = h.shm.usedBytes / h.shm.totalBytes;
@@ -893,20 +1019,40 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           if (typeof h.authFailures === 'number' && h.authFailures > 0) parts.push(`authFailures ${h.authFailures}`);
           if (typeof gh.cardErrors === 'number' && gh.cardErrors > 0) parts.push(`cardErrors ${gh.cardErrors}`);
           if (typeof gh.proxyAuthFailures === 'number' && gh.proxyAuthFailures > 0) parts.push(`proxyAuthFailures ${gh.proxyAuthFailures}`);
+          // Proxy slot counters: refused (HTTP 429), evicted idle unauthenticated, and handshake
+          // timeouts. A rise means box connections were turned away or closed early, for example
+          // by another local process holding proxy slots.
+          const slotCounts = [gh.proxyConnectionsRefused, gh.proxyConnectionsEvicted, gh.proxyHandshakeTimeouts]
+            .map(n => (typeof n === 'number' && Number.isFinite(n) ? n : 0));
+          const [refused, evicted, timeouts] = slotCounts as [number, number, number];
+          const slotEvents = refused + evicted + timeouts;
+          const slotText = `refused ${refused}, evicted ${evicted}, handshake timeouts ${timeouts}`;
+          if (slotEvents > 0) parts.push(`proxy ${slotText}`);
           healthSummaryByGuild.set(gName, parts.length > 0 ? parts.join(' · ') : 'ok');
           if (typeof gh.cardErrors === 'number') {
             const prevErrs = lastCardErrors.get(gName) ?? 0;
             if (gh.cardErrors > prevErrs) {
-              void sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g?.channelId);
+              noticeCounterRise(lastCardErrors, gName, gh.cardErrors,
+                sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g?.channelId));
+            } else {
+              lastCardErrors.set(gName, gh.cardErrors);
             }
-            lastCardErrors.set(gName, gh.cardErrors);
           }
           if (typeof gh.proxyAuthFailures === 'number' && Number.isFinite(gh.proxyAuthFailures)) {
             const prevProxyAuth = lastProxyAuthFailures.get(gName) ?? 0;
             if (gh.proxyAuthFailures > prevProxyAuth) {
-              void sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g?.channelId);
+              noticeCounterRise(lastProxyAuthFailures, gName, gh.proxyAuthFailures,
+                sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g?.channelId));
+            } else {
+              lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
             }
-            lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
+          }
+          const prevSlotEvents = lastProxySlotEvents.get(gName) ?? 0;
+          if (slotEvents > prevSlotEvents) {
+            noticeCounterRise(lastProxySlotEvents, gName, slotEvents,
+              sendNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g?.channelId));
+          } else {
+            lastProxySlotEvents.set(gName, slotEvents);
           }
         }
       }
@@ -929,7 +1075,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (tab === 'login_refused') {
         void sendNotice(`login:${g.name}`, `[${g.name}] Game login refused: ${g.tabReason?.() ?? 'unknown reason'}`, g.channelId);
       } else {
-        alertSentAt.delete(`login:${g.name}`);
+        clearNotice(`login:${g.name}`);
       }
       const ps = g.proxyStatus?.();
       if (ps && !ps.connected) {
@@ -940,7 +1086,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
       } else if (ps?.connected) {
         disconnectedSince.delete(g.name);
-        alertSentAt.delete(`disconnect:${g.name}`);
+        clearNotice(`disconnect:${g.name}`);
       }
     }
     if (gamelinkLinks.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
