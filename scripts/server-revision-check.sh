@@ -138,8 +138,9 @@ fetch_url() {
   local target_url="$1" out_file="$2" quoted
   quoted="${target_url//\\/\\\\}"
   quoted="${quoted//\"/\\\"}"
-  # --globoff: curl would read [ ] { } in a URL as a glob pattern; the bot's URL parser takes them as
-  # they are, so the check fetches the URL as written.
+  # --globoff: without it curl reads [ ] { } in a URL as a glob pattern and fetches several URLs or
+  # none; with it curl sends them as written (the bot's URL parser percent-encodes { }, which servers
+  # read as the same path).
   printf 'url = "%s"\n' "$quoted" | "$CURL" --silent --show-error --fail --location --globoff \
     --max-time 60 --proto '=https,http' --output "$out_file" --config -
 }

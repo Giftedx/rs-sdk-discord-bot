@@ -142,10 +142,11 @@ export function loadBotConfig(
   if (env.BOT_ALLOW_UNSANDBOXED !== '1' && guilds.some(g => !g.boxUser)) {
     throw new ConfigError('BOX_USER must be set (docs/deploy-server.md#the-box-user). For local development only, set BOT_ALLOW_UNSANDBOXED=1.');
   }
-  // rs-boxd binds one BOX_USER for all requests; distinct per-guild boxUser overrides cannot be honored.
+  // rs-boxd binds one BOX_USER for all requests; a per-guild boxUser other than BOX_USER cannot be honored,
+  // also when BOX_USER is unset here (rs-boxd then still runs its own), so it is refused, not ignored.
   if (boxdSocket !== null) {
     const distinctBoxUsers = new Set(guilds.map(g => g.boxUser));
-    if (distinctBoxUsers.size > 1 || (boxUser !== null && guilds.some(g => g.boxUser !== boxUser))) {
+    if (distinctBoxUsers.size > 1 || guilds.some(g => g.boxUser !== boxUser)) {
       throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides');
     }
   }

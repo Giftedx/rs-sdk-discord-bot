@@ -1317,11 +1317,10 @@ test('D-300: development.md and security.md give the plain-URL rule that loadCon
 
 test('D-318: the invite grants what the bot uses and no Manage Messages, and the boxUser and BOXD_SOCKET rows say that the bot refuses to start on a mismatch', () => {
   // F-120: the permission list itself, not only the sentence after it that names Pin Messages.
+  // D-319: whole entries, so 'Send Messages in Threads' cannot stand in for 'Send Messages'.
   const list = running.match(/Grant these permissions: ([^.]*)\./)![1]!;
-  for (const p of ['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads']) {
-    expect({ p, granted: list.includes(p) }).toEqual({ p, granted: true });
-  }
-  expect(list).not.toContain('Manage Messages');
+  const granted = list.split(/,\s*(?:and\s+)?|\s+and\s+/).map((s) => s.trim()).sort();
+  expect(granted).toEqual(['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads'].sort());
   // F-121: src/bot/config.ts refuses distinct per-guild boxUser values with BOXD_SOCKET.
   expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides')");
   expect(lineWith(running, '| `boxUser` |')).toContain('the bot refuses to start');

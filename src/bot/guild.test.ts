@@ -1734,6 +1734,8 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       PW_BETA: 'secretB',
       DATA_DIR: dataDir,
       BOXD_SOCKET: boxdSocket,
+      // With BOXD_SOCKET the guilds' boxUser must equal BOX_USER (D-320).
+      BOX_USER: 'rsbox1',
     }, root, () => JSON.stringify(guildsList));
 
     mkdirSync(join(root, 'vendor', 'rs-sdk', 'sdk'), { recursive: true });

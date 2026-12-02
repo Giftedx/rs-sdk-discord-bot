@@ -148,7 +148,7 @@ test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
 
 test('D-300: the game URLs must be plain scheme://host text, and the error names the variable only', () => {
   const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org' };
-  // Plain URLs still pass, with a port, a path, a query or a fragment.
+  // Plain URLs still pass, with a port, a path or a query (a fragment is refused, D-317 below).
   for (const page of ['https://game.example.org/bot', 'https://game.example.org:8443/bot?x=1']) {
     expect(loadConfig({ ...base, RS_BOT_PAGE_URL: page }).botPageUrl).toBe(page);
   }
