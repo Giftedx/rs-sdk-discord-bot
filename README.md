@@ -41,7 +41,7 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 **Under the hood:**
 - **Compounding scripts and memory.** The AI starts with starter seed scripts in `seed/`, reference pages in `knowledge/`, and `vendor/rs-sdk` wiki docs. Across restarts, it saves reusable TypeScript scripts and logs `diary.md` entries. It also reads run counts, success rates, durations, and XP totals from `script_stats` so later wakes reuse what worked.
-- **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop. The AI wakes only on a new request, a finished job, a timer, low HP, death, a full inventory, or a stalled job (`WATCHDOG_MINUTES`).
+- **Event-driven wakes.** Long jobs run plain TypeScript with no AI in the loop: the agent loop waits for the job, and the AI continues when the job ends or the progress watchdog (`WATCHDOG_MINUTES`) stops it. Without a new request, the AI wakes only for a timer, low HP, death, a full inventory, or the optional daily notes review.
 - **OS isolation and spend caps.** Split mode separates the Discord token, API key, game password, and AI code across three Unix users (`rsbot`, `rsgame`, and `rsbox`). A monthly USD cap (`AI_MONTHLY_CAP_USD`) stops new requests at 100% and switches to `SMALL_MODEL` at 80%.
 
 ## How it works
@@ -75,7 +75,7 @@ The game is the 2004 RuneScape-style server of [rs-sdk](https://github.com/MaxBi
 
 ## Requirements and status
 
-- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (Linux-only server-script tests skip on Windows).
+- **Operating system:** Linux runs the bot, `gamelink`, and the local game stack. Ubuntu 26.04 LTS is the tested server target, and WSL2 Ubuntu 24.04 works for local development. Windows runs the TypeScript check and `bun test` (tests that need bash, Linux, or Unix sockets skip on Windows, among them the server-script tests).
 - **Runtime and credentials:** Git, [Bun](https://bun.sh) 1.4.5, a Discord bot token with **Message Content Intent** enabled, and an Anthropic API key.
 - **Server resources:** In the [reference benchmark](docs/measurements.md), one account used about 1.1 GB RAM and 67% of one CPU core on a 4 vCPU / 8 GB server.
 - **Current maturity:** All seven milestones in [docs/roadmap.md](docs/roadmap.md) are built and tested via `bun run check`. [docs/roadmap.md](docs/roadmap.md) separates live-verified features from features verified only in tests.
@@ -137,7 +137,7 @@ If you already have access to a running channel, see [docs/running-the-bot.md#pl
 | `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Pinned status card | Allowed role | Ephemeral status reply or drawn info card |
 | `Adventure Log ↗`, `Gallery ↗` | Pinned status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
 | `Stop` | **Working on** message | Allowed role | Stop the active instruction and kill its job |
-| `Pause` / `Resume`, `Cancel: ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause or cancel a waiting row |
+| `Pause` / `Resume`, `Cancel: ...`, `Cancel timer (HH:MM UTC): ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause, cancel a waiting row, or remove a pending AI timer (operators only) |
 | `Confirm` / `Cancel` | Destructive-action prompt | Requester / operator | Confirm or discard a flagged request in open channels |
 
 </details>

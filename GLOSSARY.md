@@ -27,8 +27,12 @@ A request from a Discord member asking the AI to pursue a goal in the game.
 _Avoid_: prompt, command, task, order
 
 **Wake**:
-One bounded AI reasoning cycle triggered by an instruction, finished job, timer, health trigger, or progress watchdog; it ends when the AI starts a job or stops calling tools.
+One queued run of the AI, started by an instruction, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts run inside it, and it ends when the AI finishes, reaches a limit, or is stopped.
 _Avoid_: turn, run, tick, invocation
+
+**Progress watchdog**:
+The orchestrator rule that stops a job when the account shows no game progress for a set time.
+_Avoid_: stall timer, timeout
 
 ### Sandboxed Execution
 

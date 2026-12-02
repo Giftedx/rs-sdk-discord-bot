@@ -6,7 +6,8 @@ This page tells you how to build, test and run this project on your own machine.
 
 - You need git and Bun 1.4.5. CI uses that version. Other versions are not tested.
 - The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
-- When Chrome is installed on Windows, `bun test` runs the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`) natively. The 30 Linux-only server-script tests in `src/deploy/` skip on Windows.
+- On Windows, the tests that need bash, Linux, or Unix sockets skip: the bash-gated server-script tests in `src/deploy/`, the Linux-only tests in `src/measure/proc.test.ts` and `src/shared/sd-notify.test.ts`, and individual Unix-only tests such as the socket-mode test in `src/gamelink/service.test.ts`.
+- When Chrome is installed on Windows, `bun test` also tries the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`). No CI job runs them on Windows: job `windows` sets `RS_SKIP_BROWSER_TESTS=1`. So CI never launches Chromium on Windows, and the Windows launch path (DevTools over a loopback port instead of a pipe) has only a unit test of the launch options (`src/gamelink/launch-options.test.ts`).
 - The local stack, the proxy proof, and the other operational scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
 - Run the local stack, the browser, and the scripts as a non-root user. Chromium does not start as root with its sandbox enabled. Do not use `--no-sandbox`.
 
@@ -63,15 +64,17 @@ If Chromium stops with `No usable sandbox!` on your development machine, do one 
 1. Skip the tests that launch Chromium with `RS_SKIP_BROWSER_TESTS=1 bun test`. The command prints a line that says so, and the other tests run. Then the proxy proof, the measurement tool and the idle test cannot run on this machine.
 2. Give your Chrome an AppArmor profile, as the server bootstrap does. Install a root-owned Chrome copy at a path that matches `/opt/rs-chrome/*/chrome-linux64/chrome`, load the profile in `deploy/apparmor/rsbot-chrome-for-testing`, and set `RS_CHROME_PATH` to that Chrome. This project tested this option only on a server through `scripts/server-bootstrap.sh`, not on a desktop. Read "Residual risk" in [deploy-server.md](deploy-server.md) first.
 
-Never add `--no-sandbox` to make a test pass. A test checks that the launch arguments do not have that flag.
+Never add `--no-sandbox` to make a test pass. Gamelink refuses to launch Chromium while `PUPPETEER_DANGEROUS_NO_SANDBOX` is set, and tests check that the spawned browser arguments hold no flag that turns the sandbox off (`src/gamelink/launch-options.test.ts`, `src/gamelink/game-tab.test.ts`).
 
 ### CI
 
 The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 
-- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`), and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh` (the shellcheck of the runner, whose version CI does not pin; the scripts also pass shellcheck 0.9.0), `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`) and on `rs-discord-bot.service` with the `rs-boxd` drop-in, `apparmor_parser` on the AppArmor profile, and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
 - Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
-- Job `browser-tests` installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
+- Job `browser-tests` runs on Ubuntu. It installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
+
+A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. GitHub turns off a scheduled workflow after 60 days without activity in the repository.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
 
@@ -80,13 +83,13 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | Path | Content |
 |---|---|
 | `src/bot/` | The Discord bot: start, settings, the guilds, the queue, slash/button/message router, and the small model that sorts messages. |
-| `src/agent/` | The agent loop, the spend record, the knowledge pack, and the store of saved scripts and notes. |
+| `src/agent/` | The agent loop, the spend record, the knowledge pack, the store of saved scripts and notes, and the seed scripts loader (`seed.ts`). |
 | `src/orchestrator/` | The SQLite database, the wake rules and the budget. |
-| `src/box/` | The job runner, `rs-boxd` socket launcher, the job cgroup, static preflight/validation, the built-in protections, walking helpers, and the seed scripts loader. |
+| `src/box/` | The job runner, `rs-boxd` socket launcher, the job cgroup, static preflight/validation, the built-in protections, and walking helpers. |
 | `src/discord/` | The status card, the adventure log, the gallery, the posts, the queue votes and the discord.js adapters. |
 | `src/cards/` | The templates of the drawn cards, the item icons and the XP chart. |
 | `src/events/` | Shared compact state (`compact.ts`) and snapshot diffing (`diff.ts`) that makes events. |
-| `src/shared/` | Configuration and multi-guild loaders (`config.ts`, `game-config.ts`), `sd-notify.ts`, the sanitizer of Discord text, and the secret helpers of the scripts. |
+| `src/shared/` | Configuration and multi-guild loaders (`config.ts`, `game-config.ts`), the `JOB_*` limits that the bot and `rs-boxd` share (`job-limits.ts`), the lock files of the bot and gamelink (`pid-lock.ts`), `sd-notify.ts`, the sanitizer of Discord text, and the secret helpers of the scripts. |
 | `src/gamelink/` | The action policy, the proxy, the game tab, the card tab, the Unix socket service (`/health`, `/events` SSE), and the re-login delay. |
 | `src/measure/` | The `/proc` reader of the measurement tool. |
 | `src/deploy/`, `src/scripts/` | Tests of the server scripts, systemd units, and script helpers. |
@@ -96,7 +99,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `knowledge/` | Read-only game reference pages (`knowledge/*.md`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
-| `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. |
+| `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-receipt.png`, `card-daily-recap.png`, `card-xp-chart.png`, `card-level-up.png`). |
 
@@ -194,7 +197,7 @@ Scripts that you run:
 | `scripts/ai-check.ts` | One real call chain to the Anthropic API through the agent loop, with a fake game. It costs a few cents. `AI_CHECK_FULL=1` sends the real SDK reference and prints the cache tokens (about $0.08). | any | none. Load `secrets/bot.env` in a subshell first. | Lines on stdout |
 | `scripts/ask-check.ts` | Runs channel lines through the real message sorter and quick-answer prompt with the small model. | any | optional `[lines.json]` | Sort and answer lines on stdout |
 | `scripts/backup-pull.ps1` | Copies the newest server backup to a Windows machine over SSH (PowerShell 7). | Windows | `-Server`, `-KeyPath`, `-Destination`, optional `-Keep` | Backup `.tar.gz` or `.tar.gz.age` in `-Destination` |
-| `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. | Linux | none. Run as the bot user with `BOX_USER=<user>`. | One JSON line. Exit code 0 when every check passed. |
+| `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. With `BOXD_SOCKET` set, the jobs go through `rs-boxd`, and it also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status`. | Linux | none. Run as the bot user with `BOX_USER=<user>`, plus `BOXD_SOCKET=<socket>` for `rs-boxd`. | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |
 | `scripts/seed-check.ts` | Runs each seed script on the local stack as a job, with a short limit. | Linux (WSL2 included), local stack only | none. Optional: `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR`. | One JSON line per script and a summary line, `seed-check-<name>.txt` |
 

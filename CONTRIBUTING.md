@@ -24,21 +24,24 @@ Run `bun run check` before each commit (shorthand for `bun run typecheck && bun 
 bun run check
 ```
 
-- If you change a shell script, also run `shellcheck scripts/*.sh`.
+- If you change a shell script, also run `shellcheck scripts/*.sh`. It must pass with no check disabled, with shellcheck 0.9.0 (the Ubuntu 24.04 package) or later. CI uses the shellcheck of the GitHub runner, whose version is not pinned.
 - If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
 - A change in behaviour needs a test.
 - Test on the local stack rather than against the demo world or another operator's game server.
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.
+- The server-script tests in `src/deploy/` stub `id`, `runuser` and `chown`, so they pass as root and as a normal user. Root ignores file modes, so a test that removes a permission to provoke a failure can behave differently as root: run it as a normal user, or as root with the DAC capabilities dropped (`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search env RS_SKIP_BROWSER_TESTS=1 bun test <files>`).
 
-CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`). `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the Chromium sandbox on.
+CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, an `apparmor_parser` check of the Chrome AppArmor profile, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`). `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` on Ubuntu with the Chromium sandbox on; no CI job launches Chromium on Windows. A separate workflow, `.github/workflows/audit.yml`, runs `bun audit --audit-level=high` weekly and on demand.
 
 ## Rules
 
 1. **Keep secrets out of logs, errors, and commits.** Store game passwords, tokens, API keys, and private keys in ignored environment files (`secrets/` or `/etc/rs-gamelink/`), never in code, logs, or command lines.
    - Name only the environment variable in error text, never its value.
-   - Strip URL query strings from navigation errors, and sign in via `gameClient.autoLogin()` rather than putting the password in the URL or on a command line.
+   - In navigation errors, name a URL by its origin and path only (no userinfo, query or fragment), and sign in via `gameClient.autoLogin()` rather than putting the password in the URL or on a command line.
    - Use the example values `prooflocal` and `x` for the local stack, and `mybot1` or `<account>` elsewhere.
 2. **Leave `vendor/` untouched.** `vendor/rs-sdk` is a pinned submodule. Move the pin only in a dedicated commit whose message names the old and new commit SHAs.
+   - Review the whole submodule diff before you move the pin. Its `learnings/`, `wiki/` and `sdk/API.md` reach the AI with no untrusted data tag, as part of the trusted knowledge pack, and its `sdk/runner.ts` and `sdk/formatter.ts` run in every job and in the orchestrator ([docs/security.md](docs/security.md#trust-boundary)).
+   - In the same commit, update the pinned commit in `THIRD_PARTY_NOTICES.md`, `docs/design.md` (section 4) and `docs/development.md`. Check against the new source the files that name the old commit (the `knowledge/*.md` pages and `scripts/proof-script.ts`) and the client constants in `src/gamelink/policy.ts` (`LOGOUT_COMPONENT`, `INVENTORY_INTERFACE_ID`).
 3. **Launch Chromium with its sandbox enabled.** Keep `--no-sandbox` and `--disable-setuid-sandbox` out of code, tests, and CI.
 4. **Load game assets at runtime.** Fetch item icons and read `vendor/` skill sprite sheets at runtime rather than committing game art, sprites, screenshots, recordings, or game fonts. Include an open licence file beside any bundled font or original asset.
 5. **Keep deployment details generic.** Use placeholders (`<server>`, `<user>`, `<account>`) instead of real server addresses, host names, account names, or local paths.
