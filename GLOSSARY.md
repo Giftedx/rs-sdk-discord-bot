@@ -117,7 +117,7 @@ A second headless Chromium tab dedicated to rendering drawn cards from structure
 _Avoid_: renderer tab, template page
 
 **Drawn card**:
-A retro-styled status or summary image rendered by the card tab from game data and icons, never captured from the game canvas.
+A retro-styled status or summary image that the card tab draws from game data and icons; an instruction receipt card can also hold one captured image of the game canvas inside its drawing.
 _Avoid_: screenshot, embed image, frame
 
 **Status card**:

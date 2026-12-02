@@ -41,14 +41,23 @@
 #      An encrypted archive (.tar.gz.age) needs the age identity first:
 #        age -d -i <identity file> -o /root/rs-restore.tar.gz /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz.age
 #        tar -xzf /root/rs-restore.tar.gz -C /root/rs-restore
-#   3. Put secrets/ back with the owner and mode of scripts/server-bootstrap.sh:
+#   3. Put secrets/ back with the owner and mode of scripts/server-bootstrap.sh. rsbot writes the
+#      files, and root only reads its own copy and removes the old directory: rsbot owns
+#      /opt/rs-discord-bot, so it can swap secrets for a symbolic link between two commands, and a
+#      root cp or mv into it, chmod, or chown without -R would follow that link. rm removes a link
+#      and never follows it:
 #        rm -rf /opt/rs-discord-bot/secrets
-#        cp -R /root/rs-restore/secrets /opt/rs-discord-bot/secrets
-#        chown -R rsbot:rsbot /opt/rs-discord-bot/secrets && chmod 700 /opt/rs-discord-bot/secrets
-#   4. Put data/ back into DATA_DIR: /opt/rs-discord-bot/data, or the DATA_DIR of secrets/bot.env
-#      (a relative DATA_DIR is under /opt/rs-discord-bot). Removing the old directory first also
-#      removes old "-wal" and "-shm" files; the archive holds none:
-#        rm -rf <DATA_DIR> && cp -R /root/rs-restore/data <DATA_DIR> && chown -R rsbot:rsbot <DATA_DIR>
+#        tar -c -C /root/rs-restore secrets | sudo -u rsbot tar -x -C /opt/rs-discord-bot -f -
+#        sudo -u rsbot chmod 700 /opt/rs-discord-bot/secrets
+#   4. Put data/ back into DATA_DIR (/opt/rs-discord-bot/data, or the DATA_DIR of secrets/bot.env,
+#      relative to /opt/rs-discord-bot; replace the path in all three places), with rsbot writing
+#      the files as in step 3. DATA_DIR must be a direct child of /opt/rs-discord-bot, or a path
+#      outside it under directories that only root can write: root rm follows a symbolic link in
+#      every part of the path but the last, and rsbot can make one in a directory it owns. Removing
+#      the old directory also removes old "-wal" and "-shm" files; the archive holds none:
+#        rm -rf /opt/rs-discord-bot/data && sudo -u rsbot mkdir /opt/rs-discord-bot/data && tar -c -C /root/rs-restore/data . | sudo -u rsbot tar -x -C /opt/rs-discord-bot/data -f -
+#      For a DATA_DIR outside /opt/rs-discord-bot, create it with
+#      install -d -o rsbot -g rsbot -m 755 <DATA_DIR> in place of the sudo -u rsbot mkdir.
 #   5. Split mode only (the archive holds rs-gamelink-etc/): put every file back into
 #      /etc/rs-gamelink (account.env, token, gamelink.env, guilds.json, each <guild>.env) with its
 #      owner and mode. The archive records root as the owner of every file, so this step sets them:

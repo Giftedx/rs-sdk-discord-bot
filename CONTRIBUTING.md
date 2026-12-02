@@ -46,6 +46,10 @@ CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, 
 4. **Load game assets at runtime.** Fetch item icons and read `vendor/` skill sprite sheets at runtime rather than committing game art, sprites, screenshots, recordings, or game fonts. Include an open licence file beside any bundled font or original asset.
 5. **Keep deployment details generic.** Use placeholders (`<server>`, `<user>`, `<account>`) instead of real server addresses, host names, account names, or local paths.
 6. **Keep the documents true.** Match docs to built code and verified behaviour; when your change closes a known gap, remove that gap from [docs/security.md](docs/security.md).
+7. **Write invisible characters as escapes.** A format character or another default-ignorable code point shows as nothing in a diff, yet it changes what a string holds or what a regular expression matches.
+   - Write it as an escape such as `\u{200b}` in code, and by its number such as `U+200B` in prose.
+   - Only U+FE0F right after an emoji and U+200D between two emoji stay literal, as in the emoji of the status card.
+   - `src/deploy/source-text.test.ts` checks this and fails on any other literal one.
 
 ## Commit messages
 

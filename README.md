@@ -36,7 +36,7 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 **For the channel:**
 - **Shared control.** Members queue instructions in plain words or with `/queue`. A `👍` reaction moves a waiting instruction up the queue, and `❌` or `/cancel` removes it.
-- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. A pinned status card updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
+- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. The status card, normally pinned, updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
 - **Focused threads and cards.** Level-ups, item gains, deaths, and finished instructions post to an adventure log or gallery thread. Main-channel posts, instruction receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
 
 **Under the hood:**
@@ -134,8 +134,8 @@ If you already have access to a running channel, see [docs/running-the-bot.md#pl
 | `/stop` | Slash command | Allowed role | Stop the running instruction and kill its job |
 | `/pause [paused]` | Slash command | Operator | Pause or resume new instructions and wakes |
 | `/cancel [id]` | Slash command | Requester / operator | Cancel your newest waiting request or a specific ID |
-| `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Pinned status card | Allowed role | Ephemeral status reply or drawn info card |
-| `Adventure Log ↗`, `Gallery ↗` | Pinned status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
+| `Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby` | Status card | Allowed role | Ephemeral status reply or drawn info card |
+| `Adventure Log ↗`, `Gallery ↗` | Status card (once threads exist) | Channel members | Open the Adventure Log or Gallery thread |
 | `Stop` | **Working on** message | Allowed role | Stop the active instruction and kill its job |
 | `Pause` / `Resume`, `Cancel: ...`, `Cancel timer (HH:MM UTC): ...` | Ephemeral `/status` or `Status` reply | Operator / requester | Toggle guild pause, cancel a waiting row, or remove a pending AI timer (operators only) |
 | `Confirm` / `Cancel` | Destructive-action prompt | Requester / operator | Confirm or discard a flagged request in open channels |

@@ -25,6 +25,25 @@ function section(text: string, heading: string): string {
   return lines.slice(start, end).join('\n');
 }
 
+/**
+ * The link anchors of the headings of a Markdown text, outside its code blocks, as GitHub makes them:
+ * lower case, without punctuation other than '-' and '_', each space a '-', and '-1', '-2', ... after
+ * a repeated one.
+ */
+function headingAnchors(text: string): string[] {
+  let prose = '';
+  let at = 0;
+  for (const b of codeBlocks(text)) { prose += text.slice(at, b.start); at = b.end; }
+  prose += text.slice(at);
+  const seen = new Map<string, number>();
+  return [...prose.matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)].map((m) => {
+    const base = m[1]!.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n === 0 ? base : `${base}-${n}`;
+  });
+}
+
 /** The line (a Markdown paragraph or list item) that contains `needle`. */
 function lineWith(text: string, needle: string): string {
   return text.split('\n').find((l) => l.includes(needle)) ?? '';
@@ -78,15 +97,16 @@ interface RootInstall { dest: string; mode: string; src: string }
  * ssh ... 'sudo tee DEST.new >/dev/null && sudo chmod MODE DEST.new && sudo mv -f DEST.new DEST' < SRC
  */
 function rootInstalls(text: string): RootInstall[] {
-  const out: RootInstall[] = [];
+  return codeBlocks(text).flatMap((b) => blockInstalls(b.body));
+}
+
+/** The root installs of one code block, as rootInstalls reads them. */
+function blockInstalls(body: string): RootInstall[] {
   const re = /sudo tee (\S+)\.new >\/dev\/null && sudo chmod (\d{3}) \1\.new && sudo mv -f \1\.new \1["'] < "?([^"\s]+)"?$/;
-  for (const b of codeBlocks(text)) {
-    for (const c of commands(b.body)) {
-      const m = c.match(re);
-      if (m) out.push({ dest: m[1]!, mode: m[2]!, src: m[3]! });
-    }
-  }
-  return out;
+  return commands(body).flatMap((c) => {
+    const m = c.match(re);
+    return m ? [{ dest: m[1]!, mode: m[2]!, src: m[3]! }] : [];
+  });
 }
 
 /** The entries of the MIGRATIONS array of src/orchestrator/db.ts, from its source text. */
@@ -179,22 +199,34 @@ describe('design.md and the agent loop', () => {
     }
   });
 
-  test('the glossary, section 8 and running-the-bot.md call the status card normally pinned, since a card whose pin failed is reused', () => {
+  test('the glossary, section 8, running-the-bot.md and the README call the status card normally pinned, since a card whose pin failed is reused', () => {
     // A card that is not among the pinned messages is looked for among the newest messages.
     expect(read('src/discord/status-card.ts')).toMatch(/\bfetchRecent\(\)/);
     const entry = read('GLOSSARY.md').match(/^\*\*Status card\*\*:\n(.+)$/m)![1]!;
     const card = lineWith(section(design, '## 8. Discord behaviour'), '**Status card.**');
     const output = lineWith(section(running, '### Output channels and status card'), '**Status card.**');
-    for (const [where, text] of [['GLOSSARY.md', entry], ['design.md', card], ['running-the-bot.md', output]] as const) {
+    const buttons = lineWith(read('README.md'), '**Slash commands and buttons.**');
+    for (const [where, text] of [['GLOSSARY.md', entry], ['design.md', card], ['running-the-bot.md', output], ['README.md', buttons]] as const) {
       expect({ where, normally: text.includes('normally pinned'), single: /\b(?:single|one) pinned\b/i.test(text) }).toEqual({ where, normally: true, single: false });
+    }
+    // Every other README line that calls the card pinned, except the alt text that describes the illustration.
+    for (const l of read('README.md').split('\n').filter((x) => !x.trimStart().startsWith('<img ') && /\bpinned status card\b/i.test(x))) {
+      expect({ l, normally: /\bnormally pinned status card\b/i.test(l) }).toEqual({ l, normally: true });
     }
   });
 
   test('the state tap dates only the first state message after each sdk_connected by the gateway clock', () => {
     // The branch of the proxy for an sdk_connected from the gateway marks the next state message.
     const proxy = read('src/gamelink/proxy.ts').replace(/\s+/g, ' ');
-    const connected = proxy.slice(proxy.indexOf("msg.type === 'sdk_connected'"));
-    expect(connected.slice(0, connected.indexOf('return;'))).toMatch(/\breplayNext = true\b/);
+    const at = proxy.indexOf("msg.type === 'sdk_connected'");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const connected = proxy.slice(at);
+    // The return of the branch. Without it, a slice to -1 or to a later return would read other branches.
+    const end = connected.indexOf('return;');
+    expect(end).toBeGreaterThanOrEqual(0);
+    const branch = connected.slice(0, end);
+    expect(branch.match(/\bmsg\.type === /g)?.length).toBe(1);
+    expect(branch).toMatch(/\breplayNext = true\b/);
     const tap = lineWith(section(design, '### 5.2 Gamelink'), 'This copy is the state tap.');
     expect(tap).toContain('first state message after each `sdk_connected`');
   });
@@ -223,6 +255,18 @@ describe('the glossary', () => {
     for (const [, term, text, avoid] of entries) {
       for (const word of avoid!.split(/,\s*/)) expect({ term, word, used: new RegExp(`\\b${word}\\b`, 'i').test(text!) }).toEqual({ term, word, used: false });
     }
+  });
+
+  test('the drawn card entry does not say that no part of a drawn card comes from the game canvas, since the receipt card can hold a frame', () => {
+    // The instruction_receipt card of the card tab puts the frame it is given into its drawing.
+    const renderer = read('src/cards/renderer.ts');
+    const from = renderer.indexOf('instruction_receipt: function(c, d, icons, frame)');
+    expect(from).toBeGreaterThanOrEqual(0);
+    const to = renderer.indexOf('\n    },', from);
+    expect(to).toBeGreaterThan(from);
+    expect(renderer.slice(from, to)).toMatch(/\bif \(frame\) \{[^}]*\bimg\(frame\b/);
+    const entry = read('GLOSSARY.md').match(/^\*\*Drawn card\*\*:\n(.+)$/m)![1]!;
+    expect({ never: /\bnever\b/i.test(entry), receipt: /\binstruction receipt\b/i.test(entry) }).toEqual({ never: false, receipt: true });
   });
 });
 
@@ -408,8 +452,8 @@ describe('deploy-server.md and the deploy scripts', () => {
   test('root moves, copies or changes nothing in secrets/ or secrets/ itself, where rsbot can plant a symlink', () => {
     // rsbot owns /opt/rs-discord-bot and secrets/, so secrets/ or a file in it can be a symlink to any
     // file or directory on the server. A root cp or install reads or writes what it points to, a root
-    // mv moves the link, and chown or chmod follow the link. The same command run as rsbot can reach
-    // only what rsbot can.
+    // mv moves the link or moves a file into what it points to, and chmod or a chown without -R follow
+    // the link. The same command run as rsbot can reach only what rsbot can.
     for (const b of codeBlocks(deployServer)) {
       for (const c of commands(b.body)) {
         for (const part of c.split(/&&|\|\||[;|()]/).map((p) => p.trim())) {
@@ -442,6 +486,38 @@ describe('deploy-server.md and the deploy scripts', () => {
     }
     // The mode of the bootstrap, set by rsbot after the copy.
     expect(parts.filter(asRsbot)).toContain('sudo -u rsbot chmod 700 /opt/rs-discord-bot/secrets');
+  });
+
+  test('restore steps 3 and 4 say which root commands follow a link, and that DATA_DIR is a direct child of /opt/rs-discord-bot or under root-only directories', () => {
+    // GNU chown -R changes a symlink named on its command line, not what it points to (it implies -P
+    // and --no-dereference); chmod, chown without -R, and cp or mv into the path follow the link.
+    const restore = section(deployServer, '### Restore a backup');
+    const step = (n: number) => {
+      const [from, to] = [restore.indexOf(`\n${n}. `), restore.indexOf(`\n${n + 1}. `)];
+      expect({ n, found: from >= 0 && to > from }).toEqual({ n, found: true });
+      return restore.slice(from, to);
+    };
+    const step3 = step(3).slice(0, step(3).indexOf('```'));
+    for (const words of ['`cp` or `mv` into', '`chmod`', '`chown` without `-R`', '`chown -R`', 'never follows it']) {
+      expect({ words, named: step3.includes(words) }).toEqual({ words, named: true });
+    }
+    // Root's rm resolves every part of the path but the last, and rsbot can swap a directory it owns for a link.
+    const root = codeBlocks(step(4)).flatMap((b) => commands(b.body)).flatMap((c) => c.split('&&').map((p) => p.trim())).filter((p) => p.startsWith('rm '));
+    expect(root).toEqual(['rm -rf /opt/rs-discord-bot/data']);
+    const step4 = step(4);
+    for (const words of ['direct child of `/opt/rs-discord-bot`', 'only root can write', 'every part of the path but the last']) {
+      expect({ words, named: step4.includes(words) }).toEqual({ words, named: true });
+    }
+  });
+
+  test('the undo steps say to keep the age identity for any encrypted archive that is kept, wherever it is', () => {
+    // The undo commands remove the identity at the example path, and an archive kept off the server needs it too.
+    const undo = section(deployServer, '## Undo every change');
+    expect(codeBlocks(undo).flatMap((b) => commands(b.body)).some((c) => /^sudo rm -f .*\s\/etc\/rs-backup-age\.key(?:\s|$)/.test(c))).toBe(true);
+    const intro = undo.slice(0, undo.indexOf('```'));
+    for (const words of ['encrypted archive', 'anywhere', 'copy of the `age` identity']) {
+      expect({ words, named: intro.includes(words) }).toEqual({ words, named: true });
+    }
   });
 
   test('each file that root installs from the operator clone lands where server-deploy-check.sh compares it, with a safe mode', () => {
@@ -527,14 +603,30 @@ describe('deploy-server.md and the deploy scripts', () => {
     expect(checks).toBeGreaterThan(1);
   });
 
-  test('the restore header of server-backup.sh runs the commands of the first two restore steps of the guide', () => {
+  test('the restore header of server-backup.sh runs the commands of the first four restore steps of the guide', () => {
+    // Steps 3 and 4 put secrets/ and data/ back through rsbot, so the short form must not keep a root copy.
     const backup = read('scripts/server-backup.sh');
-    const header = backup.slice(backup.indexOf('#   1. Stop'), backup.indexOf('#   3. '));
-    const fromScript = header.split('\n').filter((l) => /^# {8}\S/.test(l)).map((l) => l.slice(1).trim());
+    const [from, to] = [backup.indexOf('#   1. Stop'), backup.indexOf('#   5. ')];
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(to).toBeGreaterThan(from);
+    const fromScript = backup.slice(from, to).split('\n').filter((l) => /^# {8}\S/.test(l)).map((l) => l.slice(1).trim());
     const restore = section(deployServer, '### Restore a backup');
-    const fromGuide = codeBlocks(restore.slice(0, restore.indexOf('\n3. '))).flatMap((b) => commands(b.body));
-    expect(fromGuide.length).toBeGreaterThan(3);
+    expect(restore.indexOf('\n5. ')).toBeGreaterThanOrEqual(0);
+    const fromGuide = codeBlocks(restore.slice(0, restore.indexOf('\n5. '))).flatMap((b) => commands(b.body));
+    expect(fromGuide.length).toBeGreaterThan(6);
     expect(fromScript).toEqual(fromGuide);
+  });
+
+  test('the header of rsbox-egress.service names every file that its install step in the guide installs with it', () => {
+    // Step 3 of "Choose one-process or split mode" also installs the ufw.service drop-in.
+    const blocks = codeBlocks(section(deployServer, '## Choose one-process or split mode')).map((b) => blockInstalls(b.body));
+    const step = blocks.find((i) => i.some((x) => x.src === 'deploy/systemd/rsbox-egress.service')) ?? [];
+    expect(step.length).toBeGreaterThan(3);
+    const header = read('deploy/systemd/rsbox-egress.service').split('\n').filter((l) => l.startsWith('#')).join(' ');
+    for (const { src } of step) {
+      const name = src.slice(src.lastIndexOf('/') + 1);
+      expect({ name, named: header.includes(name) }).toEqual({ name, named: true });
+    }
   });
 
   test('the docs say that the firewall notes missing cross-guild isolation only for more than one box user or port', () => {
@@ -553,6 +645,53 @@ describe('deploy-server.md and the deploy scripts', () => {
     const port0 = lineWith(deployServer, 'port 0');
     for (const name of ['`RS_GATEWAY_URL`', '`RS_BOT_PAGE_URL`', '`rsgame-egress.service`']) expect(port0).toContain(name);
     expect(lineWith(section(deployServer, '## Hardening advice'), '`SSH_PORT`')).toContain('leading zero');
+  });
+});
+
+describe('CONTRIBUTING.md and the source text test', () => {
+  test('a rule says to write invisible characters as escapes, except the two emoji cases that src/deploy/source-text.test.ts allows', () => {
+    const src = read('src/deploy/source-text.test.ts');
+    expect(src).toContain('const INVISIBLE = /[\\p{Cf}\\p{Default_Ignorable_Code_Point}]/gu;');
+    const allowed = [...src.matchAll(/^const (?:VS16|ZWJ) = 0x([0-9a-f]{4});$/gm)].map((m) => `U+${m[1]!.toUpperCase()}`);
+    expect(allowed.sort()).toEqual(['U+200D', 'U+FE0F']);
+    const rules = section(read('CONTRIBUTING.md'), '## Rules');
+    const rule = rules.split(/\n(?=\d+\. )/).find((r) => r.includes('`src/deploy/source-text.test.ts`')) ?? '';
+    for (const words of [...allowed, '`\\u{200b}`', '`U+200B`', 'default-ignorable']) expect({ words, named: rule.includes(words) }).toEqual({ words, named: true });
+    // The rule says the test fails on any other literal one, which holds only while its PENDING list is empty.
+    expect(src).toContain('const PENDING: { path: string; codePoint: number; after: string }[] = [];');
+  });
+});
+
+describe('the comment headers of deploy/systemd/', () => {
+  // Units and drop-ins only, as the guide installs them, so that a README or another note there is not read.
+  const units = readdirSync(join(ROOT, 'deploy', 'systemd')).filter((f) => /\.(?:service|timer|socket|conf)$/.test(f)).sort();
+  const commentLines = (name: string) => read(`deploy/systemd/${name}`).split('\n').filter((l) => l.startsWith('#'));
+
+  test('no comment line installs a file of deploy/systemd/ with install, cp or tee: the guide has the commands', () => {
+    // Root installs each unit from the operator's own clone over ssh, never from /opt/rs-discord-bot,
+    // which rsbot can write. A command in a header is copied as it stands, so the headers name the
+    // section of docs/deploy-server.md with the command instead.
+    expect(units.length).toBeGreaterThan(10);
+    for (const name of units) {
+      for (const line of commentLines(name)) {
+        const installs = /(?<![\w./-])(?:install|cp|tee)\s.*\bdeploy\/systemd\//.test(line);
+        expect({ name, line, installs }).toEqual({ name, line, installs: false });
+      }
+    }
+  });
+
+  test('each docs/deploy-server.md#anchor in a comment line is the anchor of a heading of the guide', () => {
+    const anchors = headingAnchors(deployServer);
+    expect(anchors).toContain('choose-one-process-or-split-mode');
+    expect(anchors).toContain('optional-socket-activated-rs-boxd');
+    let named = 0;
+    for (const name of units) {
+      for (const m of commentLines(name).join('\n').matchAll(/\bdocs\/deploy-server\.md#([\w-]*)/g)) {
+        named++;
+        expect({ name, anchor: m[1], heading: anchors.includes(m[1]!) }).toEqual({ name, anchor: m[1], heading: true });
+      }
+    }
+    expect(named).toBeGreaterThan(5);
   });
 });
 
