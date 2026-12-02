@@ -4059,6 +4059,35 @@ describe('links in AI- and game-derived bot messages', () => {
     db.close();
   });
 
+  test('D-294: the operator lines of the Status reply (Scripts, Health) are still cleaned after the Threads split', async () => {
+    // A script name comes from the AI and may hold the account name; the health summary may hold a secret.
+    const { sh, gCfg, db, discord } = makeFixture({
+      account: 'iron42', secrets: ['sk-health-secret-xyz'], operatorRoleId: '423456789012345678',
+      fetchActiveThreads: () => [{ id: '223456789012345678', name: 'adventure-log', parentId: gCfg.channelId, locked: false }],
+    });
+    db.recordScriptRun(gCfg.name, 'iron42-mine', { ok: true, durationMs: 1_000 });
+    const shared: Shared = { ...sh, getHealthSummary: () => 'gamelink ok, token sk-health-secret-xyz' };
+    const guild = await startGuild(shared, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: ['423456789012345678'] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+
+    expect(replies).toHaveLength(1);
+    const content = replies[0]!.content;
+    expect(content).toContain('**Scripts:** my character-mine (1/1)');
+    expect(content).toContain('**Health:**');
+    expect(content).not.toContain('iron42');
+    expect(content).not.toContain('sk-health-secret-xyz');
+    expect(content).toContain('**Threads:** <#223456789012345678>');
+    await guild.stop();
+    db.close();
+  });
+
   test('the Status reply links only a thread whose id is a Discord id', async () => {
     const { sh, gCfg, db, discord } = makeFixture({
       fetchActiveThreads: () => [
@@ -4203,6 +4232,36 @@ describe('links in AI- and game-derived bot messages', () => {
     const list = replies[0]!.content;
     expect(list).toMatch(/ <https:\/\/evil\.invalid\/c+\u2026>$/);
     expect(list.length).toBeLessThanOrEqual(2_000);
+    await guild.stop();
+    db.close();
+  });
+
+  test('D-293: the /queue list keeps to the Discord message limit in UTF-16 units when its rows hold astral text', async () => {
+    // 1800 code points of emoji are 3600 UTF-16 units; Discord's limit counts units, and the reply's error is ignored.
+    const { sh, gCfg, db, discord } = makeFixture();
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+    for (const who of ['alice', 'bob', 'carol', 'dave']) db.enqueueInstruction(gCfg.name, who, '\u{1F600}'.repeat(500));
+    const second = `${'\u{1F600}'.repeat(400)} https://evil.invalid/${'c'.repeat(80)}`;
+    const timerId = db.addTimer(gCfg.name, Date.now() - 1_000, second);
+    expect(db.fireTimer(timerId, gCfg.name, 'timer', second)).not.toBeNull();
+    const replies: { content: string }[] = [];
+
+    await guild.onCommand({
+      commandName: 'queue',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(1);
+    const list = replies[0]!.content;
+    expect(list.length).toBeLessThanOrEqual(2_000);
+    expect(list).toBe(list.toWellFormed());
+    expect(list).toContain('1. #');
+    expect(list).not.toContain('](http');
     await guild.stop();
     db.close();
   });

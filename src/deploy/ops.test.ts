@@ -668,6 +668,54 @@ test.skipIf(!bash)('revision check: a cachebust token with an i is stripped whol
   }
 }, 30_000);
 
+test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its userinfo, query or fragment, but fetches it whole', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-shown-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs each URL it reads, serves a page that loads client.js, and fails client.js
+    // when CLIENT_FAIL is set.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cfg="$(cat)"',
+      'echo "$cfg" >>"$CURL_LOG"',
+      'if [[ "$cfg" == *"/bot/client.js"* ]]; then [ -n "$CLIENT_FAIL" ] && exit 22; printf "console.log(1);" >"$out"',
+      `else printf "%s" "<script>import { Client } from './bot/client.js?v=abc123';</script>" >"$out"; fi`,
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const check = (extra: Record<string, string> = {}) => {
+      rmSync(p('revision.txt'), { force: true });
+      rmSync(p('curl.log'), { force: true });
+      const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+        env: {
+          ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'), CLIENT_FAIL: '',
+          STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+          ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+          RS_BOT_PAGE_URL: 'https://u:pw9@game.example.org/bot?k=q1#frag', ...extra,
+        },
+      });
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), fetched: readFileSync(p('curl.log'), 'utf8') };
+    };
+    const ok = check();
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('first check of https://game.example.org/bot: sha256 ');
+    for (const hidden of ['u:pw9', 'pw9', 'k=q1', 'frag']) expect({ hidden, shown: ok.out.includes(hidden) }).toEqual({ hidden, shown: false });
+    // The fetches keep the URL as configured, so a bot page behind userinfo still loads, and client.js keeps it too.
+    expect(ok.fetched).toBe('url = "https://u:pw9@game.example.org/bot?k=q1#frag"\nurl = "https://u:pw9@game.example.org/bot/client.js?v=abc123"\n');
+
+    const failed = check({ CLIENT_FAIL: '1' });
+    expect(failed.code).toBe(1);
+    expect(failed.out).toContain('could not fetch https://game.example.org/bot/client.js');
+    for (const hidden of ['u:pw9', 'abc123']) expect({ hidden, shown: failed.out.includes(hidden) }).toEqual({ hidden, shown: false });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test('the revision check and the game egress normalise a game host with the same normalize_host', () => {
   const fn = (rel: string) => /^normalize_host\(\) \{\n[\s\S]*?\n\}$/m.exec(read(rel))?.[0];
   const egress = fn('../../scripts/server-firewall.sh');

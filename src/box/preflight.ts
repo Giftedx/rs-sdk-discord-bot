@@ -776,9 +776,9 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
 }
 
 // Whether the `.` at `dot` ends a decimal numeric literal (`0.`, `1.`, `10.`): one or more digits right before it,
-// not two or more that start with 0, and before those digits no ASCII letter, digit, `_`, `$` or `.`, and no
-// non-ASCII character other than white space. The `.` of `x1.`, `1.5.`, `.5.`, `0x1F.`, `1e5.` and `1n.` follows a
-// name or a complete number, so it is a property access. So is the `.` after a run that starts with 0 (`00.`, `01.`,
+// not two or more that start with 0, and before those digits no ASCII letter, digit, `_`, `$`, `.` or `}`, and no
+// non-ASCII character other than white space. The `.` of `x1.`, `1.5.`, `.5.`, `0x1F.`, `1e5.`, `1n.` and
+// `x\u{41}1.` follows a name or a complete number, so it is a property access. So is the `.` after a run that starts with 0 (`00.`, `01.`,
 // `07.`): a legacy octal literal takes no fraction, and the transpiler reads `01.` as `1 .`, and `018.` as `18 .`
 // too. It reads a run that starts with 08 or 09 (`08.`, `091.`) as a decimal literal, but this treats that dot as
 // a property access too, which fails closed.
@@ -791,7 +791,9 @@ function dotEndsDecimalLiteral(code: string, dot: number): boolean {
   if (dot - 1 - j > 1 && code[j + 1] === '0') return false;
   if (j < 0) return true;
   const c = code[j]!;
-  return !/[A-Za-z_$.]/.test(c) && (c < '\u0080' || /\s/.test(c));
+  // A `}` before the digits can close a `\u{...}` escape inside an identifier (`x\u{41}1.` is `xA1.`), so it reads as
+  // a name too (D-295); a block that closes right before a number is equally rare, and this fails closed.
+  return !/[A-Za-z_$.}]/.test(c) && (c < '\u0080' || /\s/.test(c));
 }
 
 // The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only

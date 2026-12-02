@@ -10,7 +10,7 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import { capCodePoints, capDiscordText, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
@@ -974,9 +974,10 @@ export function createGuildRouter(ctx: GuildContext) {
       const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
       // A fired timer waits as a queue row whose text is the AI's timer note, so each row has its
       // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
-      // the links are wrapped again after it.
+      // the links are wrapped again after it. The list is cut at 1800 code points and then at
+      // Discord's limit in UTF-16 units (an astral character counts two), with room for that '>'.
       const text = waiting.length > 0
-        ? neutralizeLinks(capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800))
+        ? neutralizeLinks(capDiscordText(capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800), DISCORD_MAX - 2))
         : 'Queue is empty.';
       await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;

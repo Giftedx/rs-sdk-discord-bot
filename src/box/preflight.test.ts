@@ -423,6 +423,13 @@ describe('preflightJobCode & validateJobCode', () => {
     }
     // A lone 0 is a decimal literal, so `0.` ends at the newline and the do after it is the keyword.
     expect(validateJobCode('for (const t of ts) { let n = 0.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }').errors).toEqual([]);
+    // D-295: an identifier can end in digits after a `\u{...}` escape (`x\u{41}1` is xA1) or a non-ASCII letter, so a
+    // dot after those digits is a property access and the do after it is a name.
+    for (const recv of ['x\\u{41}1', 'x\\u00411', '\u00e91']) {
+      const code = `const xA1 = {}; const \u00e91 = {};\nfor (const t of ts) { ${recv}.\ndo\n{ if (t) break; }\nwhile (true) { await bot.chopTree(); } }`;
+      expect(() => validateJobCode(code, { preflight: false })).not.toThrow();
+      expect({ recv, errors: preflightJobCode(code).errors.length }).toEqual({ recv, errors: 1 });
+    }
   });
 
   test('D-271: the await/return look-back of the unawaited-call warning reads back only over white space, so many statements without semicolons stay linear', () => {

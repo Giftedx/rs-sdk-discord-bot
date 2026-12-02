@@ -9,8 +9,8 @@
 #
 # URL of the bot page: RS_BOT_PAGE_URL, else https://<RS_SERVER_HOST>/bot, else the demo world
 # (the default of the bot). It reads RS_SERVER_HOST as the bot does (trimmed, in lower case,
-# without trailing dots) and refuses a value that is not a host name. It does not log the URL
-# query, and it puts no secret on a command line.
+# without trailing dots) and refuses a value that is not a host name. It logs a URL without its
+# userinfo, query or fragment, and it puts no secret on a command line.
 #
 # Each name below comes from the environment when it is not empty there (RS_SERVER_HOST: not
 # empty after the trim), else from the first of its files, in this order, that gives it a value.
@@ -110,7 +110,16 @@ case "$url" in
   https://*|http://*) ;;
   *) die "the bot page URL must start with https:// or http://" ;;
 esac
-shown="${url%%\?*}"
+# What the log and errors show of a URL: its scheme, host and path, never userinfo, a query or a
+# fragment (the settings files also hold secrets). The fetches use the URL as it is.
+shown_url() {
+  local u="${1%%[?#]*}" rest auth
+  case "$u" in
+    *://*) rest="${u#*://}"; auth="${rest%%/*}"; printf '%s://%s%s' "${u%%://*}" "${auth##*@}" "${rest#"$auth"}" ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
+shown="$(shown_url "$url")"
 
 CURL="${CURL:-curl}"  # a test can name a stand-in
 command -v "$CURL" >/dev/null || die "curl is not installed"
@@ -138,15 +147,16 @@ fi
 sed -E 's/(client\.js\?v=)[0-9A-Za-z_-]+/\1CACHEBUST/g' "$page" >"$norm_page"
 client_path="$(grep -oE '(\./)?bot/client\.js\?v=[0-9A-Za-z_-]+' "$page" | head -n 1 || true)"
 if [ -n "$client_path" ]; then
-  scheme="${shown%%://*}"
-  hostpart="${shown#*://}"
-  hostpart="${hostpart%%/*}"
+  # client.js comes from the host of the bot page, with any userinfo of the setting.
+  scheme="${url%%://*}"
+  hostpart="${url#*://}"
+  hostpart="${hostpart%%[/?#]*}"
   client_rel="${client_path#./}"
   client_url="${scheme}://${hostpart}/${client_rel}"
   if ! fetch_url "$client_url" "$client_js"; then
-    die "could not fetch ${scheme}://${hostpart}/${client_rel%%\?*}"
+    die "could not fetch $(shown_url "$client_url")"
   fi
-  [ -s "$client_js" ] || die "${scheme}://${hostpart}/${client_rel%%\?*} returned an empty file"
+  [ -s "$client_js" ] || die "$(shown_url "$client_url") returned an empty file"
   hash="$(cat "$norm_page" "$client_js" | sha256sum | cut -d ' ' -f 1)"
 else
   hash="$(sha256sum "$norm_page" | cut -d ' ' -f 1)"

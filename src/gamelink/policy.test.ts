@@ -34,6 +34,13 @@ test('drops a say message that starts with ::', () => {
   expect(createActionPolicy().check({ type: 'say', message: '::give 995 1' }, on)).toEqual({ allow: false, reason: 'client_command' });
   expect(createActionPolicy().check({ type: 'say', message: '  ::x' }, on)).toEqual({ allow: false, reason: 'client_command' });
 });
+test('drops a private message that starts with ::, the check that holds where preflight cannot see the text', () => {
+  // preflight reads the job's source only, and `sdk.dm(t, ':' + ':bank')` builds the text at run time.
+  const p = createActionPolicy();
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: '::give 995 1' }, on)).toEqual({ allow: false, reason: 'client_command' });
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: '  ::x' }, on)).toEqual({ allow: false, reason: 'client_command' });
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'a ::x' }, on).allow).toBe(true);
+});
 test('limits chat to 6 messages per minute across say and privateMessage', () => {
   const p = createActionPolicy();
   for (let i = 0; i < 6; i++) expect(p.check({ type: 'say', message: 'hi' }, { jobActive: true, nowMs: i * 1000 }).allow).toBe(true);

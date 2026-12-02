@@ -2261,6 +2261,10 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
     for (const [page, port, dports] of [
       ['https://game.example.org:8443#x', '8443', '443,7443,8443'],
       ['https://game.example.org#x:8443', '', '443,7443'],
+      // D-297: for https and wss a backslash ends the host as a slash does, and a tab or newline is dropped.
+      ['https://game.example.org\\x:9999', '', '443,7443'],
+      ['https://game.example.org:8443\\bot', '8443', '443,7443,8443'],
+      ['https://game.example.org:84\t43/bot', '8443', '443,7443,8443'],
     ] as const) {
       const config = loadConfig({ RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org', RS_BOT_PAGE_URL: page });
       expect({ page, port: new URL(config.botPageUrl).port }).toEqual({ page, port });
