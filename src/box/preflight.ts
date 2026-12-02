@@ -790,14 +790,15 @@ function endsIdentifierAt(code: string, i: number): boolean {
 }
 
 // The index of the `do` keyword that ends, after any white space, right before `end`, or -1. It reads back only
-// over that white space and the word, and over the white space before the word and a short escape, never the rest
-// of the job (D-262): a regex over everything before `end` cost the number of loops times the job length. A `d`
-// right after a character that can end an identifier (see endsIdentifierAt) makes `do` part of a longer name
-// (`undo`, `_do`, `$do`, `\u00e9do`, `\u{41}do`; D-302), and so does a `#` (`this.#do`). A `do` after a `.` (`x.do`, `x?.do`, `x . do`, `1.5.do`)
-// is a property name, not the keyword (D-272). That includes the dot that ends a decimal literal, as in
-// `let n = 1.`, a newline, then `do { ... } while (true)`, where ASI ends the statement after `1.`: such a do-while
-// is refused (fail closed), since telling that dot from the one after `1e+5` or `x\u{41}1` needs a lexer (D-301).
-// On one line, `1.do` and `1. do` are syntax errors that the transpile step of validateJobCode refuses.
+// over that white space and the word, and over the white space before the word and the hex digits of an escape that
+// ends at the `d` (a run that belongs to this `do` alone), never the rest of the job (D-262): a regex over everything
+// before `end` cost the number of loops times the job length. A `d` right after a character that can end an
+// identifier (see endsIdentifierAt) makes `do` part of a longer name (`undo`, `_do`, `$do`, `\u00e9do`, `\u{41}do`;
+// D-302), and so does a `#` (`this.#do`; D-308). A `do` after a `.` (`x.do`, `x?.do`, `x . do`, `1.5.do`) is a
+// property name, not the keyword (D-272). That includes the dot that ends a decimal literal, as in `let n = 1.`, a
+// newline, then `do { ... } while (true)`, where ASI ends the statement after `1.`: such a do-while is refused (fail
+// closed), since telling that dot from the one after `1e+5` or `x\u{41}1` needs a lexer (D-301). On one line, `1.do`
+// and `1. do` are syntax errors that the transpile step of validateJobCode refuses.
 function doKeywordEndingAt(code: string, end: number): number {
   let k = end - 1;
   while (k >= 0 && /\s/.test(code[k]!)) k--;
@@ -827,8 +828,9 @@ function awaitOrReturnEndingAt(code: string, end: number): boolean {
 // Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
 // `readFrom` is the first index read back to find out: a `while` right after a `}` reads back to that block's `{`.
 // The look-back for `do` before that `{` is not counted against the budget: it reads the white space before the
-// `{`, the word, the white space before the word, a short escape and the `.` before it, runs that end at a different
-// `{` or `do` for each loop, so all of them together read the job at most once, plus a few characters per loop.
+// `{`, the word, the white space before the word, the hex digits of an escape that ends at the `d`, and the `.` before
+// it, runs that end at a different `{` or `do` for each loop, so all of them together read the job at most once, plus a
+// few characters per loop.
 function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;

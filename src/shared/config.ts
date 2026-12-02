@@ -132,22 +132,32 @@ export function checkDemo(game: Config, env: Record<string, string | undefined>)
 }
 
 // The URL parser takes text that the shell scripts read differently (scripts/server-firewall.sh,
-// scripts/server-revision-check.sh): a backslash for a slash, any number of slashes after the scheme,
-// tabs and newlines anywhere, controls and spaces at the ends. Only plain scheme://host text is taken,
-// with the scheme in lower case (the revision check reads only https:// and http://) and no backslash,
-// white space or control character anywhere (Unicode ones too: a no-break space, NEL, U+2028).
+// scripts/server-revision-check.sh, and curl there): a backslash for a slash, any number of slashes after
+// the scheme, white space and controls, characters that IDNA maps away in a host (a fullwidth letter, a
+// soft hyphen), percent escapes in a host, and a second @ in the userinfo. So a game URL must be plain
+// text: a lower-case scheme://host in printable ASCII with no backslash, and its host written as the
+// parser reads it.
 const PLAIN_URL = /^[a-z][a-z0-9+.-]*:\/\/[^/\\]/;
-const URL_BAD_CHAR = /[\\\p{Cc}\p{White_Space}]/u;
+const URL_BAD_CHAR = /[^!-~]|\\/;
 
 function parseUrl(name: string, raw: string): URL {
   if (!PLAIN_URL.test(raw) || URL_BAD_CHAR.test(raw)) {
-    throw new ConfigError(`${name} must be a plain URL: scheme://host, with no backslash, white space or control character`);
+    throw new ConfigError(`${name} must be a plain URL: a lower-case scheme://host in printable ASCII, with no backslash or space`);
   }
+  let url: URL;
   try {
-    return new URL(raw);
+    url = new URL(raw);
   } catch {
     throw new ConfigError(`${name} must be a URL`);
   }
+  // The authority runs from :// to the first /, ? or #; the host is what follows its one @, before any port.
+  const authority = raw.slice(raw.indexOf('://') + 3).split(/[/?#]/, 1)[0]!;
+  const at = authority.split('@');
+  const hostText = at[at.length - 1]!.replace(/:\d*$/, '').toLowerCase();
+  if (at.length > 2 || hostText !== url.hostname) {
+    throw new ConfigError(`${name} must write its host as the URL parser reads it: one @ at most before it, and no percent escape`);
+  }
+  return url;
 }
 
 // The gateway URL and the bot page URL get the game password. They must use wss:// and

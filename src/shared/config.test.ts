@@ -162,11 +162,28 @@ test('D-300: the game URLs must be plain scheme://host text, and the error names
     // and controls (a no-break space, NEL, an ideographic space, a line separator).
     'WSS://game.example.org/gateway', 'Wss://game.example.org/gateway', 'wss://game.example.org/gate\u00a0way',
     'wss://game.example.org/gate\u0085way', 'wss://game.example.org/gate\u3000way', 'wss://game.example.org/gate\u2028way',
+    // D-312: any character outside printable ASCII, also in the host where the parser would map it away
+    // (a fullwidth letter, a soft hyphen, a zero-width space, a word joiner).
+    'wss://\uff47ame.example.org/gateway', 'wss://game.exa\u00admple.org/gateway', 'wss://game.exa\u200bmple.org/gateway',
+    'wss://game.example.org\u2060/gateway', 'wss://game.example.org/gat\u00e9way',
   ];
+  const plain = 'RS_GATEWAY_URL must be a plain URL: a lower-case scheme://host in printable ASCII, with no backslash or space';
   for (const gw of bent) {
     let err: unknown;
     try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(ConfigError);
-    expect({ gw, message: (err as Error).message }).toEqual({ gw, message: 'RS_GATEWAY_URL must be a plain URL: scheme://host, with no backslash, white space or control character' });
+    expect({ gw, message: (err as Error).message }).toEqual({ gw, message: plain });
+  }
+  // D-312: the host as written must be the host the parser reads, with one @ at most before it, so the shell
+  // scripts (and curl) reach the same host: no percent escape, no second @, no IPv4 shorthand.
+  const asRead = 'RS_GATEWAY_URL must write its host as the URL parser reads it: one @ at most before it, and no percent escape';
+  for (const gw of ['wss://game.example%2Eorg/gateway', 'wss://game%2eexample.org/gateway', 'wss://u:p@ss@game.example.org/gateway', 'wss://a@b@game.example.org/gateway']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
+    expect({ gw, message: (err as Error | undefined)?.message }).toEqual({ gw, message: asRead });
+  }
+  // A host in upper case, with userinfo or with a port is still the host the parser reads.
+  for (const gw of ['wss://GAME.example.org/gateway', 'wss://u:p@game.example.org:7443/gateway']) {
+    expect(loadConfig({ ...base, RS_GATEWAY_URL: gw }).gatewayUrl).toBe(gw);
   }
 });

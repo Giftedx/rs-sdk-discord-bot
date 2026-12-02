@@ -2277,7 +2277,7 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
       expect({ page, port: new URL(page).port }).toEqual({ page, port });
       const env = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org', RS_BOT_PAGE_URL: page };
       if (accepted) expect({ page, port: new URL(loadConfig(env).botPageUrl).port }).toEqual({ page, port });
-      else expect(() => loadConfig(env)).toThrow(new ConfigError('RS_BOT_PAGE_URL must be a plain URL: scheme://host, with no backslash, white space or control character'));
+      else expect(() => loadConfig(env)).toThrow(new ConfigError('RS_BOT_PAGE_URL must be a plain URL: a lower-case scheme://host in printable ASCII, with no backslash or space'));
       for (const [file, extra] of [[`RS_BOT_PAGE_URL=${page}\n`, {}], ['', { RS_BOT_PAGE_URL: page }]] as const) {
         writeFileSync(p('gamelink.env'), `RS_SERVER_HOST=game.example.org\n${file}`);
         const r = fw(['game-egress'], { RS_GATEWAY_URL: '', RS_BOT_PAGE_URL: '', ...extra });
