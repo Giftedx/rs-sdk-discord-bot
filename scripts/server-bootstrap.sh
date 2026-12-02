@@ -15,8 +15,9 @@
 #
 # facts:   prints the CPU count, the memory, the disk, the kernel, the OS and two sysctl
 #          values. It changes nothing.
-# prepare: prints the facts, installs packages, creates rsbot (no sudo right),
-#          installs Bun (verified against BUN_ZIP_SHA256) for rsbot, and creates the empty bare repository.
+# prepare: prints the facts, installs packages, creates rsbot (no sudo right), installs Bun
+#          (verified against BUN_ZIP_SHA256) as the root-owned /usr/local/bin/bun that every
+#          unit runs and gives rsbot a copy of it, and creates the empty bare repository.
 # install: clones the branch with submodules to /opt/rs-discord-bot as rsbot (or updates
 #          the clone) and runs bun install with the frozen lockfile and without a browser
 #          download.
@@ -33,15 +34,17 @@
 # Run the phases only as shown: root executes the script text that comes over SSH, never a
 # copy in /opt/rs-discord-bot, which rsbot can write.
 # Outside apt packages, /opt/rs-discord-bot and the home of rsbot, the script changes only
-# /opt/rs-chrome and /etc/apparmor.d/rsbot-chrome-for-testing.
+# /usr/local/bin/bun, /opt/rs-chrome and /etc/apparmor.d/rsbot-chrome-for-testing.
 set -euo pipefail
 
 BUN_VERSION=1.4.5
 BUN_ZIP_SHA256=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
 BUN_ZIP_URL=https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip
+BUN_BIN=/usr/local/bin/bun
 APP_USER=rsbot
+APP_HOME=/home/$APP_USER
 APP_DIR=/opt/rs-discord-bot
-BARE_REPO=/home/$APP_USER/repo.git
+BARE_REPO=$APP_HOME/repo.git
 
 phase=${1:-}
 if [ "$phase" = create-account-env ]; then
@@ -120,34 +123,14 @@ prepare() {
   if ! id "$APP_USER" >/dev/null 2>&1; then
     useradd -m -s /bin/bash "$APP_USER"
   fi
-  chmod 750 "/home/$APP_USER"
+  chmod 750 "$APP_HOME"
   id "$APP_USER"
   if id -nG "$APP_USER" | tr ' ' '\n' | grep -qx -e sudo -e admin -e wheel; then
     echo "$APP_USER is in a sudo group" >&2
     exit 1
   fi
 
-  echo "== bun $BUN_VERSION for $APP_USER"
-  if ! as_app "test -x \$HOME/.bun/bin/bun && \$HOME/.bun/bin/bun --version" | grep -qx "$BUN_VERSION"; then
-    # shellcheck disable=SC2016  # single-quoted script runs as $APP_USER and expands its own $dl and $HOME
-    sudo -u "$APP_USER" -H bash -lc '
-      set -euo pipefail
-      url="$1" sha="$2"
-      dl=$(mktemp -d)
-      trap "rm -rf \"\$dl\"" EXIT
-      curl -fsSL --proto "=https" -o "$dl/bun-linux-x64.zip" "$url"
-      printf "%s  %s\n" "$sha" "$dl/bun-linux-x64.zip" | sha256sum -c -
-      unzip -q "$dl/bun-linux-x64.zip" -d "$dl/x"
-      if [ -n "$(find "$dl/x" -type l -print -quit)" ]; then
-        echo "refusing to continue: the Bun archive holds a symbolic link" >&2
-        exit 1
-      fi
-      install -d -m 755 "$HOME/.bun/bin"
-      install -m 755 "$dl/x/bun-linux-x64/bun" "$HOME/.bun/bin/bun"
-      ln -sf bun "$HOME/.bun/bin/bunx"
-    ' _ "$BUN_ZIP_URL" "$BUN_ZIP_SHA256"
-  fi
-  as_app "\$HOME/.bun/bin/bun --version"
+  install_bun
 
   echo "== bare repository $BARE_REPO"
   if [ ! -d "$BARE_REPO" ]; then
@@ -155,6 +138,46 @@ prepare() {
   fi
   chmod 700 "$BARE_REPO"
   echo "prepare done"
+}
+
+# Bun for every unit (BUN_BIN, root-owned) and for rsbot. Root downloads the archive into a
+# root-owned temporary directory, checks BUN_ZIP_SHA256, and installs the binary from there. Root
+# never copies or runs a Bun binary from the home of rsbot, which rsbot can rewrite; rsbot gets a
+# copy of the root-owned binary, and the version check runs as rsbot on that copy.
+BUN_DL_TMP=""
+cleanup_bun_temps() {
+  [ -z "${BUN_DL_TMP:-}" ] || rm -rf -- "$BUN_DL_TMP"
+}
+
+install_bun() {
+  echo "== bun $BUN_VERSION"
+  trap cleanup_bun_temps EXIT
+  BUN_DL_TMP=$(mktemp -d)
+  curl -fsSL --proto '=https' -o "$BUN_DL_TMP/bun-linux-x64.zip" "$BUN_ZIP_URL"
+  printf '%s  %s\n' "$BUN_ZIP_SHA256" "$BUN_DL_TMP/bun-linux-x64.zip" | sha256sum -c -
+  unzip -q "$BUN_DL_TMP/bun-linux-x64.zip" -d "$BUN_DL_TMP/x"
+  if [ -n "$(find "$BUN_DL_TMP/x" -type l -print -quit)" ]; then
+    echo "refusing to continue: the Bun archive holds a symbolic link" >&2
+    exit 1
+  fi
+  local new=$BUN_DL_TMP/x/bun-linux-x64/bun
+  if [ ! -f "$new" ]; then
+    echo "refusing to continue: the Bun archive holds no bun-linux-x64/bun" >&2
+    exit 1
+  fi
+  # Replace a symbolic link or another file by a new root-owned file; the rename is atomic, so a
+  # running unit keeps its binary.
+  if [ -L "$BUN_BIN" ] || ! cmp -s "$new" "$BUN_BIN"; then
+    install -m 755 -o root -g root "$new" "$BUN_BIN.new"
+    mv -f "$BUN_BIN.new" "$BUN_BIN"
+    echo "installed $BUN_BIN"
+  fi
+  sha256sum "$BUN_BIN"
+  rm -rf -- "$BUN_DL_TMP"
+  BUN_DL_TMP=""
+  trap - EXIT
+  as_app "install -d -m 755 \$HOME/.bun/bin && { cmp -s '$BUN_BIN' \$HOME/.bun/bin/bun || install -m 755 '$BUN_BIN' \$HOME/.bun/bin/bun; } && ln -sf bun \$HOME/.bun/bin/bunx"
+  as_app "\$HOME/.bun/bin/bun --version"
 }
 
 install_app() {

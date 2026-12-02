@@ -52,7 +52,9 @@ root="${CHROME_ROOT%/}"
 GAMELINK_ENV="${GAMELINK_ENV:-/etc/rs-gamelink/gamelink.env}"
 gl_path=""
 if [ -e "$GAMELINK_ENV" ] || [ -L "$GAMELINK_ENV" ]; then
-  [ -f "$GAMELINK_ENV" ] && [ ! -L "$GAMELINK_ENV" ] && [ -r "$GAMELINK_ENV" ] || die "$GAMELINK_ENV exists but cannot be read; nothing is deleted"
+  if [ ! -f "$GAMELINK_ENV" ] || [ -L "$GAMELINK_ENV" ] || [ ! -r "$GAMELINK_ENV" ]; then
+    die "$GAMELINK_ENV exists but cannot be read; nothing is deleted"
+  fi
   gl_path="$(read_env "$GAMELINK_ENV")"
 fi
 srv_path="$(read_env "$SERVER_ENV")"

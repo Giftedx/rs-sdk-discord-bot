@@ -1,6 +1,7 @@
-// Tests of scripts/server-firewall.sh (game egress), server-chrome-prune.sh and
-// server-restore-test.sh. They run bash with stand-ins for id, iptables and getent, on temporary
-// directories. They are skipped when bash is not found.
+// Tests of the server scripts (firewall, backup and restore, restore test, chrome prune, alert,
+// deploy check, bootstrap, dev stack), of the egress units that run them, and of the Dependabot
+// and audit settings. They run bash with stand-ins for id, iptables, getent, runuser and the like,
+// on temporary directories, never on the paths of the host. They are skipped when bash is not found.
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -73,10 +74,13 @@ function writeSymlinkTarGz(outFile: string, name: string, linkname: string) {
   writeFileSync(outFile, Bun.gzipSync(tar));
 }
 
+// Every gamelink path points into the temporary directory, so a host with /etc/rs-gamelink
+// (a server where the suite runs as root) adds no hosts or ports to the rules under test.
 function fwEnv(p: (n: string) => string, extra: Record<string, string> = {}) {
   return {
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
     LOG: p('log'), RESOLV_CONF: p('resolv.conf'), GAMELINK_ENV: p('gamelink.env'), GETENT_OUT: GETENT,
+    GAMELINK_ACCOUNT_ENV: p('no-account.env'), GAMELINK_ETC: p('no-gamelink-etc'),
     CHAIN_EXISTS: '', GAME_RULE: '', RS_SERVER_HOST: '', ...extra,
   };
 }
@@ -172,7 +176,10 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
   withDir((p, dir) => {
     mkdirSync(p('bin'));
     stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
-    // Without sqlite3 on PATH the script uses bun:sqlite through BUN.
+    // SQLITE3 names no binary, so the script uses bun:sqlite through BUN, as nobody (runuser),
+    // whatever the uid of the test and whether sqlite3 is installed.
+    runuserLogStub(p);
+    stub(p, 'sqlite3', 'echo "sqlite3 must not run" >&2; exit 1');
     mkdirSync(p('stage/secrets'), { recursive: true });
     mkdirSync(p('stage/data'));
     writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
@@ -185,12 +192,16 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     const tar = (name: string, parts: string) => run(['-c', `tar -czf bk/${name} -C stage ${parts}`], {}, dir);
     expect(tar('rs-discord-bot-20260101T000000Z.tar.gz', 'secrets').code).toBe(0);
     expect(tar('rs-discord-bot-20260102T000000Z.tar.gz', 'secrets data').code).toBe(0);
-    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
+    const env = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath),
+      GAMELINK_ETC: 'no-gamelink-etc', SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
+    };
     const r = run([script('server-restore-test.sh')], env, dir);
     expect(r.out).toContain('rs-discord-bot-20260102T000000Z.tar.gz');
     expect(r.out).toContain('integrity_check ok, 1 tables');
     expect(r.out).toContain('restore test passed');
     expect(r.code).toBe(0);
+    expect(readFileSync(p('runuser.log'), 'utf8')).toContain(`-u nobody -- ${fwd(process.execPath)} --no-env-file --config=/dev/null ./check.mjs ./check.sqlite`);
     expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
     const old = run([script('server-restore-test.sh'), 'bk/rs-discord-bot-20260101T000000Z.tar.gz'], env, dir);
     expect(old.code).toBe(1);
@@ -865,7 +876,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
       APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
       APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
-      BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'), VERIFY_LOG: p('verify.log'),
+      BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'), VERIFY_LOG: p('verify.log'), BOXD_LIB_DIR: p('rs-boxd'),
       ...extra,
     });
 
@@ -879,6 +890,13 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     mkdirSync(p('systemd/ufw.service.d'), { recursive: true });
     writeFileSync(p('systemd/rs-discord-bot.service.d/boxd.conf'), '[Service]\nNoNewPrivileges=yes\n');
     writeFileSync(p('systemd/ufw.service.d/rs-egress.conf'), '[Service]\nExecStartPost=-/usr/bin/systemctl reload\n');
+    // rs-boxd.service runs the root-owned copy of src/box/boxd.ts and its imports in BOXD_LIB_DIR.
+    for (const rel of ['src/box/boxd.ts', 'src/box/cgroup.ts', 'src/box/supervise.ts', 'src/shared/config.ts', 'src/shared/runtime.ts']) {
+      mkdirSync(p(`repo/${rel}/..`), { recursive: true });
+      mkdirSync(p(`rs-boxd/${rel}/..`), { recursive: true });
+      writeFileSync(p(`repo/${rel}`), `// ${rel}\n`);
+      writeFileSync(p(`rs-boxd/${rel}`), `// ${rel}\n`);
+    }
 
     const withBoxd = run([script('server-deploy-check.sh')], env());
     expect(withBoxd.code).toBe(0);
@@ -1011,12 +1029,17 @@ test.skipIf(!bash)('restore test fails on a 0-byte or 0-table bot.sqlite', () =>
   withDir((p, dir) => {
     mkdirSync(p('bin'));
     stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    runuserLogStub(p);
+    stub(p, 'sqlite3', 'echo "sqlite3 must not run" >&2; exit 1');
     mkdirSync(p('stage/secrets'), { recursive: true });
     mkdirSync(p('stage/data'));
     writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
-    const env = { PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc' };
+    const env = {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath),
+      GAMELINK_ETC: 'no-gamelink-etc', SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
+    };
 
     // 0-byte bot.sqlite
     writeFileSync(p('stage/data/bot.sqlite'), '');
@@ -1034,6 +1057,7 @@ test.skipIf(!bash)('restore test fails on a 0-byte or 0-table bot.sqlite', () =>
     const zeroTables = run([script('server-restore-test.sh'), 'bk/rs-discord-bot-20260107T000000Z.tar.gz'], env, dir);
     expect(zeroTables.code).toBe(1);
     expect(zeroTables.out).toContain('FAILED data/bot.sqlite has no tables (0)');
+    expect(readFileSync(p('runuser.log'), 'utf8')).toContain('-u nobody -- ');
   });
 }, 30_000);
 
@@ -1428,5 +1452,441 @@ test.skipIf(!bash)('server-bootstrap chrome_group, check_protected, and install_
     const zipSym = run(['-c', harness], { ...baseEnv, CHROME_GROUP: 'rsbot', ZIP_SYMLINK: '1', TEST_CMD: 'install_chrome' });
     expect(zipSym.code).toBe(1);
     expect(zipSym.out).toContain('the archive holds a symbolic link');
+  });
+}, 30_000);
+
+// --- Backup, restore, firewall and unit tests below share these helpers. ---
+
+const stubPath = (p: (n: string) => string) => `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`;
+
+// Stand-ins that server-backup.sh needs to run as "root" on a temporary app directory.
+function backupStubs(p: (n: string) => string) {
+  mkdirSync(p('bin'));
+  stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+  stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+  stub(p, 'chown', 'exit 0');
+  stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
+}
+
+function newestArchive(dir: string) {
+  return run(['-c', 'ls -1 bk/rs-discord-bot-*.tar.gz | sort | tail -n 1'], {}, dir).out.trim();
+}
+
+// runuser stand-in: logs its arguments to RUNUSER_LOG, then runs the command after "--" as the
+// test user, with RUNUSER_AS set to the -u user. chown does nothing, so it works without root.
+function runuserLogStub(p: (n: string) => string) {
+  stub(p, 'runuser', [
+    'echo "$*" >>"$RUNUSER_LOG"',
+    'as=""',
+    'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do [ "$1" = -u ] && as="$2"; shift; done; shift',
+    'RUNUSER_AS="$as" exec "$@"',
+  ].join('\n'));
+  stub(p, 'chown', 'exit 0');
+}
+
+test.skipIf(!bash)('restore test runs sqlite3 only as nobody, on a copy of the archived database', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    runuserLogStub(p);
+    // Answers like sqlite3, but only when runuser started it as nobody.
+    stub(p, 'sqlite3', [
+      '[ "${RUNUSER_AS:-}" = nobody ] || { echo "sqlite3 ran as the caller" >&2; exit 1; }',
+      'echo "$PWD $*" >>"$SQLITE_LOG"',
+      'case "$*" in *integrity_check*) echo ok ;; *sqlite_master*) echo 1 ;; esac',
+    ].join('\n'));
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    writeFileSync(p('stage/data/bot.sqlite'), 'SQLite format 3\0');
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260108T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const r = run([script('server-restore-test.sh')], {
+      PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: '/nonexistent-bun', GAMELINK_ETC: 'no-gamelink-etc',
+      RUNUSER_LOG: p('runuser.log'), SQLITE_LOG: p('sqlite.log'),
+    }, dir);
+    expect(r.out).toContain('integrity_check ok, 1 tables');
+    expect(r.code).toBe(0);
+    const runuser = readFileSync(p('runuser.log'), 'utf8');
+    expect(runuser).toContain("-u nobody -- sqlite3 -readonly ./check.sqlite PRAGMA integrity_check;");
+    expect(runuser).toContain("-u nobody -- sqlite3 -readonly ./check.sqlite SELECT count(*) FROM sqlite_master WHERE type = 'table';");
+    // sqlite3 ran in the private copy directory, not in the extracted archive.
+    for (const line of readFileSync(p('sqlite.log'), 'utf8').trim().split('\n')) expect(line).toMatch(/\/rs-restore-db\.[^/ ]+ -readonly \.\/check\.sqlite /);
+    expect(run(['-c', 'ls -A t'], {}, dir).out.trim()).toBe('');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('restore test uses bun:sqlite as nobody when SQLITE3 names no binary, even with sqlite3 on PATH', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    runuserLogStub(p);
+    stub(p, 'sqlite3', 'echo "sqlite3 must not run" >&2; exit 1');
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    const db = new Database(join(dir, 'stage', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE t (a INTEGER)');
+    db.close();
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260109T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    const r = run([script('server-restore-test.sh')], {
+      PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
+    }, dir);
+    expect(r.out).not.toContain('sqlite3 must not run');
+    expect(r.out).toContain('integrity_check ok, 1 tables');
+    expect(r.code).toBe(0);
+    expect(readFileSync(p('runuser.log'), 'utf8')).toContain(`-u nobody -- ${fwd(process.execPath)} `);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('restore-gamelink-etc puts every file of a multi-guild split backup back into /etc/rs-gamelink with its owner and mode', () => {
+  withDir((p, dir) => {
+    backupStubs(p);
+    // Logs "owner:group mode target" for each install call, then does the copy without chown.
+    stub(p, 'install', [
+      'dir=0; owner=""; group=""; mode=""; args=()',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in',
+      '    -d) dir=1; shift ;;',
+      '    -o) owner="$2"; shift 2 ;;',
+      '    -g) group="$2"; shift 2 ;;',
+      '    -m) mode="$2"; shift 2 ;;',
+      '    *) args+=("$1"); shift ;;',
+      '  esac',
+      'done',
+      'last="${args[${#args[@]}-1]}"',
+      'echo "$owner:$group $mode $last" >>"$INSTALL_LOG"',
+      'if [ "$dir" -eq 1 ]; then mkdir -p "$last"; else cp "${args[0]}" "$last"; fi',
+      'chmod "$mode" "$last"',
+    ].join('\n'));
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('app/data'));
+    mkdirSync(p('gl-etc'));
+    mkdirSync(p('bk'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    const etc: Record<string, string> = {
+      'account.env': 'RS_ACCOUNT=a\n',
+      token: 'tok\n',
+      'gamelink.env': 'RS_SERVER_HOST=game.example.org\n',
+      'guilds.json': '[{"name":"alpha"}]\n',
+      'alpha.env': 'GAMELINK_GUILD=alpha\n',
+    };
+    for (const [name, body] of Object.entries(etc)) writeFileSync(p(`gl-etc/${name}`), body);
+
+    const backup = run([script('server-backup.sh')], {
+      PATH: stubPath(p), APP_DIR: 'app', BACKUP_DIR: 'bk', GAMELINK_ETC: 'gl-etc',
+      SQLITE3: 'nonexistent-sqlite3', BUN: fwd(process.execPath),
+    }, dir);
+    expect(backup.code).toBe(0);
+    mkdirSync(p('restore'));
+    expect(run(['-c', `tar -xzf "${newestArchive(dir)}" -C restore`], {}, dir).code).toBe(0);
+
+    const r = run([script('server-backup.sh'), 'restore-gamelink-etc', 'restore'], {
+      PATH: stubPath(p), GAMELINK_ETC: 'new-etc', INSTALL_LOG: p('install.log'),
+    }, dir);
+    expect(r.code).toBe(0);
+    for (const [name, body] of Object.entries(etc)) expect(readFileSync(p(`new-etc/${name}`), 'utf8')).toBe(body);
+    const log = readFileSync(p('install.log'), 'utf8').split('\n');
+    for (const want of [
+      'root:rsgate 750 new-etc',
+      'rsgame:rsgame 600 new-etc/account.env',
+      'root:rsgate 640 new-etc/token',
+      'root:rsgate 640 new-etc/guilds.json',
+      'root:rsgame 640 new-etc/gamelink.env',
+      'root:rsgame 640 new-etc/alpha.env',
+    ]) expect(log).toContain(want);
+    // The extracted copy stays for the operator to remove; nothing is restored from a link.
+    expect(existsSync(p('restore/rs-gamelink-etc/token'))).toBe(true);
+    expect(run(['-c', 'ln -s /etc/passwd restore/rs-gamelink-etc/evil.env'], {}, dir).code).toBe(0);
+    const linked = run([script('server-backup.sh'), 'restore-gamelink-etc', 'restore'], {
+      PATH: stubPath(p), GAMELINK_ETC: 'new-etc', INSTALL_LOG: p('install.log'),
+    }, dir);
+    expect(linked.code).toBe(0);
+    expect(linked.out).toContain('evil.env is not a regular file; not restored');
+    expect(existsSync(p('new-etc/evil.env'))).toBe(false);
+  });
+}, 30_000);
+
+const unitFile = (name: string) => readFileSync(new URL(`../../deploy/systemd/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const unitValue = (unit: string, key: string) => unit.split('\n').find(l => l.startsWith(`${key}=`))?.slice(key.length + 1) ?? '';
+
+test.skipIf(!bash)('at a boot with DNS down, rsgame-egress keeps the game user to DNS and fills in the game rules once DNS answers', () => {
+  withDir(p => {
+    firewallStubs(p);
+    // getent answers nothing for the first two lookup rounds (IPv4 and IPv6 each), then the game host.
+    stub(p, 'getent', 'n=$(( $(cat "$GETENT_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$GETENT_COUNT"; [ "$n" -le 4 ] || printf "%s" "$GETENT_OUT"');
+    stub(p, 'sleep', 'echo "sleep $*" >>"$LOG"');
+    const unit = unitFile('rsgame-egress.service');
+    const exec = unitValue(unit, 'ExecStart').split(' ');
+    expect(exec[0]).toBe('/usr/local/sbin/rs-server-firewall');
+    const wait = Number(exec[exec.indexOf('--wait') + 1]);
+    expect(wait).toBeGreaterThan(0);
+    // The start may take the whole wait, so systemd must not time it out first.
+    expect(Number(/^(\d+)min$/.exec(unitValue(unit, 'TimeoutStartSec'))?.[1]) * 60).toBeGreaterThan(wait);
+
+    const boot = run([script('server-firewall.sh'), ...exec.slice(1)], fwEnv(p, { GETENT_COUNT: p('getent.count') }));
+    expect(boot.code).toBe(0);
+    expect(boot.out).toContain('does not resolve; rsgame gets DNS only (fail closed)');
+    const log = readFileSync(p('log'), 'utf8');
+    const dnsOnly = log.indexOf('== iptables-restore');
+    const full = log.indexOf('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443 -j ACCEPT');
+    // DNS-only rules and the jump are in place before the first wait, the game rules come after.
+    expect(dnsOnly).toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS\n')).toBeLessThan(log.indexOf('sleep '));
+    expect(log.slice(dnsOnly, log.indexOf('sleep '))).not.toContain('--dports');
+    expect(full).toBeGreaterThan(log.indexOf('sleep '));
+    expect(log.match(/^sleep /gm)?.length).toBe(2);
+
+    // DNS never answers: the rules stay DNS only and the unit fails, so OnFailure= alerts.
+    writeFileSync(p('log'), '');
+    const down = run([script('server-firewall.sh'), 'game-egress-refresh', '--wait', '45'], fwEnv(p, { GETENT_COUNT: p('getent.count'), GETENT_OUT: '', GAME_DNS_RETRY_SEC: '15' }));
+    expect(down.code).toBe(1);
+    const downLog = readFileSync(p('log'), 'utf8');
+    expect(downLog.match(/^sleep 15$/gm)?.length).toBe(3);
+    expect(downLog).not.toContain('--dports');
+
+    // Without --wait (the hourly reload), a refresh does not wait.
+    writeFileSync(p('log'), '');
+    const reload = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GETENT_OUT: '', GETENT_COUNT: p('getent.count') }));
+    expect(reload.code).toBe(1);
+    expect(readFileSync(p('log'), 'utf8')).not.toContain('sleep');
+  });
+}, 30_000);
+
+const repoFile = (rel: string) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+type Workflow = {
+  on?: Record<string, unknown>;
+  permissions?: Record<string, string>;
+  jobs?: Record<string, { steps?: Array<{ uses?: string; run?: string; with?: Record<string, unknown> }> }>;
+};
+
+test('Dependabot updates bun.lock, keeps puppeteer pinned, and a weekly read-only audit runs without a push', () => {
+  const dependabot = Bun.YAML.parse(repoFile('.github/dependabot.yml')) as { updates: Array<{ 'package-ecosystem': string; ignore?: Array<{ 'dependency-name': string }> }> };
+  const ecosystems = dependabot.updates.map(u => u['package-ecosystem']);
+  expect(ecosystems).toContain('bun');
+  expect(ecosystems).not.toContain('npm');
+  const bun = dependabot.updates.find(u => u['package-ecosystem'] === 'bun')!;
+  expect(bun.ignore?.map(i => i['dependency-name'])).toEqual(['puppeteer', 'puppeteer-core']);
+
+  const ci = Bun.YAML.parse(repoFile('.github/workflows/ci.yml')) as Workflow;
+  const ciBun = ci.jobs!.check!.steps!.find(s => s.uses?.startsWith('oven-sh/setup-bun@'))!;
+  const audit = Bun.YAML.parse(repoFile('.github/workflows/audit.yml')) as Workflow;
+  expect(Object.keys(audit.on ?? {}).sort()).toEqual(['schedule', 'workflow_dispatch']);
+  expect(audit.permissions).toEqual({ contents: 'read' });
+  const steps = Object.values(audit.jobs ?? {}).flatMap(j => j.steps ?? []);
+  const auditBun = steps.find(s => s.uses?.startsWith('oven-sh/setup-bun@'))!;
+  expect(auditBun.uses).toBe(ciBun.uses);
+  expect(auditBun.with?.['bun-version']).toBe(ciBun.with?.['bun-version']);
+  expect(steps.map(s => s.run)).toContain('bun audit --audit-level=high');
+  // Actions stay SHA-pinned, as in ci.yml.
+  for (const s of steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
+});
+
+test.skipIf(!bash)('firewall apply allows the port that sshd listens on, and changes nothing when no SSH port to allow is listening', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'ufw', 'echo "ufw $*" >>"$LOG"');
+    stub(p, 'sshd', '[ "$1" = -T ] && printf "port %s\\nlistenaddress 0.0.0.0:%s\\n" "$SSHD_PORT" "$SSHD_PORT"');
+    stub(p, 'ss', 'for port in $LISTEN_PORTS; do printf "LISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\\nLISTEN 0 128 [::]:%s [::]:*\\n" "$port" "$port"; done');
+    const env = (extra: Record<string, string>) => fwEnv(p, { BOX_USERS: 'rsbox', SSH_PORT: '', ...extra });
+
+    const moved = run([script('server-firewall.sh'), 'apply'], env({ SSHD_PORT: '2222', LISTEN_PORTS: '53 2222' }));
+    expect(moved.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    expect(log).toContain('ufw allow 2222/tcp\n');
+    expect(log).not.toContain('OpenSSH');
+    expect(log.indexOf('ufw allow 2222/tcp')).toBeLessThan(log.indexOf('ufw --force enable'));
+
+    // sshd -T says 22, but only 2222 listens (a socket drop-in): ufw is left as it is.
+    writeFileSync(p('log'), '');
+    const lockout = run([script('server-firewall.sh'), 'apply'], env({ SSHD_PORT: '22', LISTEN_PORTS: '2222' }));
+    expect(lockout.code).toBe(1);
+    expect(lockout.out).toContain('no SSH port to allow (22) is listening');
+    expect(existsSync(p('log')) ? readFileSync(p('log'), 'utf8') : '').not.toContain('ufw ');
+
+    // SSH_PORT names the port when sshd -T cannot.
+    writeFileSync(p('log'), '');
+    const named = run([script('server-firewall.sh'), 'apply'], env({ SSH_PORT: '2222', SSHD_PORT: '22', LISTEN_PORTS: '2222' }));
+    expect(named.code).toBe(0);
+    expect(readFileSync(p('log'), 'utf8')).toContain('ufw allow 2222/tcp\n');
+    const bad = run([script('server-firewall.sh'), 'apply'], env({ SSH_PORT: '22;x', LISTEN_PORTS: '22' }));
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('SSH_PORT');
+  });
+}, 30_000);
+
+test('rsbox-egress.service sends every port and box user change to a drop-in, never to an inline edit', () => {
+  const unit = unitFile('rsbox-egress.service');
+  const comments = unit.split('\n').filter(l => l.startsWith('#')).join('\n');
+  // deploy-check reports an edited unit as DRIFT, and a reinstall silently undoes the edit.
+  expect(comments).not.toMatch(/change the port below|edit (this|the) unit/i);
+  const header = unit.slice(0, unit.indexOf('\n[Unit]'));
+  expect(header).toContain('sudo systemctl edit rsbox-egress.service');
+  expect(unitValue(unit, 'ExecStart')).toBe('/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}');
+});
+
+test.skipIf(!bash)('game egress accepts a game host the way loadConfig does: trailing dots and upper case are normalised', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'getent', 'echo "getent $*" >>"$LOG"; printf "%s" "$GETENT_OUT"');
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=Game.Example.org.\n');
+    writeFileSync(p('account.env'), 'RS_SERVER_HOST=game.example.org\n');
+    const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { GAMELINK_ACCOUNT_ENV: p('account.env'), GAMELINK_ETC: p('no-gl-etc') }));
+    expect(r.out).not.toContain('not a host name');
+    expect(r.code).toBe(0);
+    const log = readFileSync(p('log'), 'utf8');
+    // One host after normalisation, looked up once per family.
+    expect(log.match(/^getent ahosts game\.example\.org$/gm)?.length).toBe(2);
+    expect(log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443 -j ACCEPT');
+
+    const env = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: 'GAME.example.org..' }));
+    expect(env.code).toBe(0);
+    expect(env.out).toContain('game.example.org [');
+    const bad = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: 'x;rm -rf.' }));
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('not a host name');
+  });
+}, 30_000);
+
+const sh = process.platform !== 'win32' ? Bun.which('sh') : null;
+
+test.skipIf(!bash || !sh)('the egress watch fails, so OnFailure= alerts, when reloading an active egress unit fails, and skips inactive units', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'systemctl', [
+      'echo "$*" >>"$LOG"',
+      'case "$1" in',
+      '  is-active) case " $ACTIVE " in *" $3 "*) exit 0 ;; esac; exit 3 ;;',
+      '  reload) case " $FAIL " in *" $2 "*) exit 1 ;; esac; exit 0 ;;',
+      'esac',
+      'exit 0',
+    ].join('\n'));
+    const unit = unitFile('rsbox-egress-watch.service');
+    expect(unitValue(unit, 'OnFailure')).toBe('rs-alert@%n.service');
+    const body = /^\/bin\/sh -c '([^']*)'$/.exec(unitValue(unit, 'ExecStart'))?.[1];
+    expect(body).toBeDefined();
+    const watch = (extra: Record<string, string>) => {
+      writeFileSync(p('log'), '');
+      const r = Bun.spawnSync([sh!, '-c', body!.replaceAll('/usr/bin/systemctl', p('bin/systemctl'))], { env: { ...process.env, LOG: p('log'), ...extra } });
+      return { code: r.exitCode, log: readFileSync(p('log'), 'utf8') };
+    };
+
+    const failed = watch({ ACTIVE: 'rsbox-egress.service rsgame-egress.service', FAIL: 'rsbox-egress.service' });
+    expect(failed.code).not.toBe(0);
+    // A failed reload of one unit does not keep the other from being re-asserted.
+    expect(failed.log).toContain('reload rsgame-egress.service\n');
+
+    const ok = watch({ ACTIVE: 'rsbox-egress.service rsgame-egress.service', FAIL: '' });
+    expect(ok.code).toBe(0);
+
+    const inactive = watch({ ACTIVE: 'rsbox-egress.service', FAIL: 'rsgame-egress.service' });
+    expect(inactive.code).toBe(0);
+    expect(inactive.log).not.toContain('reload rsgame-egress.service');
+    expect(`${failed.log}${ok.log}${inactive.log}`).not.toMatch(/\b(try-)?restart\b/);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('the firewall tests read no gamelink file of the host: every gamelink path points into the temporary directory', () => {
+  withDir(p => {
+    firewallStubs(p);
+    // The xtrace shows every path that game_host and game_ports test or read.
+    const r = run(['-x', script('server-firewall.sh'), 'game-egress'], fwEnv(p));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(p('gamelink.env'));
+    expect(r.out).not.toContain('/etc/rs-gamelink');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('with BOX_PORT_MAP each Box user may reach only the Proxy port of its own Guild', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const egress = (ports: string, extra: Record<string, string>) => {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), 'egress', ports], fwEnv(p, extra));
+      return { ...r, log: readFileSync(p('log'), 'utf8') };
+    };
+
+    const mapped = egress('7790-7791', { BOX_USERS: 'rsbox-a rsbox-b', BOX_PORT_MAP: 'rsbox-a:7790,rsbox-b:7791' });
+    expect(mapped.code).toBe(0);
+    expect(mapped.log).toContain([
+      '== iptables-restore -w --noflush', '*filter', ':RSBOX-EGRESS - [0:0]',
+      '-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp --dport 7790 -m owner --uid-owner rsbox-a -j ACCEPT',
+      '-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp --dport 7791 -m owner --uid-owner rsbox-b -j ACCEPT',
+      '-A RSBOX-EGRESS -p tcp -j REJECT --reject-with tcp-reset',
+      '-A RSBOX-EGRESS -j REJECT --reject-with icmp-port-unreachable', 'COMMIT', '',
+    ].join('\n'));
+    expect(mapped.log).not.toContain('--dports');
+    for (const user of ['rsbox-a', 'rsbox-b']) {
+      expect(mapped.log).toContain(`iptables -w -I OUTPUT 1 -m owner --uid-owner ${user} -j RSBOX-EGRESS\n`);
+      expect(mapped.log).toContain(`ip6tables -w -I OUTPUT 1 -m owner --uid-owner ${user} -j RSBOX-EGRESS6\n`);
+    }
+    expect(mapped.out).toContain('rsbox-a may reach only 127.0.0.1 port 7790/tcp');
+    expect(mapped.out).not.toContain('cross-guild isolation is off');
+
+    // A map user missing from BOX_USERS still gets its jump.
+    const added = egress('7790-7791', { BOX_USERS: 'rsbox-a', BOX_PORT_MAP: 'rsbox-a:7790 rsbox-b:7791' });
+    expect(added.code).toBe(0);
+    expect(added.log).toContain('iptables -w -I OUTPUT 1 -m owner --uid-owner rsbox-b -j RSBOX-EGRESS\n');
+
+    // Refused before any rule changes: a box user with no port, a port outside PORTS, a bad entry.
+    for (const [extra, msg] of [
+      [{ BOX_USERS: 'rsbox-a rsbox-c', BOX_PORT_MAP: 'rsbox-a:7790' }, 'box user rsbox-c has no port in BOX_PORT_MAP'],
+      [{ BOX_USERS: 'rsbox-a', BOX_PORT_MAP: 'rsbox-a:7799' }, 'port 7799 of rsbox-a is not in PORTS (7790-7791)'],
+      [{ BOX_USERS: 'rsbox-a', BOX_PORT_MAP: 'rsbox-a' }, "BOX_PORT_MAP entries must be like rsbox-a:7790, not 'rsbox-a'"],
+      [{ BOX_USERS: 'rsbox-a', BOX_PORT_MAP: 'rsbox-a:7790;x' }, 'BOX_PORT_MAP entries must be like'],
+    ] as const) {
+      const r = egress('7790-7791', extra);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(msg);
+      expect(r.log).not.toContain('iptables-restore');
+    }
+
+    // Without the map, every box user may reach every Proxy port, as before, and the script says so.
+    const shared = egress('7790-7791', { BOX_USERS: 'rsbox-a rsbox-b', BOX_PORT_MAP: '' });
+    expect(shared.code).toBe(0);
+    expect(shared.log).toContain('-A RSBOX-EGRESS -o lo -d 127.0.0.1/32 -p tcp -m multiport --dports 7790:7791 -j ACCEPT\n');
+    expect(shared.out).toContain('cross-guild isolation is off');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('server-backup leaves quarantined Job dirs out of the archive, next to the jobs dirs it already leaves out', () => {
+  withDir((p, dir) => {
+    backupStubs(p);
+    mkdirSync(p('app/secrets'), { recursive: true });
+    mkdirSync(p('bk'));
+    writeFileSync(p('app/secrets/bot.env'), 'X=1\n');
+    // An unremovable scratchDir is renamed aside to <scratchDir>.quarantine-<ts> before it moves inside.
+    for (const rel of ['data/jobs/.quarantine-1/job.ts', 'data/jobs.quarantine-2/job.ts', 'data/alpha/jobs.quarantine-3/job.ts', 'data/alpha/notes.md']) {
+      mkdirSync(p(`app/${rel}/..`), { recursive: true });
+      writeFileSync(p(`app/${rel}`), 'x\n');
+    }
+    const r = run([script('server-backup.sh')], {
+      PATH: stubPath(p), APP_DIR: 'app', BACKUP_DIR: 'bk', GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3', BUN: fwd(process.execPath),
+    }, dir);
+    expect(r.code).toBe(0);
+    const contents = run(['-c', `tar -tzf "${newestArchive(dir)}"`], {}, dir).out;
+    expect(contents).toContain('data/alpha/notes.md');
+    expect(contents).not.toContain('jobs');
+    expect(contents).not.toContain('quarantine');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('egress refuses a port too large for the shell to compare and changes no rule', () => {
+  withDir(p => {
+    firewallStubs(p);
+    const huge = '99999999999999999999';
+    for (const ports of [huge, `7790-${huge}`, `${huge}-7790`, `7790,${huge}`]) {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), 'egress', ports], fwEnv(p, { BOX_USERS: 'rsbox' }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`port must be from 1 to 65535, not '${huge}'`);
+      expect(readFileSync(p('log'), 'utf8')).not.toContain('iptables-restore');
+    }
   });
 }, 30_000);

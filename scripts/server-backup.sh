@@ -4,7 +4,8 @@
 # It writes one tar.gz to BACKUP_DIR (default /var/backups/rs-discord-bot) with mode 600.
 # The archive holds:
 #   secrets/   the game account and the bot settings, with the tokens
-#   data/      the notes, the scripts and the database of the bot
+#   data/      the notes, the scripts and the database of the bot (without the Job scratch dirs
+#              jobs/ and jobs.quarantine-*/)
 #   rs-gamelink-etc/  /etc/rs-gamelink in split mode: the game account and the socket token
 # Each SQLite database (*.db, *.sqlite, *.sqlite3) is copied with "sqlite3 .backup", or with
 # bun:sqlite "VACUUM INTO" when sqlite3 is not installed, which gives a consistent copy while
@@ -24,25 +25,42 @@
 #   BUN                   Bun binary path for bun:sqlite fallback (default /usr/local/bin/bun)
 #   SQLITE3               sqlite3 binary name or path (default sqlite3)
 #
-# Restore:
-#   1. sudo systemctl stop rs-discord-bot.service rs-gamelink.service
-#   2. Look at the archive: sudo tar -tzf /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz
-#   3. Extract it into the app directory:
-#        sudo tar -xzpf /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz -C /opt/rs-discord-bot
-#      This replaces secrets/ and data/. Databases are in data/ at their usual paths.
-#   4. Make sure that the owner is correct:
-#        sudo chown -R rsbot:rsbot /opt/rs-discord-bot/data
-#        sudo chown -R rsbot:rsbot /opt/rs-discord-bot/secrets   (the owner that
-#        scripts/server-bootstrap.sh gives, mode 700; tar -p keeps the modes)
-#   5. Split mode only: the archive put rs-gamelink-etc/ in the app directory. Move it back to
-#      /etc/rs-gamelink with its owners and modes, and delete the copy in the app directory:
-#        sudo install -d -m 750 -o root -g rsgate /etc/rs-gamelink
-#        sudo install -m 600 -o rsgame -g rsgame /opt/rs-discord-bot/rs-gamelink-etc/account.env /etc/rs-gamelink/
-#        sudo install -m 640 -o root -g rsgate /opt/rs-discord-bot/rs-gamelink-etc/token /etc/rs-gamelink/
-#        sudo install -m 640 -o root -g rsgame /opt/rs-discord-bot/rs-gamelink-etc/gamelink.env /etc/rs-gamelink/   (if it exists)
-#        sudo rm -rf /opt/rs-discord-bot/rs-gamelink-etc
-#   6. If a "*-wal" or "*-shm" file of an old database is next to a restored database, delete it.
-#   7. sudo systemctl start rs-gamelink.service rs-discord-bot.service
+# Restore (run each command as root; replace <time>). On a new server, run
+# scripts/server-bootstrap.sh and install the deploy scripts first, so the users, the groups and
+# /usr/local/sbin/rs-server-backup exist.
+#   1. Stop the bot and gamelink in either mode (also per-guild rs-gamelink@ instances) and the
+#      timers that write data/. Patterns match only units that are loaded, so none is missing:
+#        systemctl stop 'rs-*.timer' 'rs-discord-bot*.service' 'rs-gamelink*.service'
+#   2. Extract the archive into an empty directory, not over the live files:
+#        install -d -m 700 /root/rs-restore
+#        tar -xzf /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz -C /root/rs-restore
+#      An encrypted archive (.tar.gz.age) needs the age identity first:
+#        age -d -i <identity file> -o /root/rs-restore.tar.gz /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz.age
+#        tar -xzf /root/rs-restore.tar.gz -C /root/rs-restore
+#   3. Put secrets/ back with the owner and mode of scripts/server-bootstrap.sh:
+#        rm -rf /opt/rs-discord-bot/secrets
+#        cp -R /root/rs-restore/secrets /opt/rs-discord-bot/secrets
+#        chown -R rsbot:rsbot /opt/rs-discord-bot/secrets && chmod 700 /opt/rs-discord-bot/secrets
+#   4. Put data/ back into DATA_DIR: /opt/rs-discord-bot/data, or the DATA_DIR of secrets/bot.env
+#      (a relative DATA_DIR is under /opt/rs-discord-bot). Removing the old directory first also
+#      removes old "-wal" and "-shm" files; the archive holds none:
+#        rm -rf <DATA_DIR> && cp -R /root/rs-restore/data <DATA_DIR> && chown -R rsbot:rsbot <DATA_DIR>
+#   5. Split mode only (the archive holds rs-gamelink-etc/): put every file back into
+#      /etc/rs-gamelink (account.env, token, gamelink.env, guilds.json, each <guild>.env) with its
+#      owner and mode. The archive records root as the owner of every file, so this step sets them:
+#        /usr/local/sbin/rs-server-backup restore-gamelink-etc /root/rs-restore
+#   6. rm -rf /root/rs-restore /root/rs-restore.tar.gz
+#   7. Start the units of your mode, then the timers:
+#        split mode:        systemctl start rs-gamelink.service rs-discord-bot.service
+#        per-guild gamelink: systemctl start rs-gamelink@<guild>.service (each guild) rs-discord-bot.service
+#        one process:       systemctl start rs-discord-bot-single.service
+#        systemctl start rs-backup.timer rs-revision-check.timer rs-restore-test.timer
+#
+#   server-backup.sh restore-gamelink-etc DIR
+#     Installs each regular file of DIR/rs-gamelink-etc into GAMELINK_ETC (created root:rsgate
+#     750): account.env rsgame:rsgame 600; token and guilds.json root:rsgate 640; every other
+#     *.env root:rsgame 640; any other file root:root 600 (set its owner by hand). It replaces
+#     files of the same name, deletes nothing and skips links and directories.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
@@ -55,6 +73,42 @@ log() { echo "rs-backup: $*"; }
 die() { echo "rs-backup: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
+
+# Restore step 5 (see the header): the owners and modes of docs/deploy-server.md, because the
+# archive records root as the owner of every file in rs-gamelink-etc/.
+restore_gamelink_etc() {
+  local src="$1/rs-gamelink-etc" etc="${GAMELINK_ETC:-/etc/rs-gamelink}" f name owner group mode
+  if [ -L "$src" ] || [ ! -d "$src" ]; then
+    die "$src is not a directory (extract the archive into $1 first)"
+  fi
+  install -d -m 750 -o root -g rsgate "$etc"
+  while IFS= read -r -d '' f; do
+    name="${f##*/}"
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      log "warning: $name is not a regular file; not restored"
+      continue
+    fi
+    case "$name" in
+      account.env) owner=rsgame group=rsgame mode=600 ;;
+      token|guilds.json) owner=root group=rsgate mode=640 ;;
+      *.env) owner=root group=rsgame mode=640 ;;
+      *) owner=root group=root mode=600; log "warning: $name is not a known gamelink file; set its owner by hand" ;;
+    esac
+    install -m "$mode" -o "$owner" -g "$group" "$f" "$etc/$name"
+    log "restored $etc/$name ($owner:$group $mode)"
+  done < <(find "$src" -mindepth 1 -maxdepth 1 -print0 | sort -z)
+}
+
+case "${1:-}" in
+  "") ;;
+  restore-gamelink-etc)
+    [ "$#" -eq 2 ] || die "usage: $0 restore-gamelink-etc DIR"
+    restore_gamelink_etc "$2"
+    exit 0
+    ;;
+  *) echo "usage: $0 [restore-gamelink-etc DIR]" >&2; exit 2 ;;
+esac
+
 [[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || die "KEEP must be a positive number"
 [ -d "$APP_DIR" ] || die "$APP_DIR does not exist"
 APP_DIR="$(cd "$APP_DIR" && pwd -P)"
@@ -139,7 +193,8 @@ else
 fi
 
 cp -R --no-dereference --preserve=mode,timestamps "$data_dir" "$stage/data"
-find "$stage/data" -mindepth 1 -maxdepth 2 -name jobs -exec rm -rf -- {} +
+# Job scratch dirs, and the quarantines that an unremovable scratch dir leaves beside them.
+find "$stage/data" -mindepth 1 -maxdepth 2 \( -name jobs -o -name 'jobs.quarantine-*' \) -prune -exec rm -rf -- {} +
 bad_db="$(find "$stage/data" -name 'bot.sqlite' ! -type f -print -quit)"
 if [ -n "$bad_db" ]; then
   die "${bad_db#"$stage"/} is not a regular file; refusing backup"
@@ -175,7 +230,7 @@ fi
 #   it removes what was at that path and checks that $out is a regular non-symlink file.
 if [ -d "$stage/data" ]; then
   owner="$(stat -c %U "$data_dir")"
-  [ -n "$owner" ] && [ "$owner" != root ] || die "$data_dir owner '$owner' is not allowed"
+  if [ -z "$owner" ] || [ "$owner" = root ]; then die "$data_dir owner '$owner' is not allowed"; fi
   work="$(cd "$(mktemp -d)" && pwd -P)"
   chown "$owner" "$work"
   as_owner() { runuser -u "$owner" -- "$@"; }

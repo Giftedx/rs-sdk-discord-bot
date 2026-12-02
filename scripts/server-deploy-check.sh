@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read-only deployment drift check: compares the root-owned scripts, systemd units, Bun binary,
-# and AppArmor profile installed on the server against the repository checkout, checks required
-# units for split vs single mode, and runs systemd-analyze verify.
+# AppArmor profile, and (when rs-boxd.service is installed) the root-owned rs-boxd copy installed
+# on the server against the repository checkout, checks required units for split vs single mode,
+# and runs systemd-analyze verify.
 #
 # Usage (from your own machine, piped over SSH):
 #   ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
@@ -18,6 +19,10 @@ APPARMOR_FILE="${APPARMOR_FILE:-/etc/apparmor.d/rsbot-chrome-for-testing}"
 SYSTEMD_ANALYZE="${SYSTEMD_ANALYZE:-systemd-analyze}"
 BUN_BIN="${BUN_BIN:-/usr/local/bin/bun}"
 STAT="${STAT:-stat}"
+BOXD_LIB_DIR="${BOXD_LIB_DIR:-/usr/local/lib/rs-boxd}"
+# The root-owned copy that rs-boxd.service runs: src/box/boxd.ts and every module it imports, at
+# the same paths under BOXD_LIB_DIR. src/deploy/ops.test.ts checks that this is the import closure.
+BOXD_FILES=(src/box/boxd.ts src/box/cgroup.ts src/box/supervise.ts src/shared/config.ts src/shared/runtime.ts)
 
 say() { echo "rs-deploy-check: $*"; }
 fail_msg() { echo "rs-deploy-check: DRIFT $*" >&2; drift=$((drift + 1)); }
@@ -45,21 +50,30 @@ compare_sha() {
   fi
 }
 
-check_root_file() {
-  local label="$1" path="$2" missing_kind="${3:-file}" info owner uid mode ok=1
+# check_root_entry <label> <path> <missing kind> <f|d>: the path must exist, must not be a
+# symbolic link, must be a regular file (f) or a directory (d), must be owned by root, and must
+# not be group/world writable or setuid/setgid. Returns 1 after it reports drift, so that a
+# caller can refuse to use the path; a caller that only reports appends || true.
+check_root_entry() {
+  local label="$1" path="$2" missing_kind="$3" type="$4" info owner uid mode ok=1
   if [ ! -e "$path" ] && [ ! -L "$path" ]; then
     fail_msg "$label: missing $missing_kind $path"
-    return 0
+    return 1
   fi
-  if [ -L "$path" ] || [ ! -f "$path" ]; then
+  if [ "$type" = d ]; then
+    if [ -L "$path" ] || [ ! -d "$path" ]; then
+      fail_msg "$label: $path must be a non-symlink directory"
+      return 1
+    fi
+  elif [ -L "$path" ] || [ ! -f "$path" ]; then
     fail_msg "$label: $path must be a regular non-symlink file"
-    return 0
+    return 1
   fi
   info="$("$STAT" -c '%U %u %a' "$path" 2>/dev/null || true)"
   read -r owner uid mode <<<"$info"
   if [ -z "$mode" ]; then
     fail_msg "$label: cannot stat $path"
-    return 0
+    return 1
   fi
   if [ "$owner" != root ] && [ "$uid" != 0 ]; then
     fail_msg "$label: $path is owned by $owner (uid $uid), must be root"
@@ -67,21 +81,25 @@ check_root_file() {
   fi
   if ! [[ "$mode" =~ ^[0-7]+$ ]]; then
     fail_msg "$label: unexpected mode '$mode' on $path"
-    return 0
+    return 1
   fi
   if (( (8#$mode & 022) != 0 )) || (( (8#$mode & 06000) != 0 )); then
     fail_msg "$label: $path has unsafe mode $mode (must not be group/world writable or setuid/setgid)"
     ok=0
   fi
-  if [ "$ok" -eq 1 ]; then
-    say "ok     perm:$label (root mode $mode)"
+  if [ "$ok" -ne 1 ]; then
+    return 1
   fi
+  say "ok     perm:$label (root mode $mode)"
 }
+
+check_root_file() { check_root_entry "$1" "$2" "${3:-file}" f; }
+check_root_dir() { check_root_entry "$1" "$2" "${3:-directory}" d; }
 
 check_optional_dropin() {
   local label="$1" installed="$2" repo="$3"
   [ -e "$installed" ] || [ -L "$installed" ] || return 0
-  check_root_file "$label" "$installed" "drop-in"
+  check_root_file "$label" "$installed" "drop-in" || true
   if [ -f "$installed" ] && [ ! -L "$installed" ]; then
     compare_sha "$label" "$installed" "$repo"
   fi
@@ -90,7 +108,7 @@ check_optional_dropin() {
 compare_sha "rs-server-firewall" "$SBIN_DIR/rs-server-firewall" "$APP_DIR/scripts/server-firewall.sh"
 compare_sha "rs-server-backup" "$SBIN_DIR/rs-server-backup" "$APP_DIR/scripts/server-backup.sh"
 compare_sha "rs-server-restore-test" "$SBIN_DIR/rs-server-restore-test" "$APP_DIR/scripts/server-restore-test.sh"
-check_root_file "apparmor" "$APPARMOR_FILE" "installed file"
+check_root_file "apparmor" "$APPARMOR_FILE" "installed file" || true
 if [ -f "$APPARMOR_FILE" ] && [ ! -L "$APPARMOR_FILE" ]; then
   compare_sha "apparmor" "$APPARMOR_FILE" "$APP_DIR/deploy/apparmor/rsbot-chrome-for-testing"
 fi
@@ -98,11 +116,19 @@ fi
 for f in "$SBIN_DIR"/rs-server-*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   name="${f##*/}"
-  check_root_file "$name" "$f" "binary/script"
+  check_root_file "$name" "$f" "binary/script" || true
 done
 
-check_root_file "bun" "$BUN_BIN" "binary/script"
-if [ -x "$BUN_BIN" ] && [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
+# This script runs as root, and the version check runs BUN_BIN. It runs it only when BUN_BIN and
+# its directory pass the checks, so only root can have written or replaced it.
+bun_safe=1
+check_root_file "bun" "$BUN_BIN" "binary/script" || bun_safe=0
+check_root_dir "bun-dir" "$(dirname -- "$BUN_BIN")" || bun_safe=0
+if [ "$bun_safe" -ne 1 ]; then
+  say "skip   bun-version: $BUN_BIN failed the checks above, so it is not run"
+elif [ ! -x "$BUN_BIN" ]; then
+  fail_msg "bun: $BUN_BIN is not executable"
+elif [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
   want_bun="$(grep -E '^BUN_VERSION=' "$APP_DIR/scripts/server-bootstrap.sh" | head -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
   got_bun="$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
   if [ -n "$want_bun" ]; then
@@ -111,6 +137,39 @@ if [ -x "$BUN_BIN" ] && [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
     else
       fail_msg "bun: $BUN_BIN version '$got_bun' != expected '$want_bun'"
     fi
+  fi
+fi
+
+# rs-boxd.service runs as root, so it runs a root-owned copy, never the checkout that rsbot can
+# write. The copy must hold exactly BOXD_FILES and their directories, root-owned, each file equal
+# to the checkout.
+if [ -e "$SYSTEMD_DIR/rs-boxd.service" ] || [ -L "$SYSTEMD_DIR/rs-boxd.service" ]; then
+  declare -A boxd_expected=() boxd_dirs=()
+  for rel in "${BOXD_FILES[@]}"; do
+    boxd_expected[$rel]=1
+    d="$rel"
+    while [[ "$d" == */* ]]; do
+      d="${d%/*}"
+      boxd_expected[$d]=1
+      boxd_dirs[$d]=1
+    done
+  done
+  check_root_dir "rs-boxd:./" "$BOXD_LIB_DIR" || true
+  for rel in "${!boxd_dirs[@]}"; do
+    check_root_dir "rs-boxd:$rel/" "$BOXD_LIB_DIR/$rel" || true
+  done
+  for rel in "${BOXD_FILES[@]}"; do
+    check_root_file "rs-boxd:$rel" "$BOXD_LIB_DIR/$rel" || true
+    if [ -f "$BOXD_LIB_DIR/$rel" ] && [ ! -L "$BOXD_LIB_DIR/$rel" ]; then
+      compare_sha "rs-boxd:$rel" "$BOXD_LIB_DIR/$rel" "$APP_DIR/$rel"
+    fi
+  done
+  if [ -d "$BOXD_LIB_DIR" ] && [ ! -L "$BOXD_LIB_DIR" ]; then
+    while IFS= read -r -d '' entry; do
+      if [ -z "${boxd_expected[${entry#"$BOXD_LIB_DIR"/}]:-}" ]; then
+        fail_msg "rs-boxd: unexpected $entry"
+      fi
+    done < <(find "$BOXD_LIB_DIR" -mindepth 1 -print0)
   fi
 fi
 
@@ -186,8 +245,10 @@ declare -a verify_units=()
 for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do
   [ -e "$installed" ] || [ -L "$installed" ] || continue
   name="${installed##*/}"
-  check_root_file "unit:$name" "$installed" "unit"
-  [ -f "$installed" ] && [ ! -L "$installed" ] || continue
+  check_root_file "unit:$name" "$installed" "unit" || true
+  if [ ! -f "$installed" ] || [ -L "$installed" ]; then
+    continue
+  fi
   compare_sha "unit:$name" "$installed" "$APP_DIR/deploy/systemd/$name"
   case "$name" in
     *@*.service) ;;

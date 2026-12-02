@@ -3,7 +3,9 @@
 # Install:
 #   sudo install -m 644 deploy/systemd/rsbox-egress.service deploy/systemd/rsbox-egress-watch.service deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
-# If PROXY_PORT in secrets/bot.env is not 7790, change the port below too.
+# If PROXY_PORT in secrets/bot.env is not 7790, or there are more box users or guilds, set
+# PROXY_PORTS, BOX_USERS and BOX_PORT_MAP in a drop-in (sudo systemctl edit rsbox-egress.service;
+# see [Service] below). Keep this file as the repository has it: deploy-check compares the two.
 # Root runs this unit. So it runs a root-owned copy of the script, not the file in
 # /opt/rs-discord-bot, which rsbot can write. docs/deploy-server.md#deploy-scripts shows
 # how to install the copy. Install it again after each change to the script.
@@ -22,9 +24,11 @@ OnFailure=rs-alert@%n.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Override BOX_USERS or PROXY_PORTS via a systemd drop-in (`sudo systemctl edit rsbox-egress.service`
+# Override BOX_USERS, PROXY_PORTS or BOX_PORT_MAP via a systemd drop-in (`sudo systemctl edit rsbox-egress.service`
 # / /etc/systemd/system/rsbox-egress.service.d/override.conf) instead of editing this unit inline:
 # list every box user and every proxy port (PROXY_PORT, or PROXY_PORT..PROXY_PORT+guilds-1 with GUILDS_FILE).
+# With one box user per guild, also set BOX_PORT_MAP=user:port,... (guild n uses PROXY_PORT + n), so
+# each box user can reach only the proxy of its own guild. Unset, every box user reaches every port.
 Environment=BOX_USERS=rsbox
 Environment=PROXY_PORTS=7790
 ExecStart=/usr/local/sbin/rs-server-firewall egress ${PROXY_PORTS}

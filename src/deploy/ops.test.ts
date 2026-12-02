@@ -1,9 +1,9 @@
 // Checks of the systemd units, scripts/server-revision-check.sh and scripts/server-alert.sh. The
 // script tests run bash with stand-ins for curl and systemctl; they are skipped when bash is not found.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const path = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
@@ -114,6 +114,11 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'EnvironmentFile=/etc/rs-gamelink/account.env',
     'EnvironmentFile=-/etc/rs-gamelink/gamelink.env',
     'ExecStart=/usr/local/bin/bun --smol --no-env-file src/gamelink/main.ts',
+    // /run/rs-gamelink also holds the sockets and locks of rs-gamelink@ instances, so a stop or a
+    // crash of the all-guild unit must not remove it.
+    'RuntimeDirectoryPreserve=yes',
+    // Exit 2 is a configuration error or a held lock; a restart would fail the same way.
+    'RestartPreventExitStatus=2',
   ])
     expect(glLines).toContain(want);
 
@@ -236,18 +241,42 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(boxdSvcLines).toContain('StartLimitIntervalSec=600');
   expect(boxdSvcLines).toContain('StartLimitBurst=3');
   expect(boxdSvcLines).toContain('Delegate=yes');
-  expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file src/box/boxd.ts');
+  // Root runs rs-boxd from the root-owned copy, not from the checkout that rsbot can write.
+  expect(boxdSvcLines).toContain('WorkingDirectory=/usr/local/lib/rs-boxd');
+  expect(boxdSvcLines).toContain('ExecStart=/usr/local/bin/bun --smol --no-env-file --config=/dev/null /usr/local/lib/rs-boxd/src/box/boxd.ts');
+  // Jobs still run in the checkout; BOXD_ALLOWED_ROOT no longer defaults to the working directory.
+  expect(boxdSvcLines).toContain('Environment=BOXD_ALLOWED_ROOT=/opt/rs-discord-bot');
+  const boxdHidden = (boxdSvcLines.find((x) => x.startsWith('InaccessiblePaths=')) ?? '').split(/\s+/);
+  for (const hidden of ['-/var/backups/rs-discord-bot', '-/run/systemd/private', '-/etc/rs-gamelink', '-/opt/rs-discord-bot/secrets'])
+    expect(boxdHidden).toContain(hidden);
   expect(boxdSvcLines).toContain('CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL');
   expect(boxdSvcLines).toContain('RestrictSUIDSGID=yes');
   expect(boxdSvcLines).toContain('RestrictNamespaces=yes');
   expect(boxdSvcLines).toContain('RuntimeDirectoryMode=0755');
   expect(boxdSvcLines).toContain('RuntimeDirectoryPreserve=yes');
-  expect(boxdSvcLines).toContain('PrivateTmp=yes');
+  // Jobs write to their TMPDIR under BOXD_TMP_DIR and may write to /tmp and /var/tmp. Each is a
+  // private tmpfs with a size cap, so jobs cannot fill the disk or the memory. This replaces
+  // PrivateTmp=yes, which gave the unit a private /tmp and /var/tmp on disk without a cap.
+  expect(boxdSvcLines).toContain('Environment=BOXD_TMP_DIR=/run/rs-boxd/tmp');
+  expect(boxdSvcLines.some((x) => x.startsWith('PrivateTmp='))).toBe(false);
+  const tmpfs = new Map(boxdSvcLines
+    .filter((x) => x.startsWith('TemporaryFileSystem='))
+    .flatMap((x) => x.slice('TemporaryFileSystem='.length).split(/\s+/))
+    .map((e) => [e.slice(0, e.indexOf(':')), e.slice(e.indexOf(':') + 1).split(',')] as const));
+  for (const [mount, mode] of [['/run/rs-boxd/tmp', 'mode=0755'], ['/tmp', 'mode=1777'], ['/var/tmp', 'mode=1777']] as const) {
+    const opts = tmpfs.get(mount) ?? [];
+    expect(opts).toContain(mode);
+    expect(opts).toContain('nosuid');
+    expect(opts.find((o) => o.startsWith('size='))).toMatch(/^size=\d+M$/);
+  }
   expect(boxdSvcLines).toContain('ProtectProc=invisible');
   expect(boxdSvcLines).toContain('ProcSubset=pid');
   expect(boxdSvcLines.find((x) => x.startsWith('InaccessiblePaths='))).toContain('-/dev/shm');
   expect(boxdSvcLines.some((x) => x.startsWith('PrivateNetwork='))).toBe(false);
-  expect(boxdSvcLines.some((x) => x.startsWith('NoNewPrivileges='))).toBe(false);
+  // Unlike the sudo-mode bot unit (NO_NEW_PRIVS above), rs-boxd starts jobs without sudo: root
+  // drops to BOX_USER with setgid()/setuid() (CAP_SETGID/CAP_SETUID), which no_new_privs allows.
+  // The jobs inherit the flag, so a setuid-root binary cannot give them the unit's capabilities.
+  expect(boxdSvcLines).toContain('NoNewPrivileges=yes');
 
   const boxdDropInLines = lines(read('../../deploy/systemd/rs-discord-bot-boxd.conf'));
   for (const want of [
@@ -285,6 +314,93 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
     'SystemCallArchitectures=native',
   ])
     expect(gamelinkTplLines).toContain(want);
+});
+
+// Directories that a user other than root can write: rsbot owns the checkout, every user owns a
+// home, and anyone can write the temporary directories. A root process must not run a program or
+// a Bun script from there, must not load an EnvironmentFile from there, and must not start in such
+// a directory, where Bun reads bunfig.toml (a top-level preload there runs before the entry file).
+const NOT_ROOT_OWNED = ['/opt/rs-discord-bot', '/home', '/tmp', '/var/tmp', '/dev/shm'];
+const notRootOwned = (p: string) => NOT_ROOT_OWNED.some((d) => p === d || p.startsWith(`${d}/`));
+
+test('root units and root Exec lines run only root-owned code, and Bun reads no config file', () => {
+  const dir = path('../../deploy/systemd/');
+  const problems: string[] = [];
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.service') || n.endsWith('.conf')).sort()) {
+    const l = lines(read(`../../deploy/systemd/${name}`));
+    const user = l.find((x) => x.startsWith('User='))?.slice('User='.length);
+    const rootUnit = user === undefined || user === 'root' || user === '0';
+    const value = (x: string) => x.slice(x.indexOf('=') + 1);
+    for (const x of l) {
+      if (rootUnit && x.startsWith('WorkingDirectory=') && notRootOwned(value(x).replace(/^[-~]/, '')))
+        problems.push(`${name}: root starts in ${value(x)}`);
+      if (rootUnit && x.startsWith('EnvironmentFile=') && notRootOwned(value(x).replace(/^-/, '')))
+        problems.push(`${name}: root loads ${value(x)}`);
+      if (!/^Exec[A-Za-z]*=/.test(x)) continue;
+      // The prefixes "+" and "!" run the command with root's privileges even when User= is set.
+      const prefix = /^[-@:+!|]*/.exec(value(x))![0];
+      if (!rootUnit && !/[+!]/.test(prefix)) continue;
+      const [program = '', ...args] = value(x).slice(prefix.length).split(/\s+/);
+      if (!program.startsWith('/') || notRootOwned(program)) problems.push(`${name}: root runs ${program}`);
+      const interp = basename(program);
+      if (interp === 'bun') {
+        if (!args.includes('--config=/dev/null')) problems.push(`${name}: root runs Bun without --config=/dev/null`);
+        const entry = args.find((a) => !a.startsWith('-')) ?? '';
+        if (!entry.startsWith('/') || notRootOwned(entry)) problems.push(`${name}: root runs the Bun script ${entry}`);
+      } else if ((interp === 'sh' || interp === 'bash') && args[0] !== '-c') {
+        const entry = args.find((a) => !a.startsWith('-')) ?? '';
+        if (!entry.startsWith('/') || notRootOwned(entry)) problems.push(`${name}: root runs the shell script ${entry}`);
+      }
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
+// The root-owned copy of rs-boxd holds the files that server-deploy-check.sh lists in BOXD_FILES.
+const boxdFiles = () => {
+  const m = /^BOXD_FILES=\(([^)]*)\)$/m.exec(read('../../scripts/server-deploy-check.sh'));
+  return (m?.[1] ?? '').split(/\s+/).filter(Boolean);
+};
+
+test('the rs-boxd copy is exactly src/box/boxd.ts and the modules it imports', () => {
+  const closure = new Set<string>();
+  const visit = (rel: string) => {
+    if (closure.has(rel)) return;
+    closure.add(rel);
+    const text = read(`../../${rel}`);
+    // A dynamic import or require could load a file that is not in the copy.
+    expect(text).not.toMatch(/\b(?:require|import)\s*\(/);
+    for (const m of text.matchAll(/^\s*(?:import|export)\b[^'"]*?\bfrom\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
+      const spec = m[1] ?? m[2]!;
+      if (spec.startsWith('node:')) continue;
+      // Any import that is not a node: builtin must be a relative .ts file, so the copy needs no node_modules.
+      expect(spec).toMatch(/^\.\.?\//);
+      visit(join(rel, '..', spec).replace(/\\/g, '/').replace(/(\.ts)?$/, '.ts'));
+    }
+  };
+  visit('src/box/boxd.ts');
+  expect(boxdFiles()).toEqual([...closure].sort());
+});
+
+test.skipIf(process.platform === 'win32')('the rs-boxd copy loads outside the checkout and ignores a bunfig.toml preload', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-boxd-copy-'));
+  try {
+    for (const rel of boxdFiles()) {
+      mkdirSync(join(dir, rel, '..'), { recursive: true });
+      writeFileSync(join(dir, rel), read(`../../${rel}`));
+    }
+    // A preload in the working directory runs before the entry file unless Bun reads no config.
+    writeFileSync(join(dir, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+    writeFileSync(join(dir, 'preload.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'preloaded'))}, '1');\n`);
+    writeFileSync(join(dir, 'load.ts'), "const m = await import('./src/box/boxd.ts');\nconsole.log(typeof m.createBoxdServer);\n");
+    const r = Bun.spawnSync([process.execPath, '--smol', '--no-env-file', '--config=/dev/null', join(dir, 'load.ts')], { cwd: dir, env: { PATH: process.env.PATH ?? '' } });
+    expect(r.stderr.toString()).toBe('');
+    expect(r.stdout.toString()).toBe('function\n');
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(join(dir, 'preloaded'))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Not Windows (Git Bash / MSYS2 lacks Linux tools like flock and native symlinks) and not System32 (WSL).

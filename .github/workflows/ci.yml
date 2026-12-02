@@ -40,8 +40,9 @@ jobs:
       - run: bun audit --audit-level=high
       - run: bunx tsc --noEmit
       - run: bun run lint:boundaries
-      # GitHub's Ubuntu runners include shellcheck.
-      - run: shellcheck scripts/*.sh
+      # GitHub's Ubuntu runners include shellcheck. The scripts also pass shellcheck 0.9.0 (the
+      # Ubuntu 24.04 package) with no disabled checks; the version line shows the release used here.
+      - run: shellcheck --version && shellcheck scripts/*.sh
       - name: Verify systemd units
         run: |
           tmp=$(mktemp -d)

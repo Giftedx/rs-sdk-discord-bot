@@ -6,9 +6,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-  # Check npm packages weekly, but keep puppeteer pinned because src/deploy/bootstrap.test.ts
+  # Check the packages of bun.lock weekly, but keep puppeteer pinned because src/deploy/bootstrap.test.ts
   # verifies that scripts/server-bootstrap.sh matches puppeteer's pinned Chrome revision.
-  - package-ecosystem: "npm"
+  # bun.lock is the only lockfile: the "npm" ecosystem would not update it.
+  - package-ecosystem: "bun"
     directory: "/"
     schedule:
       interval: "weekly"

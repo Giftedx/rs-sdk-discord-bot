@@ -22,7 +22,13 @@ Type=oneshot
 RemainAfterExit=yes
 # The game host comes from RS_SERVER_HOST in /etc/rs-gamelink/gamelink.env (else the default).
 Environment=GAME_USER=rsgame
-ExecStart=/usr/local/sbin/rs-server-firewall game-egress-refresh
+# At boot, DNS can answer only after network-online.target. If the game host does not resolve and
+# no game rules are there yet, the start puts in the DNS-only rules (fail closed) and looks the host
+# up again for up to 10 minutes. rs-gamelink.service and rs-gamelink@.service are ordered after
+# this unit, so they start once the game rules are in. If the host still does not resolve, the unit
+# fails and OnFailure= alerts. ExecReload= (the hourly refresh) never waits.
+TimeoutStartSec=15min
+ExecStart=/usr/local/sbin/rs-server-firewall game-egress-refresh --wait 600
 ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh
 
 [Install]
