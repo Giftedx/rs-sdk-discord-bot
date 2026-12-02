@@ -109,6 +109,26 @@ function migrations(src: string): string[] {
   return out;
 }
 
+/** The source text of the top-level function `name`, with all white space removed. */
+function functionSource(src: string, name: string): string {
+  const at = src.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\b`, 'm'));
+  return at < 0 ? '' : src.slice(at, src.indexOf('\n}', at)).replace(/\s+/g, '');
+}
+
+/**
+ * The pkill command of boxKillCommand in src/box/job-runner.ts, read from its returned array: `runAs`
+ * is the last three arguments before pkill (['-u', 'opts.boxUser', '--'] when sudo runs it as the box
+ * user), and `args` those after the signal (['-u', 'opts.boxUser'] for every process of that user).
+ */
+function boxKill(src: string): { runAs: string[]; args: string[] } {
+  const body = functionSource(src, 'boxKillCommand');
+  const list = body.slice(body.lastIndexOf('return[') + 'return['.length, body.lastIndexOf(']'));
+  const tokens = list.split(',').filter((a) => a !== '').map((a) => a.replace(/^(['"])(.*)\1$/, '$2'));
+  const at = tokens.findIndex((a) => /\bpkill['"]?$/.test(a));
+  if (at < 0) return { runAs: tokens, args: [] };
+  return { runAs: tokens.slice(Math.max(0, at - 3), at), args: tokens.slice(at + 1).filter((a) => !/^`-\$\{\w+\}`$|^-(?:TERM|KILL)$/.test(a)) };
+}
+
 const deployServer = read('docs/deploy-server.md');
 const design = read('docs/design.md');
 const security = read('docs/security.md');
@@ -143,18 +163,66 @@ describe('design.md and the agent loop', () => {
     }
   });
 
+  test('section 8 says that both card lookups need the card header and the Status button, and both docs that a card found unpinned gets one pin per start', () => {
+    const src = read('src/discord/status-card.ts');
+    // One check for the pinned and for the newest messages: the header at the start and the Status button.
+    const isCard = functionSource(src, 'isCard');
+    expect(isCard).toContain('startsWith(CARD_HEADER)');
+    expect(isCard).toContain('buttonIds.includes(STATUS_ID)');
+    expect(src.replace(/\s+/g, ' ').match(/\.find\(isCard\)/g)?.length).toBe(2);
+    // A card found among the newest messages is marked for one pin after its next edit.
+    expect(src).toMatch(/\bpinAdopted = true\b/);
+    const card = lineWith(section(design, '## 8. Discord behaviour'), '**Status card.**');
+    const invite = lineWith(running, 'create an invite URL');
+    for (const [where, l, words] of [['design.md', card, ['card header', '**Status** button', 'once per start']], ['running-the-bot.md', invite, ['once per start']]] as const) {
+      for (const w of words) expect({ where, w, named: l.includes(w) }).toEqual({ where, w, named: true });
+    }
+  });
+
+  test('the glossary, section 8 and running-the-bot.md call the status card normally pinned, since a card whose pin failed is reused', () => {
+    // A card that is not among the pinned messages is looked for among the newest messages.
+    expect(read('src/discord/status-card.ts')).toMatch(/\bfetchRecent\(\)/);
+    const entry = read('GLOSSARY.md').match(/^\*\*Status card\*\*:\n(.+)$/m)![1]!;
+    const card = lineWith(section(design, '## 8. Discord behaviour'), '**Status card.**');
+    const output = lineWith(section(running, '### Output channels and status card'), '**Status card.**');
+    for (const [where, text] of [['GLOSSARY.md', entry], ['design.md', card], ['running-the-bot.md', output]] as const) {
+      expect({ where, normally: text.includes('normally pinned'), single: /\b(?:single|one) pinned\b/i.test(text) }).toEqual({ where, normally: true, single: false });
+    }
+  });
+
   test('the state tap dates only the first state message after each sdk_connected by the gateway clock', () => {
-    const proxy = read('src/gamelink/proxy.ts');
-    expect(proxy).toMatch(/replayNext = true;\n\s+lastConnected = text;/);
+    // The branch of the proxy for an sdk_connected from the gateway marks the next state message.
+    const proxy = read('src/gamelink/proxy.ts').replace(/\s+/g, ' ');
+    const connected = proxy.slice(proxy.indexOf("msg.type === 'sdk_connected'"));
+    expect(connected.slice(0, connected.indexOf('return;'))).toMatch(/\breplayNext = true\b/);
     const tap = lineWith(section(design, '### 5.2 Gamelink'), 'This copy is the state tap.');
     expect(tap).toContain('first state message after each `sdk_connected`');
+  });
+
+  test('the state tap gives the cases without a replay as examples, among them a game tab that connects and a gateway with no state yet', () => {
+    // The pinned gateway replays its last state message after the sdk_connected of a handshake only
+    // when it holds one, and sends sdk_connected with no replay each time a game tab connects.
+    const gateway = read('vendor/rs-sdk/server/gateway/gateway.ts').replace(/\s+/g, ' ');
+    expect(gateway).toMatch(/if \(botSession\?\.lastState\) \{ this\.sendToSDK\(session, \{ type: 'sdk_state'/);
+    const tabConnects = gateway.slice(gateway.indexOf('completeBotConnection(ws'), gateway.indexOf('async handleBotMessage('));
+    expect(tabConnects).toContain("type: 'sdk_connected'");
+    expect(tabConnects).not.toContain('sdk_state');
+    const tap = lineWith(section(design, '### 5.2 Gamelink'), 'This copy is the state tap.');
+    const noReplay = tap.slice(tap.indexOf('When no replay comes'));
+    for (const words of ['for example', 'a game tab connects', 'holds no state message']) expect({ words, named: noReplay.includes(words) }).toEqual({ words, named: true });
   });
 });
 
 describe('the glossary', () => {
-  test('the Wake entry uses no word that it tells writers to avoid', () => {
-    const m = read('GLOSSARY.md').match(/\*\*Wake\*\*:\n(.+)\n_Avoid_: (.+)/)!;
-    for (const word of m[2]!.split(/,\s*/)) expect({ word, used: new RegExp(`\\b${word}\\b`, 'i').test(m[1]!) }).toEqual({ word, used: false });
+  test('no entry uses a word that it tells writers to avoid', () => {
+    const glossary = read('GLOSSARY.md');
+    const entries = [...glossary.matchAll(/^\*\*(.+)\*\*:\n(.+)\n_Avoid_: (.+)$/gm)];
+    expect(entries.map((m) => m[1])).toContain('Wake');
+    // Every entry with an _Avoid_ list, so that a differently laid out entry is not skipped.
+    expect(entries.length).toBe(glossary.match(/^_Avoid_: /gm)!.length);
+    for (const [, term, text, avoid] of entries) {
+      for (const word of avoid!.split(/,\s*/)) expect({ term, word, used: new RegExp(`\\b${word}\\b`, 'i').test(text!) }).toEqual({ term, word, used: false });
+    }
   });
 });
 
@@ -246,15 +314,28 @@ describe('the stored data of the bot', () => {
   });
 
   test('the retention table counts the instruction and the outcome of an instruction_done event as the code cuts them', () => {
-    const cut = read('src/bot/receipt.ts').match(/instruction: safeInstruction\.slice\(0, (\d+)\), outcome: safeOutcome\.slice\(0, (\d+)\)/)!;
+    // The caps are the last number in the value of each field of the instruction_done event.
+    const receipt = read('src/bot/receipt.ts').replace(/\s+/g, ' ');
+    const from = receipt.slice(receipt.indexOf("kind: 'instruction_done'"));
+    const event = from.slice(0, from.indexOf('}'));
+    const cap = (field: string) => event.match(new RegExp(`\\b${field}: (.*?)(?:, \\w+: |$)`))?.[1]?.match(/(\d+)\D*$/)?.[1];
+    const [instruction, outcome] = [cap('instruction'), cap('outcome')];
+    expect({ instruction, outcome }).toEqual({ instruction: expect.stringMatching(/^\d+$/), outcome: expect.stringMatching(/^\d+$/) });
     const row = lineWith(section(security, '## Stored Discord data and retention'), '`instruction_done`');
-    expect(row).toContain(`${cut[1]} characters`);
-    expect(row).toContain(`${cut[2]} characters`);
+    expect(row).toContain(`${instruction} characters of the cleaned instruction`);
+    expect(row).toContain(`${outcome} characters`);
     expect(row).toContain('outcome');
   });
 
   test('the retention table says that a fired timer note moves into an instructions row', () => {
-    expect(db).toMatch(/fireTimer\([^)]*\)[\s\S]{0,400}INSERT INTO instructions \(guild, user, text, wake, status, created_at\) VALUES \(\?, \?, \?, \\'timer\\'/);
+    // fireTimer deletes the timer and inserts an instructions row whose wake column gets 'timer'.
+    const at = db.indexOf('fireTimer(');
+    const fire = db.slice(at, db.indexOf('})()', at)).replace(/\\'/g, "'").replace(/\s+/g, ' ');
+    expect(fire).toContain('DELETE FROM timers');
+    const insert = fire.match(/INSERT INTO instructions ?\(([^)]*)\) ?VALUES ?\(([^)]*)\)/)!;
+    const [columns, values] = [insert[1]!, insert[2]!].map((l) => l.split(',').map((s) => s.trim()));
+    expect(values!.length).toBe(columns!.length);
+    expect(values![columns!.indexOf('wake')]).toBe("'timer'");
     const row = lineWith(section(security, '## Stored Discord data and retention'), '`timers.note`');
     expect(row).toContain('`instructions`');
     expect(row).toContain('`timer`');
@@ -289,7 +370,11 @@ describe('the pinned rs-sdk commit', () => {
       for (const m of read(`knowledge/${n}`).matchAll(/vendor\/rs-sdk at ([0-9a-f]{7,40})/g)) short.push([`knowledge/${n}`, m[1]]);
     }
     for (const [rel, sha] of short) expect({ rel, pin: sha !== undefined && pin.startsWith(sha) }).toEqual({ rel, pin: true });
-    // The checked-out submodule, when git metadata is there (a source archive has none).
+    // The checked-out submodule, when git metadata is there (a source archive has none). This reads the
+    // HEAD file of vendor/rs-sdk, not the gitlink that the superproject records, so that the test only
+    // reads files and spawns no git process, also on the Windows job of CI. After pulling a pin bump,
+    // run `git submodule update` before the tests: until then the checkout still holds the old commit
+    // and this check fails even though the docs are right.
     const dotGit = join(ROOT, 'vendor', 'rs-sdk', '.git');
     if (!existsSync(dotGit)) return;
     const gitDir = statSync(dotGit).isDirectory() ? dotGit : resolve(join(ROOT, 'vendor', 'rs-sdk'), readFileSync(dotGit, 'utf8').replace(/^gitdir:\s*/, '').trim());
@@ -320,15 +405,16 @@ describe('deploy-server.md and the deploy scripts', () => {
     }
   });
 
-  test('root moves, copies or changes no file inside secrets/, where rsbot can plant a symlink', () => {
-    // rsbot owns secrets/, so a file there can be a symlink to any file on the server. A root cp or
-    // install reads the file it points to, a root mv moves the link, and chown or chmod follow the
-    // link to that file. Reading the file as rsbot gives root only what rsbot can read.
+  test('root moves, copies or changes nothing in secrets/ or secrets/ itself, where rsbot can plant a symlink', () => {
+    // rsbot owns /opt/rs-discord-bot and secrets/, so secrets/ or a file in it can be a symlink to any
+    // file or directory on the server. A root cp or install reads or writes what it points to, a root
+    // mv moves the link, and chown or chmod follow the link. The same command run as rsbot can reach
+    // only what rsbot can.
     for (const b of codeBlocks(deployServer)) {
       for (const c of commands(b.body)) {
         for (const part of c.split(/&&|\|\||[;|()]/).map((p) => p.trim())) {
           if (/\b(?:sudo|runuser) -u rsbot\b/.test(part)) continue;
-          const changes = /(?:^|[\s'"])(?:mv|cp|install|chown|chmod)\s[^'"]*?\/opt\/rs-discord-bot\/secrets\/[^\s'"]/.test(part);
+          const changes = /(?:^|[\s'"])(?:mv|cp|install|chown|chmod)\s[^'"]*?\/opt\/rs-discord-bot\/secrets(?![\w.-])/.test(part);
           expect({ part, changes }).toEqual({ part, changes: false });
         }
       }
@@ -338,6 +424,24 @@ describe('deploy-server.md and the deploy scripts', () => {
     expect(split).toContain('( umask 077; sudo -u rsbot cat /opt/rs-discord-bot/secrets/account.env > /etc/rs-gamelink/account.env ) && sudo -u rsbot rm /opt/rs-discord-bot/secrets/account.env');
     expect(split).toContain('chown rsgame:rsgame /etc/rs-gamelink/account.env');
     expect(split).toContain('chmod 600 /etc/rs-gamelink/account.env');
+  });
+
+  test('restore puts secrets/ and data/ back through rsbot, and root only removes paths under /opt/rs-discord-bot', () => {
+    // rsbot can swap secrets/ or data/ for a symlink between two commands of a step. rm removes the
+    // link and never follows it. Root reads only its own copy in /root/rs-restore, and rsbot writes.
+    const restore = section(deployServer, '### Restore a backup');
+    const cmds = codeBlocks(restore).flatMap((b) => commands(b.body));
+    const parts = cmds.flatMap((c) => c.split(/&&|\|\||[;|()]/).map((p) => p.trim()));
+    const asRsbot = (p: string) => /^(?:sudo|runuser) -u rsbot\b/.test(p);
+    const asRoot = parts.filter((p) => p.includes('/opt/rs-discord-bot') && !asRsbot(p));
+    expect(asRoot.length).toBeGreaterThan(1);
+    for (const part of asRoot) expect({ part, removes: /^rm -rf \/opt\/rs-discord-bot\/[\w.-]+$/.test(part) }).toEqual({ part, removes: true });
+    for (const name of ['secrets', 'data']) {
+      const copy = new RegExp(`\\btar -c\\b[^|]*/root/rs-restore\\b[^|]*\\b${name}\\b[^|]*\\| (?:sudo|runuser) -u rsbot (?:-- )?tar -x\\b[^|]*/opt/rs-discord-bot\\b`);
+      expect({ name, copiedByRsbot: cmds.some((c) => copy.test(c)) }).toEqual({ name, copiedByRsbot: true });
+    }
+    // The mode of the bootstrap, set by rsbot after the copy.
+    expect(parts.filter(asRsbot)).toContain('sudo -u rsbot chmod 700 /opt/rs-discord-bot/secrets');
   });
 
   test('each file that root installs from the operator clone lands where server-deploy-check.sh compares it, with a safe mode', () => {
@@ -353,7 +457,10 @@ describe('deploy-server.md and the deploy scripts', () => {
 
   test('the guide installs every unit and drop-in of deploy/systemd/', () => {
     const installed = new Set(installs.map((i) => i.src));
-    for (const f of readdirSync(join(ROOT, 'deploy', 'systemd'))) expect({ f, installed: installed.has(`deploy/systemd/${f}`) }).toEqual({ f, installed: true });
+    // Units and drop-ins only, so that a README or another note there needs no install.
+    const units = readdirSync(join(ROOT, 'deploy', 'systemd')).filter((f) => /\.(?:service|timer|socket|conf)$/.test(f));
+    expect(units.length).toBeGreaterThan(10);
+    for (const f of units) expect({ f, installed: installed.has(`deploy/systemd/${f}`) }).toEqual({ f, installed: true });
   });
 
   test('the undo steps remove every file that root installed and that server-deploy-check.sh checks', () => {
@@ -367,15 +474,35 @@ describe('deploy-server.md and the deploy scripts', () => {
     // A path, or (with rm -r) one of its directories, matches a removed name or pattern.
     const covered = (p: string) => removed.some(({ t, recursive }) =>
       hits(t, p) || (recursive && p.split('/').slice(1, -1).some((_, i, parts) => hits(t, `/${parts.slice(0, i + 1).join('/')}`))));
-    const wanted = [...installs.map((i) => i.dest), checkDefaults.BUN_BIN!, checkDefaults.APPARMOR_FILE!, checkDefaults.BOXD_LIB_DIR!];
+    // The age identity of encrypted backups, at the example path that "Timers and backups" gives.
+    const identity = section(deployServer, '### Timers and backups').match(/`BACKUP_AGE_IDENTITY` key file[^(]*\(for example `([^`]+)`/)![1]!;
+    const wanted = [...installs.map((i) => i.dest), checkDefaults.BUN_BIN!, checkDefaults.APPARMOR_FILE!, checkDefaults.BOXD_LIB_DIR!, identity];
     for (const p of wanted) expect({ p, removed: covered(p) }).toEqual({ p, removed: true });
+  });
+
+  test('the drift advice says that a report for a file equal to the clone means the checkout changed, which phase install resets', () => {
+    // The DRIFT line of a differing file prints the SHA-256 of the installed file, so the operator can
+    // compare it with the clone. Reinstalling from the clone does not clear that report.
+    expect(lineWith(deployCheck, 'fail_msg "$label: installed $installed (')).toContain('$inst_sha');
+    expect(read('scripts/server-bootstrap.sh')).toMatch(/\bgit\b[^\n]*\breset\b[^\n]*--hard\b/);
+    const advice = lineWith(section(deployServer, '## Deploy scripts'), 'shows as drift in `scripts/server-deploy-check.sh`');
+    for (const words of ['SHA-256', 'your clone', 'checkout', 'compromised', 'phase `install`']) expect({ words, named: advice.includes(words) }).toEqual({ words, named: true });
+  });
+
+  test('rs-boxd step 4 says that a bot started before the drop-in still runs its jobs with sudo and kills the jobs of the check', () => {
+    // The drop-in gives the bot BOXD_SOCKET, which the bot reads only when it starts.
+    expect(read('deploy/systemd/rs-discord-bot-boxd.conf')).toMatch(/^Environment=BOXD_SOCKET=/m);
+    expect(read('src/bot/config.ts')).toContain('env.BOXD_SOCKET');
+    expect(boxKill(read('src/box/job-runner.ts'))).toEqual({ runAs: ['-u', 'opts.boxUser', '--'], args: ['-u', 'opts.boxUser'] });
+    const step4 = section(deployServer, '### Optional: socket-activated `rs-boxd`').split('\n').find((l) => l.startsWith('4. ')) ?? '';
+    for (const words of ['drop-in', '`sudo`', '`pkill -u rsbox`']) expect({ words, named: step4.includes(words) }).toEqual({ words, named: true });
   });
 
   test('box-check runs only while the bot is stopped', () => {
     // In sudo mode the job runner kills every process of the box user after each job, and rs-boxd
     // refuses a second job: a check beside a job of the bot breaks one of them.
     expect(read('src/box/boxd.ts')).toContain("'A job is already active for box user'");
-    expect(read('src/box/job-runner.ts')).toContain("'-u', opts.boxUser, '--', opts.pkillPath ?? '/usr/bin/pkill'");
+    expect(boxKill(read('src/box/job-runner.ts'))).toEqual({ runAs: ['-u', 'opts.boxUser', '--'], args: ['-u', 'opts.boxUser'] });
     const isBot = (unit: string) => ['rs-discord-bot.service', 'rs-discord-bot-single.service'].some((u) => new Bun.Glob(unit.includes('.') ? unit : `${unit}.service`).match(u));
     let running = false;
     let checks = 0;

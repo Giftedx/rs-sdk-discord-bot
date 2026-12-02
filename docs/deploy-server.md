@@ -129,7 +129,7 @@ ssh <user>@<server> 'sudo tee /usr/local/sbin/rs-server-backup.new >/dev/null &&
 ssh <user>@<server> 'sudo tee /usr/local/sbin/rs-server-restore-test.new >/dev/null && sudo chmod 755 /usr/local/sbin/rs-server-restore-test.new && sudo mv -f /usr/local/sbin/rs-server-restore-test.new /usr/local/sbin/rs-server-restore-test' < scripts/server-restore-test.sh
 ```
 
-The steps below install every unit file and drop-in from your clone in the same way (`sudo tee` of a `.new` file, mode `644`, then `mv`), and phase `chrome` installs the AppArmor profile from the script text that your machine sends. Root never installs a unit, drop-in, deploy script, `rs-boxd` copy or AppArmor profile that `rsbot` can write, so one that was changed in `/opt/rs-discord-bot` is never installed and shows as drift in `scripts/server-deploy-check.sh`. Fix drift by installing the file again from your clone, never with a copy from `/opt/rs-discord-bot`.
+The steps below install every unit file and drop-in from your clone in the same way (`sudo tee` of a `.new` file, mode `644`, then `mv`), and phase `chrome` installs the AppArmor profile from the script text that your machine sends. Root never installs a unit, drop-in, deploy script, `rs-boxd` copy or AppArmor profile that `rsbot` can write, so one that was changed in `/opt/rs-discord-bot` is never installed and shows as drift in `scripts/server-deploy-check.sh`. Fix drift by installing the file again from your clone, never with a copy from `/opt/rs-discord-bot`. The `DRIFT` line of a file that differs prints the SHA-256 of the installed file and of the checkout. When the installed SHA-256 equals the `sha256sum` of the same file in your clone, at the commit that you deployed, installing again does not clear the report: the checkout on the server was changed. Treat that as a sign that `rsbot` may be compromised, reset the checkout with phase `install` ([Bootstrap the server](#bootstrap-the-server), step 3), and never copy from it.
 
 Run standalone root maintenance scripts over SSH from your own clone:
 
@@ -320,7 +320,7 @@ To run jobs without `sudo` so `rs-discord-bot.service` can enable `NoNewPrivileg
    ssh <user>@<server> 'sudo mkdir -p /etc/systemd/system/rs-discord-bot.service.d && sudo tee /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new >/dev/null && sudo chmod 644 /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new && sudo mv -f /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new /etc/systemd/system/rs-discord-bot.service.d/boxd.conf' < deploy/systemd/rs-discord-bot-boxd.conf
    ```
 
-4. Enable the socket and stop the bot. Run the check of step 5 while the bot is stopped: a running bot can have a job in `rs-boxd` (a restart resumes the current instruction), and `rs-boxd` refuses a second job while one runs, so the check or the job of the bot would fail:
+4. Enable the socket and stop the bot. Run the check of step 5 while the bot is stopped: a bot that already runs started without the drop-in of step 3, so it still runs its jobs with `sudo` until it restarts, and after each job it kills every process of `rsbox` (`pkill -u rsbox`), which includes the jobs that the check runs through `rs-boxd`. Later, with the bot on `rs-boxd`, a check beside a job of the bot fails in another way: `rs-boxd` refuses a second job while one runs:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl daemon-reload && sudo systemctl enable --now rs-boxd.socket && sudo systemctl stop rs-discord-bot'
@@ -386,19 +386,21 @@ The header of `scripts/server-backup.sh` has a short form of these steps. Run th
    tar -xzf /root/rs-restore.tar.gz -C /root/rs-restore
    ```
 
-3. Put `secrets/` back with the owner and mode of the bootstrap:
+3. Put `secrets/` back with the owner and mode of the bootstrap. `rsbot` writes the files, and root only reads its own copy in `/root/rs-restore`. `rsbot` owns `/opt/rs-discord-bot`, so it can replace `secrets` with a symbolic link at any moment, even between two commands: a root `cp`, `chown`, `chmod` or `mv` there would then follow the link to another file or directory. `rm` removes a link and never follows it:
 
    ```bash
    rm -rf /opt/rs-discord-bot/secrets
-   cp -R /root/rs-restore/secrets /opt/rs-discord-bot/secrets
-   chown -R rsbot:rsbot /opt/rs-discord-bot/secrets && chmod 700 /opt/rs-discord-bot/secrets
+   tar -c -C /root/rs-restore secrets | sudo -u rsbot tar -x -C /opt/rs-discord-bot -f -
+   sudo -u rsbot chmod 700 /opt/rs-discord-bot/secrets
    ```
 
-4. Put `data/` back into `DATA_DIR` (`/opt/rs-discord-bot/data`, or the `DATA_DIR` of `secrets/bot.env`, relative to `/opt/rs-discord-bot`). Removing the old directory also removes old `-wal` and `-shm` files; the archive holds none:
+4. Put `data/` back into `DATA_DIR` (`/opt/rs-discord-bot/data`, or the `DATA_DIR` of `secrets/bot.env`, relative to `/opt/rs-discord-bot`; replace the path in all three places), with `rsbot` writing the files as in step 3. Removing the old directory also removes old `-wal` and `-shm` files; the archive holds none:
 
    ```bash
-   rm -rf /opt/rs-discord-bot/data && cp -R /root/rs-restore/data /opt/rs-discord-bot/data && chown -R rsbot:rsbot /opt/rs-discord-bot/data
+   rm -rf /opt/rs-discord-bot/data && sudo -u rsbot mkdir /opt/rs-discord-bot/data && tar -c -C /root/rs-restore/data . | sudo -u rsbot tar -x -C /opt/rs-discord-bot/data -f -
    ```
+
+   For a `DATA_DIR` outside `/opt/rs-discord-bot`, in a directory that only root can write, create it with `install -d -o rsbot -g rsbot -m 755 <DATA_DIR>` in place of the `sudo -u rsbot mkdir`.
 
 5. Split mode only (the archive holds `rs-gamelink-etc/`): put the files of `/etc/rs-gamelink` back. The archive records root as the owner of every file, so this step sets the owners and modes:
 
@@ -551,7 +553,7 @@ When a puppeteer update changes the Chrome version, update `CHROME_VERSION` and 
 
 ## Undo every change
 
-Save `secrets/account.env` or `/etc/rs-gamelink/account.env` first if you want to keep the game account, and copy any archive that you want to keep out of `/var/backups/rs-discord-bot`. Then run these commands on the server. They stop and remove every unit and drop-in, the egress rules, the `/usr/local/sbin` copies, the `rs-boxd` copy, Chrome, the checkout, Bun, and the users and groups. A command for a file, user or group that your mode did not create only prints an error:
+Save `secrets/account.env` or `/etc/rs-gamelink/account.env` first if you want to keep the game account, and copy any archive that you want to keep out of `/var/backups/rs-discord-bot`, with its `age` identity if it is encrypted. Then run these commands on the server. They stop and remove every unit and drop-in, the egress rules, the `/usr/local/sbin` copies, the `rs-boxd` copy, the `age` identity at the example path `/etc/rs-backup-age.key` (remove one that you stored elsewhere yourself), Chrome, the checkout, Bun, and the users and groups. A command for a file, user or group that your mode did not create only prints an error:
 
 ```bash
 sudo systemctl stop 'rs-*' 'rsbox-*' 'rsgame-*'
@@ -560,7 +562,7 @@ sudo rm -f /etc/systemd/system/rs-*.service /etc/systemd/system/rs-*.timer /etc/
 sudo rm -rf /etc/systemd/system/rs-*.service.d /etc/systemd/system/rsbox-*.service.d /etc/systemd/system/rsgame-*.service.d
 sudo systemctl daemon-reload
 sudo /usr/local/sbin/rs-server-firewall undo
-sudo rm -f /usr/local/sbin/rs-server-firewall /usr/local/sbin/rs-server-backup /usr/local/sbin/rs-server-restore-test /etc/sudoers.d/rsbox-jobs
+sudo rm -f /usr/local/sbin/rs-server-firewall /usr/local/sbin/rs-server-backup /usr/local/sbin/rs-server-restore-test /etc/sudoers.d/rsbox-jobs /etc/rs-backup-age.key
 sudo rm -rf /usr/local/lib/rs-boxd /etc/rs-gamelink /var/backups/rs-discord-bot
 sudo apparmor_parser -R /etc/apparmor.d/rsbot-chrome-for-testing
 sudo rm /etc/apparmor.d/rsbot-chrome-for-testing

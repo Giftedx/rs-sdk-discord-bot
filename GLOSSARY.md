@@ -11,11 +11,11 @@ The Discord-facing host application that connects to Discord and coordinates one
 _Avoid_: client, daemon, server
 
 **Guild**:
-A single Discord server configured with the bot, a dedicated channel, and its own game account.
+A single Discord community configured with the bot, a dedicated channel, and its own game account.
 _Avoid_: server, tenant, workspace
 
 **Account**:
-The single shared game character controlled by one guild.
+The single shared game login, with its name, password, and saved progress, that one guild controls.
 _Avoid_: player, user, character, profile
 
 **Orchestrator**:
@@ -49,7 +49,7 @@ A synthetic child process started by measurement scripts in place of a real AI j
 _Avoid_: mock job, dummy runner
 
 **Boot token**:
-A short-lived random credential issued to the box in place of the game password and rotated on proxy startup and after every job.
+A short-lived random credential issued to the box in place of the account's real login secret and rotated on proxy startup and after every job.
 _Avoid_: session token, auth key, password
 
 ### Gamelink & Game Connection
@@ -117,11 +117,11 @@ A second headless Chromium tab dedicated to rendering drawn cards from structure
 _Avoid_: renderer tab, template page
 
 **Drawn card**:
-A retro-styled status or summary image rendered by the card tab from game data and icons, distinct from a live game frame.
+A retro-styled status or summary image rendered by the card tab from game data and icons, never captured from the game canvas.
 _Avoid_: screenshot, embed image, frame
 
 **Status card**:
-The single pinned Discord message per guild showing the latest frame, goal, current step, health, queue, and budget.
+The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue, and budget.
 _Avoid_: dashboard, pinned post, embed
 
 **Adventure log**:
@@ -151,7 +151,7 @@ A reference copy of the upstream SDK script template used to exercise the proxy 
 _Avoid_: example script, sample
 
 **Notes**:
-Persistent memory files that the AI reads and updates across wakes and restarts.
+Persistent files that the AI reads and updates across wakes and restarts.
 _Avoid_: memory, scratchpad, logs
 
 **Knowledge pack**:
