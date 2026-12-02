@@ -275,15 +275,20 @@ async function registerGuildSlashCommands(
 // `configured` holds every guild of the configuration, detached ones included: only a guild that is
 // no longer configured (removed from GUILDS_FILE or renamed) loses its queue, and its rows after 90 days.
 function pruneOldDbData(db: OrchestratorDb, now: number, configured: readonly string[], log: (line: string) => void): void {
+  const before90d = now - 90 * 24 * 3_600_000;
+  // Its own try: a failed sweep must not skip the retention prunes and maintenance below for the hour.
+  try {
+    const orphans = db.pruneOrphanGuilds(configured, before90d);
+    if (orphans.stopped > 0) log(`stopped ${orphans.stopped} instruction(s) of guilds that are no longer configured`);
+    if (orphans.purged.length > 0) log(`deleted the data of guilds that are no longer configured: ${orphans.purged.join(', ')}`);
+  } catch (err) {
+    log(`prune of guilds that are no longer configured failed: ${errText(err)}`);
+  }
   try {
     const n = db.pruneSnapshots(now - SNAPSHOT_KEEP_MS);
     if (n > 0) log(`pruned ${n} old snapshot(s)`);
     const e = db.pruneEvents(now - EVENT_KEEP_MS);
     if (e > 0) log(`pruned ${e} old event(s)`);
-    const before90d = now - 90 * 24 * 3_600_000;
-    const orphans = db.pruneOrphanGuilds(configured, before90d);
-    if (orphans.stopped > 0) log(`stopped ${orphans.stopped} instruction(s) of guilds that are no longer configured`);
-    if (orphans.purged.length > 0) log(`deleted the data of guilds that are no longer configured: ${orphans.purged.join(', ')}`);
     const ins = db.pruneOldInstructions(before90d);
     if (ins > 0) log(`pruned ${ins} old instruction(s)`);
     const sp = db.pruneOldSpend(before90d);

@@ -754,6 +754,41 @@ describe('runBot lifecycle, routing, and resilience', () => {
       await handle.shutdown(0);
     });
 
+    test('when the sweep of guilds that are no longer configured fails, the hourly prune still deletes old instructions and spend and runs maintenance', async () => {
+      const DAY = 24 * 3_600_000;
+      let nowMs = 1_000 * DAY;
+      let db!: ReturnType<typeof openDb>;
+      let oldId = 0;
+      let maintenanceRuns = 0;
+      const t = twoGuilds(async () => {}, {
+        now: () => nowMs,
+        openDb: p => {
+          db = openDb(p, () => nowMs);
+          oldId = db.enqueueInstruction('g1', 'AliceDisplayName', 'MARKER_OLD_TEXT please mine iron', 'instruction', { userId: '111111111111111111' });
+          db.startInstruction(oldId);
+          db.finishInstruction(oldId, 'done', 'MARKER_OLD_SUMMARY mined iron', 0.1);
+          db.recordSpend({ guild: 'g1', instructionId: oldId, model: 'claude-test', inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 0.1 });
+          db.pruneOrphanGuilds = () => { throw new Error('database disk image is malformed'); };
+          const maintenance = db.maintenance;
+          db.maintenance = () => { maintenanceRuns++; maintenance(); };
+          return db;
+        },
+      });
+      const handle = await runBot(t.ctx.deps);
+      await new Promise(r => setTimeout(r, 20));
+      expect(handle.guilds.map(g => g.name)).toEqual(['g1', 'g2']);
+
+      nowMs += 91 * DAY;
+      handle.tick();
+      expect(db.getInstruction(oldId)).toBeNull();
+      expect((db.raw.query('SELECT COUNT(*) AS n FROM spend').get() as { n: number }).n).toBe(0);
+      expect(t.ctx.logs.some(l => l.includes('pruned 1 old instruction(s)'))).toBe(true);
+      expect(t.ctx.logs.some(l => l.includes('pruned 1 old spend row(s)'))).toBe(true);
+      expect(maintenanceRuns).toBe(1);
+      expect(t.ctx.logs.some(l => l.includes('guilds that are no longer configured') && l.includes('database disk image is malformed'))).toBe(true);
+      await handle.shutdown(0);
+    });
+
     test('in split mode, the /health counters of a detached guild raise no operator alert; the bot logs once that it is detached', async () => {
       let nowMs = 5_000_000;
       const base = makeDeps().deps;

@@ -1706,7 +1706,7 @@ test.skipIf(!bash)('at a boot with slow DNS the wait for the game host ends by t
     const slow = run([script('server-firewall.sh'), 'game-egress-refresh', '--wait', '2'], fwEnv(p, { GAME_DNS_RETRY_SEC: '1' }));
     expect(slow.code).toBe(1);
     expect(slow.out).toContain('does not resolve; rsgame gets DNS only (fail closed)');
-    expect((readFileSync(p('log'), 'utf8').match(/^sleep /gm) ?? []).length).toBeLessThan(2);
+    expect((readFileSync(p('log'), 'utf8').match(/^sleep /gm) ?? []).length).toBe(0);
 
     // The network comes up during the wait: DHCP writes a new resolver, then the game host resolves.
     // The game rules that follow the wait allow DNS to the resolvers of that moment.
@@ -1787,6 +1787,23 @@ test.skipIf(!bash)('firewall apply allows the port that sshd listens on, and cha
     const bad = run([script('server-firewall.sh'), 'apply'], env({ SSH_PORT: '22;x', LISTEN_PORTS: '22' }));
     expect(bad.code).toBe(1);
     expect(bad.out).toContain('SSH_PORT');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('firewall apply refuses an SSH port with a leading zero by name, before it looks at what listens and before ufw changes', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'ufw', 'echo "ufw $*" >>"$LOG"');
+    stub(p, 'ss', 'printf "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\\n"');
+    // 022 alone listens nowhere ss can show; 22,02222 has a listening port and would reach ufw.
+    for (const [ssh, bad] of [['022', '022'], ['22,02222', '02222']] as const) {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), 'apply', '7790'], fwEnv(p, { BOX_USERS: 'rsbox', BOX_PORT_MAP: '', SSH_PORT: ssh }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`SSH_PORT (or the port of sshd -T) must have no leading zero (iptables reads a number with a leading zero as octal), not '${bad}'`);
+      expect(r.out).not.toContain('is listening');
+      expect(readFileSync(p('log'), 'utf8')).not.toContain('ufw ');
+    }
   });
 }, 30_000);
 
@@ -1980,7 +1997,7 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
     ] as const) {
       const r = fw([...args], extra);
       expect(r.code).toBe(1);
-      expect(r.out).toContain(`port must have no leading zero (iptables reads 0100 as octal, port 64), not '${bad}'`);
+      expect(r.out).toContain(`port must have no leading zero (iptables reads a number with a leading zero as octal), not '${bad}'`);
       expect(r.log).not.toContain('iptables-restore');
     }
 
@@ -1990,6 +2007,25 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
     const url = fw(['game-egress'], {});
     expect(url.code).toBe(0);
     expect(url.log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443 -j ACCEPT\n');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('game-egress refuses a game URL with port 0 by its setting name, without the URL, and changes no rule', () => {
+  withDir(p => {
+    firewallStubs(p);
+    // Port 0 (also written 000) is no port a connection can use, so it is a broken setting, not one to leave out.
+    for (const [file, extra, msg] of [
+      ['RS_GATEWAY_URL=wss://game.example.org:0/ws?t=x\n', {}, `RS_GATEWAY_URL in ${p('gamelink.env')} has port 0`],
+      ['', { RS_BOT_PAGE_URL: 'https://game.example.org:000/bot' }, 'RS_BOT_PAGE_URL has port 0'],
+    ] as const) {
+      writeFileSync(p('gamelink.env'), `RS_SERVER_HOST=game.example.org\n${file}`);
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_GATEWAY_URL: '', RS_BOT_PAGE_URL: '', ...extra }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(msg);
+      expect(r.out).not.toContain('://');
+      expect(readFileSync(p('log'), 'utf8')).not.toContain('iptables-restore');
+    }
   });
 }, 30_000);
 

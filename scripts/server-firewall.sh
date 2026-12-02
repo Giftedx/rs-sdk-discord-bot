@@ -21,7 +21,8 @@
 #                                     or (no word) both. With --ufw, also disable ufw.
 #
 # PORTS: one port, a range or a list, such as 7790, 7790-7795 or 7790,7792. Default 7790. A port
-# with a leading zero (such as 07790) is refused, because iptables would read it as octal.
+# with a leading zero (such as 07790), here or in SSH_PORT, is refused, because iptables would read
+# it as octal.
 # A bot with GUILDS_FILE uses PROXY_PORT + 0, 1, 2 and so on: give the whole range.
 # Egress rules: each box user (BOX_USERS, a list split by spaces or commas; default BOX_USER
 # or rsbox) can open a connection only to 127.0.0.1 on PORTS (the proxies), over TCP. The
@@ -80,11 +81,12 @@ need_root() { [ "$(id -u)" -eq 0 ] || die "run this script as root"; }
 
 # One port: a decimal number from 1 to 65535 without a leading zero. iptables reads a number with
 # a leading zero as octal (0100 is port 64, and 07790 is no number), so such a port would open
-# another port than the one written, or fail the rules.
+# another port than the one written, or fail the rules. $1 = port, $2 = what the error names it
+# (default "port").
 check_port() {
-  local p="$1"
-  if [[ "$p" =~ ^0[0-9]+$ ]]; then die "port must have no leading zero (iptables reads 0100 as octal, port 64), not '$p'"; fi
-  if ! [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$p" -gt 65535 ]; then die "port must be from 1 to 65535, not '$p'"; fi
+  local p="$1" what="${2:-port}"
+  if [[ "$p" =~ ^0[0-9]+$ ]]; then die "$what must have no leading zero (iptables reads a number with a leading zero as octal), not '$p'"; fi
+  if ! [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$p" -gt 65535 ]; then die "$what must be from 1 to 65535, not '$p'"; fi
 }
 
 check_ports() {
@@ -136,9 +138,7 @@ apply_ufw() {
   local ports p listening up=no
   ports="$(ssh_ports)"
   for p in $ports; do
-    if ! [[ "$p" =~ ^[0-9]{1,5}$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
-      die "SSH_PORT (or the port of sshd -T) must be ports from 1 to 65535, not '$p'"
-    fi
+    check_port "$p" "SSH_PORT (or the port of sshd -T)"
   done
   # Default deny without a rule for the port that sshd listens on drops every new SSH login.
   listening="$(ss -Htln 2>/dev/null | awk '{ n = split($4, a, ":"); print a[n] }')"
@@ -431,10 +431,9 @@ extract_url_port() {
   esac
   [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
   # The bot reads the port of a URL in decimal (new URL('wss://h:08443').port is '8443'), and
-  # iptables would read a leading zero as octal: drop the zeros. Port 0 gets no rule.
+  # iptables would read a leading zero as octal: drop the zeros. All zeros print 0.
   port="${port#"${port%%[!0]*}"}"
-  [ -n "$port" ] || return 0
-  printf '%s' "$port"
+  printf '%s' "${port:-0}"
 }
 
 # GAME_PORTS plus any explicit port of RS_GATEWAY_URL and RS_BOT_PAGE_URL, so that a valid
@@ -444,14 +443,17 @@ game_ports() {
   local -a files=("$GAMELINK_ENV" "$GAMELINK_ACCOUNT_ENV")
   etc_env_files
   files+=("${ETC_ENV_FILES[@]}")
+  # Port 0 is no port a connection can use: refuse the setting by name (never print the URL).
   for name in RS_GATEWAY_URL RS_BOT_PAGE_URL; do
     port="$(extract_url_port "${!name:-}")"
+    [ "$port" != 0 ] || die "$name has port 0; set the port of the game server or leave the port out"
     if [ -n "$port" ]; then
       case ",$ports," in *",$port,"*) ;; *) ports="$ports,$port" ;; esac
     fi
     for f in "${files[@]}"; do
       [ -r "$f" ] || continue
       port="$(extract_url_port "$(read_env_file "$f" "$name")")"
+      [ "$port" != 0 ] || die "$name in $f has port 0; set the port of the game server or leave the port out"
       if [ -n "$port" ]; then
         case ",$ports," in *",$port,"*) ;; *) ports="$ports,$port" ;; esac
       fi

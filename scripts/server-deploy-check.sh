@@ -10,7 +10,8 @@
 # Exit 0 when every installed artifact matches the repository and systemd-analyze verify passes.
 # Exit 1 when any installed file differs from the repository, is missing, has unsafe permissions,
 # or fails verify, or when a file of the checkout that it compares is not a regular file (it never
-# reads a FIFO, a device or a symbolic link there).
+# reads a file there that is itself a FIFO, a device or a symbolic link; a symbolic link in a
+# directory above that file is still followed).
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"

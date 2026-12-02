@@ -497,7 +497,42 @@ describe('orchestrator db: since queries', () => {
     for (const marker of ['MARKER_FINISHED_TEXT', 'MARKER_SUMMARY', 'BobDisplayName', '333333333333333333']) {
       expect({ marker, inFile: bytes.includes(marker) }).toEqual({ marker, inFile: false });
     }
-    expect([1, 2]).toContain(secureDelete);
+    expect(secureDelete).toBe(1);
+  });
+
+  test('a pruned instruction with a long text and summary leaves no copy in a database created without auto_vacuum', () => {
+    const DAY = 24 * 3_600_000;
+    let t = 1_000 * DAY;
+    const file = tmpFile();
+    // A bot.sqlite from a build before auto_vacuum: a table already exists, so openDb cannot switch
+    // auto_vacuum on, and freed pages go to the freelist instead of being truncated.
+    const legacy = new Database(file, { create: true });
+    legacy.exec('CREATE TABLE legacy_placeholder (x INTEGER);');
+    legacy.close();
+    const d = openDb(file, () => t);
+    // Over 4 KB each in UTF-8, so the text and summary need overflow pages.
+    const longText = `MARKER_LONG_TEXT ${'é'.repeat(3_000)}`;
+    const longSummary = `MARKER_LONG_SUMMARY ${'s'.repeat(5_000)}`;
+    const finished = d.enqueueInstruction('g1', 'BobDisplayName', longText, 'instruction', { userId: '333333333333333333' });
+    d.startInstruction(finished);
+    d.finishInstruction(finished, 'done', longSummary, 0.1);
+    for (let i = 0; i < 30; i++) {
+      t += DAY;
+      const id = d.enqueueInstruction('g1', 'carol', `filler ${i}`);
+      d.startInstruction(id);
+      d.finishInstruction(id, 'done', `filler summary ${i}`, 0.01);
+    }
+    t += 90 * DAY;
+    expect(d.pruneOldInstructions(t - 90 * DAY)).toBeGreaterThanOrEqual(1);
+    d.maintenance();
+    const autoVacuum = (d.raw.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number }).auto_vacuum;
+    const freelist = (d.raw.query('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count;
+    d.close();
+    expect({ autoVacuum, freedPagesKept: freelist > 0 }).toEqual({ autoVacuum: 0, freedPagesKept: true });
+    const bytes = readFileSync(file).toString('latin1') + (existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`).toString('latin1') : '');
+    for (const marker of ['MARKER_LONG_TEXT', 'MARKER_LONG_SUMMARY', 's'.repeat(64), 'BobDisplayName', '333333333333333333']) {
+      expect({ marker, inFile: bytes.includes(marker) }).toEqual({ marker, inFile: false });
+    }
   });
 
   test('F-018: chmodDbFiles hardens db, wal, and shm files to 0o600 on POSIX and ignores ENOENT', () => {

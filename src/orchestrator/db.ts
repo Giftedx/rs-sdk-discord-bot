@@ -248,10 +248,11 @@ export function openDb(path: string, now: () => number = Date.now) {
     try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
   }
   db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
-  // A DELETE overwrites the freed cell bytes on pages that stay in use, so the Discord text, display
-  // names and summaries that pruning removes are not left in the file (or in its backups). FAST
-  // costs no extra I/O. The setting is per connection, so every open sets it.
-  db.exec('PRAGMA secure_delete = FAST;');
+  // A DELETE overwrites the freed bytes, so the Discord text, display names and summaries that
+  // pruning removes are not left in the file (or in its backups). ON, not FAST: FAST leaves the
+  // overflow pages of a long row on the freelist unchanged, and a bot.sqlite created before
+  // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
+  db.exec('PRAGMA secure_delete = ON;');
   migrate(db);
   chmodDbFiles(path);
 
