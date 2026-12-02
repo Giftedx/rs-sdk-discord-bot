@@ -124,7 +124,7 @@ describe('preflightJobCode & validateJobCode', () => {
     // A break to the label of a sibling loop is a syntax error: the transpile step of validateJobCode refuses it
     // before preflight runs (preflight takes a label from outside the loop as an enclosing one).
     expect(() => validateJobCode('outer: while (true) { if (await bot.chopTree()) break; }\nother: for (;;) { break outer; }', { preflight: false }))
-      .toThrow(/Invalid job code/);
+      .toThrow(/no containing label/);
     expect(preflightJobCode('while (true) { const t = ok ? pick() : null; await bot.chopTree(t); }').errors).toHaveLength(1);
     expect(preflightJobCode('while (true) { function inner(): void { return; } inner(); }').errors).toHaveLength(1);
     expect(preflightJobCode('while (true) { const g = ok ? function (): void { return; } : null; g(); }').errors).toHaveLength(1);
@@ -175,6 +175,38 @@ describe('preflightJobCode & validateJobCode', () => {
     // Real exits around such a function still count.
     expect(preflightJobCode('while (true) { function f(): { a: number } { return { a: 1 }; } if (f().a) break; }').errors).toEqual([]);
     expect(preflightJobCode('while (true) { switch (x) { case f(): { y(); } return; } }').errors).toEqual([]);
+  });
+
+  test('a return annotation with parentheses or a function type does not hide the function body that follows it', () => {
+    // A return inside a nested function body never leaves the infinite loop.
+    expect(preflightJobCode('while (true) { function f(): (A | B) { return 1; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f(): Array<(x: number) => void> { return []; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f(): (x: number) => void { return; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f(): (x: number) => { a: number } { return { a: 1 }; } f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { async function f(): Promise<(A | B)[]> { return []; } await f(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { m(): (A | B) { return 1; } }; o.m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { m(): (x: number) => void { return; } }; o.m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const h = async (): (x: number) => void => { return; }; await h(); }').errors).toHaveLength(1);
+
+    // Real exits around such a function, and arrow functions with a return annotation, still count.
+    expect(preflightJobCode('while (true) { function f(): (A | B) { return 1; } if (f()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { function f(): Array<(x: number) => void> { return []; } if (f().length) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const g = async (): (A | B) => { return a; }; if (await g()) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const g = async (x): number => x; if (await g(1)) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const g = async (): (A | B) => ({ a: 1 })\nbreak }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const t = ok ? pick() : (a | b); break; }').errors).toEqual([]);
+  });
+
+  test('a call in a case label is no function, so the exits in that case body still count', () => {
+    expect(preflightJobCode('outer: while (true) { switch (x) { case f(): { break outer; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case f(): { a(); } { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case f(): return; } }').errors).toEqual([]);
+
+    // A break that leaves only the switch, a continue to the loop's own label, and an exit inside a nested function still fail.
+    expect(preflightJobCode('while (true) { switch (x) { case f(): { break; } } }').errors).toHaveLength(1);
+    expect(preflightJobCode('outer: while (true) { switch (x) { case f(): { continue outer; } } }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case f(): { items.forEach(() => { return; }); } } }').errors).toHaveLength(1);
   });
 
   test('F-019: catches non-null/parenthesized receivers, bracket say/dm command injection, and nested false-positive loop exits', () => {

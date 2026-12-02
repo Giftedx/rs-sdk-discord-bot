@@ -254,8 +254,11 @@ const PM_CALL_START_RE = /(?:\b(?:sendPrivateMessage|dm)\b|\[\s*(['"`])(?:sendPr
 const INFINITE_LOOP_RE = /\bwhile\s*\(\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)\s*\)|\bfor\s*\([^;()]*;\s*(?:true|[1-9]\d*|0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*|!\s*0|!\s*false|!!\s*true)?\s*;[^;()]*\)/g;
 const INNER_LOOP_KEYWORDS = new Set(['for', 'while', 'switch']);
 const CONTROL_BLOCK_KEYWORDS = new Set(['if', 'catch', 'with']);
-// Tokens after which a `{` inside a return type opens an object type literal (`): {`, `| {`, `<{`, `, {`, `[{`).
-const TYPE_LITERAL_PREV_TOKENS = new Set([':', '|', '&', '<', ',', '[']);
+// Tokens after which a `{` inside a return type opens an object type literal (`): {`, `| {`, `<{`, `, {`, `[{`,
+// and `=> {` after the parameters of a function type).
+const TYPE_LITERAL_PREV_TOKENS = new Set([':', '|', '&', '<', ',', '[', '=>']);
+// Words after which a `(` inside a return type still opens a type (`new (x: T) => U`, `keyof (A | B)`).
+const TYPE_PAREN_PREV_WORDS = new Set(['new', 'keyof', 'readonly']);
 
 // The label right after `break` or `continue` on the same line (a newline ends the statement by ASI), or null.
 function breakLabelAt(code: string, from: number): string | null {
@@ -334,9 +337,13 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   const parenStack: Array<'fn' | 'inner_loop' | 'control' | 'expr'> = [];
   // Whether each open paren is the parameter list of a `function` (its `):` is always a return type).
   const parenDeclStack: boolean[] = [];
+  // Whether each open paren is the parameter list of an async arrow (`async (x): T => ...`), whose return
+  // type ends at its own `=>`.
+  const parenArrowStack: boolean[] = [];
   // Open `?` of ternaries outside parens, per brace level, so `c ? pick() : x` is not a return type.
   const ternaryStack: number[] = [0];
   let lastParenDecl = false;
+  let lastParenArrow = false;
   let fnDepth = 0;
   let innerLoopDepth = 0;
   let pendingInnerStmt = false;
@@ -362,6 +369,14 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       continue;
     }
     if (ch === '=' && scope[i + 1] === '>') {
+      if (inReturnType && prevToken === ')' && !lastParenArrow) {
+        // `(x: number) => void` inside a return type: a function type, so the return type goes on. An
+        // async arrow's `=>` ends its return type, and its body follows the last `=>` either way.
+        prevPrevToken = prevToken;
+        prevToken = '=>';
+        i += 2;
+        continue;
+      }
       afterArrow = true;
       lastParenKind = null;
       inReturnType = false;
@@ -407,6 +422,15 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       afterArrow = false;
       continue;
     }
+    if (ch === '(' && inReturnType && parenStack.length === 0 && (!/^[A-Za-z_$]/.test(prevToken) || TYPE_PAREN_PREV_WORDS.has(prevToken))) {
+      // `function f(): (A | B) { ... }`, `Array<(x: number) => void>`: a parenthesised type or the
+      // parameters of a function type, not a call. Skip it whole, so the body `{` that follows is
+      // still read as the function brace. A word before it (`if (`, `g(`) means no type goes on.
+      i = findMatchingCloseParen(scope, i) + 1;
+      prevPrevToken = prevToken;
+      prevToken = ')';
+      continue;
+    }
     if (ch === '(') {
       let kind: 'fn' | 'inner_loop' | 'control' | 'expr' = 'expr';
       if (prevToken === 'function' || (prevToken === '*' && prevPrevToken === 'function')) {
@@ -415,11 +439,13 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         kind = 'inner_loop';
       } else if (CONTROL_BLOCK_KEYWORDS.has(prevToken)) {
         kind = 'control';
-      } else if (/^[A-Za-z_$]/.test(prevToken) && prevPrevToken !== '.' && prevPrevToken !== 'new') {
+      } else if (/^[A-Za-z_$]/.test(prevToken) && prevPrevToken !== '.' && prevPrevToken !== 'new' && prevPrevToken !== 'case') {
+        // A call in a case label (`case f(): ...`) is an expression: its `):` ends the label, not a return type.
         kind = 'fn';
       }
       parenStack.push(kind);
       parenDeclStack.push(prevToken === 'function' || prevPrevToken === 'function' || (prevToken === '*' && prevPrevToken === 'function'));
+      parenArrowStack.push(prevToken === 'async');
       lastParenKind = null;
       inReturnType = false;
       afterArrow = false;
@@ -431,9 +457,11 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
     if (ch === ')') {
       const popped = parenStack.pop() ?? 'expr';
       const poppedDecl = parenDeclStack.pop() ?? false;
+      const poppedArrow = parenArrowStack.pop() ?? false;
       if (parenStack.length === 0) {
         lastParenKind = popped;
         lastParenDecl = poppedDecl;
+        lastParenArrow = poppedArrow;
         inReturnType = false;
         if (popped === 'inner_loop') pendingInnerStmt = true;
       }
@@ -551,6 +579,19 @@ function findMatchingOpenBrace(code: string, closeIdx: number): number {
     }
   }
   return -1;
+}
+
+function findMatchingCloseParen(code: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < code.length; i++) {
+    const ch = code[i]!;
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return code.length - 1;
 }
 
 function findMatchingCloseBrace(code: string, openIdx: number): number {

@@ -118,7 +118,8 @@ export interface SampleDeltaOptions {
  *  `before` ticks come off (a reaping parent's cutime and cstime gained its lifetime ticks). Pass
  *  `roots` and `stillRunning` to exempt the processes that no tree member reaps: with the default
  *  `{}`, a tree root that ended inside the window takes its ticks off as well, so the delta comes
- *  out too low. Pass disjoint trees: a root nested in another root's tree counts only once. */
+ *  out too low. Pass disjoint trees: a root nested in another root's tree is reaped inside that
+ *  tree, so exempting it overcounts. */
 export function computeSampleDelta(
   before: ReadonlyMap<number, CpuReading>,
   after: ReadonlyMap<number, CpuReading>,

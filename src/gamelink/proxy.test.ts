@@ -745,6 +745,51 @@ test('the state tap dates a replayed state message by the gateway stateReceivedA
   }
 });
 
+// Only the replay right after sdk_connected carries an old time. Live ticks are dated by the
+// gamelink host clock, so a Gateway clock behind it does not make every live State look stale.
+test('the state tap dates live ticks by the host clock when the Gateway clock is behind, and each sdk_connected replay by stateReceivedAt', async () => {
+  const NOW = 10_000_000;
+  const SKEW = 45_000;                           // the Gateway clock runs 45 s behind the gamelink host
+  const OLD = NOW - SKEW - 5 * 60_000;
+  for (const path of ['raw', 'parse'] as const) {
+    const taps: number[] = [];
+    const onTap = (_: unknown, at: number) => { taps.push(at); };
+    const { gw } = await setup({ now: () => NOW, ...(path === 'raw' ? { onRawState: onTap } : { onState: onTap }) });
+    gw.send({ type: 'sdk_state', state: { tick: 4242 }, stateReceivedAt: OLD });            // the replay
+    gw.send({ type: 'sdk_state', state: { tick: 4243 }, stateReceivedAt: NOW - SKEW });     // live ticks
+    gw.send({ type: 'sdk_state', state: { tick: 4244 }, stateReceivedAt: NOW - SKEW + 600 });
+    await waitFor(() => taps.length === 3);
+    // The game tab reconnects to the Gateway: sdk_connected again, then its first state message.
+    gw.send({ type: 'sdk_connected', success: true, maxMessageLength: 80 });
+    gw.send({ type: 'sdk_state', state: { tick: 4245 }, stateReceivedAt: OLD + 1_200 });
+    gw.send({ type: 'sdk_state', state: { tick: 4246 }, stateReceivedAt: NOW - SKEW + 1_800 });
+    await waitFor(() => taps.length === 5);
+    expect({ path, taps }).toEqual({ path, taps: [OLD, NOW, NOW, OLD + 1_200, NOW] });
+  }
+});
+
+// A replay is dated by stateReceivedAt only when that is a past time: a Gateway clock ahead of the
+// host would otherwise keep an old State looking fresh. The last replay shows each one was a replay.
+test('the state tap dates a replayed state message by the host clock when its stateReceivedAt is in the future, missing or not a number, on both tap paths', async () => {
+  const NOW = 10_000_000;
+  const OLD = NOW - 5 * 60_000;
+  const connected = { type: 'sdk_connected', success: true, maxMessageLength: 80 };
+  for (const path of ['raw', 'parse'] as const) {
+    const taps: number[] = [];
+    const onTap = (_: unknown, at: number) => { taps.push(at); };
+    const { gw } = await setup({ now: () => NOW, ...(path === 'raw' ? { onRawState: onTap } : { onState: onTap }) });
+    gw.send({ type: 'sdk_state', state: { tick: 4242 }, stateReceivedAt: NOW + 60_000 });   // the replay after the first sdk_connected
+    gw.send(connected);
+    gw.send({ type: 'sdk_state', state: { tick: 4243 } });                                  // no time given
+    gw.send(connected);
+    gw.send({ type: 'sdk_state', state: { tick: 4244 }, stateReceivedAt: 'soon' });
+    gw.send(connected);
+    gw.send({ type: 'sdk_state', state: { tick: 4245 }, stateReceivedAt: OLD });
+    await waitFor(() => taps.length === 4);
+    expect({ path, taps }).toEqual({ path, taps: [NOW, NOW, NOW, OLD] });
+  }
+});
+
 test('"Bot disconnected" stops the silence timer until live state messages flow again', async () => {
   const ft = fakeTimers();
   const { gw, proxy } = await setup({ timers: ft.timers, reconnectDelayMs: () => 20 });

@@ -13,8 +13,9 @@ export interface ProxyOptions {
   bootToken: string;                // the box sends this in the `password` field of sdk_connect
   listenPort: number;               // 0 picks a free port
   policy: ActionPolicy;
-  // The state tap. receivedAtMs: the gateway's stateReceivedAt when it is a time not after now(),
-  // else now(); the replayed state message after each sdk_connected keeps its own, older time.
+  // The state tap. receivedAtMs: now(), except for the first state message after each sdk_connected
+  // (the gateway's replay of its last one), which keeps the gateway's stateReceivedAt when that is a
+  // time not after now(). Live ticks never take the gateway clock, which can run behind this host.
   onState?: (state: unknown, receivedAtMs: number) => void;
   onRawState?: (rawStateJson: string, receivedAtMs: number) => void;
   onStatusChange?: () => void;
@@ -304,9 +305,9 @@ function scanSdkState(text: string): { state: string; receivedAt: string | null 
 
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
-// The time to tap a state message with: the gateway's stateReceivedAt when it is a positive finite
-// number not after nowMs, else nowMs. After each sdk_connected the gateway replays its last state
-// message, which can be minutes old (gateway.ts); it must not look just received.
+// The time to tap the replayed state message with: the gateway's stateReceivedAt when it is a positive
+// finite number not after nowMs, else nowMs. After each sdk_connected the gateway replays its last
+// state message, which can be minutes old (gateway.ts); it must not look just received.
 function tapTimeMs(stateReceivedAt: unknown, nowMs: number): number {
   return typeof stateReceivedAt === 'number' && Number.isFinite(stateReceivedAt) && stateReceivedAt > 0 && stateReceivedAt <= nowMs
     ? stateReceivedAt
@@ -520,6 +521,16 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     let stateMessages = 0;
     let staleWatch = false;
     let pingSentAt: number | null = null;      // the now() of the unanswered ping, or null
+    // Whether the next state message is the first one after an sdk_connected (the replay). Only that
+    // one is dated by the gateway's stateReceivedAt; live ticks take now(), so a gateway clock that
+    // runs behind this host does not make every live state look stale.
+    let replayNext = false;
+    const stateTapTime = (stateReceivedAt: unknown): number => {
+      const t = now();
+      if (!replayNext) return t;
+      replayNext = false;
+      return tapTimeMs(stateReceivedAt, t);
+    };
     const armStale = () => armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
     const onPingTimer = () => {
       const t = now();
@@ -581,7 +592,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         if (scanned !== null) {
           noteStateMessage();
           const sentAt = scanned.receivedAt !== null && JSON_NUMBER_RE.test(scanned.receivedAt) ? Number(scanned.receivedAt) : null;
-          try { opts.onRawState(scanned.state, tapTimeMs(sentAt, now())); } catch { /* a failing tap must not stop the relay */ }
+          const at = stateTapTime(sentAt);
+          try { opts.onRawState(scanned.state, at); } catch { /* a failing tap must not stop the relay */ }
           sendToBox(text, true);
           return;
         }
@@ -602,6 +614,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           clearInFlight();
           notifyIdle();
         }
+        replayNext = true;
         lastConnected = text;
         sendToBox(text);
         return;
@@ -636,7 +649,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
       if (msg.type === 'sdk_state') {
         noteStateMessage();
-        const at = tapTimeMs(msg.stateReceivedAt, now());
+        const at = stateTapTime(msg.stateReceivedAt);
         if (opts.onRawState) {
           const rawState = extractRawSdkState(text) ?? JSON.stringify(msg.state) ?? 'null';
           try { opts.onRawState(rawState, at); } catch { /* a failing tap must not stop the relay */ }
