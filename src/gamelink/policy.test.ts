@@ -301,3 +301,29 @@ test('F-001: enforces mandatory parameters and exact bounds for every allowed ac
   // Non-object / array inputs rejected
   expect(p.check([], on)).toEqual({ allow: false, reason: 'malformed' });
 });
+
+test('refuses oversized or control-character chat text, recipient names and reasons', () => {
+  const p = createActionPolicy({ chatPerMinute: 1000, actionsPerMinute: 1000 });
+  // Chat text: up to 512 characters, above the wire ceiling of ~509 (engine WorldConfig.ts), so
+  // every chunk the SDK's say()/dm() makes still passes.
+  expect(p.check({ type: 'say', message: 'x'.repeat(512) }, on).allow).toBe(true);
+  expect(p.check({ type: 'privateMessage', targetName: 'friend', message: 'x'.repeat(512) }, on).allow).toBe(true);
+  for (const bad of ['x'.repeat(513), 'x'.repeat(15_000), 'line1\nline2', 'a\rb', 'a\u0000b', 'a\u2028b', 'a\u0085b']) {
+    expect(p.check({ type: 'say', message: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'privateMessage', targetName: 'friend', message: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // A command stays a command, whatever its length.
+  expect(p.check({ type: 'say', message: `::${'x'.repeat(600)}` }, on)).toEqual({ allow: false, reason: 'client_command' });
+  // Recipient: an account name has at most 12 characters.
+  expect(p.check({ type: 'privateMessage', targetName: 'a'.repeat(12), message: 'hi' }, on).allow).toBe(true);
+  for (const bad of ['a'.repeat(13), 'a'.repeat(30_000), 'fr\niend', 'fr\u0000end']) {
+    expect(p.check({ type: 'privateMessage', targetName: bad, message: 'hi' }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // Reason, on every action type: at most 256 characters, no control characters.
+  expect(p.check({ type: 'walkTo', x: 3200, z: 3200, reason: 'r'.repeat(256) }, on).allow).toBe(true);
+  expect(p.check({ type: 'wait', reason: 'SDK' }, on).allow).toBe(true);
+  for (const bad of ['r'.repeat(257), 'r'.repeat(60_000), 'SDK\n[Gateway] forged', 'a\u007fb']) {
+    expect(p.check({ type: 'walkTo', x: 3200, z: 3200, reason: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+    expect(p.check({ type: 'none', reason: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});

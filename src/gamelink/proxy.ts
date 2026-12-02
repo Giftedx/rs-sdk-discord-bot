@@ -19,8 +19,10 @@ export interface ProxyOptions {
   reconnectDelayMs?: () => number;  // default: 11_000 + random 0..5_000
   now?: () => number;
   handshakeTimeoutMs?: number;      // default 5000: a box socket without a valid sdk_connect by then is closed
-  upstreamHandshakeTimeoutMs?: number; // default 10_000: a gateway socket without sdk_connected by then is closed
-  staleMs?: number;                 // default 60_000: a ready gateway socket with no message for this long is closed
+  // Default 30_000, as the SDK's connectTimeout: above the gateway's own worst case (15 s login-server
+  // auth, then up to 1 s outdated-client lookup). A gateway socket without sdk_connected by then is closed.
+  upstreamHandshakeTimeoutMs?: number;
+  staleMs?: number;                 // default 60_000: a ready gateway socket with live state messages, then no message for this long, is closed
   maxReconnectDelayMs?: number;     // default 300_000: the cap of the backoff after a refused login
   directReprobeMs?: number;         // default 300_000: cooldown before re-probing direct gateway after fallback
   directReprobeReconnects?: number; // default 5: max relay reconnects before re-probing direct gateway
@@ -47,6 +49,12 @@ export type GatewayRoute = 'direct' | 'relay';
 export interface AuditStats {
   authFailures: number;
   policyDenials: Record<string, number>;
+  // Box connections refused with HTTP 429, idle unauthenticated ones closed to make room for a
+  // newer one, and ones closed for no valid sdk_connect within handshakeTimeoutMs. startProxy
+  // always sets them; optional only for older AuditStats sources.
+  connectionsRefused?: number;
+  connectionsEvicted?: number;
+  handshakeTimeouts?: number;
 }
 
 export interface ProxyHandle {
@@ -66,6 +74,7 @@ export interface ProxyHandle {
 }
 
 export const WAIT_IDLE_CAP_MS = 30_000;
+const UPSTREAM_HANDSHAKE_TIMEOUT_MS = 30_000;
 export const MAX_IN_FLIGHT = 256;
 export const MAX_BOX_CONNECTIONS = 16;
 export const MAX_UNAUTHED_CONNECTIONS = 4;
@@ -73,7 +82,7 @@ const MAX_BOX_MESSAGE_BYTES = 65_536;
 export const BOX_BUFFER_LIMIT_BYTES = 4 * 1024 * 1024;
 const RELAYED_TYPES: ReadonlySet<string> = new Set(['sdk_state', 'sdk_action_result', 'sdk_info']);
 
-interface BoxData { authed: boolean; handshakeTimer: unknown | null; }
+interface BoxData { authed: boolean; handshakeTimer: unknown | null; evicted: boolean; }
 
 // The direct gateway ports of the public servers: vendor/rs-sdk/sdk/index.ts DIRECT_GATEWAYS
 // (preferDirectGateway). The direct port negotiates permessage-deflate and skips the relay on the
@@ -96,15 +105,20 @@ export const ACTION_TIMEOUT_MIN_MS = 1_000;
 export const ACTION_TIMEOUT_MAX_MS = 60_000;
 let nextSynthActionId = 0;
 
+// A string actionId the gateway may log as is (gateway.ts logs it verbatim): the SDK's
+// act-<ms>-<base36> form passes; control characters, spaces or above 128 characters do not.
+const ACTION_ID_RE = /^[\w.:-]{1,128}$/;
+
 // The fields of sdk_action that the gateway reads (gateway.ts, handler of sdk_action).
 // Guarantees a non-empty string actionId so BotOverlay always echoes sdk_action_result and
-// inFlight cannot stall waitIdle; clamps finite actionTimeoutMs to 1_000..60_000.
+// inFlight cannot stall waitIdle (any other string id is replaced); clamps finite
+// actionTimeoutMs to 1_000..60_000.
 export function rebuildAction(
   msg: Record<string, unknown>,
   synthesizeId: () => string = () => `proxy-${++nextSynthActionId}`,
 ): Record<string, unknown> {
   const rawId = msg.actionId;
-  const actionId = typeof rawId === 'string' && rawId.trim().length > 0
+  const actionId = typeof rawId === 'string' && ACTION_ID_RE.test(rawId)
     ? rawId
     : typeof rawId === 'number' && Number.isFinite(rawId)
       ? String(rawId)
@@ -302,12 +316,13 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let relayConnectsSinceFallback = 0;
   const route = (): GatewayRoute => (useDirect ? 'direct' : 'relay');
   const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 5_000;
-  const upstreamHandshakeTimeoutMs = opts.upstreamHandshakeTimeoutMs ?? 10_000;
+  const upstreamHandshakeTimeoutMs = opts.upstreamHandshakeTimeoutMs ?? UPSTREAM_HANDSHAKE_TIMEOUT_MS;
   const staleMs = opts.staleMs ?? 60_000;
   const maxReconnectDelayMs = opts.maxReconnectDelayMs ?? 300_000;
   const log = (line: string) => { try { opts.log?.(`gamelink proxy: ${line}`); } catch { /* a failing log must not stop the proxy */ } };
   const notifyStatus = () => { try { opts.onStatusChange?.(); } catch { /* ignore listener errors */ } };
   const auditLog = createAuditLimiter(opts.auditLogCooldownMs ?? 5_000, now, log);
+  const suffix = (sup: number) => (sup > 0 ? `, suppressed=${sup}` : ''); // of an audit line
   const timers: ProxyTimers = opts.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id as ReturnType<typeof setTimeout>) };
 
   let stopped = false;
@@ -323,8 +338,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let lastConnected: string | null = null;   // last upstream sdk_connected, as received
   let box: ServerWebSocket<BoxData> | null = null;
   let openBoxConnections = 0;
-  let unauthedConnections = 0;
+  let unauthedConnections = 0;               // upgraded and not yet authenticated, opened or not
+  const unauthedSockets = new Set<ServerWebSocket<BoxData>>(); // the opened ones, oldest first
   let authFailures = 0;
+  let connectionsRefused = 0;
+  let connectionsEvicted = 0;
+  let handshakeTimeouts = 0;
   const policyDenials: Record<string, number> = {};
   const inFlightMaxAgeMs = opts.inFlightMaxAgeMs ?? 120_000;
   const inFlight = new Map<string, number[]>(); // action key -> FIFO times sent
@@ -462,6 +481,18 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     upstream = ws;
     upstreamReady = false;
     let wsError: string | null = null;
+    // The gateway has no heartbeat: it sends a state message only per game tick, so it is silent
+    // while the account is out of the game. Right after sdk_connected it replays the last state
+    // message once. So staleMs applies only from the second state message on this socket (live
+    // ticks) until "Bot disconnected", and a half-open socket is still found while in the game.
+    let stateMessages = 0;
+    let staleWatch = false;
+    const armStale = () => armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+    const noteStateMessage = () => {
+      if (!upstreamReady || staleWatch || ++stateMessages < 2) return;
+      staleWatch = true;
+      armStale();
+    };
     armUpstreamTimer(ws, upstreamHandshakeTimeoutMs, `no sdk_connected from the gateway within ${upstreamHandshakeTimeoutMs} ms`);
 
     ws.onopen = () => {
@@ -474,12 +505,13 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     };
     ws.onmessage = event => {
       if (upstream !== ws) return;
-      if (upstreamReady) armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+      if (staleWatch) armStale();
       if (typeof event.data !== 'string') return;
       const text = event.data;
       if (upstreamReady && !opts.onState && opts.onRawState && text.includes('"sdk_state"')) {
         const rawState = extractRawSdkState(text);
         if (rawState !== null) {
+          noteStateMessage();
           try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
           sendToBox(text, true);
           return;
@@ -493,7 +525,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           refusals = 0;
           lastError = null;
           log(`connected to the gateway (${route()})`);
-          armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+          clearUpstreamTimer();                // the handshake timeout; staleMs waits for live state
           notifyStatus();
         } else {
           // A subsequent sdk_connected while already ready means the bot reconnected;
@@ -517,6 +549,10 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           if (isBotDisconnected) {
             clearInFlight();
             notifyIdle();
+            // No game tab feeds the gateway now: silence is normal until live state flows again.
+            staleWatch = false;
+            stateMessages = 0;
+            clearUpstreamTimer();
           } else if (hasActionId(id)) {
             if (completeAction(id)) notifyIdle();
           }
@@ -529,6 +565,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (!RELAYED_TYPES.has(msg.type as string)) return;
       if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
       if (msg.type === 'sdk_state') {
+        noteStateMessage();
         if (opts.onRawState) {
           const rawState = extractRawSdkState(text) ?? JSON.stringify(msg.state) ?? 'null';
           try { opts.onRawState(rawState, now()); } catch { /* a failing tap must not stop the relay */ }
@@ -568,6 +605,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   };
 
   const handleBoxMessage = (ws: ServerWebSocket<BoxData>, raw: string | Buffer) => {
+    if (ws.data.evicted) return;
     if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_BOX_MESSAGE_BYTES) { try { ws.close(); } catch {} return; }
     const msg = parseObject(raw);
     if (!msg) { try { ws.close(); } catch {} return; }
@@ -576,24 +614,25 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       const ok = msg.type === 'sdk_connect'
         && typeof msg.password === 'string' && tokenEquals(msg.password, currentBootToken)
         && msg.username === opts.account;
-      const refusal = !ok ? 'unauthorized' : (!upstreamReady || lastConnected === null) ? 'upstream not ready' : null;
-      if (refusal) {
-        if (refusal === 'unauthorized') {
-          authFailures++;
-          auditLog('auth:unauthorized', sup => `audit: box auth failed (reason=unauthorized${sup > 0 ? `, suppressed=${sup}` : ''})`);
-        }
-        safeBoxSend(ws, JSON.stringify({ type: 'sdk_error', error: refusal }));
+      if (!ok) {
+        authFailures++;
+        auditLog('auth:unauthorized', sup => `audit: box auth failed (reason=unauthorized${suffix(sup)})`);
+        safeBoxSend(ws, JSON.stringify({ type: 'sdk_error', error: 'unauthorized' }));
         try { ws.close(); } catch {}
         return;
       }
       clearHandshakeTimer(ws);
       ws.data.authed = true;
+      unauthedSockets.delete(ws);
       unauthedConnections = Math.max(0, unauthedConnections - 1);
       const old = box;
       box = ws;
       droppingState = false;
       if (old && old !== ws) { try { old.close(); } catch {} }
-      if (!safeBoxSend(ws, lastConnected as string)) { try { ws.close(); } catch {} }
+      // While the gateway connection is not ready, the box waits: the SDK treats any sdk_error in
+      // its handshake as final, but waits up to its connectTimeout (30 s) for sdk_connected. The
+      // first sdk_connected from the gateway reaches the box through sendToBox.
+      if (upstreamReady && lastConnected !== null && !safeBoxSend(ws, lastConnected)) { try { ws.close(); } catch {} }
       return;
     }
 
@@ -628,15 +667,36 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (ws.data.handshakeTimer !== null) { timers.clearTimeout(ws.data.handshakeTimer); ws.data.handshakeTimer = null; }
   };
 
+  // A box sends sdk_connect as soon as its socket opens, so at the unauthenticated cap a newcomer
+  // closes the oldest idle socket instead of being refused: sockets held open without a token no
+  // longer lock the box out. A peer that keeps opening sockets can still race the box between its
+  // open and its sdk_connect (docs/security.md).
+  const evictOldestUnauthed = () => {
+    const oldest = unauthedSockets.values().next().value;
+    if (oldest === undefined) return;
+    unauthedSockets.delete(oldest);
+    oldest.data.evicted = true;
+    clearHandshakeTimer(oldest);
+    unauthedConnections = Math.max(0, unauthedConnections - 1);
+    connectionsEvicted++;
+    auditLog('conn:evicted', sup => `audit: idle unauthenticated box connection evicted (reason=unauthed_cap${suffix(sup)})`);
+    try { oldest.close(); } catch { /* already closed */ }
+  };
+
   const server = Bun.serve<BoxData>({
     hostname: '127.0.0.1',
     port: opts.listenPort,
     fetch(req, srv) {
       if (req.headers.get('origin') !== null) return new Response('forbidden', { status: 403 });
-      if (openBoxConnections >= MAX_BOX_CONNECTIONS || unauthedConnections >= MAX_UNAUTHED_CONNECTIONS) {
+      const unauthedFull = unauthedConnections >= MAX_UNAUTHED_CONNECTIONS;
+      if (openBoxConnections >= MAX_BOX_CONNECTIONS || (unauthedFull && unauthedSockets.size === 0)) {
+        connectionsRefused++;
+        auditLog('conn:refused', sup => `audit: box connection refused (reason=too_many_connections${suffix(sup)})`);
         return new Response('too many connections', { status: 429 });
       }
-      if (srv.upgrade(req, { data: { authed: false, handshakeTimer: null } })) {
+      if (srv.upgrade(req, { data: { authed: false, handshakeTimer: null, evicted: false } })) {
+        // Evicts only after a real upgrade, so a plain HTTP request cannot close an idle socket.
+        if (unauthedFull) evictOldestUnauthed();
         openBoxConnections++;
         unauthedConnections++;
         return undefined;
@@ -650,13 +710,21 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       backpressureLimit: 2 * BOX_BUFFER_LIMIT_BYTES,
       closeOnBackpressureLimit: true,
       open(ws) {
-        ws.data.handshakeTimer = timers.setTimeout(() => { ws.data.handshakeTimer = null; if (!ws.data.authed) { try { ws.close(); } catch {} } }, handshakeTimeoutMs);
+        unauthedSockets.add(ws);
+        ws.data.handshakeTimer = timers.setTimeout(() => {
+          ws.data.handshakeTimer = null;
+          if (ws.data.authed || ws.data.evicted) return;
+          handshakeTimeouts++;
+          auditLog('conn:handshake_timeout', sup => `audit: box connection closed (reason=no_sdk_connect${suffix(sup)})`);
+          try { ws.close(); } catch {}
+        }, handshakeTimeoutMs);
       },
       message: handleBoxMessage,
       close(ws) {
         clearHandshakeTimer(ws);
         openBoxConnections = Math.max(0, openBoxConnections - 1);
-        if (!ws.data.authed) unauthedConnections = Math.max(0, unauthedConnections - 1);
+        unauthedSockets.delete(ws);
+        if (!ws.data.authed && !ws.data.evicted) unauthedConnections = Math.max(0, unauthedConnections - 1);
         // The job flag stays: the SDK in the box reconnects by itself during a job. The job runner
         // turns the flag off when the job ends.
         if (box === ws) { box = null; droppingState = false; }
@@ -704,7 +772,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       });
     },
     status: () => ({ connected: upstreamReady && upstream?.readyState === WebSocket.OPEN, lastError, reconnects: Math.max(0, attempts - 1), gateway: route() }),
-    auditStats: () => ({ authFailures, policyDenials: { ...policyDenials } }),
+    auditStats: () => ({ authFailures, policyDenials: { ...policyDenials }, connectionsRefused, connectionsEvicted, handshakeTimeouts }),
     reconnect() {
       if (stopped) return;
       if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }
