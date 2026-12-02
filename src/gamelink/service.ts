@@ -181,7 +181,9 @@ export function checkAuth(header: string | null, tokenDigest: Buffer): boolean {
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const png = (bytes: Uint8Array) => new Response(bytes as unknown as BodyInit, { headers: { 'content-type': 'image/png' } });
 
-export function statusBody(g: GuildLink, stateSeq = g.stateSeq?.() ?? 0): StatusBody {
+// stateSeq comes only from the link: openLocalGameLink counts each state message of the state tap.
+// The client fetches /state again only when it changes, so a served link must count its states.
+export function statusBody(g: GuildLink): StatusBody {
   const tab = g.tabStatus();
   return {
     account: g.account,
@@ -196,7 +198,7 @@ export function statusBody(g: GuildLink, stateSeq = g.stateSeq?.() ?? 0): Status
     framesActive: g.framesActive(),
     frameAt: g.latestFrame()?.at ?? null,
     stateAt: g.rawState?.()?.at ?? g.state()?.at ?? null,
-    stateSeq,
+    stateSeq: g.stateSeq?.() ?? 0,
   };
 }
 
@@ -246,7 +248,6 @@ interface RouteContext {
   link: GameLink;
   log: (line: string) => void;
   stateJsonCache: Map<string, { ref: unknown; json: string }>;
-  stateSeqs: Map<string, { seq: number; lastKey: string | null }>;
   counters: Map<string, GuildCounters>;
   health: HealthDeps;
   startedAtMs: number;
@@ -423,28 +424,6 @@ function healthBody(ctx: RouteContext) {
   };
 }
 
-function resolveStateSeq(ctx: RouteContext, g: GuildLink): number {
-  if (typeof g.stateSeq === 'function') return g.stateSeq();
-  let entry = ctx.stateSeqs.get(g.name);
-  if (!entry) {
-    entry = { seq: 0, lastKey: null };
-    ctx.stateSeqs.set(g.name, entry);
-  }
-  const raw = g.rawState?.();
-  let key: string | null;
-  if (raw !== undefined) {
-    key = raw ? `${raw.at}:${raw.json}` : null;
-  } else {
-    const s = g.state();
-    key = s ? `${s.at}:${JSON.stringify(s.state)}` : null;
-  }
-  if (key !== entry.lastKey) {
-    entry.lastKey = key;
-    if (key !== null || entry.seq > 0) entry.seq++;
-  }
-  return entry.seq;
-}
-
 async function route(ctx: RouteContext, req: Request): Promise<Response> {
   const url = new URL(req.url);
   if (req.method === 'GET' && url.pathname === '/health') {
@@ -461,7 +440,7 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
   const what = `${req.method} ${m[2]}`;
   switch (what) {
     case 'GET status':
-      return json(statusBody(g, resolveStateSeq(ctx, g)));
+      return json(statusBody(g));
     case 'GET state': {
       const raw = g.rawState?.();
       if (raw) {
@@ -566,7 +545,6 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     link: opts.link,
     log,
     stateJsonCache: new Map(),
-    stateSeqs: new Map(),
     counters: new Map(),
     health,
     startedAtMs,

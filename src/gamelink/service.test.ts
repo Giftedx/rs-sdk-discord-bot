@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as netConnect } from 'node:net';
+import type { Browser } from 'puppeteer';
 import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/schema';
 import { loadGameConfig } from '../shared/game-config';
 import { connectGameLink } from './client';
-import { readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
+import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
 import { LockError, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle } from './service';
 
 const TOKEN = 'a'.repeat(40);
@@ -18,6 +19,7 @@ function fakeGuild() {
   let framesOn = false;
   let bootToken = 'boot-token-xyz';
   let stateAt = Date.now() - 1_000;
+  let stateSeq = 1;
   let hp = 7;
   const g: GuildLink = {
     name: 'main', account: 'abc', serverHost: 'game.example.org', proxyPort: 7790,
@@ -28,6 +30,7 @@ function fakeGuild() {
     waitIdle: async ms => { calls.push(`idle:${ms}`); return ms > 0; },
     proxyStatus: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
     state: () => ({ state: { player: { hp } }, at: stateAt }),
+    stateSeq: () => stateSeq,
     latestFrame: () => ({ at: 1234, png: PNG }),
     frame: async () => PNG,
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
@@ -47,7 +50,7 @@ function fakeGuild() {
     g,
     calls,
     setBootToken(next: string) { bootToken = next; },
-    setState(nextHp: number, at: number) { hp = nextHp; stateAt = at; },
+    setState(nextHp: number, at: number) { hp = nextHp; stateAt = at; stateSeq++; },
   };
 }
 
@@ -642,6 +645,81 @@ describe('gamelink socket', () => {
     ]);
     expect(first.done).toBe(true);
     expect(sseClients.size).toBe(0);
+  });
+});
+
+describe('split-mode state tap over the socket', () => {
+  test('the bot side sees every state message of the state tap, also two with the same timestamp', async () => {
+    let emitRawState!: (json: string, at: number) => void;
+    const local = await openLocalGameLink({
+      guilds: [{
+        name: 'main',
+        game: {
+          serverHost: '127.0.0.1',
+          botPageUrl: 'http://127.0.0.1:7780/bot',
+          gatewayUrl: 'ws://127.0.0.1:7780/gateway',
+          proxyPort: 7790,
+          fps: 15,
+          account: { name: 'abc', password: 'x' },
+          chromePath: null,
+        },
+      }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 60_000,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => ({
+          browser: { connected: true } as unknown as Browser,
+          profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+          close: async () => {},
+          onGone: () => {},
+        }),
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => PNG,
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async o => {
+          emitRawState = o.onRawState!;
+          return {
+            port: 7790,
+            setJobActive: () => {},
+            upstreamConnected: () => true,
+            status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+            reconnect: () => {},
+            actionsInFlight: () => 0,
+            waitIdle: async () => true,
+            stop: async () => {},
+          };
+        },
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'gl-stateseq-'));
+    const sock = join(dir, 'gl.sock');
+    const svc = serveGameLink({ link: local, socketPath: sock, token: TOKEN });
+    const client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], pollMs: 20 });
+    const tick = () => (client.guilds.get('main')!.state()?.state as { tick?: number } | undefined)?.tick ?? null;
+    try {
+      emitRawState('{"tick":1}', 5_000);
+      for (let i = 0; i < 100 && tick() !== 1; i++) await Bun.sleep(10);
+      expect(tick()).toBe(1);
+      // A second state message in the same millisecond: only the state sequence number tells it apart.
+      emitRawState('{"tick":2}', 5_000);
+      for (let i = 0; i < 100 && tick() !== 2; i++) await Bun.sleep(10);
+      expect(tick()).toBe(2);
+    } finally {
+      await client.close();
+      await svc.stop();
+      await local.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

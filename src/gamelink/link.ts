@@ -56,7 +56,9 @@ export interface GuildLink {
   // Monotonic sequence number incremented on each state update.
   stateSeq?(): number;
   latestFrame(): StoredFrame | null;
-  // Buffered recent frame PNGs (oldest first), if available from the local frame store.
+  // Deprecated: no link implements it. Gallery strips come from the bot's own list of frames read
+  // through latestFrame(), which the bot clears at instruction ends and when idle, so one-process
+  // and split mode post the same strips. Kept optional only until src/bot/guild.ts stops calling it.
   bufferedFrames?(): Uint8Array[];
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
   frame(): Promise<Uint8Array | null>;
@@ -73,6 +75,8 @@ export interface GuildLink {
   // Null when there is no card tab.
   // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
   drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
+  // True when the tab left the game: it then stays out, with no relogin, until a relog (SIGHUP).
+  // False when the logout did not finish: the tab stays supervised as before the call.
   logout(): Promise<boolean>;
   // In-process: log out and stop the parts. Socket client: stop polling; gamelink keeps the session.
   close(): Promise<void>;
@@ -443,7 +447,6 @@ async function startLocalGuild(
       return lastParsedState === null ? null : { state: lastParsedState, at: lastStateAt };
     },
     latestFrame: () => store.latest(),
-    bufferedFrames: () => store.all().map(f => f.png),
     frame,
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;
@@ -482,7 +485,11 @@ async function startLocalGuild(
       store.stop();
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
-      if (out && epoch === myEpoch && !closing) postLogoutStatus = 'out_of_game';
+      if (epoch === myEpoch && !closing) {
+        if (out) postLogoutStatus = 'out_of_game';
+        // The account may still be in the game: supervision (status, idle guard, relogin) goes on.
+        else if (postLogoutStatus === null) supervisor.start();
+      }
       emitEvent('status');
       return out;
     },

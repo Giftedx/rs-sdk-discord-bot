@@ -36,7 +36,6 @@ export interface FrameStoreOptions {
 export interface FrameStore {
   start(): void;
   stop(): void;
-  clear(): void;
   readonly active: boolean;
   latest(): StoredFrame | null;
   // Oldest first.
@@ -116,9 +115,6 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       timers.clearInterval(handle);
       handle = null;
       run++;
-    },
-    clear() {
-      frames.length = 0;
     },
     get active() {
       return handle !== null;

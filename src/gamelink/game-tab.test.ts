@@ -376,6 +376,10 @@ describe('game tab', () => {
     expect(browser.process()!.spawnargs.join(' ')).not.toContain(PASSWORD);
   });
 
+  browserTest('the browser process arguments have no flag that turns the sandbox off', () => {
+    expect(browser.process()!.spawnargs.filter(a => /no-sandbox|disable-setuid-sandbox/.test(a))).toEqual([]);
+  });
+
   describe('timeouts and logout probe (mocked page)', () => {
     function mockBrowser(pageOverrides: Record<string, unknown>) {
       let closed = false;
@@ -414,6 +418,35 @@ describe('game tab', () => {
       expect((err as Error).message).not.toContain('super-secret-password');
     });
 
+    test('navigation and login errors name the bot page without its userinfo, query or fragment', async () => {
+      const botPageUrl = 'https://basic-user:basic-pass@game.example.org/bot?key=query-token#frag';
+      const safe = 'https://game.example.org/bot';
+
+      const refused = mockBrowser({
+        goto: async (u: string) => {
+          if (u !== 'about:blank') throw new Error(`net::ERR_CONNECTION_REFUSED at ${u}`);
+        },
+      });
+      const openErr = await rejection(openGameTab({ browser: refused.browser, botPageUrl, account: 'abc', password: 'pw', fps: 15 }));
+      expect(openErr).toBeInstanceOf(TabNotReadyError);
+      expect((openErr as Error).message).toBe(`navigation to ${safe} failed: net::ERR_CONNECTION_REFUSED`);
+
+      const timedOut = mockBrowser({
+        url: () => `${safe}?bot=abc`,
+        reload: async () => { throw new Error('net::ERR_TIMED_OUT'); },
+      });
+      const t1 = await openGameTab({ browser: timedOut.browser, botPageUrl, account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      const reloadErr = await rejection(t1.reload({ ignoreCache: true }));
+      expect(reloadErr).toBeInstanceOf(TabNotReadyError);
+      expect((reloadErr as Error).message).toBe(`reload of ${safe} failed: net::ERR_TIMED_OUT`);
+
+      const noClient = mockBrowser({ url: () => 'about:blank', waitForFunction: async () => { throw new Error('no client'); } });
+      const t2 = await openGameTab({ browser: noClient.browser, botPageUrl, account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      const loginErr = await rejection(t2.reload());
+      expect(loginErr).toBeInstanceOf(TabNotReadyError);
+      expect((loginErr as Error).message).toBe(`client autoLogin on ${safe} failed`);
+    });
+
     test('logout() returns true immediately if page.isClosed() is true', async () => {
       let evalCalled = false;
       const { browser: b } = mockBrowser({
@@ -433,6 +466,21 @@ describe('game tab', () => {
       const t = await openGameTab({ browser: b, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
       expect(await t.logout(120)).toBe(false);
       expect(calls).toBeGreaterThanOrEqual(2);
+    });
+
+    test('logout() gives up at once, unconfirmed, when the browser connection is gone', async () => {
+      let calls = 0;
+      const { page } = mockBrowser({
+        evaluate: async () => { calls++; throw new Error('Protocol error (Runtime.callFunctionOn): Session closed.'); },
+      });
+      const b = { connected: true, newPage: async () => page };
+      const t = await openGameTab({ browser: b as unknown as Browser, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      // A browser crash or OOM kill: the connection drops, but puppeteer pages still report isClosed() false.
+      b.connected = false;
+      const t0 = Date.now();
+      expect(await t.logout(10_000)).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(300);
+      expect(calls).toBeLessThanOrEqual(1);
     });
 
     test('logout() retries after unknown probe and returns true once out_of_game is confirmed', async () => {

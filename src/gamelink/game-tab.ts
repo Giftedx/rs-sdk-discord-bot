@@ -100,6 +100,22 @@ export function browserLaunchEnv(base: Record<string, string | undefined> = proc
 }
 
 export class ChromePathError extends Error {}
+export class SandboxOffError extends Error {}
+
+// Puppeteer reads this variable from the environment of this process, not from the browser
+// environment above, and adds the flag that turns the Chromium sandbox off when it is 'true'.
+// Gamelink refuses to launch while it holds any value (ADR-0003). launchBrowser builds the options
+// and calls puppeteer.launch in one step, so the check sees the environment that puppeteer reads.
+export const PUPPETEER_NO_SANDBOX_ENV = 'PUPPETEER_DANGEROUS_NO_SANDBOX';
+
+function refuseSandboxOff(envs: readonly Record<string, string | undefined>[]): void {
+  for (const env of envs) {
+    const value = env[PUPPETEER_NO_SANDBOX_ENV];
+    if (value !== undefined && value !== '') {
+      throw new SandboxOffError(`${PUPPETEER_NO_SANDBOX_ENV} is set. Unset it: Chromium runs only with its sandbox on (docs/adr/0003-chromium-sandbox-invariant.md).`);
+    }
+  }
+}
 
 export interface BrowserLaunchOpts {
   userDataDir?: string;
@@ -115,10 +131,12 @@ export interface BrowserLaunchDeps {
 
 // The puppeteer launch options. A Chrome path that is set but has no file is an error:
 // on the server, a fallback to the default copy would start a Chrome that the AppArmor profile does not cover.
+// The sandbox check reads both deps.env and process.env, since puppeteer reads process.env itself.
 export function browserLaunchOptions(
   opts: BrowserLaunchOpts = {},
   deps: BrowserLaunchDeps = { env: process.env, fileExists: existsSync },
 ): LaunchOptions {
+  refuseSandboxOff([deps.env, process.env]);
   let executablePath: string | null;
   try {
     executablePath = parseChromePath(opts.executablePath ?? deps.env.RS_CHROME_PATH);
@@ -183,42 +201,54 @@ const AUTO_LOGIN_DEADLINE_MS = 30_000;
 const withDeadline = <T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> =>
   runtimeWithDeadline(work, ms, () => new TabNotReadyError(errorMessage));
 
-async function gotoRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS): Promise<void> {
+// The bot page as error text names it: origin and path only. RS_BOT_PAGE_URL may carry basic-auth
+// userinfo or a token in its query, and the errors of the game tab reach the log.
+export function safePageUrl(botPageUrl: string): string {
+  try {
+    const u = new URL(botPageUrl);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return 'the bot page (RS_BOT_PAGE_URL)';
+  }
+}
+
+async function gotoRedacted(page: Page, safeUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS): Promise<void> {
   try {
     await withDeadline(
       page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }),
       timeoutMs,
-      `navigation to ${botPageUrl} failed: timeout`,
+      `navigation to ${safeUrl} failed: timeout`,
     );
   } catch (err) {
     if (err instanceof TabNotReadyError) throw err;
     const code = /net::ERR_[A-Z_]+/.exec(err instanceof Error ? err.message : '')?.[0] ?? 'navigation error';
-    throw new TabNotReadyError(`navigation to ${botPageUrl} failed: ${code}`);
+    throw new TabNotReadyError(`navigation to ${safeUrl} failed: ${code}`);
   }
 }
 
-async function reloadRedacted(page: Page, botPageUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS, ignoreCache = false): Promise<void> {
+async function reloadRedacted(page: Page, safeUrl: string, url: string, timeoutMs = GOTO_DEADLINE_MS, ignoreCache = false): Promise<void> {
   const current = page.url();
   if (!ignoreCache || !current || current.startsWith('about:') || current.startsWith('chrome-error:')) {
-    await gotoRedacted(page, botPageUrl, url, timeoutMs);
+    await gotoRedacted(page, safeUrl, url, timeoutMs);
     return;
   }
   try {
     await withDeadline(
       page.reload({ ignoreCache: true, waitUntil: 'domcontentloaded', timeout: timeoutMs }),
       timeoutMs,
-      `reload of ${botPageUrl} failed: timeout`,
+      `reload of ${safeUrl} failed: timeout`,
     );
   } catch (err) {
     if (err instanceof TabNotReadyError) throw err;
     const code = /net::ERR_[A-Z_]+/.exec(err instanceof Error ? err.message : '')?.[0] ?? 'navigation error';
-    throw new TabNotReadyError(`reload of ${botPageUrl} failed: ${code}`);
+    throw new TabNotReadyError(`reload of ${safeUrl} failed: ${code}`);
   }
 }
 
 export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   let page: Page = await opts.browser.newPage();
   const url = buildBotUrl(opts.botPageUrl, opts.account, opts.fps);
+  const safeUrl = safePageUrl(opts.botPageUrl);
   const gotoTimeoutMs = opts.gotoTimeoutMs ?? GOTO_DEADLINE_MS;
   const evalDeadlineMs = opts.evalDeadlineMs ?? EVAL_DEADLINE_MS;
   let fpsApplied = false;
@@ -263,7 +293,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
           { timeout: gotoTimeoutMs },
         ),
         gotoTimeoutMs,
-        `client autoLogin on ${opts.botPageUrl} did not become ready`,
+        `client autoLogin on ${safeUrl} did not become ready`,
       );
       await withDeadline(
         page.evaluate(async (account: string, password: string) => {
@@ -275,11 +305,11 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
           }
         }, opts.account, opts.password),
         Math.max(gotoTimeoutMs, AUTO_LOGIN_DEADLINE_MS),
-        `client autoLogin on ${opts.botPageUrl} timed out`,
+        `client autoLogin on ${safeUrl} timed out`,
       );
     } catch (err) {
       if (err instanceof TabNotReadyError) throw err;
-      throw new TabNotReadyError(`client autoLogin on ${opts.botPageUrl} failed`);
+      throw new TabNotReadyError(`client autoLogin on ${safeUrl} failed`);
     }
     await applyFramerateIfInGame();
   }
@@ -288,7 +318,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     await attachPage(page);
     await page.goto('about:blank');
     if (!opts.deferLogin) {
-      await gotoRedacted(page, opts.botPageUrl, url, gotoTimeoutMs);
+      await gotoRedacted(page, safeUrl, url, gotoTimeoutMs);
       await loginPage();
     }
   } catch (err) {
@@ -365,7 +395,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         }
         if (!oldPage.isClosed()) await oldPage.close().catch(() => {});
       }
-      await reloadRedacted(page, opts.botPageUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
+      await reloadRedacted(page, safeUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
       await loginPage();
     },
 
@@ -379,21 +409,27 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         (gc.clickComponent as (id: number) => unknown).call(gc, component);
         return true;
       }, LOGOUT_TIMER, LOGOUT_COMPONENT), Math.min(2_500, leftMs()), 'logout click timed out').catch(() => false);
-      type LogoutProbe = 'in_game' | 'out_of_game' | 'unknown';
+      // 'gone': the browser connection dropped (a crash, an OOM kill). Puppeteer pages do not report
+      // isClosed() then, and no click can land, so the logout ends at once, unconfirmed.
+      type LogoutProbe = 'in_game' | 'out_of_game' | 'unknown' | 'gone';
+      const browserGone = () => opts.browser.connected === false;
       const probe = async (): Promise<LogoutProbe> => {
         if (page.isClosed()) return 'out_of_game';
+        if (browserGone()) return 'gone';
         try {
           const on = await withDeadline(page.evaluate(() =>
             (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient?.ingame === true), Math.min(2_500, leftMs()), 'logout check timed out');
           return on ? 'in_game' : 'out_of_game';
         } catch {
-          return page.isClosed() ? 'out_of_game' : 'unknown';
+          if (page.isClosed()) return 'out_of_game';
+          return browserGone() ? 'gone' : 'unknown';
         }
       };
       let lastClick = 0;
       while (Date.now() - start < deadlineMs) {
         const state = await probe();
         if (state === 'out_of_game') return true;
+        if (state === 'gone') return false;
         if (state === 'in_game' && Date.now() - lastClick >= 2_500) { await click(); lastClick = Date.now(); }
         const waitMs = Math.min(250, Math.max(1, deadlineMs - (Date.now() - start)));
         await new Promise(r => setTimeout(r, waitMs));
