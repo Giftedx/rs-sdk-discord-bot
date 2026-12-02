@@ -36,6 +36,29 @@ test('rejects the old host name and normalizes serverHost case', () => {
   expect(() => loadConfig({ ...base, RS_SERVER_HOST: 'rs-sdk-demo.fly.dev.' })).toThrow(ConfigError);
   expect(loadConfig({ ...base, RS_SERVER_HOST: 'RS-SDK.MAXBITTKER.COM.' }).serverHost).toBe('rs-sdk.maxbittker.com');
 });
+test('RS_SERVER_HOST must be a host name of letters, digits, dots and hyphens, and the error names the variable only', () => {
+  const longest = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`;
+  expect(loadConfig({ ...base, RS_SERVER_HOST: longest }).serverHost).toBe(longest);
+  expect(loadConfig({ ...base, RS_SERVER_HOST: ' Game-1.Example.org.. ' }).serverHost).toBe('game-1.example.org');
+  for (const bad of ['game_x.example.org', '[2001:db8::1]', '-bad.example.org', 'bad.example.org-', `${longest}x`, 'game.example.org:443', 'gäme.example.org']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_SERVER_HOST: bad }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(String(err)).toContain('RS_SERVER_HOST must be a host name');
+    expect(String(err)).not.toContain(bad.trim().slice(0, 8));
+  }
+});
+test('RS_SERVER_HOST trims only the ASCII white space that the firewall trims, and refuses any other character, such as a no-break space or the Kelvin sign', () => {
+  expect(loadConfig({ ...base, RS_SERVER_HOST: '\t\n\v\f\r game.example.org \t\n\v\f\r' }).serverHost).toBe('game.example.org');
+  // U+00A0 no-break space, U+FEFF byte order mark, U+3000 ideographic space, and U+212A
+  // Kelvin sign, which toLowerCase() turns into an ASCII k.
+  for (const bad of ['\u00a0game.example.org', 'game.example.org\u00a0', '\ufeffgame.example.org', 'game.example.org\u3000', 'game.example.or\u212a']) {
+    let err: unknown;
+    try { loadConfig({ ...base, RS_SERVER_HOST: bad }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ConfigError);
+    expect(err).toEqual(new ConfigError('RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens'));
+  }
+});
 test('rejects an account name that is not lower-case alphanumeric, 1 to 12', () => {
   for (const bad of ['', 'Abc', 'has space', 'thirteenchars', 'a-b'])
     expect(() => loadConfig({ ...base, RS_ACCOUNT: bad })).toThrow(ConfigError);

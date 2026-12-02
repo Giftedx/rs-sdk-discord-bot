@@ -327,3 +327,22 @@ test('refuses oversized or control-character chat text, recipient names and reas
     expect(p.check({ type: 'none', reason: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
   }
 });
+
+// Both texts go to the third-party gateway as is, like chat and reasons: a line break or another
+// control character could forge a line in a gateway log.
+test('refuses control-character or oversized searchGE queries and dialog page ids', () => {
+  const p = createActionPolicy({ actionsPerMinute: 1000 });
+  const dialog = (pageId: unknown) => ({ type: 'clickDialogOption', optionIndex: 1, guard: { pageId, componentId: 4900 } });
+  // searchGE query: at most 48 characters.
+  expect(p.check({ type: 'searchGE', query: 'rune scimitar' }, on).allow).toBe(true);
+  expect(p.check({ type: 'searchGE', query: 'q'.repeat(48) }, on).allow).toBe(true);
+  for (const bad of ['q'.repeat(49), 'logs\nforged line', 'a\rb', 'a\u0001b', 'a\u0000b', 'a\u007fb', 'a\u0085b', 'a\u2028b']) {
+    expect(p.check({ type: 'searchGE', query: bad }, on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+  // Dialog page id: 1 to 256 characters.
+  expect(p.check(dialog('sess:1'), on).allow).toBe(true);
+  expect(p.check(dialog('p'.repeat(256)), on).allow).toBe(true);
+  for (const bad of ['', 'p'.repeat(257), 'a\nb', 'a\rb', 'a\u0001b', 'a\u0000b', 'a\u007fb', 'a\r\nb\u2028c']) {
+    expect(p.check(dialog(bad), on)).toEqual({ allow: false, reason: 'malformed' });
+  }
+});

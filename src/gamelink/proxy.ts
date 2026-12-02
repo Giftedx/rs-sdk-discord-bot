@@ -43,6 +43,10 @@ export interface ProxyOptions {
   timers?: ProxyTimers;             // default: the global setTimeout and clearTimeout
   inFlightMaxAgeMs?: number;        // default 120_000: an action with no result after this long no longer counts
   auditLogCooldownMs?: number;      // default 5_000: rate-limit window per audit key
+  // Tests only. Default MAX_BOX_CONNECTIONS: with this many box connections open, a new one gets
+  // HTTP 429. Bun runs the close handler inside each close() of the proxy, so at most
+  // MAX_UNAUTHED_CONNECTIONS + 1 are open at once and only a lower cap reaches the 429 in a test.
+  maxBoxConnections?: number;
 }
 
 export interface ProxyTimers {
@@ -358,6 +362,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const pingMs = opts.pingMs ?? 30_000;
   const pongTimeoutMs = opts.pongTimeoutMs ?? 15_000;
   const maxReconnectDelayMs = opts.maxReconnectDelayMs ?? 300_000;
+  const maxBoxConnections = opts.maxBoxConnections ?? MAX_BOX_CONNECTIONS;
   const log = (line: string) => { try { opts.log?.(`gamelink proxy: ${line}`); } catch { /* a failing log must not stop the proxy */ } };
   const notifyStatus = () => { try { opts.onStatusChange?.(); } catch { /* ignore listener errors */ } };
   const auditLog = createAuditLimiter(opts.auditLogCooldownMs ?? 5_000, now, log);
@@ -784,7 +789,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     fetch(req, srv) {
       if (req.headers.get('origin') !== null) return new Response('forbidden', { status: 403 });
       const unauthedFull = unauthedConnections >= MAX_UNAUTHED_CONNECTIONS;
-      if (openBoxConnections >= MAX_BOX_CONNECTIONS || (unauthedFull && unauthedSockets.size === 0)) {
+      if (openBoxConnections >= maxBoxConnections || (unauthedFull && unauthedSockets.size === 0)) {
         connectionsRefused++;
         auditLog('conn:refused', sup => `audit: box connection refused (reason=too_many_connections${suffix(sup)})`);
         return new Response('too many connections', { status: 429 });

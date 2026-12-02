@@ -80,6 +80,8 @@ function makeDeps(over: Partial<BotMainDeps> & {
     reconnectProxy: () => {},
     close: async () => {},
     state: () => null,
+    rawState: () => null,
+    stateSeq: () => 0,
   };
   const link: LocalGameLink = { guilds: new Map([['main', guildLink]]), close: async () => {} };
 
@@ -595,7 +597,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
         startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
         waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
-        reconnectProxy: () => {}, close: async () => {}, state: () => null,
+        reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
       });
       const ctx = makeDeps({
         loadConfig: () => ({
@@ -1376,6 +1378,99 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await handle.shutdown(0);
   });
 
+  test('in split mode with two gamelink sockets, a failed health alert for the second socket is posted at the next poll however long the first /health took', async () => {
+    const t0 = 3_000_000;
+    let nowMs = t0;
+    // Both latencies stay under the 5 s /health timeout of the gamelink client.
+    let latencyMs: Record<string, number> = { '/run/gl-1.sock': 3_000, '/run/gl-2.sock': 2_500 };
+    let failSends = true;
+    const alertMessages: string[] = [];
+    const baseDeps = makeDeps().deps;
+    const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+    const gBase = cfgBase.guilds[0]!;
+    const mkLink = (name: string) => ({
+      name, account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game' as const, tabReason: () => null,
+      proxyStatus: () => ({ connected: true, gateway: 'direct' as const, lastError: null, reconnects: 0 }),
+      latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+      startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+    });
+    // No healthPollMs override: the bot polls /health at its production interval.
+    const ctx = makeDeps({
+      now: () => nowMs,
+      openDb: () => openDb(':memory:'),
+      readTokenFile: () => 'x'.repeat(32),
+      loadConfig: () => ({
+        ...cfgBase,
+        alertChannelId: '999999999999999999',
+        gamelink: { socketPath: '/run/gl-1.sock', tokenFile: '/etc/gl/token' },
+        guilds: [
+          { ...gBase, name: 'g1', channelId: '111111111111111111', gamelinkSocket: '/run/gl-1.sock', dataDir: join(cfgBase.dataDir, 'g1') },
+          { ...gBase, name: 'g2', channelId: '222222222222222222', gamelinkSocket: '/run/gl-2.sock', dataDir: join(cfgBase.dataDir, 'g2') },
+        ],
+      }),
+      connectGameLink: async opts => {
+        const name = opts.socketPath === '/run/gl-1.sock' ? 'g1' : 'g2';
+        return {
+          guilds: new Map([[name, mkLink(name)]]),
+          health: async () => {
+            nowMs += latencyMs[opts.socketPath]!;
+            return {
+              authFailures: 0,
+              browser: { connected: name === 'g1', pid: 100, processCount: 1, pssMb: 512 },
+              shm: null,
+              guilds: { [name]: { cardErrors: 0, proxyAuthFailures: 0 } },
+            } as GamelinkHealthSnapshot;
+          },
+          close: async () => {},
+        };
+      },
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999'
+            ? { send: async (p: { content: string }) => { if (failSends) throw new Error('Discord 503'); alertMessages.push(p.content); } }
+            : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+
+    // Poll 1 at t0: the browser behind the second socket is down, its alert is raised 5.5 s into the
+    // poll (after both /health calls), and Discord refuses it.
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(0);
+    expect(ctx.logs.filter(l => l.includes('alert not posted to Discord (browser:/run/gl-2.sock)'))).toHaveLength(1);
+
+    // Poll 2 starts 2 ms late, and both sockets now answer /health in 10 ms. Discord is back, the
+    // browser is still down, so the alert goes out at this poll.
+    failSends = false;
+    latencyMs = { '/run/gl-1.sock': 10, '/run/gl-2.sock': 10 };
+    nowMs = t0 + 60_002;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages.filter(m => m.includes('Browser disconnected on /run/gl-2.sock'))).toHaveLength(1);
+
+    // Poll 3: the delivered alert keeps its cooldown.
+    nowMs = t0 + 120_004;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(alertMessages).toHaveLength(1);
+    await handle.shutdown(0);
+  });
+
   test('an alert still on its way when its condition clears starts no cooldown, so the next occurrence alerts at once', async () => {
     let nowMs = 6_000_000;
     let tab: 'in_game' | 'login_refused' = 'login_refused';
@@ -1928,7 +2023,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
       startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
       waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
-      reconnectProxy: () => {}, close: async () => {}, state: () => null,
+      reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
     });
 
     const ctx = makeDeps({

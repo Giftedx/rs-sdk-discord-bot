@@ -37,6 +37,14 @@ const PASSWORD_MAX = 20;
 // The bootstrap makes 20 characters from A-Za-z0-9 (scripts/server-bootstrap.sh).
 const PASSWORD_PATTERN = /^[A-Za-z0-9]{1,20}$/;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+// The host rule of game_host in scripts/server-firewall.sh, applied to the normalised name, so
+// every game host that the bot and gamelink accept gets game egress rules. Like game_host, it
+// refuses an underscore and an IPv6 literal such as [2001:db8::1]. It is ASCII only and runs
+// before toLowerCase(), which would turn the Kelvin sign (U+212A) into an ASCII k.
+const HOST_PATTERN = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+// The white space that normalize_host trims: bash [[:space:]] in the C locale. String.trim() also
+// strips a no-break space, which bash keeps in every locale, so game_host would refuse the name.
+const HOST_SPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
 
 export function absPath(name: string, raw: string): string {
   if (!isAbsolute(raw)) throw new ConfigError(`${name} must be an absolute path`);
@@ -162,8 +170,11 @@ export function parseChromePath(raw: string | undefined): string | null {
 // because RS_PASSWORD is a secret. With requirePassword false (the bot in split mode, where
 // gamelink holds the password), an empty RS_PASSWORD gives an empty password.
 export function loadConfig(env: Record<string, string | undefined>, opts: { requirePassword?: boolean } = {}): Config {
-  const rawHost = (env.RS_SERVER_HOST || DEMO_HOST).trim().toLowerCase().replace(/\.+$/, '');
-  const serverHost = rawHost || DEMO_HOST;
+  const rawHost = (env.RS_SERVER_HOST || DEMO_HOST).replace(HOST_SPACE, '').replace(/\.+$/, '') || DEMO_HOST;
+  if (!HOST_PATTERN.test(rawHost)) {
+    throw new ConfigError('RS_SERVER_HOST must be a host name: letters, digits, dots and hyphens');
+  }
+  const serverHost = rawHost.toLowerCase();
   if (REJECTED_HOSTS.has(serverHost)) {
     throw new ConfigError('RS_SERVER_HOST names a retired host; use rs-sdk.maxbittker.com');
   }

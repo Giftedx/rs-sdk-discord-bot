@@ -1619,11 +1619,11 @@ describe('preserved thinking: the history-editing check', () => {
     return { callModel, requests };
   }
 
-  const run = (script: Step[], over: Partial<AgentDeps> = {}) => {
+  const run = (script: Step[], over: Partial<AgentDeps> = {}, instruction = 'look around and grind') => {
     const api = bindingApi(script);
     const logs: string[] = [];
     const { d } = deps([], { maxTurns: 25, maxInstructionUsd: 100, sleep: async () => {}, log: l => logs.push(l), callModel: api.callModel, ...over });
-    return runInstruction(d, 'look around and grind', 'alice', new AbortController().signal).then(r => ({ r, logs, requests: api.requests }));
+    return runInstruction(d, instruction, 'alice', new AbortController().signal).then(r => ({ r, logs, requests: api.requests }));
   };
 
   test('a third look keeps replayed thinking valid', async () => {
@@ -1695,6 +1695,43 @@ describe('preserved thinking: the history-editing check', () => {
     expect(r.stopReason).toBe('finished');
     expect(requests.length).toBe(4);
   });
+
+  test('overflow compaction that only trims a long first message keeps replayed thinking valid', async () => {
+    // Short tool results leave the tool-result pruning nothing to edit, so the only edit is the
+    // last overflow step: the instruction message above 2000 characters is cut to head and tail.
+    const { r, logs, requests } = await run([
+      ['game_state', {}],
+      ['game_state', {}],
+      Object.assign(new Error('prompt is too long: 210000 tokens > 200000 maximum'), { status: 400 }),
+    ], {}, 'z'.repeat(6_000));
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(requests.length).toBe(4);
+    const overflowed = requests[2]!;
+    const retry = requests[3]!;
+    expect(String(overflowed.messages[0]!.content)).toContain('z'.repeat(6_000));
+    expect(String(retry.messages[0]!.content)).toContain('characters trimmed from earlier turn');
+    // The game_state results reach the retry unchanged; only the first message was edited.
+    const toolResults = (req: { messages: Msg[] }) =>
+      req.messages.filter(m => m.role === 'user' && Array.isArray(m.content)).map(m => canon(m.content));
+    expect(toolResults(retry)).toEqual(toolResults(overflowed));
+  });
+
+  test('overflow compaction drops every look frame from the retry request and keeps replayed thinking valid', async () => {
+    let px = 0;
+    const { r, logs, requests } = await run([
+      ['look', {}],
+      ['look', {}],
+      Object.assign(new Error('prompt is too long: 210000 tokens > 200000 maximum'), { status: 400 }),
+    ], { frame: async () => new Uint8Array([++px]) });
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(requests.length).toBe(4);
+    const frames = (req: { messages: Msg[] }) => (JSON.stringify(req.messages).match(/"type":"image"/g) ?? []).length;
+    // Two looks stay within the cap of 2 frames; the overflow retry carries none of them.
+    expect(requests.map(frames)).toEqual([0, 1, 2, 0]);
+    expect((JSON.stringify(requests[3]!.messages).match(/\(older screenshot omitted\)/g) ?? []).length).toBe(2);
+  });
 });
 
 describe('spend of a server-side fallback turn', () => {
@@ -1755,6 +1792,36 @@ describe('spend of a server-side fallback turn', () => {
     const r = await runInstruction(dSticky, 'x', 'alice', new AbortController().signal);
     expect(sticky.rows).toEqual([{ model: 'claude-sonnet-5', input: 40_000, output: 1_000 }]);
     expect(r.usd).toBeCloseTo(0.09, 6);
+  });
+
+  test('a message attempt that names a model other than the requested one counts at the model it names', async () => {
+    // Two hops: Opus 5.5 declines, the message attempt on Opus 5 declines too, and Opus 4.8 serves the turn.
+    const { rows, spend } = recorder();
+    const { d } = deps([{
+      id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-4-8', stop_reason: 'tool_use',
+      usage: {
+        input_tokens: 20_000, output_tokens: 500,
+        iterations: [
+          { type: 'message', model: 'claude-opus-5-5', input_tokens: 20_000, output_tokens: 1_000 },
+          { type: 'message', model: 'claude-opus-5', input_tokens: 20_000, output_tokens: 1_000 },
+          { type: 'fallback_message', model: 'claude-opus-4-8', input_tokens: 20_000, output_tokens: 500 },
+        ],
+      },
+      content: [
+        { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' } },
+        { type: 'fallback', from: { model: 'claude-opus-5' }, to: { model: 'claude-opus-4-8' } },
+        { type: 'tool_use', id: 'f1', name: 'finish', input: { summary: 'done' } },
+      ],
+    } as never], { model: 'claude-opus-5-5', spend });
+    const r = await runInstruction(d, 'x', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('finished');
+    expect(rows).toEqual([
+      { model: 'claude-opus-5-5', input: 20_000, output: 1_000 },
+      { model: 'claude-opus-5', input: 20_000, output: 1_000 },
+      { model: 'claude-opus-4-8', input: 20_000, output: 500 },
+    ]);
+    // Per MTok: Opus 5.5 at $4/$20 (0.08 + 0.02), Opus 5 at $5/$25 (0.1 + 0.025), Opus 4.8 at $5/$25 (0.1 + 0.0125).
+    expect(r.usd).toBeCloseTo(0.3375, 6);
   });
 });
 

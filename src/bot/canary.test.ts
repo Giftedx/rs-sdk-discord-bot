@@ -564,6 +564,7 @@ describe('E5 local-stack multi-feature canary', () => {
         waitIdle: async () => true,
         proxyStatus: () => ({ connected: proxyConn, lastError: proxyConn ? null : 'socket closed', reconnects: 0, gateway: 'direct' as const }),
         state: () => null,
+        rawState: () => null,
         stateSeq: () => 0,
         latestFrame: () => null,
         frame: async () => null,

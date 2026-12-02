@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import type { ServerWebSocket } from 'bun';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { connect as netConnect, createServer as netCreateServer, type AddressInfo, type Socket } from 'node:net';
 import { startFakeGateway, type FakeGateway } from '../testing/fake-gateway';
 import { createActionPolicy } from './policy';
@@ -38,6 +39,7 @@ interface SetupOptions {
   log?: (line: string) => void;
   onStatusChange?: () => void;
   timers?: ProxyTimers;
+  maxBoxConnections?: number;
   // Called with the fake gateway URL: the relay and the direct URL of the proxy.
   urls?: (gwUrl: string) => { upstreamUrl: string; directUpstreamUrl: string | null };
 }
@@ -52,6 +54,7 @@ async function setup(o: SetupOptions = {}): Promise<{ gw: FakeGateway; proxy: Pr
     upstreamHandshakeTimeoutMs: o.upstreamHandshakeTimeoutMs, staleMs: o.staleMs,
     maxReconnectDelayMs: o.maxReconnectDelayMs, directReprobeMs: o.directReprobeMs,
     directReprobeReconnects: o.directReprobeReconnects, now: o.now, log: o.log, onStatusChange: o.onStatusChange, timers: o.timers,
+    maxBoxConnections: o.maxBoxConnections,
   });
   cleanups.push(() => proxy.stop());
   if (o.rejectPassword || o.silent) await waitFor(() => gw.connectCount >= 1);
@@ -689,6 +692,37 @@ test('an idle Account whose gateway answers each ping keeps its gateway connecti
   expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 0 });
 });
 
+// The Gateway replays a state message after sdk_connected only when it holds one (gateway.ts): after a
+// Gateway restart, before the game tab first connects, or under network pressure, no state message
+// comes at all. sdk_connected must end the handshake timeout and start the pings by itself.
+test('a ready gateway that sends no state message at all keeps its connection', async () => {
+  const clock = fakeClock();
+  const relay = await startTcpRelay();
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, urls: relay.urls });
+  expect(clock.dues()).toEqual([30_000]);                 // the default pingMs: the first ping is armed
+  for (let i = 0; i < 6; i++) {                            // three minutes, three times the default staleMs
+    clock.advance(30_000);                                 // a ping goes out; its pong deadline is armed
+    await waitFor(() => clock.dues().includes(clock.now() + 30_000) || !proxy.upstreamConnected());
+    expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 0 });
+  }
+  expect(gw.connectCount).toBe(1);
+});
+
+test('a ready gateway that sends no state message at all and goes half-open is closed after a missed pong and reconnected', async () => {
+  const clock = fakeClock();
+  const relay = await startTcpRelay();
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, reconnectDelayMs: () => 20, urls: relay.urls });
+  relay.blackhole();
+  clock.advance(30_000);                                   // the default pingMs: a ping goes out and is lost
+  expect(proxy.status()).toMatchObject({ connected: true, lastError: null });
+  clock.advance(15_000);                                   // the default pongTimeoutMs
+  expect(proxy.status()).toMatchObject({ connected: false, lastError: 'no pong from the gateway within 15000 ms' });
+  clock.advance(20);
+  await waitFor(() => proxy.upstreamConnected());
+  expect(gw.connectCount).toBe(2);
+  expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 1 });
+});
+
 // link.ts passes only onRawState, so live state takes the raw fast path, which must count state
 // messages for staleMs exactly like the parse path above.
 test('on the raw state fast path, a ready gateway that replays the last state message and then stays silent keeps its connection', async () => {
@@ -1150,6 +1184,99 @@ test('caps unauthenticated box sockets at MAX_UNAUTHED_CONNECTIONS by evicting t
   await unauthed[2]!.closed;
   await Bun.sleep(30);
   expect([unauthed[3], late, over, next].every(b => !b!.isClosed())).toBe(true);
+});
+
+// The status line of the answer to a WebSocket upgrade request.
+async function upgradeStatusLine(port: number): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const sock = netConnect(port, '127.0.0.1', () => {
+      sock.write([
+        'GET / HTTP/1.1', `Host: 127.0.0.1:${port}`, 'Upgrade: websocket', 'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13', '', '',
+      ].join('\r\n'));
+    });
+    let buf = '';
+    sock.on('data', d => {
+      buf += d.toString();
+      const end = buf.indexOf('\r\n');
+      if (end !== -1) { sock.destroy(); resolve(buf.slice(0, end)); }
+    });
+    sock.on('error', reject);
+  });
+}
+
+async function openedBox(port: number): Promise<Box> {
+  const b = openBox(port);
+  await new Promise<void>((res, rej) => { b.ws.onopen = () => res(); b.ws.onerror = () => rej(new Error('open err')); });
+  return b;
+}
+
+// Each box socket that the proxy itself closes is gone at once, so at most MAX_UNAUTHED_CONNECTIONS
+// idle sockets and the box are ever open: only a lower cap reaches the total connection cap.
+test('a box connection above the total connection cap gets HTTP 429, and the refusal is counted and audited', async () => {
+  const logs: string[] = [];
+  const { proxy } = await setup({ maxBoxConnections: 2, handshakeTimeoutMs: 5_000, log: l => logs.push(l) });
+  const box = await connectBox(proxy.port);
+  expect(box.msgs[0].type).toBe('sdk_connected');
+  const idle = await openedBox(proxy.port);
+  expect(await upgradeStatusLine(proxy.port)).toBe('HTTP/1.1 429 Too Many Requests');
+  expect(await upgradeStatusLine(proxy.port)).toBe('HTTP/1.1 429 Too Many Requests');
+  await Bun.sleep(30);
+  // The refusal closes no open connection: the box keeps its connection.
+  expect([box, idle].every(b => !b.isClosed())).toBe(true);
+  expect(proxy.auditStats?.()).toMatchObject({ connectionsRefused: 2, connectionsEvicted: 0, authFailures: 0 });
+  // Rate-limited: two refusals within the cooldown give one audit line.
+  expect(logs.filter(l => l.includes('audit: box connection refused (reason=too_many_connections)'))).toHaveLength(1);
+  // A closed connection frees its slot.
+  idle.ws.close();
+  await idle.closed;
+  await Bun.sleep(30);
+  const next = await openedBox(proxy.port);
+  await Bun.sleep(30);
+  expect(next.isClosed()).toBe(false);
+  expect(proxy.auditStats?.().connectionsRefused).toBe(2);
+});
+
+// Bun hands the proxy no frame of a box socket after the proxy closed it, so a frame from an evicted
+// socket can reach the message handler only through a direct call. The proxy must ignore it: an
+// evicted socket already gave up its unauthenticated slot.
+test('a late sdk_connect from an evicted box socket is ignored, so the unauthenticated cap still holds', async () => {
+  type Handler = (ws: ServerWebSocket<unknown>, message: string | Buffer) => void;
+  interface CapturedOptions { websocket?: { open?: (ws: ServerWebSocket<unknown>) => void; message: Handler } }
+  const gw = await startFakeGateway();
+  cleanups.push(() => gw.stop());
+  const serverSockets: ServerWebSocket<unknown>[] = [];
+  let message: Handler | null = null;
+  const serve = Bun.serve;
+  const spy = spyOn(Bun, 'serve').mockImplementation(((o: CapturedOptions) => {
+    const handlers = o.websocket!;
+    const open = handlers.open!;
+    handlers.open = ws => { serverSockets.push(ws); open(ws); };
+    message = handlers.message;
+    return serve(o as Parameters<typeof Bun.serve>[0]);
+  }) as unknown as typeof Bun.serve);
+  let proxy: ProxyHandle;
+  try {
+    proxy = await startProxy({ upstreamUrl: gw.url, directUpstreamUrl: null, account: 'abc123', password: 'real-pw', bootToken: 'tok', listenPort: 0, policy: createActionPolicy(), handshakeTimeoutMs: 5_000 });
+  } finally {
+    spy.mockRestore();
+  }
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => proxy.upstreamConnected());
+  const idle: Box[] = [];
+  for (let i = 0; i < MAX_UNAUTHED_CONNECTIONS; i++) idle.push(await openedBox(proxy.port));
+  const newer = await openedBox(proxy.port);     // above the cap: the oldest idle socket is evicted
+  await idle[0]!.closed;
+  expect(proxy.auditStats?.()).toMatchObject({ connectionsEvicted: 1, authFailures: 0 });
+  // The evicted socket's sdk_connect comes late, with the boot token.
+  message!(serverSockets[0]!, JSON.stringify({ type: 'sdk_connect', username: 'abc123', password: 'tok', clientId: 'box', mode: 'control' }));
+  expect(proxy.auditStats?.()).toMatchObject({ connectionsEvicted: 1, authFailures: 0 });
+  // The cap still holds: one more idle socket evicts the next oldest one.
+  const next = await openedBox(proxy.port);
+  expect(proxy.auditStats?.()).toMatchObject({ connectionsEvicted: 2, connectionsRefused: 0, authFailures: 0 });
+  await idle[1]!.closed;
+  await Bun.sleep(30);
+  expect([idle[2], idle[3], newer, next].every(b => !b!.isClosed())).toBe(true);
 });
 
 test('counts and audits a box socket closed for no sdk_connect within the handshake timeout', async () => {

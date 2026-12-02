@@ -17,7 +17,7 @@ import {
   acquireLock as acquireSharedLock, defaultLockDeps as defaultSharedLockDeps, LockError, type DefaultLockRuntime, type LockDeps,
 } from '../shared/pid-lock';
 import { errText } from '../shared/runtime';
-import { WAIT_IDLE_CAP_MS, type GameLink, type GameLinkEvent, type GuildLink } from './link';
+import { WAIT_IDLE_CAP_MS, type GameLinkEvent, type GuildLink, type ServedGameLink, type ServedGuildLink } from './link';
 import { createAuditLimiter, sha256Digest, tokenDigestEquals } from './proxy';
 
 export interface HealthDeps {
@@ -30,7 +30,7 @@ export interface HealthDeps {
 }
 
 export interface ServiceOptions {
-  link: GameLink;
+  link: ServedGameLink;
   socketPath: string;
   token: string;
   log?: (line: string) => void;
@@ -96,8 +96,9 @@ const json = (body: unknown, status = 200) => Response.json(body, { status });
 const png = (bytes: Uint8Array) => new Response(bytes as unknown as BodyInit, { headers: { 'content-type': 'image/png' } });
 
 // stateSeq comes only from the link: openLocalGameLink counts each state message of the state tap.
-// The client fetches /state again only when it changes, so a served link must count its states.
-export function statusBody(g: GuildLink): StatusBody {
+// The client fetches /state again only when it changes, so a served link must count its states
+// (ServedGuildLink requires stateSeq).
+export function statusBody(g: ServedGuildLink): StatusBody {
   const tab = g.tabStatus();
   return {
     account: g.account,
@@ -111,8 +112,8 @@ export function statusBody(g: GuildLink): StatusBody {
     inGame: tab === 'in_game',
     framesActive: g.framesActive(),
     frameAt: g.latestFrame()?.at ?? null,
-    stateAt: g.rawState?.()?.at ?? g.state()?.at ?? null,
-    stateSeq: g.stateSeq?.() ?? 0,
+    stateAt: g.rawState()?.at ?? g.state()?.at ?? null,
+    stateSeq: g.stateSeq(),
   };
 }
 
@@ -159,7 +160,7 @@ interface SseClient {
 }
 
 interface RouteContext {
-  link: GameLink;
+  link: ServedGameLink;
   log: (line: string) => void;
   stateJsonCache: Map<string, { ref: unknown; json: string }>;
   counters: Map<string, GuildCounters>;
@@ -359,7 +360,7 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
     case 'GET status':
       return json(statusBody(g));
     case 'GET state': {
-      const raw = g.rawState?.();
+      const raw = g.rawState();
       if (raw) {
         return new Response(`{"state":${raw.json},"ageMs":${Math.max(0, Date.now() - raw.at)}}`, {
           headers: { 'content-type': 'application/json' },

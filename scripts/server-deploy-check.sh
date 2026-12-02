@@ -9,9 +9,10 @@
 #
 # Exit 0 when every installed artifact matches the repository and systemd-analyze verify passes.
 # Exit 1 when any installed file differs from the repository, is missing, has unsafe permissions,
-# or fails verify, or when a file of the checkout that it compares is not a regular file (it never
-# reads a file there that is itself a FIFO, a device or a symbolic link; a symbolic link in a
-# directory above that file is still followed).
+# or fails verify, or when a file of the checkout that it compares is not a regular file. It reads
+# each such file through one open that neither follows a symbolic link nor waits on a FIFO, so a
+# file that is swapped in during the check is reported as drift, and is never followed or waited
+# on (a FIFO reads as empty). A symbolic link in a directory above that file is still followed.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/rs-discord-bot}"
@@ -34,9 +35,22 @@ fail_msg() { echo "rs-deploy-check: DRIFT $*" >&2; drift=$((drift + 1)); }
 drift=0
 
 # True for a regular file that is not a symbolic link. Root runs this check, and rsbot can write the
-# checkout, so the check reads only such files there: a FIFO would hang the read, and a symbolic link
-# would make root read a file that the link names.
+# checkout, so the check reads only such files there: a plain read of a FIFO would hang, and of a
+# symbolic link would make root read a file that the link names. read_once guards the read itself.
 regular_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
+# Prints a file through one open that does not follow a final symbolic link (O_NOFOLLOW: the open
+# fails) and does not wait on a FIFO (O_NONBLOCK: one with no writer reads as empty, one with a
+# writer fails). regular_file filters first; this open also covers a file that rsbot swaps in after
+# that check. Fails when the open or a read fails.
+read_once() { dd if="$1" iflag=nofollow,nonblock status=none; }
+
+# The SHA-256 of a file read through read_once. Fails, and prints nothing, when the read fails.
+sha_once() {
+  local sum
+  sum="$(read_once "$1" | sha256sum)" || return 1
+  printf '%s' "${sum%% *}"
+}
 
 compare_sha() {
   local label="$1" installed="$2" repo="$3" inst_sha repo_sha
@@ -56,8 +70,14 @@ compare_sha() {
     fail_msg "$label: installed $installed is not a regular non-symlink file"
     return 0
   fi
-  inst_sha="$(sha256sum "$installed" | cut -d ' ' -f 1)"
-  repo_sha="$(sha256sum "$repo" | cut -d ' ' -f 1)"
+  if ! inst_sha="$(sha_once "$installed")"; then
+    fail_msg "$label: cannot read installed $installed as a regular file"
+    return 0
+  fi
+  if ! repo_sha="$(sha_once "$repo")"; then
+    fail_msg "$label: cannot read repository source $repo as a regular file"
+    return 0
+  fi
   if [ "$inst_sha" = "$repo_sha" ]; then
     say "ok     $label ($inst_sha)"
   else
@@ -148,10 +168,14 @@ elif [ ! -e "$APP_DIR/scripts/server-bootstrap.sh" ] && [ ! -L "$APP_DIR/scripts
 elif ! regular_file "$APP_DIR/scripts/server-bootstrap.sh"; then
   fail_msg "bun-version: $APP_DIR/scripts/server-bootstrap.sh is not a regular non-symlink file"
 elif [ -r "$APP_DIR/scripts/server-bootstrap.sh" ]; then
-  want_bun="$(grep -E '^BUN_VERSION=' "$APP_DIR/scripts/server-bootstrap.sh" | head -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
-  got_bun="$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
-  if [ -n "$want_bun" ]; then
-    if [ "$got_bun" = "$want_bun" ]; then
+  if ! bootstrap="$(read_once "$APP_DIR/scripts/server-bootstrap.sh")"; then
+    fail_msg "bun-version: cannot read $APP_DIR/scripts/server-bootstrap.sh as a regular file"
+  else
+    want_bun="$(grep -E '^BUN_VERSION=' <<<"$bootstrap" | head -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
+    got_bun="$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+    if [ -z "$want_bun" ]; then
+      fail_msg "bun-version: no BUN_VERSION= line in $APP_DIR/scripts/server-bootstrap.sh"
+    elif [ "$got_bun" = "$want_bun" ]; then
       say "ok     bun-version ($got_bun)"
     else
       fail_msg "bun: $BUN_BIN version '$got_bun' != expected '$want_bun'"

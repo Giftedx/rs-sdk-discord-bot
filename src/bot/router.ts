@@ -10,7 +10,7 @@ import { STATUS_ID } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { asBuffer, errText } from '../shared/runtime';
-import { capCodePoints, hasVisible, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
@@ -195,9 +195,13 @@ export function createGuildRouter(ctx: GuildContext) {
   const cancelReactLimit = createRateLimit(5, 10_000);
   // Refusal and limit replies spend no model call, so they need their own bound: else anyone who can
   // post fills the channel (and the bot's message bucket) with one bot reply per mention.
+  // A member gets at most one refusal and one queue or confirmation limit reply per window: a limit
+  // reply does not silence the "Too many requests" notice that may follow it. All share the guild bound.
   const refusalUserLimit = createRateLimit(1, REFUSAL_REPLY_USER_MS);
+  const limitReplyUserLimit = createRateLimit(1, REFUSAL_REPLY_USER_MS);
   const refusalGuildLimit = createRateLimit(REFUSAL_REPLIES_PER_GUILD_MINUTE, 60_000);
-  const mayReplyRefusal = (userId: string): boolean => refusalUserLimit(userId) && refusalGuildLimit(guildCfg.name);
+  const mayReplyRefusal = (userId: string, kind: 'refusal' | 'limit' = 'refusal'): boolean =>
+    (kind === 'limit' ? limitReplyUserLimit : refusalUserLimit)(userId) && refusalGuildLimit(guildCfg.name);
   const guildQuestionSemaphore = createSemaphore(2);
   const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
   let confirmSeq = 0;
@@ -338,14 +342,18 @@ export function createGuildRouter(ctx: GuildContext) {
     const current = ctx.current;
     const goal = ctx.getGoal();
     const capLine = (s: string, n: number) => capCodePoints(s, n);
-    const nowText = capLine(clean(current ? current.row.text : 'nothing'), 180);
-    const goalText = goal ? ` (goal: ${capLine(clean(goal), 120)})` : '';
+    // The goal and the timer notes are AI text, and a fired timer runs as a queue row whose text is
+    // its note, so the Now, goal, Queue and Timers text all have their links neutralised. The cut can
+    // leave "<https://..." without its '>', so the links are wrapped again after it.
+    const capUntrusted = (s: string, n: number) => neutralizeLinks(capLine(s, n));
+    const nowText = capUntrusted(cleanUntrusted(current ? current.row.text : 'nothing'), 180);
+    const goalText = goal ? ` (goal: ${capUntrusted(cleanUntrusted(goal), 120)})` : '';
     const pausedText = paused ? ' [PAUSED]' : '';
     const queueText = waiting.length
-      ? capLine(waiting.map((w, i) => `${i + 1}. ${clean(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
+      ? capUntrusted(waiting.map((w, i) => `${i + 1}. ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
       : 'empty';
     const timerText = timers.length
-      ? capLine(timers.map(t => `${utcClock(t.due)} ${clean(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
+      ? capUntrusted(timers.map(t => `${utcClock(t.due)} ${cleanUntrusted(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
     const safeGameState = clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
     const threadParts = [ctx.logThreadInfo?.id ? `<#${ctx.logThreadInfo.id}>` : null, ctx.galleryThreadInfo?.id ? `<#${ctx.galleryThreadInfo.id}>` : null].filter(Boolean);
@@ -578,8 +586,10 @@ export function createGuildRouter(ctx: GuildContext) {
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
     const reply = (content: string, files: AttachmentBuilder[] = [], untrusted = false) =>
       message.reply({ content: untrusted ? cleanUntrusted(content) : clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
-    // Past its bound, a refusal stays silent.
-    const refuse = async (content: string) => { if (mayReplyRefusal(message.author.id)) await reply(content); };
+    // Past its bound, a refusal or limit reply stays silent.
+    const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
+      if (mayReplyRefusal(message.author.id, kind)) await reply(content);
+    };
 
     if (!ctx.channel) {
       if (direct) await refuse('I am not ready in this channel. The server log has the reason.');
@@ -674,16 +684,17 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
+    // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
     const ok = admit.check(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
     if (!ok.ok) {
-      await reply(ADMIT_TEXT[ok.reason]);
+      await refuse(ADMIT_TEXT[ok.reason], 'limit');
       return;
     }
 
     const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
     if (confirmOutcome) {
       if (confirmOutcome.kind === 'limit') {
-        await reply(confirmOutcome.content);
+        await refuse(confirmOutcome.content, 'limit');
       } else {
         await message.reply({
           ...confirmOutcome.payload,

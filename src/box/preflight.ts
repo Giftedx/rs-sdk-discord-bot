@@ -261,6 +261,17 @@ const TYPE_LITERAL_PREV_TOKENS = new Set([':', '|', '&', '<', ',', '[', '=>']);
 // `T extends (A | B) ? X : Y`).
 const TYPE_PAREN_PREV_WORDS = new Set(['new', 'keyof', 'readonly', 'extends']);
 
+// The most characters the loop-exit check may read in one preflightJobCode call (D-249). Each infinite loop's scope
+// is read to find its end and again for an exit, so nested infinite loops read the same text twice per level, and
+// the type-list and label-chain look-aheads read ahead of the scan. A loop counts twice its scope's length, plus the
+// block read back to find a `do` before `while`; each look-ahead counts the characters it reads. A 40 000-character
+// job with six nested infinite loops reads under 0.5M; the D-212 test's 8000 comparisons read about 4.2M. Past the
+// budget, preflight fails closed instead of blocking the bot process for seconds.
+const MAX_LOOP_SCAN_CHARS = 6_000_000;
+
+// What is left of MAX_LOOP_SCAN_CHARS in one preflightJobCode call; below zero, the check stops.
+interface ScanBudget { left: number }
+
 // The label right after `break` or `continue` on the same line (a newline ends the statement by ASI), or null.
 function breakLabelAt(code: string, from: number): string | null {
   let j = from;
@@ -277,13 +288,15 @@ const LABEL_CHAIN_RE = /^\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*(?=\s*:)/;
 
 // Whether the word ending at wordEnd is a label (`lbl: for ...`, `a: b: while ...`). The caller excludes
 // `obj.key:`, `cond ? x :` and `case x:`. An object key or type annotation followed by `{` can still
-// match; that only makes a break to an enclosing label of the same name count as no exit.
-function isLabelDeclAt(code: string, wordEnd: number): boolean {
+// match; that only makes a break to an enclosing label of the same name count as no exit. Each label of
+// the chain read past counts against the budget: every word of a chain reads the rest of it.
+function isLabelDeclAt(code: string, wordEnd: number, budget: ScanBudget): boolean {
   let rest = code.slice(wordEnd);
   for (;;) {
     if (LABELLED_STATEMENT_RE.test(rest)) return true;
     const chained = LABEL_CHAIN_RE.exec(rest);
     if (!chained) return false;
+    budget.left -= chained[0].length;
     rest = rest.slice(chained[0].length);
   }
 }
@@ -310,8 +323,9 @@ function ownLabelsBefore(code: string, start: number): Set<string> {
 // declared inside the loop (then it leaves only that inner statement). The loop's own labels and those
 // of enclosing loops and blocks are outside the scope, so a break to them always leaves the loop.
 // `continue <label>` leaves it in the same way, except for its own labels (`ownLabels`): continuing the
-// scanned loop itself stays in it.
-function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
+// scanned loop itself stays in it. Once the look-aheads have used up the budget, the scan stops and returns
+// false; the caller then reports the budget, not this loop.
+function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: ScanBudget): boolean {
   let i = 0;
   // Advance past the outer loop header (`do`, `while (...)`, or `for (...)`) into its body.
   if (scope.startsWith('do') && /\s|\{/.test(scope[2] ?? '')) {
@@ -372,6 +386,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   };
 
   while (i < scope.length) {
+    if (budget.left < 0) return false;
     const ch = scope[i]!;
     if (/\s/.test(ch)) {
       i++;
@@ -405,7 +420,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         prevToken !== '?' &&
         prevToken !== 'case' &&
         ternaryStack[ternaryStack.length - 1] === 0 &&
-        isLabelDeclAt(scope, i)
+        isLabelDeclAt(scope, i, budget)
       ) {
         innerLabels.add(word);
       }
@@ -462,7 +477,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
     ) {
       // `function f<T>(`, `m<T>(`, `f<T>(x)`: skip the type parameters or arguments, so the parameter list
       // and body that follow read as those of `function f(`, `m(` and `f(x)`.
-      const end = typeParamsEndBeforeParen(scope, i);
+      const end = typeParamsEndBeforeParen(scope, i, budget);
       if (end !== -1) {
         i = end;
         continue;
@@ -675,48 +690,54 @@ const TYPE_PREFIX_WORDS = new Set([
 // a word or `{` right after a complete operand (`a < b\nconst w = c > (d)`, `a < b\n{ ... }`), or `++`, `--`
 // or `!`, which no type holds. A span longer than MAX_TYPE_LIST_CHARS is taken as no type list either (D-212):
 // the scan runs for every `<` after a word, so without the bound a job of many comparisons costs quadratic time.
-function typeParamsEndBeforeParen(code: string, openIdx: number): number {
+function typeParamsEndBeforeParen(code: string, openIdx: number, budget: ScanBudget): number {
   let angleDepth = 0;
   let nestDepth = 0;
   // Whether the last token at nesting depth 0 ends a complete operand (`b`, `10`, `)`, `]`, `}`, a string).
   let afterOperand = false;
   const limit = Math.min(code.length, openIdx + MAX_TYPE_LIST_CHARS);
-  for (let i = openIdx; i < limit; i++) {
+  let i = openIdx;
+  // Every way out counts the characters read so far against the loop-exit budget.
+  const done = (end: number): number => {
+    budget.left -= i - openIdx + 1;
+    return end;
+  };
+  for (; i < limit; i++) {
     const ch = code[i]!;
     if (/[A-Za-z0-9_$]/.test(ch)) {
       const start = i;
       while (i + 1 < code.length && /[A-Za-z0-9_$]/.test(code[i + 1]!)) i++;
       const word = code.slice(start, i + 1);
-      if (STATEMENT_WORDS.has(word)) return -1;
+      if (STATEMENT_WORDS.has(word)) return done(-1);
       if (nestDepth === 0) {
-        if (afterOperand && word !== 'extends' && word !== 'is') return -1;
+        if (afterOperand && word !== 'extends' && word !== 'is') return done(-1);
         afterOperand = !TYPE_PREFIX_WORDS.has(word);
       }
       continue;
     }
     if (/\s/.test(ch)) continue;
-    if (ch === '!' || ((ch === '+' || ch === '-') && code[i + 1] === ch)) return -1;
+    if (ch === '!' || ((ch === '+' || ch === '-') && code[i + 1] === ch)) return done(-1);
     if (ch === '=' && code[i + 1] === '>') {
       i++;
       afterOperand = false;
     } else if (ch === '(' || ch === '[' || ch === '{') {
-      if (ch === '{' && nestDepth === 0 && afterOperand) return -1;
+      if (ch === '{' && nestDepth === 0 && afterOperand) return done(-1);
       nestDepth++;
     } else if (ch === ')' || ch === ']' || ch === '}') {
-      if (--nestDepth < 0) return -1;
+      if (--nestDepth < 0) return done(-1);
       afterOperand = nestDepth === 0;
     } else if (nestDepth === 0) {
-      if (ch === ';') return -1;
+      if (ch === ';') return done(-1);
       afterOperand = ch === "'" || ch === '"' || ch === '`';
       if (ch === '<') angleDepth++;
       else if (ch === '>' && --angleDepth === 0) {
         let next = i + 1;
         while (next < code.length && /\s/.test(code[next]!)) next++;
-        return code[next] === '(' ? i + 1 : -1;
+        return done(code[next] === '(' ? i + 1 : -1);
       }
     }
   }
-  return -1;
+  return done(-1);
 }
 
 function findMatchingCloseBrace(code: string, openIdx: number): number {
@@ -733,23 +754,25 @@ function findMatchingCloseBrace(code: string, openIdx: number): number {
 }
 
 // Where the loop statement starts: at `do` for `do { ... } while (true)`, whose body precedes the match.
-function loopStart(code: string, matchStart: number): number {
+// `readFrom` is the first index read back to find out: a `while` right after a `}` reads back to that block's `{`.
+function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
   if (code.slice(matchStart).startsWith('while')) {
     let prev = matchStart - 1;
     while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
     if (prev >= 0 && code[prev] === '}') {
       const openIdx = findMatchingOpenBrace(code, prev);
       const doMatch = openIdx >= 0 ? /\bdo\s*$/.exec(code.slice(0, openIdx)) : null;
-      if (doMatch) return doMatch.index;
+      if (doMatch) return { start: doMatch.index, readFrom: doMatch.index };
+      return { start: matchStart, readFrom: Math.max(0, openIdx) };
     }
   }
-  return matchStart;
+  return { start: matchStart, readFrom: matchStart };
 }
 
-function extractLoopScope(code: string, matchStart: number, matchEnd: number): string {
+// The loop statement from `start` (see loopStart) through the end of its body.
+function extractLoopScope(code: string, start: number, matchStart: number, matchEnd: number): string {
   // Handle `do { ... } while (true)` where the body precedes `while (...)`. The scope starts at `do`,
   // so hasLoopExit scans the whole body instead of skipping its first parenthesised group as a header.
-  const start = loopStart(code, matchStart);
   if (start !== matchStart) return code.slice(start, matchEnd);
 
   let pos = matchEnd;
@@ -878,11 +901,21 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 3. Unbounded infinite loop without deadline or exit statement in that loop's header/body
+  const budget: ScanBudget = { left: MAX_LOOP_SCAN_CHARS };
   for (const m of noCommentsOrStrings.matchAll(INFINITE_LOOP_RE)) {
-    const start = m.index!;
-    const scope = extractLoopScope(noCommentsOrStrings, start, start + m[0].length);
-    const ownLabels = ownLabelsBefore(noCommentsOrStrings, loopStart(noCommentsOrStrings, start));
-    if (!hasLoopExit(scope, ownLabels)) {
+    const matchStart = m.index!;
+    const { start, readFrom } = loopStart(noCommentsOrStrings, matchStart);
+    const scope = extractLoopScope(noCommentsOrStrings, start, matchStart, matchStart + m[0].length);
+    budget.left -= 2 * scope.length + (matchStart - readFrom);
+    const exits = budget.left >= 0 && hasLoopExit(scope, ownLabelsBefore(noCommentsOrStrings, start), budget);
+    if (budget.left < 0) {
+      errors.push(
+        'Infinite loops (`while (true)` / `for (;;)`) are nested too deeply or too long to check for an exit: ' +
+        'flatten or simplify the nested loops (fewer infinite loops inside one another, each with a shorter body).',
+      );
+      break;
+    }
+    if (!exits) {
       errors.push(
         'Infinite loop (`while (true)` / `for (;;)`) must include a deadline or `break`/`return` exit condition: ' +
         'no `break`, `return` or `throw` that leaves this loop was found (a `break` inside an inner loop or `switch` ' +

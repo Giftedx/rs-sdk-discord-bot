@@ -8,6 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ConfigError, loadConfig } from '../shared/config';
 
 const script = (name: string) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
 // Not Windows (Git Bash / MSYS2 lacks Linux tools like flock and native symlinks) and not System32 (WSL).
@@ -823,6 +824,93 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
   });
 }, 30_000);
 
+// The real programs that the swap stand-ins below run; found before any stand-in is on PATH.
+const realTool = (name: string) => (process.platform !== 'win32' ? Bun.which(name) : null);
+const swapTools = ['dd', 'sha256sum', 'grep'].map(name => [name, realTool(name)] as const);
+const timeoutBin = realTool('timeout');
+
+test.skipIf(!bash || !timeoutBin || swapTools.some(([, path]) => !path))('server-deploy-check reports a checkout file that is swapped for a FIFO or a symbolic link after its type check as drift, without waiting on the FIFO or following the link', () => {
+  // A FIFO with no writer reads as empty, so its SHA-256 is that of no bytes.
+  const empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  // [file swapped in, what it becomes, the drift line, the ok line that must not appear]
+  const cases: [string, 'fifo' | 'link', (f: string) => string, string][] = [
+    ['repo/scripts/server-backup.sh', 'fifo', f => `DRIFT rs-server-backup: installed ${f.replace('repo/scripts/server-backup.sh', 'sbin/rs-server-backup')} (`, 'ok     rs-server-backup'],
+    ['repo/scripts/server-firewall.sh', 'link', f => `DRIFT rs-server-firewall: cannot read repository source ${f} as a regular file`, 'ok     rs-server-firewall'],
+    ['sbin/rs-server-restore-test', 'fifo', f => `DRIFT rs-server-restore-test: installed ${f} (${empty}) != repo`, 'ok     rs-server-restore-test'],
+    ['repo/scripts/server-bootstrap.sh', 'fifo', f => `DRIFT bun-version: no BUN_VERSION= line in ${f}`, 'ok     bun-version'],
+    ['repo/scripts/server-bootstrap.sh', 'link', f => `DRIFT bun-version: cannot read ${f} as a regular file`, 'ok     bun-version'],
+  ];
+  for (const [rel, kind, drift, ok] of cases) {
+    withDir(p => {
+      for (const d of ['bin', 'repo/scripts', 'repo/deploy/systemd', 'repo/deploy/apparmor', 'sbin', 'systemd']) mkdirSync(p(d), { recursive: true });
+      const same: Record<string, string> = {
+        'scripts/server-firewall.sh': 'fw-v1\n', 'scripts/server-backup.sh': 'bk-v1\n', 'scripts/server-restore-test.sh': 'rt-v1\n',
+      };
+      for (const [file, body] of Object.entries(same)) writeFileSync(p(`repo/${file}`), body);
+      writeFileSync(p('sbin/rs-server-firewall'), same['scripts/server-firewall.sh']!);
+      writeFileSync(p('sbin/rs-server-backup'), same['scripts/server-backup.sh']!);
+      writeFileSync(p('sbin/rs-server-restore-test'), same['scripts/server-restore-test.sh']!);
+      writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+      // Outside the checkout: what a symbolic link swapped in for the bootstrap names.
+      writeFileSync(p('elsewhere.sh'), 'BUN_VERSION=1.4.5\n');
+      for (const name of ['rs-discord-bot.service', 'rs-gamelink.service', 'rsbox-egress.service', 'rsbox-egress-watch.service',
+        'rsbox-egress-watch.timer', 'rsgame-egress.service', 'rsgame-egress-refresh.service', 'rsgame-egress.timer', 'rs-alert@.service',
+        'rs-backup.service', 'rs-backup.timer', 'rs-revision-check.service', 'rs-revision-check.timer', 'rs-restore-test.service', 'rs-restore-test.timer']) {
+        writeFileSync(p(`repo/deploy/systemd/${name}`), `[Unit]\nDescription=${name}\n`);
+        writeFileSync(p(`systemd/${name}`), `[Unit]\nDescription=${name}\n`);
+      }
+      writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
+      writeFileSync(p('apparmor'), 'profile {}\n');
+      writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho 1.4.5\n');
+      chmodSync(p('bin/bun-stub'), 0o755);
+      stub(p, 'stat', 'echo "root 0 755"');
+      stub(p, 'systemd-analyze', 'exit 0');
+      // Each program that can open the file swaps it first, once: the type check has passed by then,
+      // and the open that follows meets the FIFO or the link.
+      for (const [name, real] of swapTools) {
+        stub(p, name, [
+          'for a; do',
+          '  if { [ "$a" = "$SWAP_PATH" ] || [ "$a" = "if=$SWAP_PATH" ]; } && [ ! -e "$SWAP_DONE" ]; then',
+          '    : >"$SWAP_DONE"; rm -f "$SWAP_PATH"',
+          '    if [ "$SWAP_KIND" = fifo ]; then mkfifo "$SWAP_PATH"; else ln -s "$SWAP_TARGET" "$SWAP_PATH"; fi',
+          '  fi',
+          'done',
+          `exec "${real}" "$@"`,
+        ].join('\n'));
+      }
+      const env = (extra: Record<string, string> = {}) => ({
+        PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+        APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
+        APPARMOR_FILE: p('apparmor'), SYSTEMD_ANALYZE: p('bin/systemd-analyze'),
+        BUN_BIN: p('bin/bun-stub'), STAT: p('bin/stat'), BOXD_LIB_DIR: p('rs-boxd'),
+        SWAP_PATH: p('none'), SWAP_DONE: p('swap.done'), SWAP_KIND: kind, SWAP_TARGET: '',
+        ...extra,
+      });
+      const check = (extra: Record<string, string> = {}) => {
+        const r = Bun.spawnSync([timeoutBin!, '-k', '2', '10', bash!, script('server-deploy-check.sh')], { env: { ...process.env, ...env(extra) } });
+        return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+      };
+      const clean = check();
+      expect(clean.out).toContain(ok);
+      expect(clean.code).toBe(0);
+
+      // A link to the same bytes: only a read that follows it would match.
+      const target = rel === 'repo/scripts/server-bootstrap.sh' ? p('elsewhere.sh')
+        : rel.startsWith('repo/') ? p(`sbin/rs-${rel.slice('repo/scripts/'.length).replace(/\.sh$/, '')}`) : p('repo/scripts/server-restore-test.sh');
+      const r = check({ SWAP_PATH: p(rel), SWAP_TARGET: target });
+      expect(existsSync(p('swap.done'))).toBe(true);
+      // 124 is the exit status of timeout: the check waited on the FIFO.
+      expect({ rel, kind, code: r.code }).toEqual({ rel, kind, code: 1 });
+      expect(r.out).toContain(drift(p(rel)));
+      if (kind === 'fifo' && rel.startsWith('repo/') && !rel.endsWith('bootstrap.sh')) expect(r.out).toContain(`repo ${p(rel)} (${empty})`);
+      expect(r.out).not.toContain(ok);
+      // A failed read is one more drift: the check goes on to the end instead of stopping there.
+      expect(r.out).toContain('ok     systemd-analyze verify');
+      expect(r.out).toContain('rs-deploy-check: deploy check failed: ');
+    });
+  }
+}, 120_000);
+
 // The files of the root-owned rs-boxd copy, read from BOXD_FILES of scripts/server-deploy-check.sh.
 const boxdFiles = () => (/^BOXD_FILES=\(([^)]*)\)$/m.exec(readFileSync(script('server-deploy-check.sh'), 'utf8').replace(/\r\n/g, '\n'))?.[1] ?? '')
   .split(/\s+/).filter(Boolean);
@@ -1606,6 +1694,8 @@ test.skipIf(!bash)('restore-gamelink-etc puts every file of a multi-guild split 
       'gamelink.env': 'RS_SERVER_HOST=game.example.org\n',
       'guilds.json': '[{"name":"alpha"}]\n',
       'alpha.env': 'GAMELINK_GUILD=alpha\n',
+      // A file the operator added: no known gamelink name, so it comes back root-only, with a warning.
+      'notes.txt': 'moved the box user on Monday\n',
     };
     for (const [name, body] of Object.entries(etc)) writeFileSync(p(`gl-etc/${name}`), body);
 
@@ -1630,7 +1720,10 @@ test.skipIf(!bash)('restore-gamelink-etc puts every file of a multi-guild split 
       'root:rsgate 640 new-etc/guilds.json',
       'root:rsgame 640 new-etc/gamelink.env',
       'root:rsgame 640 new-etc/alpha.env',
+      'root:root 600 new-etc/notes.txt',
     ]) expect(log).toContain(want);
+    expect(r.out).toContain('rs-backup: warning: notes.txt is not a known gamelink file; set its owner by hand');
+    expect(r.out).toContain('rs-backup: restored new-etc/notes.txt (root:root 600)');
     // The extracted copy stays for the operator to remove; nothing is restored from a link.
     expect(existsSync(p('restore/rs-gamelink-etc/token'))).toBe(true);
     expect(run(['-c', 'ln -s /etc/passwd restore/rs-gamelink-etc/evil.env'], {}, dir).code).toBe(0);
@@ -1757,6 +1850,15 @@ test('Dependabot updates bun.lock, keeps puppeteer pinned, and a weekly read-onl
   for (const s of steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
 });
 
+test('the backup header says, as the script does, that bot.sqlite needs sqlite3 or bun and only other databases fall back to a plain copy', () => {
+  const text = repoFile('scripts/server-backup.sh');
+  const header = text.slice(0, text.indexOf('# Environment overrides:')).replace(/\n# */g, ' ');
+  // The script dies for bot.sqlite ('cannot back up ... consistently', tested with the backup above).
+  expect(header).toContain('A bot.sqlite (the database of the bot) needs sqlite3 or bun');
+  expect(header).toContain('Any other database then falls back to a plain file copy');
+  expect(header).not.toContain('If neither sqlite3 nor bun is available, the script keeps a plain file copy');
+});
+
 test.skipIf(!bash)('firewall apply allows the port that sshd listens on, and changes nothing when no SSH port to allow is listening', () => {
   withDir(p => {
     firewallStubs(p);
@@ -1839,6 +1941,41 @@ test.skipIf(!bash)('game egress accepts a game host the way loadConfig does: tra
     expect(bad.out).toContain('not a host name');
   });
 }, 30_000);
+
+test.skipIf(!bash)('loadConfig and the game egress accept and refuse the same game hosts, so every host the bot and gamelink accept gets rules', () => {
+  const long = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`;
+  expect(long.length).toBe(253);
+  const hosts: [string, 'accept' | 'refuse'][] = [
+    ['game.example.org', 'accept'],
+    ['GAME.Example.org.', 'accept'],
+    [' game.example.org ', 'accept'],
+    ['game_x.example.org', 'refuse'],
+    ['[2001:db8::1]', 'refuse'],
+    ['127.0.0.1', 'accept'],
+    ['localhost', 'accept'],
+    [long, 'accept'],
+    ['-bad.example.org', 'refuse'],
+    // A no-break space is not [[:space:]] to bash in any glibc locale, so the firewall keeps it.
+    ['\u00a0game.example.org', 'refuse'],
+    ['game.example.org\u00a0', 'refuse'],
+  ];
+  withDir(p => {
+    firewallStubs(p);
+    for (const [host, want] of hosts) {
+      let config: 'accept' | 'refuse' = 'accept';
+      try {
+        loadConfig({ RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: host });
+      } catch (err) {
+        expect(err).toBeInstanceOf(ConfigError);
+        config = 'refuse';
+      }
+      const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { RS_SERVER_HOST: host }));
+      const firewall = r.code === 0 ? 'accept' : 'refuse';
+      if (firewall === 'refuse') expect(r.out).toContain('not a host name');
+      expect({ host, config, firewall }).toEqual({ host, config: want, firewall: want });
+    }
+  });
+}, 60_000);
 
 const sh = process.platform !== 'win32' ? Bun.which('sh') : null;
 
@@ -2007,6 +2144,13 @@ test.skipIf(!bash)('a Proxy port or game port with a leading zero, which iptable
     const url = fw(['game-egress'], {});
     expect(url.code).toBe(0);
     expect(url.log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443 -j ACCEPT\n');
+
+    // More zeros than fit in five digits are still port 8443 to the bot, so the rules allow it too.
+    expect(new URL('wss://game.example.org:0008443/ws').port).toBe('8443');
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=game.example.org\nRS_GATEWAY_URL=wss://game.example.org:0008443/ws\n');
+    const padded = fw(['game-egress'], {});
+    expect(padded.code).toBe(0);
+    expect(padded.log).toContain('-A RSGAME-EGRESS -d 203.0.113.5/32 -p tcp -m multiport --dports 443,7443,8443 -j ACCEPT\n');
   });
 }, 30_000);
 
@@ -2017,6 +2161,8 @@ test.skipIf(!bash)('game-egress refuses a game URL with port 0 by its setting na
     for (const [file, extra, msg] of [
       ['RS_GATEWAY_URL=wss://game.example.org:0/ws?t=x\n', {}, `RS_GATEWAY_URL in ${p('gamelink.env')} has port 0`],
       ['', { RS_BOT_PAGE_URL: 'https://game.example.org:000/bot' }, 'RS_BOT_PAGE_URL has port 0'],
+      // More zeros than five digits are port 0 to the bot as well (new URL(...).port is '0').
+      ['', { RS_GATEWAY_URL: 'wss://game.example.org:0000000/ws' }, 'RS_GATEWAY_URL has port 0'],
     ] as const) {
       writeFileSync(p('gamelink.env'), `RS_SERVER_HOST=game.example.org\n${file}`);
       writeFileSync(p('log'), '');

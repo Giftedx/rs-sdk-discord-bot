@@ -429,11 +429,15 @@ extract_url_port() {
     *:*) port="${hostport##*:}" ;;
     *) return 0 ;;
   esac
-  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
-  # The bot reads the port of a URL in decimal (new URL('wss://h:08443').port is '8443'), and
-  # iptables would read a leading zero as octal: drop the zeros. All zeros print 0.
+  [[ "$port" =~ ^[0-9]+$ ]] || return 0
+  # The bot reads the port of a URL in decimal (new URL('wss://h:0008443').port is '8443'), and
+  # iptables would read a leading zero as octal: drop the zeros before the length check, so any
+  # number of them is read as the bot reads it. All zeros print 0. check_ports refuses a value
+  # over 65535.
   port="${port#"${port%%[!0]*}"}"
-  printf '%s' "${port:-0}"
+  port="${port:-0}"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+  printf '%s' "$port"
 }
 
 # GAME_PORTS plus any explicit port of RS_GATEWAY_URL and RS_BOT_PAGE_URL, so that a valid

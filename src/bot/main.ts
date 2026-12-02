@@ -34,8 +34,10 @@ const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
 const HEALTH_POLL_MS = 60_000;
 const ALERT_COOLDOWN_MS = 30 * 60_000;
-// Shorter than HEALTH_POLL_MS, so that a failed health alert is retried at the very next poll even
-// when that poll's /health answers faster than the last one; the tick still cannot hammer Discord.
+// A health alert carries the start time of its poll, and polls start at least HEALTH_POLL_MS apart,
+// so a failed health alert is retried at the very next poll however long the /health calls before
+// it took, in split mode with several sockets too. Alerts raised by the tick are retried about once
+// a minute, so the tick still cannot hammer Discord.
 const ALERT_RETRY_MS = HEALTH_POLL_MS - TICK_MS;
 const DISCONNECT_ALERT_MS = 5 * 60_000;
 const SHM_ALERT_RATIO = 0.8;
@@ -566,11 +568,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   };
   // The cooldown starts only once Discord took the post (or when there is no channel to post to).
   // A failed post is tried again after ALERT_RETRY_MS. Resolves false when the alert was due but
-  // not delivered; a call while the same alert is being posted shares that outcome.
-  const sendNotice = (key: string, text: string, guildChannelId?: string): Promise<boolean> => {
+  // not delivered; a call while the same alert is being posted shares that outcome. `at` is the
+  // time the alert is stamped with (the cooldown, the retry window and the sent and failed times);
+  // the health poll passes its start time, every other caller the current time.
+  const sendNotice = (key: string, text: string, guildChannelId?: string, at?: number): Promise<boolean> => {
     const pending = alertInFlight.get(key);
     if (pending) return pending.result;
-    const now = nowFn();
+    const now = at ?? nowFn();
     const prev = alertSentAt.get(key);
     if (prev !== undefined && now - prev < ALERT_COOLDOWN_MS) return Promise.resolve(true);
     const failedAt = alertFailedAt.get(key);
@@ -982,9 +986,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     return handleEarlyExit();
   }
 
-  const pollHealth = async () => {
+  // `pollAt` is the start time of this poll. Every alert the poll raises is stamped with it, so the
+  // /health latency of the sockets polled before cannot push a failed alert's retry past the next poll.
+  const pollHealth = async (pollAt: number) => {
     if (healthPollInFlight || lifecycle.isShuttingDown() || gamelinkLinks.length === 0) return;
     healthPollInFlight = true;
+    const healthNotice = (key: string, text: string, guildChannelId?: string) => sendNotice(key, text, guildChannelId, pollAt);
     try {
       for (const { socketPath: sock, link: subLink } of gamelinkLinks) {
         let h: Awaited<ReturnType<NonNullable<GameLink['health']>>> | undefined;
@@ -996,7 +1003,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         if (!h || lifecycle.isShuttingDown()) continue;
         if (h.browser?.connected === false) {
-          void sendNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
+          void healthNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
         } else if (h.browser?.connected === true) {
           clearNotice(`browser:${sock}`);
         }
@@ -1004,7 +1011,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           const prevAuth = lastAuthFailures.get(sock) ?? 0;
           if (h.authFailures > prevAuth) {
             noticeCounterRise(lastAuthFailures, sock, h.authFailures,
-              sendNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`));
+              healthNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`));
           } else {
             lastAuthFailures.set(sock, h.authFailures);
           }
@@ -1012,14 +1019,14 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         if (h.shm && h.shm.totalBytes > 0) {
           const ratio = h.shm.usedBytes / h.shm.totalBytes;
           if (ratio > SHM_ALERT_RATIO) {
-            void sendNotice(`shm:${sock}`, `/dev/shm usage high (${Math.round(ratio * 100)}%) on ${sock}`);
+            void healthNotice(`shm:${sock}`, `/dev/shm usage high (${Math.round(ratio * 100)}%) on ${sock}`);
           }
         }
         const pss = h.browser?.pssMb;
         if (typeof pss === 'number' && Number.isFinite(pss)) {
           const prev = prevPssBySocket.get(sock);
           if (pss > PSS_SPIKE_MB || (prev !== undefined && pss > prev * 2 && pss > 1_024)) {
-            void sendNotice(`pss:${sock}`, `Browser PSS memory spike (${Math.round(pss)} MB) on ${sock}`);
+            void healthNotice(`pss:${sock}`, `Browser PSS memory spike (${Math.round(pss)} MB) on ${sock}`);
           }
           prevPssBySocket.set(sock, pss);
         }
@@ -1057,7 +1064,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             const prevErrs = lastCardErrors.get(gName) ?? 0;
             if (gh.cardErrors > prevErrs) {
               noticeCounterRise(lastCardErrors, gName, gh.cardErrors,
-                sendNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g.channelId));
+                healthNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g.channelId));
             } else {
               lastCardErrors.set(gName, gh.cardErrors);
             }
@@ -1066,7 +1073,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             const prevProxyAuth = lastProxyAuthFailures.get(gName) ?? 0;
             if (gh.proxyAuthFailures > prevProxyAuth) {
               noticeCounterRise(lastProxyAuthFailures, gName, gh.proxyAuthFailures,
-                sendNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g.channelId));
+                healthNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g.channelId));
             } else {
               lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
             }
@@ -1074,7 +1081,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           const prevSlotEvents = lastProxySlotEvents.get(gName) ?? 0;
           if (slotEvents > prevSlotEvents) {
             noticeCounterRise(lastProxySlotEvents, gName, slotEvents,
-              sendNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g.channelId));
+              healthNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g.channelId));
           } else {
             lastProxySlotEvents.set(gName, slotEvents);
           }
@@ -1115,7 +1122,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
     if (gamelinkLinks.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
       lastHealthPollAt = now;
-      void pollHealth();
+      void pollHealth(now);
     }
     const revision = takeRevisionFlag(REVISION_FLAG, revFs);
     if (revision !== null && revision !== lastRevision) {

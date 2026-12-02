@@ -57,8 +57,9 @@ export interface GuildLink {
   // The newest state from the state tap and the time it came, or null.
   state(): { state: unknown; at: number } | null;
   // Raw JSON slice of `state` + timestamp, avoiding parse/stringify on every state tick.
+  // Required on a ServedGuildLink.
   rawState?(): { json: string; at: number } | null;
-  // Monotonic sequence number incremented on each state update.
+  // Monotonic sequence number incremented on each state update. Required on a ServedGuildLink.
   stateSeq?(): number;
   latestFrame(): StoredFrame | null;
   // The newest stored frame if it is fresh, else a new capture while the tab is in the game.
@@ -93,15 +94,27 @@ export interface GameLink {
   close(): Promise<void>;
 }
 
+// A guild link that serveGameLink serves (service.ts). The bot side fetches GET /state again only
+// when stateSeq changes (client.ts), so a served link counts its state messages; GET /state serves
+// rawState.
+export interface ServedGuildLink extends GuildLink {
+  rawState(): { json: string; at: number } | null;
+  stateSeq(): number;
+}
+
+export interface ServedGameLink extends GameLink {
+  readonly guilds: ReadonlyMap<string, ServedGuildLink>;
+}
+
 // The in-process link adds the operator actions of gamelink/main.ts (signals, not Discord).
-export interface LocalGuildLink extends GuildLink {
+export interface LocalGuildLink extends ServedGuildLink {
   // Logs the tab out, then a new supervisor logs it in after reloginDelayMs (SIGHUP).
   relog(firstLoginDelayMs?: number): Promise<boolean>;
   // Drops the gateway socket of the proxy and connects again (SIGUSR1).
   reconnectProxy(): void;
 }
 
-export interface LocalGameLink extends GameLink {
+export interface LocalGameLink extends ServedGameLink {
   readonly guilds: ReadonlyMap<string, LocalGuildLink>;
 }
 

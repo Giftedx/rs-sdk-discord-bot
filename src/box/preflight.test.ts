@@ -1,6 +1,28 @@
 import { describe, expect, test } from 'bun:test';
 import { preflightJobCode, validateJobCode } from './preflight';
 
+// Job code in the style the agent writes: `depth` nested infinite loops, each with its own deadline check at its
+// end (so the exit check reads every loop to the bottom), filled with awaits, comparisons, ternaries, arrow
+// callbacks and inner bounded loops up to about `chars` characters, most of them in the innermost loop.
+function nestedLoopJob(depth: number, chars: number): string {
+  const step = [
+    '{',
+    'const inv = await bot.getInventory();',
+    "const target = inv.length < 28 ? 'trees' : 'bank';",
+    'if (inv.length < 28 && hp > 5) { await bot.chopTree(); } else { await bot.walkTo(3200, 3200); }',
+    'const near = trees.filter(t => t.distance < 10).sort((a, b) => a.distance - b.distance);',
+    'for (let i = 0; i < near.length; i++) { if (near[i].reachable) { await bot.interact(near[i]); break; } }',
+    'log(`state ${inv.length} ${target}`);',
+    '}',
+  ].join('\n');
+  const head = (d: number) => `const deadline${d} = Date.now() + ${60_000 * (d + 1)};\n${d % 2 === 0 ? 'while (true)' : 'for (;;)'} {\n${step}\n`;
+  const tail = (d: number) => `${step}\nif (Date.now() > deadline${d}) break;\n}\n`;
+  const heads = Array.from({ length: depth }, (_, d) => head(d)).join('');
+  const tails = Array.from({ length: depth }, (_, d) => tail(depth - 1 - d)).join('');
+  const fill = Math.max(0, Math.floor((chars - heads.length - tails.length) / (step.length + 1)));
+  return `${heads}${Array(fill).fill(step).join('\n')}\n${tails}`;
+}
+
 describe('preflightJobCode & validateJobCode', () => {
   test('inspects expressions inside template literal ${ ... } while ignoring static template text', () => {
     const blockedInInterp = preflightJobCode('const s = `prefix ${await bot.tradeWith("bob")} suffix`;');
@@ -371,6 +393,40 @@ describe('preflightJobCode & validateJobCode', () => {
     const params = Array.from({ length: 120 }, (_, i) => `T${i}`).join(', ');
     expect(preflightJobCode(`while (true) { function f<${params}>(x: T0): T0 { return x; } f(1); }`).errors).toEqual([]);
     expect(preflightJobCode('while (true) { function f<T0, T1, T2>(x: T0): T0 { return x; } f(1); }').errors).toHaveLength(1);
+  });
+
+  test('the exit check of deeply nested infinite loops stops at its read budget and fails closed with one error, while a long job with six nested loops passes', () => {
+    // Each infinite loop's body was read again for an exit: 3600 nested `for(;;)` (32 KB) took about 3 s,
+    // synchronously in the bot process.
+    const deep = 'for(;;){'.repeat(3600) + 'return;' + '}'.repeat(3600);
+    const started = performance.now();
+    const { errors } = preflightJobCode(deep);
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('flatten or simplify the nested loops');
+
+    const job = nestedLoopJob(6, 40_000);
+    expect(job.length).toBeGreaterThan(39_000);
+    expect(job.length).toBeLessThanOrEqual(40_000);
+    expect(validateJobCode(job).errors).toEqual([]);
+  });
+
+  test('the label-chain and type-list look-aheads count against the loop-exit read budget, so a long label chain or many comparisons in nested loops fail closed with one error', () => {
+    // Every word of a label chain read the rest of the chain again: 12 000 labels in one loop took 5-10 s,
+    // synchronously in the bot process. Each `<` after a word reads up to 512 characters ahead, again at every
+    // nesting level, so the cost grows with depth times comparisons (40 nested loops around 38 KB of comparisons
+    // took about 6 s); five nested loops around 5000 comparisons already read past the budget.
+    const inputs = [
+      'while (true) {' + 'a:'.repeat(12_000) + '{}' + 'return; }',
+      'while (true) {'.repeat(5) + 'a < b, '.repeat(5_000) + 'return;' + '}'.repeat(5),
+    ];
+    for (const code of inputs) {
+      const started = performance.now();
+      const { errors } = preflightJobCode(code);
+      expect(performance.now() - started).toBeLessThan(1500);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('flatten or simplify the nested loops');
+    }
   });
 
   test('the ? of an optional class method is no ternary, so the method body stays hidden', () => {

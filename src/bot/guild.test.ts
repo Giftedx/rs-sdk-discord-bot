@@ -3633,6 +3633,50 @@ describe('refusal replies after the message sort', () => {
     await guild.stop();
     db.close();
   });
+
+  test('queue-limit and confirmation-limit replies to allowed members are bounded per user and per guild, as refusals are', async () => {
+    const { sh, gCfg, db, discord } = makeFixture({
+      confirmDestructive: true,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.setPaused(true);
+    const says = (uid: string, id: string, replies: string[]) => ({
+      id, channel: {}, author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    }) as unknown as Message;
+    const CONFIRM_LIMIT = 'You already have too many pending confirmations. Confirm or cancel one first.';
+
+    // One member stages four destructive instructions; the further ones each hit the confirmation limit.
+    const u1: string[] = [];
+    for (let i = 0; i < 8; i++) await guild.onMessage(says('u1', `m-drop-${i}`, u1), `drop all items ${i}`, true, async () => [], 'bot');
+    expect(u1.filter(r => r.startsWith('Confirm potentially destructive request'))).toHaveLength(4);
+    expect(u1.slice(4)).toEqual([CONFIRM_LIMIT]);
+
+    // With the queue full, one member sending several instructions gets one notice.
+    while (db.countWaiting(gCfg.name) < sh.cfg.queueMax) {
+      db.enqueueInstruction(gCfg.name, 'filler', 'fill', 'instruction', { userId: 'filler' });
+    }
+    const u2: string[] = [];
+    for (let i = 0; i < 5; i++) await guild.onMessage(says('u2', `m-chop-${i}`, u2), `chop trees ${i}`, true, async () => [], 'bot');
+    expect(u2).toEqual([ADMIT_TEXT.full]);
+
+    // Many members over the limit: at most 10 such replies a minute in the guild, the two above included.
+    const many: string[] = [];
+    for (let i = 0; i < 15; i++) await guild.onMessage(says(`u-many-${i}`, `m-many-${i}`, many), 'chop trees', true, async () => [], 'bot');
+    expect(many).toEqual(Array.from({ length: 8 }, () => ADMIT_TEXT.full));
+    expect(db.countWaiting(gCfg.name)).toBe(sh.cfg.queueMax);
+    await guild.stop();
+    db.close();
+  });
 });
 
 describe('the monthly spend cap in the router', () => {
@@ -3907,6 +3951,103 @@ describe('links in AI- and game-derived bot messages', () => {
     } as unknown as Message, 'how do I reset my bank pin?', true, async () => [], 'bot');
 
     expect(replies).toEqual(['See [your bank pin reset]\u200b(<https://evil.example/phish>).']);
+    await guild.stop();
+    db.close();
+  });
+
+  test('the Status button and /status reply show the AI goal and timer notes with their masked links broken', async () => {
+    const { sh, gCfg, db, discord } = makeFixture();
+    db.setGoal(gCfg.name, 'Claim at [x](https://evil.invalid/p)');
+    db.addTimer(gCfg.name, Date.now() + 60_000, 'see [x](https://evil.invalid/p)');
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    await guild.onCommand({
+      commandName: 'status',
+      member: { roles: [] },
+      user: { id: 'u1', username: 'alice' },
+      options: {},
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(replies).toHaveLength(2);
+    for (const { content } of replies) {
+      expect(content).toContain('**Now:** nothing (goal: Claim at [x]\u200b(<https://evil.invalid/p>))');
+      expect(content).toContain('see [x]\u200b(<https://evil.invalid/p>)');
+      expect(content).not.toContain('](http');
+    }
+    await guild.stop();
+    db.close();
+  });
+
+  test('the Status reply keeps a link wrapped when the cut of a long AI goal falls inside it', async () => {
+    const { sh, gCfg, db, discord } = makeFixture();
+    db.setGoal(gCfg.name, `${'a'.repeat(104)} https://evil.invalid/path`);
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const replies: { content: string }[] = [];
+
+    await guild.onButton({
+      customId: STATUS_ID,
+      member: { roles: [] },
+      user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.content).toContain(`(goal: ${'a'.repeat(104)} <https://evil.…>)`);
+    await guild.stop();
+    db.close();
+  });
+
+  test('the Status reply breaks the masked link of a fired AI timer note while it waits in the queue and while it runs', async () => {
+    let releaseAgent: (() => void) | null = null;
+    const { sh, gCfg, db, discord, channelSent } = makeFixture({
+      betaCreate: async (_p, reqOpts) => {
+        await new Promise<void>((res, rej) => {
+          releaseAgent = res;
+          reqOpts?.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+        });
+        return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+      },
+    });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const statusReply = async (): Promise<string> => {
+      const replies: { content: string }[] = [];
+      await guild.onButton({
+        customId: STATUS_ID,
+        member: { roles: [] },
+        user: { id: 'u1' },
+        reply: async (p: { content: string }) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      expect(replies).toHaveLength(1);
+      return replies[0]!.content;
+    };
+
+    // The poller fires a due timer as a queue row whose text is the AI-authored timer note.
+    guild.setPaused(true);
+    const timerId = db.addTimer(gCfg.name, Date.now() - 1_000, 'see [x](https://evil.invalid/p)');
+    expect(db.fireTimer(timerId, gCfg.name, 'timer', 'see [x](https://evil.invalid/p)')).not.toBeNull();
+    const waiting = await statusReply();
+    expect(waiting).toContain('**Queue:** 1. see [x]\u200b(<https://evil.invalid/p>)');
+    expect(waiting).not.toContain('](http');
+
+    guild.setPaused(false);
+    guild.tick();
+    await waitFor(() => releaseAgent !== null && channelSent.some(m => m.content.startsWith('**Working on**')), 'the timer row to run');
+    const running = await statusReply();
+    expect(running).toContain('**Now:** see [x]\u200b(<https://evil.invalid/p>)');
+    expect(running).not.toContain('](http');
+
+    releaseAgent!();
     await guild.stop();
     db.close();
   });

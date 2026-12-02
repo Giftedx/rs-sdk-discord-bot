@@ -9,8 +9,10 @@
 #   rs-gamelink-etc/  /etc/rs-gamelink in split mode: the game account and the socket token
 # Each SQLite database (*.db, *.sqlite, *.sqlite3) is copied with "sqlite3 .backup", or with
 # bun:sqlite "VACUUM INTO" when sqlite3 is not installed, which gives a consistent copy while
-# the bot runs. If neither sqlite3 nor bun is available, the script keeps a plain file copy
-# (which can be inconsistent if the bot writes at the same time) and logs a warning.
+# the bot runs. A bot.sqlite (the database of the bot) needs sqlite3 or bun: if neither is
+# available, or the consistent copy fails, the script exits with an error and writes no archive.
+# Any other database then falls back to a plain file copy (which can be inconsistent if the bot
+# writes at the same time), and the script logs a warning.
 # The script keeps the newest KEEP archives (default 14) and deletes the older ones.
 #
 # Environment overrides:
