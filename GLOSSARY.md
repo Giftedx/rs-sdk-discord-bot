@@ -27,7 +27,7 @@ A request from a Discord member asking the AI to pursue a goal in the game.
 _Avoid_: prompt, command, task, order
 
 **Wake**:
-One queued run of the AI, started by an instruction, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts run inside it, and it ends when the AI finishes, reaches a limit, or is stopped.
+One queued pass of the agent loop, started by an instruction, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts are part of it, and it ends when the AI finishes, reaches a limit, or is stopped.
 _Avoid_: turn, run, tick, invocation
 
 **Progress watchdog**:

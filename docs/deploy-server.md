@@ -111,7 +111,7 @@ With `rsbot` in the group of `rsbox`, the job runner gives each job `TMPDIR` tha
 
 In `sudo` mode, give each other `boxUser` of `GUILDS_FILE` the same setup: create the user, run `usermod -aG <boxUser> rsbot`, and add the user to the Runas list of the `sudoers` line, for example `(rsbox, rsbox2)`.
 
-Keep `/opt/rs-discord-bot/secrets/` at mode `700` so `rsbox` cannot read it. To check the isolation without a game connection, run `scripts/box-check.ts` as `rsbot`:
+Keep `/opt/rs-discord-bot/secrets/` at mode `700` so `rsbox` cannot read it. To check the isolation without a game connection, run `scripts/box-check.ts` as `rsbot` while the bot is stopped. In `sudo` mode, the job runner kills every process of `rsbox` after each job, so a check beside a job of the bot would kill that job. If the bot already runs, stop it first (`sudo systemctl stop rs-discord-bot`, or `rs-discord-bot-single` in one-process mode) and start it again after the check:
 
 ```bash
 ssh <user>@<server> "sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && BOX_USER=rsbox \$HOME/.bun/bin/bun scripts/box-check.ts'"
@@ -121,13 +121,15 @@ It prints one JSON line and exits with code 0 when every check passed: the job r
 
 ## Deploy scripts
 
-Root units never execute scripts directly from `/opt/rs-discord-bot`, because `rsbot` owns that directory. Install root-owned copies into `/usr/local/sbin` for `rs-server-firewall`, `rs-server-backup`, and `rs-server-restore-test` (`rs-boxd.service` runs a root-owned copy in `/usr/local/lib/rs-boxd` in the same way: see [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd)):
+Root units never execute scripts directly from `/opt/rs-discord-bot`, because `rsbot` owns that directory. Install root-owned copies into `/usr/local/sbin` for `rs-server-firewall`, `rs-server-backup`, and `rs-server-restore-test` (`rs-boxd.service` runs a root-owned copy in `/usr/local/lib/rs-boxd` in the same way: see [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd)). Run these commands on your own machine from the root of your clone, with the commit that you deployed checked out:
 
 ```bash
 ssh <user>@<server> 'sudo tee /usr/local/sbin/rs-server-firewall.new >/dev/null && sudo chmod 755 /usr/local/sbin/rs-server-firewall.new && sudo mv -f /usr/local/sbin/rs-server-firewall.new /usr/local/sbin/rs-server-firewall' < scripts/server-firewall.sh
 ssh <user>@<server> 'sudo tee /usr/local/sbin/rs-server-backup.new >/dev/null && sudo chmod 755 /usr/local/sbin/rs-server-backup.new && sudo mv -f /usr/local/sbin/rs-server-backup.new /usr/local/sbin/rs-server-backup' < scripts/server-backup.sh
 ssh <user>@<server> 'sudo tee /usr/local/sbin/rs-server-restore-test.new >/dev/null && sudo chmod 755 /usr/local/sbin/rs-server-restore-test.new && sudo mv -f /usr/local/sbin/rs-server-restore-test.new /usr/local/sbin/rs-server-restore-test' < scripts/server-restore-test.sh
 ```
+
+The steps below install every unit file and drop-in from your clone in the same way (`sudo tee` of a `.new` file, mode `644`, then `mv`), and phase `chrome` installs the AppArmor profile from the script text that your machine sends. Root never installs a unit, drop-in, deploy script, `rs-boxd` copy or AppArmor profile that `rsbot` can write, so one that was changed in `/opt/rs-discord-bot` is never installed and shows as drift in `scripts/server-deploy-check.sh`. Fix drift by installing the file again from your clone, never with a copy from `/opt/rs-discord-bot`.
 
 Run standalone root maintenance scripts over SSH from your own clone:
 
@@ -138,7 +140,7 @@ ssh <user>@<server> 'sudo bash -s -- [--apply]' < scripts/server-chrome-prune.sh
 
 | Script | Unit or invocation | Behaviour |
 |---|---|---|
-| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, optional `ufw-rs-egress.conf` | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` (plus explicit URL ports) to configured `RS_SERVER_HOST` hosts (read from env, `gamelink.env`, `account.env`, and per-guild `/etc/rs-gamelink/*.env`, skipping `.example` and symlinks). Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. At boot, `rsgame-egress.service` runs `game-egress-refresh --wait 600`: when the game host does not resolve, it puts in DNS-only rules and looks the host up again every `GAME_DNS_RETRY_SEC` seconds (default 15) for up to 10 minutes. Gamelink starts after it, and the bot after gamelink, so a DNS outage at boot can delay them and `multi-user.target` by up to 10 minutes; a longer outage fails the unit, which alerts. `BOX_PORT_MAP` (entries `user:port`) gives each box user only the proxy port of its own guild ([Several channels](#several-channels)). |
+| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, optional `ufw-rs-egress.conf` | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` (plus explicit URL ports) to configured `RS_SERVER_HOST` hosts (read from env, `gamelink.env`, `account.env`, and per-guild `/etc/rs-gamelink/*.env`, skipping `.example` and symlinks). Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. At boot, `rsgame-egress.service` runs `game-egress-refresh --wait 600`: when the game host does not resolve, it puts in DNS-only rules and looks the host up again every `GAME_DNS_RETRY_SEC` seconds (default 15) for up to 10 minutes. Gamelink starts after it, and the bot after gamelink, so a DNS outage at boot can delay them and `multi-user.target` by up to 10 minutes; a longer outage fails the unit, which alerts. `BOX_PORT_MAP` (entries `user:port`) gives each box user only the proxy port of its own guild ([Several channels](#several-channels)). `game-egress` and `game-egress-refresh` exit 1 when `RS_GATEWAY_URL` or `RS_BOT_PAGE_URL` has port 0, so `rsgame-egress.service` fails and gamelink, which `Requires=` it, does not start. A port with a leading zero (such as `07790`) in `PROXY_PORTS` or `SSH_PORT` is refused, because iptables would read it as octal. |
 | `scripts/server-backup.sh` | `rs-backup.service`, `rs-backup.timer` | Daily backup of `secrets/`, `data/` (excluding `jobs/` and `jobs.quarantine-*/`), and `/etc/rs-gamelink` to `/var/backups/rs-discord-bot`. Uses `sqlite3 .backup` or `bun:sqlite` `VACUUM INTO` (failing non-zero if `bot.sqlite` fails), verifies with `tar -tzf`, and optionally encrypts with `BACKUP_AGE_RECIPIENT`. Keeps `KEEP=14`. Mode `restore-gamelink-etc DIR` puts the files of `/etc/rs-gamelink` back with their owners ([Restore a backup](#restore-a-backup)). |
 | `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). SQLite opens a private copy of the database as `nobody`, through `sqlite3` (`SQLITE3`, a name or an absolute path) when it is installed, else `bun:sqlite`. |
 | `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `RESTART_FILE` (`/opt/rs-discord-bot/data/revision-restart` by default, consumed by root `ExecStartPost=+` to `try-restart` `rs-gamelink.service` and active `rs-gamelink@*.service` instances). |
@@ -167,23 +169,26 @@ First prepare `data/`, `secrets/bot.env`, and the box egress firewall as `rsbot`
    - `RS_ALLOW_DEMO=1` (if using the demo world)
    - For split mode only: `GAMELINK_SOCKET=/run/rs-gamelink/gamelink.sock` and `GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token`, plus `RS_ACCOUNT` (unless using `GUILDS_FILE`) and, for a game server other than the demo world, `RS_SERVER_HOST`, `RS_GATEWAY_URL`, and `RS_BOT_PAGE_URL`. `rs-discord-bot.service` loads only `secrets/bot.env`, and step 3 of [Split mode](#split-mode) moves `account.env` to gamelink; the table in its step 4 lists what both files need. Do not copy `RS_PASSWORD` into `secrets/bot.env`.
 
-3. Install and enable the box egress firewall before starting either bot unit (both units set `Requires=rsbox-egress.service`):
+3. Install and enable the box egress firewall before starting either bot unit (both units set `Requires=rsbox-egress.service`). Run these commands on your own machine from the root of your clone:
 
    ```bash
-   sudo cp /opt/rs-discord-bot/deploy/systemd/rsbox-egress.service /opt/rs-discord-bot/deploy/systemd/rsbox-egress-watch.service /opt/rs-discord-bot/deploy/systemd/rsbox-egress-watch.timer /etc/systemd/system/
-   sudo mkdir -p /etc/systemd/system/ufw.service.d
-   sudo cp /opt/rs-discord-bot/deploy/systemd/ufw-rs-egress.conf /etc/systemd/system/ufw.service.d/rs-egress.conf
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer
+   for f in rsbox-egress.service rsbox-egress-watch.service rsbox-egress-watch.timer; do
+     ssh <user>@<server> "sudo tee /etc/systemd/system/$f.new >/dev/null && sudo chmod 644 /etc/systemd/system/$f.new && sudo mv -f /etc/systemd/system/$f.new /etc/systemd/system/$f" < "deploy/systemd/$f"
+   done
+   ssh <user>@<server> 'sudo mkdir -p /etc/systemd/system/ufw.service.d && sudo tee /etc/systemd/system/ufw.service.d/rs-egress.conf.new >/dev/null && sudo chmod 644 /etc/systemd/system/ufw.service.d/rs-egress.conf.new && sudo mv -f /etc/systemd/system/ufw.service.d/rs-egress.conf.new /etc/systemd/system/ufw.service.d/rs-egress.conf' < deploy/systemd/ufw-rs-egress.conf
+   ssh <user>@<server> 'sudo systemctl daemon-reload && sudo systemctl enable --now rsbox-egress.service rsbox-egress-watch.timer'
    ```
 
 ### One-process mode
 
+Run these commands on your own machine from the root of your clone:
+
 ```bash
-sudo cp /opt/rs-discord-bot/deploy/systemd/rs-discord-bot-single.service /opt/rs-discord-bot/deploy/systemd/rs-alert@.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now rs-discord-bot-single
-journalctl -u rs-discord-bot-single -f
+for f in rs-discord-bot-single.service rs-alert@.service; do
+  ssh <user>@<server> "sudo tee /etc/systemd/system/$f.new >/dev/null && sudo chmod 644 /etc/systemd/system/$f.new && sudo mv -f /etc/systemd/system/$f.new /etc/systemd/system/$f" < "deploy/systemd/$f"
+done
+ssh <user>@<server> 'sudo systemctl daemon-reload && sudo systemctl enable --now rs-discord-bot-single'
+ssh <user>@<server> 'journalctl -u rs-discord-bot-single -f'
 ```
 
 ### Split mode
@@ -227,11 +232,11 @@ Run these steps as root on the server (after creating `rsbox`; phase `prepare` i
 
    Expected output: `repo-ok` and `secrets-closed`.
 
-3. Move `account.env` to `/etc/rs-gamelink/account.env` and create the shared socket token:
+3. Move `account.env` to `/etc/rs-gamelink/account.env` and create the shared socket token. `rsbot` reads and removes the file in `secrets/`, and root writes the new file in its own directory, because `rsbot` owns `secrets/`: it could put a symbolic link there, and after a root `mv`, root's `chown` and `chmod` would follow that link to another file:
 
    ```bash
    install -d -m 750 -o root -g rsgate /etc/rs-gamelink
-   mv /opt/rs-discord-bot/secrets/account.env /etc/rs-gamelink/account.env
+   ( umask 077; sudo -u rsbot cat /opt/rs-discord-bot/secrets/account.env > /etc/rs-gamelink/account.env ) && sudo -u rsbot rm /opt/rs-discord-bot/secrets/account.env
    chown rsgame:rsgame /etc/rs-gamelink/account.env
    chmod 600 /etc/rs-gamelink/account.env
    ( umask 027; openssl rand -hex 32 > /etc/rs-gamelink/token )
@@ -251,16 +256,17 @@ Run these steps as root on the server (after creating `rsbox`; phase `prepare` i
    | `RS_CHROME_PATH` (copy from `server.env`), `RS_FPS`, `GAMELINK_IDLE_GUARD` | yes | no |
    | `DISCORD_CARDS` | yes | yes |
 
-5. Install and start `rsgame-egress`, `rs-gamelink`, `rs-discord-bot`, and `rs-alert@.service`:
+5. Install and start `rsgame-egress`, `rs-gamelink`, `rs-discord-bot`, and `rs-alert@.service`. Install the units on your own machine from the root of your clone:
 
    ```bash
-   cp /opt/rs-discord-bot/deploy/systemd/rs-gamelink.service \
-      /opt/rs-discord-bot/deploy/systemd/rsgame-egress.service \
-      /opt/rs-discord-bot/deploy/systemd/rsgame-egress-refresh.service \
-      /opt/rs-discord-bot/deploy/systemd/rsgame-egress.timer \
-      /opt/rs-discord-bot/deploy/systemd/rs-discord-bot.service \
-      /opt/rs-discord-bot/deploy/systemd/rs-alert@.service \
-      /etc/systemd/system/
+   for f in rs-gamelink.service rsgame-egress.service rsgame-egress-refresh.service rsgame-egress.timer rs-discord-bot.service rs-alert@.service; do
+     ssh <user>@<server> "sudo tee /etc/systemd/system/$f.new >/dev/null && sudo chmod 644 /etc/systemd/system/$f.new && sudo mv -f /etc/systemd/system/$f.new /etc/systemd/system/$f" < "deploy/systemd/$f"
+   done
+   ```
+
+   Then, as root on the server, start them:
+
+   ```bash
    systemctl daemon-reload
    systemctl enable --now rsgame-egress.service rsgame-egress.timer
    systemctl enable --now rs-gamelink
@@ -305,27 +311,37 @@ To run jobs without `sudo` so `rs-discord-bot.service` can enable `NoNewPrivileg
      | ssh <user>@<server> 'sudo sh -c "rm -rf /usr/local/lib/rs-boxd.new && install -d -m 755 -o root -g root /usr/local/lib/rs-boxd.new && tar -x -C /usr/local/lib/rs-boxd.new --no-same-owner --no-same-permissions -f - && find /usr/local/lib/rs-boxd.new -type d -exec chmod 755 {} + && find /usr/local/lib/rs-boxd.new -type f -exec chmod 644 {} + && rm -rf /usr/local/lib/rs-boxd && mv /usr/local/lib/rs-boxd.new /usr/local/lib/rs-boxd"'
    ```
 
-3. On the server, install the units and the drop-in, and enable the socket:
+3. On your own machine, from the root of your clone, install the units and the drop-in:
 
    ```bash
-   sudo cp /opt/rs-discord-bot/deploy/systemd/rs-boxd.service /opt/rs-discord-bot/deploy/systemd/rs-boxd.socket /etc/systemd/system/
-   sudo mkdir -p /etc/systemd/system/rs-discord-bot.service.d
-   sudo cp /opt/rs-discord-bot/deploy/systemd/rs-discord-bot-boxd.conf /etc/systemd/system/rs-discord-bot.service.d/boxd.conf
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now rs-boxd.socket
-   sudo systemctl restart rs-discord-bot
+   for f in rs-boxd.service rs-boxd.socket; do
+     ssh <user>@<server> "sudo tee /etc/systemd/system/$f.new >/dev/null && sudo chmod 644 /etc/systemd/system/$f.new && sudo mv -f /etc/systemd/system/$f.new /etc/systemd/system/$f" < "deploy/systemd/$f"
+   done
+   ssh <user>@<server> 'sudo mkdir -p /etc/systemd/system/rs-discord-bot.service.d && sudo tee /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new >/dev/null && sudo chmod 644 /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new && sudo mv -f /etc/systemd/system/rs-discord-bot.service.d/boxd.conf.new /etc/systemd/system/rs-discord-bot.service.d/boxd.conf' < deploy/systemd/rs-discord-bot-boxd.conf
    ```
 
-4. From your own machine, check the copy and the isolation:
+4. Enable the socket and stop the bot. Run the check of step 5 while the bot is stopped: a running bot can have a job in `rs-boxd` (a restart resumes the current instruction), and `rs-boxd` refuses a second job while one runs, so the check or the job of the bot would fail:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl daemon-reload && sudo systemctl enable --now rs-boxd.socket && sudo systemctl stop rs-discord-bot'
+   ```
+
+5. From your own machine, while the bot is stopped, check the copy and the isolation:
 
    ```bash
    ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
    ssh <user>@<server> "sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && BOX_USER=rsbox BOXD_SOCKET=/run/rs-boxd/boxd.sock \$HOME/.bun/bin/bun scripts/box-check.ts'"
    ```
 
-   The drift check prints an `ok` line for each `rs-boxd:` file. With `BOXD_SOCKET`, `scripts/box-check.ts` sends its jobs through `rs-boxd` and also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status` (`noNewPrivsInBoxdJob`).
+   The drift check prints an `ok` line for each `rs-boxd:` file. With `BOXD_SOCKET`, `scripts/box-check.ts` sends its jobs through `rs-boxd` and also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status` (`noNewPrivsInBoxdJob`). If you changed `BOXD_TMP_DIR` in `rs-boxd.service`, put the same `BOXD_TMP_DIR=` in front of the check: its `tmpDirIsolated` check compares the `TMPDIR` of a job with it.
 
-The copy does not follow the checkout. After every deploy, run step 2 again and restart `rs-boxd.service` ([Update a running server](#update-a-running-server)). `scripts/server-deploy-check.sh` reports a copy file that differs from `/opt/rs-discord-bot` or is missing, an extra file, and a file or directory of the copy that is not owned by root or is group- or world-writable.
+6. Start the bot, which now runs its jobs through `rs-boxd`:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl start rs-discord-bot'
+   ```
+
+The copy does not follow the checkout. After every deploy, run step 2 again while the bot is stopped, then restart `rs-boxd.service` ([Update a running server](#update-a-running-server)). Step 2 removes the old copy just before it moves the new one into place, and a job that starts in that moment fails. `scripts/server-deploy-check.sh` reports a copy file that differs from `/opt/rs-discord-bot` or is missing, an extra file, and a file or directory of the copy that is not owned by root or is group- or world-writable.
 
 `rs-boxd.service` does not load `secrets/bot.env`. The unit sets `BOX_USER=rsbox`, `BOX_BUN_PATH=/usr/local/bin/bun`, `BOXD_SOCKET=/run/rs-boxd/boxd.sock`, `BOXD_TMP_DIR=/run/rs-boxd/tmp`, and `BOXD_ALLOWED_ROOT=/opt/rs-discord-bot` (jobs may use `file` and `cwd` paths only inside it; without it, the allowed root would be the working directory `/usr/local/lib/rs-boxd`). Change them with `sudo systemctl edit rs-boxd.service`. `TemporaryFileSystem=` in the unit caps `BOXD_TMP_DIR` at 256 MB and `/tmp` and `/var/tmp` at 64 MB each; if you change `BOXD_TMP_DIR`, change that line to match, or the job `TMPDIR`s lose their cap.
 
@@ -333,16 +349,14 @@ Job limits in `rs-boxd` mode: when the job cgroup of the bot exists (`Delegate=y
 
 ### Timers and backups
 
-Create `/var/backups/rs-discord-bot` before enabling `rs-backup.timer` (`rs-backup.service` sets `ReadWritePaths=/var/backups/rs-discord-bot` and fails with `226/NAMESPACE` on first run if the directory does not exist), then install the operational timers:
+Create `/var/backups/rs-discord-bot` before enabling `rs-backup.timer` (`rs-backup.service` sets `ReadWritePaths=/var/backups/rs-discord-bot` and fails with `226/NAMESPACE` on first run if the directory does not exist), then install the operational timers. Run these commands on your own machine from the root of your clone:
 
 ```bash
-sudo install -d -m 700 -o root -g root /var/backups/rs-discord-bot
-sudo cp /opt/rs-discord-bot/deploy/systemd/rs-backup.service /opt/rs-discord-bot/deploy/systemd/rs-backup.timer \
-  /opt/rs-discord-bot/deploy/systemd/rs-restore-test.service /opt/rs-discord-bot/deploy/systemd/rs-restore-test.timer \
-  /opt/rs-discord-bot/deploy/systemd/rs-revision-check.service /opt/rs-discord-bot/deploy/systemd/rs-revision-check.timer \
-  /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now rs-backup.timer rs-restore-test.timer rs-revision-check.timer
+ssh <user>@<server> 'sudo install -d -m 700 -o root -g root /var/backups/rs-discord-bot'
+for f in rs-backup.service rs-backup.timer rs-restore-test.service rs-restore-test.timer rs-revision-check.service rs-revision-check.timer; do
+  ssh <user>@<server> "sudo tee /etc/systemd/system/$f.new >/dev/null && sudo chmod 644 /etc/systemd/system/$f.new && sudo mv -f /etc/systemd/system/$f.new /etc/systemd/system/$f" < "deploy/systemd/$f"
+done
+ssh <user>@<server> 'sudo systemctl daemon-reload && sudo systemctl enable --now rs-backup.timer rs-restore-test.timer rs-revision-check.timer'
 ```
 
 To enable `age` backup encryption, add `BACKUP_AGE_RECIPIENT` to `rs-backup.service` and `BACKUP_AGE_IDENTITY` to `rs-restore-test.service` via `sudo systemctl edit <unit>` (neither unit loads `secrets/bot.env`). Because `rs-restore-test.service` sets `ProtectHome=yes` and `ProtectSystem=strict`, store the `BACKUP_AGE_IDENTITY` key file outside `/root`, `/home`, and `/etc/rs-gamelink` (for example `/etc/rs-backup-age.key`, mode `600` owned by `root:root`). `scripts/server-backup.sh` resolves `DATA_DIR` from its environment or `ENV_FILE` (`/opt/rs-discord-bot/secrets/bot.env` by default, resolving relative paths under `/opt/rs-discord-bot`) and archives it as `data/`; `scripts/server-restore-test.sh` checks `DB_REL` (`data/bot.sqlite` by default). If you change `DATA_DIR` from `data`, update the matching `ReadWritePaths=` or `Environment=` settings in `rs-discord-bot.service`, `rs-revision-check.service` (and set `RESTART_FILE` if moving `revision-restart` away from `/opt/rs-discord-bot/data/revision-restart`), `rs-alert@.service`, `rs-backup.service` (`DATA_DIR` / `ReadWritePaths=`), and `rs-restore-test.service` (`DB_REL` if the relative database path inside `data/` changes), plus `BOXD_ALLOWED_ROOT` in `rs-boxd.service` if `DATA_DIR` moves outside `/opt/rs-discord-bot`.
@@ -351,7 +365,7 @@ To enable `age` backup encryption, add `BACKUP_AGE_RECIPIENT` to `rs-backup.serv
 
 The header of `scripts/server-backup.sh` has a short form of these steps. Run them as root on the server and replace `<time>`. On a new server, first run the bootstrap, create the users and groups of your mode, and install the deploy scripts (and the `rs-boxd` copy, if you use it), so that `/usr/local/sbin/rs-server-backup` exists.
 
-1. Stop the bot, gamelink (each `rs-gamelink@` instance too), the timers, and a backup, revision check, or restore test that runs at the moment. The quoted patterns match only the units that are loaded:
+1. Stop the bot, gamelink (each `rs-gamelink@` instance too), the timers, and a backup, revision check, or restore test that runs at the moment. The quoted patterns match only the units that are loaded. On a new server whose units are not installed yet, `systemctl` prints a `not loaded` error for each of the three units named in full; that is harmless, and it still stops the others:
 
    ```bash
    systemctl stop 'rs-*.timer' 'rs-discord-bot*.service' 'rs-gamelink*.service' rs-backup.service rs-revision-check.service rs-restore-test.service
@@ -410,12 +424,17 @@ Configure `GUILDS_FILE` as described in [running-the-bot.md#multi-guild-configur
 
 Size `MemoryMax` in `rs-gamelink.service` for the guild count (~1 GB per guild including `/dev/shm` Chrome pages; the default `3584M` fits 1 to 3 guilds).
 
-Alternatively, run one browser per guild with `rs-gamelink@.service` (`GAMELINK_GUILD=%i`, `GAMELINK_SOCKET=/run/rs-gamelink/%i.sock`, optional `/etc/rs-gamelink/%i.env`, `MemoryMax=2G`). Then every guild needs its own instance and `"gamelinkSocket": "/run/rs-gamelink/<guild>.sock"` in `GUILDS_FILE`. An instance whose guild has no `gamelinkSocket`, or another one, exits with code 2 and is not restarted (`OnFailure=` alerts). `rs-gamelink.service` exits with code 2 in the same way when a guild names its own socket. To switch, run as root on the server (with your guild names in place of `alpha` and `beta`):
+Alternatively, run one browser per guild with `rs-gamelink@.service` (`GAMELINK_GUILD=%i`, `GAMELINK_SOCKET=/run/rs-gamelink/%i.sock`, optional `/etc/rs-gamelink/%i.env`, `MemoryMax=2G`). Then every guild needs its own instance and `"gamelinkSocket": "/run/rs-gamelink/<guild>.sock"` in `GUILDS_FILE`. An instance whose guild has no `gamelinkSocket`, or another one, exits with code 2 and is not restarted (`OnFailure=` alerts). `rs-gamelink.service` exits with code 2 in the same way when a guild names its own socket. To switch, install the template unit on your own machine from the root of your clone:
+
+```bash
+ssh <user>@<server> 'sudo tee /etc/systemd/system/rs-gamelink@.service.new >/dev/null && sudo chmod 644 /etc/systemd/system/rs-gamelink@.service.new && sudo mv -f /etc/systemd/system/rs-gamelink@.service.new /etc/systemd/system/rs-gamelink@.service' < deploy/systemd/rs-gamelink@.service
+```
+
+Then run as root on the server (with your guild names in place of `alpha` and `beta`):
 
 ```bash
 systemctl disable --now rs-gamelink.service
 rm /etc/systemd/system/rs-gamelink.service
-cp /opt/rs-discord-bot/deploy/systemd/rs-gamelink@.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now rs-gamelink@alpha.service rs-gamelink@beta.service
 ```
@@ -439,13 +458,13 @@ Environment=PROXY_PORTS=7790-7791
 Environment=BOX_PORT_MAP=rsbox:7790,rsbox2:7791
 ```
 
-Without `BOX_PORT_MAP`, every box user can reach every port in `PROXY_PORTS`, and the script says that cross-guild isolation is off. Guilds that share one box user, as all guilds do with `rs-boxd`, cannot be kept apart this way.
+Without `BOX_PORT_MAP`, every box user can reach every port in `PROXY_PORTS`, and the script says that cross-guild isolation is off when more than one box user or port is set. Guilds that share one box user, as all guilds do with `rs-boxd`, cannot be kept apart this way.
 
 With more than one guild, the bot detaches a guild whose channel cannot work at start and keeps the others running ([running-the-bot.md](running-the-bot.md#multi-guild-configuration-guilds_file)).
 
 ## Update a running server
 
-Run these commands from your local clone with the target commit on `main`:
+Run these commands from the root of your local clone with the target commit on `main`, checked out:
 
 1. Run `bun run check` locally. Do not deploy a failing commit.
 2. Push to the server bare repository:
@@ -460,15 +479,27 @@ Run these commands from your local clone with the target commit on `main`:
    ssh <user>@<server> 'sudo bash -c "$(cat)" bootstrap install main' < scripts/server-bootstrap.sh
    ```
 
-4. If `deploy/systemd/`, `scripts/server-firewall.sh`, `scripts/server-backup.sh`, or `scripts/server-restore-test.sh` changed, reinstall the updated unit files (followed by `sudo systemctl daemon-reload`) or `/usr/local/sbin/` copies. If `rs-boxd` is enabled, install its copy again after every deploy: step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`.
-5. If `CHROME_VERSION` in `scripts/server-bootstrap.sh` changed, run phase `chrome`. If `BUN_VERSION` changed, run phase `prepare`: it installs the new root-owned `/usr/local/bin/bun` from the archive that it checks against `BUN_ZIP_SHA256`, and gives `rsbot` a copy. Running units keep the old binary until step 6 restarts them.
-6. Restart the services (stop the bot first while gamelink still responds):
+4. If `scripts/server-firewall.sh`, `scripts/server-backup.sh`, or `scripts/server-restore-test.sh` changed, install its `/usr/local/sbin/` copy again ([Deploy scripts](#deploy-scripts)). If a file in `deploy/systemd/` changed, install it again from your clone with its command from the steps above (the same `ssh ... sudo tee` line), then run `ssh <user>@<server> 'sudo systemctl daemon-reload'`. If `rs-boxd` is enabled, install its copy again after every deploy, in step 6 while the bot is stopped.
+5. If `CHROME_VERSION` in `scripts/server-bootstrap.sh` or the AppArmor profile (`deploy/apparmor/rsbot-chrome-for-testing`, a copy of the profile text in that script) changed, run phase `chrome`. If `BUN_VERSION` changed, run phase `prepare`: it installs the new root-owned `/usr/local/bin/bun` from the archive that it checks against `BUN_ZIP_SHA256`, and gives `rsbot` a copy. Running units keep the old binary until step 6 restarts them.
+6. Restart the services. Stop the bot first, while gamelink still responds:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl stop rs-discord-bot && sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
+   ssh <user>@<server> 'sudo systemctl stop rs-discord-bot'
    ```
 
-   With `rs-boxd`, also restart `rs-boxd.service` while the bot is stopped (`sudo systemctl restart rs-boxd.service rs-gamelink`). With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, run `sudo systemctl restart rs-discord-bot-single`.
+   With `rs-boxd`, now install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl restart rs-boxd.service'
+   ```
+
+   Then restart gamelink and start the bot:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
+   ```
+
+   With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, run `sudo systemctl restart rs-discord-bot-single`.
 
 7. Inspect logs and run the drift check:
 
@@ -520,20 +551,33 @@ When a puppeteer update changes the Chrome version, update `CHROME_VERSION` and 
 
 ## Undo every change
 
-Save `secrets/account.env` or `/etc/rs-gamelink/account.env` first if you want to keep the game account.
+Save `secrets/account.env` or `/etc/rs-gamelink/account.env` first if you want to keep the game account, and copy any archive that you want to keep out of `/var/backups/rs-discord-bot`. Then run these commands on the server. They stop and remove every unit and drop-in, the egress rules, the `/usr/local/sbin` copies, the `rs-boxd` copy, Chrome, the checkout, Bun, and the users and groups. A command for a file, user or group that your mode did not create only prints an error:
 
 ```bash
+sudo systemctl stop 'rs-*' 'rsbox-*' 'rsgame-*'
+cd /etc/systemd/system && for u in rs-*.service rs-*.timer rs-*.socket rsbox-*.service rsbox-*.timer rsgame-*.service rsgame-*.timer; do [ -f "$u" ] && sudo systemctl disable "$u"; done
+sudo rm -f /etc/systemd/system/rs-*.service /etc/systemd/system/rs-*.timer /etc/systemd/system/rs-*.socket /etc/systemd/system/rsbox-*.service /etc/systemd/system/rsbox-*.timer /etc/systemd/system/rsgame-*.service /etc/systemd/system/rsgame-*.timer /etc/systemd/system/ufw.service.d/rs-egress.conf
+sudo rm -rf /etc/systemd/system/rs-*.service.d /etc/systemd/system/rsbox-*.service.d /etc/systemd/system/rsgame-*.service.d
+sudo systemctl daemon-reload
+sudo /usr/local/sbin/rs-server-firewall undo
+sudo rm -f /usr/local/sbin/rs-server-firewall /usr/local/sbin/rs-server-backup /usr/local/sbin/rs-server-restore-test /etc/sudoers.d/rsbox-jobs
+sudo rm -rf /usr/local/lib/rs-boxd /etc/rs-gamelink /var/backups/rs-discord-bot
 sudo apparmor_parser -R /etc/apparmor.d/rsbot-chrome-for-testing
 sudo rm /etc/apparmor.d/rsbot-chrome-for-testing
 sudo rm -r /opt/rs-chrome /opt/rs-discord-bot
 sudo rm /usr/local/bin/bun
 sudo userdel -r rsbot
+sudo userdel -r rsbox
+sudo userdel -r rsgame
+sudo groupdel rsgate
 ```
+
+`rs-server-firewall undo` leaves `ufw` as it is; `undo --ufw` also disables it.
 
 ## Hardening advice
 
 - Allow SSH login with keys only and forbid root SSH login.
-- Keep `ufw` active allowing inbound SSH only (`scripts/server-firewall.sh apply`). It allows the port of `SSH_PORT`, else the port of `sshd -T`, else 22, and it leaves `ufw` unchanged when none of those ports is listening. It needs `ss` (package `iproute2`) to check that.
+- Keep `ufw` active allowing inbound SSH only (`scripts/server-firewall.sh apply`). It allows the port of `SSH_PORT`, else the port of `sshd -T`, else 22, and it leaves `ufw` unchanged when none of those ports is listening. It needs `ss` (package `iproute2`) to check that. It refuses a port with a leading zero, such as `SSH_PORT=022`.
 - Protect the admin SSH key, because passwordless `sudo` gives root.
 - Do not grant shell logins on the server to untrusted users.
 - Install OS security updates regularly.

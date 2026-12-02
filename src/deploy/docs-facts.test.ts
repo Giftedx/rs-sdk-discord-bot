@@ -1,0 +1,474 @@
+// Facts that the documents state about the code, checked against the code. Each test reads a
+// document as text and takes the fact from the code: through an import where src/README.md allows
+// one from src/deploy/ (src/shared/ only), else from the source text of the file that defines it.
+// A change on either side that makes a document untrue fails here.
+import { describe, expect, test } from 'bun:test';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { WAKE_KINDS } from '../shared/runtime';
+import * as sanitize from '../shared/sanitize';
+
+const ROOT = resolve(import.meta.dir, '..', '..');
+const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+
+/** The text from the heading line that starts with `heading` to the next heading of the same or a higher level. */
+function section(text: string, heading: string): string {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l.startsWith(heading));
+  if (start < 0) return '';
+  const level = heading.match(/^#+/)![0].length;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    const m = lines[i]!.match(/^(#+) /);
+    if (m && m[1]!.length <= level) { end = i; break; }
+  }
+  return lines.slice(start, end).join('\n');
+}
+
+/** The line (a Markdown paragraph or list item) that contains `needle`. */
+function lineWith(text: string, needle: string): string {
+  return text.split('\n').find((l) => l.includes(needle)) ?? '';
+}
+
+interface CodeBlock { body: string; start: number; end: number }
+
+/** The fenced code blocks of a Markdown text, dedented, in order. */
+function codeBlocks(text: string): CodeBlock[] {
+  const out: CodeBlock[] = [];
+  const re = /^([ \t]*)```[\w-]*[ \t]*\n([\s\S]*?)^\1```[ \t]*$/gm;
+  for (const m of text.matchAll(re)) {
+    const indent = m[1]!.length;
+    const body = m[2]!.split('\n').map((l) => l.slice(Math.min(indent, l.length - l.trimStart().length))).join('\n');
+    out.push({ body, start: m.index!, end: m.index! + m[0].length });
+  }
+  return out;
+}
+
+/**
+ * The shell commands of a code block, one per entry: continuation lines joined, comments dropped,
+ * and each `for v in a b; do ... done` loop written out once per item with $v replaced.
+ */
+function commands(body: string): string[] {
+  const lines = body.replace(/\\\n\s*/g, ' ').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#'));
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const loop = lines[i]!.match(/^for (\w+) in (.+?); do$/);
+    if (!loop) { out.push(lines[i]!); continue; }
+    const inner: string[] = [];
+    for (i++; i < lines.length && lines[i] !== 'done'; i++) inner.push(lines[i]!);
+    const v = loop[1]!;
+    for (const item of loop[2]!.split(/\s+/)) {
+      for (const l of inner) out.push(l.replaceAll(`\${${v}}`, item).replaceAll(`$${v}`, item));
+    }
+  }
+  return out;
+}
+
+/** `X="${X:-default}"` lines of a shell script. */
+function shellDefaults(src: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of src.matchAll(/^([A-Z_]+)="\$\{\1:-([^}]*)\}"$/gm)) out[m[1]!] = m[2]!;
+  return out;
+}
+
+interface RootInstall { dest: string; mode: string; src: string }
+
+/**
+ * Root installs streamed from the operator's clone, in the form of docs/deploy-server.md:
+ * ssh ... 'sudo tee DEST.new >/dev/null && sudo chmod MODE DEST.new && sudo mv -f DEST.new DEST' < SRC
+ */
+function rootInstalls(text: string): RootInstall[] {
+  const out: RootInstall[] = [];
+  const re = /sudo tee (\S+)\.new >\/dev\/null && sudo chmod (\d{3}) \1\.new && sudo mv -f \1\.new \1["'] < "?([^"\s]+)"?$/;
+  for (const b of codeBlocks(text)) {
+    for (const c of commands(b.body)) {
+      const m = c.match(re);
+      if (m) out.push({ dest: m[1]!, mode: m[2]!, src: m[3]! });
+    }
+  }
+  return out;
+}
+
+/** The entries of the MIGRATIONS array of src/orchestrator/db.ts, from its source text. */
+function migrations(src: string): string[] {
+  const at = src.indexOf('const MIGRATIONS');
+  let i = src.indexOf('[', src.indexOf('=', at)) + 1;
+  const out: string[] = [];
+  while (i > 0 && i < src.length) {
+    const c = src[i]!;
+    if (c === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); continue; }
+    if (c === '`' || c === "'" || c === '"') {
+      const end = src.indexOf(c, i + 1);
+      out.push(src.slice(i + 1, end));
+      i = end + 1;
+      continue;
+    }
+    if (c === ']') break;
+    i++;
+  }
+  return out;
+}
+
+const deployServer = read('docs/deploy-server.md');
+const design = read('docs/design.md');
+const security = read('docs/security.md');
+const running = read('docs/running-the-bot.md');
+const deployCheck = read('scripts/server-deploy-check.sh');
+const checkDefaults = shellDefaults(deployCheck);
+
+describe('design.md and the agent loop', () => {
+  test('section 6 lists exactly the wake kinds of the code', () => {
+    const s6 = section(design, '## 6. The agent loop');
+    const list = s6.slice(s6.indexOf('The orchestrator queues a wake only for one of these'));
+    const named = [...list.split('\n\n')[1]!.matchAll(/^- [^\n]*?\(`([a-z_]+)`\)/gm)].map((m) => m[1]);
+    expect(named.sort()).toEqual([...WAKE_KINDS].sort());
+  });
+
+  test('section 8 and security.md name the link neutralisation by a function that src/shared/sanitize.ts exports', () => {
+    const names = [...`${section(design, '## 8. Discord behaviour')}\n${security}`.matchAll(/`([a-z]\w*Links)`/g)].map((m) => m[1]!);
+    expect(names.length).toBeGreaterThan(0);
+    for (const n of new Set(names)) expect({ n, exported: typeof (sanitize as Record<string, unknown>)[n] }).toEqual({ n, exported: 'function' });
+  });
+
+  test('the status card names both Discord permissions that finding and pinning the card need, and how far back it looks', () => {
+    const code = read('src/discord/status-card.ts');
+    expect(code).toContain('fetchPinned');
+    const recent = code.match(/export const RECENT_CARD_LOOKUP = (\d+);/)![1]!;
+    const card = lineWith(section(design, '## 8. Discord behaviour'), '**Status card.**');
+    const invite = lineWith(running, 'create an invite URL');
+    for (const l of [card, invite]) {
+      expect(l).toContain('Read Message History');
+      expect(l).toContain('Pin Messages');
+      expect(l).toContain(`newest ${recent} messages`);
+    }
+  });
+
+  test('the state tap dates only the first state message after each sdk_connected by the gateway clock', () => {
+    const proxy = read('src/gamelink/proxy.ts');
+    expect(proxy).toMatch(/replayNext = true;\n\s+lastConnected = text;/);
+    const tap = lineWith(section(design, '### 5.2 Gamelink'), 'This copy is the state tap.');
+    expect(tap).toContain('first state message after each `sdk_connected`');
+  });
+});
+
+describe('the glossary', () => {
+  test('the Wake entry uses no word that it tells writers to avoid', () => {
+    const m = read('GLOSSARY.md').match(/\*\*Wake\*\*:\n(.+)\n_Avoid_: (.+)/)!;
+    for (const word of m[2]!.split(/,\s*/)) expect({ word, used: new RegExp(`\\b${word}\\b`, 'i').test(m[1]!) }).toEqual({ word, used: false });
+  });
+});
+
+describe('security.md and the system prompt', () => {
+  test('the untrusted-input paragraph names exactly the data tags that the system prompt marks', () => {
+    const rules = read('src/agent/prompt.ts').match(/const dataTrustRules = `([^`]*)`/)![1]!;
+    const fromCode = new Set([...rules.matchAll(/<([a-z_]+)>/g)].map((m) => m[1]));
+    const paragraph = lineWith(security, 'A player in the game can try to direct the AI');
+    const fromDoc = new Set([...paragraph.matchAll(/`<([a-z_]+)>`/g)].map((m) => m[1]));
+    expect([...fromDoc].sort()).toEqual([...fromCode].sort());
+  });
+
+  test('wrapXmlData escapes every disguised closing tag that the paragraph names', () => {
+    const sentence = lineWith(security, '`wrapXmlData`');
+    const examples = [...sentence.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).filter((s) => s.startsWith('<') && s.includes('/'));
+    expect(examples.length).toBeGreaterThan(1);
+    for (const ex of examples) {
+      // `<U+200B/tag>` and `</ta<U+00AD>g>` write an invisible code point by its number.
+      const real = ex.replace(/<U\+([0-9A-F]{4,6})>|U\+([0-9A-F]{4,6})/g, (_, a?: string, b?: string) => String.fromCodePoint(parseInt(a ?? b!, 16)));
+      const wrapped = sanitize.wrapXmlData('tag', `a ${real} b`);
+      const inner = wrapped.slice('<tag>\n'.length, -'\n</tag>'.length);
+      const visible = inner.replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase();
+      expect({ ex, closes: visible.includes('</tag') }).toEqual({ ex, closes: false });
+    }
+  });
+
+  test('the trusted vendor/rs-sdk bullet names each part of the submodule that the code runs or gives the AI', () => {
+    const bullet = lineWith(section(security, '## Trust boundary'), 'The pinned `vendor/rs-sdk` submodule is trusted input');
+    expect(bullet.length).toBeGreaterThan(0);
+    const named = ['sdk/runner.ts', 'sdk/formatter.ts', 'sdk/types.ts', 'learnings/', 'wiki/', 'sdk/API.md'];
+    for (const part of named) {
+      expect(bullet).toContain(`\`${part}\``);
+      expect(existsSync(join(ROOT, 'vendor', 'rs-sdk', part))).toBe(true);
+    }
+    // Where the code runs or reads them: a job, the orchestrator, the knowledge pack and the API sheet.
+    expect(read('src/box/job-runner.ts')).toContain("'vendor', 'rs-sdk', 'sdk', 'runner.ts'");
+    expect(read('src/agent/knowledge.ts')).toContain("'vendor', 'rs-sdk', 'learnings'");
+    expect(read('src/agent/knowledge.ts')).toContain("'wiki'");
+    expect(read('src/bot/main.ts')).toContain("'vendor', 'rs-sdk', 'sdk', 'API.md'");
+    // Every module of the submodule that production code imports as a value runs in the orchestrator.
+    const walk = (dir: string): string[] => readdirSync(join(ROOT, dir)).flatMap((n) => {
+      const rel = `${dir}/${n}`;
+      return statSync(join(ROOT, rel)).isDirectory() ? walk(rel) : rel.endsWith('.ts') && !rel.endsWith('.test.ts') ? [rel] : [];
+    });
+    const imported = new Set<string>();
+    for (const f of walk('src')) {
+      for (const m of read(f).matchAll(/^import\s+(?!type\b)[^;]*?from\s+'(?:\.\.\/)+vendor\/rs-sdk\/([^']+)'/gm)) imported.add(m[1]!);
+    }
+    expect(imported.size).toBeGreaterThan(0);
+    for (const mod of imported) expect(bullet).toContain(`\`${mod}.ts\``);
+  });
+});
+
+describe('security.md and the proxy', () => {
+  test('the gateway handshake timeout of the proxy is the one that security.md gives', () => {
+    const ms = Number(read('src/gamelink/proxy.ts').match(/const UPSTREAM_HANDSHAKE_TIMEOUT_MS = ([\d_]+);/)![1]!.replace(/_/g, ''));
+    expect(lineWith(security, '`upstreamHandshakeTimeoutMs`')).toContain(`within ${ms / 1000} s (\`upstreamHandshakeTimeoutMs\``);
+  });
+});
+
+describe('the stored data of the bot', () => {
+  const db = read('src/orchestrator/db.ts');
+  const steps = migrations(db);
+
+  test('each schema version that the docs name is the migration that adds the column named beside it, and the newest is SCHEMA_VERSION', () => {
+    expect(db).toContain('export const SCHEMA_VERSION = MIGRATIONS.length;');
+    expect(steps.length).toBeGreaterThan(9);
+    const named: number[] = [];
+    for (const rel of ['README.md', 'docs/design.md', 'docs/running-the-bot.md', 'docs/security.md', 'docs/deploy-server.md']) {
+      const text = read(rel);
+      for (const m of text.matchAll(/schema version (\d+)/gi)) {
+        const n = Number(m[1]);
+        const near = [...text.slice(Math.max(0, m.index! - 160), m.index! + 160).matchAll(/`(\w+)\.(\w+)`/g)];
+        expect({ rel, n, column: near.length > 0 }).toEqual({ rel, n, column: true });
+        const [, table, column] = near.sort((a, b) => Math.abs(a.index! - 160) - Math.abs(b.index! - 160))[0]!;
+        const step = steps[n - 1] ?? '';
+        expect({ rel, n, adds: step.includes(table!) && step.includes(column!) }).toEqual({ rel, n, adds: true });
+        named.push(n);
+      }
+    }
+    expect(named.length).toBeGreaterThan(0);
+    expect(Math.max(...named)).toBe(steps.length);
+  });
+
+  test('running-the-bot.md quotes the refusal of a newer schema as the code words it', () => {
+    const template = db.match(/`(The database schema version \$\{[^}]+\} is newer than this program \(\$\{[^}]+\}\)\.)`/)![1]!;
+    const pattern = template.replace(/[.*+?^()|[\]\\]/g, '\\$&').replace(/\$\\\{[^}]+\\\}|\$\{[^}]+\}/g, '<[a-z]+>');
+    expect(lineWith(running, '**Schema upgrades.**')).toMatch(new RegExp(`\`${pattern}\``));
+  });
+
+  test('the retention table counts the instruction and the outcome of an instruction_done event as the code cuts them', () => {
+    const cut = read('src/bot/receipt.ts').match(/instruction: safeInstruction\.slice\(0, (\d+)\), outcome: safeOutcome\.slice\(0, (\d+)\)/)!;
+    const row = lineWith(section(security, '## Stored Discord data and retention'), '`instruction_done`');
+    expect(row).toContain(`${cut[1]} characters`);
+    expect(row).toContain(`${cut[2]} characters`);
+    expect(row).toContain('outcome');
+  });
+
+  test('the retention table says that a fired timer note moves into an instructions row', () => {
+    expect(db).toMatch(/fireTimer\([^)]*\)[\s\S]{0,400}INSERT INTO instructions \(guild, user, text, wake, status, created_at\) VALUES \(\?, \?, \?, \\'timer\\'/);
+    const row = lineWith(section(security, '## Stored Discord data and retention'), '`timers.note`');
+    expect(row).toContain('`instructions`');
+    expect(row).toContain('`timer`');
+  });
+
+  test('the erasure steps say how to get sqlite3, which the bootstrap does not install', () => {
+    const pkgs = read('scripts/server-bootstrap.sh').match(/local pkgs=\(([^)]*)\)/)![1]!.split(/\s+/);
+    expect(pkgs).not.toContain('sqlite3');
+    expect(section(security, '## Stored Discord data and retention')).toContain('apt install sqlite3');
+  });
+
+  test('the docs say that only backups made with sqlite3 .backup keep freed pages', () => {
+    const backup = read('scripts/server-backup.sh');
+    expect(backup).toContain('how="sqlite3 .backup"');
+    expect(backup).toContain('how="VACUUM INTO (bun:sqlite)"');
+    const remnants = [lineWith(security, 'keep those remnants'), lineWith(running, 'remnants')];
+    for (const l of remnants) {
+      expect(l).toContain('`sqlite3 .backup`');
+      expect(l).toContain('`VACUUM INTO`');
+    }
+  });
+});
+
+describe('the pinned rs-sdk commit', () => {
+  test('THIRD_PARTY_NOTICES.md, design.md, development.md and the knowledge pages name the commit that is checked out', () => {
+    const pin = read('THIRD_PARTY_NOTICES.md').match(/Pinned commit: `([0-9a-f]{40})`/)![1]!;
+    const short: [string, string | undefined][] = [
+      ['docs/design.md', section(design, '## 4.').match(/at commit `([0-9a-f]{7,40})`/)?.[1]],
+      ['docs/development.md', read('docs/development.md').match(/pinned at commit `([0-9a-f]{7,40})`/)?.[1]],
+    ];
+    for (const n of readdirSync(join(ROOT, 'knowledge')).filter((f) => f.endsWith('.md'))) {
+      for (const m of read(`knowledge/${n}`).matchAll(/vendor\/rs-sdk at ([0-9a-f]{7,40})/g)) short.push([`knowledge/${n}`, m[1]]);
+    }
+    for (const [rel, sha] of short) expect({ rel, pin: sha !== undefined && pin.startsWith(sha) }).toEqual({ rel, pin: true });
+    // The checked-out submodule, when git metadata is there (a source archive has none).
+    const dotGit = join(ROOT, 'vendor', 'rs-sdk', '.git');
+    if (!existsSync(dotGit)) return;
+    const gitDir = statSync(dotGit).isDirectory() ? dotGit : resolve(join(ROOT, 'vendor', 'rs-sdk'), readFileSync(dotGit, 'utf8').replace(/^gitdir:\s*/, '').trim());
+    const head = existsSync(join(gitDir, 'HEAD')) ? readFileSync(join(gitDir, 'HEAD'), 'utf8').trim() : '';
+    if (/^[0-9a-f]{40}$/.test(head)) expect(head).toBe(pin);
+  });
+});
+
+describe('deploy-server.md and the deploy scripts', () => {
+  const installs = rootInstalls(deployServer);
+  const SYSTEMD_DIR = checkDefaults.SYSTEMD_DIR!;
+  const SBIN_DIR = checkDefaults.SBIN_DIR!;
+
+  /** The installed path that server-deploy-check.sh compares with each file of the checkout. */
+  function comparedPath(src: string): string | null {
+    for (const m of deployCheck.matchAll(/^(?:compare_sha|check_optional_dropin) "[^"]+" "\$(\w+)\/([^"]+)" "\$APP_DIR\/([^"]+)"$/gm)) {
+      if (m[3] === src) return `${checkDefaults[m[1]!]}/${m[2]}`;
+    }
+    const unit = src.match(/^deploy\/systemd\/((?:rs-|rsbox-|rsgame-)[^/]*\.(?:service|timer|socket))$/);
+    return unit ? `${SYSTEMD_DIR}/${unit[1]}` : null;
+  }
+
+  test('root installs nothing from the checkout that rsbot can write', () => {
+    for (const b of codeBlocks(deployServer)) {
+      for (const c of commands(b.body)) {
+        expect({ c, fromCheckout: /\b(?:cp|install)\b(?:\s+-\S+)*(?:\s+-[a-z]\s+\S+)*\s+\/opt\/rs-discord-bot\//.test(c) }).toEqual({ c, fromCheckout: false });
+      }
+    }
+  });
+
+  test('root moves, copies or changes no file inside secrets/, where rsbot can plant a symlink', () => {
+    // rsbot owns secrets/, so a file there can be a symlink to any file on the server. A root cp or
+    // install reads the file it points to, a root mv moves the link, and chown or chmod follow the
+    // link to that file. Reading the file as rsbot gives root only what rsbot can read.
+    for (const b of codeBlocks(deployServer)) {
+      for (const c of commands(b.body)) {
+        for (const part of c.split(/&&|\|\||[;|()]/).map((p) => p.trim())) {
+          if (/\b(?:sudo|runuser) -u rsbot\b/.test(part)) continue;
+          const changes = /(?:^|[\s'"])(?:mv|cp|install|chown|chmod)\s[^'"]*?\/opt\/rs-discord-bot\/secrets\/[^\s'"]/.test(part);
+          expect({ part, changes }).toEqual({ part, changes: false });
+        }
+      }
+    }
+    // Split mode still puts account.env into /etc/rs-gamelink, owned by rsgame with mode 600.
+    const split = codeBlocks(section(deployServer, '### Split mode')).flatMap((b) => commands(b.body));
+    expect(split).toContain('( umask 077; sudo -u rsbot cat /opt/rs-discord-bot/secrets/account.env > /etc/rs-gamelink/account.env ) && sudo -u rsbot rm /opt/rs-discord-bot/secrets/account.env');
+    expect(split).toContain('chown rsgame:rsgame /etc/rs-gamelink/account.env');
+    expect(split).toContain('chmod 600 /etc/rs-gamelink/account.env');
+  });
+
+  test('each file that root installs from the operator clone lands where server-deploy-check.sh compares it, with a safe mode', () => {
+    expect(deployCheck).toContain('for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do');
+    expect(deployCheck).toContain('compare_sha "unit:$name" "$installed" "$APP_DIR/deploy/systemd/$name"');
+    expect(installs.length).toBeGreaterThan(0);
+    for (const i of installs) {
+      expect({ src: i.src, exists: existsSync(join(ROOT, i.src)) }).toEqual({ src: i.src, exists: true });
+      expect({ src: i.src, dest: i.dest }).toEqual({ src: i.src, dest: comparedPath(i.src)! });
+      expect({ dest: i.dest, mode: i.mode }).toEqual({ dest: i.dest, mode: i.dest.startsWith(`${SBIN_DIR}/`) ? '755' : '644' });
+    }
+  });
+
+  test('the guide installs every unit and drop-in of deploy/systemd/', () => {
+    const installed = new Set(installs.map((i) => i.src));
+    for (const f of readdirSync(join(ROOT, 'deploy', 'systemd'))) expect({ f, installed: installed.has(`deploy/systemd/${f}`) }).toEqual({ f, installed: true });
+  });
+
+  test('the undo steps remove every file that root installed and that server-deploy-check.sh checks', () => {
+    const undo = codeBlocks(section(deployServer, '## Undo every change')).flatMap((b) => commands(b.body));
+    const removed = undo.flatMap((c) => {
+      const m = c.match(/\brm\s+((?:-\w+\s+)*)(.+)$/);
+      const recursive = /-\w*r/.test(m?.[1] ?? '');
+      return m ? m[2]!.split(/\s+/).map((t) => ({ t: t.replace(/^['"]|['"]$/g, ''), recursive })) : [];
+    });
+    const hits = (t: string, p: string) => t === p || new Bun.Glob(t).match(p);
+    // A path, or (with rm -r) one of its directories, matches a removed name or pattern.
+    const covered = (p: string) => removed.some(({ t, recursive }) =>
+      hits(t, p) || (recursive && p.split('/').slice(1, -1).some((_, i, parts) => hits(t, `/${parts.slice(0, i + 1).join('/')}`))));
+    const wanted = [...installs.map((i) => i.dest), checkDefaults.BUN_BIN!, checkDefaults.APPARMOR_FILE!, checkDefaults.BOXD_LIB_DIR!];
+    for (const p of wanted) expect({ p, removed: covered(p) }).toEqual({ p, removed: true });
+  });
+
+  test('box-check runs only while the bot is stopped', () => {
+    // In sudo mode the job runner kills every process of the box user after each job, and rs-boxd
+    // refuses a second job: a check beside a job of the bot breaks one of them.
+    expect(read('src/box/boxd.ts')).toContain("'A job is already active for box user'");
+    expect(read('src/box/job-runner.ts')).toContain("'-u', opts.boxUser, '--', opts.pkillPath ?? '/usr/bin/pkill'");
+    const isBot = (unit: string) => ['rs-discord-bot.service', 'rs-discord-bot-single.service'].some((u) => new Bun.Glob(unit.includes('.') ? unit : `${unit}.service`).match(u));
+    let running = false;
+    let checks = 0;
+    let prev = 0;
+    for (const b of codeBlocks(deployServer)) {
+      const prose = deployServer.slice(prev, b.start);
+      prev = b.end;
+      for (const c of commands(b.body)) {
+        for (const part of c.split(/&&|;/)) {
+          if (part.includes('scripts/box-check.ts')) {
+            checks++;
+            expect({ part, running }).toEqual({ part, running: false });
+            expect(prose).toMatch(/\bbot is stopped\b/);
+          }
+          const m = part.match(/\bsystemctl\s+(start|restart|stop|enable --now|disable --now)\s+(.+)/);
+          if (!m) continue;
+          const units = m[2]!.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, '')).filter((t) => /^[\w@*.-]+$/.test(t));
+          if (units.some(isBot)) running = m[1] === 'start' || m[1] === 'restart' || m[1] === 'enable --now';
+        }
+      }
+    }
+    expect(checks).toBeGreaterThan(1);
+  });
+
+  test('the restore header of server-backup.sh runs the commands of the first two restore steps of the guide', () => {
+    const backup = read('scripts/server-backup.sh');
+    const header = backup.slice(backup.indexOf('#   1. Stop'), backup.indexOf('#   3. '));
+    const fromScript = header.split('\n').filter((l) => /^# {8}\S/.test(l)).map((l) => l.slice(1).trim());
+    const restore = section(deployServer, '### Restore a backup');
+    const fromGuide = codeBlocks(restore.slice(0, restore.indexOf('\n3. '))).flatMap((b) => commands(b.body));
+    expect(fromGuide.length).toBeGreaterThan(3);
+    expect(fromScript).toEqual(fromGuide);
+  });
+
+  test('the docs say that the firewall notes missing cross-guild isolation only for more than one box user or port', () => {
+    expect(read('scripts/server-firewall.sh')).toMatch(/if many_box_users \|\| many_ports "\$ports"; then\n\s+say "note: BOX_PORT_MAP is not set, so cross-guild isolation is off/);
+    for (const text of [deployServer, security]) {
+      const notes = text.split('\n').filter((l) => /isolation is off/.test(l));
+      expect(notes.length).toBeGreaterThan(0);
+      for (const l of notes) expect(l).toContain('more than one box user or port');
+    }
+  });
+
+  test('the guide names the ports that the firewall refuses: port 0 in a game URL and a leading zero', () => {
+    const fw = read('scripts/server-firewall.sh');
+    expect(fw).toContain('has port 0; set the port of the game server or leave the port out');
+    expect(fw).toContain('must have no leading zero');
+    const port0 = lineWith(deployServer, 'port 0');
+    for (const name of ['`RS_GATEWAY_URL`', '`RS_BOT_PAGE_URL`', '`rsgame-egress.service`']) expect(port0).toContain(name);
+    expect(lineWith(section(deployServer, '## Hardening advice'), '`SSH_PORT`')).toContain('leading zero');
+  });
+});
+
+describe('the settings of the bot and of rs-boxd', () => {
+  test('the WATCHDOG_MINUTES notes name the progress that the progress watchdog looks for', () => {
+    const wakes = read('src/orchestrator/wakes.ts');
+    const tiles = wakes.match(/const PACING_BOX_TILES = (\d+);/)![1]!;
+    expect(wakes).toContain('No XP, inventory or floor change, and no move out of a ${PACING_BOX_TILES}-tile area');
+    // The comment lines right above the commented-out setting.
+    const env = read('.env.example').split('\n');
+    const at = env.findIndex((l) => l.startsWith('#WATCHDOG_MINUTES='));
+    let from = at;
+    while (from > 0 && env[from - 1]!.startsWith('# ')) from--;
+    const comment = env.slice(from, at).map((l) => l.slice(2)).join(' ');
+    for (const l of [comment, lineWith(running, '| `WATCHDOG_MINUTES` |')]) {
+      expect(l).toContain(`${tiles}-tile area`);
+      expect(l).toContain('floor (plane)');
+      expect(l).not.toContain('position');
+    }
+  });
+
+  test('the settings of rs-boxd name exactly the variables that scripts/box-check.ts reads', () => {
+    // Code only: the job snippets in its strings read the environment of the job, not of the check.
+    const src = read('scripts/box-check.ts');
+    let code = '';
+    for (let i = 0; i < src.length;) {
+      const c = src[i]!;
+      if (c === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); if (i < 0) break; continue; }
+      if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2) + 2; continue; }
+      if (c === '"' || c === "'" || c === '`') {
+        let j = i + 1;
+        while (j < src.length && src[j] !== c) j += src[j] === '\\' ? 2 : 1;
+        code += ' ';
+        i = j + 1;
+        continue;
+      }
+      code += c;
+      i++;
+    }
+    const fromCode = new Set([...code.matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)].map((m) => m[1]));
+    const sentence = lineWith(section(running, '### Settings of `rs-boxd`'), '`scripts/box-check.ts` reads');
+    const list = sentence.slice(sentence.indexOf('`scripts/box-check.ts` reads'), sentence.indexOf(' from its own environment'));
+    const fromDoc = new Set([...list.matchAll(/`([A-Z][A-Z0-9_]*)`/g)].map((m) => m[1]));
+    expect([...fromDoc].sort()).toEqual([...fromCode].sort());
+  });
+});
