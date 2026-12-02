@@ -13,9 +13,11 @@ export interface ProxyOptions {
   bootToken: string;                // the box sends this in the `password` field of sdk_connect
   listenPort: number;               // 0 picks a free port
   policy: ActionPolicy;
-  // The state tap. receivedAtMs: now(), except for the first state message after each sdk_connected
-  // (the gateway's replay of its last one), which keeps the gateway's stateReceivedAt when that is a
-  // time not after now(). Live ticks never take the gateway clock, which can run behind this host.
+  // The state tap. receivedAtMs: now(), except for the first state message after each sdk_connected,
+  // which keeps the gateway's stateReceivedAt when that is a time not after now(). After the handshake
+  // that message is the gateway's replay of its last one. When no replay comes (the sdk_connected the
+  // gateway re-sends after a game tab reconnect, or a replay it skipped under network pressure), it is
+  // a live state message and takes the gateway clock, which can run behind this host; later ones take now().
   onState?: (state: unknown, receivedAtMs: number) => void;
   onRawState?: (rawStateJson: string, receivedAtMs: number) => void;
   onStatusChange?: () => void;

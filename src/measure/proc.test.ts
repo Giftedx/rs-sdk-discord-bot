@@ -82,6 +82,19 @@ test('computeSampleDelta without roots treats a tree root that ended as reaped i
   expect(computeSampleDelta(before, after, { roots: [1] })).toEqual({ deltaTicks: 600, cpuProcesses: 1 });
 });
 
+test('computeSampleDelta overcounts by the pre-window ticks of a root nested in another root\'s tree', () => {
+  const before = new Map([
+    [1, { ticks: 100, start: 1 }],  // tree root
+    [2, { ticks: 50, start: 2 }],   // its child, also passed as a root: ends in the window
+  ]);
+  // In the window the root uses 10 ticks and the child 5; the root reaps the child, so the
+  // child's 55 lifetime ticks move into the root's cutime and cstime.
+  const after = new Map([[1, { ticks: 165, start: 1 }]]);
+  expect(computeSampleDelta(before, after, { roots: [1] })).toEqual({ deltaTicks: 15, cpuProcesses: 1 });
+  // Exempting the nested root keeps its 50 pre-window ticks in the delta: pass disjoint trees.
+  expect(computeSampleDelta(before, after, { roots: [1, 2] })).toEqual({ deltaTicks: 65, cpuProcesses: 1 });
+});
+
 // A shell burns CPU with `yes` for about 1 s: `timeout` kills and reaps it, and the
 // shell reaps `timeout`. The window starts about 0.9 s in and lasts 0.5 s, so at
 // most about 0.1 s of the burn falls inside it. One `yes` cannot use more than one

@@ -28,10 +28,14 @@
 # Restore (run each command as root; replace <time>). On a new server, run
 # scripts/server-bootstrap.sh and install the deploy scripts first, so the users, the groups and
 # /usr/local/sbin/rs-server-backup exist.
-#   1. Stop the bot and gamelink in either mode (also per-guild rs-gamelink@ instances) and the
-#      timers that write data/. Patterns match only units that are loaded, so none is missing:
-#        systemctl stop 'rs-*.timer' 'rs-discord-bot*.service' 'rs-gamelink*.service'
-#   2. Extract the archive into an empty directory, not over the live files:
+#   1. Stop the bot and gamelink in either mode (also per-guild rs-gamelink@ instances), the
+#      timers, and a backup, revision check or restore test that runs at the moment. The quoted
+#      patterns match only units that are loaded; on a new server, systemctl prints a harmless
+#      "not loaded" error for each of the three units named in full and still stops the others:
+#        systemctl stop 'rs-*.timer' 'rs-discord-bot*.service' 'rs-gamelink*.service' rs-backup.service rs-revision-check.service rs-restore-test.service
+#   2. Extract the archive into an empty directory, not over the live files. Remove what an
+#      earlier restore left first:
+#        rm -rf /root/rs-restore /root/rs-restore.tar.gz
 #        install -d -m 700 /root/rs-restore
 #        tar -xzf /var/backups/rs-discord-bot/rs-discord-bot-<time>.tar.gz -C /root/rs-restore
 #      An encrypted archive (.tar.gz.age) needs the age identity first:
