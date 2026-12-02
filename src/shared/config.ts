@@ -144,6 +144,9 @@ function parseUrl(name: string, raw: string): URL {
   if (!PLAIN_URL.test(raw) || URL_BAD_CHAR.test(raw)) {
     throw new ConfigError(`${name} must be a plain URL: a lower-case scheme://host in printable ASCII, with no backslash or space`);
   }
+  // The game tab adds its query after the bot page URL, which a fragment would swallow, and a WebSocket
+  // URL takes no fragment.
+  if (raw.includes('#')) throw new ConfigError(`${name} must have no # fragment`);
   let url: URL;
   try {
     url = new URL(raw);

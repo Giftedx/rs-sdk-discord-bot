@@ -1296,7 +1296,7 @@ test('D-300: development.md and security.md give the plain-URL rule that loadCon
   expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'HTTPS://game.example.org/bot' })).toThrow(ConfigError);
   expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'https://game.example.org/b\u00a0ot' })).toThrow(ConfigError);
   expect(() => loadConfig({ ...base, RS_BOT_PAGE_URL: 'https://game.example%2Eorg/bot' })).toThrow(new ConfigError('RS_BOT_PAGE_URL must write its host as the URL parser reads it: one @ at most before it, and no percent escape'));
-  const rule = 'in printable ASCII, with the scheme in lower case, no backslash or space, and the host written as the URL parser reads it (one @ at most before it, no percent escape)';
+  const rule = 'in printable ASCII, with the scheme in lower case, no backslash, space or # fragment, and the host written as the URL parser reads it (one @ at most before it, no percent escape)';
   const dev = read('docs/development.md');
   for (const name of ['RS_GATEWAY_URL', 'RS_BOT_PAGE_URL']) {
     expect(lineWith(dev, `| \`${name}\` |`)).toContain(`\`scheme://host\` ${rule}`);
@@ -1312,5 +1312,21 @@ test('D-300: development.md and security.md give the plain-URL rule that loadCon
     while (from > 0 && lines[from - 1]!.startsWith('# ')) from--;
     const comment = lines.slice(from, at).map((l) => l.slice(2)).join(' ');
     expect({ name, said: comment.includes(`Write it as plain \`scheme://host\` text ${rule}.`) }).toEqual({ name, said: true });
+  }
+});
+
+test('D-318: the invite grants what the bot uses and no Manage Messages, and the boxUser and BOXD_SOCKET rows say that the bot refuses to start on a mismatch', () => {
+  // F-120: the permission list itself, not only the sentence after it that names Pin Messages.
+  const list = running.match(/Grant these permissions: ([^.]*)\./)![1]!;
+  for (const p of ['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads']) {
+    expect({ p, granted: list.includes(p) }).toEqual({ p, granted: true });
+  }
+  expect(list).not.toContain('Manage Messages');
+  // F-121: src/bot/config.ts refuses distinct per-guild boxUser values with BOXD_SOCKET.
+  expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides')");
+  expect(lineWith(running, '| `boxUser` |')).toContain('the bot refuses to start');
+  expect(lineWith(running, '| `BOXD_SOCKET` | | unset |')).toContain('or the bot refuses to start');
+  for (const [where, text] of [['running-the-bot.md', running], ['design.md', design], ['security.md', security], ['deploy-server.md', deployServer]] as const) {
+    expect({ where, ignored: text.includes('ignored when `BOXD_SOCKET`') }).toEqual({ where, ignored: false });
   }
 });

@@ -980,7 +980,10 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 4. Obvious unawaited async `bot.*` statement (warning only)
-  const stmtRe = /(?:^|[;{}\n])\s*bot\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
+  // A run of blank lines is one start: a newline right after another one (white space between) is skipped,
+  // since the \s* after the first one reads the run already (D-315: each newline of the run used to be a start,
+  // and 80 000 blank lines took seconds). The lookbehind is lazy, so it stops at the nearest newline.
+  const stmtRe = /(?:^|[;{}]|(?<!\n\s*?)\n)\s*bot\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
   const bracketStack: string[] = [];
   let scanIdx = 0;
   for (const m of noCommentsOrStrings.matchAll(stmtRe)) {

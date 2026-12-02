@@ -737,6 +737,40 @@ test.skipIf(!bash)('D-298: the revision check logs the bot page URL without its 
   }
 }, 30_000);
 
+test.skipIf(!bash)('D-316: the revision check fetches with curl globbing off, so [ ] { } in the bot page URL reach the server as written', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-rev-glob-'));
+  const p = (n: string) => join(dir, n).replace(/\\/g, '/');
+  try {
+    // A curl stand-in that logs its arguments and the URL it reads on stdin, and serves a page.
+    writeFileSync(p('curl'), [
+      '#!/usr/bin/env bash',
+      'echo "args: $*" >>"$CURL_LOG"',
+      'out=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --output ]; then out="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      'cat >>"$CURL_LOG"',
+      'printf "page" >"$out"',
+    ].join('\n') + '\n');
+    chmodSync(p('curl'), 0o755);
+    const r = Bun.spawnSync([bash!, path('../../scripts/server-revision-check.sh')], {
+      env: {
+        ...process.env, CURL: p('curl'), CURL_LOG: p('curl.log'),
+        STATE_FILE: p('revision.txt'), FLAG_FILE: p('revision-changed'), RESTART_FILE: p('revision-restart'),
+        ENV_FILE: p('none.env'), GAMELINK_ENV: p('no-gl.env'), ACCOUNT_ENV_FILE: p('no-acc.env'),
+        RS_BOT_PAGE_URL: 'https://game.example.org/b{o,x}t[1]',
+      },
+    });
+    expect(r.exitCode).toBe(0);
+    const log = readFileSync(p('curl.log'), 'utf8');
+    expect(log).toMatch(/^args: .*--globoff/m);
+    expect(log).toContain('url = "https://game.example.org/b{o,x}t[1]"\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test('the revision check and the game egress normalise a game host with the same normalize_host', () => {
   const fn = (rel: string) => /^normalize_host\(\) \{\n[\s\S]*?\n\}$/m.exec(read(rel))?.[0];
   const egress = fn('../../scripts/server-firewall.sh');

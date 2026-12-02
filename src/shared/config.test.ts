@@ -149,7 +149,7 @@ test('DEMO_HOST and env-parser primitives enforce bounds and formats', () => {
 test('D-300: the game URLs must be plain scheme://host text, and the error names the variable only', () => {
   const base = { RS_ACCOUNT: 'abc123', RS_PASSWORD: 'pw', RS_SERVER_HOST: 'game.example.org' };
   // Plain URLs still pass, with a port, a path, a query or a fragment.
-  for (const page of ['https://game.example.org/bot', 'https://game.example.org:8443/bot?x=1#y']) {
+  for (const page of ['https://game.example.org/bot', 'https://game.example.org:8443/bot?x=1']) {
     expect(loadConfig({ ...base, RS_BOT_PAGE_URL: page }).botPageUrl).toBe(page);
   }
   expect(loadConfig({ ...base, RS_GATEWAY_URL: 'wss://game.example.org:7443/gateway' }).gatewayUrl).toBe('wss://game.example.org:7443/gateway');
@@ -181,6 +181,12 @@ test('D-300: the game URLs must be plain scheme://host text, and the error names
     let err: unknown;
     try { loadConfig({ ...base, RS_GATEWAY_URL: gw }); } catch (e) { err = e; }
     expect({ gw, message: (err as Error | undefined)?.message }).toEqual({ gw, message: asRead });
+  }
+  // D-317: no # fragment: the game tab adds its query after the page URL, and a WebSocket URL takes none.
+  for (const [name, url] of [['RS_BOT_PAGE_URL', 'https://game.example.org/bot#x'], ['RS_GATEWAY_URL', 'wss://game.example.org/gateway#'], ['RS_BOT_PAGE_URL', 'https://game.example.org#x']] as const) {
+    let err: unknown;
+    try { loadConfig({ ...base, [name]: url }); } catch (e) { err = e; }
+    expect({ url, message: (err as Error | undefined)?.message }).toEqual({ url, message: `${name} must have no # fragment` });
   }
   // A host in upper case, with userinfo or with a port is still the host the parser reads.
   for (const gw of ['wss://GAME.example.org/gateway', 'wss://u:p@game.example.org:7443/gateway']) {

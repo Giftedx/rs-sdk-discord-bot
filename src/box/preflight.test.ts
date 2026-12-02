@@ -515,6 +515,26 @@ describe('preflightJobCode & validateJobCode', () => {
     for (const code of text) expect({ code, errors: preflightJobCode(code).errors }).toEqual({ code, errors: [] });
   });
 
+  test('D-315: the unawaited-call scan tries a run of blank lines once, so 80 000 of them stay linear', () => {
+    // Each newline of a run was a start for the statement regex, whose \s* then read the rest of the run:
+    // 80 000 blank lines took about 2 s, synchronously in the bot process.
+    for (const nl of ['\n', '\r\n']) {
+      const job = `x()${nl.repeat(80_000)}await bot.chopTree()${nl.repeat(80_000)}`;
+      const started = performance.now();
+      expect(preflightJobCode(job)).toEqual({ errors: [], warnings: [] });
+      expect(performance.now() - started).toBeLessThan(1500);
+    }
+    // The same warnings as before around blank lines, after ; and after { as well as at the start.
+    const warn = (code: string) => preflightJobCode(code).warnings;
+    const chop = ['bot.chopTree() returns a Promise and appears unawaited.'];
+    expect(warn('x()\n\n\n   bot.chopTree()')).toEqual(chop);
+    expect(warn('x();\n\n  bot.chopTree()')).toEqual(chop);
+    expect(warn('{\n\n bot.chopTree() }')).toEqual(chop);
+    expect(warn('\n\nbot.chopTree()')).toEqual(chop);
+    expect(warn('const a = await\n\n\nbot.chopTree()')).toEqual([]);
+    expect(warn('f(\n\n bot.chopTree())')).toEqual([]);
+  });
+
   test('the exit check of deeply nested infinite loops stops at its read budget and fails closed with one error, while a long job with six nested loops passes', () => {
     // Each infinite loop's body was read again for an exit: 3600 nested `for(;;)` (32 KB) took about 3 s,
     // synchronously in the bot process.
