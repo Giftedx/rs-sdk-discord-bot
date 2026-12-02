@@ -138,9 +138,9 @@ fetch_url() {
   local target_url="$1" out_file="$2" quoted
   quoted="${target_url//\\/\\\\}"
   quoted="${quoted//\"/\\\"}"
-  # --globoff: without it curl reads [ ] { } in a URL as a glob pattern and fetches several URLs or
-  # none; with it curl sends them as written (the bot's URL parser percent-encodes { }, which servers
-  # read as the same path).
+  # --globoff: without it curl reads [ ] { } in a URL as a glob pattern and fetches other URLs than the
+  # one written (several, one or none); with it curl sends them as written (the bot's URL parser
+  # percent-encodes { }, which servers read as the same path).
   printf 'url = "%s"\n' "$quoted" | "$CURL" --silent --show-error --fail --location --globoff \
     --max-time 60 --proto '=https,http' --output "$out_file" --config -
 }
@@ -156,7 +156,9 @@ fi
 sed -E 's/(client\.js\?v=)[0-9A-Za-z_-]+/\1CACHEBUST/g' "$page" >"$norm_page"
 client_path="$(grep -oE '(\./)?bot/client\.js\?v=[0-9A-Za-z_-]+' "$page" | head -n 1 || true)"
 if [ -n "$client_path" ]; then
-  # client.js comes from the authority of the bot page (its userinfo included), as the bot reads it.
+  # client.js comes from the authority of the bot page, its userinfo included. The rs-sdk bot page sits at
+  # /bot and loads ./bot/client.js, which the browser resolves to /bot/client.js on that host; a page
+  # under another path is no rs-sdk layout (D-314).
   scheme="${url%%://*}"
   hostpart="${url#*://}"
   hostpart="${hostpart%%[/?#]*}"

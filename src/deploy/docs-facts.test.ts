@@ -1322,7 +1322,7 @@ test('D-318: the invite grants what the bot uses and no Manage Messages, and the
   const granted = list.split(/,\s*(?:and\s+)?|\s+and\s+/).map((s) => s.trim()).sort();
   expect(granted).toEqual(['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads'].sort());
   // F-121: src/bot/config.ts refuses distinct per-guild boxUser values with BOXD_SOCKET.
-  expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides')");
+  expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs every job as the BOX_USER of rs-boxd.service: set BOX_USER to it and leave each guild boxUser unset or equal to it')");
   expect(lineWith(running, '| `boxUser` |')).toContain('the bot refuses to start');
   expect(lineWith(running, '| `BOXD_SOCKET` | | unset |')).toContain('or the bot refuses to start');
   for (const [where, text] of [['running-the-bot.md', running], ['design.md', design], ['security.md', security], ['deploy-server.md', deployServer]] as const) {

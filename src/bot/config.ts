@@ -147,7 +147,7 @@ export function loadBotConfig(
   if (boxdSocket !== null) {
     const distinctBoxUsers = new Set(guilds.map(g => g.boxUser));
     if (distinctBoxUsers.size > 1 || guilds.some(g => g.boxUser !== boxUser)) {
-      throw new ConfigError('BOXD_SOCKET runs all guilds as a single rs-boxd BOX_USER and cannot honor distinct per-guild boxUser overrides');
+      throw new ConfigError('BOXD_SOCKET runs every job as the BOX_USER of rs-boxd.service: set BOX_USER to it and leave each guild boxUser unset or equal to it');
     }
   }
   // In split mode the bot never keeps a game password, even when the environment has one.
