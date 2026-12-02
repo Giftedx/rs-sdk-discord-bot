@@ -360,6 +360,10 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
   let outerBodyStarted = false;
   // Labels declared inside the scanned loop outside nested functions (each function has its own labels).
   const innerLabels = new Set<string>();
+  // Whether each open brace is a class body, the only place where `m?(` is an optional method, not a ternary.
+  const classBodyStack: boolean[] = [];
+  // The paren depth of a `class` keyword whose body has not opened yet, or -1.
+  let classHeaderParenDepth = -1;
 
   const pushBrace = (kind: BraceKind) => {
     braceStack.push(kind);
@@ -432,6 +436,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         caseLabelDepth = braceStack.length;
         ternaryStack[ternaryStack.length - 1] = 0;
       }
+      if (word === 'class' && prevToken !== '.' && prevToken !== '#') classHeaderParenDepth = parenStack.length;
       if (word !== 'async' && word !== 'await' && !inReturnType) {
         lastParenKind = null;
       }
@@ -448,6 +453,20 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       prevPrevToken = prevToken;
       prevToken = ')';
       continue;
+    }
+    if (
+      ch === '<' &&
+      parenStack.length === 0 &&
+      !inReturnType &&
+      (/^[A-Za-z_$]/.test(prevToken) || (prevToken === '*' && prevPrevToken === 'function'))
+    ) {
+      // `function f<T>(`, `m<T>(`, `f<T>(x)`: skip the type parameters or arguments, so the parameter list
+      // and body that follow read as those of `function f(`, `m(` and `f(x)`.
+      const end = typeParamsEndBeforeParen(scope, i);
+      if (end !== -1) {
+        i = end;
+        continue;
+      }
     }
     if (ch === '(') {
       let kind: 'fn' | 'inner_loop' | 'control' | 'expr' = 'expr';
@@ -501,6 +520,12 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
         lastParenKind = null;
         afterArrow = false;
         i += 2;
+        continue;
+      }
+      if (classBodyStack.at(-1) === true && /^[A-Za-z_$]/.test(prevToken) && /^[(<]/.test(/\S/.exec(scope.slice(i + 1))?.[0] ?? '')) {
+        // `m?(): T { ... }` and `m?<T>(` in a class body: an optional method, whose `?` is no ternary. Skip it,
+        // so the parameter list and body read as those of `m()`.
+        i++;
         continue;
       }
       // `?.` is optional chaining unless a digit follows (`c ?.5 : x`). In a return type, `?` belongs to a
@@ -561,6 +586,8 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       lastParenKind = null;
       inReturnType = false;
       ternaryStack.push(0);
+      classBodyStack.push(classHeaderParenDepth === parenStack.length);
+      if (classHeaderParenDepth === parenStack.length) classHeaderParenDepth = -1;
       pushBrace(kind);
       prevPrevToken = prevToken;
       prevToken = '{';
@@ -573,6 +600,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       else if (popped === 'inner_loop') innerLoopDepth--;
       if (braceStack.length < caseLabelDepth) caseLabelDepth = -1;
       if (ternaryStack.length > 1) ternaryStack.pop();
+      classBodyStack.pop();
       pendingInnerStmt = false;
       afterArrow = false;
       lastParenKind = null;
@@ -588,6 +616,8 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>): boolean {
       inReturnType = false;
       lastParenKind = null;
       ternaryStack[ternaryStack.length - 1] = 0;
+      // A class header has no `;`, so the `class` before it was a key (`{ class: 1 }`) or a name (`o.class`).
+      classHeaderParenDepth = -1;
     }
     if (ch !== ':' && !inReturnType) {
       lastParenKind = null;
@@ -625,6 +655,68 @@ function findMatchingCloseParen(code: string, openIdx: number): number {
     }
   }
   return code.length - 1;
+}
+
+// The longest `<...>` span read as a type-parameter list. Real lists are far shorter; a longer span keeps its body
+// visible to the loop-exit check, as before the type-list skip existed.
+const MAX_TYPE_LIST_CHARS = 512;
+// Words that start or end a statement and never appear in a type list, so a `<...>` holding one spans statements.
+const STATEMENT_WORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'try', 'let', 'var', 'break', 'continue', 'return', 'throw',
+]);
+// Words after which a type list goes on with another word (`const T`, `in out T`, `keyof typeof x`, `T extends U`).
+const TYPE_PREFIX_WORDS = new Set([
+  'const', 'in', 'out', 'keyof', 'typeof', 'infer', 'readonly', 'unique', 'extends', 'is', 'asserts', 'new', 'abstract',
+]);
+
+// The index just past the `<...>` that opens at `openIdx` when a `(` follows it (`f<T>(`, `m<T extends (A | B)>(`),
+// or -1 (a comparison such as `a < b;`, or type arguments before something else such as `class K<T> {`). A span
+// that crosses a statement boundary is no type list either: a statement word (`a < b\nif (c) break\nd > (e)`),
+// a word or `{` right after a complete operand (`a < b\nconst w = c > (d)`, `a < b\n{ ... }`), or `++`, `--`
+// or `!`, which no type holds. A span longer than MAX_TYPE_LIST_CHARS is taken as no type list either (D-212):
+// the scan runs for every `<` after a word, so without the bound a job of many comparisons costs quadratic time.
+function typeParamsEndBeforeParen(code: string, openIdx: number): number {
+  let angleDepth = 0;
+  let nestDepth = 0;
+  // Whether the last token at nesting depth 0 ends a complete operand (`b`, `10`, `)`, `]`, `}`, a string).
+  let afterOperand = false;
+  const limit = Math.min(code.length, openIdx + MAX_TYPE_LIST_CHARS);
+  for (let i = openIdx; i < limit; i++) {
+    const ch = code[i]!;
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const start = i;
+      while (i + 1 < code.length && /[A-Za-z0-9_$]/.test(code[i + 1]!)) i++;
+      const word = code.slice(start, i + 1);
+      if (STATEMENT_WORDS.has(word)) return -1;
+      if (nestDepth === 0) {
+        if (afterOperand && word !== 'extends' && word !== 'is') return -1;
+        afterOperand = !TYPE_PREFIX_WORDS.has(word);
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) continue;
+    if (ch === '!' || ((ch === '+' || ch === '-') && code[i + 1] === ch)) return -1;
+    if (ch === '=' && code[i + 1] === '>') {
+      i++;
+      afterOperand = false;
+    } else if (ch === '(' || ch === '[' || ch === '{') {
+      if (ch === '{' && nestDepth === 0 && afterOperand) return -1;
+      nestDepth++;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (--nestDepth < 0) return -1;
+      afterOperand = nestDepth === 0;
+    } else if (nestDepth === 0) {
+      if (ch === ';') return -1;
+      afterOperand = ch === "'" || ch === '"' || ch === '`';
+      if (ch === '<') angleDepth++;
+      else if (ch === '>' && --angleDepth === 0) {
+        let next = i + 1;
+        while (next < code.length && /\s/.test(code[next]!)) next++;
+        return code[next] === '(' ? i + 1 : -1;
+      }
+    }
+  }
+  return -1;
 }
 
 function findMatchingCloseBrace(code: string, openIdx: number): number {

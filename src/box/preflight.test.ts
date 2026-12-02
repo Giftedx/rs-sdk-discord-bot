@@ -280,6 +280,118 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode('while (true) { function* g(): Iterator<number> { yield 1; } if (g().next().done) break; }').errors).toEqual([]);
   });
 
+  test('a property named case inside a case label opens no second label, so the label still ends at its own colon', () => {
+    // The first `:` after `o.case` belongs to the ternary; read as a label end, the `:` after `f()` would become a return type.
+    expect(preflightJobCode('while (true) { switch (x) { case ok ? o.case : f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case ok ? o.case : f(): return; } }').errors).toEqual([]);
+
+    // A continue to the loop's own label in that case body still fails.
+    expect(preflightJobCode('outer: while (true) { switch (x) { case ok ? o.case : f(): { continue outer; } } }').errors).toHaveLength(1);
+  });
+
+  test('a case label still open when its switch closes ends there, so a method body after the switch stays hidden', () => {
+    // The `?` of the optional tuple element keeps this label open past its colon until the switch brace closes.
+    expect(preflightJobCode('while (true) { switch (x) { case x as [A, B?]: y(); } const o = { m(): void { return; } }; o.m(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { switch (x) { case x as [A, B?]: y(); } class C { m(): void { return; } } new C().m(); }').errors).toHaveLength(1);
+
+    // A real exit after such a method still counts.
+    expect(preflightJobCode('while (true) { switch (x) { case x as [A, B?]: y(); } const o = { m(): void { return; } }; if (o.m()) break; }').errors).toEqual([]);
+  });
+
+  test('a type-parameter list before the parameters keeps the body of a generic function or method hidden', () => {
+    // A return inside a nested generic function or method body never leaves the infinite loop.
+    expect(preflightJobCode('while (true) { function f<T>(x: T): T { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<T>(x: T) { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { async function f<T>(x: T): Promise<T> { return x; } await f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { m<T>(x: T): T { return x; } }; o.m(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { m<T>(x: T) { return x; } } new C().m(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<T extends (A | B), U = { a: T }>(x: T): U { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function* g<T>(x: T): Iterator<T> { return; } g(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const g = function <T>(x: T): T { return x; }; g(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const g = function* <T>(x: T): Iterator<T> { return; }; g(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<F extends () => void>(g: F): void { return; } f(h); }').errors).toHaveLength(1);
+    // A type-parameter list may span lines.
+    expect(preflightJobCode('while (true) { function f<\n  T,\n  U\n>(x: T): U { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<T\n  extends A\n  | B>(x: T): T { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<const T, K extends keyof\n  T = keyof T>(x: K): K { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<T extends { a: number }\n>(x: T): T { return x; } f(1); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { function f<F extends (x: unknown) => x is A>(g: F): void { return; } f(h); }').errors).toHaveLength(1);
+
+    // Real exits around such a function, a generic call, and comparisons before a parenthesised expression still count.
+    expect(preflightJobCode('while (true) { function f<T>(x: T): T { return x; } if (f(1)) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const v = a < b > (c); if (v) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const r = f<T>(x); if (r) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const v = i < n && m > (k); if (v) break; }').errors).toEqual([]);
+    // A `<` and a later `>` in other statements or blocks are no type-parameter list, so the exits between them still count.
+    expect(preflightJobCode('while (true) { x = a < b; if (c) break; y = d > (e); }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { for (const t of ts) { x = a < b } if (c > (d)) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { x = a < b\nif (c) break\ny = d > e }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case f<T>(y): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const g = async <T>(x: T): Promise<T> => x; if (await g(1)) break; }').errors).toEqual([]);
+  });
+
+  test('a comparison and a later > before a paren in statements split by newlines are no type list, so the exits between them still count', () => {
+    // Without semicolons a newline ends the statement, so the `<` and the `>` sit in different statements or blocks.
+    expect(preflightJobCode('while (true) { x = a < b\nif (c) break\ny = d > (e) }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { x = a < b\nif (c) { break }\ny = d > (e) }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { x = a < b\nif (c) f()\nelse break\ny = d > (e) }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { x = a < b\n{ break }\ny = d > (e) }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const low = hp < 10\nif (low) break\nconst far = dist > (range + 1)\nawait bot.wait(1) }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (v) {\ncase 1: x = a < b\ncase f > (g):\n{ return }\n} }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const v = a < b\nconst w = c > (d)\n{ break } }').errors).toEqual([]);
+
+    // A hidden `?` would turn the ternary's `:` into a return type that hides the break after it.
+    expect(preflightJobCode('while (true) { const low = hp < 10\nconst flee = low ? hp > (max / 2) : true\nbreak }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const low = hp < Math.max(a, b)\nconst flee = low ? hp > (max / 2) : true\nbreak }').errors).toEqual([]);
+    expect(preflightJobCode("while (true) { const low = name < ''\nconst flee = low ? hp > (max / 2) : true\nbreak }").errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const low = hp < max--\nconst flee = low ? hp > (max / 2) : true\nbreak }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const low = hp < max!\nconst flee = low ? hp > (max / 2) : true\nbreak }').errors).toEqual([]);
+    // A block statement after the `<` ends that statement too, even when no keyword follows it.
+    expect(preflightJobCode('while (true) { x = a < b\n{ f() }\n[y] = ok ? c > (d) : e\nbreak }').errors).toEqual([]);
+
+    // A variable spelled like a type modifier (`unique symbol`) does not let a statement keyword into the list.
+    expect(preflightJobCode('while (true) { const fresh = seen < unique\nreturn (fresh) > (limit) }').errors).toEqual([]);
+  });
+
+  test('D-212: the look-ahead for a type-parameter list stops after a bounded span, so many comparisons stay linear', () => {
+    // Each `<` once scanned to the end of the job: 8000 of them took about 7 s, synchronously in the bot process.
+    const many = `while (true) {\nx = ${Array(8000).fill('a < b').join(', ')}\nbreak }`;
+    const started = performance.now();
+    expect(preflightJobCode(many).errors).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1500);
+
+    // A list longer than the bound falls back to the reading without the skip: its body is no longer hidden.
+    const params = Array.from({ length: 120 }, (_, i) => `T${i}`).join(', ');
+    expect(preflightJobCode(`while (true) { function f<${params}>(x: T0): T0 { return x; } f(1); }`).errors).toEqual([]);
+    expect(preflightJobCode('while (true) { function f<T0, T1, T2>(x: T0): T0 { return x; } f(1); }').errors).toHaveLength(1);
+  });
+
+  test('the ? of an optional class method is no ternary, so the method body stays hidden', () => {
+    // A return inside a nested optional method body never leaves the infinite loop, and later members keep their return types.
+    expect(preflightJobCode('while (true) { class C { m?(): void { return; } } new C().m?.(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { m?() { return; } n(): void { return; } } new C().n(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { static m?(): void { return; } } C.m?.(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { async m?(): Promise<void> { return; } } await new C().m?.(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { class C { m?<T>(x: T): T { return x; } } new C().m?.(1); }').errors).toHaveLength(1);
+
+    // Ternaries with a parenthesised branch, in a block, a field initializer or a case label, still end where they did.
+    expect(preflightJobCode('while (true) { const v = ok ? f() : g(); if (v) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const v = ok ? (a) : b; if (v) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { ok ? (a()) : b(); if (x) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { class C { x = ok ? (a) : b; m(): void { return; } } if (new C().x) break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (x) { case ok ? (a) : f(): { return; } } }').errors).toEqual([]);
+  });
+
+  test('the word class as a key or property name opens no class body, so a ternary in a later case label still ends where it did', () => {
+    expect(preflightJobCode('while (true) { const o = { class: 1 }; switch (x) { case ok ? (a) : f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { const k = o.class\nswitch (x) { case ok ? (a) : f(): { return; } } }').errors).toEqual([]);
+    expect(preflightJobCode('class K { #class = 0; async run() { while (true) { this.#class++\nswitch (x) { case ok ? (a) : f(): { return; } } } } }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) { switch (f({ class: 1 })) { case ok ? (a) : g(): { return; } } }').errors).toEqual([]);
+
+    // A real class after such a key still has optional methods.
+    expect(preflightJobCode('while (true) { const o = { class: 1 }; class C { m?(): void { return; } } new C(); }').errors).toHaveLength(1);
+  });
+
   test('F-019: catches non-null/parenthesized receivers, bracket say/dm command injection, and nested false-positive loop exits', () => {
     // Non-null assertion and parenthesized receiver bypasses.
     expect(preflightJobCode('await bot!.attackPlayer("x");').errors.some(e => e.includes('attackPlayer'))).toBe(true);
