@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
-import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
+import { CARD_LEGEND, CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
 
 class FakeChannel implements CardChannel {
   pinned: RecentMessage[] = [];
@@ -79,7 +79,9 @@ describe('StatusCard', () => {
     expect(m.content).not.toContain('Idle');
     expect(m.content).toContain('❤️ HP 8/10');
     expect(m.content).toContain('📋 Queue: 2 waiting');
-    expect(m.content).toContain('💰 $1.50 of $20.00 this month');
+    expect(m.content).not.toContain('💰');
+    expect(m.content).not.toContain('$1.50');
+    expect(m.content.endsWith(`-# ${CARD_LEGEND}`)).toBe(true);
     expect(m.frame).toEqual(new Uint8Array([1, 2]));
     expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID]);
   });
@@ -534,6 +536,18 @@ describe('status card content', () => {
     expect(runningReadAll.content).not.toContain('React 👍');
   });
 
+
+  test('the spend shows only with showSpend, and the legend explains HP, the bag and xp/h on the last line', () => {
+    const shown = renderCard({ ...view, showSpend: true }, []);
+    expect(shown.content).toContain('📋 Queue: 2 waiting · 💰 $1.50 of $20.00 this month');
+    const hidden = renderCard({ ...view, queueLength: 0 }, []);
+    expect(hidden.content).toContain('📋 Queue: empty\n');
+    expect(hidden.content).not.toContain('💰');
+    expect(CARD_LEGEND).toContain('HP = health');
+    expect(CARD_LEGEND).toContain('bag slots used (28 max)');
+    expect(CARD_LEGEND).toContain('xp/h = experience per hour');
+    expect(hidden.content.split('\n').at(-1)).toBe(`-# ${CARD_LEGEND}`);
+  });
 
   test('secrets and 3-char account names are removed from the script name and the last event', () => {
     const msg = renderCard({ ...view, script: 'hunter22', lastEvent: 'said hunter22 for abc' }, ['hunter22'], ['abc']);

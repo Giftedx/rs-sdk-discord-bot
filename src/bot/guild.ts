@@ -371,6 +371,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       readAll: cfg.readAll,
       ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
+      showSpend: cfg.showSpend,
       budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
       tabStatus: link.tabStatus(),
       tabReason: link.tabReason(),

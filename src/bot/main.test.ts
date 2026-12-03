@@ -150,6 +150,8 @@ function makeDeps(over: Partial<BotMainDeps> & {
       postsPerHour: 4,
       milestoneLevels: null,
       recapHourUtc: undefined,
+      showSpend: false,
+      welcome: false,
       logThreadName: 'adventure-log',
       galleryThreadName: 'gallery',
       suppressNotifications: undefined,

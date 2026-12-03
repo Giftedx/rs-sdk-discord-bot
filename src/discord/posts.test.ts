@@ -52,6 +52,16 @@ describe('MainPosts', () => {
     expect(sent[1]).not.toContain('hunter22');
   });
 
+  test('a finished quest is a milestone with a celebration post, and the recap counts it', async () => {
+    expect(isMilestone({ kind: 'quest' })).toBe(true);
+    const { sent, posts } = setup({ maxPerHour: 100 });
+    expect(await posts.onEvent({ kind: 'quest' })).toBe(true);
+    expect(sent[0]).toContain('Quest complete!');
+    await posts.onEvent({ kind: 'quest' });
+    expect(posts.recap()).toMatchObject({ quests: 2, events: 2 });
+    expect(recapText({ levelUps: 0, items: 0, deaths: 0, instructions: 0, quests: 2, spendUsd: null })).toBe('Last 24 hours: 2 quests.');
+  });
+
   test('hard cap per hour', async () => {
     const { timers, sent, logs, posts } = setup();
     for (let i = 0; i < 6; i++) await posts.onEvent({ kind: 'death' });

@@ -128,6 +128,8 @@ export function logLine(e: GameEvent, requester?: string): string {
     }
     case 'item_gain':
       return `🎒 I got ${list(e.items)}.`;
+    case 'quest':
+      return '📜 I completed a quest!';
     case 'instruction_done': {
       const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
       const who = whoRaw ? sliceCodePoints(whoRaw, NAME_MAX) : undefined;

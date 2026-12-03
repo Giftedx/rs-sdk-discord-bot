@@ -43,6 +43,7 @@ export interface ViewInput {
   readAll?: boolean;
   place?: string;
   queueItems?: { text: string; user?: string; votes?: number }[];
+  showSpend?: boolean;
 }
 
 /** The status of the game tab in one line, with the reason when the tab is out of the game. */
@@ -69,6 +70,7 @@ export function cardView(v: ViewInput): CardView {
     hp: v.hp,
     queueLength: v.queueLength,
     spend: v.spend,
+    ...(v.showSpend ? { showSpend: true } : {}),
     running: v.running !== null,
     ...(note ? { note } : {}),
     ...(v.frame ? { frame: v.frame } : {}),

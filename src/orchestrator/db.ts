@@ -337,6 +337,10 @@ export function openDb(path: string, now: () => number = Date.now) {
     countWaitingByUser(guild: string, userId: string): number {
       return (db.query('SELECT COUNT(*) AS n FROM instructions WHERE guild = ? AND status = \'waiting\' AND user_id = ?').get(guild, userId) as { n: number }).n;
     },
+    /** Whether the member has any kept instruction row in the guild, in any status. */
+    hasInstructionFrom(guild: string, userId: string): boolean {
+      return db.query('SELECT 1 FROM instructions WHERE guild = ? AND user_id = ? LIMIT 1').get(guild, userId) !== null;
+    },
     isPaused(guild: string): boolean {
       const cached = pausedCache.get(guild);
       if (cached !== undefined) return cached;

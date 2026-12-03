@@ -13,7 +13,8 @@ import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
-import { BANK_BTN_ID, createGuildRouter, HELP_BTN_ID } from './router';
+import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
+import { BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, HELP_BTN_ID } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const dirs: string[] = [];
@@ -52,6 +53,7 @@ function makeWorldState(skills: { name: string; level: number; baseLevel: number
 }
 
 function makeRouterFixture(opts: {
+  welcome?: boolean;
   confirmDestructive?: boolean;
   readAll?: boolean;
   allowedRoleId?: string;
@@ -63,6 +65,7 @@ function makeRouterFixture(opts: {
   dirs.push(root);
   const cfg = loadBotConfig({
     DISCORD_TOKEN: 'x',
+    DISCORD_WELCOME: opts.welcome ? '1' : '0',
     DISCORD_CHANNEL_ID: '123456789012345678',
     ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
     ...(opts.operatorRoleId ? { DISCORD_OPERATOR_ROLE_ID: opts.operatorRoleId } : {}),
@@ -181,20 +184,26 @@ function makeRouterFixture(opts: {
 describe('createGuildRouter', () => {
   test('/help and How to Play button return beginner guide with dynamic level-based starter ideas', async () => {
     const fx = makeRouterFixture({ readAll: true });
-    const replies: { content: string; flags?: number }[] = [];
+    const replies: { embeds: HelpEmbed[]; flags?: number }[] = [];
     const cmd = {
       commandName: 'help',
       user: { id: 'u1', username: 'sam' },
       member: { displayName: 'Sam', roles: [] },
-      reply: async (p: { content: string; flags?: number }) => { replies.push(p); },
+      reply: async (p: { embeds: HelpEmbed[]; flags?: number }) => { replies.push(p); },
     } as unknown as ChatInputCommandInteraction;
+    const text = (e: HelpEmbed) => [e.title, e.description, ...e.fields.flatMap(f => [f.name, f.value])].join('\n');
 
     await fx.router.onCommand(cmd);
     expect(replies).toHaveLength(1);
     expect(replies[0]!.flags).toBe(MessageFlags.Ephemeral);
-    expect(replies[0]!.content).toContain('Shared 2004 RuneScape character');
-    expect(replies[0]!.content).toContain('Market (GE)');
-    expect(replies[0]!.content).toContain('Kill chickens in Lumbridge');
+    const help = replies[0]!.embeds[0]!;
+    expect(help.description).toContain('We all control **one adventurer**');
+    expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '🔘 What the buttons do', '⏳ Long tasks', '🚫 What I will not do', '📖 Words on the status card']);
+    expect(text(help)).toContain('Market (GE)');
+    expect(text(help)).toContain('Kill chickens in Lumbridge');
+    expect(text(help)).toContain('15-minute chunks');
+    expect(embedLength(help)).toBeLessThanOrEqual(EMBED_LIMITS.total);
+    for (const f of help.fields) expect(f.value.length).toBeLessThanOrEqual(EMBED_LIMITS.fieldValue);
 
     // Level up skills -> starter ideas adapt to higher levels cleanly.
     fx.setState(makeWorldState([
@@ -207,11 +216,11 @@ describe('createGuildRouter', () => {
       customId: HELP_BTN_ID,
       user: { id: 'u1', username: 'sam' },
       member: { displayName: 'Sam', roles: [] },
-      reply: async (p: { content: string; flags?: number }) => { replies.push(p); },
+      reply: async (p: { embeds: HelpEmbed[]; flags?: number }) => { replies.push(p); },
     } as unknown as ButtonInteraction);
     expect(replies).toHaveLength(2);
     expect(replies[1]!.flags).toBe(MessageFlags.Ephemeral);
-    expect(replies[1]!.content).toContain('willow');
+    expect(text(replies[1]!.embeds[0]!)).toContain('willow');
 
     fx.db.close();
   });
@@ -309,15 +318,16 @@ describe('createGuildRouter', () => {
     expect(replies[0]!.components?.length).toBeGreaterThan(0);
 
     // Unseen Bank button reply uses beginner-friendly copy.
-    const btnReplies: { content: string; flags?: number }[] = [];
+    const btnReplies: { content: string; flags?: number; components?: { components: { data: { custom_id?: string } }[] }[] }[] = [];
     await fx.router.onButton({
       customId: BANK_BTN_ID,
       user: { id: 'u1', username: 'u1' },
       member: { displayName: 'u1', roles: [] },
-      reply: async (p: { content: string; flags?: number }) => { btnReplies.push(p); },
+      reply: async (p: (typeof btnReplies)[number]) => { btnReplies.push(p); },
     } as unknown as ButtonInteraction);
     expect(btnReplies[0]!.flags).toBe(MessageFlags.Ephemeral);
     expect(btnReplies[0]!.content).toContain("I haven't opened the bank yet");
+    expect(btnReplies[0]!.components?.[0]?.components.map(c => c.data.custom_id)).toEqual([CHECK_BANK_BTN_ID]);
 
     fx.db.close();
   });
@@ -384,6 +394,94 @@ describe('createGuildRouter', () => {
     } as unknown as ChatInputCommandInteraction);
     expect(cmdReplies.at(-1)?.content).toContain('# World State');
 
+    fx.db.close();
+  });
+
+  test('"Go check the bank" queues the bank instruction once, with the queue limits of a typed request', async () => {
+    const fx = makeRouterFixture();
+    const replies: { content: string; flags?: number }[] = [];
+    const press = (uid: string) => fx.router.onButton({
+      customId: CHECK_BANK_BTN_ID,
+      user: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      reply: async (p: { content: string; flags?: number }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+
+    await press('u1');
+    const queued = fx.db.listQueue(fx.ctx.guildCfg.name);
+    expect(queued.map(r => [r.text, r.userId, r.user])).toEqual([[CHECK_BANK_INSTRUCTION, 'u1', 'u1']]);
+    expect(replies[0]!.flags).toBe(MessageFlags.Ephemeral);
+    expect(replies[0]!.content).toContain(`Queued (#${queued[0]!.id}): ${CHECK_BANK_INSTRUCTION}`);
+    expect(fx.channelSent[0]!.content).toContain(`Queued (#${queued[0]!.id}) by u1: ${CHECK_BANK_INSTRUCTION}`);
+
+    // A second press, by anyone, does not queue the same trip twice.
+    await press('u2');
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(1);
+    expect(replies[1]!.content).toContain('Already on it');
+    fx.db.close();
+  });
+
+  test('"Go check the bank" refuses a member without the player role and a full queue', async () => {
+    const ROLE = '523456789012345678';
+    const fx = makeRouterFixture({ allowedRoleId: ROLE });
+    const replies: { content: string }[] = [];
+    await fx.router.onButton({
+      customId: CHECK_BANK_BTN_ID,
+      user: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [] },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(replies[0]!.content).toContain('player role');
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+
+    for (let i = 0; i < fx.ctx.cfg.queueMax; i++) fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'x', `chop ${i}`, 'instruction', { userId: `x${i}` });
+    await fx.router.onButton({
+      customId: CHECK_BANK_BTN_ID,
+      user: { id: 'u2', username: 'u2' },
+      member: { displayName: 'u2', roles: [ROLE] },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(replies[1]!.content).toBe('The queue is full. Try again later.');
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(fx.ctx.cfg.queueMax);
+    fx.db.close();
+  });
+
+  test('a member gets one welcome on their first message, and a member with earlier requests gets none', async () => {
+    const fx = makeRouterFixture({
+      welcome: true,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":false}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const replies: { uid: string; content: string }[] = [];
+    const mkMsg = (id: string, uid: string) => ({
+      id,
+      channel: {},
+      author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push({ uid, content: p.content }); },
+    }) as unknown as Message;
+
+    await fx.router.onMessage(mkMsg('m1', 'new1'), 'hello everyone', false, async () => [], 'bot');
+    await fx.router.onMessage(mkMsg('m2', 'new1'), 'hello again', false, async () => [], 'bot');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.content).toContain('👋 Welcome!');
+    expect(replies[0]!.content).toContain('/help');
+
+    // A member who already gave instructions before welcomes existed is marked, not greeted.
+    fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Old', 'chop logs', 'instruction', { userId: 'old1' });
+    await fx.router.onMessage(mkMsg('m3', 'old1'), 'hi', false, async () => [], 'bot');
+    expect(replies).toHaveLength(1);
+    expect(fx.db.getSeen(fx.ctx.guildCfg.name, 'welcomed:old1')).not.toBeNull();
+
+    // The welcome survives a restart of the router: it is kept in the database.
+    const again = createGuildRouter(fx.ctx);
+    await again.onMessage(mkMsg('m4', 'new1'), 'back again', false, async () => [], 'bot');
+    expect(replies).toHaveLength(1);
     fx.db.close();
   });
 });

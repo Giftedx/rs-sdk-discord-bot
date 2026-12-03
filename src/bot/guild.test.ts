@@ -86,6 +86,7 @@ function makeFixture(opts: {
     ...(opts.gamelinkSocket ? {} : { RS_PASSWORD: 'pwsecretlong123' }),
     RS_SERVER_HOST: 'game.example.org',
     DISCORD_TOKEN: 'tok-secret-value',
+    DISCORD_WELCOME: '0',
     DISCORD_CHANNEL_ID: '123456789012345678',
     BOT_ALLOW_UNSANDBOXED: '1',
     ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
@@ -1727,6 +1728,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const cfg = loadBotConfig({
       RS_SERVER_HOST: 'game.example.org',
       DISCORD_TOKEN: 'tok-secret-value',
+      DISCORD_WELCOME: '0',
       DISCORD_CHANNEL_ID: '123456789012345678',
       DISCORD_ALLOW_EVERYONE: '1',
       DISCORD_CARDS: '0',
@@ -2592,11 +2594,11 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(promptsSeen[1]).toContain('bob');
     expect(promptsSeen[2]).toContain('Thick Skin');
 
-    // /status uses "all guilds" instead of "all servers" (F-029).
+    // /status uses "all guilds" instead of "all servers" (F-029). The Spend line is for operators.
     const cmdReplies: { content: string }[] = [];
     await guild.onCommand({
       commandName: 'status',
-      member: { roles: [] },
+      member: { roles: [], permissions: String(PermissionFlagsBits.ManageGuild) },
       user: { id: 'u1', username: 'alice' },
       reply: async (p: { content: string }) => { cmdReplies.push(p); },
     } as unknown as ChatInputCommandInteraction);
@@ -4084,9 +4086,10 @@ describe('links in AI- and game-derived bot messages', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
     const replies: { content: string }[] = [];
+    // An operator's reply also has the Spend line and the game state, so it reaches the limit.
     await guild.onButton({
       customId: STATUS_ID,
-      member: { roles: [] },
+      member: { roles: [], permissions: String(PermissionFlagsBits.ManageGuild) },
       user: { id: 'u1' },
       reply: async (p: { content: string }) => { replies.push(p); },
     } as unknown as ButtonInteraction);

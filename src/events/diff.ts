@@ -18,7 +18,9 @@ export type GameEvent =
   // lost and killer are filled by the caller: the inventory before minus after, and the NPC that fought the player last.
   | { kind: 'death'; lost?: { name: string; count: number }[]; killer?: string }
   | { kind: 'item_gain'; items: { name: string; count: number }[] }
-  | { kind: 'instruction_done'; instruction: string; outcome: string };
+  | { kind: 'instruction_done'; instruction: string; outcome: string }
+  // A quest ended: the server's "Quest complete!" message (src/events/quest.ts). The state has no quest name.
+  | { kind: 'quest' };
 
 export const TOTAL_LEVEL_STEP = 25;
 // A respawn moves the player far. A walk between two snapshots does not.
@@ -101,6 +103,8 @@ export function eventText(e: GameEvent): string {
       return `Got ${itemList(e.items)}.`;
     case 'instruction_done':
       return `Instruction ended (${e.outcome}): ${e.instruction}`;
+    case 'quest':
+      return '📜 Quest complete!';
   }
 }
 

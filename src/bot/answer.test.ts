@@ -1,7 +1,18 @@
 import { describe, expect, test } from 'bun:test';
-import { questionParts, questionPrompt } from './answer';
+import { BOT_LIMITS, questionParts, questionPrompt } from './answer';
 
 describe('questionPrompt', () => {
+  test('states the real limits, the long-task chunks, and a calm answer to insults', () => {
+    const { system } = questionParts({ status: '', knowledge: '', history: [], author: 'a', text: 'trade bob' });
+    expect(system).toContain(`- Limits: ${BOT_LIMITS}`);
+    expect(BOT_LIMITS).toContain('never trades with, follows or attacks other players');
+    expect(system).toContain('The Grand Exchange may not be reachable on this server.');
+    expect(system).not.toContain('shops/Grand Exchange for trading');
+    expect(system).toContain('Never insult them back and never repeat their words.');
+    expect(system).toContain('offer a fix');
+    expect(system).toContain('time-limited jobs');
+  });
+
   const base = { status: '**Now:** nothing\n```\nSkills: Attack 36\n```', knowledge: '[knowledge/axes.md]\nNo axe needs a Woodcutting level.', history: [], author: 'alice', text: 'best axe?' };
 
   test('has the game rules, the best-item rule, the knowledge and the question in XML tags', () => {

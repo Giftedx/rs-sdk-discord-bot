@@ -100,6 +100,7 @@ function makeCanaryHarness(opts: {
     RS_PASSWORD: 'canarypassword123',
     RS_SERVER_HOST: 'game.example.org',
     DISCORD_TOKEN: 'discord-canary-token',
+    DISCORD_WELCOME: '0',
     DISCORD_CHANNEL_ID: '123456789012345678',
     BOT_ALLOW_UNSANDBOXED: '1',
     ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
