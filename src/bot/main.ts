@@ -942,7 +942,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             void sendNotice(ACCOUNT_LIMIT_ALERT_KEY, `${ACCOUNT_LIMIT_SUMMARY} Until then the bot cannot sort messages or run instructions.`);
           },
           onSuccess: () => {
-            if (alertSentAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertFailedAt.has(ACCOUNT_LIMIT_ALERT_KEY)) clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+            // An alert still being posted counts too: clearNotice drops that attempt, so it cannot set a stale cooldown.
+            if (alertSentAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertFailedAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertInFlight.has(ACCOUNT_LIMIT_ALERT_KEY)) clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
           },
         }),
         db,

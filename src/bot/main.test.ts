@@ -2121,6 +2121,7 @@ describe('API account limit alert', () => {
     const limit = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits.' } } };
     const ok = { status: 200, body: { id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } };
     const alertMessages: string[] = [];
+    let sendGate: Promise<void> | null = null;
     let anthropic: Anthropic | undefined;
     const base = makeDeps();
     const ctx = makeDeps({
@@ -2145,7 +2146,7 @@ describe('API account limit alert', () => {
         const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
         (c as unknown as Record<string, unknown>).channels = {
           cache: new Map(),
-          fetch: async (id: string) => (id === '999999999999999999' ? { send: async (p: { content: string }) => { alertMessages.push(p.content); } } : null),
+          fetch: async (id: string) => (id === '999999999999999999' ? { send: async (p: { content: string }) => { if (sendGate) await sendGate; alertMessages.push(p.content); } } : null),
         };
         ctx.clients.push(c);
         return c as unknown as Client;
@@ -2167,6 +2168,21 @@ describe('API account limit alert', () => {
     expect(await call()).toBe('err');
     await new Promise(r => setTimeout(r, 10));
     expect(alertMessages).toHaveLength(2);
+
+    // A success while the alert is still being posted re-arms it too, so the next outage alerts at once.
+    let release!: () => void;
+    sendGate = new Promise(r => { release = r; });
+    replies.push(ok, limit, ok, limit);
+    expect(await call()).toBe('ok');
+    expect(await call()).toBe('err');
+    expect(await call()).toBe('ok');
+    release();
+    await new Promise(r => setTimeout(r, 10));
+    expect(alertMessages).toHaveLength(3);
+    sendGate = null;
+    expect(await call()).toBe('err');
+    await new Promise(r => setTimeout(r, 10));
+    expect(alertMessages).toHaveLength(4);
     await handle.shutdown(0);
   });
 });
