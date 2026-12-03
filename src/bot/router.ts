@@ -22,8 +22,9 @@ import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
-  type BankSeen, type GeSeen, type InfoKind, type InfoState, type ShopSeen, type TradeSeen,
+  type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
+import { helpEmbed, welcomeText } from './help-text';
 import { friendlyTabNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
@@ -115,6 +116,12 @@ export const BANK_BTN_ID = 'bank';
 export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
 export const HELP_BTN_ID = 'how_to_play';
+/** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
+export const CHECK_BANK_BTN_ID = 'check_bank';
+export const CHECK_BANK_INSTRUCTION = 'walk to the nearest bank and open it';
+/** At most this many welcome replies per guild and minute, so a raid of new members cannot flood the channel. */
+const WELCOMES_PER_GUILD_MINUTE = 5;
+const welcomeKey = (userId: string): string => `welcomed:${userId}`;
 export const PAUSE_BTN_ID = 'pause_toggle';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
 export const CANCEL_TIMER_BTN_PREFIX = 'cancel_timer:';
@@ -159,36 +166,15 @@ const PERSONAL_STATE_RE = /\b(?:you|your|yours|you're|you've|we|our|ours|we're|w
 const isPersonalStateQuestion = (text: string): boolean => PERSONAL_STATE_RE.test(text);
 
 const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
-  bank: "I haven't opened the bank yet — tell me to check the bank and I'll walk over and take a look!",
+  bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank** and I'll walk to the nearest one and open it!",
   ge: "I haven't opened the Grand Exchange yet — tell me to check the GE and I'll walk over and take a look!",
   shop: "I haven't opened a shop yet — tell me to visit a shop and I'll check its stock!",
   trade: "I haven't had a trade screen open recently.",
 };
 
-function starterIdeas(s: InfoState | null): string[] {
-  const lvl = (name: string): number => {
-    const found = s?.skills?.find(k => k.name.toLowerCase() === name.toLowerCase());
-    return found && Number.isFinite(found.baseLevel) ? found.baseLevel : 1;
-  };
-  const combat = Math.max(lvl('Attack'), lvl('Strength'), lvl('Defence'));
-  const wc = lvl('Woodcutting');
-  const fish = lvl('Fishing');
-  const mine = lvl('Mining');
-  const ideas: string[] = [];
-  if (combat < 15) ideas.push('Kill chickens in Lumbridge and bury the bones');
-  else if (combat < 40) ideas.push('Fight cows in Lumbridge and bank the cowhides');
-  else ideas.push('Fight hill giants or train melee and bank the loot');
-  if (wc < 15) ideas.push('Chop trees near Lumbridge and bank the logs');
-  else if (wc < 30) ideas.push('Chop oak trees and bank the oak logs');
-  else ideas.push('Chop willow trees in Draynor Village and bank them');
-  if (fish < 15) ideas.push('Catch shrimps at Lumbridge Swamp and cook them');
-  else if (fish < 40) ideas.push('Fish trout and salmon at Barbarian Village and cook them');
-  else ideas.push('Catch lobsters and cook them');
-  if (mine < 15) ideas.push('Mine copper and tin south-east of Varrock and smelt bronze');
-  else if (mine < 30) ideas.push('Mine iron ore and bank it');
-  else ideas.push('Mine coal and iron and smelt steel bars');
-  return ideas;
-}
+const checkBankRow = (): ActionRowBuilder<ButtonBuilder> => new ActionRowBuilder<ButtonBuilder>().addComponents(
+  new ButtonBuilder().setCustomId(CHECK_BANK_BTN_ID).setLabel('🏦 Go check the bank').setStyle(ButtonStyle.Primary),
+);
 
 const isCancelEmoji = (emoji: string | null | undefined): boolean =>
   typeof emoji === 'string' && /^(?:\u{274c}|\u{2716}\u{fe0f}?)$/u.test(emoji);
@@ -268,6 +254,30 @@ export function createGuildRouter(ctx: GuildContext) {
   };
   const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
   let confirmSeq = 0;
+  const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
+
+  /**
+   * True once per member and guild: on the first message of a member who never gave an instruction.
+   * The `seen` row is written before the reply, so a failed reply never repeats. A member who gave
+   * instructions before this feature shipped is marked and not greeted.
+   */
+  function takeWelcome(userId: string): boolean {
+    if (!cfg.welcome) return false;
+    try {
+      if (db.getSeen(guildCfg.name, welcomeKey(userId))) return false;
+      if (db.hasInstructionFrom(guildCfg.name, userId)) {
+        db.setSeen(guildCfg.name, welcomeKey(userId), 1);
+        return false;
+      }
+      // Past the guild bound, the member is not marked: the next message greets them.
+      if (!welcomeLimit(guildCfg.name)) return false;
+      db.setSeen(guildCfg.name, welcomeKey(userId), 1);
+      return true;
+    } catch (err) {
+      log(`welcome check failed: ${errText(err)}`);
+      return false;
+    }
+  }
 
   function allowed(member: RoleCheckMember): boolean {
     if (!guildCfg.allowedRoleId) return true;
@@ -472,7 +482,8 @@ export function createGuildRouter(ctx: GuildContext) {
     const tail = clean([
       ...(scriptLine ? [`**Scripts:** ${scriptLine}`] : []),
       ...(healthLine ? [`**Health:** ${healthLine}`] : []),
-      `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
+      // Players see the spend only with DISCORD_SHOW_SPEND; operators always see it.
+      ...(includeOperatorInfo || cfg.showSpend ? [`**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`] : []),
       ...(includeOperatorInfo ? ['```', safeGameState, '```'] : []),
     ].join('\n'));
     const out = [head, ...(threads ? [threads] : []), tail].join('\n');
@@ -708,8 +719,13 @@ export function createGuildRouter(ctx: GuildContext) {
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
-    const reply = (content: string, files: AttachmentBuilder[] = [], untrusted = false) =>
-      message.reply({ content: untrusted ? cleanUntrusted(content) : clean(content), files, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+    const reply = (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = []) =>
+      message.reply({
+        content: untrusted ? cleanUntrusted(content) : clean(content),
+        files,
+        ...(components.length > 0 ? { components } : {}),
+        allowedMentions: { parse: [], repliedUser: false },
+      }).catch(() => {});
     // Past its bound, a refusal or limit reply stays silent.
     const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
       if (mayReplyRefusal(message.author.id, kind)) await reply(content);
@@ -742,6 +758,8 @@ export function createGuildRouter(ctx: GuildContext) {
       if (direct) await refuse(ROLE_REFUSAL_MSG);
       return;
     }
+
+    if (takeWelcome(message.author.id)) await reply(welcomeText(cfg.readAll));
 
     if (budget.overCap()) {
       if (direct && isPlainStop(text)) {
@@ -842,7 +860,7 @@ export function createGuildRouter(ctx: GuildContext) {
     history: ChannelLine[],
     direct: boolean,
     cardHint: InfoKind | null | undefined,
-    reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean) => Promise<unknown>,
+    reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean, components?: ActionRowBuilder<ButtonBuilder>[]) => Promise<unknown>,
     refuse: (content: string) => Promise<void>,
   ): Promise<void> {
     if (!questionLimit(message.author.id)) {
@@ -874,7 +892,11 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const info = kind ? infoCard(kind) : null;
-    const extraFacts = info?.facts.slice(0, 6_000) ?? (kind === 'xp_chart' ? 'No XP gained in the last 24 hours yet.' : '');
+    const bankUnseen = kind === 'bank' && !info;
+    const extraFacts = info?.facts.slice(0, 6_000)
+      ?? (kind === 'xp_chart' ? 'No XP gained in the last 24 hours yet.'
+        : bankUnseen ? 'The bank was never opened, so nobody knows what is in it yet. A "Go check the bank" button goes with this answer: pressing it sends me to the nearest bank to open it.'
+          : '');
     const [answer, png] = await guildQuestionSemaphore.acquire(() =>
       Promise.all([
         answerQuestion(author, text, history, extraFacts),
@@ -887,7 +909,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ]),
     );
     if (ctx.stopping) return;
-    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : [], true);
+    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : [], true, bankUnseen ? [checkBankRow()] : []);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -939,6 +961,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!info) {
       await interaction.reply({
         content: UNSEEN_CARD_MSG[cardKind] ?? "I'm still connecting to the game — try again in a moment!",
+        ...(cardKind === 'bank' ? { components: [checkBankRow()] } : {}),
         flags: MessageFlags.Ephemeral,
       }).catch(() => {});
       return;
@@ -1013,31 +1036,56 @@ export function createGuildRouter(ctx: GuildContext) {
     interaction: ButtonInteraction | ChatInputCommandInteraction,
     member: RoleCheckMember,
   ): Promise<void> {
-    const howToTalk = cfg.readAll
-      ? 'Just talk in this channel in plain English (or use `/queue`) to give me a task or ask a question.'
-      : '@mention me, reply to one of my messages, or use `/queue` to give me a task or ask a question.';
-    const ideas = starterIdeas(ctx.freshState()).map(idea => `- "${idea}"`).join('\n');
-    const roleNote = guildCfg.allowedRoleId && !allowed(member) && !canOperate(member)
-      ? '\n\nNote: You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!'
-      : '';
-    const content = clean([
-      '**How to Play** — Shared 2004 RuneScape character played by AI for this channel.',
-      '',
-      `**Controls:** ${howToTalk}`,
-      '- `/queue` to view the queue or add a request · `/status` for your private stat sheet & cancel buttons',
-      '- React 👍 on a queued request to vote it up · React ❌ (or `/cancel`) to cancel your waiting request',
-      '- Use `/stop` or the **Stop** button (or say `stop`) to stop what I am doing right now',
-      '',
-      '**Status Card Buttons:**',
-      '- **Status** = private stat sheet & queue controls · **Skills** = skill levels · **Inventory** = carried items (28 slots)',
-      '- **Equipment** = worn gear · **Bank** = last seen bank · **Market (GE)** = Grand Exchange marketplace',
-      '- **Nearby** = monsters, players & loot around me · **Adventure Log** = live event feed · **Gallery** = milestone & death screenshots',
-      '',
-      '**Starter ideas to try right now:**',
-      ideas,
-      '- Ask a question like `"what\'s in your bank?"`, `"where are you?"`, or `"what axe can you use?"`',
-    ].join('\n') + roleNote);
-    await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    const watchOnly = Boolean(guildCfg.allowedRoleId) && !allowed(member) && !canOperate(member);
+    const raw = helpEmbed({ readAll: cfg.readAll, state: ctx.freshState(), jobMinutes: cfg.maxJobMin, watchOnly });
+    const embed = {
+      ...raw,
+      description: clean(raw.description),
+      fields: raw.fields.map(f => ({ name: clean(f.name), value: clean(f.value) })),
+    };
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+  }
+
+  /**
+   * Queues CHECK_BANK_INSTRUCTION for the member who pressed "Go check the bank", with the same role,
+   * rate, spend and queue checks as `/queue`, and the same public notice that others can vote on.
+   */
+  async function handleCheckBankButton(interaction: ButtonInteraction, member: RoleCheckMember, userId: string | undefined): Promise<void> {
+    const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    if (!allowed(member)) {
+      await ephemeral(ROLE_REFUSAL_MSG);
+      return;
+    }
+    const uid = userId ?? 'anon';
+    if (!queueCommandLimit(uid)) {
+      await ephemeral('Too many requests right now; wait a moment before sending another.');
+      return;
+    }
+    if (budget.overCap()) {
+      await ephemeral(capReachedMessage());
+      return;
+    }
+    const already = db.listQueue(guildCfg.name).find(r => r.text === CHECK_BANK_INSTRUCTION && (r.status === 'waiting' || r.status === 'running'));
+    if (already) {
+      await ephemeral(`Already on it: request #${already.id} sends me to the bank.`);
+      return;
+    }
+    const ok = admit.check(uid, CHECK_BANK_INSTRUCTION, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
+    if (!ok.ok) {
+      await ephemeral(admitMessage(ok.reason, uid));
+      return;
+    }
+    const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
+    admit.commit(uid);
+    const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
+    const [pubMsg] = await Promise.all([
+      ctx.channel?.send({ content: clean(`Queued (#${id}) by ${clean(author)}: ${ok.text} · React 👍 to vote it up`), allowedMentions: { parse: [] } }).catch(() => null),
+      ephemeral(`🏦 Queued (#${id}): ${ok.text}. Press **Bank** again after I get there.`),
+    ]);
+    const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
+    if (pubId) db.setMessageId(id, pubId);
+    void ctx.card?.update();
+    ctx.runNext();
   }
 
   async function onButton(interaction: ButtonInteraction): Promise<void> {
@@ -1052,6 +1100,11 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId === HELP_BTN_ID) {
       await replyHelp(interaction, member);
+      return;
+    }
+
+    if (interaction.customId === CHECK_BANK_BTN_ID) {
+      await handleCheckBankButton(interaction, member, userId);
       return;
     }
 

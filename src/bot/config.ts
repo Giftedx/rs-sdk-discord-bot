@@ -56,6 +56,10 @@ export interface BotConfig {
   // The skill levels that get a main-channel post; null = the default list of posts.ts.
   milestoneLevels: number[] | null;
   recapHourUtc: number | undefined;
+  /** DISCORD_SHOW_SPEND: show the month's spend on the public status card and to players in /status. */
+  showSpend: boolean;
+  /** DISCORD_WELCOME: greet each member once, on their first message in the channel. */
+  welcome: boolean;
   logThreadName: string;
   // The thread with pictures of deaths and level milestones (DISCORD_GALLERY_THREAD).
   galleryThreadName: string;
@@ -153,7 +157,6 @@ export function loadBotConfig(
   // In split mode the bot never keeps a game password, even when the environment has one.
   if (gamelink) guilds = guilds.map(g => ({ ...g, game: { ...g.game, account: { ...g.game.account, password: '' } } }));
   const first = guilds[0]!;
-  const recapRaw = env.DISCORD_RECAP_HOUR_UTC;
   const logThreadName = env.DISCORD_LOG_THREAD || 'adventure-log';
   if (!/^[a-z0-9 _-]{1,64}$/i.test(logThreadName)) throw new ConfigError('DISCORD_LOG_THREAD must be 1 to 64 letters, digits, spaces, _ or -');
   const galleryThreadName = env.DISCORD_GALLERY_THREAD || 'gallery';
@@ -163,6 +166,8 @@ export function loadBotConfig(
   const readAll = parseBoolFlag(env, 'DISCORD_READ_ALL', true);
   const idleGuard = parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true);
   const cards = parseBoolFlag(env, 'DISCORD_CARDS', true);
+  const showSpend = parseBoolFlag(env, 'DISCORD_SHOW_SPEND', false);
+  const welcome = parseBoolFlag(env, 'DISCORD_WELCOME', true);
   const asConfig = <T>(f: () => T): T => {
     try { return f(); } catch (err) { throw new ConfigError(errText(err)); }
   };
@@ -200,7 +205,9 @@ export function loadBotConfig(
     jobLimits: readJobLimits(env),
     postsPerHour: int(env, 'DISCORD_POSTS_PER_HOUR', 4, 0, 60),
     milestoneLevels: parseLevels(env.MILESTONE_LEVELS),
-    recapHourUtc: recapRaw === undefined || recapRaw.trim() === '' ? undefined : int(env, 'DISCORD_RECAP_HOUR_UTC', 0, 0, 23),
+    recapHourUtc: parseRecapHour(env),
+    showSpend,
+    welcome,
     logThreadName,
     galleryThreadName,
     suppressNotifications,
@@ -209,6 +216,17 @@ export function loadBotConfig(
     cards,
     gamelink,
   };
+}
+
+/** The UTC hour of the daily recap when DISCORD_RECAP_HOUR_UTC is unset or empty. */
+export const DEFAULT_RECAP_HOUR_UTC = 18;
+
+/** DISCORD_RECAP_HOUR_UTC: a UTC hour from 0 to 23, unset or empty for DEFAULT_RECAP_HOUR_UTC, or "off" for no recap. */
+function parseRecapHour(env: Record<string, string | undefined>): number | undefined {
+  const raw = env.DISCORD_RECAP_HOUR_UTC;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_RECAP_HOUR_UTC;
+  if (raw.trim().toLowerCase() === 'off') return undefined;
+  return int(env, 'DISCORD_RECAP_HOUR_UTC', DEFAULT_RECAP_HOUR_UTC, 0, 23);
 }
 
 // MILESTONE_LEVELS: skill levels split by commas, each from 2 to 99, such as "10,25,50,75,99".

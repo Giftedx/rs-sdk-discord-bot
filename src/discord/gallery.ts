@@ -33,9 +33,10 @@ export interface GalleryOptions {
   onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
 
-/** True for the events that get a picture: a level milestone, major total level, or a death. */
+/** True for the events that get a picture: a level milestone, major total level, a finished quest, or a death. */
 export function isGalleryEvent(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): boolean {
   return e.kind === 'death'
+    || e.kind === 'quest'
     || (e.kind === 'level_up' && isMilestone(e, levels))
     || (e.kind === 'total_level' && isMajorTotalLevel(e.total));
 }

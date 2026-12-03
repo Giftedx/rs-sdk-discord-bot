@@ -2,6 +2,7 @@
 // seen-window tracking, wake scheduling, and frame capture lifecycle.
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
+import { createQuestWatcher } from '../events/quest';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
@@ -55,6 +56,7 @@ export function createGuildPoller(ctx: GuildContext) {
   const guildName = guildCfg.name;
   const nowFn = ctx.now ?? Date.now;
   const enrichDeaths = createDeathEnricher();
+  const quests = createQuestWatcher();
   const lastSeenJson: Record<SeenKey, string> = { bank: '', ge: '', shop: '', trade: '' };
   let prevEvents: CompactState | null = null;
   let prevBankItems: Map<string, number> | null = null;
@@ -97,6 +99,7 @@ export function createGuildPoller(ctx: GuildContext) {
   function flushSession(canEmit: boolean): void {
     prevEvents = null;
     prevBankItems = null;
+    quests.reset();
     wakes.resetSession?.(guildName);
     const flushed = enrichDeaths.flushAndReset();
     if (canEmit) {
@@ -220,6 +223,8 @@ export function createGuildPoller(ctx: GuildContext) {
           ctx.emit(e);
         }
       }
+      const finished = quests.observe(state.gameMessages ?? []);
+      for (let i = 0; i < finished; i++) ctx.emit({ kind: 'quest' });
       prevEvents = cs;
     }
 

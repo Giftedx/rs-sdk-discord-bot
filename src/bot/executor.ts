@@ -21,6 +21,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind } from './info-cards';
+import { progressText } from './progress-text';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
@@ -440,7 +441,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         void ctx.card?.instructionStarted();
       }
 
-      const onProgress = (line: string) => {
+      const onProgress = (raw: string) => {
+        log(`instruction ${row.id} step: ${raw}`);
+        const line = progressText(raw);
         lines.push(line);
         ctx.step = line;
         if (!isReview) scheduleEdit();

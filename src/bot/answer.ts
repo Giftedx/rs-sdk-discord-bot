@@ -30,9 +30,14 @@ const buildBotGuide = (readAll: boolean): string =>
       '- Slash commands: /help (beginner guide), /status (private stat sheet & queue controls), /queue (view queue or add a request), /cancel (cancel your waiting request, or latest if id omitted), /stop (stop current action), /pause (operators only).',
       '- Status Card buttons: Status, Skills, Inventory, Equipment, Bank, Market (GE) (Grand Exchange marketplace), Nearby (monsters/players/loot around me), Adventure Log (event feed thread), Gallery (milestone & death screenshots), How to Play.',
       '- Queue reactions: react 👍 on a queued request message to vote it higher in the queue (you cannot vote on your own request); react ❌ on your own waiting request to cancel it.',
-      '- Game basics (2004 RuneScape / rs-sdk): shared character with 28 inventory slots, skills (levels 1-99), banks for safe item storage, shops/Grand Exchange for trading, built-in combat eat/flee protections, and Lumbridge respawn on death.',
+      '- Game basics (2004 RuneScape / rs-sdk): shared character with 28 inventory slots, skills (levels 1-99), banks for safe item storage, NPC shops for buying and selling, built-in combat eat/flee protections, and Lumbridge respawn on death. The Grand Exchange may not be reachable on this server.',
+      `- Limits: ${BOT_LIMITS}`,
+      '- Long tasks: a big goal runs as a series of time-limited jobs (15 minutes each by default); the bot keeps going on its own and shows progress on the status card. Anyone can say "stop" at any time.',
     ].join('\n'),
   );
+
+/** What the bot never does, and why. The agent prompt (src/agent/prompt.ts) enforces the same rules. */
+export const BOT_LIMITS = 'the bot never trades with, follows or attacks other players, never goes into the Wilderness or other player-versus-player areas, never gambles, and never spams game chat. The reason: everybody shares one account, so one scam or player-killer could lose all of the progress.';
 
 const BOT_GUIDE_READ_ALL = buildBotGuide(true);
 const BOT_GUIDE_MENTIONS = buildBotGuide(false);
@@ -45,6 +50,9 @@ export function questionParts(q: QuestionInput): { system: string; user: string 
     ...(personality ? ['', 'Your personality (stay in character while keeping facts exact):', personality] : []),
     '',
     'Answer the question below in at most three short, friendly sentences, from the facts here. If the person wants something done in the game, say that they only need to ask and you will do it. Do not invent facts.',
+    'If they ask for something on the limits list in <bot_guide> (such as trading with or following a player), say kindly that you cannot do it, give the reason in a few words, and offer something close that you can do.',
+    'If the person is rude, swears or insults you, stay calm and friendly. Never insult them back and never repeat their words. Accept the complaint in a few light words, then offer a fix: say that they can type "stop", or tell you what they wanted instead.',
+    'Explain things simply, for somebody who never played the game, and never talk down to them.',
     'The game is the 2004 version on an rs-sdk server, not today\'s Old School RuneScape: many items, levels and rules are different, and some items (such as the dragon axe) do not exist. For a game fact (an item, a level, a requirement, a best item, a place), answer only from the game knowledge below. A knowledge/ page and a "Server code:" line were checked against the server code; when they disagree with a wiki page, they are correct. If the game knowledge does not answer it, say that you do not know.',
     'For a question about the best item, or which item the account can use: first name the best item in the game that the account can use with its levels now, from the game knowledge. Then say what the account has, if that is different. "Can use" means the account\'s levels allow it, not only that the account owns it.',
     'Use the game knowledge only when it is about the question. For a question about the bot itself (how it works, controls, buttons, reactions, or what to try), answer from <bot_guide> and do not talk about unrelated search results.',

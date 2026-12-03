@@ -36,7 +36,8 @@ These images are direct output from `src/gamelink/card-tab.ts` and `src/cards/sa
 
 **For the channel:**
 - **Shared control.** Members queue instructions in plain words or with `/queue`. A `👍` reaction moves a waiting instruction up the queue, and `❌` or `/cancel` removes it.
-- **Slash commands and buttons.** `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. The status card, normally pinned, updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
+- **Made for beginners.** A new member gets one short welcome. `/help` and the **How to Play** button open a private guide with example requests scaled to the account's levels, a list of what the bot does not do (and why), and the words of the status card. The **Working on** message describes each step in plain words, and a finished quest gets a celebration post.
+- **Slash commands and buttons.** `/help`, `/status`, `/queue`, `/stop`, `/pause`, and `/cancel` work alongside plain text. The status card, normally pinned, updates every 15 seconds while an instruction runs. It starts with 7 buttons (`Status`, `Skills`, `Inventory`, `Equipment`, `Bank`, `GE`, `Nearby`). It expands to 9 once the Adventure Log and Gallery threads exist (`Adventure Log ↗` and `Gallery ↗`).
 - **Focused threads and cards.** Level-ups, item gains, deaths, and finished instructions post to an adventure log or gallery thread. Main-channel posts, instruction receipts, and info replies draw 15 2004-style card kinds, including a daily 24-hour XP chart.
 
 **Under the hood:**

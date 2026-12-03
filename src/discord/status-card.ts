@@ -9,6 +9,8 @@ const LEGACY_HEADER = `**Status** ${CARD_MARKER}`;
 /** The constant start of every card. */
 const CARD_HEADER = '🧭 **Adventurer Status**';
 export const STATUS_ID = 'status';
+/** The last line of the card: the card's words in plain language, for players who are new to the game. */
+export const CARD_LEGEND = '📖 ❤️ HP = health · 🎒 = bag slots used (28 max) · ⭐ xp/h = experience per hour in the skill I train · /help explains the rest';
 /** How many of the newest channel messages the card reads, in one page, when no pinned card is found. */
 export const RECENT_CARD_LOOKUP = 50;
 export const MAX_CARD_BUTTONS = 10;
@@ -33,6 +35,8 @@ export interface CardView {
   hp: { hp: number; maxHp: number } | null;
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
+  /** Whether the public card shows the month's spend (DISCORD_SHOW_SPEND). Hidden when unset. */
+  showSpend?: boolean;
   running: boolean;
   /** A short reason, for example "spend cap reached". */
   note?: string;
@@ -226,7 +230,8 @@ export function renderCard(
     const eventRel = tsRel(v.lastEventAt);
     lines.push(`🕑 Last${eventRel ? ` (${eventRel})` : ''}: ${cap(v.lastEvent, 200)}`);
   }
-  lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`} · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month`);
+  const spendText = v.showSpend ? ` · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month` : '';
+  lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`}${spendText}`);
   const structuredPreview = (v.queueItems ?? [])
     .slice(0, 3)
     .map((q) => {
@@ -247,6 +252,7 @@ export function renderCard(
     : 'Talk to me in this channel in plain words (e.g. "chop some trees" or "what are you doing?").';
   const voteHint = v.queueLength >= 2 ? ' · React 👍 on a request to vote it next!' : '';
   lines.push(`-# 💬 ${talkHint}${voteHint}`);
+  lines.push(`-# ${CARD_LEGEND}`);
 
   const buttons: CardButton[] = [{ id: STATUS_ID, label: 'Status' }];
   const seenIds = new Set<string>();

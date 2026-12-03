@@ -74,8 +74,19 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, ESCALATION_MODEL: 'Bad Model' }, '/r')).toThrow(/ESCALATION_MODEL/);
     expect(() => loadBotConfig({ ...base, BOX_BUN_PATH: 'bun' }, '/r')).toThrow(/BOX_BUN_PATH/);
     const ws = loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: ' ', QUEUE_MAX: ' ' }, '/r');
-    expect(ws.recapHourUtc).toBeUndefined();
+    expect(ws.recapHourUtc).toBe(18);
     expect(ws.queueMax).toBe(5);
+    expect(() => loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: 'never' }, '/r')).toThrow(/DISCORD_RECAP_HOUR_UTC/);
+    expect(() => loadBotConfig({ ...base, DISCORD_SHOW_SPEND: 'maybe' }, '/r')).toThrow(/DISCORD_SHOW_SPEND/);
+    expect(() => loadBotConfig({ ...base, DISCORD_WELCOME: 'maybe' }, '/r')).toThrow(/DISCORD_WELCOME/);
+  });
+  test('the daily recap is on at 18 UTC by default, takes an hour, and "off" turns it off', () => {
+    expect(loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: '7' }, '/r').recapHourUtc).toBe(7);
+    expect(loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: 'off' }, '/r').recapHourUtc).toBeUndefined();
+    expect(loadBotConfig({ ...base, DISCORD_RECAP_HOUR_UTC: ' OFF ' }, '/r').recapHourUtc).toBeUndefined();
+    const flags = loadBotConfig({ ...base, DISCORD_SHOW_SPEND: '1', DISCORD_WELCOME: '0' }, '/r');
+    expect(flags.showSpend).toBe(true);
+    expect(flags.welcome).toBe(false);
   });
   test('the single-guild form gives one guild in DATA_DIR', () => {
     const c = loadBotConfig({ ...base, DATA_DIR: '/d' }, '/r');
@@ -83,7 +94,9 @@ describe('loadBotConfig', () => {
     expect(c.guilds[0]).toMatchObject({ name: 'main', channelId: base.DISCORD_CHANNEL_ID, dataDir: '/d', boxUser: 'rsbox' });
     expect(c.spendResetDay).toBe(1);
     expect(c.watchdogMs).toBe(300_000);
-    expect(c.recapHourUtc).toBeUndefined();
+    expect(c.recapHourUtc).toBe(18);
+    expect(c.showSpend).toBe(false);
+    expect(c.welcome).toBe(true);
     expect(c.postsPerHour).toBe(4);
     expect(c.jobLimits).toEqual({ memoryBytes: 1024 * 1_048_576, pids: 256, cpuPercent: 100 });
   });

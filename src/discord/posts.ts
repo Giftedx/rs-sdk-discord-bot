@@ -81,6 +81,8 @@ export interface Recap {
   coins?: number;
   deaths: number;
   instructions: number;
+  /** Quests finished in the period. */
+  quests?: number;
   spendUsd: number | null;
   /** The count of events in the period. The recap is not posted when it is 0. */
   events?: number;
@@ -151,13 +153,14 @@ export function isMajorTotalLevel(total: number): boolean {
 export function isMilestone(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): boolean {
   if (e.kind === 'level_up') return passedMilestone(e, levels) !== null;
   if (e.kind === 'total_level') return isMajorTotalLevel(e.total);
-  return e.kind === 'death' || e.kind === 'instruction_done';
+  return e.kind === 'death' || e.kind === 'instruction_done' || e.kind === 'quest';
 }
 
 export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): string {
   if (e.kind === 'level_up') return `🎉 Milestone: ${milestonePhrase(e, levels)}!`;
   if (e.kind === 'total_level') return `🏆 Total level ${e.total}!`;
   if (e.kind === 'instruction_done') return `Receipt: ${eventText(e)}`;
+  if (e.kind === 'quest') return '📜🎉 Quest complete! Another one for the quest log. Nice work, team!';
   return eventText(e);
 }
 
@@ -187,6 +190,7 @@ export function recapText(r: Recap): string {
     );
   }
   if (r.coins && r.coins > 0) parts.push(`${r.coins.toLocaleString('en-US')} coins`);
+  if (r.quests && r.quests > 0) parts.push(plural(r.quests, 'quest'));
   if (r.deaths > 0) parts.push(plural(r.deaths, 'death'));
   if (r.instructions > 0) parts.push(plural(r.instructions, 'instruction'));
   if (r.spendUsd !== null) parts.push(`spend $${r.spendUsd.toFixed(2)}`);
@@ -248,6 +252,8 @@ function asEvent(row: StoredEvent): GameEvent | null {
     case 'instruction_done':
       if (typeof o.instruction !== 'string' || typeof o.outcome !== 'string') return null;
       return d as GameEvent;
+    case 'quest':
+      return { kind: 'quest' };
     default:
       return null;
   }
@@ -407,6 +413,7 @@ export class MainPosts {
         }
       }
       else if (type === 'death') { r.events!++; r.deaths++; }
+      else if (type === 'quest') { r.events!++; r.quests = (r.quests ?? 0) + 1; }
       else if (type === 'instruction_done') { r.events!++; r.instructions++; }
     }
     r.distinctItems = distinctNames.size;

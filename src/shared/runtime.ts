@@ -65,5 +65,5 @@ export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 
 export type WakeKind = (typeof WAKE_KINDS)[number];
 
 /** Canonical game event kinds emitted by state diffing and instruction completion. */
-export const EVENT_KINDS = ['level_up', 'total_level', 'death', 'item_gain', 'instruction_done'] as const;
+export const EVENT_KINDS = ['level_up', 'total_level', 'death', 'item_gain', 'instruction_done', 'quest'] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
