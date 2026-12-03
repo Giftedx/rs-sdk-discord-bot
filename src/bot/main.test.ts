@@ -1,3 +1,4 @@
+import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Events, type Client } from 'discord.js';
@@ -2110,6 +2111,62 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await new Promise(r => setTimeout(r, 20));
     expect(reactionsByGuild.g1).toHaveLength(5);
     expect(reactionsByGuild.g2).toEqual(['msg-g2']);
+    await handle.shutdown(0);
+  });
+});
+
+describe('API account limit alert', () => {
+  test('a model call refused for the account limit alerts the operator once, and a success re-arms the alert', async () => {
+    const replies: { status: number; body: unknown }[] = [];
+    const limit = { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits.' } } };
+    const ok = { status: 200, body: { id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } };
+    const alertMessages: string[] = [];
+    let anthropic: Anthropic | undefined;
+    const base = makeDeps();
+    const ctx = makeDeps({
+      loadConfig: (e, r) => ({ ...base.deps.loadConfig!(e, r), alertChannelId: '999999999999999999' }),
+      createAnthropic: () => new Anthropic({
+        apiKey: 'x',
+        fetch: (async () => {
+          const r = replies.shift()!;
+          return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } });
+        }) as never,
+      }),
+      startGuild: async (sh, g) => {
+        anthropic = sh.anthropic;
+        return {
+          name: g.name, channelId: g.channelId, account: g.game.account.name,
+          attach: async () => {}, tick: () => {}, allowed: () => true,
+          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+        } as never;
+      },
+      createClient: content => {
+        const c = new FakeDiscordClient(content, async cl => { cl.emit(Events.ClientReady, cl); });
+        (c as unknown as Record<string, unknown>).channels = {
+          cache: new Map(),
+          fetch: async (id: string) => (id === '999999999999999999' ? { send: async (p: { content: string }) => { alertMessages.push(p.content); } } : null),
+        };
+        ctx.clients.push(c);
+        return c as unknown as Client;
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const params = { model: 'claude-haiku-5-5', max_tokens: 16, messages: [{ role: 'user' as const, content: 'hi' }] };
+    const call = () => anthropic!.messages.create(params, { maxRetries: 0 }).then(() => 'ok', () => 'err');
+
+    replies.push(limit, limit);
+    expect(await call()).toBe('err');
+    expect(await call()).toBe('err');
+    await new Promise(r => setTimeout(r, 10));
+    expect(alertMessages).toHaveLength(1);
+    expect(alertMessages[0]).toContain('usage or credit limit');
+
+    replies.push(ok, limit);
+    expect(await call()).toBe('ok');
+    expect(await call()).toBe('err');
+    await new Promise(r => setTimeout(r, 10));
+    expect(alertMessages).toHaveLength(2);
     await handle.shutdown(0);
   });
 });

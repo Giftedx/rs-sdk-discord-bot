@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import Anthropic from '@anthropic-ai/sdk';
-import { isTransientApiError, sanitizeApiErrorSummary, TurnTimeoutError, withTurnTimeout } from './api-errors';
+import { ACCOUNT_LIMIT_SUMMARY, isAccountLimitError, isTransientApiError, sanitizeApiErrorSummary, TurnTimeoutError, withTurnTimeout } from './api-errors';
 
 // A real SDK client whose fetch never leaves the process and waits until the request is aborted.
 const hangingClient = () => new Anthropic({
@@ -35,5 +35,36 @@ describe('withTurnTimeout', () => {
     expect(await withTurnTimeout(new AbortController().signal, 60_000, async () => 'ok')).toBe('ok');
     const bad = Object.assign(new Error('invalid tool schema'), { status: 400 });
     expect(await withTurnTimeout(new AbortController().signal, 60_000, async () => { throw bad; }).catch((e: unknown) => e)).toBe(bad);
+  });
+});
+
+// A real SDK client whose fetch answers every request with one fixed HTTP error.
+const failingClient = (status: number, message: string) => new Anthropic({
+  apiKey: 'x',
+  fetch: (async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })) as never,
+});
+
+describe('isAccountLimitError', () => {
+  test('the usage limit reply of the API is an account limit, not a transient error', async () => {
+    const client = failingClient(400, 'You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.');
+    const err = await client.messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
+    expect(isAccountLimitError(err)).toBe(true);
+    expect(isTransientApiError(err)).toBe(false);
+    expect(sanitizeApiErrorSummary(err)).toBe(ACCOUNT_LIMIT_SUMMARY);
+  });
+
+  test('a low credit balance is an account limit', async () => {
+    const err = await failingClient(400, 'Your credit balance is too low to access the Anthropic API.').messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
+    expect(isAccountLimitError(err)).toBe(true);
+  });
+
+  test('other rejected requests are not', async () => {
+    const err = await failingClient(400, 'prompt is too long: 250000 tokens > 200000 maximum').messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
+    expect(isAccountLimitError(err)).toBe(false);
+    expect(sanitizeApiErrorSummary(err)).toBe('The AI request was rejected (invalid input or context limit).');
+    expect(isAccountLimitError(new Error('You have reached your specified API usage limits'))).toBe(false);
   });
 });

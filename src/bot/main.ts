@@ -7,6 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { Client, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
@@ -27,6 +28,7 @@ import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notif
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
+import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
 import { ADMIT_TEXT, isCancelEmoji, type RoleCheckMember } from './router';
 
@@ -34,6 +36,7 @@ const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
 const HEALTH_POLL_MS = 60_000;
 const ALERT_COOLDOWN_MS = 30 * 60_000;
+const ACCOUNT_LIMIT_ALERT_KEY = 'api-account-limit';
 // A health alert carries the start time of its poll, and polls start at least HEALTH_POLL_MS apart,
 // so a failed health alert is retried at the very next poll however long the /health calls before
 // it took, in split mode with several sockets too. Alerts raised by the tick are retried about once
@@ -932,7 +935,16 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         cfg,
         root,
         link: link!,
-        anthropic: (deps.createAnthropic ?? (() => new Anthropic()))(),
+        // A provider spend or credit limit stops every sort and every instruction, so the operator gets
+        // one alert (deduplicated like the others). The next successful call clears it.
+        anthropic: watchModelCalls((deps.createAnthropic ?? (() => new Anthropic()))(), {
+          onAccountLimit: () => {
+            void sendNotice(ACCOUNT_LIMIT_ALERT_KEY, `${ACCOUNT_LIMIT_SUMMARY} Until then the bot cannot sort messages or run instructions.`);
+          },
+          onSuccess: () => {
+            if (alertSentAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertFailedAt.has(ACCOUNT_LIMIT_ALERT_KEY)) clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+          },
+        }),
         db,
         cgroup,
         knowledge,
