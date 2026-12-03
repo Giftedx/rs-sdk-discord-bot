@@ -535,6 +535,15 @@ export async function chooseDialog(
   return { ok: true, chosen: match.text };
 }
 
+const toNameRegex = (name: string | RegExp | undefined, fallback: RegExp): RegExp => {
+  if (typeof name === 'string') {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(escaped, 'i');
+  }
+  if (name instanceof RegExp) return new RegExp(name.source, name.flags.replace(/[gy]/g, ''));
+  return fallback;
+};
+
 /** Opens a nearby closed door or gate within `maxDist` tiles, optionally closest to `toward`. */
 export async function openNearbyDoor(
   bot: Partial<HelperBot>,
@@ -542,9 +551,7 @@ export async function openNearbyDoor(
   opts: { maxDist?: number; toward?: HelperPoint; name?: string | RegExp } = {},
 ): Promise<{ ok: boolean; opened: boolean; door?: NearbyLoc; message: string }> {
   const maxDist = opts.maxDist ?? 8;
-  const nameRe = typeof opts.name === 'string'
-    ? new RegExp(opts.name, 'i')
-    : (opts.name ?? /door|gate/i);
+  const nameRe = toNameRegex(opts.name, /door|gate/i);
   const locs = sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [];
   const candidates = locs.filter(l => {
     nameRe.lastIndex = 0;
@@ -595,16 +602,16 @@ export async function climbStairs(
   const fromPlane = p.level ?? 0;
   const fromZ = p.worldZ;
   const maxDist = opts.maxDist ?? 15;
-  const nameRe = typeof opts.name === 'string'
-    ? new RegExp(opts.name, 'i')
-    : (opts.name ?? /stair|ladder|trapdoor|steps/i);
+  const nameRe = toNameRegex(opts.name, /stair|ladder|trapdoor|steps/i);
   const dirOptRe = direction === 'up' ? /^climb[- ]?up$/i : /^climb[- ]?down$/i;
   const locs = (sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [])
     .filter(l => l.distance <= maxDist && l.reachable !== false);
 
-  const pickOption = (loc: NearbyLoc) =>
-    loc.optionsWithIndex?.find(o => { dirOptRe.lastIndex = 0; return dirOptRe.test(o.text); })
-    ?? (nameRe.test(loc.name) ? loc.optionsWithIndex?.find(o => /^climb$/i.test(o.text)) : undefined);
+  const pickOption = (loc: NearbyLoc) => {
+    nameRe.lastIndex = 0;
+    return loc.optionsWithIndex?.find(o => { dirOptRe.lastIndex = 0; return dirOptRe.test(o.text); })
+      ?? (nameRe.test(loc.name) ? loc.optionsWithIndex?.find(o => /^climb$/i.test(o.text)) : undefined);
+  };
 
   const candidates = locs
     .map(loc => ({ loc, opt: pickOption(loc) }))
