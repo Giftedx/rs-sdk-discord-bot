@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
+import { ACTIVE_WAKE_SQL, chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'orch-db-')), 'bot.sqlite');
 
@@ -765,7 +765,7 @@ describe('structured goals and autopilot rows', () => {
     expect(d.hasActiveWake('g1', 'instruction')).toBe(true);
     expect(d.cancelWaitingWakes('g1', 'instruction', 'stopped')).toBe(1);
     expect(d.getInstruction(running)!.status).toBe('stopped');
-    const plan = d.raw.query("EXPLAIN QUERY PLAN SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1")
+    const plan = d.raw.query(`EXPLAIN QUERY PLAN ${ACTIVE_WAKE_SQL}`)
       .all('g1', 'autopilot') as { detail: string }[];
     expect(plan.map(r => r.detail).join('\n')).toContain('USING INDEX instructions_queue (guild=? AND status=?)');
     d.close();
