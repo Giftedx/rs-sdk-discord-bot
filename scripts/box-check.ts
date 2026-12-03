@@ -8,7 +8,7 @@
 //   BOX_USER=rsbox bun scripts/box-check.ts
 //   BOX_USER=rsbox BOXD_SOCKET=/run/rs-boxd/boxd.sock bun scripts/box-check.ts
 // stdout gets one JSON line. Exit code 0 when every check passed.
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createJobRunner } from '../src/box/job-runner';
 import { ROOT, createScratchDir } from './run-helpers';
@@ -35,6 +35,37 @@ export function noNewPrivsSnippet(statusPath = '/proc/self/status'): string {
 /** Whether the output of a job run with noNewPrivsSnippet says the job ran with no_new_privs set. */
 export function reportsNoNewPrivs(output: string): boolean {
   return /^RESULT "NoNewPrivs 1"$/m.test(output);
+}
+
+/** Resolves a non-root user's numeric UID and GID from `/etc/passwd` (without relying on `USER` env). */
+export function resolvePasswdUser(user: string, passwdPath = '/etc/passwd'): { uid: number; gid: number } | null {
+  try {
+    const lines = readFileSync(passwdPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      if (!line || line.startsWith('#')) continue;
+      const fields = line.split(':');
+      if (fields[0] !== user || fields.length < 4) continue;
+      const uid = Number(fields[2]);
+      const gid = Number(fields[3]);
+      if (Number.isInteger(uid) && uid > 0 && Number.isInteger(gid) && gid > 0) {
+        return { uid, gid };
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Job code that reports effective kernel UID/GID and confirms no game password is in the environment. */
+export function whoSnippet(): string {
+  return `const uid = typeof process.geteuid === 'function' ? process.geteuid() : (typeof process.getuid === 'function' ? process.getuid() : -1); const gid = typeof process.getegid === 'function' ? process.getegid() : (typeof process.getgid === 'function' ? process.getgid() : -1); return 'uid=' + uid + ' gid=' + gid + ' ' + process.env.PASSWORD + ' ' + (process.env.RS_PASSWORD ?? 'none');`;
+}
+
+/** True when job output reports the expected non-root UID/GID with redacted boot token and no game password. */
+export function reportsBoxUser(output: string, expected: { uid: number; gid: number } | null): boolean {
+  return expected !== null && output.includes(`RESULT "uid=${expected.uid} gid=${expected.gid} <secret> none"`);
 }
 
 async function main() {
@@ -67,9 +98,10 @@ async function main() {
   const outputs: Record<string, string> = {};
 
   try {
-    const who = await runner.run(`return require('node:os').userInfo().username + ' ' + process.env.PASSWORD + ' ' + (process.env.RS_PASSWORD ?? 'none');`, 30_000);
+    const expectedIds = resolvePasswdUser(boxUser);
+    const who = await runner.run(whoSnippet(), 30_000);
     outputs.who = who.output.trim();
-    checks.runsAsBoxUser = who.output.includes(`RESULT "${boxUser} <secret> none"`);
+    checks.runsAsBoxUser = reportsBoxUser(who.output, expectedIds);
     checks.noGamePasswordInEnv = who.output.includes(' none"');
 
     const tmp = await runner.run(`return process.env.TMPDIR ?? '';`, 30_000);

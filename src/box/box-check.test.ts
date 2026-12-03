@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { noNewPrivsSnippet, reportsNoNewPrivs } from '../../scripts/box-check';
+import { noNewPrivsSnippet, reportsBoxUser, reportsNoNewPrivs, resolvePasswdUser, whoSnippet } from '../../scripts/box-check';
 
 // Runs a job body the way the stand-in rs-sdk runner of box-check reports it: `RESULT <JSON>` on stdout.
 function runProbe(body: string): string {
@@ -28,5 +28,31 @@ describe('box-check NoNewPrivs probe', () => {
     expect(reportsNoNewPrivs(runProbe(noNewPrivsSnippet(join(dir, 'missing-file'))))).toBe(false);
     // The live check reads the job's own status.
     expect(noNewPrivsSnippet()).toContain(JSON.stringify('/proc/self/status'));
+  });
+});
+
+describe('box-check UID/GID probe', () => {
+  test('resolvePasswdUser resolves non-root uid/gid and rejects root or missing users', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'box-check-passwd-'));
+    const passwd = join(dir, 'passwd');
+    writeFileSync(passwd, [
+      'root:x:0:0:root:/root:/bin/bash',
+      'rsbox:x:1002:1002::/home/rsbox:/usr/sbin/nologin',
+      'bad:x:notnum:100::/tmp:/bin/false',
+    ].join('\n'));
+
+    expect(resolvePasswdUser('rsbox', passwd)).toEqual({ uid: 1002, gid: 1002 });
+    expect(resolvePasswdUser('root', passwd)).toBeNull();
+    expect(resolvePasswdUser('bad', passwd)).toBeNull();
+    expect(resolvePasswdUser('missing', passwd)).toBeNull();
+    expect(resolvePasswdUser('rsbox', join(dir, 'missing-passwd'))).toBeNull();
+  });
+
+  test('reportsBoxUser matches exact uid/gid output without relying on USER env', () => {
+    expect(whoSnippet()).toContain('process.geteuid');
+    expect(reportsBoxUser('RESULT "uid=1002 gid=1002 <secret> none"\n', { uid: 1002, gid: 1002 })).toBe(true);
+    expect(reportsBoxUser('RESULT "uid=0 gid=0 <secret> none"\n', { uid: 1002, gid: 1002 })).toBe(false);
+    expect(reportsBoxUser('RESULT "uid=1002 gid=1002 <secret> leaked"\n', { uid: 1002, gid: 1002 })).toBe(false);
+    expect(reportsBoxUser('RESULT "uid=1002 gid=1002 <secret> none"\n', null)).toBe(false);
   });
 });
