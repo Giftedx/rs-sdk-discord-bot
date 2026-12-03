@@ -1,0 +1,448 @@
+// Imports verified rev-289 world knowledge from an rs-sdk-bot checkout into knowledge/world/*.json.
+//
+// Usage: bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path> [--content <server content dir>] [--out <dir>]
+//
+// Inputs (all read-only):
+// - <rs-sdk-bot>/knowledge/ubermouse/world.json (MIT, Copyright (c) 2025 Lost City; see THIRD_PARTY_NOTICES.md)
+// - <rs-sdk-bot>/knowledge/special-crossings.json (MIT, Copyright (c) 2026 N64Jive; see THIRD_PARTY_NOTICES.md)
+// - <rs-sdk-bot>/knowledge/{npc-travel,banks,quests,skills,skill-tools}.json (generated from the server content)
+// - <rs-sdk-bot>/scripts/generated/quest-*.ts header and step comments (quest step hints only, no code)
+// - <content>/scripts/quests/*/scripts/*.rs2 (quest display names from ~quest_journal calls)
+//
+// The output is deterministic (sorted, no timestamps): run it again after an rs-sdk-bot knowledge rebuild and
+// commit the diff. The files hold facts with source references, not game art.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Any = any;
+
+const args = process.argv.slice(2);
+const botRoot = args.find(a => !a.startsWith('--'));
+if (!botRoot) {
+  console.error('usage: bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path> [--content <dir>] [--out <dir>]');
+  process.exit(2);
+}
+const flag = (name: string, fallback: string): string => {
+  const i = args.indexOf(name);
+  return i >= 0 && args[i + 1] ? args[i + 1]! : fallback;
+};
+const repoRoot = resolve(import.meta.dir, '..');
+const contentDir = resolve(flag('--content', join(repoRoot, 'vendor', 'rs-sdk', 'server', 'content')));
+const outDir = resolve(flag('--out', join(repoRoot, 'knowledge', 'world')));
+const kDir = join(resolve(botRoot), 'knowledge');
+const genDir = join(resolve(botRoot), 'scripts', 'generated');
+
+const readJson = (file: string): Any => JSON.parse(readFileSync(file, 'utf8'));
+const REGENERATE = 'bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path>';
+
+const world = readJson(join(kDir, 'ubermouse', 'world.json'));
+const WORLD_SOURCE = `rs-sdk-bot knowledge/ubermouse/world.json (UberMouse/rs-sdk wiki/world.json, MIT, Copyright (c) 2025 Lost City; built from LostCity content ${String(world.generatedFrom).slice(0, 8)})`;
+
+const about = (source: string, extra: Record<string, unknown> = {}) => ({
+  generatedBy: 'scripts/import-rs-sdk-bot-knowledge.ts',
+  regenerate: REGENERATE,
+  source,
+  contentRev: 289,
+  ...extra,
+});
+
+// ---------- areas ----------
+
+interface Rect { x1: number; z1: number; x2: number; z2: number }
+interface Area { id: string; name: string; parent?: string; rects: Rect[]; notes?: string }
+const areas: Area[] = world.areas;
+const areaById = new Map(areas.map(a => [a.id, a]));
+
+const rectDist = (r: Rect, x: number, z: number): number => {
+  const dx = x < r.x1 ? r.x1 - x : x > r.x2 ? x - r.x2 : 0;
+  const dz = z < r.z1 ? r.z1 - z : z > r.z2 ? z - r.z2 : 0;
+  return Math.hypot(dx, dz);
+};
+const rectArea = (r: Rect): number => (r.x2 - r.x1 + 1) * (r.z2 - r.z1 + 1);
+
+/** The nearest named sub-area (one with a parent) within maxDist tiles, for sites in a broad region. */
+function nearArea(x: number, z: number, maxDist = 40): string | undefined {
+  let best: { name: string; d: number } | undefined;
+  for (const a of areas) {
+    if (!a.parent) continue;
+    // Skip tiny sub-areas such as one bank booth row: the town is the better label.
+    const size = Math.max(...a.rects.map(rectArea));
+    if (size < 150) continue;
+    const d = Math.min(...a.rects.map(r => rectDist(r, x, z)));
+    if (d <= maxDist && (!best || d < best.d)) best = { name: a.name, d };
+  }
+  return best?.name;
+}
+
+const areaName = (path: string[]): string => {
+  const id = path[path.length - 1];
+  return (id && areaById.get(id)?.name) ?? id ?? 'unknown';
+};
+
+// ---------- fishing methods (skill-tools.json) ----------
+
+const skillTools = readJson(join(kDir, 'skill-tools.json'));
+const pretty = (debug: string): string => {
+  const s = debug.replace(/^_/, '').replace(/_/g, ' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+interface FishMethod { op: string; tool: string[]; bait?: string[]; catches: [string, number][]; src: string }
+const fishBySpot = new Map<string, FishMethod[]>();
+for (const r of skillTools.records as Any[]) {
+  if (r.skill !== 'fishing' || !r.option || !Array.isArray(r.catches)) continue;
+  const spot = String(r.option.spot).replace(/^_/, '');
+  const method: FishMethod = {
+    op: r.option.name,
+    tool: r.items.filter((i: Any) => i.role === 'tool').flatMap((i: Any) => i.anyOf.map(pretty)),
+    catches: r.catches.map((c: Any) => [pretty(c.item), c.level] as [string, number]),
+    src: r.src,
+  };
+  const bait = r.items.filter((i: Any) => i.role === 'bait').flatMap((i: Any) => i.anyOf.map(pretty));
+  if (bait.length) method.bait = bait;
+  const list = fishBySpot.get(spot) ?? [];
+  list.push(method);
+  fishBySpot.set(spot, list);
+}
+
+// ---------- sites ----------
+
+const KEEP_KINDS = new Set([
+  'bank', 'fishing-spot', 'tree', 'rock', 'range', 'furnace', 'anvil', 'shop', 'altar', 'spinning-wheel',
+  'tanner', 'pickpocket', 'stall', 'water-source', 'sand-pit', 'flax', 'pottery-oven', 'pottery-wheel',
+  'rc-altar', 'rc-ruins', 'agility-course', 'thieving-chest',
+]);
+
+const reqText = (reach: Any): string[][] | undefined => {
+  if (!Array.isArray(reach) || reach.length === 0) return undefined;
+  if (reach.every((alt: Any) => Array.isArray(alt) && alt.length === 0)) return undefined;
+  return reach.map((alt: Any) => (Array.isArray(alt) ? alt.map(String) : []));
+};
+
+interface SiteOut {
+  kind: string;
+  name: string;
+  x: number;
+  z: number;
+  p: number;
+  area: string;
+  near?: string;
+  f2p: boolean;
+  wild: number;
+  what: Record<string, number>;
+  req?: string[][];
+  fish?: FishMethod[];
+  id: string;
+}
+
+const sitesOut: SiteOut[] = [];
+const treeGroups = new Map<string, SiteOut>();
+const treeBest = new Map<string, number>();
+for (const s of world.sites as Any[]) {
+  if (!KEEP_KINDS.has(s.kind)) continue;
+  const stand = s.stand ?? s.centre;
+  const area = areaName(s.areaPath);
+  const top = areaById.get(s.areaPath[s.areaPath.length - 1]);
+  const near = top && !top.parent ? nearArea(stand.x, stand.z) : undefined;
+  const base: SiteOut = {
+    kind: s.kind,
+    name: '',
+    x: stand.x,
+    z: stand.z,
+    p: stand.level ?? 0,
+    area,
+    ...(near && near !== area ? { near } : {}),
+    f2p: Boolean(s.f2p),
+    wild: s.wildernessLevel ?? 0,
+    what: { ...s.counts },
+    id: s.id,
+  };
+  const req = reqText(s.reach);
+  if (req) base.req = req;
+  const where = base.near ? `${area} (near ${base.near})` : area;
+
+  if (s.kind === 'tree') {
+    // One entry per area and tree type, at the stand of the cluster with the most trees of that type.
+    for (const [type, count] of Object.entries(s.counts as Record<string, number>)) {
+      if (type === 'burnt') continue;
+      const key = `${s.areaPath.join('/')}|${base.near ?? ''}|${type}`;
+      const prev = treeGroups.get(key);
+      if (!prev) {
+        treeGroups.set(key, { ...base, name: `${pretty(type)} trees, ${where}`, what: { [type]: count }, id: `${s.id}#${type}` });
+        treeBest.set(key, count);
+      } else {
+        prev.what[type] = (prev.what[type] ?? 0) + count;
+        if (count > (treeBest.get(key) ?? 0)) {
+          treeBest.set(key, count);
+          Object.assign(prev, { x: base.x, z: base.z, p: base.p, f2p: base.f2p, wild: base.wild, id: `${s.id}#${type}` });
+        }
+      }
+    }
+    continue;
+  }
+  if (s.kind === 'fishing-spot') {
+    const spotTypes = Object.keys(s.counts).filter(k => fishBySpot.has(k));
+    const methods = spotTypes.flatMap(k => fishBySpot.get(k)!);
+    if (methods.length) base.fish = methods;
+    const ops = spotTypes.map(k => fishBySpot.get(k)!.map(m => m.op).join('/')).join(' + ');
+    base.name = `Fishing spot${ops ? ` ${ops}` : ''}, ${where}`;
+  } else {
+    const kindLabel = s.kind.replace(/-/g, ' ');
+    base.name = `${kindLabel.charAt(0).toUpperCase()}${kindLabel.slice(1)}, ${where}`;
+  }
+  sitesOut.push(base);
+}
+sitesOut.push(...treeGroups.values());
+sitesOut.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+
+// ---------- NPC spawns ----------
+
+const npcNames = new Map<string, string>();
+for (const f of world.features as Any[]) {
+  if (f.source === 'npc' && f.config && f.name && !npcNames.has(f.config)) npcNames.set(f.config, f.name);
+}
+const npcs: Record<string, [number, number, number, number, number][]> = {};
+for (const sp of world.npcSpawns as Any[]) {
+  const name = npcNames.get(sp.config) ?? pretty(sp.config);
+  if (/^(null|fishing spot)$/i.test(name)) continue;
+  const key = name.toLowerCase();
+  const c = sp.centre;
+  (npcs[key] ??= []).push([c.x, c.z, c.level ?? 0, sp.count ?? 1, sp.f2p ? 1 : 0]);
+}
+const npcsSorted: typeof npcs = {};
+for (const k of Object.keys(npcs).sort()) {
+  npcsSorted[k] = npcs[k]!.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+}
+
+// ---------- banks ----------
+
+const banksFile: Any[] = readJson(join(kDir, 'banks.json'));
+const banksOut = sitesOut
+  .filter(s => s.kind === 'bank')
+  .map(s => {
+    const id = s.id.replace(/^bank:/, '').replace(/:\d+$/, '');
+    const extra = banksFile.find(b => b.site === s.id);
+    const req = reqText(extra?.requires) ?? s.req;
+    return {
+      name: areaById.get(id)?.name ?? s.area,
+      x: s.x,
+      z: s.z,
+      p: s.p,
+      f2p: s.f2p,
+      ...(req ? { req } : {}),
+      id: s.id,
+    };
+  })
+  .filter(b => !/tutorial/i.test(b.id))
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+// ---------- area anchors ----------
+
+const areasOut = areas.map(a => {
+  const inArea = (s: SiteOut) => s.p === 0 && s.wild === 0 && a.rects.some(r => rectDist(r, s.x, s.z) === 0);
+  const largest = [...a.rects].sort((r1, r2) => rectArea(r2) - rectArea(r1))[0]!;
+  const cx = Math.round((largest.x1 + largest.x2) / 2);
+  const cz = Math.round((largest.z1 + largest.z2) / 2);
+  const banks = sitesOut.filter(s => s.kind === 'bank' && !s.req && inArea(s));
+  const others = sitesOut.filter(s => s.kind !== 'bank' && s.kind !== 'tree' && !s.req && inArea(s));
+  const pick = (list: SiteOut[]) => [...list].sort((s1, s2) => Math.hypot(s1.x - cx, s1.z - cz) - Math.hypot(s2.x - cx, s2.z - cz))[0];
+  const anchorSite = pick(banks) ?? pick(others);
+  const anchor = anchorSite
+    ? { x: anchorSite.x, z: anchorSite.z, from: anchorSite.id }
+    : { x: cx, z: cz, from: 'rect-centre' };
+  return {
+    id: a.id,
+    name: a.name,
+    ...(a.parent ? { parent: a.parent } : {}),
+    rects: a.rects.map(r => [r.x1, r.z1, r.x2, r.z2]),
+    anchor,
+  };
+}).sort((a, b) => a.id.localeCompare(b.id));
+
+// ---------- crossings ----------
+
+const special = readJson(join(kDir, 'special-crossings.json'));
+const tollGates = (world.gates as Any[])
+  .filter(g => /toll/.test(String(g.loc)))
+  .map(g => ({ loc: g.loc, x: g.tile.x, z: g.tile.z, p: g.tile.level ?? 0, requires: g.requires, notes: g.notes, src: g.source }));
+const crossingsOut = {
+  _about: about(`${special.source}; toll gate rows from ${WORLD_SOURCE}`, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)', note: special.note }),
+  crossings: special.crossings.map((c: Any) => ({ ...c, src: special.source.split(' (')[0] })),
+  tollGates,
+};
+
+// ---------- travel ----------
+
+const travel = readJson(join(kDir, 'npc-travel.json'));
+const reqLabel = (q: Any): string => {
+  if (typeof q === 'string') return q;
+  if (q && typeof q === 'object') {
+    if (q.varp) return `${q.varp} ${q.op ?? '='} ${q.constant ?? q.value}`;
+    if (q.skill) return `${q.skill} ${q.level ?? ''}`.trim();
+    if (q.text) return String(q.text);
+  }
+  return JSON.stringify(q);
+};
+const travelOut = {
+  _about: about('rs-sdk-bot knowledge/npc-travel.json (generated from the rev-289 server content; src is content path:line)', { absent: travel.absent?.kinds }),
+  trips: (travel.records as Any[]).map(r => {
+    const notes = (r.notes ?? []).map((n: string) => (n.length > 240 ? `${n.slice(0, 237)}...` : n));
+    return {
+      id: r.id,
+      kind: r.kind,
+      to: r.destination,
+      npc: r.npc?.name,
+      op: r.op?.label,
+      options: (r.options ?? []).map((o: Any) => o.text),
+      from: (r.from ?? []).map((f: Any) => ({ x: f.x, z: f.z, p: f.level ?? 0 })),
+      dest: r.to ? { x: r.to.x, z: r.to.z, p: r.to.level ?? 0 } : undefined,
+      ...(r.fare?.coins ? { fare: r.fare.coins } : {}),
+      ...((r.items ?? []).length ? { items: r.items.map((i: Any) => i.name ?? i.item ?? String(i)) } : {}),
+      ...((r.requires ?? []).length ? { req: r.requires.map(reqLabel) } : {}),
+      ...(notes.length ? { notes } : {}),
+      src: r.op?.trigger ?? r.npc?.src,
+    };
+  }),
+};
+
+// ---------- quests ----------
+
+function questNames(): Map<string, string> {
+  const out = new Map<string, string>();
+  const qdir = join(contentDir, 'scripts', 'quests');
+  if (!existsSync(qdir)) return out;
+  for (const folder of readdirSync(qdir).sort()) {
+    const sdir = join(qdir, folder, 'scripts');
+    if (!existsSync(sdir)) continue;
+    for (const f of readdirSync(sdir).filter(n => n.endsWith('.rs2')).sort()) {
+      const m = /~quest_journal\("([^"]+)"/.exec(readFileSync(join(sdir, f), 'utf8'));
+      if (m) { out.set(folder, m[1]!); break; }
+    }
+  }
+  return out;
+}
+const names = questNames();
+
+interface QuestHints { name?: string; file: string; summary: string[]; steps: string[]; tiles: Record<string, [number, number]>; itemIds?: Record<string, number[]> }
+function questHints(): Map<string, QuestHints> {
+  const out = new Map<string, QuestHints>();
+  if (!existsSync(genDir)) return out;
+  const files = readdirSync(genDir)
+    .filter(f => /^quest-[a-z0-9]+\.ts$/.test(f) && f !== 'quest-lib.ts')
+    .sort();
+  for (const f of files) {
+    const text = readFileSync(join(genDir, f), 'utf8').replace(/\r\n/g, '\n');
+    const lines = text.split('\n');
+    const summary: string[] = [];
+    for (const line of lines) {
+      if (!line.startsWith('//')) break;
+      summary.push(line.replace(/^\/\/\s?/, ''));
+    }
+    // A step comment is "// 2. ..." plus the comment lines that continue it.
+    const steps: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*\/\/\s*\d+[a-z]?\.\s/.test(lines[i]!)) continue;
+      let step = lines[i]!.trim().replace(/^\/\/\s*/, '');
+      for (let j = i + 1; j < lines.length && /^\s*\/\/\s*(?!\d+[a-z]?\.\s)/.test(lines[j]!); j++) {
+        step += ` ${lines[j]!.trim().replace(/^\/\/\s*/, '')}`;
+      }
+      steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
+    }
+    const tiles: Record<string, [number, number]> = {};
+    for (const m of text.matchAll(/const ([A-Z][A-Z0-9_]*)\s*=\s*\{\s*(?:id:\s*\d+,\s*)?x:\s*(\d+),\s*z:\s*(\d+)/g)) {
+      tiles[m[1]!] = [Number(m[2]), Number(m[3])];
+    }
+    const itemIds: Record<string, number[]> = {};
+    for (const m of text.matchAll(/const ([A-Z][A-Z0-9_]*)\s*=\s*\[([\d,\s]+)\]/g)) {
+      itemIds[m[1]!] = m[2]!.split(',').map(s => Number(s.trim())).filter(Number.isFinite);
+    }
+    const folder = /preset (quest_[a-z0-9_]+)/.exec(summary.join(' '))?.[1] ?? `quest_${basename(f, '.ts').slice(6)}`;
+    // The test preset details ("every skill 99; items from a helper") describe rs-sdk-bot's test account, not the
+    // quest: keep only the place before the first semicolon of that parenthesis.
+    const summaryText = summary.join(' ').replace(/\s+/g, ' ').trim()
+      .replace(/ from preset quest_[a-z0-9_]+ \(([^;)]*)[^)]*\)/, ' ($1)');
+    out.set(folder, {
+      name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
+      file: `scripts/generated/${f}`,
+      summary: summaryText.slice(0, 700).split(/(?<=\.)\s+(?=[A-Z])/),
+      steps,
+      tiles,
+      ...(Object.keys(itemIds).length ? { itemIds } : {}),
+    });
+  }
+  return out;
+}
+const hints = questHints();
+const questsFile: Any[] = readJson(join(kDir, 'quests.json'));
+const questsOut = {
+  _about: about('rs-sdk-bot knowledge/quests.json (varps, quest points, XP from the server content) + scripts/generated/quest-*.ts header and step comments (rs-sdk-bot, verified by live runs); names from the server quest journals', {
+    note: 'hints.steps are the proven order of a scripted run; tiles are [x, z]. A step tile is where the run stood, not a map label.',
+  }),
+  quests: questsFile
+    .map(q => {
+      const h = hints.get(q.folder);
+      const hintName = h?.name;
+      return {
+        id: q.folder.replace(/^quest_/, ''),
+        name: names.get(q.folder) ?? hintName ?? q.folder.replace(/^quest_/, ''),
+        ...(hintName && names.get(q.folder) && hintName !== names.get(q.folder) ? { alias: hintName } : {}),
+        varp: q.varp,
+        complete: q.complete,
+        qp: q.questPoints,
+        xp: (q.xp ?? []).map((x: Any) => ({ skill: x.skill, xp: x.xp })),
+        src: q.src,
+        ...(h ? { hints: { ...h, name: undefined } } : {}),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name)),
+};
+
+// ---------- skills ----------
+
+const skillsFile: Any[] = readJson(join(kDir, 'skills.json'));
+const skillsOut = {
+  _about: about('rs-sdk-bot knowledge/skills.json (skill dbtables) + knowledge/skill-tools.json (fishing spot options); src is content path:line', {
+    note: 'xp is whole XP per action. Fishing rows list the spot option, tool and catches; the level is the catch level.',
+  }),
+  actions: [
+    ...skillsFile.map(s => ({
+      skill: s.skill,
+      level: s.level,
+      xp: s.xp,
+      in: (s.inputs ?? []).map(pretty),
+      out: (s.outputs ?? []).map(pretty),
+      ...(s.at?.locs?.length ? { at: s.at.locs.slice(0, 6) } : {}),
+      src: s.src?.level ?? s.src?.row,
+    })),
+    ...[...fishBySpot.entries()].flatMap(([spot, methods]) => methods.flatMap(m => m.catches.map(([item, level]) => ({
+      skill: 'fishing',
+      level,
+      xp: null as number | null,
+      in: m.bait ?? [],
+      out: [item],
+      tool: m.tool,
+      spot: `${spot} (${m.op})`,
+      src: m.src,
+    })))),
+  ].sort((a, b) => a.skill.localeCompare(b.skill) || a.level - b.level || a.out.join().localeCompare(b.out.join())),
+};
+
+// ---------- write ----------
+
+mkdirSync(outDir, { recursive: true });
+const write = (name: string, data: unknown) => {
+  const text = `${JSON.stringify(data)}\n`;
+  writeFileSync(join(outDir, name), text);
+  console.log(`${name}: ${(text.length / 1024).toFixed(1)} KB`);
+  return text.length;
+};
+let total = 0;
+total += write('sites.json', { _about: about(WORLD_SOURCE, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)', note: 'Filtered sites: x/z/p is the stand tile; trees are one row per area and tree type; what holds feature counts; req lists alternative requirement sets.' }), sites: sitesOut });
+total += write('npcs.json', { _about: about(WORLD_SOURCE, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)', note: 'NPC spawn clusters by lower-case name: [x, z, plane, count, f2p 1/0].' }), npcs: npcsSorted });
+total += write('areas.json', { _about: about(WORLD_SOURCE, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)', note: 'Named areas: rects are [x1, z1, x2, z2]; anchor is a walkable stand tile (a bank or site in the area, else the rect centre).' }), areas: areasOut });
+total += write('banks.json', { _about: about(`${WORLD_SOURCE} + rs-sdk-bot knowledge/banks.json requirements`, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)' }), banks: banksOut });
+total += write('crossings.json', crossingsOut);
+total += write('travel.json', travelOut);
+total += write('quests.json', questsOut);
+total += write('skills.json', skillsOut);
+console.log(`total: ${(total / 1024).toFixed(1)} KB in ${outDir}`);

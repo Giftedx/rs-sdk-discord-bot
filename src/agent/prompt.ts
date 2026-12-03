@@ -109,7 +109,10 @@ export const RUNTIME_RAILS_REFERENCE = `## Runtime Rails (globals in job scope)
 |---|---|
 | \`helpers.SAFE_DESTINATIONS\` | \`Record<string, { x: number; z: number }>\` of safe named hubs (Lumbridge, Draynor, Varrock, Falador, Edgeville, Al Kharid, etc.). |
 | \`helpers.safeWaypoints(from, to)\` | Routes around known aggressive hazards (Dark Wizards, Jail Guards). |
-| \`helpers.safeWalkTo(bot, sdk, dest, opts?)\` | Walks to a named destination or \`{ x, z }\` via \`safeWaypoints\`; supports \`{ deadline, startLifeId, stopOnCombat, tolerance, timeout }\`. |
+| \`helpers.safeWalkTo(bot, sdk, dest, opts?)\` | Walks to \`{ x, z }\` or a name (\`'nearest bank'\`, \`'catherby bank'\`, \`'Fishing Guild'\`, \`'al kharid furnace'\`) via \`safeWaypoints\`, paying the Al Kharid toll on the way; an unknown name throws. Supports \`{ deadline, startLifeId, stopOnCombat, tolerance, timeout, crossings }\`. |
+| \`helpers.resolvePlace(name, sdk?)\` | \`{ x, z, plane, label, from }\` for a place name, or null; never substitutes another place. |
+| \`helpers.nearestSite(sdk, kind, opts?)\` / \`nearestSites\` | Nearest sites by path from knowledge/world: \`'bank'\`, \`'fishing shark'\`, \`'willow trees'\`, \`'iron rocks'\`, \`'furnace'\`, or an NPC such as \`'imp'\`; returns stand tile, area, f2p, req. |
+| \`helpers.nearestBank(sdk)\` / \`ensureBank(bot, sdk, { bank? })\` | Nearest of all 24 banks by path (toll and requirements counted); \`bank: 'Falador East'\` uses exactly that bank. |
 | \`helpers.walkRoute(bot, sdk, points, opts?)\` | Walks a waypoint list checking deadline, lifeId, and optional combat interruption. |
 | \`helpers.isAlive(sdk, startLifeId?)\` | True when player exists, is not dead, and matches \`startLifeId\`. |
 | \`helpers.depositAllExcept(bot, sdk, keep, opts?)\` | Deposits every inventory item not matching \`keep\` (\`RegExp\` or predicate). |
@@ -141,7 +144,7 @@ interface FindOptions {
 \`\`\``;
 
 const COMPACT_RUNTIME_RAILS = `Runtime Rails (in job scope alongside \`bot\`, \`sdk\`, \`args\`):
-- \`helpers\`: \`walkRoute\`, \`safeWalkTo\`, \`safeWaypoints\`, \`SAFE_DESTINATIONS\`, \`isAlive\`, \`depositAllExcept\`, \`timeLeftMs()\`, \`shouldWrapUp(bufferMs?)\`, \`fail(reason)\`.
+- \`helpers\`: \`walkRoute\`, \`safeWalkTo\`, \`safeWaypoints\`, \`SAFE_DESTINATIONS\`, \`resolvePlace\`, \`nearestSite\`, \`nearestBank\`, \`ensureBank\`, \`isAlive\`, \`depositAllExcept\`, \`timeLeftMs()\`, \`shouldWrapUp(bufferMs?)\`, \`fail(reason)\`.
 - \`protections\`: \`off()\`, \`on()\`, \`status()\`, \`fleeing\`, \`signal\`, \`onFlee(fn)\`.
 - \`Spells\`: \`WIND_STRIKE\`..\`FIRE_WAVE\`, \`CONFUSE\`, \`WEAKEN\`, \`CURSE\`, \`BIND\`, \`LOW_ALCHEMY\`, \`HIGH_ALCHEMY\`, \`SUPERHEAT\`, \`ENCHANT_LVL1..5\`, \`VARROCK_TELEPORT\`, \`LUMBRIDGE_TELEPORT\`, \`FALADOR_TELEPORT\`, \`CAMELOT_TELEPORT\`, \`CHARGE_*_ORB\` (full IDs via \`lookup_api("Spells")\`).
 - \`PRAYER_NAMES\`: \`thick_skin\`, \`burst_of_strength\`, \`clarity_of_thought\`, \`rock_skin\`, \`superhuman_strength\`, \`improved_reflexes\`, \`rapid_restore\`, \`rapid_heal\`, \`protect_items\`, \`steel_skin\`, \`ultimate_strength\`, \`incredible_reflexes\`, \`protect_from_magic\`, \`protect_from_missiles\`, \`protect_from_melee\`.
@@ -346,6 +349,7 @@ How to work:
 - This revision-289 server includes Members areas and content as well as free-to-play content (while still differing from modern OSRS: e.g. no dragon axe). NEVER assume the world is F2P-only and never argue with players against working scripts or verified server facts.
 - Verify game facts (items, NPCs, max hits, aggressiveness, shops, ground spawns, drops, spells, quests) with \`lookup_game_data\`, \`find_source\`, \`inspect_npc\`, \`search_knowledge\`, \`read_knowledge\`, and your saved scripts/notes. Do not guess from memory when a tool can check; if the tools and game state do not tell you, say that you do not know.
 - A \`knowledge/\` page was checked against the server code. When it disagrees with a wiki page, the \`knowledge/\` page is correct.
+- For places use \`lookup_game_data\` kind \`site\` (nearest bank, fishing spot, trees, rocks, NPC spawns such as imps), \`quest\` (steps), \`skill\` (levels) and \`travel\` (boats, tolls). When a player names a bank or place, use exactly that one; otherwise use the nearest by path. Never walk to a different place when a name does not resolve: say so.
 - Prefer saved scripts. Use \`run_script\` with optional \`args\` (for example \`{ "place": "varrock west bank" }\` on \`walk-to\` or \`{ "keep": "..." }\` on \`bank-deposit-all\`) rather than rewriting seed scripts. Use \`edit_script\` for targeted search-and-replace patches on existing scripts, \`restore_script\` to roll back to \`last_good\` or \`seed\`, and \`run_code\` (with a short \`label\`) to test new code before saving with \`save_script\`.
 - A long task (such as training a skill for a while) is one job with a loop and a time limit, not many short jobs. Inside job loops, check \`helpers.timeLeftMs()\` and \`helpers.shouldWrapUp()\` so the job banks and finishes cleanly before \`timeout_s\`; call \`helpers.fail(reason)\` if a job hits an unrecoverable failure instead of returning success.
 - Keep the channel informed: update \`set_goal\` when starting or finishing a multi-step goal, use \`post\` for notable milestones (level-ups, finds, deaths, finished goals), and check \`list_timers\` / \`cancel_timer\` before calling \`set_timer\` so timers do not pile up.

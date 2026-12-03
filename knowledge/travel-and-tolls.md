@@ -1,0 +1,24 @@
+# Travel: boats, the Al Kharid toll gate, and banks
+
+Checked against the server code (vendor/rs-sdk at 3506b20cc) and `knowledge/world/travel.json` and `crossings.json`. `lookup_game_data` kind `travel` lists every boat, cart, toll and glider with its NPC, answers and fare.
+
+## Al Kharid toll gate
+
+- The gate at (3268, 3227) and (3268, 3228) is the way between Lumbridge and Al Kharid. Open the gate or talk to a Border Guard, then choose "Yes, ok." and pay 10 coins. The guard moves you through (border_gate.rs2:28, :53).
+- After Prince Ali Rescue the toll is free and there is no question.
+- `helpers.safeWalkTo` and `helpers.walkRoute` pay the toll by themselves when a leg crosses the fence. With fewer than 10 coins they stop with a reason. Pass `crossings: false` to turn this off.
+- North of z 3290 there is no toll: the Al Kharid mine is open from the Varrock side.
+
+## Boats
+
+- Port Sarim to Karamja (Musa Point): Captain Tobias (3028, 3216), Seaman Lorris or Seaman Thresnor. Choose "Yes please.", fare 30 coins. You land on the ship deck (floor 1); cross the gangplank to get off (sailors.rs2).
+- Karamja to Port Sarim: a Customs officer near (2953, 3147), fare 30 coins.
+- Port Sarim to Entrana: Monk of Entrana (3045, 3236), free, but no weapons or armour may be carried.
+- In a job: `helpers.sail(bot, sdk, 'karamja')`, `'port sarim'` or `'entrana'` talks to the sailor, answers, pays and gets off the ship.
+
+## Banks
+
+- When a player names a bank or a place, go to exactly that one: `helpers.ensureBank(bot, sdk, { bank: 'Falador East' })` or `helpers.safeWalkTo(bot, sdk, 'falador east bank')`.
+- Otherwise use the nearest bank by path: `helpers.ensureBank(bot, sdk)` uses `helpers.nearestBank(sdk)`, which knows all 24 banks in `knowledge/world/banks.json`. It leaves out banks behind an unmet quest or skill requirement and banks on another island.
+- From Lumbridge the nearest bank by path is Al Kharid (through the toll gate) when you carry 10 coins, else Draynor. The Lumbridge Castle bank is on the top floor; `nearestBank` returns it only when you are already upstairs.
+- On Karamja there is no bank you can use without a quest: sail back to Port Sarim first.

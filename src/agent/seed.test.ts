@@ -321,7 +321,7 @@ describe('seed script behavior fixes', () => {
     const js = transpiler.transformSync(`async function run(bot: any, sdk: any, args: any, helpers: any) {\n${seed.body}\n}`);
     const fn = new Function(`${js}\nreturn run;`)() as (b: unknown, s: unknown, a: unknown, h: typeof helpers) => Promise<string>;
     const res = await fn(bot, { getState: () => ({ player: { worldX: 2950, worldZ: 3370 } }), getInventory: () => inv2 }, { keep: 'lobsters|axe' }, helpers);
-    expect(walks).toEqual([[2946, 3368]]);
+    expect(walks).toEqual([[2947, 3368]]);
     expect(res).toContain('Falador West bank');
     expect(deposited).toEqual(['Oak logs']);
   });
