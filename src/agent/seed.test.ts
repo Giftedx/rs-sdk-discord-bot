@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createStore } from './store';
 import * as helpers from '../box/helpers';
-import { fileSeedRecord, parseSeed, readSeeds, seedStore } from './seed';
+import { fileSeedRecord, parseSeed, readSeeds, readSeedSource, seedStore } from './seed';
 
 const SEED_DIR = resolve(import.meta.dir, '..', '..', 'seed');
 
@@ -722,5 +722,28 @@ describe('seed script behavior fixes', () => {
     expect(openBankCalls).toBe(0);
     expect(res).toContain('failed');
     expect(res).not.toContain('could not open');
+  });
+
+  test('readSeedSource returns normalized source for valid seeds and null for missing/invalid names', () => {
+    const walkSrc = readSeedSource(SEED_DIR, 'walk-to');
+    expect(walkSrc).toContain('// Walk to a named place');
+    expect(walkSrc).not.toContain('\r\n');
+    expect(readSeedSource(SEED_DIR, 'no-such-seed')).toBeNull();
+    expect(readSeedSource(SEED_DIR, '../etc/passwd')).toBeNull();
+  });
+
+  test('seedStore populates origin=seed and category/tags/argsDoc metadata without breaking seed-hashes upgrade', () => {
+    const root = mkdtempSync(join(tmpdir(), 'seedmeta-'));
+    const store = createStore(join(root, 'data'));
+    const record = fileSeedRecord(join(root, 'data', 'seed-hashes.json'));
+    const added = seedStore(store, SEED_DIR, record);
+    expect(added.length).toBe(9);
+    const walk = store.listScripts().find(s => s.name === 'walk-to')!;
+    expect(walk.origin).toBe('seed');
+    expect(walk.category).toBe('travel');
+    expect(walk.tags).toContain('walk');
+    expect(walk.argsDoc).toContain('place');
+    // Re-running seedStore finds no changes.
+    expect(seedStore(store, SEED_DIR, record)).toEqual([]);
   });
 });

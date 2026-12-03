@@ -273,7 +273,7 @@ describe('context, diary, time cap and escalation from the start', () => {
     expect(timeouts).toEqual([120_000]);
     expect(r.stopReason).toBe('time_cap');
     expect(r.turns).toBe(1);
-    expect(r.summary).toBe('This instruction used its time limit (2 min). I stopped.');
+    expect(r.summary).toBe('I ran out of time (time limit reached), so I stopped here.');
   });
 
   test('no maxInstructionMs means no time cap', async () => {
@@ -325,7 +325,8 @@ describe('known-good scripts', () => {
     expect(await check(job(), job({ output: 'Error: no tree' }))).not.toContain('known good');
     expect(await check(job(), job({ output: 'TypeError: x' }))).not.toContain('known good');
     expect(await check(job(), job({ timedOut: true }))).not.toContain('known good');
-    expect(await check(job(), job({ stopReason: 'watchdog' }))).toContain('known good');
+    expect(await check(job(), job({ stopReason: 'watchdog' }))).not.toContain('known good');
+    expect(await check(job(), job({ stopReason: 'low HP' }))).toContain('known good');
   });
 
   test('run_script marks the script; list_scripts shows the mark; a failure clears it; a stop keeps it', async () => {
@@ -486,7 +487,8 @@ describe('screenshot pruning', () => {
     });
     const r = await runInstruction(d, 'x', 'bob', new AbortController().signal, 'trigger', { escalateFromStart: true });
     expect(r.stopReason).toBe('error');
-    expect(r.summary).toBe('Failed to save spend: disk full');
+    expect(r.summary).toBe('I ran into trouble saving my cost notes and had to stop.');
+    expect(r.summary).not.toContain('disk full');
     expect(r.turns).toBe(2);
     expect(r.usd).toBe(0.25);
     expect(r.model).toBe('claude-fable-5-2');
@@ -711,7 +713,7 @@ describe('hardening, optimization, and tools (C7, C10, O1, O2, O7, E2, E4, E5)',
     ]);
     const rTwice = await runInstruction(dTwice, 'x', 'alice', new AbortController().signal);
     expect(rTwice.stopReason).toBe('error');
-    expect(rTwice.summary).toContain('context window');
+    expect(rTwice.summary).toBe('That got too long for me to hold in mind at once. Please try a fresh or smaller request!');
 
     // 3. pause_turn with zero tools continues instead of stopping as no_tools.
     const { d: dPause, calls: pauseCalls } = deps([
@@ -1021,7 +1023,8 @@ describe('Wave 1 hardening (A-01, A-02, A-05, A-06, A-07)', () => {
     const rStuck = await runInstruction(dStuck, 'x', 'alice', new AbortController().signal);
     expect(rStuck.stopReason).toBe('error');
     expect(rStuck.escalated).toBe(true);
-    expect(rStuck.summary).toContain('repeated identical failures');
+    expect(rStuck.summary).toBe('I kept hitting the same snag and could not get past it, so I stopped here.');
+    expect(rStuck.summary).not.toContain('run_code');
     const turn2Msg = JSON.stringify((stuckCalls[2] as { messages: unknown[] }).messages.at(-1));
     expect(turn2Msg).toContain('<stuck_loop_hint>');
     expect((stuckCalls[3] as { model: string }).model).toBe('claude-fable-5-2');
