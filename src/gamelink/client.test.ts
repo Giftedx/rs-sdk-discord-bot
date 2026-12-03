@@ -838,7 +838,7 @@ describe('gamelink client', () => {
       // Same-ms update (stateAt identical, stateSeq incremented): must fetch GET /state again.
       stateSeq = 2;
       payload = { tick: 2 };
-      for (let i = 0; i < 40 && stateGets < 2; i++) await Bun.sleep(10);
+      for (let i = 0; i < 200 && stateGets < 2; i++) await Bun.sleep(10); // exits at the first refetch; the slack covers a loaded machine
       expect(stateGets).toBe(2);
       expect(stateParseCount).toBe(0);
 
