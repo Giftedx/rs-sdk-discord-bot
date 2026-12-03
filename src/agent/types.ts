@@ -78,8 +78,14 @@ export interface RunOptions {
   escalateFromStart?: boolean;
 }
 
-/** A job result can say why the orchestrator stopped it, for example the watchdog. */
-export type AgentJobResult = JobResult & { stopReason?: string };
+/** What a job changed in the game, as the orchestrator measured it from the state before and after. */
+export interface JobProgress {
+  xpGained: number;
+  itemsChanged: boolean;
+}
+
+/** A job result can say why the orchestrator stopped it, for example the watchdog, and what it changed. */
+export type AgentJobResult = JobResult & { stopReason?: string; progress?: JobProgress };
 
 export interface InstructionResult {
   summary: string;

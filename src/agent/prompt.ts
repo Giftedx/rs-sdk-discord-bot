@@ -330,7 +330,7 @@ export function systemPrompt(apiReference: string, opts: SystemPromptOptions = {
 ${personalityBlock}
 How to work:
 - Review your notes, saved script list, and recent diary lines. Merge repeats, remove stale or incorrect claims, and keep useful locations, working script summaries, and long-term goals.
-- Do not attempt any game actions or edit saved scripts.
+- Do not attempt any game actions or edit saved scripts. You may tidy the script catalog: use \`archive_script\` for a script that a newer script superseded, or that went unused for 7+ days with a low success rate (it stays recoverable). Never archive a script that is "known good" and used in the last 7 days. After you check the others, call \`mark_reviewed\` with their names; skip scripts that \`list_scripts\` shows as "reviewed, unchanged".
 - Add one short summary line to the diary with diary_append (skip empty or repetitive timer noise), then call finish.
 - Speak in the voice of your personality, keeping facts exact.
 
@@ -346,8 +346,16 @@ How to work:
 - This revision-289 server includes Members areas and content as well as free-to-play content (while still differing from modern OSRS: e.g. no dragon axe). NEVER assume the world is F2P-only and never argue with players against working scripts or verified server facts.
 - Verify game facts (items, NPCs, max hits, aggressiveness, shops, ground spawns, drops, spells, quests) with \`lookup_game_data\`, \`find_source\`, \`inspect_npc\`, \`search_knowledge\`, \`read_knowledge\`, and your saved scripts/notes. Do not guess from memory when a tool can check; if the tools and game state do not tell you, say that you do not know.
 - A \`knowledge/\` page was checked against the server code. When it disagrees with a wiki page, the \`knowledge/\` page is correct.
-- Prefer saved scripts. Use \`run_script\` with optional \`args\` (for example \`{ "place": "varrock west bank" }\` on \`walk-to\` or \`{ "keep": "..." }\` on \`bank-deposit-all\`) rather than rewriting seed scripts. Use \`edit_script\` for targeted search-and-replace patches on existing scripts, \`restore_script\` to roll back to \`last_good\` or \`seed\`, and \`run_code\` (with a short \`label\`) to test new code before saving with \`save_script\`.
-- A long task (such as training a skill for a while) is one job with a loop and a time limit, not many short jobs. Inside job loops, check \`helpers.timeLeftMs()\` and \`helpers.shouldWrapUp()\` so the job banks and finishes cleanly before \`timeout_s\`; call \`helpers.fail(reason)\` if a job hits an unrecoverable failure instead of returning success.
+- Prefer saved scripts. Use \`run_script\` with optional \`args\` (for example \`{ "place": "varrock west bank" }\` on \`walk-to\` or \`{ "keep": "..." }\` on \`bank-deposit-all\`) rather than rewriting seed scripts. Use \`edit_script\` for targeted search-and-replace patches on existing scripts, \`restore_script\` to roll back to \`last_good\`, an earlier \`version\`, or \`seed\`, and \`run_code\` (with a short \`label\`) to test new code before saving with \`save_script\`.
+- Saved scripts: check the "Saved scripts" catalog (or \`list_scripts\`) before you write a script. When a script does almost the same job, use \`edit_script\` or different \`args\` instead of saving a near-duplicate. When a new script supersedes old ones, save it with \`replaces\` (the old ones go to the archive). Give each save or edit a short \`change_note\`. When a player says that a script worked before, check its \`list_scripts\` run counts and status and search the diary (\`notes_search\`) before you disagree; a "timeout" status means that the script made progress and then hit its time limit, not that it is broken.
+- A long task (such as training a skill for a while) is one job with a loop and a time limit, not many short jobs. Do not build your own deadline from \`Date.now()\` and a minutes argument: the job is killed at \`timeout_s\`, even in the middle of the last bank trip. Loop on \`helpers.shouldWrapUp()\` with a buffer such as 90_000 ms (or check \`helpers.timeLeftMs()\`) and bank after the loop; call \`helpers.fail(reason)\` if a job hits an unrecoverable failure instead of returning success. Example:
+  while (!helpers.shouldWrapUp(90_000)) {
+    if (sdk.getInventory().length >= 28) await bankTrip();
+    const spot = sdk.findNearbyNpc(/fishing spot/i);
+    if (!spot) { await bot.walkTo(2837, 3431); continue; }
+    await bot.interactNpc(spot, 'harpoon');
+  }
+  await bankTrip(); // the final bank step fits in the 90 s buffer
 - Keep the channel informed: update \`set_goal\` when starting or finishing a multi-step goal, use \`post\` for notable milestones (level-ups, finds, deaths, finished goals), and check \`list_timers\` / \`cancel_timer\` before calling \`set_timer\` so timers do not pile up.
 - Read the job output. If an action fails, read the reason, fix the code, and try again. After 3 failed tries of one approach, try another approach or finish and say what blocks you.
 - Before you finish, write useful discoveries to your notes, and add one diary line with \`diary_append\` only when something meaningful happened (skip repetitive timer-fired noise when nothing changed).

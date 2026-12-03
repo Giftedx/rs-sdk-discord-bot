@@ -12,7 +12,7 @@ import {
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
-import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
+import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
   MessageParam, ModelMessage, ModelParams, RunOptions, ToolResult, WakeKind,
@@ -69,8 +69,10 @@ export async function runInstruction(
     { type: 'text', text: systemPrompt(deps.apiReference, { wake, personality: deps.store.readPersonality() }), cache_control: { type: 'ephemeral', ttl: '1h' } },
   ];
   const fromStart = !!((options.escalateFromStart || wake === 'review') && deps.escalationModel);
-  // Review wakes get only the explicit safe allowlist; escalated runs drop escalate.
-  const tools = toolsFor(deps).filter(t => (wake === 'review' ? REVIEW_TOOLS.has(t.name) : !(fromStart && t.name === 'escalate')));
+  // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
+  const tools = toolsFor(deps).filter(t => (wake === 'review'
+    ? REVIEW_TOOLS.has(t.name)
+    : !REVIEW_ONLY_TOOLS.has(t.name) && !(fromStart && t.name === 'escalate')));
   const allowed = new Set(tools.map(t => t.name));
   const maxS = maxJobS(deps.maxJobMin);
   let model = fromStart ? deps.escalationModel! : deps.model;

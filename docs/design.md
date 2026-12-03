@@ -181,7 +181,8 @@ Tools of the AI:
 | Tool | Effect |
 |---|---|
 | `run_code`, `run_script` | Start a job in the box, from new code or from a saved script. |
-| `save_script`, `edit_script`, `restore_script`, `list_scripts`, `read_script`, `delete_script` | Manage, patch, and restore saved scripts. |
+| `save_script`, `edit_script`, `restore_script`, `list_scripts`, `read_script`, `delete_script`, `archive_script` | Manage, patch, restore and archive saved scripts. |
+| `mark_reviewed` | Review wakes only: record that the AI checked these scripts and kept them. |
 | `search_knowledge`, `read_knowledge` | Search the knowledge pack (`knowledge/`, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/` titles, and generated item/weapon/armour/food pages from `src/agent/knowledge.ts`, `src/agent/catalog.ts`, and `src/agent/wield.ts`), and read a full knowledge or wiki page or heading section. |
 | `lookup_api`, `lookup_game_data`, `find_source`, `inspect_npc` | Look up rs-sdk method/helper types and read-only rev-289 server-content facts (items, shops, spawns, NPC combat threats/drops). |
 | `notes_read`, `notes_write`, `notes_search` | Read, edit and search the notes. `notes_search` also searches `diary.md`. |
@@ -190,6 +191,17 @@ Tools of the AI:
 | `game_state` | Read the current game state. |
 | `post`, `set_goal` | Write to the adventure log, and set the persisted goal text of the status card (capped at 200 characters). |
 | `set_timer`, `list_timers`, `cancel_timer`, `finish`, `escalate` | Schedule, list, or cancel pending wakes (up to 10 timers per guild), finish an instruction, and request a stronger model. |
+
+Saved scripts (`src/agent/store.ts`, the `scripts/` folder of the guild data directory):
+
+- Each script has a live source `<name>.ts` (the first line is `// <description>`) and a metadata file `<name>.json`.
+- Each save, edit or restore makes a new version. The old live source stays as `<name>.v<N>.ts`. The store keeps the 5 newest older versions. The metadata holds `version` and a `changelog` of one line per version (the optional `change_note` of `save_script` and `edit_script`). `restore_script` with `source: "version"` brings back an older version as a new version.
+- A good run marks the current version known good (`knownGoodAt`, `knownGoodVersion`). The store never prunes the known-good version, so `restore_script` with `source: "last_good"` works after later edits and failures. At start, the store moves each legacy `<name>.good.ts` into this history. It removes the legacy file only after the copy reads back the same.
+- The outcome of a run of a saved script is `ok`, `timeout` or `fail` (`classifyJob()` in `src/agent/tools.ts`). A `timeout` is a job that hit `timeout_s` after it gained XP or changed the inventory: the executor measures both from the game state before and after the job. A timeout keeps the known-good mark and counts as a good run in `script_stats`. A failure clears the mark and records `lastError`: the stop reason, or the last error-looking line of the output, never an info line.
+- A save under a new name can look like an existing script: shared name words, description words, coordinates, or NPC and item names in the code. The save still happens, and the result names the similar script and the reasons. `save_script` with `replaces` moves the named scripts and all their files to `scripts/archive/<name>.<time>/` and records their run counts as `lineage` in the new script. `archive_script` archives one script. `restore_script` with `source: "archive"` brings back the newest archived copy. Archived scripts are not in the listings or the wake catalog.
+- Each wake gets a catalog of at most about 2000 characters (`formatScriptsCatalog()` in `src/bot/executor.ts`). It groups the scripts by category (saved, or inferred from the name and description) and puts the most recently used first. Each line shows a short description, args, good runs and runs, the age of the last run, and the status. Over the cap, the scripts unused for the longest time drop out first.
+- Preflight warns when the code builds its own deadline from `Date.now()` and minutes without a call to `helpers.timeLeftMs()` or `helpers.shouldWrapUp()`. `run_script` warns when `args.minutes` (or `mins`) leaves less than 60 s of `timeout_s`.
+- The daily review wake may archive scripts that a newer script superseded, or that went unused for 7 days or more with a low success rate. `mark_reviewed` records `reviewedAt` and a hash of the source, so the next review skips scripts that did not change. `list_scripts` labels a seed copy that differs from `seed/` as `seed (modified)`.
 
 Some protections run as code in the box and do not wait for the AI: eat food at low HP, and leave combat at lower HP with no food. A job can turn that code off. The low-HP trigger in the orchestrator is independent of the box.
 

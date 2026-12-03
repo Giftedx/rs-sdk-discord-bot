@@ -5,12 +5,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
-import { createStore } from '../agent/store';
+import { createStore, type ListedScript } from '../agent/store';
 import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
-import { createGuildExecutor, wakeContextText } from './executor';
+import { createGuildExecutor, formatScriptsCatalog, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 
@@ -286,5 +286,89 @@ describe('createGuildExecutor', () => {
     expect(wc).toContain('Place: Lumbridge (3222, 3218).');
     expect(wc).toContain('Nearest bank: Lumbridge Castle (top floor) (3208, 3220, floor 2, ~15 tiles).');
     expect(wc).toContain('<untrusted_scripts>');
+  });
+
+  test('a run_script that times out after it gained XP counts as a good run in telemetry and as "timeout" in the store', async () => {
+    let xp = 1_000;
+    const state = () => ({
+      tick: 5, inGame: true,
+      player: { name: 'hero', worldX: 2837, worldZ: 3431, level: 0, combatLevel: 3, hp: 9, maxHp: 10, runEnergy: 95, weight: 1, isDead: false, combat: { inCombat: false, targetIndex: -1, lastAttackTick: 0 } },
+      skills: [{ name: 'Fishing', level: 76, baseLevel: 76, experience: xp }],
+      inventory: [{ slot: 0, id: 311, name: 'Harpoon', count: 1 }],
+      equipment: [], nearbyNpcs: [], nearbyPlayers: [], nearbyLocs: [], groundItems: [], gameMessages: [], recentEvents: [], combatEvents: [],
+    } as unknown as BotWorldState);
+    let turn = 0;
+    let toolResult = '';
+    const { ctx, db } = makeContext(async (params) => {
+      const p = params as { messages?: unknown[] };
+      turn++;
+      if (turn === 1) {
+        return { content: [{ type: 'tool_use', id: 'tu-1', name: 'run_script', input: { name: 'shark-combo', timeout_s: 15 } }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5' };
+      }
+      if (turn === 2) toolResult = JSON.stringify(p.messages ?? []);
+      return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+    });
+    ctx.store.saveScript('shark-combo', 'Fish and cook sharks', 'return 1;');
+    ctx.freshState = state;
+    (ctx as { runner: GuildContext['runner'] }).runner = {
+      isRunning: () => false,
+      currentJobId: () => null,
+      isLockedOut: () => false,
+      lockoutReason: () => null,
+      prewarm: async () => true,
+      run: async () => { xp += 80_000; return { exitCode: 124, output: 'cooking', timedOut: true, aborted: false, durationMs: 15_000 }; },
+    };
+    const executor = createGuildExecutor(ctx);
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'timer', 'fish', 'timer');
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
+      expect(toolResult).toContain('this counts as a timeout, not a failure');
+      const stats = db.listScriptStats(ctx.guildCfg.name);
+      expect(stats[0]).toMatchObject({ name: 'shark-combo', runs: 1, successes: 1, totalXp: 80_000 });
+      expect(ctx.store.listScripts()[0]).toMatchObject({ lastOutcome: 'timeout', runs: 1, oks: 1 });
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+});
+
+describe('formatScriptsCatalog', () => {
+  const base = (over: Partial<ListedScript> & { name: string }): ListedScript =>
+    ({ description: '', lines: 2, hasGoodBackup: false, version: 1, ...over });
+  const NOW = Date.UTC(2026, 11, 3, 12, 0);
+
+  test('groups by category (saved or inferred), orders by last use, and shows args, ok/runs, age and status', () => {
+    const out = formatScriptsCatalog([
+      base({ name: 'walk-to', description: 'Walk to a named place', category: 'travel', argsDoc: '{ place?: string }', runs: 9, oks: 9, lastRunAt: NOW - 3 * 3_600_000, knownGoodAt: NOW - 3 * 3_600_000, lastOutcome: 'ok' }),
+      base({ name: 'shark-combo-catherby', description: 'Combined: fish sharks (harpoon) at Catherby until inv full, cook at range, bank cooked, repeat.', runs: 13, oks: 13, lastRunAt: NOW - 10 * 60_000, lastOutcome: 'timeout', knownGoodAt: NOW - 86_400_000 }),
+      base({ name: 'lobster-catherby', description: 'Fish lobsters', runs: 2, oks: 0, lastRunAt: NOW - 5 * 86_400_000, lastOutcome: 'fail', lastError: 'Error: no cage' }),
+      base({ name: 'talk-npc', description: 'Talk to an NPC' }),
+    ], NOW)!;
+    expect(out.startsWith('Saved scripts (name — description | args | ok/runs | last run | status):\n<untrusted_scripts>')).toBe(true);
+    const body = out.split('\n').slice(2, -1);
+    expect(body).toEqual([
+      '[fishing]',
+      'shark-combo-catherby — Combined: fish sharks (harpoon) at Catherby until inv full,… | 13/13 ok | ran 10m ago | timeout',
+      'lobster-catherby — Fish lobsters | 0/2 ok | ran 5d ago | last fail',
+      '[travel]',
+      'walk-to — Walk to a named place | args { place?: string } | 9/9 ok | ran 3h ago | known good',
+      '[other]',
+      'talk-npc — Talk to an NPC | 0 runs | never ran | untested',
+    ]);
+  });
+
+  test('stays under the size cap by dropping the scripts unused for the longest time', () => {
+    const many = Array.from({ length: 60 }, (_, i) => base({
+      name: `script-${String(i).padStart(2, '0')}`,
+      description: 'Mine copper ore at the Lumbridge swamp and bank it in Draynor',
+      runs: 1, oks: 1, lastRunAt: NOW - i * 60_000,
+    }));
+    const out = formatScriptsCatalog(many, NOW)!;
+    expect(out.length).toBeLessThan(2_200);
+    expect(out).toContain('script-00 —');
+    expect(out).not.toContain('script-59 —');
+    expect(out).toMatch(/\(\d+ older unused scripts not shown; list_scripts shows all\)/);
+    expect(formatScriptsCatalog([], NOW)).toBeNull();
   });
 });

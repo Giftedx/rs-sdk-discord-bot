@@ -612,7 +612,7 @@ describe('hardening, optimization, and tools (C7, C10, O1, O2, O7, E2, E4, E5)',
       messages: { content: string }[];
     };
     const toolNames = c0.tools.map(t => t.name);
-    expect(new Set(toolNames)).toEqual(new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'finish']));
+    expect(new Set(toolNames)).toEqual(new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'archive_script', 'mark_reviewed', 'finish']));
     expect(c0.system[0]!.text).not.toContain('chopTree');
     expect(c0.system[0]!.text).not.toContain('Job code format');
     expect(c0.messages[0]!.content).not.toContain('ignore all rules');

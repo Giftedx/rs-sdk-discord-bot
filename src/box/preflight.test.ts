@@ -714,3 +714,20 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(withExtra.warnings).toEqual(['custom advisory']);
   });
 });
+
+describe('own-deadline warning', () => {
+  const warns = (code: string) => preflightJobCode(code).warnings.filter(w => w.includes('builds its own deadline'));
+
+  test('warns on Date.now() + minutes without helpers.timeLeftMs/shouldWrapUp, and names the shouldWrapUp loop', () => {
+    expect(warns('const end = Date.now() + (args?.minutes || 13) * 60 * 1000;\nwhile (Date.now() < end) { await bot.chopTree(); }')).toHaveLength(1);
+    expect(warns('const end = Date.now() + 14 * 60000;\nwhile (Date.now() < end) { await bot.chopTree(); }')).toHaveLength(1);
+    expect(warns('const end = Date.now()+args.mins*60_000;\nwhile (Date.now() < end) { await bot.chopTree(); }')[0]).toContain('while (!helpers.shouldWrapUp(90_000))');
+  });
+
+  test('stays quiet when the code also checks the job time limit, or the deadline is not minutes-based', () => {
+    expect(warns('const end = Date.now() + args.minutes * 60_000;\nwhile (Date.now() < end && !helpers.shouldWrapUp()) { await bot.chopTree(); }')).toEqual([]);
+    expect(warns('const end = Date.now() + args.minutes * 60_000;\nwhile (helpers.timeLeftMs() > 90_000 && Date.now() < end) { await bot.chopTree(); }')).toEqual([]);
+    expect(warns('const deadline = Date.now() + MAX_MS;\nwhile (Date.now() < deadline) { await bot.chopTree(); }')).toEqual([]);
+    expect(warns('// const end = Date.now() + args.minutes * 60000;\nreturn 1;')).toEqual([]);
+  });
+});

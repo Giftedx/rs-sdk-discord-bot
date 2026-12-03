@@ -1061,8 +1061,20 @@ export function preflightJobCode(code: string): PreflightResult {
     }
   }
 
+  // 7. A home-made deadline from Date.now() + minutes, with no check of the job's own time limit
+  if (OWN_DEADLINE_RE.test(noCommentsOrStrings) && !TIME_RAIL_RE.test(noCommentsOrStrings)) {
+    warnings.push(
+      'The code builds its own deadline from Date.now() + minutes but never calls helpers.timeLeftMs() or helpers.shouldWrapUp(). '
+      + 'The job is killed at timeout_s, even in the middle of a final bank step. Loop with `while (!helpers.shouldWrapUp(90_000)) { ... }` and bank after the loop.',
+    );
+  }
+
   return { errors, warnings: [...new Set(warnings)] };
 }
+
+// `Date.now() + args.minutes * 60_000`, `Date.now() + (mins || 13) * 60 * 1000`, `Date.now() + 14 * 60000`.
+const OWN_DEADLINE_RE = /Date\s*\.\s*now\s*\(\s*\)\s*\+[^;\n]*?(?:\b(?:minutes|mins|args)\b|\*\s*60\b|60_?000)/;
+const TIME_RAIL_RE = /helpers\s*\??\.\s*(?:timeLeftMs|shouldWrapUp)\b/;
 
 const jobTranspiler = new Bun.Transpiler({ loader: 'ts' });
 

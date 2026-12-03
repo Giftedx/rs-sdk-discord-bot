@@ -1,12 +1,21 @@
 // Files that the AI keeps between restarts: saved scripts, notes, the diary and the
 // personality.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { validateJobCode, type PreflightResult } from '../box/preflight';
 import { writeAtomic } from '../shared/runtime';
 import { matchesTerm, queryTerms, stem } from './knowledge';
+import { findSimilarScripts, type SimilarScript } from './script-similarity';
+
+export type { SimilarScript };
 
 export const SCRIPT_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** How many older versions (<name>.v<N>.ts) a script keeps, besides its known-good version. */
+export const MAX_SCRIPT_VERSIONS = 5;
+const MAX_CHANGELOG = 10;
+const MAX_CHANGE_NOTE = 120;
+const MAX_LINEAGE = 10;
 const MAX_SCRIPT_CHARS = 40_000;
 const MAX_NOTES_CHARS = 20_000;
 const MAX_DIARY_LINE = 300;
@@ -23,6 +32,25 @@ You talk about the game as your own life ("I chopped some logs"), but you never 
 
 export class StoreError extends Error {}
 
+/** The end of one run of a saved script. `timeout`: the job hit its deadline after it made progress. */
+export type ScriptOutcome = 'ok' | 'timeout' | 'fail';
+
+/** One line of the changelog of a script: the version that a save, edit or restore made. */
+export interface ChangelogEntry {
+  v: number;
+  at: number;
+  note: string;
+}
+
+/** A script that a newer script replaced, with the run counts that it had when it was archived. */
+export interface LineageEntry {
+  name: string;
+  version: number;
+  runs: number;
+  oks: number;
+  archivedAt: number;
+}
+
 export interface ScriptMeta {
   description?: string;
   category?: string;
@@ -32,6 +60,23 @@ export interface ScriptMeta {
   knownGoodAt?: number;
   lastError?: string;
   updatedAt?: number;
+  /** The version of the live <name>.ts. Older versions are <name>.v<N>.ts. A missing value means 1. */
+  version?: number;
+  changelog?: ChangelogEntry[];
+  /** The newest version that had a good run. Its source is never pruned. */
+  knownGoodVersion?: number;
+  lastOutcome?: ScriptOutcome;
+  lastRunAt?: number;
+  /** Runs and good runs (ok or productive timeout) of the current version. A change resets them. */
+  runs?: number;
+  oks?: number;
+  lineage?: LineageEntry[];
+  /** When a review wake last looked at the script, and the hash of the source that it saw. */
+  reviewedAt?: number;
+  reviewHash?: string;
+  archivedAt?: number;
+  archiveReason?: string;
+  replacedBy?: string;
 }
 
 export interface SaveScriptMeta {
@@ -39,6 +84,28 @@ export interface SaveScriptMeta {
   tags?: string[];
   argsDoc?: string;
   origin?: 'seed' | 'ai';
+}
+
+export interface SaveScriptOptions {
+  /** A one-line note for the changelog. */
+  changeNote?: string;
+  /** Saved scripts that the new script supersedes. They move to scripts/archive/. */
+  replaces?: readonly string[];
+}
+
+/** The result of saveScript: the preflight result plus the duplicate and archive notes. */
+export interface SaveScriptResult extends PreflightResult {
+  version: number;
+  similar: SimilarScript[];
+  archived: string[];
+}
+
+export interface ArchivedScript {
+  name: string;
+  folder: string;
+  archivedAt?: number;
+  reason?: string;
+  replacedBy?: string;
 }
 
 export interface ScriptListFilter {
@@ -58,6 +125,17 @@ export interface ListedScript {
   lastError?: string;
   lines: number;
   hasGoodBackup: boolean;
+  version: number;
+  knownGoodVersion?: number;
+  lastOutcome?: ScriptOutcome;
+  lastChange?: string;
+  lastRunAt?: number;
+  updatedAt?: number;
+  runs?: number;
+  oks?: number;
+  lineage?: LineageEntry[];
+  /** The time of the last review, when the source did not change after it. */
+  reviewedUnchangedAt?: number;
 }
 
 export type ExtraScriptCheck = (code: string) => { errors?: string[]; warnings?: string[] } | string[] | void;
@@ -127,8 +205,49 @@ function normalizeMeta(raw: unknown): ScriptMeta {
   const lastError = cleanShortField(typeof obj.lastError === 'string' ? obj.lastError : undefined, MAX_ERROR_SUMMARY);
   if (lastError) meta.lastError = lastError;
   if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)) meta.updatedAt = obj.updatedAt;
+  if (isPositiveInt(obj.version)) meta.version = obj.version;
+  if (Array.isArray(obj.changelog)) {
+    const log = obj.changelog
+      .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
+      .filter(e => isPositiveInt(e.v) && typeof e.at === 'number' && Number.isFinite(e.at))
+      .map(e => ({ v: e.v as number, at: e.at as number, note: cleanShortField(typeof e.note === 'string' ? e.note : undefined, MAX_CHANGE_NOTE) ?? '' }))
+      .slice(-MAX_CHANGELOG);
+    if (log.length > 0) meta.changelog = log;
+  }
+  if (isPositiveInt(obj.knownGoodVersion)) meta.knownGoodVersion = obj.knownGoodVersion;
+  if (obj.lastOutcome === 'ok' || obj.lastOutcome === 'timeout' || obj.lastOutcome === 'fail') meta.lastOutcome = obj.lastOutcome;
+  if (typeof obj.lastRunAt === 'number' && Number.isFinite(obj.lastRunAt)) meta.lastRunAt = obj.lastRunAt;
+  if (isCount(obj.runs)) meta.runs = obj.runs;
+  if (isCount(obj.oks)) meta.oks = obj.oks;
+  if (Array.isArray(obj.lineage)) {
+    const lineage = obj.lineage
+      .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
+      .filter(e => typeof e.name === 'string' && SCRIPT_NAME.test(e.name))
+      .map(e => ({
+        name: e.name as string,
+        version: isPositiveInt(e.version) ? e.version : 1,
+        runs: isCount(e.runs) ? e.runs : 0,
+        oks: isCount(e.oks) ? e.oks : 0,
+        archivedAt: typeof e.archivedAt === 'number' && Number.isFinite(e.archivedAt) ? e.archivedAt : 0,
+      }))
+      .slice(-MAX_LINEAGE);
+    if (lineage.length > 0) meta.lineage = lineage;
+  }
+  if (typeof obj.reviewedAt === 'number' && Number.isFinite(obj.reviewedAt)) meta.reviewedAt = obj.reviewedAt;
+  if (typeof obj.reviewHash === 'string' && /^[0-9a-f]{16,64}$/.test(obj.reviewHash)) meta.reviewHash = obj.reviewHash;
+  if (typeof obj.archivedAt === 'number' && Number.isFinite(obj.archivedAt)) meta.archivedAt = obj.archivedAt;
+  const archiveReason = cleanShortField(typeof obj.archiveReason === 'string' ? obj.archiveReason : undefined, 200);
+  if (archiveReason) meta.archiveReason = archiveReason;
+  if (typeof obj.replacedBy === 'string' && SCRIPT_NAME.test(obj.replacedBy)) meta.replacedBy = obj.replacedBy;
   return meta;
 }
+
+const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 1_000_000;
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000;
+
+/** The short hash of a script source that the review marks use. */
+export const sourceHash = (source: string): string =>
+  createHash('sha256').update(source.replace(/\r\n/g, '\n')).digest('hex').slice(0, 32);
 
 function runExtraCheck(source: string, extraCheck?: ExtraScriptCheck): string[] {
   if (!extraCheck) return [];
@@ -175,15 +294,18 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   mkdirSync(scriptsDir, { recursive: true });
   if (!existsSync(personalityFile)) writeFileSync(personalityFile, DEFAULT_PERSONALITY, { mode: 0o600 });
 
+  const archiveDir = join(scriptsDir, 'archive');
   const scriptPath = (name: string) => {
     if (!SCRIPT_NAME.test(name)) throw new StoreError('script name must match ^[a-z0-9][a-z0-9_-]{0,39}$');
     return join(scriptsDir, `${name}.ts`);
   };
   const metaPath = (name: string) => scriptPath(name).replace(/\.ts$/, '.json');
-  const goodPath = (name: string) => scriptPath(name).replace(/\.ts$/, '.good.ts');
-  const readMeta = (name: string): ScriptMeta => {
+  // The single known-good slot of older data dirs. The store migrates it to a version at start.
+  const legacyGoodPath = (name: string) => scriptPath(name).replace(/\.ts$/, '.good.ts');
+  const versionPath = (name: string, v: number) => scriptPath(name).replace(/\.ts$/, `.v${v}.ts`);
+  const readMeta = (name: string, dir = scriptsDir): ScriptMeta => {
     try {
-      const raw = readText(metaPath(name));
+      const raw = readText(join(dir, `${name}.json`));
       return raw ? normalizeMeta(JSON.parse(raw)) : {};
     } catch {
       return {};
@@ -193,6 +315,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     writeAtomic(metaPath(name), JSON.stringify(normalizeMeta(meta)));
   };
   const diaryLines = () => readText(diaryFile).split('\n').filter(l => l.trim());
+  const readSource = (file: string) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 
   const validateCode = (source: string): PreflightResult => {
     try {
@@ -202,19 +325,176 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     }
   };
 
+  /** The version numbers of the <name>.v<N>.ts files, newest first. */
+  const versionFiles = (name: string, dir = scriptsDir): number[] => {
+    const re = new RegExp(`^${name.replace(/[-]/g, '\\-')}\\.v([1-9]\\d{0,6})\\.ts$`);
+    const out: number[] = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const m = e.isFile() ? re.exec(e.name) : null;
+      if (m) out.push(Number(m[1]));
+    }
+    return out.sort((a, b) => b - a);
+  };
+
+  /** The source of one version: the live file for the current version, else <name>.v<N>.ts. */
+  const versionSource = (name: string, v: number, meta: ScriptMeta): string | null => {
+    if (v === (meta.version ?? 1)) return existsSync(scriptPath(name)) ? readSource(scriptPath(name)) : null;
+    const f = versionPath(name, v);
+    return existsSync(f) ? readSource(f) : null;
+  };
+
+  /** Keeps the newest MAX_SCRIPT_VERSIONS older versions and the known-good version; removes the rest. */
+  const pruneVersions = (name: string, meta: ScriptMeta): void => {
+    const pinned = meta.knownGoodVersion;
+    let kept = 0;
+    for (const v of versionFiles(name)) {
+      if (v === pinned) continue;
+      if (v >= (meta.version ?? 1)) { rmSync(versionPath(name, v), { force: true }); continue; }   // stale: newer than live
+      if (kept < MAX_SCRIPT_VERSIONS) { kept++; continue; }
+      rmSync(versionPath(name, v), { force: true });
+    }
+  };
+
+  /**
+   * Writes a new live source as the next version. The old live source stays as <name>.v<N>.ts.
+   * Returns the new meta base (run status cleared, history and lineage kept). An identical source
+   * keeps the version and the run status.
+   */
+  const writeNewVersion = (name: string, source: string, prev: ScriptMeta, note: string | undefined): { meta: ScriptMeta; changed: boolean } => {
+    const target = scriptPath(name);
+    const existed = existsSync(target);
+    const current = existed ? readSource(target) : null;
+    if (current === source) return { meta: { ...prev, version: prev.version ?? 1 }, changed: false };
+    let version = 1;
+    if (existed && current !== null) {
+      const cur = prev.version ?? 1;
+      writeAtomic(versionPath(name, cur), current);
+      version = cur + 1;
+    }
+    writeAtomic(target, source);
+    const at = now().getTime();
+    const cleanNote = cleanShortField(note, MAX_CHANGE_NOTE) ?? '';
+    const meta: ScriptMeta = {
+      ...(prev.lineage ? { lineage: prev.lineage } : {}),
+      ...(prev.lastRunAt !== undefined ? { lastRunAt: prev.lastRunAt } : {}),
+      ...(prev.reviewedAt !== undefined ? { reviewedAt: prev.reviewedAt } : {}),
+      ...(prev.reviewHash ? { reviewHash: prev.reviewHash } : {}),
+      ...(existed && prev.knownGoodVersion !== undefined ? { knownGoodVersion: prev.knownGoodVersion } : {}),
+      version,
+      changelog: [...(existed ? prev.changelog ?? [] : []), { v: version, at, note: cleanNote }].slice(-MAX_CHANGELOG),
+      updatedAt: at,
+    };
+    return { meta, changed: true };
+  };
+
+  const profileOf = (name: string) => {
+    const code = readSource(scriptPath(name));
+    const nl = code.indexOf('\n');
+    const first = nl >= 0 ? code.slice(0, nl) : code;
+    return { name, description: first.startsWith('//') ? first.slice(2).trim() : '', code };
+  };
+
+  const liveNames = (): string[] =>
+    readdirSync(scriptsDir, { withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith('.ts') && SCRIPT_NAME.test(basename(e.name, '.ts')))
+      .map(e => basename(e.name, '.ts'))
+      .sort();
+
+  /** Moves a script and all its files to scripts/archive/<name>.<time>/. Returns its lineage entry. */
+  const archiveOne = (name: string, reason: string, replacedBy?: string): LineageEntry => {
+    const target = scriptPath(name);
+    if (!existsSync(target)) throw new StoreError(`no script named ${name}`);
+    const prev = readMeta(name);
+    const at = now().getTime();
+    mkdirSync(archiveDir, { recursive: true });
+    let folder = join(archiveDir, `${name}.${at}`);
+    for (let i = 2; existsSync(folder); i++) folder = join(archiveDir, `${name}.${at}-${i}`);
+    mkdirSync(folder);
+    const meta: ScriptMeta = {
+      ...prev,
+      archivedAt: at,
+      ...(cleanShortField(reason, 200) ? { archiveReason: cleanShortField(reason, 200) } : {}),
+      ...(replacedBy ? { replacedBy } : {}),
+    };
+    writeMeta(name, meta);
+    const files = [`${name}.ts`, `${name}.json`, `${name}.good.ts`, ...versionFiles(name).map(v => `${name}.v${v}.ts`)];
+    for (const f of files) {
+      const from = join(scriptsDir, f);
+      if (existsSync(from)) renameSync(from, join(folder, f));
+    }
+    return { name, version: prev.version ?? 1, runs: prev.runs ?? 0, oks: prev.oks ?? 0, archivedAt: at };
+  };
+
+  const listArchive = (): ArchivedScript[] => {
+    if (!existsSync(archiveDir)) return [];
+    const out: ArchivedScript[] = [];
+    for (const e of readdirSync(archiveDir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const m = /^([a-z0-9][a-z0-9_-]{0,39})\.\d+(?:-\d+)?$/.exec(e.name);
+      if (!m) continue;
+      const name = m[1]!;
+      const dir = join(archiveDir, e.name);
+      if (!existsSync(join(dir, `${name}.ts`))) continue;
+      const meta = readMeta(name, dir);
+      out.push({
+        name,
+        folder: e.name,
+        ...(meta.archivedAt !== undefined ? { archivedAt: meta.archivedAt } : {}),
+        ...(meta.archiveReason ? { reason: meta.archiveReason } : {}),
+        ...(meta.replacedBy ? { replacedBy: meta.replacedBy } : {}),
+      });
+    }
+    return out.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0) || a.name.localeCompare(b.name));
+  };
+
+  /**
+   * Moves a legacy <name>.good.ts into the version history: the same source as the live file
+   * marks the live version known good; a different source becomes <name>.v<N>.ts and the live file
+   * the next version. The .good.ts file is removed only after its copy reads back the same.
+   */
+  const migrateLegacyGood = (name: string): void => {
+    const good = legacyGoodPath(name);
+    const live = scriptPath(name);
+    if (!existsSync(good) || !existsSync(live)) return;
+    const meta = readMeta(name);
+    const goodSrc = readSource(good);
+    const liveSrc = readSource(live);
+    const v = meta.version ?? 1;
+    if (meta.knownGoodVersion === undefined) {
+      if (goodSrc === liveSrc) {
+        writeMeta(name, { ...meta, version: v, knownGoodVersion: v });
+      } else {
+        let goodV = v;
+        // Never overwrite a version file that holds other code.
+        while (existsSync(versionPath(name, goodV)) && readSource(versionPath(name, goodV)) !== goodSrc) goodV++;
+        writeAtomic(versionPath(name, goodV), goodSrc);
+        const liveV = Math.max(v, goodV) + 1;
+        writeMeta(name, { ...meta, version: liveV, knownGoodVersion: goodV });
+      }
+    }
+    const after = readMeta(name);
+    const copy = after.knownGoodVersion !== undefined ? versionSource(name, after.knownGoodVersion, after) : null;
+    if (copy === goodSrc) rmSync(good, { force: true });
+  };
+
+  for (const e of readdirSync(scriptsDir, { withFileTypes: true })) {
+    const m = e.isFile() ? /^([a-z0-9][a-z0-9_-]{0,39})\.good\.ts$/.exec(e.name) : null;
+    if (!m) continue;
+    try { migrateLegacyGood(m[1]!); } catch { /* keep the legacy file; the next start tries again */ }
+  }
+
   return {
     listScripts(filter?: ScriptListFilter): ListedScript[] {
-      const items = readdirSync(scriptsDir, { withFileTypes: true })
-        .filter(e => e.isFile() && e.name.endsWith('.ts') && SCRIPT_NAME.test(basename(e.name, '.ts')))
-        .map(e => e.name)
-        .sort()
-        .map((f): ListedScript => {
-          const name = basename(f, '.ts');
-          const content = readFileSync(join(scriptsDir, f), 'utf8').replace(/\r\n/g, '\n');
+      const items = liveNames()
+        .map((name): ListedScript => {
+          const content = readSource(scriptPath(name));
           const nl = content.indexOf('\n');
           const first = nl >= 0 ? content.slice(0, nl) : content;
           const meta = readMeta(name);
           const description = first.startsWith('//') ? first.slice(2).trim() : (meta.description ?? '');
+          const version = meta.version ?? 1;
+          const goodV = meta.knownGoodVersion;
+          const lastNote = meta.changelog?.at(-1);
           return {
             name,
             description,
@@ -225,29 +505,51 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
             ...(meta.knownGoodAt !== undefined ? { knownGoodAt: meta.knownGoodAt } : {}),
             ...(meta.lastError ? { lastError: meta.lastError } : {}),
             lines: countLines(content),
-            hasGoodBackup: existsSync(goodPath(name)),
+            hasGoodBackup: goodV !== undefined && (goodV === version || existsSync(versionPath(name, goodV))),
+            version,
+            ...(goodV !== undefined ? { knownGoodVersion: goodV } : {}),
+            ...(meta.lastOutcome ? { lastOutcome: meta.lastOutcome } : {}),
+            ...(lastNote?.note ? { lastChange: lastNote.note } : {}),
+            ...(meta.lastRunAt !== undefined ? { lastRunAt: meta.lastRunAt } : {}),
+            ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
+            ...(meta.runs !== undefined ? { runs: meta.runs, oks: meta.oks ?? 0 } : {}),
+            ...(meta.lineage ? { lineage: meta.lineage } : {}),
+            ...(meta.reviewedAt !== undefined && meta.reviewHash === sourceHash(content) ? { reviewedUnchangedAt: meta.reviewedAt } : {}),
           };
         });
       return filterListedScripts(items, filter);
     },
 
-    /** Records the end of a run of a saved script: merges into <name>.json, preserving metadata. */
-    markScriptRun(name: string, ok: boolean, errorSummary?: string): void {
+    /**
+     * Records the end of a run of a saved script. `ok` (or true) marks the current version known
+     * good; `timeout` (a productive run that hit its deadline) keeps the known-good mark; `fail`
+     * (or false) clears it. The known-good version stays restorable after a failure.
+     */
+    markScriptRun(name: string, outcome: boolean | ScriptOutcome, errorSummary?: string): void {
       const p = scriptPath(name);
       if (!existsSync(p)) return;
+      const result: ScriptOutcome = outcome === true ? 'ok' : outcome === false ? 'fail' : outcome;
       const prev = readMeta(name);
-      if (ok) {
-        const next: ScriptMeta = { ...prev, knownGoodAt: now().getTime() };
+      const at = now().getTime();
+      const next: ScriptMeta = {
+        ...prev,
+        version: prev.version ?? 1,
+        lastOutcome: result,
+        lastRunAt: at,
+        runs: (prev.runs ?? 0) + 1,
+        oks: (prev.oks ?? 0) + (result === 'fail' ? 0 : 1),
+      };
+      if (result === 'ok') {
+        next.knownGoodAt = at;
+        next.knownGoodVersion = next.version;
         delete next.lastError;
-        writeMeta(name, next);
-        writeAtomic(goodPath(name), readFileSync(p, 'utf8'));
-      } else {
-        const next: ScriptMeta = { ...prev };
+      } else if (result === 'fail') {
         delete next.knownGoodAt;
         const cleanErr = cleanShortField(errorSummary, MAX_ERROR_SUMMARY);
         if (cleanErr) next.lastError = cleanErr;
-        writeMeta(name, next);
       }
+      writeMeta(name, next);
+      if (result === 'ok' && prev.knownGoodVersion !== next.knownGoodVersion) pruneVersions(name, next);
     },
 
     readScript(name: string): string {
@@ -256,30 +558,63 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       return readFileSync(p, 'utf8');
     },
 
-    saveScript(name: string, description: string, body: string, meta?: SaveScriptMeta): PreflightResult {
+    /** The versions of a script that can be restored, newest first, with their changelog notes. */
+    listVersions(name: string): { v: number; current: boolean; knownGood: boolean; note?: string; at?: number }[] {
+      if (!existsSync(scriptPath(name))) throw new StoreError(`no script named ${name}`);
+      const meta = readMeta(name);
+      const cur = meta.version ?? 1;
+      const notes = new Map((meta.changelog ?? []).map(e => [e.v, e]));
+      return [cur, ...versionFiles(name).filter(v => v < cur)].map(v => ({
+        v,
+        current: v === cur,
+        knownGood: v === meta.knownGoodVersion,
+        ...(notes.get(v)?.note ? { note: notes.get(v)!.note } : {}),
+        ...(notes.get(v) ? { at: notes.get(v)!.at } : {}),
+      }));
+    },
+
+    saveScript(name: string, description: string, body: string, meta?: SaveScriptMeta, opts: SaveScriptOptions = {}): SaveScriptResult {
       const target = scriptPath(name);
       const stripped = stripLeadingComment(body);
       if (stripped.length > MAX_SCRIPT_CHARS) throw new StoreError(`script is longer than ${MAX_SCRIPT_CHARS} characters`);
+      const replaces = [...new Set(opts.replaces ?? [])];
+      for (const r of replaces) {
+        if (r === name) throw new StoreError(`replaces must not name the saved script itself (${name}); use edit_script or save over it`);
+        if (!existsSync(scriptPath(r))) throw new StoreError(`replaces names no saved script: ${r}`);
+      }
       const line = formatScriptDescription(description);
       const source = `// ${line}\n${stripped}`;
       const pf = validateCode(source);
+      const existed = existsSync(target);
+      const similar = existed
+        ? []
+        : findSimilarScripts({ name, description: line, code: source }, liveNames().filter(n => !replaces.includes(n)).map(profileOf));
       const prev = readMeta(name);
-      writeAtomic(target, source);
+      const { meta: base, changed } = writeNewVersion(name, source, prev, opts.changeNote ?? (existed ? undefined : 'first version'));
 
       const category = meta?.category !== undefined ? cleanShortField(meta.category, 40) : prev.category;
       const tags = meta?.tags !== undefined ? cleanTags(meta.tags) : prev.tags;
       const argsDoc = meta?.argsDoc !== undefined ? cleanShortField(meta.argsDoc, 200) : prev.argsDoc;
       const origin = meta?.origin ?? (prev.origin === 'seed' ? 'ai' : prev.origin);
+      const lineage: LineageEntry[] = [...(base.lineage ?? [])];
+      const archived: string[] = [];
+      for (const r of replaces) {
+        lineage.push(archiveOne(r, `replaced by ${name}`, name));
+        archived.push(r);
+      }
       const next: ScriptMeta = {
+        ...base,
         description: line,
         ...(category ? { category } : {}),
         ...(tags ? { tags } : {}),
         ...(argsDoc ? { argsDoc } : {}),
         ...(origin ? { origin } : {}),
-        updatedAt: now().getTime(),
+        ...(lineage.length > 0 ? { lineage: lineage.slice(-MAX_LINEAGE) } : {}),
+        ...(changed ? {} : { updatedAt: now().getTime() }),
       };
       writeMeta(name, next);
-      return pf;
+      pruneVersions(name, next);
+      return { ...pf, version: next.version ?? 1, similar, archived };
     },
 
     editScript(
@@ -288,13 +623,14 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       newText: string,
       meta?: SaveScriptMeta,
       extraCheck?: ExtraScriptCheck,
-    ): PreflightResult {
+      changeNote?: string,
+    ): PreflightResult & { version: number } {
       const target = scriptPath(name);
       if (!existsSync(target)) throw new StoreError(`no script named ${name}`);
       if (typeof oldText !== 'string' || !oldText) throw new StoreError('old_text must be a non-empty string');
       if (typeof newText !== 'string') throw new StoreError('new_text must be a string');
 
-      const current = readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+      const current = readSource(target);
       const needle = oldText.replace(/\r\n/g, '\n');
       const replacement = newText.replace(/\r\n/g, '\n');
 
@@ -317,9 +653,9 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       }
       const pf = validateCode(patched);
       const extraWarnings = runExtraCheck(patched, extraCheck);
-      writeAtomic(target, patched);
 
       const prev = readMeta(name);
+      const { meta: base } = writeNewVersion(name, patched, prev, changeNote);
       const nl = patched.indexOf('\n');
       const firstLine = nl >= 0 ? patched.slice(0, nl) : patched;
       const description = firstLine.startsWith('//') ? formatScriptDescription(firstLine.slice(2)) : prev.description;
@@ -328,56 +664,116 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       const argsDoc = meta?.argsDoc !== undefined ? cleanShortField(meta.argsDoc, 200) : prev.argsDoc;
       const origin = meta?.origin ?? (prev.origin === 'seed' ? 'ai' : prev.origin);
       const next: ScriptMeta = {
+        ...base,
         ...(description ? { description } : {}),
         ...(category ? { category } : {}),
         ...(tags ? { tags } : {}),
         ...(argsDoc ? { argsDoc } : {}),
         ...(origin ? { origin } : {}),
-        updatedAt: now().getTime(),
       };
       writeMeta(name, next);
-      return { errors: [], warnings: [...new Set([...pf.warnings, ...extraWarnings])] };
+      pruneVersions(name, next);
+      return { errors: [], warnings: [...new Set([...pf.warnings, ...extraWarnings])], version: next.version ?? 1 };
     },
 
-    restoreScript(name: string, source: 'last_good' | 'seed', seedSource?: string): PreflightResult {
+    /**
+     * Restores a script as a new version: from its known-good version (`last_good`), from an older
+     * version (`version`, arg = the number), or from the shipped seed (`seed`, arg = the seed source).
+     */
+    restoreScript(name: string, source: 'last_good' | 'seed' | 'version', arg?: string | number, changeNote?: string): PreflightResult & { version: number } {
       const target = scriptPath(name);
+      const prev = readMeta(name);
       let raw: string;
+      let fromV: number | undefined;
       if (source === 'last_good') {
-        const g = goodPath(name);
-        if (!existsSync(g)) throw new StoreError(`no known-good backup for ${name}`);
-        raw = readFileSync(g, 'utf8').replace(/\r\n/g, '\n');
+        if (!existsSync(target)) throw new StoreError(`no script named ${name}`);
+        fromV = prev.knownGoodVersion;
+        const src = fromV !== undefined ? versionSource(name, fromV, prev) : null;
+        if (src === null) throw new StoreError(`no known-good version of ${name}`);
+        raw = src;
+      } else if (source === 'version') {
+        if (!existsSync(target)) throw new StoreError(`no script named ${name}`);
+        if (!isPositiveInt(arg)) throw new StoreError('version must be a whole number of 1 or more');
+        fromV = arg;
+        const src = versionSource(name, arg, prev);
+        if (src === null) {
+          const have = [prev.version ?? 1, ...versionFiles(name)].sort((a, b) => b - a).join(', ');
+          throw new StoreError(`${name} has no version ${arg}; kept versions: ${have}`);
+        }
+        raw = src;
       } else if (source === 'seed') {
-        if (typeof seedSource !== 'string' || !seedSource.trim()) {
+        if (typeof arg !== 'string' || !arg.trim()) {
           throw new StoreError(`no seed source available for ${name}`);
         }
-        raw = seedSource.replace(/\r\n/g, '\n');
+        raw = arg.replace(/\r\n/g, '\n');
       } else {
         throw new StoreError(`unknown restore source: ${String(source)}`);
       }
 
       const pf = validateCode(raw);
-      writeAtomic(target, raw);
-
-      const prev = readMeta(name);
+      const note = changeNote ?? (source === 'seed' ? 'restored from seed' : `restored from v${fromV}`);
+      const { meta: base, changed } = writeNewVersion(name, raw, prev, note);
       const nl = raw.indexOf('\n');
       const firstLine = nl >= 0 ? raw.slice(0, nl) : raw;
       const description = firstLine.startsWith('//') ? formatScriptDescription(firstLine.slice(2)) : prev.description;
       const next: ScriptMeta = {
+        ...base,
         ...(description ? { description } : {}),
         ...(prev.category ? { category: prev.category } : {}),
         ...(prev.tags ? { tags: prev.tags } : {}),
         ...(prev.argsDoc ? { argsDoc: prev.argsDoc } : {}),
         ...(source === 'seed' ? { origin: 'seed' as const } : prev.origin ? { origin: prev.origin } : {}),
-        updatedAt: now().getTime(),
       };
+      // The restored known-good source is the same code: the new version takes the known-good pin.
+      if (changed && source === 'last_good') next.knownGoodVersion = next.version;
       writeMeta(name, next);
-      return pf;
+      pruneVersions(name, next);
+      return { ...pf, version: next.version ?? 1 };
+    },
+
+    /** Moves a script to scripts/archive/. It leaves the listings; restoreArchivedScript brings it back. */
+    archiveScript(name: string, reason: string): LineageEntry {
+      return archiveOne(name, reason);
+    },
+
+    listArchivedScripts(): ArchivedScript[] {
+      return listArchive();
+    },
+
+    /** Moves the newest archived copy of `name` back to the live scripts. Refuses when a live script has the name. */
+    restoreArchivedScript(name: string): void {
+      if (existsSync(scriptPath(name))) throw new StoreError(`a live script named ${name} exists; archive or rename it first`);
+      const entry = listArchive().find(a => a.name === name);
+      if (!entry) throw new StoreError(`no archived script named ${name}`);
+      const folder = join(archiveDir, entry.folder);
+      for (const f of readdirSync(folder)) renameSync(join(folder, f), join(scriptsDir, f));
+      try { rmdirSync(folder); } catch { /* leave an unexpected leftover in place */ }
+      const meta = readMeta(name);
+      delete meta.archivedAt;
+      delete meta.archiveReason;
+      delete meta.replacedBy;
+      writeMeta(name, meta);
+    },
+
+    /** Records that a review wake looked at the current source of each script. Returns the names it marked. */
+    markReviewed(names: readonly string[]): string[] {
+      const at = now().getTime();
+      const out: string[] = [];
+      for (const name of new Set(names)) {
+        const p = scriptPath(name);
+        if (!existsSync(p)) continue;
+        writeMeta(name, { ...readMeta(name), reviewedAt: at, reviewHash: sourceHash(readSource(p)) });
+        out.push(name);
+      }
+      return out;
     },
 
     deleteScript(name: string): void {
+      const versions = existsSync(scriptsDir) ? versionFiles(name) : [];
       rmSync(scriptPath(name), { force: true });
       rmSync(metaPath(name), { force: true });
-      rmSync(goodPath(name), { force: true });
+      rmSync(legacyGoodPath(name), { force: true });
+      for (const v of versions) rmSync(versionPath(name, v), { force: true });
     },
 
     readNotes(): string {

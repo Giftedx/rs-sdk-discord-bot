@@ -10,9 +10,14 @@ describe('store', () => {
     let t = Date.UTC(2026, 0, 2, 3, 4);
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')), () => new Date(t));
     s.saveScript('fish', 'Fish', 'return 1;');
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', lines: 2, hasGoodBackup: false }]);
+    expect(s.listScripts()).toEqual([{
+      name: 'fish', description: 'Fish', lines: 2, hasGoodBackup: false, version: 1, lastChange: 'first version', updatedAt: t,
+    }]);
     s.markScriptRun('fish', true);
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', knownGoodAt: t, lines: 2, hasGoodBackup: true }]);
+    expect(s.listScripts()).toEqual([{
+      name: 'fish', description: 'Fish', knownGoodAt: t, lines: 2, hasGoodBackup: true, version: 1, knownGoodVersion: 1,
+      lastOutcome: 'ok', lastChange: 'first version', lastRunAt: t, updatedAt: t, runs: 1, oks: 1,
+    }]);
     s.markScriptRun('fish', false, 'no shrimp spot');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     expect(s.listScripts()[0]!.lastError).toBe('no shrimp spot');
@@ -32,7 +37,7 @@ describe('store', () => {
   test('saves, lists, reads and deletes a script', () => {
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
     s.saveScript('chop-trees', 'Chop trees\nnear Lumbridge', 'await bot.chopTree();');
-    expect(s.listScripts()).toEqual([{ name: 'chop-trees', description: 'Chop trees near Lumbridge', lines: 2, hasGoodBackup: false }]);
+    expect(s.listScripts()).toMatchObject([{ name: 'chop-trees', description: 'Chop trees near Lumbridge', lines: 2, hasGoodBackup: false, version: 1 }]);
     expect(s.readScript('chop-trees')).toContain('await bot.chopTree();');
     s.deleteScript('chop-trees');
     expect(s.listScripts()).toEqual([]);
@@ -49,7 +54,7 @@ describe('store', () => {
     s.saveScript('fish', 'Fish', 'return 1;');
     writeFileSync(join(dir, 'scripts', 'Bad Name.ts'), '// stray file\n');
     writeFileSync(join(dir, 'scripts', '.hidden.ts'), '// hidden file\n');
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', lines: 2, hasGoodBackup: false }]);
+    expect(s.listScripts().map(x => x.name)).toEqual(['fish']);
   });
 
   test('notes backup and accidental-wipe guard', () => {
@@ -68,18 +73,21 @@ describe('store', () => {
     expect(readFileSync(join(dir, 'notes.md.prev'), 'utf8')).toBe('bank is east of the castle and south of the square');
   });
 
-  test('markScriptRun(true) saves <name>.good.ts backup and deleteScript removes it', () => {
+  test('markScriptRun(true) pins the known-good version; deleteScript removes every version', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-good-'));
     const s = createStore(dir);
     s.saveScript('chop', 'Chop', 'return 1;');
     s.markScriptRun('chop', true);
-    expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(true);
-    // Overwrite with broken logic and clear known-good mark; listScripts ignores .good.ts.
+    // No single overwritten slot any more.
+    expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(false);
+    // Overwrite with broken logic and clear known-good mark; listScripts ignores version files.
     s.saveScript('chop', 'Chop v2', 'return 2;');
     s.markScriptRun('chop', false);
-    expect(s.listScripts()).toEqual([{ name: 'chop', description: 'Chop v2', lines: 2, hasGoodBackup: true }]);
+    expect(s.listScripts()).toMatchObject([{ name: 'chop', description: 'Chop v2', lines: 2, hasGoodBackup: true, version: 2, knownGoodVersion: 1 }]);
+    expect(readFileSync(join(dir, 'scripts', 'chop.v1.ts'), 'utf8')).toBe('// Chop\nreturn 1;');
     s.deleteScript('chop');
-    expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(false);
+    expect(existsSync(join(dir, 'scripts', 'chop.v1.ts'))).toBe(false);
+    expect(existsSync(join(dir, 'scripts', 'chop.json'))).toBe(false);
   });
 
   test('saveScript validates TS syntax and preflight rules, strips U+2028/U+2029 in descriptions, and waitKnowledgeReady awaits bodyReady', async () => {
@@ -129,7 +137,7 @@ describe('store', () => {
     expect(s.readScript('mine')).toBe('// New desc\nconst a = 2;\nreturn a;');
 
     const [listed] = s.listScripts();
-    expect(listed).toEqual({
+    expect(listed).toMatchObject({
       name: 'mine',
       description: 'New desc',
       category: 'mining',
@@ -138,6 +146,7 @@ describe('store', () => {
       origin: 'ai',
       lines: 3,
       hasGoodBackup: false,
+      version: 2,
     });
     if (process.platform !== 'win32') {
       expect(statSync(join(dir, 'scripts', 'mine.json')).mode & 0o777).toBe(0o600);
@@ -184,12 +193,14 @@ describe('store', () => {
     expect(() => s.editScript('cook', 'const x = 1;', 'const x = 2;', undefined, () => ({ errors: ['bad rev289 name'] }))).toThrow(/bad rev289 name/);
     expect(s.readScript('cook')).toContain('const x = 1;');
 
-    // Successful edit preserves .good.ts, clears knownGoodAt, sets updatedAt, updates origin seed -> ai, keeps extraCheck warnings.
+    // Successful edit keeps the known-good version, clears knownGoodAt, sets updatedAt, updates origin seed -> ai, keeps extraCheck warnings.
     t += 10_000;
-    const pf = s.editScript('cook', 'const x = 1;', 'const x = 42;', { tags: ['shrimps'] }, () => ['warn: check name']);
+    const pf = s.editScript('cook', 'const x = 1;', 'const x = 42;', { tags: ['shrimps'] }, () => ['warn: check name'], 'answer');
     expect(pf.warnings).toContain('warn: check name');
+    expect(pf.version).toBe(2);
     expect(s.readScript('cook')).toContain('const x = 42;');
-    expect(readFileSync(join(dir, 'scripts', 'cook.good.ts'), 'utf8')).toContain('const x = 1;');
+    expect(readFileSync(join(dir, 'scripts', 'cook.v1.ts'), 'utf8')).toContain('const x = 1;');
+    expect(s.listScripts()[0]).toMatchObject({ version: 2, knownGoodVersion: 1, lastChange: 'answer' });
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     expect(s.listScripts()[0]!.origin).toBe('ai');
     expect(s.listScripts()[0]!.tags).toEqual(['shrimps']);

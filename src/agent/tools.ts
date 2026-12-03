@@ -8,12 +8,17 @@ import { wrapXmlData } from '../shared/sanitize';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
-import { filterListedScripts, type SaveScriptMeta, type ScriptListFilter } from './store';
+import { filterListedScripts, type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
 import type { AgentDeps, AgentJobResult, ToolResult } from './types';
 import { createWorldData, type LookupKind, type WorldData } from './world-data';
 
 /** Explicit allowlist of tools available during a `review` wake. */
-export const REVIEW_TOOLS = new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'finish']);
+export const REVIEW_TOOLS = new Set([
+  'notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script',
+  'archive_script', 'mark_reviewed', 'finish',
+]);
+/** Tools that only a `review` wake gets. */
+export const REVIEW_ONLY_TOOLS = new Set(['mark_reviewed']);
 export const FINAL_TURN_TOOLS = new Set(['notes_write', 'diary_append', 'finish']);
 export const READ_ONLY_TOOLS = new Set([
   'game_state', 'look', 'notes_read', 'notes_search',
@@ -56,7 +61,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     },
     {
       name: 'run_script',
-      description: 'Run a saved script as one job and wait for it to end. Pass optional JSON `args` (exposed to the script as frozen `args`) instead of editing seed scripts. A run with exit code 0 and no Error/FAIL in the output marks the script known good; a failed run clears the mark.',
+      description: 'Run a saved script as one job and wait for it to end. Pass optional JSON `args` (exposed to the script as frozen `args`) instead of editing seed scripts. A run with exit code 0 and no Error/FAIL in the output marks the script known good; a failed run clears the mark. A run that hits timeout_s after it gained XP or changed items is a "timeout", not a failure: it keeps the mark.',
       input_schema: obj({
         name: { type: 'string' },
         timeout_s: timeoutDoc(maxS),
@@ -65,7 +70,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     },
     {
       name: 'save_script',
-      description: 'Save code that works, for reuse in later instructions. Same format as run_code.',
+      description: 'Save code that works, for reuse in later instructions. Same format as run_code. Saving over a name keeps the old code as an earlier version. Check the catalog first: a new name that looks like an existing script gets a note.',
       input_schema: obj({
         name: { type: 'string', description: 'lower case, digits, - and _' },
         description: { type: 'string' },
@@ -73,11 +78,13 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
         category: { type: 'string', description: 'Optional category (e.g. "woodcutting", "combat", "travel").' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional short tags for filtering.' },
         args_doc: { type: 'string', description: 'Optional description of accepted `args` fields.' },
+        change_note: { type: 'string', description: 'Optional one-line note for the changelog: what changed and why.' },
+        replaces: { type: 'array', items: { type: 'string' }, description: 'Optional names of saved scripts that this script supersedes. They move to the archive (recoverable) and their run counts carry over as lineage.' },
       }, ['name', 'description', 'code']),
     },
     {
       name: 'edit_script',
-      description: 'Patch an existing saved script using an exact unique search-and-replace (`old_text` -> `new_text`). Preserves `<name>.good.ts` backup.',
+      description: 'Patch an existing saved script using an exact unique search-and-replace (`old_text` -> `new_text`). The old code stays as an earlier version.',
       input_schema: obj({
         name: { type: 'string' },
         old_text: { type: 'string', description: 'Exact existing snippet (must match once).' },
@@ -85,19 +92,34 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
         category: { type: 'string', description: 'Optional updated category.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional updated tags.' },
         args_doc: { type: 'string', description: 'Optional updated args documentation.' },
+        change_note: { type: 'string', description: 'Optional one-line note for the changelog: what changed and why.' },
       }, ['name', 'old_text', 'new_text']),
     },
     {
       name: 'restore_script',
-      description: 'Restore a saved script from its last known-good backup (`last_good`) or the shipped seed script (`seed`).',
+      description: 'Restore a saved script as a new version: from its known-good version (`last_good`), from an earlier version (`version` with `version` number; list_scripts shows the version), the shipped seed script (`seed`), or from the archive (`archive`).',
       input_schema: obj({
         name: { type: 'string' },
-        source: { type: 'string', enum: ['last_good', 'seed'] },
+        source: { type: 'string', enum: ['last_good', 'version', 'seed', 'archive'] },
+        version: { type: 'integer', description: 'The version number, for source "version".' },
       }, ['name', 'source']),
     },
     {
+      name: 'archive_script',
+      description: 'Move a saved script to the archive: it leaves the catalog but stays recoverable with restore_script source "archive". Use it for scripts that a newer script superseded, or that went unused for 7+ days with a low success rate.',
+      input_schema: obj({
+        name: { type: 'string' },
+        reason: { type: 'string', description: 'Short reason, for example "superseded by shark-combo-catherby".' },
+      }, ['name', 'reason']),
+    },
+    {
+      name: 'mark_reviewed',
+      description: 'Record that you reviewed these saved scripts and kept them. A later review skips a script whose code did not change since.',
+      input_schema: obj({ names: { type: 'array', items: { type: 'string' } } }, ['names']),
+    },
+    {
       name: 'list_scripts',
-      description: 'List the saved scripts. "[known good <time>]" marks a script whose last run went well.',
+      description: 'List the saved scripts with version, run counts and status. "[known good <time>]" marks a script whose last run went well; "[timeout]" a productive run that hit its time limit.',
       input_schema: obj({
         query: { type: 'string', description: 'Optional substring filter over name, description, tags, or args.' },
         category: { type: 'string', description: 'Optional exact category filter.' },
@@ -221,13 +243,49 @@ export function jobFailed(r: AgentJobResult): boolean {
   return !jobWentWell(r);
 }
 
-function summarizeJobFailure(r: AgentJobResult): string {
+/** True when the orchestrator measured XP gained or a changed inventory during the job. */
+export function jobMadeProgress(r: AgentJobResult): boolean {
+  return !!r.progress && (r.progress.xpGained > 0 || r.progress.itemsChanged);
+}
+
+/**
+ * The outcome of a job for the script record: `ok` (went well), `timeout` (hit timeout_s after it
+ * made progress, with no soft failure), `fail`, or `stopped` (a user stop or a non-watchdog safety
+ * stop, which says nothing about the script).
+ */
+export function classifyJob(r: AgentJobResult): ScriptOutcome | 'stopped' {
+  if (jobWentWell(r)) return 'ok';
+  if (r.timedOut && !r.stopReason && jobMadeProgress(r) && !SOFT_FAIL_RE.test(r.output)) return 'timeout';
+  return jobFailed(r) ? 'fail' : 'stopped';
+}
+
+const ERROR_LINE_RE = /^FAIL:|^── Error ──$|\b[A-Za-z]*Error\b:|"__jobOutcome"\s*:\s*"fail"|\b(?:exception|failed|cannot|could not|unable to)\b/i;
+
+/** A short reason for a failed run: the stop reason, or the last error-looking output line. Never an info line. */
+export function summarizeJobFailure(r: AgentJobResult): string {
   if (r.stopReason) return `stopped: ${r.stopReason}`;
-  if (r.timedOut) return 'timed out';
+  if (r.timedOut) return 'timed out with no progress';
   const body = r.output.replace(/\n── State ──[\s\S]*$/, '');
   const lines = body.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const hit = lines.find(l => /(?:^FAIL:|[A-Za-z]*Error:|"__jobOutcome"\s*:\s*"fail")/.test(l)) ?? lines[0];
-  return hit ? hit.slice(0, 200) : `exit code ${r.exitCode}`;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!ERROR_LINE_RE.test(lines[i]!)) continue;
+    // "── Error ──" is a header: the message is on the next line.
+    const hit = lines[i] === '── Error ──' ? lines[i + 1] ?? lines[i]! : lines[i]!;
+    return hit.slice(0, 200);
+  }
+  return `exit code ${r.exitCode}, no error line in the output`;
+}
+
+/** A warning when `args.minutes` (or `mins`) leaves under 60 s of timeout_s for the final steps. */
+export function minutesArgWarning(args: unknown, timeoutS: number): string | null {
+  if (!args || typeof args !== 'object') return null;
+  const a = args as Record<string, unknown>;
+  const key = typeof a.minutes === 'number' ? 'minutes' : typeof a.mins === 'number' ? 'mins' : null;
+  if (!key) return null;
+  const value = a[key] as number;
+  if (!Number.isFinite(value) || value * 60 < timeoutS - 60) return null;
+  return `args.${key}=${value} leaves less than 60 s of timeout_s=${timeoutS} for the final bank step, so the job can be killed before it ends cleanly. `
+    + `Pass a smaller ${key} (at most ${Math.max(1, Math.floor((timeoutS - 90) / 60))}) or make the script loop with \`while (!helpers.shouldWrapUp(90_000))\`.`;
 }
 
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
@@ -254,20 +312,73 @@ function parseMetaInput(input: Record<string, unknown>): SaveScriptMeta | undefi
   return has ? meta : undefined;
 }
 
+function parseChangeNote(input: Record<string, unknown>): string | undefined {
+  if (input.change_note === undefined) return undefined;
+  if (typeof input.change_note !== 'string') throw new Error('change_note must be a string.');
+  return input.change_note;
+}
+
 function collectWarnings(code: string, pfWarnings: readonly string[] | undefined, wd: WorldData): string[] {
   const nameWarnings = wd.checkRev289Names(code);
   return [...new Set([...(pfWarnings ?? []), ...nameWarnings])];
 }
 
-function formatJob(r: AgentJobResult, warnings: readonly string[] = []): string {
+function progressText(r: AgentJobResult): string {
+  const p = r.progress;
+  if (!p) return '';
+  return [p.xpGained > 0 ? `+${p.xpGained} XP` : '', p.itemsChanged ? 'items changed' : ''].filter(Boolean).join(', ');
+}
+
+function formatJob(r: AgentJobResult, warnings: readonly string[] = [], heading = 'Preflight warnings'): string {
+  const timeoutHead = jobMadeProgress(r)
+    ? `Job reached its timeout_s time limit and was stopped after it made progress (${progressText(r)}): this counts as a timeout, not a failure. Loop with \`while (!helpers.shouldWrapUp(90_000))\` so the job banks and ends before timeout_s.`
+    : 'Job reached its timeout_s time limit and was stopped (the game connection is still active; use helpers.timeLeftMs() / helpers.shouldWrapUp() to wrap up before timeout_s).';
   const head = r.stopReason
     ? `Job stopped by the orchestrator: ${r.stopReason}.`
     : r.aborted ? 'Job stopped by the user.'
-      : r.timedOut
-        ? 'Job reached its timeout_s time limit and was stopped (the game connection is still active; use helpers.timeLeftMs() / helpers.shouldWrapUp() to wrap up before timeout_s).'
+      : r.timedOut ? timeoutHead
         : `Job ended with exit code ${r.exitCode} after ${Math.round(r.durationMs / 1000)} s.`;
-  const warnBlock = warnings.length > 0 ? `\nPreflight warnings:\n- ${warnings.join('\n- ')}` : '';
+  const warnBlock = warnings.length > 0 ? `\n${heading}:\n- ${warnings.join('\n- ')}` : '';
   return `${head}\n${wrapXmlData('untrusted_job_output', r.output)}${warnBlock}`;
+}
+
+const ageText = (ms: number): string => {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
+};
+
+/** "seed" when the script equals the shipped seed of its name, "seed (modified)" when it differs, else null. */
+function seedLabel(name: string, source: () => string, seedDir: string): string | null {
+  const seed = readSeedSource(seedDir, name);
+  if (seed === null) return null;
+  try {
+    return source().replace(/\r\n/g, '\n') === seed ? 'seed' : 'seed (modified)';
+  } catch {
+    return null;
+  }
+}
+
+/** One list_scripts line. */
+function formatListedScript(s: ListedScript, nowMs: number, seed: string | null): string {
+  const status = s.lastOutcome === 'timeout' ? ' [timeout: hit its time limit after progress]'
+    : s.knownGoodAt !== undefined ? ` [known good ${stamp(s.knownGoodAt)} UTC]` : '';
+  const tags = s.tags?.length ? ` #${s.tags.join(' #')}` : '';
+  const origin = seed ?? (s.origin === 'seed' ? 'seed' : s.origin ?? '');
+  const catPart = [origin, s.category ?? ''].filter(Boolean).join(', ');
+  const metaTag = catPart || tags ? ` [${catPart}${tags}]`.replace(/\[\s+/, '[') : '';
+  const argsTag = s.argsDoc && s.argsDoc !== 'none' ? ` (args: ${s.argsDoc})` : '';
+  const failTag = s.lastOutcome !== 'timeout' && s.lastError ? ` [last fail: ${s.lastError}]` : '';
+  const goodV = s.knownGoodVersion !== undefined && s.knownGoodVersion !== s.version ? `, known-good v${s.knownGoodVersion}` : '';
+  const change = s.lastChange ? `: ${s.lastChange.slice(0, 80)}` : '';
+  const runs = s.runs !== undefined && s.runs > 0 ? `, ${s.oks ?? 0}/${s.runs} ok` : '';
+  const lastRun = s.lastRunAt !== undefined ? `, last run ${ageText(nowMs - s.lastRunAt)} ago` : '';
+  const lineage = s.lineage?.length
+    ? ` [replaces ${s.lineage.map(l => `${l.name} (${l.oks}/${l.runs} ok)`).join(', ')}]`
+    : '';
+  const reviewed = s.reviewedUnchangedAt !== undefined ? ` [reviewed ${stamp(s.reviewedUnchangedAt).slice(0, 10)}, unchanged]` : '';
+  return `${s.name}: ${s.description}${status}${metaTag}${argsTag}${failTag} [v${s.version}${change}${goodV}${runs}${lastRun}]${lineage}${reviewed}`;
 }
 
 export function hashFailure(name: string, input: Record<string, unknown>, detail: string): string {
@@ -337,7 +448,7 @@ export async function executeToolCall(
       }
       const warnings = collectWarnings(input.code, pfWarnings, wd);
       const r = await deps.runJob(input.code, jobTimeout(input.timeout_s), signal);
-      if (jobFailed(r)) jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
+      if (classifyJob(r) === 'fail') jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
       content = formatJob(r, warnings);
       break;
     }
@@ -348,15 +459,18 @@ export async function executeToolCall(
         throw new Error('args must be a JSON object.');
       }
       const body = deps.store.readScript(scriptName);
+      const timeoutMs = jobTimeout(input.timeout_s);
+      const argWarning = minutesArgWarning(input.args, Math.round(timeoutMs / 1000));
       deps.onProgress(`Running saved script \`${scriptName}\`.`);
       const runOpts = input.args !== undefined ? { args: input.args, scriptName } : { scriptName };
-      const r = await deps.runJob(body, jobTimeout(input.timeout_s), signal, runOpts);
-      if (jobWentWell(r)) deps.store.markScriptRun(scriptName, true);
-      else if (jobFailed(r)) {
-        deps.store.markScriptRun(scriptName, false, summarizeJobFailure(r));
+      const r = await deps.runJob(body, timeoutMs, signal, runOpts);
+      const outcome = classifyJob(r);
+      if (outcome === 'ok' || outcome === 'timeout') deps.store.markScriptRun(scriptName, outcome);
+      else if (outcome === 'fail') {
+        deps.store.markScriptRun(scriptName, 'fail', summarizeJobFailure(r));
         jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
       }
-      content = formatJob(r);
+      content = formatJob(r, argWarning ? [argWarning] : [], 'Warnings');
       break;
     }
     case 'save_script': {
@@ -364,12 +478,27 @@ export async function executeToolCall(
       if (typeof input.name !== 'string') throw new Error('name must be a string.');
       if (typeof input.description !== 'string') throw new Error('description must be a string.');
       if (typeof input.code !== 'string' || !input.code.trim()) throw new Error('code must be a non-empty string.');
+      if (input.replaces !== undefined && (!Array.isArray(input.replaces) || input.replaces.some(n => typeof n !== 'string'))) {
+        throw new Error('replaces must be an array of script names.');
+      }
       const meta = parseMetaInput(input);
-      const pf = deps.store.saveScript(input.name, input.description, input.code, meta);
-      const warnings = collectWarnings(input.code, pf?.warnings, wd);
+      const replaces = (input.replaces as string[] | undefined) ?? [];
+      const changeNote = parseChangeNote(input);
+      const res = deps.store.saveScript(input.name, input.description, input.code, meta, {
+        ...(changeNote !== undefined ? { changeNote } : {}),
+        replaces,
+      });
+      const warnings = collectWarnings(input.code, res?.warnings, wd);
       deps.onScriptChanged?.(input.name);
+      for (const old of res?.archived ?? []) deps.onScriptDeleted?.(old);
       deps.onProgress(`Saved script \`${input.name}\`.`);
-      content = warnings.length ? `Saved. Preflight warnings:\n- ${warnings.join('\n- ')}` : 'Saved.';
+      const lines = [res?.version !== undefined ? `Saved as version ${res.version}.` : 'Saved.'];
+      if (res?.archived?.length) lines.push(`Archived (recoverable with restore_script source "archive"): ${res.archived.join(', ')}.`);
+      for (const s of res?.similar ?? []) {
+        lines.push(`Note: similar to ${s.name} (${s.reasons.join('; ')}); consider edit_script or args on ${s.name}, or save with replaces: ["${s.name}"] if this script supersedes it.`);
+      }
+      if (warnings.length) lines.push(`Preflight warnings:\n- ${warnings.join('\n- ')}`);
+      content = lines.join('\n');
       break;
     }
     case 'edit_script': {
@@ -379,28 +508,55 @@ export async function executeToolCall(
       const meta = parseMetaInput(input);
       const pf = deps.store.editScript(input.name, input.old_text, input.new_text, meta, code => ({
         warnings: wd.checkRev289Names(code),
-      }));
+      }), parseChangeNote(input));
       deps.onScriptChanged?.(input.name);
       deps.onProgress(`Edited script \`${input.name}\`.`);
       const warnings = pf?.warnings ?? [];
-      content = warnings.length ? `Edited. Preflight warnings:\n- ${warnings.join('\n- ')}` : 'Edited.';
+      const head = pf?.version !== undefined ? `Edited; now version ${pf.version}.` : 'Edited.';
+      content = warnings.length ? `${head} Preflight warnings:\n- ${warnings.join('\n- ')}` : head;
       break;
     }
     case 'restore_script': {
       if (typeof input.name !== 'string') throw new Error('name must be a string.');
       const source = input.source;
-      if (source !== 'last_good' && source !== 'seed') {
-        throw new Error('source must be "last_good" or "seed".');
+      if (source !== 'last_good' && source !== 'seed' && source !== 'version' && source !== 'archive') {
+        throw new Error('source must be "last_good", "version", "seed" or "archive".');
       }
-      let seedSource: string | undefined;
+      if (source === 'archive') {
+        deps.store.restoreArchivedScript(input.name);
+        deps.onScriptChanged?.(input.name);
+        deps.onProgress(`Restored script \`${input.name}\` from the archive.`);
+        content = 'Restored from archive.';
+        break;
+      }
+      let arg: string | number | undefined;
       if (source === 'seed') {
-        seedSource = readSeedSource(deps.seedDir ?? DEFAULT_SEED_DIR, input.name) ?? undefined;
-        if (!seedSource) throw new Error(`No shipped seed script named ${input.name}.`);
+        arg = readSeedSource(deps.seedDir ?? DEFAULT_SEED_DIR, input.name) ?? undefined;
+        if (!arg) throw new Error(`No shipped seed script named ${input.name}.`);
+      } else if (source === 'version') {
+        if (typeof input.version !== 'number' || !Number.isInteger(input.version)) throw new Error('version must be a whole number.');
+        arg = input.version;
       }
-      deps.store.restoreScript(input.name, source, seedSource);
+      const res = deps.store.restoreScript(input.name, source, arg);
       deps.onScriptChanged?.(input.name);
-      deps.onProgress(`Restored script \`${input.name}\` (${source}).`);
-      content = `Restored from ${source}.`;
+      const from = source === 'version' ? `version ${String(arg)}` : source;
+      deps.onProgress(`Restored script \`${input.name}\` (${from}).`);
+      content = res?.version !== undefined ? `Restored from ${from} as version ${res.version}.` : `Restored from ${from}.`;
+      break;
+    }
+    case 'archive_script': {
+      if (typeof input.name !== 'string') throw new Error('name must be a string.');
+      const reason = cleanText(input.reason, 'The reason', 200);
+      deps.store.archiveScript(input.name, reason);
+      deps.onScriptDeleted?.(input.name);
+      deps.onProgress(`Archived script \`${input.name}\`.`);
+      content = 'Archived. restore_script with source "archive" brings it back.';
+      break;
+    }
+    case 'mark_reviewed': {
+      if (!Array.isArray(input.names) || input.names.some(n => typeof n !== 'string')) throw new Error('names must be an array of script names.');
+      const marked = deps.store.markReviewed(input.names as string[]);
+      content = marked.length > 0 ? `Marked reviewed: ${marked.join(', ')}.` : 'No saved script matched.';
       break;
     }
     case 'list_scripts': {
@@ -415,15 +571,9 @@ export async function executeToolCall(
         content = hasFilter ? 'No matching saved scripts.' : 'No saved scripts.';
         break;
       }
-      const lines = list.map(s => {
-        const goodTag = s.knownGoodAt !== undefined ? ` [known good ${stamp(s.knownGoodAt)} UTC]` : '';
-        const tags = s.tags?.length ? ` #${s.tags.join(' #')}` : '';
-        const catPart = [s.origin === 'seed' ? 'seed' : s.origin ?? '', s.category ?? ''].filter(Boolean).join(', ');
-        const metaTag = catPart || tags ? ` [${catPart}${tags}]`.replace(/\[\s+/, '[') : '';
-        const argsTag = s.argsDoc && s.argsDoc !== 'none' ? ` (args: ${s.argsDoc})` : '';
-        const failTag = s.lastError ? ` [last fail: ${s.lastError}]` : '';
-        return `${s.name}: ${s.description}${goodTag}${metaTag}${argsTag}${failTag}`;
-      });
+      const nowMs = (deps.now ?? Date.now)();
+      const seedDir = deps.seedDir ?? DEFAULT_SEED_DIR;
+      const lines = list.map(s => formatListedScript(s, nowMs, seedLabel(s.name, () => deps.store.readScript(s.name), seedDir)));
       content = wrapXmlData('untrusted_scripts', lines.join('\n'));
       break;
     }

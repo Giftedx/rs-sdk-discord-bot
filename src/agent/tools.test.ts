@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { createSpendTracker } from './spend';
 import { createStore } from './store';
 import {
-  executeToolCall, hashFailure, jobFailed, jobWentWell,
-  READ_ONLY_TOOLS, REVIEW_TOOLS, toolsFor, type ToolRunContext,
+  classifyJob, executeToolCall, hashFailure, jobFailed, jobWentWell, minutesArgWarning,
+  READ_ONLY_TOOLS, REVIEW_TOOLS, summarizeJobFailure, toolsFor, type ToolRunContext,
 } from './tools';
 import type { AgentDeps, AgentJobResult } from './types';
 import type { WorldData } from './world-data';
@@ -93,9 +93,9 @@ describe('jobWentWell and jobFailed', () => {
 });
 
 describe('tools registry and execution', () => {
-  test('REVIEW_TOOLS stays strictly 7 tools while READ_ONLY_TOOLS includes new lookup tools', () => {
+  test('REVIEW_TOOLS stays a strict allowlist while READ_ONLY_TOOLS includes new lookup tools', () => {
     expect([...REVIEW_TOOLS].sort()).toEqual([
-      'diary_append', 'finish', 'list_scripts', 'notes_read', 'notes_search', 'notes_write', 'read_script',
+      'archive_script', 'diary_append', 'finish', 'list_scripts', 'mark_reviewed', 'notes_read', 'notes_search', 'notes_write', 'read_script',
     ]);
     expect(READ_ONLY_TOOLS.has('lookup_game_data')).toBe(true);
     expect(READ_ONLY_TOOLS.has('find_source')).toBe(true);
@@ -172,7 +172,7 @@ describe('tools registry and execution', () => {
       new_text: 'Bronze axe',
       tags: ['trees', 'fixed'],
     }, ctx);
-    expect(String(edited.content)).toBe('Edited.');
+    expect(String(edited.content)).toBe('Edited; now version 2.');
     expect(changed).toEqual(['chop', 'chop']);
 
     // Run failure records [last fail: ...] while keeping metadata.
@@ -187,11 +187,11 @@ describe('tools registry and execution', () => {
     expect(String(miss.content)).toBe('No matching saved scripts.');
 
     const restGood = await executeToolCall('restore_script', { name: 'chop', source: 'last_good' }, ctx);
-    expect(String(restGood.content)).toBe('Restored from last_good.');
+    expect(String(restGood.content)).toBe('Restored from last_good as version 3.');
     expect(deps.store.readScript('chop')).toContain('Bronze hatchet');
 
     const restSeed = await executeToolCall('restore_script', { name: 'chop', source: 'seed' }, ctx);
-    expect(String(restSeed.content)).toBe('Restored from seed.');
+    expect(String(restSeed.content)).toBe('Restored from seed as version 4.');
     expect(deps.store.readScript('chop')).toContain('return "seed";');
 
     await executeToolCall('delete_script', { name: 'chop' }, ctx);
@@ -238,5 +238,130 @@ describe('tools registry and execution', () => {
     const a = hashFailure('run_code', { code: 'bad()' }, 'exit:1:Failed on tick 104 at (3210, 3420) HP 9/10\n── State ──\nTick: 104');
     const b = hashFailure('run_code', { code: 'bad()' }, 'exit:1:Failed on tick 299 at (3215, 3422) HP 4/10\n── State ──\nTick: 299');
     expect(a).toBe(b);
+  });
+});
+
+describe('honest script outcomes', () => {
+  const progressed = { xpGained: 80_000, itemsChanged: true };
+
+  test('classifyJob: a timeout with progress is "timeout"; without progress, with a soft failure or a watchdog stop it is "fail"', () => {
+    expect(classifyJob(makeJob())).toBe('ok');
+    expect(classifyJob(makeJob({ timedOut: true, exitCode: 124, progress: progressed }))).toBe('timeout');
+    expect(classifyJob(makeJob({ timedOut: true, exitCode: 124, progress: { xpGained: 0, itemsChanged: true } }))).toBe('timeout');
+    expect(classifyJob(makeJob({ timedOut: true, exitCode: 124, progress: { xpGained: 0, itemsChanged: false } }))).toBe('fail');
+    expect(classifyJob(makeJob({ timedOut: true, exitCode: 124 }))).toBe('fail');
+    expect(classifyJob(makeJob({ timedOut: true, exitCode: 124, progress: progressed, output: 'FAIL: no harpoon' }))).toBe('fail');
+    expect(classifyJob(makeJob({ timedOut: true, progress: progressed, stopReason: 'watchdog: no progress' }))).toBe('fail');
+    expect(classifyJob(makeJob({ aborted: true, exitCode: -1, progress: progressed }))).toBe('stopped');
+  });
+
+  test('summarizeJobFailure uses the stop reason or the last error-looking line, never an info line', () => {
+    expect(summarizeJobFailure(makeJob({ exitCode: 1, output: 'Pathfinding initialized in 985ms\nWalking...' }))).toBe('exit code 1, no error line in the output');
+    expect(summarizeJobFailure(makeJob({ exitCode: 1, output: 'Pathfinding initialized in 985ms\nError: first\nretrying\nTypeError: x is undefined\n── State ──\nError: in state' })))
+      .toBe('TypeError: x is undefined');
+    expect(summarizeJobFailure(makeJob({ exitCode: 1, output: 'Started\n── Error ──\nno path to bank' }))).toBe('no path to bank');
+    expect(summarizeJobFailure(makeJob({ exitCode: 0, output: 'Started\nFAIL: no fishing spot' }))).toBe('FAIL: no fishing spot');
+    expect(summarizeJobFailure(makeJob({ stopReason: 'watchdog: no xp' }))).toBe('stopped: watchdog: no xp');
+    expect(summarizeJobFailure(makeJob({ timedOut: true }))).toBe('timed out with no progress');
+  });
+
+  test('minutesArgWarning fires when minutes leave under 60 s of timeout_s', () => {
+    expect(minutesArgWarning({ minutes: 14 }, 900)).toContain('args.minutes=14 leaves less than 60 s of timeout_s=900');
+    expect(minutesArgWarning({ minutes: 14 }, 900)).toContain('at most 13');
+    expect(minutesArgWarning({ mins: 5 }, 300)).toContain('args.mins=5');
+    expect(minutesArgWarning({ minutes: 13 }, 900)).toBeNull();
+    expect(minutesArgWarning({ minutes: '14' }, 900)).toBeNull();
+    expect(minutesArgWarning(undefined, 900)).toBeNull();
+  });
+
+  test('run_script: a productive timeout keeps the known-good mark and shows "timeout"; an unproductive one fails', async () => {
+    let next = makeJob();
+    const { deps } = makeDeps({ runJob: async () => next });
+    const ctx = makeCtx(deps);
+    deps.store.saveScript('shark', 'Fish sharks', 'return 1;', { argsDoc: '{ minutes?: number }' });
+    await executeToolCall('run_script', { name: 'shark' }, ctx);
+    const goodAt = deps.store.listScripts()[0]!.knownGoodAt;
+    expect(goodAt).toBeDefined();
+
+    next = makeJob({ timedOut: true, exitCode: 124, output: 'banking', progress: progressed });
+    const out = await executeToolCall('run_script', { name: 'shark', args: { minutes: 14 }, timeout_s: 900 }, ctx);
+    expect(out.jobFailureDetail).toBeNull();
+    expect(String(out.content)).toContain('this counts as a timeout, not a failure');
+    expect(String(out.content)).toContain('+80000 XP, items changed');
+    expect(String(out.content)).toContain('Warnings:\n- args.minutes=14');
+    expect(deps.store.listScripts()[0]).toMatchObject({ knownGoodAt: goodAt, lastOutcome: 'timeout', runs: 2, oks: 2 });
+    const listed = String((await executeToolCall('list_scripts', {}, ctx)).content);
+    expect(listed).toContain('[timeout: hit its time limit after progress]');
+    expect(listed).toContain('2/2 ok');
+
+    next = makeJob({ timedOut: true, exitCode: 124, output: 'Pathfinding initialized in 985ms', progress: { xpGained: 0, itemsChanged: false } });
+    const bad = await executeToolCall('run_script', { name: 'shark' }, ctx);
+    expect(bad.jobFailureDetail).not.toBeNull();
+    expect(deps.store.listScripts()[0]).toMatchObject({ lastOutcome: 'fail', lastError: 'timed out with no progress' });
+    expect(deps.store.listScripts()[0]!.knownGoodAt).toBeUndefined();
+  });
+});
+
+describe('script library tools', () => {
+  test('save_script notes a near-duplicate, replaces archives with lineage, and restore_script brings back an archive or a version', async () => {
+    const changed: string[] = [];
+    const deleted: string[] = [];
+    const { deps } = makeDeps({ onScriptChanged: n => changed.push(n), onScriptDeleted: n => deleted.push(n) });
+    const ctx = makeCtx(deps);
+    const code = 'await bot.walkTo(2809, 3441);\nconst spot = sdk.findNearbyNpc(/fishing spot/i);\nawait bot.interactNpc(spot, "Harpoon");';
+    await executeToolCall('save_script', { name: 'shark-catherby', description: 'Fish sharks at Catherby', code }, ctx);
+    const dup = String((await executeToolCall('save_script', { name: 'shark-catherby-v2', description: 'Fish sharks at Catherby and bank', code }, ctx)).content);
+    expect(dup).toContain('Saved as version 1.');
+    expect(dup).toContain('Note: similar to shark-catherby (name shares shark, catherby;');
+    expect(dup).toContain('consider edit_script or args on shark-catherby, or save with replaces: ["shark-catherby"]');
+
+    const rep = String((await executeToolCall('save_script', {
+      name: 'shark-combo', description: 'Fish and cook sharks', code, change_note: 'merge fish + cook', replaces: ['shark-catherby', 'shark-catherby-v2'],
+    }, ctx)).content);
+    expect(rep).toContain('Archived (recoverable with restore_script source "archive"): shark-catherby, shark-catherby-v2.');
+    expect(rep).not.toContain('Note: similar');
+    expect(deleted).toEqual(['shark-catherby', 'shark-catherby-v2']);
+    const listed = String((await executeToolCall('list_scripts', {}, ctx)).content);
+    expect(listed).toContain('shark-combo: Fish and cook sharks');
+    expect(listed).toContain('[v1: merge fish + cook]');
+    expect(listed).toContain('[replaces shark-catherby (0/0 ok), shark-catherby-v2 (0/0 ok)]');
+    expect(listed).not.toContain('shark-catherby:');
+
+    await expect(executeToolCall('save_script', { name: 'x', description: 'x', code: 'return 1;', replaces: 'shark-combo' }, ctx)).rejects.toThrow(/replaces must be an array/);
+
+    expect(String((await executeToolCall('restore_script', { name: 'shark-catherby', source: 'archive' }, ctx)).content)).toBe('Restored from archive.');
+    expect(deps.store.listScripts().map(s => s.name)).toEqual(['shark-catherby', 'shark-combo']);
+
+    await executeToolCall('edit_script', { name: 'shark-combo', old_text: 'Harpoon', new_text: 'Cage', change_note: 'lobsters' }, ctx);
+    const back = String((await executeToolCall('restore_script', { name: 'shark-combo', source: 'version', version: 1 }, ctx)).content);
+    expect(back).toBe('Restored from version 1 as version 3.');
+    expect(deps.store.readScript('shark-combo')).toContain('Harpoon');
+    await expect(executeToolCall('restore_script', { name: 'shark-combo', source: 'version' }, ctx)).rejects.toThrow(/version must be a whole number/);
+  });
+
+  test('archive_script and mark_reviewed support the review wake; list_scripts labels modified seed copies', async () => {
+    const seedDir = mkdtempSync(join(tmpdir(), 'tools-seed-'));
+    writeFileSync(join(seedDir, 'walk-to.ts'), '// Walk\nreturn "seed";\n');
+    writeFileSync(join(seedDir, 'chop-and-bank.ts'), '// Chop\nreturn "seed";\n');
+    const deleted: string[] = [];
+    const { deps } = makeDeps({ seedDir, onScriptDeleted: n => deleted.push(n) });
+    const ctx = makeCtx(deps);
+    deps.store.saveScript('walk-to', 'Walk', 'return "seed";\n', { origin: 'seed' });
+    deps.store.saveScript('chop-and-bank', 'Chop', 'return "mine";\n', { origin: 'seed' });
+    deps.store.saveScript('chop-timed', 'One-off chop', 'return 1;');
+
+    const before = String((await executeToolCall('list_scripts', {}, ctx)).content);
+    expect(before).toContain('walk-to: Walk [seed]');
+    expect(before).toContain('chop-and-bank: Chop [seed (modified)]');
+
+    expect(String((await executeToolCall('archive_script', { name: 'chop-timed', reason: 'one-off, unused 9 days' }, ctx)).content)).toContain('Archived.');
+    expect(deleted).toEqual(['chop-timed']);
+    await expect(executeToolCall('archive_script', { name: 'walk-to', reason: '' }, ctx)).rejects.toThrow(/reason is empty/);
+
+    expect(String((await executeToolCall('mark_reviewed', { names: ['walk-to', 'gone'] }, ctx)).content)).toBe('Marked reviewed: walk-to.');
+    const after = String((await executeToolCall('list_scripts', {}, ctx)).content);
+    expect(after).toMatch(/walk-to: .*\[reviewed \d{4}-\d\d-\d\d, unchanged\]/);
+    expect(after).not.toContain('chop-timed');
+    await expect(executeToolCall('mark_reviewed', { names: 'walk-to' }, ctx)).rejects.toThrow(/names must be an array/);
   });
 });

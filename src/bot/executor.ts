@@ -3,8 +3,9 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
-import type { ScriptListFilter, Store } from '../agent/store';
-import { jobWentWell } from '../agent/tools';
+import { inferCategory } from '../agent/script-similarity';
+import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
+import { classifyJob } from '../agent/tools';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
@@ -61,6 +62,10 @@ const totalSkillXp = (s: BotWorldState | null): number | null => {
   }
   return sum;
 };
+
+/** A multiset fingerprint of the inventory (item id x count), or null without state. */
+const inventorySignature = (s: BotWorldState | null): string | null =>
+  s?.inventory ? s.inventory.map(i => `${i.id}x${i.count}`).sort().join(',') : null;
 
 /** Each job gets its own controller, so the orchestrator can stop the job and not the instruction. */
 export function jobSignal(instruction: AbortSignal): JobSignal {
@@ -144,25 +149,66 @@ export interface GuildExecutorOptions {
   turnTimeoutMs?: number;
 }
 
-const MAX_WAKE_SCRIPTS_CHARS = 1_200;
+const MAX_WAKE_SCRIPTS_CHARS = 2_000;
+const CATALOG_DESC_CHARS = 60;
 
-function formatCompactScriptsIndex(scripts: ReturnType<Store['listScripts']>): string | null {
+const catalogAge = (ms: number): string => {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
+};
+
+const catalogStatus = (s: ListedScript): string =>
+  s.lastOutcome === 'timeout' ? 'timeout'
+    : s.lastOutcome === 'fail' || (s.lastOutcome === undefined && s.knownGoodAt === undefined && s.lastError) ? 'last fail'
+      : s.knownGoodAt !== undefined ? 'known good'
+        : 'untested';
+
+/**
+ * The script catalog in each wake: scripts grouped by category (saved or inferred), the most
+ * recently used first, one line each: name, short description, args, ok/runs, last-run age and
+ * status. Over the size cap, the scripts unused for the longest time drop out first.
+ */
+export function formatScriptsCatalog(scripts: readonly ListedScript[], nowMs: number, maxChars = MAX_WAKE_SCRIPTS_CHARS): string | null {
   if (scripts.length === 0) return null;
-  const lines: string[] = [];
+  const lastUse = (s: ListedScript) => s.lastRunAt ?? -1;
+  const ordered = [...scripts].sort((a, b) => lastUse(b) - lastUse(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name));
+  const entries = ordered.map(s => {
+    const desc = s.description.replace(/\s+/g, ' ').trim();
+    const shortDesc = desc.length > CATALOG_DESC_CHARS ? `${desc.slice(0, CATALOG_DESC_CHARS - 1).trimEnd()}…` : desc;
+    const args = s.argsDoc && s.argsDoc !== 'none' ? ` | args ${s.argsDoc.slice(0, 50)}` : '';
+    const runs = s.runs !== undefined && s.runs > 0 ? `${s.oks ?? 0}/${s.runs} ok` : '0 runs';
+    const age = s.lastRunAt !== undefined ? `ran ${catalogAge(nowMs - s.lastRunAt)} ago` : 'never ran';
+    return {
+      category: inferCategory(s.name, s.description, s.category),
+      text: `${s.name}${shortDesc ? ` — ${shortDesc}` : ''}${args} | ${runs} | ${age} | ${catalogStatus(s)}`,
+    };
+  });
+  // Keep the most recently used scripts that fit; each category header costs its own line.
+  const kept: typeof entries = [];
+  const cats = new Set<string>();
   let len = 0;
-  for (const s of scripts) {
-    const status = s.knownGoodAt !== undefined ? ' [known good]' : s.lastError ? ' [last fail]' : '';
-    const args = s.argsDoc && s.argsDoc !== 'none' ? ` (args: ${s.argsDoc.slice(0, 50)})` : '';
-    const entry = `${s.name}${status}${args}`;
-    const add = (lines.length > 0 ? 1 : 0) + entry.length;
-    if (len + add > MAX_WAKE_SCRIPTS_CHARS) {
-      if (lines.length === 0) lines.push(entry.slice(0, MAX_WAKE_SCRIPTS_CHARS));
-      break;
-    }
-    lines.push(entry);
+  let dropped = 0;
+  for (const e of entries) {
+    const add = e.text.length + 1 + (cats.has(e.category) ? 0 : e.category.length + 3);
+    if (len + add > maxChars) { dropped++; continue; }
+    kept.push(e);
+    cats.add(e.category);
     len += add;
   }
-  return `Saved scripts:\n${wrapXmlData('untrusted_scripts', lines.join('\n'))}`;
+  if (kept.length === 0) { kept.push({ ...entries[0]!, text: entries[0]!.text.slice(0, maxChars) }); dropped--; }
+  // Categories in the order of their most recently used script; scripts keep their order.
+  const groups = new Map<string, string[]>();
+  for (const e of kept) {
+    const g = groups.get(e.category) ?? [];
+    g.push(e.text);
+    groups.set(e.category, g);
+  }
+  const lines: string[] = [];
+  for (const [cat, items] of groups) lines.push(`[${cat}]`, ...items);
+  if (dropped > 0) lines.push(`(${dropped} older unused scripts not shown; list_scripts shows all)`);
+  return `Saved scripts (name — description | args | ok/runs | last run | status):\n${wrapXmlData('untrusted_scripts', lines.join('\n'))}`;
 }
 
 export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOptions = {}) {
@@ -187,7 +233,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (!st || st.runs <= 0) return item;
         const rate = Math.round((st.successes / st.runs) * 100);
         const avgS = Math.round(st.totalMs / st.runs / 1000);
-        const suffix = `[${st.successes}/${st.runs} ok (${rate}%), avg ${avgS}s${st.totalXp > 0 ? `, +${st.totalXp} xp` : ''}]`;
+        const xp = st.totalXp > 0 ? `, +${st.totalXp} xp` : '';
+        // The store keeps its own run counts; then the suffix adds only what the store lacks.
+        const suffix = item.runs !== undefined ? `[avg ${avgS}s${xp}]` : `[${st.successes}/${st.runs} ok (${rate}%), avg ${avgS}s${xp}]`;
         return { ...item, description: item.description ? `${item.description} ${suffix}` : suffix };
       });
     },
@@ -198,7 +246,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const p = s?.player;
     let scriptsIndex: string | null = null;
     try {
-      scriptsIndex = formatCompactScriptsIndex(telemetryStore.listScripts());
+      let stats = new Map<string, { runs: number; successes: number; lastRunAt: number | null }>();
+      try { stats = new Map(db.listScriptStats(guildCfg.name).map(st => [st.name, st])); } catch { /* catalog without telemetry */ }
+      scriptsIndex = formatScriptsCatalog(ctx.store.listScripts().map(item => {
+        const st = stats.get(item.name);
+        // Older data dirs have run counts only in the telemetry table.
+        return st && st.runs > 0 && item.runs === undefined
+          ? { ...item, runs: st.runs, oks: st.successes, ...(st.lastRunAt !== null && item.lastRunAt === undefined ? { lastRunAt: st.lastRunAt } : {}) }
+          : item;
+      }), Date.now());
     } catch {
       scriptsIndex = null;
     }
@@ -244,7 +300,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const scriptName = options?.scriptName ?? null;
       ctx.script = scriptName;
       const startMs = Date.now();
-      const startXp = scriptName ? totalSkillXp(ctx.freshState()) : null;
+      const startState = ctx.freshState();
+      const startXp = totalSkillXp(startState);
+      const startItems = inventorySignature(startState);
       let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
       try {
         const lockKey = boxLockKey(cfg.boxdSocket, guildCfg);
@@ -285,16 +343,32 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             }
           } catch { /* ignore state formatting errors */ }
         }
+        try {
+          const endState = ctx.freshState();
+          const endXp = totalSkillXp(endState);
+          const endItems = inventorySignature(endState);
+          result = {
+            ...result,
+            progress: {
+              xpGained: startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0,
+              itemsChanged: startItems !== null && endItems !== null && startItems !== endItems,
+            },
+          };
+        } catch { /* no progress data */ }
         return result;
       } finally {
         js.dispose();
         if (ctx.current) ctx.current.job = null;
         ctx.script = null;
         if (scriptName) {
-          const ok = jobWentWell(result);
+          const outcome = classifyJob(result);
+          const ok = outcome === 'ok' || outcome === 'timeout';
           const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
-          const endXp = totalSkillXp(ctx.freshState());
-          const xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
+          let xpGained = result.progress?.xpGained ?? 0;
+          if (!result.progress) {
+            const endXp = totalSkillXp(ctx.freshState());
+            xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
+          }
           try {
             db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
           } catch { /* ignore telemetry errors */ }
