@@ -304,16 +304,16 @@ describe('E5 local-stack multi-feature canary', () => {
     const g1 = await startGuild(h1.sh, h1.gCfg);
     await g1.attach(h1.discord, () => {});
 
-    // Verify 2-row StatusCard rendered (Row 1: 5 buttons, Row 2: 4 buttons including thread links).
-    const cardMsg = h1.channelSent.find(m => m.content.includes('[status card]'));
+    // Verify 2-row StatusCard rendered (Row 1: 5 buttons, Row 2: 5 buttons including How to Play and thread links).
+    const cardMsg = h1.channelSent.find(m => m.content.includes('Adventurer Status'));
     expect(cardMsg).toBeDefined();
     const rows = (cardMsg!.components ?? []) as { components: { data: { label?: string; custom_id?: string } }[] }[];
     expect(rows).toHaveLength(2);
     expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Skills', 'Inventory', 'Equipment', 'Bank']);
-    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['GE', 'Nearby', 'Adventure Log ↗', 'Gallery ↗']);
+    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Market (GE)', 'Nearby', 'Adventure Log ↗', 'Gallery ↗', 'How to Play']);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
-    expect(h1.channelSent.filter(m => m.content.includes('[status card]'))).toHaveLength(1);
+    expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);
     expect(h1.logs.filter(l => l.includes('status card: cannot read'))).toEqual([]);
 
     // Queue an active instruction via /queue -> starts running and sets persisted goal.
@@ -533,7 +533,7 @@ describe('E5 local-stack multi-feature canary', () => {
     await new Promise(r => setTimeout(r, 30));
 
     expect(h.gallerySent).toHaveLength(1);
-    expect(h.gallerySent[0]!.content).toBe('I died. Probably killed by Dark wizard (a guess).');
+    expect(h.gallerySent[0]!.content).toBe("💀 Oh dear, I'm dead! Looks like Dark wizard got me.");
     expect(h.gallerySent[0]!.files).toHaveLength(3);
     expect(h.gallerySent[0]!.files!.map(f => f.attachment)).toEqual([PNG_3, PNG_1, PNG_2]);
     const deathEvent = h.db.recentEvents(5, h.gCfg.name).find(e => e.type === 'death');
