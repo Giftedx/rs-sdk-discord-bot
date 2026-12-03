@@ -91,7 +91,8 @@ jobs:
             out=$(LC_ALL=$l bash -c : 2>&1)
             [ -z "$out" ] || { echo "$out"; exit 1; }
           done
-      - run: bun test
+      # One worker per core: about 30 s instead of 66 s on 4 cores, with the same results (docs/measurements.md).
+      - run: bun test --parallel
 
   windows:
     runs-on: windows-latest
