@@ -179,3 +179,14 @@ On a host without `/dev/shm`, a killed run can leave a directory `rs-chrome-*` i
 - The time from a login to a loaded map (`sceneState === 2`).
 - The CPU load on a 2-core server.
 - The re-login test in its current form, with the wait before the reload.
+
+## Test suite time
+
+`bun test` runs the 89 test files one after another in one process. `bun test --parallel` runs them in one worker process per CPU core, and each worker gives each file a fresh global object (`--isolate`).
+
+| Command | Wall time | Result |
+|---|---|---|
+| `bun test src` (before) | 66.4 s (1 run) | 1545 pass, 26 skip, 0 fail |
+| `bun test --parallel` | 30.2 s, 29.8 s, 29.9 s, plus later `bun run check` runs | 1545 pass, 26 skip, 0 fail in every run |
+
+Conditions: a 4-vCPU, 16 GB Linux container, Bun 1.4.5, `RS_SKIP_BROWSER_TESTS=1`, running as root. Most of the serial time is in a few files that start many `bash` processes or wait on real timers: `src/deploy/server-scripts.test.ts` took 22.9 s alone and `src/box/job-runner.test.ts` 10.4 s. So the parallel time cannot drop below about 23 s without a change to those files. `parallel = true` in `bunfig.toml` had no effect (62.7 s), so `package.json` and job `check` pass `--parallel` on the command line. Job `windows` still runs the files in one process, since no run checked the parallel workers on Windows.

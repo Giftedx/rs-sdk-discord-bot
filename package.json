@@ -26,10 +26,10 @@
   },
   "type": "module",
   "scripts": {
-    "test": "bun test src",
+    "test": "bun test --parallel src",
     "typecheck": "tsc --noEmit",
     "lint:boundaries": "depcruise src",
-    "check": "bun run typecheck && bun run lint:boundaries && bun test",
+    "check": "bun run typecheck && bun run lint:boundaries && bun test --parallel",
     "stack:start": "bash scripts/dev-stack.sh start",
     "stack:stop": "bash scripts/dev-stack.sh stop",
     "bot": "bun --no-env-file src/bot/main.ts",

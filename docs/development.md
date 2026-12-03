@@ -49,7 +49,7 @@ Run the type check, boundary lint, and tests before each commit. All three must 
 bun run check
 ```
 
-`bun run check` runs `bun run typecheck` (`tsc --noEmit`), `bun run lint:boundaries` (`depcruise src`), and `bun test`. You can also run `bun run typecheck`, `bun run lint:boundaries`, or `bun test` on its own. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
+`bun run check` runs `bun run typecheck` (`tsc --noEmit`), `bun run lint:boundaries` (`depcruise src`), and `bun test --parallel`, which runs the test files in one worker process per CPU core. You can also run `bun run typecheck`, `bun run lint:boundaries`, or `bun test` on its own; plain `bun test` runs the files one after another in one process, which is slower but easier to debug. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
 
 `package.json` also defines `stack:start` (`bash scripts/dev-stack.sh start`), `stack:stop` (`bash scripts/dev-stack.sh stop`), `bot` (`bun --no-env-file src/bot/main.ts`), and `gamelink` (`bun --no-env-file src/gamelink/main.ts`).
 
@@ -70,8 +70,8 @@ Never add `--no-sandbox` to make a test pass. Gamelink refuses to launch Chromiu
 
 The CI workflow (`.github/workflows/ci.yml`) has three jobs:
 
-- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh` (the shellcheck of the runner, whose version CI does not pin; the scripts also pass shellcheck 0.9.0), `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`) and on `rs-discord-bot.service` with the `rs-boxd` drop-in, `apparmor_parser` on the AppArmor profile, and the tests with `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
-- Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
+- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh` (the shellcheck of the runner, whose version CI does not pin; the scripts also pass shellcheck 0.9.0), `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`) and on `rs-discord-bot.service` with the `rs-boxd` drop-in, `apparmor_parser` on the AppArmor profile, and the tests with `bun test --parallel` and `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
+- Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (one process; parallel workers are not verified on Windows) with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
 - Job `browser-tests` runs on Ubuntu. It installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
 
 A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity.

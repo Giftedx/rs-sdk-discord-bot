@@ -18,7 +18,7 @@ Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space ind
 
 ## Checks
 
-Run `bun run check` before each commit (shorthand for `bun run typecheck && bun run lint:boundaries && bun test`, which runs `tsc --noEmit`, `depcruise src`, and `bun test src`). All three must pass.
+Run `bun run check` before each commit (shorthand for `bun run typecheck && bun run lint:boundaries && bun test --parallel`, which runs `tsc --noEmit`, `depcruise src`, and the tests in `src/` with one worker process per CPU core). All three must pass.
 
 ```bash
 bun run check
@@ -31,7 +31,7 @@ bun run check
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.
 - The server-script tests in `src/deploy/` stub `id`, `runuser` and `chown`, so they pass as root and as a normal user. Root ignores file modes, so a test that removes a permission to provoke a failure can behave differently as root: run it as a normal user, or as root with the DAC capabilities dropped (`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search env RS_SKIP_BROWSER_TESTS=1 bun test <files>`).
 
-CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, an `apparmor_parser` check of the Chrome AppArmor profile, and the tests that do not launch Chromium (`RS_SKIP_BROWSER_TESTS=1`), after it generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales that the game-host, user-name, alert and revision-check tests also run under. `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` on Ubuntu with the Chromium sandbox on; no CI job launches Chromium on Windows. A separate workflow, `.github/workflows/audit.yml`, runs `bun audit --audit-level=high` weekly and on demand.
+CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, an `apparmor_parser` check of the Chrome AppArmor profile, and the tests that do not launch Chromium (`bun test --parallel` with `RS_SKIP_BROWSER_TESTS=1`), after it generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales that the game-host, user-name, alert and revision-check tests also run under. `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` on Ubuntu with the Chromium sandbox on; no CI job launches Chromium on Windows. A separate workflow, `.github/workflows/audit.yml`, runs `bun audit --audit-level=high` weekly and on demand.
 
 ## Rules
 
