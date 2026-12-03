@@ -231,7 +231,10 @@ export const CARD_PAGE_SCRIPT = `
     },
     instruction_receipt: function(c, d, icons, frame){
       var meta = [];
-      if (d.durationMs !== undefined) { var m = Math.round(d.durationMs / 60000); meta.push(m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.max(1, m) + ' min'); }
+      if (d.durationMs !== undefined) {
+        if (d.durationMs < 60000) meta.push(Math.max(1, Math.round(d.durationMs / 1000)) + 's');
+        else { var m = Math.round(d.durationMs / 60000); meta.push(m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.max(1, m) + ' min'); }
+      }
       meta.push(fmt(d.turns) + (d.turns === 1 ? ' turn' : ' turns'));
       meta.push('$' + Number(d.costUsd).toFixed(2));
       head(c, d.ended === 'failed' ? 'Request failed' : d.ended === 'stopped' ? 'Request stopped' : 'Request complete', meta.join(DOT));
@@ -365,13 +368,40 @@ export const CARD_PAGE_SCRIPT = `
     head(c, 'Inventory', d.items.length + ' / 28');
     var cells = [];
     d.items.forEach(function(it){ cells[it.slot] = it; });
-    var p = well();
+    var cols = el('div','cols');
+    var grid = css(well(), 'flex:none');
     var g = el('div','items tight');
     g.style.gridTemplateColumns = 'repeat(4,44px)';
-    g.style.justifyContent = 'center';
     for (var i = 0; i < 28; i++) g.appendChild(cells[i] ? slot(cells[i], icons) : el('div','slot empty'));
-    p.appendChild(g);
-    c.appendChild(p);
+    grid.appendChild(g);
+    cols.appendChild(grid);
+    var list = well(null);
+    var rs = el('div','rows');
+    var grouped = Object.create(null);
+    var order = [];
+    for (var s = 0; s < 28; s++) {
+      var it = cells[s];
+      if (!it) continue;
+      var key = (it.id === undefined ? '' : String(it.id)) + '|' + it.name;
+      if (!grouped[key]) {
+        grouped[key] = { id: it.id, name: it.name, count: 0 };
+        order.push(key);
+      }
+      grouped[key].count += it.count;
+    }
+    order.forEach(function(k){
+      var entry = grouped[k];
+      var r = el('div','r');
+      var src = iconSrc(icons, entry.id);
+      r.appendChild(src ? img(src, entry.name) : el('span','ph'));
+      r.appendChild(el('span','nm',entry.name));
+      if (entry.count > 1) r.appendChild(css(el('span','d',fmt(entry.count)), 'color:#ffff00'));
+      rs.appendChild(r);
+    });
+    if (!order.length) rs.appendChild(el('div','more','The inventory is empty.'));
+    list.appendChild(rs);
+    cols.appendChild(list);
+    c.appendChild(cols);
   };
 
   R.bank = function(c, d, icons){

@@ -8,7 +8,7 @@ import { WAKE_KINDS, type EventKind, type WakeKind } from '../shared/runtime';
 export { compactState, type CompactState };
 export { WAKE_KINDS, type EventKind, type WakeKind };
 /** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
-export const REVIEW_TEXT = 'Daily review. Read your notes and your diary. Tidy the notes: merge repeats, remove what is wrong or old, keep places, working scripts and goals. Do not run jobs or any game action. Add one diary line, then finish.';
+export const REVIEW_TEXT = 'Daily review. Read your notes, your diary, and list_scripts (check script health, failures, and duplicates). Tidy the notes: merge repeats, remove what is wrong or old, and keep places, reliable scripts, and goals. Do not edit scripts, run jobs, or take any game action. Add one diary line, then finish.';
 
 export const INVENTORY_SLOTS = 28;
 
@@ -20,30 +20,35 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
   return n;
 }
 
-function nonPosKey(s: CompactState): string {
+function nonPosKey(s: CompactState, activityKey?: string): string {
   let xp = 0;
   for (const k of Object.values(s.skills)) xp += k.xp;
   const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
-  return `${xp}|${s.plane ?? s.level ?? 0}|${inv}`;
+  const eq = s.equipment ? Object.keys(s.equipment).sort().map(k => `${k}:${s.equipment![k]}`).join(',') : '';
+  return `${xp}|${s.plane ?? s.level ?? 0}|${s.bankOpen ? 1 : 0}|${inv}|${eq}|${activityKey ?? ''}`;
 }
 
-const MAX_POS_RING = 16;
 const PACING_BOX_TILES = 4;
 
-function posBoxSpan(ring: readonly { x: number; z: number }[]): number {
-  if (ring.length <= 1) return 0;
-  let minX = ring[0]!.x;
-  let maxX = minX;
-  let minZ = ring[0]!.z;
-  let maxZ = minZ;
-  for (let i = 1; i < ring.length; i++) {
-    const p = ring[i]!;
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.z < minZ) minZ = p.z;
-    if (p.z > maxZ) maxZ = p.z;
-  }
-  return Math.max(maxX - minX, maxZ - minZ);
+interface PosBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function expandBounds(b: PosBounds | null, x: number, z: number): PosBounds {
+  if (!b) return { minX: x, maxX: x, minZ: z, maxZ: z };
+  return {
+    minX: Math.min(b.minX, x),
+    maxX: Math.max(b.maxX, x),
+    minZ: Math.min(b.minZ, z),
+    maxZ: Math.max(b.maxZ, z),
+  };
+}
+
+function boundsSpan(b: PosBounds): number {
+  return Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
 }
 
 export interface WakeOptions {
@@ -114,6 +119,10 @@ export interface WakeInput {
   lastReviewAt?: number | null;
   /** True when the running instruction is on a cap-ending / wrap-up turn and cannot react to an abort. */
   wrappingUp?: boolean;
+  /** Whether usable food is in inventory (`false` means out of food; `undefined` when unknown). */
+  hasFood?: boolean;
+  /** Optional activity signature (bank/shop/GE/dialog/equipment/combat) to avoid false watchdog kills. */
+  activityKey?: string;
 }
 
 export type TriggerKind = Extract<EventKind, 'death'> | 'low_hp' | 'inventory_full';
@@ -138,7 +147,7 @@ interface GuildState {
   jobWasRunning: boolean;
   lastJobId: number | null;
   nonPosProgress: string | null;
-  posRing: { x: number; z: number }[];
+  posBounds: PosBounds | null;
   progressAt: number;
   /** Times of timer, full-inventory and review wakes in the last hour. */
   wakes: number[];
@@ -169,7 +178,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         jobWasRunning: false,
         lastJobId: null,
         nonPosProgress: null,
-        posRing: [],
+        posBounds: null,
         progressAt: now,
         wakes: [],
         safetyWakes: [],
@@ -252,22 +261,21 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
       if (state && (state.slots ?? 0) < INVENTORY_SLOTS) g.fullArmed = true;
       const actions: WakeAction[] = [];
 
-      // Watchdog: a job that makes no XP/inventory/plane progress and stays inside a <=4-tile pacing box for watchdogMs is stopped.
+      // Watchdog: a job that makes no XP/inventory/floor/activity progress and stays inside a <=4-tile pacing box for watchdogMs is stopped.
       if (input.jobRunning) {
-        const npKey = state ? nonPosKey(state) : null;
+        const npKey = state ? nonPosKey(state, input.activityKey) : null;
         const jobChanged = !g.jobWasRunning
           || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
         if (jobChanged || (state && npKey !== null && npKey !== g.nonPosProgress)) {
           g.nonPosProgress = npKey;
-          g.posRing = state ? [{ x: state.x, z: state.z }] : [];
+          g.posBounds = state ? expandBounds(null, state.x, state.z) : null;
           g.progressAt = now;
         } else {
           let movedOut = false;
           if (state && npKey !== null) {
-            g.posRing.push({ x: state.x, z: state.z });
-            if (g.posRing.length > MAX_POS_RING) g.posRing.shift();
-            if (posBoxSpan(g.posRing) > PACING_BOX_TILES) {
-              g.posRing = [{ x: state.x, z: state.z }];
+            g.posBounds = expandBounds(g.posBounds, state.x, state.z);
+            if (boundsSpan(g.posBounds) > PACING_BOX_TILES) {
+              g.posBounds = expandBounds(null, state.x, state.z);
               g.progressAt = now;
               movedOut = true;
             }
@@ -276,6 +284,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
             const mins = Math.round(o.watchdogMs / 60_000);
             actions.push({ type: 'abort_job', reason: `No XP, inventory or floor change, and no move out of a ${PACING_BOX_TILES}-tile area, for ${mins} minutes` });
             actions.push({ type: 'event', event: 'watchdog', text: `The watchdog stopped a job: no progress for ${mins} minutes.` });
+            g.posBounds = state ? expandBounds(null, state.x, state.z) : null;
             g.progressAt = now;
           }
         }
@@ -296,10 +305,15 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
       let started = false;
       for (const t of fired) {
         if (input.instructionRunning) {
-          // The AI is awake. Stop the job so the loop reads the new state now.
-          // Low HP out of combat stops nothing: the job may be the walk away from danger.
+          // Abort on death immediately; on low_hp abort ONLY on critical HP (< 15%) or fighting with no food,
+          // so scripts with food can let protections eat instead of being killed mid-combat.
           const fighting = !!state?.inCombat || (g.lastCombatAt !== null && now - g.lastCombatAt < 10_000);
-          const willAbort = input.jobRunning && (t.kind === 'death' || fighting);
+          const hpFraction = state && state.maxHp > 0 ? state.hp / state.maxHp : 0;
+          const criticalHp = hpFraction < 0.15;
+          const willAbort = input.jobRunning && (
+            t.kind === 'death'
+            || (t.kind === 'low_hp' && (criticalHp || (fighting && input.hasFood === false)))
+          );
           if (t.kind === 'death' && (!input.jobRunning || input.wrappingUp)) {
             g.pendingDeathWake = { text: t.text, at: now };
           }

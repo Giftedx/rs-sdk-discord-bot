@@ -207,8 +207,11 @@ describe('death details', () => {
     expect(guessKiller({ player: null, nearbyNpcs: [], combatEvents: [] } as unknown as BotWorldState)).toBeUndefined();
   });
 
-  test('death eventText without details', () => {
-    expect(eventText({ kind: 'death' })).toBe('The account died.');
+  test('death eventText without details and with killer/lost', () => {
+    expect(eventText({ kind: 'death' })).toBe("💀 Oh dear, I'm dead!");
+    expect(eventText({ kind: 'death', killer: 'Goblin', lost: [{ name: 'Coins', count: 5 }] })).toBe(
+      "💀 Oh dear, I'm dead! Looks like Goblin got me. Lost: 5 x Coins.",
+    );
   });
 
   test('ignores mismatched skill map lengths for total_level and handles nullish state fields', () => {
@@ -320,5 +323,28 @@ describe('createDeathEnricher', () => {
     expect(pendingEnrich([{ kind: 'death' }], { ...alive, hp: 0 }, 'Goblin')).toEqual([]);
     expect(pendingEnrich.flushAndReset()).toEqual([{ kind: 'death', killer: 'Goblin' }]);
     expect(pendingEnrich.flushAndReset()).toEqual([]);
+  });
+
+  test('suppresses duplicate death emissions for the same deathTick across ticks and flushAndReset', () => {
+    let t = 0;
+    const enrich = createDeathEnricher({ holdMs: 1_000, now: () => t });
+    enrich([], snap({ hp: 10, deathTick: null }), 'Goblin');
+    // Death arrives at hp: 0 with deathTick: 500 -> held pending.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 0, deathTick: 500 }), undefined)).toEqual([]);
+    // Second death event for the same deathTick while still at hp: 0 does not reset or duplicate.
+    t = 500;
+    expect(enrich([{ kind: 'death' }], snap({ hp: 0, deathTick: 500 }), undefined)).toEqual([]);
+    // Respawn emits it once and records deathTick 500.
+    expect(enrich([], snap({ hp: 10, deathTick: 500, inventory: {} }), undefined)).toEqual([
+      { kind: 'death', killer: 'Goblin', lost: [{ name: 'Logs', count: 2 }] },
+    ]);
+    // Duplicate death event with same deathTick 500 (even after flushAndReset) is suppressed.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 10, deathTick: 500 }), undefined)).toEqual([]);
+    expect(enrich.flushAndReset()).toEqual([]);
+    expect(enrich([{ kind: 'death' }], snap({ hp: 10, deathTick: 500 }), undefined)).toEqual([]);
+    // A new deathTick (e.g. 600) is NOT suppressed.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 10, deathTick: 600 }), 'Rat')).toEqual([
+      { kind: 'death', killer: 'Rat' },
+    ]);
   });
 });

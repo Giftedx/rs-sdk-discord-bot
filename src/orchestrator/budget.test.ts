@@ -43,6 +43,7 @@ describe('budget', () => {
     const day = budgetStatus({ monthlyCapUsd: 30, periodSpentUsd: 15, todaySpentUsd: 1, at });
     expect(day).toMatchObject({ canWake: false, blocked: 'day_allowance' });
     expect(day.dailyAllowanceUsd).toBeCloseTo(1);
+    expect(day.reason).toContain('Your own requests still work!');
     const month = budgetStatus({ monthlyCapUsd: 30, periodSpentUsd: 30, todaySpentUsd: 0, at });
     expect(month).toMatchObject({ canWake: false, blocked: 'month_cap', guild: null, globalCapUsd: 30, globalSpentUsd: 30 });
     expect(month.reason).toContain('monthly');

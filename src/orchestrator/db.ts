@@ -265,6 +265,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     close(): void { db.close(); },
     /** Periodic SQLite maintenance after hourly pruning. */
     maintenance(): void {
+      db.query("DELETE FROM events WHERE type = 'item_gain' AND time < ?").run(now() - 86_400_000);
       const mode = (db.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number } | null)?.auto_vacuum;
       if (mode === 2) db.exec('PRAGMA incremental_vacuum(512);');
       db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
@@ -392,6 +393,26 @@ export function openDb(path: string, now: () => number = Date.now) {
         totalXp: r.total_xp as number,
         lastRunAt: (r.last_run_at as number | null) ?? null,
       }));
+    },
+    resetScriptStats(guild: string, name: string): boolean {
+      return db.query(
+        'UPDATE script_stats SET runs = 0, successes = 0, total_ms = 0, total_xp = 0, last_run_at = NULL WHERE guild = ? AND name = ?',
+      ).run(guild, name).changes > 0;
+    },
+    deleteScriptStats(guild: string, name: string): boolean {
+      return db.query('DELETE FROM script_stats WHERE guild = ? AND name = ?').run(guild, name).changes > 0;
+    },
+    topAdventurersSince(guild: string, sinceMs: number, limit = 5): { name: string; count: number }[] {
+      const cap = Number.isFinite(limit) ? Math.max(0, Math.min(100, Math.floor(limit))) : 5;
+      if (cap === 0) return [];
+      return (db.query(`
+        SELECT user AS name, COUNT(*) AS count, MAX(id) AS latest_id
+        FROM instructions
+        WHERE guild = ? AND wake = 'instruction' AND created_at >= ?
+        GROUP BY COALESCE(user_id, user)
+        ORDER BY count DESC, name ASC
+        LIMIT ?
+      `).all(guild, sinceMs, cap) as { name: string; count: number }[]).map(r => ({ name: r.name, count: r.count }));
     },
     /** Returns false when the row is not waiting, so two callers cannot start one instruction. */
     startInstruction(id: number): boolean {

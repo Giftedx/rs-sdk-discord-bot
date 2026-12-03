@@ -5,8 +5,9 @@ import { capCodePoints, DISCORD_MAX, sanitizeDiscordText, type SecretSource } fr
 import type { Handle, Logger, Timers } from './types';
 
 export const CARD_MARKER = '[status card]';
+const LEGACY_HEADER = `**Status** ${CARD_MARKER}`;
 /** The constant start of every card. */
-const CARD_HEADER = `**Status** ${CARD_MARKER}`;
+const CARD_HEADER = '🧭 **Adventurer Status**';
 export const STATUS_ID = 'status';
 /** How many of the newest channel messages the card reads, in one page, when no pinned card is found. */
 export const RECENT_CARD_LOOKUP = 50;
@@ -55,7 +56,15 @@ export interface CardView {
   updatedAt?: number;
   /** Optional extra buttons (thread links / inspection buttons), up to 10 total (2 ActionRows) including Status. */
   buttons?: CardButton[];
+  /** Whether the bot reads all channel messages (true/undefined) or requires an @mention (false). */
+  readAll?: boolean;
+  /** Optional current in-game place/area label. */
+  place?: string;
+  /** Optional structured queue items for richer preview rendering. */
+  queueItems?: { text: string; user?: string; votes?: number }[];
 }
+
+export type StatusCardInput = CardView;
 
 export interface CardMessage {
   content: string;
@@ -124,6 +133,58 @@ export function currentSkill(samples: SkillSample[], windowMs = XP_RATE_WINDOW_M
 const tsRel = (ms: number | undefined): string | null =>
   typeof ms === 'number' && Number.isFinite(ms) ? `<t:${Math.floor(ms / 1000)}:R>` : null;
 
+const SCRIPT_VERB_ING: Record<string, string> = {
+  attack: 'attacking', bake: 'baking', bank: 'banking', brew: 'brewing', burn: 'burning',
+  bury: 'burying', buy: 'buying', cast: 'casting', chop: 'chopping', collect: 'collecting',
+  cook: 'cooking', craft: 'crafting', cut: 'cutting', deposit: 'depositing', drink: 'drinking',
+  drop: 'dropping', eat: 'eating', equip: 'equipping', farm: 'farming', fight: 'fighting',
+  fish: 'fishing', fletch: 'fletching', gather: 'gathering', grind: 'grinding', heal: 'healing',
+  hunt: 'hunting', kill: 'killing', loot: 'looting', make: 'making', mine: 'mining',
+  open: 'opening', pick: 'picking', pray: 'praying', restock: 'restocking', run: 'running',
+  sell: 'selling', smelt: 'smelting', smith: 'smithing', spin: 'spinning', steal: 'stealing',
+  talk: 'talking', tan: 'tanning', thieve: 'thieving', trade: 'trading', train: 'training',
+  walk: 'walking', withdraw: 'withdrawing',
+};
+
+const SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i;
+
+/** Turns kebab/snake script slugs like `chop-and-bank` into `Chopping & banking`. */
+export function humanizeScriptName(name: string): string {
+  const words = name.trim().split(/[-_]+/).filter(Boolean);
+  if (words.length === 0) return name;
+  const out = words.map((w, i) => {
+    const low = w.toLowerCase();
+    if (low === 'and') return '&';
+    if (i === 0 || words[i - 1]?.toLowerCase() === 'and') {
+      const ing = SCRIPT_VERB_ING[low];
+      if (ing) return ing;
+    }
+    return w;
+  });
+  const joined = out.join(' ');
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
+function formatStepAndScript(step: string, script: string | null | undefined): string {
+  const cleanStep = step.trim() || 'working';
+  if (script) {
+    const slug = SLUG_RE.test(script);
+    const niceScript = slug ? humanizeScriptName(script) : script;
+    const stepLow = cleanStep.toLowerCase();
+    const scriptLow = script.toLowerCase();
+    if (/^running (?:saved )?script\b/i.test(cleanStep) && stepLow.includes(scriptLow)) {
+      return niceScript;
+    }
+    if (stepLow.includes(scriptLow) || (slug && stepLow.includes(niceScript.toLowerCase()))) {
+      return cleanStep;
+    }
+    return slug ? `${cleanStep} (${niceScript})` : `${cleanStep} (script \`${script}\`)`;
+  }
+  const m = /^running (?:saved )?script\s+([a-z0-9]+(?:[-_][a-z0-9]+)+)\.?$/i.exec(cleanStep);
+  if (m) return humanizeScriptName(m[1]!);
+  return cleanStep;
+}
+
 export function renderCard(
   v: CardView,
   secrets: SecretSource,
@@ -140,7 +201,7 @@ export function renderCard(
   };
   const updatedRel = tsRel(v.updatedAt);
   // The header is constant text plus a timestamp. It skips the final redaction pass below: an account
-  // name or secret such as "card" or "stat" would erase CARD_MARKER, and each restart would pin a new card.
+  // name or secret such as "status" or "adventurer" would alter the header, and each restart would pin a new card.
   const header = `${CARD_HEADER}${updatedRel ? ` · ${updatedRel}` : ''}`;
   const lines: string[] = [];
   // The mode follows the work: the bot keeps a goal text also while it waits.
@@ -149,12 +210,15 @@ export function renderCard(
     const goal = cap(v.goal);
     const script = cap(v.script, 60);
     const startedRel = tsRel(v.startedAt);
-    lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${step}${script ? ` (script \`${script}\`)` : ''}${startedRel ? ` · started ${startedRel}` : ''}`);
+    const activity = formatStepAndScript(step, script);
+    lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${activity}${startedRel ? ` · started ${startedRel}` : ''}`);
   } else {
-    lines.push('💤 Idle. Talk to me in this channel in plain words, for example "chop some trees" or "what are you doing?".');
+    lines.push('💤 Idle. Ready for your next request.');
   }
   const stats = [`❤️ HP ${hp}`];
   if (v.inventory) stats.push(`🎒 ${v.inventory.used}/${v.inventory.max}`);
+  const place = cap(v.place, 60);
+  if (place) stats.push(`📍 ${place}`);
   const skill = v.xpSamples ? currentSkill(v.xpSamples) : null;
   if (skill) stats.push(`⭐ ${skill.name} ${skill.level} (+${skill.xpPerHour.toLocaleString('en-US')} xp/h)`);
   lines.push(stats.join(' · '));
@@ -163,9 +227,26 @@ export function renderCard(
     lines.push(`🕑 Last${eventRel ? ` (${eventRel})` : ''}: ${cap(v.lastEvent, 200)}`);
   }
   lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`} · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month`);
-  const preview = (v.queuePreview ?? []).slice(0, 3).map((q) => cap(q, 50)).filter((q): q is string => Boolean(q));
+  const structuredPreview = (v.queueItems ?? [])
+    .slice(0, 3)
+    .map((q) => {
+      const text = cap(q.text, 45);
+      if (!text) return '';
+      const user = cap(q.user, 20);
+      const votes = typeof q.votes === 'number' && q.votes > 0 ? ` (👍 ${q.votes})` : '';
+      return `${text}${user ? ` (${user})` : ''}${votes}`;
+    })
+    .filter(Boolean);
+  const preview = structuredPreview.length > 0
+    ? structuredPreview
+    : (v.queuePreview ?? []).slice(0, 3).map((q) => cap(q, 50)).filter((q): q is string => Boolean(q));
   if (preview.length > 0) lines.push(`↳ Next: ${preview.join(' · ')}`);
   if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
+  const talkHint = v.readAll === false
+    ? '@mention me in this channel in plain words (e.g. "chop some trees" or "what are you doing?").'
+    : 'Talk to me in this channel in plain words (e.g. "chop some trees" or "what are you doing?").';
+  const voteHint = v.queueLength >= 2 ? ' · React 👍 on a request to vote it next!' : '';
+  lines.push(`-# 💬 ${talkHint}${voteHint}`);
 
   const buttons: CardButton[] = [{ id: STATUS_ID, label: 'Status' }];
   const seenIds = new Set<string>();
@@ -434,11 +515,11 @@ export class StatusCard {
 }
 
 /**
- * Only a message that starts with the card header and carries the Status button is the card: other
- * messages of the bot (an answer, a "Working on" message) can quote the marker or the header.
+ * Only a message that starts with the card header (current or legacy) and carries the Status button
+ * is the card: other messages of the bot (an answer, a "Working on" message) can quote the header.
  */
-function isCard(m: RecentMessage): boolean {
-  return m.content.startsWith(CARD_HEADER) && m.buttonIds.includes(STATUS_ID);
+export function isCard(m: RecentMessage): boolean {
+  return (m.content.startsWith(CARD_HEADER) || m.content.startsWith(LEGACY_HEADER)) && m.buttonIds.includes(STATUS_ID);
 }
 
 // Discord's "Unknown Message" (code 10008): the card was deleted.

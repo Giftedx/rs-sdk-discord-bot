@@ -459,7 +459,7 @@ describe('orchestrator db: since queries', () => {
     expect(d.pruneOldInstructions(2_000)).toBe(1);
     expect(d.countQueueVotes(instr)).toBe(0);
 
-    // Script stats upsert and ordering.
+    // Script stats upsert, ordering, reset, and delete.
     d.recordScriptRun('g1', 'mine-and-bank', { ok: true, durationMs: 12_000, xpGained: 500, at: 2_000 });
     d.recordScriptRun('g1', 'mine-and-bank', { ok: false, durationMs: 3_000, xpGained: 0, at: 3_000 });
     d.recordScriptRun('g1', 'chop-and-bank', { ok: true, durationMs: 5_000, xpGained: 200, at: 4_000 });
@@ -467,8 +467,57 @@ describe('orchestrator db: since queries', () => {
       { guild: 'g1', name: 'mine-and-bank', runs: 2, successes: 1, totalMs: 15_000, totalXp: 500, lastRunAt: 3_000 },
       { guild: 'g1', name: 'chop-and-bank', runs: 1, successes: 1, totalMs: 5_000, totalXp: 200, lastRunAt: 4_000 },
     ]);
+    expect(d.resetScriptStats('g1', 'mine-and-bank')).toBe(true);
+    expect(d.resetScriptStats('g1', 'missing')).toBe(false);
+    expect(d.listScriptStats('g1')).toEqual([
+      { guild: 'g1', name: 'chop-and-bank', runs: 1, successes: 1, totalMs: 5_000, totalXp: 200, lastRunAt: 4_000 },
+      { guild: 'g1', name: 'mine-and-bank', runs: 0, successes: 0, totalMs: 0, totalXp: 0, lastRunAt: null },
+    ]);
+    expect(d.deleteScriptStats('g1', 'mine-and-bank')).toBe(true);
+    expect(d.deleteScriptStats('g1', 'mine-and-bank')).toBe(false);
+    expect(d.listScriptStats('g1').map(s => s.name)).toEqual(['chop-and-bank']);
 
     expect(() => d.maintenance()).not.toThrow();
+    d.close();
+  });
+
+  test('topAdventurersSince ranks instruction requesters and maintenance prunes >24h item_gain only', () => {
+    const H = 3_600_000;
+    let t = 100 * H;
+    const d = openDb(tmpFile(), () => t);
+
+    // Seed instructions across guilds, wakes, and users (including renamed userId).
+    t = 100 * H;
+    d.enqueueInstruction('g1', 'AliceOld', 'old req', 'instruction', { userId: 'u1' });
+    t = 110 * H;
+    d.enqueueInstruction('g1', 'Bob', 'req 1', 'instruction', { userId: 'u2' });
+    d.enqueueInstruction('g1', 'Alice', 'req 2', 'instruction', { userId: 'u1' });
+    d.enqueueInstruction('g1', 'Alice', 'req 3', 'instruction', { userId: 'u1' });
+    d.enqueueInstruction('g1', 'Cara', 'req 4', 'instruction', { userId: 'u3' });
+    d.enqueueInstruction('g1', 'Bob', 'req 5', 'instruction', { userId: 'u2' });
+    d.enqueueInstruction('g1', 'timer', 'ignored timer', 'timer');
+    d.enqueueInstruction('g1', 'review', 'ignored review', 'review');
+    d.enqueueInstruction('g2', 'OtherGuild', 'req other', 'instruction', { userId: 'u9' });
+
+    expect(d.topAdventurersSince('g1', 105 * H, 2)).toEqual([
+      { name: 'Alice', count: 2 },
+      { name: 'Bob', count: 2 },
+    ]);
+    expect(d.topAdventurersSince('g1', 100 * H, 5)).toEqual([
+      { name: 'Alice', count: 3 },
+      { name: 'Bob', count: 2 },
+      { name: 'Cara', count: 1 },
+    ]);
+
+    // Events: item_gain >24h should be pruned by maintenance(), while <24h item_gain and >24h non-item_gain stay.
+    t = 100 * H;
+    d.addEvent('g1', 'item_gain', 'old loot');
+    d.addEvent('g1', 'level_up', 'old level');
+    t = 120 * H;
+    d.addEvent('g1', 'item_gain', 'recent loot');
+    t = 130 * H; // old events are 30h old (>24h), recent loot is 10h old (<24h).
+    d.maintenance();
+    expect(d.recentEvents(10, 'g1').map(e => e.text)).toEqual(['recent loot', 'old level']);
     d.close();
   });
 

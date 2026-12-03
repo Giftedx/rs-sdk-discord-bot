@@ -3,7 +3,7 @@ import type { GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
 import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { logLine, type LogThread, type LogThreadHost } from './adventure-log';
-import { isMilestone, MILESTONE_LEVELS } from './posts';
+import { isMajorTotalLevel, isMilestone, MILESTONE_LEVELS } from './posts';
 import type { Logger, Timers } from './types';
 
 export const GALLERY_THREAD_NAME = 'gallery';
@@ -33,9 +33,11 @@ export interface GalleryOptions {
   onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
 
-/** True for the events that get a picture: a level milestone or a death. */
+/** True for the events that get a picture: a level milestone, major total level, or a death. */
 export function isGalleryEvent(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): boolean {
-  return e.kind === 'death' || (e.kind === 'level_up' && isMilestone(e, levels));
+  return e.kind === 'death'
+    || (e.kind === 'level_up' && isMilestone(e, levels))
+    || (e.kind === 'total_level' && isMajorTotalLevel(e.total));
 }
 
 export class Gallery {

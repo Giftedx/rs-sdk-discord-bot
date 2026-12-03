@@ -81,7 +81,7 @@ export function budgetStatus(input: {
     reason = `This guild used its monthly share ($${cap.toFixed(2)}).`;
   } else if (input.todaySpentUsd >= allowance) {
     blocked = 'day_allowance';
-    reason = `Today used its allowance ($${allowance.toFixed(2)}). Wakes start again tomorrow (UTC).`;
+    reason = `Today used its allowance ($${allowance.toFixed(2)}). Wakes start again tomorrow (UTC). Your own requests still work!`;
   }
   const routineOnly = input.periodSpentUsd >= ROUTINE_ONLY_FRACTION * cap
     || global.spentUsd >= ROUTINE_ONLY_FRACTION * global.capUsd;

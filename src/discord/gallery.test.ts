@@ -45,9 +45,14 @@ function setup(o: { frame?: Uint8Array | null; portrait?: Uint8Array; name?: str
 const LV = { kind: 'level_up', skill: 'Mining', from: 9, level: 10 } as const;
 
 describe('Gallery', () => {
-  test('only level milestones and deaths', () => {
+  test('only level milestones, major total levels, and deaths', () => {
     expect(isGalleryEvent(LV)).toBe(true);
     expect(isGalleryEvent({ kind: 'death' })).toBe(true);
+    expect(isGalleryEvent({ kind: 'total_level', total: 50 })).toBe(true);
+    expect(isGalleryEvent({ kind: 'total_level', total: 250 })).toBe(true);
+    expect(isGalleryEvent({ kind: 'total_level', total: 400 })).toBe(true);
+    expect(isGalleryEvent({ kind: 'total_level', total: 25 })).toBe(false);
+    expect(isGalleryEvent({ kind: 'total_level', total: 350 })).toBe(false);
     expect(isGalleryEvent({ kind: 'level_up', skill: 'Mining', from: 10, level: 11 })).toBe(false);
     expect(isGalleryEvent({ kind: 'item_gain', items: [] })).toBe(false);
     expect(isGalleryEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(false);
@@ -66,9 +71,13 @@ describe('Gallery', () => {
   test('posts the frame in the default thread, silent, in the first person', async () => {
     const { host, g } = setup();
     expect(await g.onEvent(LV)).toBe(true);
+    expect(await g.onEvent({ kind: 'total_level', total: 300 })).toBe(true);
     expect(await g.onEvent({ kind: 'item_gain', items: [] })).toBe(false);
     expect(host.created).toEqual([GALLERY_THREAD_NAME]);
-    expect(host.sent).toEqual([{ content: 'I reached Mining 10.', opts: { png: PNG, silent: true } }]);
+    expect(host.sent).toEqual([
+      { content: '⬆️ I reached Mining 10.', opts: { png: PNG, silent: true } },
+      { content: '🏆 I reached total level 300.', opts: { png: PNG, silent: true } },
+    ]);
   });
 
   test('a configured name; the portrait when there is no frame; nothing without either', async () => {

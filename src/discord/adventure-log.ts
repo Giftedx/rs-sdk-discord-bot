@@ -72,6 +72,45 @@ function list(items: { name: string; count: number }[]): string {
   return items.map((i) => `${i.count} x ${i.name}`).join(', ');
 }
 
+const STOP_REASON_META: Record<string, { emoji: string; verb: string; label: string }> = {
+  finished: { emoji: '✅', verb: 'finished', label: 'done' },
+  no_tools: { emoji: '✅', verb: 'finished', label: 'done' },
+  done: { emoji: '✅', verb: 'finished', label: 'done' },
+  turn_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit turn limit' },
+  spend_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit budget limit' },
+  time_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit time limit' },
+  month_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit monthly budget limit' },
+  aborted: { emoji: '📝', verb: 'wrapped up', label: 'stopped' },
+  refusal: { emoji: '📝', verb: 'wrapped up', label: 'declined' },
+  error: { emoji: '📝', verb: 'wrapped up', label: 'failed' },
+};
+
+function formatOutcome(outcome: string): { emoji: string; verb: string; text: string } {
+  const colon = outcome.indexOf(':');
+  const rawReason = (colon >= 0 ? outcome.slice(0, colon) : outcome).trim().toLowerCase();
+  const detail = colon >= 0 ? outcome.slice(colon + 1).trim() : '';
+  const meta = STOP_REASON_META[rawReason];
+  if (meta) {
+    return {
+      emoji: meta.emoji,
+      verb: meta.verb,
+      text: detail ? `${meta.label}: ${detail}` : meta.label,
+    };
+  }
+  const cleanReason = rawReason.replace(/_/g, ' ');
+  return {
+    emoji: '✅',
+    verb: 'finished',
+    text: detail ? `${cleanReason}: ${detail}` : (cleanReason || 'done'),
+  };
+}
+
+/** Prefixes a free-form adventure note with 📝 if it does not already carry one. */
+export function noteLine(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.startsWith('📝') ? trimmed : `📝 ${trimmed}`;
+}
+
 /**
  * The adventure log line of an event, in the first person.
  * requester is the display name of the member whose request ended; it is cut to 40 code points.
@@ -79,20 +118,21 @@ function list(items: { name: string; count: number }[]): string {
 export function logLine(e: GameEvent, requester?: string): string {
   switch (e.kind) {
     case 'level_up':
-      return `I reached ${e.skill} ${e.level}.`;
+      return `⬆️ I reached ${e.skill} ${e.level}.`;
     case 'total_level':
-      return `I reached total level ${e.total}.`;
+      return `🏆 I reached total level ${e.total}.`;
     case 'death': {
-      const killer = e.killer ? ` Probably killed by ${e.killer} (a guess).` : '';
+      const killer = e.killer ? ` Looks like ${e.killer} got me.` : '';
       const lost = e.lost && e.lost.length > 0 ? ` I lost ${list(e.lost)}.` : '';
-      return `I died.${killer}${lost}`;
+      return `💀 Oh dear, I'm dead!${killer}${lost}`;
     }
     case 'item_gain':
-      return `I got ${list(e.items)}.`;
+      return `🎒 I got ${list(e.items)}.`;
     case 'instruction_done': {
       const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
       const who = whoRaw ? sliceCodePoints(whoRaw, NAME_MAX) : undefined;
-      return `I finished a request${who ? ` for ${who}` : ''} (${e.outcome}): ${e.instruction}`;
+      const out = formatOutcome(e.outcome);
+      return `${out.emoji} I ${out.verb} a request${who ? ` for ${who}` : ''} (${out.text}): ${e.instruction}`;
     }
   }
 }
@@ -142,13 +182,13 @@ export class AdventureLog {
     // One line holds at most ITEM_LINE_MAX characters; more items go to the next line.
     let line: string[] = [];
     for (const p of parts) {
-      if (line.length > 0 && `I got ${[...line, p].join(', ')}.`.length > ITEM_LINE_MAX) {
-        this.add(`I got ${line.join(', ')}.`);
+      if (line.length > 0 && `🎒 I got ${[...line, p].join(', ')}.`.length > ITEM_LINE_MAX) {
+        this.add(`🎒 I got ${line.join(', ')}.`);
         line = [];
       }
       line.push(p);
     }
-    if (line.length > 0) this.add(`I got ${line.join(', ')}.`);
+    if (line.length > 0) this.add(`🎒 I got ${line.join(', ')}.`);
   }
 
   /** For shutdown: sends the waiting items and every queued line, and waits for a send that runs. */

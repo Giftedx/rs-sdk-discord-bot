@@ -339,19 +339,34 @@ describe('AdventureLog append and silent', () => {
 });
 
 describe('logLine', () => {
-  test('first person lines', () => {
-    expect(logLine({ kind: 'level_up', skill: 'Woodcutting', from: 29, level: 30 })).toBe('I reached Woodcutting 30.');
-    expect(logLine({ kind: 'total_level', total: 250 })).toBe('I reached total level 250.');
-    expect(logLine({ kind: 'item_gain', items: [{ name: 'Logs', count: 3 }] })).toBe('I got 3 x Logs.');
-    expect(logLine({ kind: 'death', killer: 'Goblin', lost: [{ name: 'Coins', count: 5 }] })).toBe('I died. Probably killed by Goblin (a guess). I lost 5 x Coins.');
-    expect(logLine({ kind: 'death' })).toBe('I died.');
+  test('first person lines with scannable emoji prefixes and humanized outcomes', () => {
+    expect(logLine({ kind: 'level_up', skill: 'Woodcutting', from: 29, level: 30 })).toBe('⬆️ I reached Woodcutting 30.');
+    expect(logLine({ kind: 'total_level', total: 250 })).toBe('🏆 I reached total level 250.');
+    expect(logLine({ kind: 'item_gain', items: [{ name: 'Logs', count: 3 }] })).toBe('🎒 I got 3 x Logs.');
+    expect(logLine({ kind: 'death', killer: 'Goblin', lost: [{ name: 'Coins', count: 5 }] })).toBe(
+      "💀 Oh dear, I'm dead! Looks like Goblin got me. I lost 5 x Coins.",
+    );
+    expect(logLine({ kind: 'death' })).toBe("💀 Oh dear, I'm dead!");
   });
 
-  test('a finished request names the member', () => {
+  test('a finished request names the member and humanizes stopReason strings', () => {
     const e = { kind: 'instruction_done', instruction: 'chop oaks', outcome: 'done' } as const;
-    expect(logLine(e, 'Sam')).toBe('I finished a request for Sam (done): chop oaks');
-    expect(logLine(e)).toBe('I finished a request (done): chop oaks');
+    expect(logLine(e, 'Sam')).toBe('✅ I finished a request for Sam (done): chop oaks');
+    expect(logLine(e)).toBe('✅ I finished a request (done): chop oaks');
     expect(logLine(e, `  ${'n'.repeat(60)}\n`)).toContain(`for ${'n'.repeat(40)} (done)`);
+
+    expect(logLine({ kind: 'instruction_done', instruction: 'chop', outcome: 'finished: Got 28 logs.' }, 'Sam')).toBe(
+      '✅ I finished a request for Sam (done: Got 28 logs.): chop',
+    );
+    expect(logLine({ kind: 'instruction_done', instruction: 'ask', outcome: 'no_tools: Ready.' })).toBe(
+      '✅ I finished a request (done: Ready.): ask',
+    );
+    expect(logLine({ kind: 'instruction_done', instruction: 'quest', outcome: 'turn_cap: Ran out of turns.' }, 'Sam')).toBe(
+      '📝 I wrapped up a request for Sam (hit turn limit: Ran out of turns.): quest',
+    );
+    expect(logLine({ kind: 'instruction_done', instruction: 'grind', outcome: 'time_cap' })).toBe(
+      '📝 I wrapped up a request (hit time limit): grind',
+    );
   });
 });
 
@@ -364,13 +379,13 @@ describe('item gains', () => {
     expect(host.messages).toEqual([]);
     await timers.advance(1_000);
     await timers.advance(0);
-    expect(host.messages).toEqual(['I got 3 x Logs, 1 x Feather.']);
+    expect(host.messages).toEqual(['🎒 I got 3 x Logs, 1 x Feather.']);
   });
   test('drain sends the waiting items at once (shutdown)', async () => {
     const { host, log } = setup();
     log.addItems([{ name: 'Bones', count: 4 }]);
     await log.drain();
-    expect(host.messages).toEqual(['I got 4 x Bones.']);
+    expect(host.messages).toEqual(['🎒 I got 4 x Bones.']);
   });
 });
 
@@ -378,19 +393,19 @@ describe('item gains and batches', () => {
   test('a log batch does not cut the 60 s item window', async () => {
     const { host, timers, log } = setup();
     log.addItems([{ name: 'Logs', count: 1 }]);
-    log.add('I reached Woodcutting 30.');
+    log.add('⬆️ I reached Woodcutting 30.');
     await timers.advance(10_000);
-    expect(host.messages).toEqual(['I reached Woodcutting 30.']);
+    expect(host.messages).toEqual(['⬆️ I reached Woodcutting 30.']);
     log.addItems([{ name: 'Logs', count: 2 }]);
     await timers.advance(50_000);
     await timers.advance(0);
-    expect(host.messages.join('\n')).toContain('I got 3 x Logs.');
+    expect(host.messages.join('\n')).toContain('🎒 I got 3 x Logs.');
   });
   test('many items split into lines of at most 280 characters', async () => {
     const { host, log } = setup();
     log.addItems(Array.from({ length: 40 }, (_, i) => ({ name: `Item number ${i}`, count: i + 1 })));
     await log.drain();
-    const lines = host.messages.join('\n').split('\n').filter(l => l.startsWith('I got'));
+    const lines = host.messages.join('\n').split('\n').filter(l => l.startsWith('🎒 I got'));
     expect(lines.length).toBeGreaterThan(1);
     for (const l of lines) expect(l.length).toBeLessThanOrEqual(280);
     expect(lines.join(' ')).toContain('1 x Item number 0');

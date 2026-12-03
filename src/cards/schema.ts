@@ -211,7 +211,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   status: { width: 720, height: 600 },
   xp_chart: { width: 600, height: 400 },
   equipment: { width: 560, height: 440 },
-  inventory: { width: 236, height: 420 },
+  inventory: { width: 560, height: 900 },
   bank: { width: 560, height: 520 },
   skills: { width: 560, height: 400 },
   ge: { width: 560, height: 600 },

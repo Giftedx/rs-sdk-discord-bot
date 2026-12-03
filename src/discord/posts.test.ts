@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
 import { xpChartData } from '../cards/xp-chart';
-import { MainPosts, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, xpGains } from './posts';
+import { MainPosts, isMajorTotalLevel, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, recapText, xpGains } from './posts';
 
 const T0 = Date.UTC(2026, 0, 1, 10, 0, 0);
 
@@ -35,7 +35,12 @@ describe('MainPosts', () => {
     expect(isMilestone({ kind: 'death' })).toBe(true);
     expect(isMilestone({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(true);
     expect(isMilestone({ kind: 'item_gain', items: [{ name: 'Logs', count: 1 }] })).toBe(false);
-    expect(isMilestone({ kind: 'total_level', total: 50 })).toBe(false);
+    expect(isMilestone({ kind: 'total_level', total: 25 })).toBe(false);
+    expect(isMilestone({ kind: 'total_level', total: 50 })).toBe(true);
+    expect(isMilestone({ kind: 'total_level', total: 300 })).toBe(true);
+    expect(isMilestone({ kind: 'total_level', total: 350 })).toBe(false);
+    expect(isMilestone({ kind: 'total_level', total: 400 })).toBe(true);
+    expect(isMajorTotalLevel(500)).toBe(true);
   });
 
   test('posts milestones with sanitized text', async () => {
@@ -67,7 +72,7 @@ describe('MainPosts', () => {
     await timers.advance(2 * 3_600_000 - 1);
     expect(sent.some((s) => s.startsWith('Last 24 hours'))).toBe(false);
     await timers.advance(1);
-    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 2 items (1 distinct), 5 coins, 1 deaths, 1 instructions, spend $0.42.');
+    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 2 items (1 distinct), 5 coins, 1 death, 1 instruction, spend $0.42.');
     // The next day has no events, so no recap is posted.
     const n = sent.length;
     await timers.advance(24 * 3_600_000);
@@ -170,10 +175,10 @@ describe('MainPosts merge and recap from the events table', () => {
     ])).toEqual([{ kind: 'level_up', skill: 'A', from: 3, level: 6 }, { kind: 'level_up', skill: 'B', from: 1, level: 2 }]);
   });
 
-  test('death post has the lost items and the guessed killer', async () => {
+  test('death post has the lost items and the guessed killer in first-person voice', async () => {
     const { sent, posts } = setup();
     await posts.onEvent({ kind: 'death', killer: 'Giant rat', lost: [{ name: 'Bronze axe', count: 1 }] });
-    expect(sent[0]).toBe('The account died. Probably killed by Giant rat. Lost: 1 x Bronze axe.');
+    expect(sent[0]).toBe("💀 Oh dear, I'm dead! Looks like Giant rat got me. Lost: 1 x Bronze axe.");
   });
 
   test('a death post attaches the portrait after the card; a level-up does not', async () => {
@@ -212,7 +217,7 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await posts.postRecap()).toBe(true);
     expect(since).toEqual([T0 - 86_400_000]);
-    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items (1 distinct), 1 deaths, 1 instructions. XP: Woodcutting +12,000, Attack +300.');
+    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items (1 distinct), 1 death, 1 instruction. XP: Woodcutting +12,000, Attack +300.');
     expect(posts.recap().xpBySkill).toEqual([{ skill: 'Woodcutting', xp: 12_000 }, { skill: 'Attack', xp: 300 }]);
   });
 
@@ -231,7 +236,7 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(logs.some((l) => l.includes('recap skipped'))).toBe(true);
     fail = true;
     expect(await posts.postRecap()).toBe(true);
-    expect(sent[0]).toContain('1 deaths');
+    expect(sent[0]).toContain('1 death');
   });
 
   test('recap is skipped when DB only has wake_skipped/low_hp/watchdog rows, and onEvent ignores calls after stop()', async () => {
@@ -407,6 +412,56 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await posts.postRecap()).toBe(true);
     expect(sent[0]).toContain('Last 24 hours:');
+  });
+
+  test('recapText fixes singular/plural, omits zero-count noise, and includes sanitized topAdventurers and levels', () => {
+    const text = recapText({
+      levelUps: 1,
+      items: 0,
+      deaths: 0,
+      instructions: 1,
+      spendUsd: null,
+      totalLevel: 975,
+      combatLevel: 112,
+      topAdventurers: [
+        { name: '@everyone <@123> [phish](https://evil.invalid/x)', count: 12 },
+        { name: 'Bob', count: 5 },
+      ],
+    });
+    expect(text).toContain('Last 24 hours: 1 level-up, 1 instruction.');
+    expect(text).toContain('Total level 975, Combat 112.');
+    expect(text).toContain('@\u200beveryone');
+    expect(text).toContain('<\u200b@123>');
+    expect(text).toContain('Bob (5)');
+    expect(text).not.toContain('deaths');
+    expect(text).not.toContain('items');
+    expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
+  });
+
+  test('posts major total_level milestones and formats recap with topAdventurersSince and levelsSummary', async () => {
+    const timers = new FakeTimers(T0);
+    const sent: string[] = [];
+    const posts = new MainPosts({
+      channel: { send: async (c) => void sent.push(c) },
+      secrets: ['secret99'],
+      names: ['myacct'],
+      timers,
+      log: () => {},
+      mergeWindowSec: 0,
+      eventsSince: () => [{ time: T0 - 100, type: 'instruction_done', data: { kind: 'instruction_done', instruction: 'chop', outcome: 'done' } }],
+      topAdventurersSince: () => [{ name: 'Alice secret99 @everyone', count: 4 }, { name: 'myacct', count: 2 }],
+      levelsSummary: () => ({ totalLevel: 500, combatLevel: 65 }),
+    });
+    expect(await posts.onEvent({ kind: 'total_level', total: 25 })).toBe(false);
+    expect(await posts.onEvent({ kind: 'total_level', total: 100 })).toBe(true);
+    expect(sent[0]).toBe('🏆 Total level 100!');
+    expect(await posts.postRecap()).toBe(true);
+    expect(sent[1]).toContain('1 instruction');
+    expect(sent[1]).not.toContain('0 deaths');
+    expect(sent[1]).not.toContain('secret99');
+    expect(sent[1]).not.toContain('@everyone');
+    expect(sent[1]).toContain('Total level 500, Combat 65.');
+    expect(sent[1]).toContain('Top adventurers: Alice <secret> @\u200beveryone (4), my character (2).');
   });
 });
 

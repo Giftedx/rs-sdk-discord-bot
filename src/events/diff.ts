@@ -93,9 +93,9 @@ export function eventText(e: GameEvent): string {
       return `Total level ${e.total}.`;
     case 'death': {
       const lost = e.lost && e.lost.length > 0 ? ` Lost: ${itemList(e.lost)}.` : '';
-      // The killer is a guess from the game state, and the text says so.
-      const killer = e.killer ? ` Probably killed by ${e.killer}.` : '';
-      return `The account died.${killer}${lost}`;
+      // The killer is a guess from the game state; keep uncertainty honest without "(a guess)".
+      const killer = e.killer ? ` Looks like ${e.killer} got me.` : '';
+      return `💀 Oh dear, I'm dead!${killer}${lost}`;
     }
     case 'item_gain':
       return `Got ${itemList(e.items)}.`;
@@ -155,25 +155,48 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
   const holdMs = opts.holdMs ?? 60_000;
   const now = opts.now ?? Date.now;
   let alive: { state: CompactState; killer?: string } | null = null;
-  let pending: { e: DeathEvent; at: number; before: CompactState | null } | null = null;
+  let pending: { e: DeathEvent; at: number; before: CompactState | null; deathTick: number | null } | null = null;
+  let lastEmittedDeathTick: number | null = null;
   const withLost = (e: DeathEvent, before: CompactState | null, after: CompactState | null): DeathEvent => {
     if (!before || !after) return e;
     const eq = before.equipment !== undefined && after.equipment !== undefined;
     const lost = lostItems(held(before, eq), held(after, eq));
     return lost.length > 0 ? { ...e, lost } : e;
   };
+  const isDuplicateTick = (tick: number | null): boolean => tick !== null && tick === lastEmittedDeathTick;
+  const markEmitted = (tick: number | null): void => {
+    if (tick !== null) lastEmittedDeathTick = tick;
+  };
   const enrich = (events: GameEvent[], s: CompactState, killerNow: string | undefined): GameEvent[] => {
     const out: GameEvent[] = [];
+    const currentTick = typeof s.deathTick === 'number' ? s.deathTick : null;
     for (const e of events) {
       if (e.kind !== 'death') { out.push(e); continue; }
+      if (isDuplicateTick(currentTick)) continue;
       const killer = killerNow ?? alive?.killer;
       const base: DeathEvent = killer ? { ...e, killer } : { ...e };
       const before = alive?.state ?? null;
-      if (s.hp > 0) out.push(withLost(base, before, s));
-      else pending = { e: base, at: now(), before };
+      if (s.hp > 0) {
+        out.push(withLost(base, before, s));
+        markEmitted(currentTick);
+      } else if (!pending || (currentTick !== null && pending.deathTick !== currentTick)) {
+        pending = { e: base, at: now(), before, deathTick: currentTick };
+      }
     }
-    if (pending && s.hp > 0) { out.push(withLost(pending.e, pending.before, s)); pending = null; }
-    else if (pending && now() - pending.at >= holdMs) { out.push(pending.e); pending = null; }
+    if (pending) {
+      const pendingTick = pending.deathTick ?? currentTick;
+      if (isDuplicateTick(pendingTick)) {
+        pending = null;
+      } else if (s.hp > 0) {
+        out.push(withLost(pending.e, pending.before, s));
+        markEmitted(pendingTick);
+        pending = null;
+      } else if (now() - pending.at >= holdMs) {
+        out.push(pending.e);
+        markEmitted(pendingTick);
+        pending = null;
+      }
+    }
     if (s.hp > 0 && !pending) {
       const killer = killerNow ?? (s.inCombat ? alive?.killer : undefined);
       alive = killer ? { state: s, killer } : { state: s };
@@ -181,7 +204,11 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
     return out;
   };
   enrich.flushAndReset = (): DeathEvent[] => {
-    const out = pending ? [pending.e] : [];
+    let out: DeathEvent[] = [];
+    if (pending && !isDuplicateTick(pending.deathTick)) {
+      out = [pending.e];
+      markEmitted(pending.deathTick);
+    }
     pending = null;
     alive = null;
     return out;

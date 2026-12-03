@@ -104,11 +104,37 @@ describe('wake scheduler', () => {
     expect(types(a)).toEqual(['event', 'abort_job']);
   });
 
-  test('low HP out of combat does not stop the job: it may be the walk away from danger', () => {
+  test('low HP out of combat (>= 15%) does not stop the job: it may be the walk away from danger', () => {
     const w = createWakeCoordinator();
     w.tick(input({ instructionRunning: true, jobRunning: true }));
-    const a = w.tick(input({ now: 60_000, instructionRunning: true, jobRunning: true, state: st({ hp: 5, inCombat: false }) }));
+    const a = w.tick(input({ now: 60_000, instructionRunning: true, jobRunning: true, state: st({ hp: 10, inCombat: false }) }));
     expect(types(a)).toEqual(['event']);
+  });
+
+  test('low HP job kill conflict: aborts only on critical <15% HP or fighting without food; hasFood=true >=15% lets protections eat', () => {
+    // Fighting with hasFood=true and hp/maxHp >= 0.15 (10/40 = 0.25) -> emits alert event only, does NOT kill job.
+    const wFood = createWakeCoordinator();
+    wFood.tick(input({ instructionRunning: true, jobRunning: true }));
+    const aFood = wFood.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, hasFood: true, state: st({ hp: 10, inCombat: true }) }));
+    expect(types(aFood)).toEqual(['event']);
+
+    // Fighting with hasFood=false and hp/maxHp >= 0.15 -> aborts job.
+    const wNoFood = createWakeCoordinator();
+    wNoFood.tick(input({ instructionRunning: true, jobRunning: true }));
+    const aNoFood = wNoFood.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, hasFood: false, state: st({ hp: 10, inCombat: true }) }));
+    expect(types(aNoFood)).toEqual(['event', 'abort_job']);
+
+    // Critical emergency (< 15%, e.g. 5/40 = 0.125) aborts even when hasFood=true and out of combat.
+    const wCrit = createWakeCoordinator();
+    wCrit.tick(input({ instructionRunning: true, jobRunning: true }));
+    const aCrit = wCrit.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, hasFood: true, state: st({ hp: 5, inCombat: false }) }));
+    expect(types(aCrit)).toEqual(['event', 'abort_job']);
+
+    // Death always aborts immediately even when hasFood=true.
+    const wDead = createWakeCoordinator();
+    wDead.tick(input({ instructionRunning: true, jobRunning: true }));
+    const aDead = wDead.tick(input({ now: 1_000, instructionRunning: true, jobRunning: true, hasFood: true, state: st({ hp: 0, inCombat: false }) }));
+    expect(types(aDead)).toEqual(['event', 'abort_job']);
   });
 
   test('watchdog: no progress for 5 minutes while a job runs stops the job', () => {
@@ -354,7 +380,7 @@ describe('daily notes review wake', () => {
     ]);
     // Repeated ticks while waiting on API or walking out of combat do not spam events.
     expect(w.tick(input({ now: 6_000, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([]);
-    expect(w.tick(input({ now: 12_000, instructionRunning: true, jobRunning: true, state: st({ hp: 5, inCombat: false }) }))).toEqual([]);
+    expect(w.tick(input({ now: 12_000, instructionRunning: true, jobRunning: true, state: st({ hp: 10, inCombat: false }) }))).toEqual([]);
     // Cooldown allows another event after 5 min.
     expect(w.tick(input({ now: 1_000 + 5 * MIN, instructionRunning: true, jobRunning: false, state: st({ hp: 5 }) }))).toEqual([
       { type: 'event', event: 'low_hp', text: 'HP is low: 5/40.' },
@@ -433,6 +459,34 @@ describe('daily notes review wake', () => {
     expect(t.tick(input({ now: 4 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3210, z: 3200 }) }))).toEqual([]);
     expect(t.tick(input({ now: 6 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3211, z: 3200 }) }))).toEqual([]);
     expect(t.tick(input({ now: 9 * MIN, instructionRunning: true, jobRunning: true, state: st({ x: 3212, z: 3200 }) })).some(a => a.type === 'abort_job')).toBe(true);
+
+    // Slow step-by-step travel across 20+ ticks (beyond old 16-sample ring) does not false-kill once span > 4.
+    const slow = createWakeCoordinator({ watchdogMs: 5 * MIN });
+    for (let i = 0; i < 20; i++) {
+      expect(slow.tick(input({ now: i * 10_000, instructionRunning: true, jobRunning: true, state: st({ x: 3200, z: 3200 }) }))).toEqual([]);
+    }
+    expect(slow.tick(input({ now: 210_000, instructionRunning: true, jobRunning: true, state: st({ x: 3203, z: 3200 }) }))).toEqual([]);
+    for (let i = 0; i < 20; i++) {
+      expect(slow.tick(input({ now: 220_000 + i * 2_000, instructionRunning: true, jobRunning: true, state: st({ x: 3203, z: 3200 }) }))).toEqual([]);
+    }
+    // Moving to x=3205 gives span=5 from x=3200 and resets the watchdog clock cleanly.
+    expect(slow.tick(input({ now: 299_000, instructionRunning: true, jobRunning: true, state: st({ x: 3205, z: 3200 }) }))).toEqual([]);
+    expect(slow.tick(input({ now: 350_000, instructionRunning: true, jobRunning: true, state: st({ x: 3205, z: 3200 }) }))).toEqual([]);
+  });
+
+  test('watchdog incorporates activityKey, bankOpen, equipment and REVIEW_TEXT checks list_scripts', () => {
+    const w = createWakeCoordinator({ watchdogMs: 5 * MIN });
+    expect(w.tick(input({ now: 0, instructionRunning: true, jobRunning: true, activityKey: 'bank:open', state: st({ bankOpen: true }) }))).toEqual([]);
+    expect(w.tick(input({ now: 4 * MIN, instructionRunning: true, jobRunning: true, activityKey: 'shop:buy', state: st({ bankOpen: false }) }))).toEqual([]);
+    // 4 min after activityKey change (t=8m total, 4m since t=4m): not killed yet.
+    expect(w.tick(input({ now: 8 * MIN, instructionRunning: true, jobRunning: true, activityKey: 'shop:buy', state: st({ bankOpen: false }) }))).toEqual([]);
+    // Equipment change also resets watchdog.
+    expect(w.tick(input({ now: 8 * MIN + 1_000, instructionRunning: true, jobRunning: true, activityKey: 'shop:buy', state: st({ bankOpen: false, equipment: { 'Bronze sword': 1 } }) }))).toEqual([]);
+    // 5 min of no change after equipment update aborts.
+    expect(w.tick(input({ now: 13 * MIN + 1_000, instructionRunning: true, jobRunning: true, activityKey: 'shop:buy', state: st({ bankOpen: false, equipment: { 'Bronze sword': 1 } }) })).some(a => a.type === 'abort_job')).toBe(true);
+
+    expect(REVIEW_TEXT).toContain('list_scripts');
+    expect(REVIEW_TEXT).toContain('Do not edit scripts, run jobs, or take any game action.');
   });
 
   test('F-030: paused guild emits "the bot is paused." instead of blaming budget', () => {

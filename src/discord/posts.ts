@@ -4,7 +4,7 @@ import { isValidSkillEntry, type SkillSample, type XpChartCard } from '../cards/
 import { xpChartData } from '../cards/xp-chart';
 import { eventText, type GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
-import { sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { capCodePoints, neutralizeLinks, sanitizeDiscordText, sanitizeForDiscord, type SecretSource } from '../shared/sanitize';
 import type { Handle, Logger, Timers } from './types';
 
 // The skill levels that get a post in the main channel. The demo world gives fast XP, so a post
@@ -66,6 +66,10 @@ export interface MainPostsOptions {
   silent?: boolean;
   /** A close picture of the character. A death post attaches it after the card. */
   portrait?: () => Promise<Uint8Array | null>;
+  /** Top Discord requesters since a time in ms, most requests first. */
+  topAdventurersSince?: (sinceMs: number) => { name: string; count: number }[];
+  /** Optional account summary levels for the daily recap. */
+  levelsSummary?: () => { totalLevel?: number; combatLevel?: number } | null;
 }
 
 export interface Recap {
@@ -82,6 +86,10 @@ export interface Recap {
   events?: number;
   /** XP gained per skill, most first. */
   xpBySkill?: { skill: string; xp: number }[];
+  /** Top Discord contributors in the period, most requests first. */
+  topAdventurers?: { name: string; count: number }[];
+  totalLevel?: number;
+  combatLevel?: number;
 }
 
 /** XP gained per skill from the first to the last valid sample per skill. */
@@ -133,25 +141,78 @@ function levelsText(list: LevelUp[], levels: readonly number[]): string {
   return `🎉 Milestone: ${hit.map((e) => milestonePhrase(e, levels)).join(', ')}!`;
 }
 
+/** True for major total-level milestones promoted to the main channel and gallery. */
+export function isMajorTotalLevel(total: number): boolean {
+  if (!Number.isInteger(total) || total < 50) return false;
+  if (total <= 300) return total % 50 === 0;
+  return total % 100 === 0;
+}
+
 export function isMilestone(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): boolean {
   if (e.kind === 'level_up') return passedMilestone(e, levels) !== null;
+  if (e.kind === 'total_level') return isMajorTotalLevel(e.total);
   return e.kind === 'death' || e.kind === 'instruction_done';
 }
 
 export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): string {
   if (e.kind === 'level_up') return `🎉 Milestone: ${milestonePhrase(e, levels)}!`;
+  if (e.kind === 'total_level') return `🏆 Total level ${e.total}!`;
   if (e.kind === 'instruction_done') return `Receipt: ${eventText(e)}`;
   return eventText(e);
 }
 
+const plural = (n: number, singular: string, pluralWord = `${singular}s`): string =>
+  `${n.toLocaleString('en-US')} ${n === 1 ? singular : pluralWord}`;
+
+function cleanAdventurerName(raw: string): string {
+  const flat = raw
+    .toWellFormed()
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, (m, offset: number, s: string) =>
+      m === '\u200b' && offset > 0 && (s[offset - 1] === '@' || s[offset - 1] === '<' || s[offset - 1] === ']') ? '\u200b' : ' ',
+    )
+    .replace(/[*`~|]/g, '')
+    .trim();
+  if (!flat) return '';
+  return neutralizeLinks(sanitizeForDiscord(capCodePoints(flat, 32), []));
+}
+
 export function recapText(r: Recap): string {
-  const itemsPart = r.distinctItems !== undefined && r.distinctItems > 0 && r.distinctItems !== r.items
-    ? `${r.items.toLocaleString('en-US')} items (${r.distinctItems} distinct)`
-    : `${r.items.toLocaleString('en-US')} items`;
-  const coinsPart = r.coins && r.coins > 0 ? `, ${r.coins.toLocaleString('en-US')} coins` : '';
-  const spend = r.spendUsd === null ? '' : `, spend $${r.spendUsd.toFixed(2)}`;
-  const xp = r.xpBySkill && r.xpBySkill.length > 0 ? ` XP: ${r.xpBySkill.map((x) => `${x.skill} +${x.xp.toLocaleString('en-US')}`).join(', ')}.` : '';
-  return `Last 24 hours: ${r.levelUps} level-ups, ${itemsPart}${coinsPart}, ${r.deaths} deaths, ${r.instructions} instructions${spend}.${xp}`;
+  const parts: string[] = [];
+  if (r.levelUps > 0) parts.push(plural(r.levelUps, 'level-up'));
+  if (r.items > 0) {
+    parts.push(
+      r.distinctItems !== undefined && r.distinctItems > 0 && r.distinctItems !== r.items
+        ? `${r.items.toLocaleString('en-US')} items (${r.distinctItems} distinct)`
+        : plural(r.items, 'item'),
+    );
+  }
+  if (r.coins && r.coins > 0) parts.push(`${r.coins.toLocaleString('en-US')} coins`);
+  if (r.deaths > 0) parts.push(plural(r.deaths, 'death'));
+  if (r.instructions > 0) parts.push(plural(r.instructions, 'instruction'));
+  if (r.spendUsd !== null) parts.push(`spend $${r.spendUsd.toFixed(2)}`);
+
+  const sections: string[] = [];
+  if (parts.length > 0) sections.push(`Last 24 hours: ${parts.join(', ')}.`);
+  if (r.xpBySkill && r.xpBySkill.length > 0) {
+    sections.push(`XP: ${r.xpBySkill.map((x) => `${x.skill} +${x.xp.toLocaleString('en-US')}`).join(', ')}.`);
+  }
+  const lvlParts: string[] = [];
+  if (typeof r.totalLevel === 'number' && Number.isFinite(r.totalLevel) && r.totalLevel > 0) {
+    lvlParts.push(`Total level ${r.totalLevel.toLocaleString('en-US')}`);
+  }
+  if (typeof r.combatLevel === 'number' && Number.isFinite(r.combatLevel) && r.combatLevel > 0) {
+    lvlParts.push(`Combat ${r.combatLevel}`);
+  }
+  if (lvlParts.length > 0) sections.push(`${lvlParts.join(', ')}.`);
+  const top = (r.topAdventurers ?? [])
+    .filter((a) => Number.isFinite(a.count) && a.count > 0)
+    .map((a) => ({ name: cleanAdventurerName(a.name), count: Math.round(a.count) }))
+    .filter((a) => a.name.length > 0);
+  if (top.length > 0) {
+    sections.push(`Top adventurers: ${top.map((a) => `${a.name} (${a.count})`).join(', ')}.`);
+  }
+  if (sections.length === 0) return 'Last 24 hours: quiet day.';
+  return parts.length > 0 ? sections.join(' ') : `Last 24 hours: ${sections.join(' ')}`;
 }
 
 function isValidItemCount(v: unknown): v is { name: string; count: number } {
@@ -362,6 +423,39 @@ export class MainPosts {
         r.spendUsd = this.o.spendSince(now - DAY);
       } catch (err) {
         this.o.log(`posts: cannot read spend: ${errText(err)}`);
+      }
+    }
+    if (this.o.topAdventurersSince) {
+      try {
+        const names = this.o.names ?? [];
+        const embedNames = this.o.embedNames ?? names.length > 0;
+        const rawTop = this.o.topAdventurersSince(now - DAY);
+        const top = rawTop
+          .filter((a) => Number.isFinite(a.count) && a.count > 0)
+          .map((a) => {
+            const flat = a.name.toWellFormed().replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/[*`~|]/g, '').trim();
+            const safe = flat ? sanitizeDiscordText(flat, this.o.secrets, names, 'my character', 32, embedNames, true) : '';
+            return { name: safe, count: Math.round(a.count) };
+          })
+          .filter((a) => a.name.length > 0);
+        if (top.length > 0) r.topAdventurers = top;
+      } catch (err) {
+        this.o.log(`posts: cannot read top adventurers: ${errText(err)}`);
+      }
+    }
+    if (this.o.levelsSummary) {
+      try {
+        const lv = this.o.levelsSummary();
+        if (lv) {
+          if (typeof lv.totalLevel === 'number' && Number.isFinite(lv.totalLevel) && lv.totalLevel > 0) {
+            r.totalLevel = Math.round(lv.totalLevel);
+          }
+          if (typeof lv.combatLevel === 'number' && Number.isFinite(lv.combatLevel) && lv.combatLevel > 0) {
+            r.combatLevel = Math.round(lv.combatLevel);
+          }
+        }
+      } catch (err) {
+        this.o.log(`posts: cannot read levels summary: ${errText(err)}`);
       }
     }
     return r;

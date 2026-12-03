@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
-import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
+import { CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
 
 class FakeChannel implements CardChannel {
   pinned: RecentMessage[] = [];
@@ -73,7 +73,8 @@ describe('StatusCard', () => {
     expect(ch.sent).toHaveLength(1);
     expect(ch.pins).toEqual(['m1']);
     const m = ch.sent[0]!;
-    expect(m.content).toContain(CARD_MARKER);
+    expect(m.content).toStartWith('🧭 **Adventurer Status**');
+    expect(m.content).not.toContain(CARD_MARKER);
     expect(m.content).toContain('**reach 10 attack**: fighting chickens');
     expect(m.content).not.toContain('Idle');
     expect(m.content).toContain('❤️ HP 8/10');
@@ -201,9 +202,9 @@ describe('StatusCard', () => {
     expect(ch.edits.length).toBeLessThanOrEqual(2);
   });
 
-  test('an account name or secret that occurs in the card header keeps the marker, so a restart reuses the pinned card', async () => {
+  test('an account name or secret that occurs in the card header keeps the header intact, so a restart reuses the pinned card', async () => {
     // Every 3+ char substring of the header text, used as an account name.
-    const header = `Status ${CARD_MARKER}`.toLowerCase();
+    const header = 'adventurer status';
     const names = new Set<string>();
     for (let i = 0; i < header.length; i++) {
       for (let j = i + 3; j <= header.length; j++) {
@@ -211,7 +212,7 @@ describe('StatusCard', () => {
         if (/^[a-z0-9]+$/.test(n)) names.add(n);
       }
     }
-    expect(names.has('card')).toBe(true);
+    expect(names.has('status')).toBe(true);
     for (const name of names) {
       const ch = new FakeChannel();
       for (let run = 0; run < 2; run++) {
@@ -220,12 +221,12 @@ describe('StatusCard', () => {
         await card.init();
         ch.pinned = ch.sent.map((m, i) => seen(m, `m${i + 1}`));
       }
-      expect({ name, content: ch.sent[0]!.content.includes(CARD_MARKER) }).toEqual({ name, content: true });
+      expect({ name, content: ch.sent[0]!.content.startsWith('🧭 **Adventurer Status**') }).toEqual({ name, content: true });
       expect({ name, sends: ch.sent.length, pins: ch.pins.length }).toEqual({ name, sends: 1, pins: 1 });
       expect(ch.edits.map((e) => e.id)).toEqual(['m1']);
     }
-    for (const secret of ['card', 'status', 'Status [status card]']) {
-      expect(renderCard(view, [secret]).content).toContain(CARD_MARKER);
+    for (const secret of ['adventurer', 'status', 'Adventurer Status']) {
+      expect(renderCard(view, [secret]).content).toStartWith('🧭 **Adventurer Status**');
     }
   });
 
@@ -491,10 +492,46 @@ describe('status card content', () => {
       ...view, inventory: { used: 19, max: 28 }, script: 'chop-willows', lastEvent: 'I reached 36 Woodcutting.',
       xpSamples: [sample(0, 0), sample(15 * MIN, 535)],
     }, []);
-    expect(msg.content).toContain('fighting chickens (script `chop-willows`)');
+    expect(msg.content).toContain('fighting chickens (Chopping willows)');
     expect(msg.content).toContain('❤️ HP 8/10 · 🎒 19/28 · ⭐ Woodcutting 36 (+2,140 xp/h)');
     expect(msg.content).toContain('🕑 Last: I reached 36 Woodcutting.');
     expect(msg.buttons).toEqual([{ id: STATUS_ID, label: 'Status' }]);
+  });
+
+  test('isCard matches both legacy and current headers with STATUS_ID button only', () => {
+    expect(isCard({ id: '1', content: `**Status** ${CARD_MARKER}`, buttonIds: [STATUS_ID] })).toBe(true);
+    expect(isCard({ id: '2', content: '🧭 **Adventurer Status** · <t:1700000000:R>', buttonIds: [STATUS_ID] })).toBe(true);
+    expect(isCard({ id: '3', content: '🧭 **Adventurer Status**', buttonIds: [] })).toBe(false);
+    expect(isCard({ id: '4', content: 'see 🧭 **Adventurer Status**', buttonIds: [STATUS_ID] })).toBe(false);
+  });
+
+  test('humanizeScriptName, step/script deduplication, place, queueItems, and footer hints', () => {
+    expect(humanizeScriptName('chop-and-bank')).toBe('Chopping & banking');
+    expect(humanizeScriptName('mine-and-bank')).toBe('Mining & banking');
+
+    const deduped = renderCard({
+      ...view,
+      step: 'Running saved script `chop-and-bank`.',
+      script: 'chop-and-bank',
+      place: 'Draynor Village',
+      readAll: false,
+      queueLength: 2,
+      queueItems: [
+        { text: 'mine iron', user: 'alice', votes: 2 },
+        { text: 'cook trout', user: 'bob' },
+      ],
+    }, []);
+    expect(deduped.content).toContain('**reach 10 attack**: Chopping & banking');
+    expect(deduped.content).not.toContain('(script');
+    expect(deduped.content).not.toContain('chop-and-bank');
+    expect(deduped.content).toContain('📍 Draynor Village');
+    expect(deduped.content).toContain('↳ Next: mine iron (alice) (👍 2) · cook trout (bob)');
+    expect(deduped.content).toContain('-# 💬 @mention me in this channel in plain words');
+    expect(deduped.content).toContain('React 👍 on a request to vote it next!');
+
+    const runningReadAll = renderCard({ ...view, queueLength: 1, readAll: true }, []);
+    expect(runningReadAll.content).toContain('-# 💬 Talk to me in this channel in plain words');
+    expect(runningReadAll.content).not.toContain('React 👍');
   });
 
 
@@ -509,7 +546,8 @@ describe('status card content', () => {
 describe('idle card', () => {
   test('tells people how to talk to the bot', () => {
     const m = renderCard({ goal: '', step: null, running: false, hp: { hp: 10, maxHp: 10 }, queueLength: 0, spend: { usedUsd: 0, capUsd: 30 }, frame: null } as never, []);
-    expect(m.content).toContain('💤 Idle. Talk to me in this channel in plain words');
+    expect(m.content).toContain('💤 Idle.');
+    expect(m.content).toContain('Talk to me in this channel in plain words');
     expect(m.content).toContain('📋 Queue: empty');
   });
 });
@@ -827,7 +865,7 @@ describe('status card links from AI and game text', () => {
     expect(linkLeaks(m.content)).toEqual({ masked: false, bare: [] });
     expect(m.content).toContain('<https://evil.invalid/e>.');
     expect(m.content).toContain('started <t:1700000000:R>');
-    expect(m.content).toContain(`${CARD_MARKER} · <t:1700000060:R>`);
+    expect(m.content).toContain('🧭 **Adventurer Status** · <t:1700000060:R>');
   });
 
   test('a goal or script that ends with a URL keeps the bold and code marks outside the link', () => {
