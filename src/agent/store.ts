@@ -333,10 +333,12 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
 
   /** The version numbers of the <name>.v<N>.ts files, newest first. */
   const versionFiles = (name: string, dir = scriptsDir): number[] => {
-    const re = new RegExp(`^${name.replace(/[-]/g, '\\-')}\\.v([1-9]\\d{0,6})\\.ts$`);
+    if (!SCRIPT_NAME.test(name)) throw new StoreError('script name must match ^[a-z0-9][a-z0-9_-]{0,39}$');
+    const prefix = `${name}.v`;
     const out: number[] = [];
     for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const m = e.isFile() ? re.exec(e.name) : null;
+      if (!e.isFile() || !e.name.startsWith(prefix) || !e.name.endsWith('.ts')) continue;
+      const m = /^([1-9]\d{0,6})\.ts$/.exec(e.name.slice(prefix.length));
       if (m) out.push(Number(m[1]));
     }
     return out.sort((a, b) => b - a);
