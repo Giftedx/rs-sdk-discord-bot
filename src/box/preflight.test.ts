@@ -689,4 +689,28 @@ describe('preflightJobCode & validateJobCode', () => {
     expect(preflightJobCode("await bot['say']('hello ::friend'); await bot['dm'](target, 'hello');").errors).toEqual([]);
     expect(preflightJobCode('const ok = helpers.safe(bot).attack(); return ok;').errors).toEqual([]);
   });
+
+  test('warns on unawaited async sdk/helpers calls, .current anti-pattern, unknown helpers, and runs extraCheck', () => {
+    const sdkUnawaited = preflightJobCode('sdk.sendWalk(3200, 3200);\nsdk.waitForTicks(2);\nsdk.scanNearbyLocs(10);\nsdk.scanGroundItems(10);');
+    expect(sdkUnawaited.warnings).toEqual([
+      'sdk.sendWalk() returns a Promise and appears unawaited.',
+      'sdk.waitForTicks() returns a Promise and appears unawaited.',
+      'sdk.scanNearbyLocs() returns a Promise and appears unawaited.',
+      'sdk.scanGroundItems() returns a Promise and appears unawaited.',
+    ]);
+
+    const helperUnawaited = preflightJobCode('helpers.safeWalkTo(bot, sdk, "lumbridge");\nif (helpers.isAlive(sdk) && !helpers.shouldWrapUp()) { return helpers.ok("done"); }');
+    expect(helperUnawaited.warnings).toEqual(['helpers.safeWalkTo() returns a Promise and appears unawaited.']);
+
+    const curWarn = preflightJobCode('const h = player.hp.current + skill?.current; return h;');
+    expect(curWarn.warnings.some(w => w.includes('.current'))).toBe(true);
+
+    const unknownHelper = preflightJobCode('const x = helpers.doesNotExist(); return helpers.nearestBank(sdk);');
+    expect(unknownHelper.warnings).toEqual(['helpers.doesNotExist is not an exported helper.']);
+
+    const withExtra = validateJobCode('return helpers.formatPlace(3222, 3218);', {
+      extraCheck: code => (code.includes('formatPlace') ? ['custom advisory'] : []),
+    });
+    expect(withExtra.warnings).toEqual(['custom advisory']);
+  });
 });

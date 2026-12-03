@@ -11,7 +11,7 @@
 // code of a job stays behind.
 // Without boxUser, the child runs as the same user as the bot: a known gap (docs/security.md).
 import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { errText } from '../shared/runtime';
 import { redactSecrets } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
@@ -146,10 +146,16 @@ export function createLockoutCoordinator(): LockoutCoordinator {
 // Without a cgroup, a box user's job still gets the same ulimit -f as an rs-boxd job, from a
 // /bin/sh that sudo starts as the box user (sudoers already allows /bin/sh for cleanup).
 export function jobCommand(
-  opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'> & { tmpDir?: string },
+  opts: Pick<JobRunnerOptions, 'boxUser' | 'bunPath' | 'sudoPath' | 'cgroupProcsPath'> & { tmpDir?: string; preloadPath?: string },
   file: string,
 ): string[] {
-  const bunCmd = [opts.bunPath ?? (opts.boxUser ? '/usr/local/bin/bun' : process.execPath), '--smol', '--no-env-file', file];
+  const bunCmd = [
+    opts.bunPath ?? (opts.boxUser ? '/usr/local/bin/bun' : process.execPath),
+    '--smol',
+    '--no-env-file',
+    ...(opts.preloadPath ? ['--preload', opts.preloadPath] : []),
+    file,
+  ];
   const base = !opts.boxUser
     ? bunCmd
     : [
@@ -189,6 +195,7 @@ export interface JobResult {
   timedOut: boolean;
   aborted: boolean;
   durationMs: number;
+  warnings?: string[];
 }
 
 export const OUTPUT_TAIL_CHARS = 6_000;
@@ -245,8 +252,11 @@ export function prepareJobTmpDir(
 
 export interface WrapJobOptions {
   helpersPath?: string;
+  spellsPath?: string;
+  typesPath?: string;
   args?: unknown;
   preflight?: boolean;
+  onWarnings?: (warnings: string[]) => void;
 }
 
 function serializeJobArgs(args: unknown): string {
@@ -254,6 +264,92 @@ function serializeJobArgs(args: unknown): string {
   const json = JSON.stringify(args);
   if (json === undefined) return '{}';
   return json.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+/** Rewrites `job-N.ts:<line>:<col>` frames in stack traces to user job-body line numbers. */
+export function rewriteJobStackLines(text: string, bodyLineOffset: number): string {
+  if (bodyLineOffset <= 0) return text;
+  return text.replace(/\b(job-\d+\.ts):(\d+):(\d+)\b/g, (full, file: string, lineStr: string, colStr: string) => {
+    const line = Number(lineStr);
+    if (!Number.isInteger(line) || line <= bodyLineOffset) return full;
+    return `${file}:${line - bodyLineOffset}:${colStr}`;
+  });
+}
+
+function buildWrappedJob(
+  body: string,
+  runnerPath: string,
+  timeoutMs: number,
+  protectionsPath?: string,
+  opts: WrapJobOptions = {},
+): { code: string; bodyLineOffset: number; warnings: string[] } {
+  const pf = validateJobCode(body, { preflight: opts.preflight });
+  opts.onWarnings?.(pf.warnings);
+  const spec = JSON.stringify(runnerPath.replace(/\\/g, '/'));
+  const runnerDir = dirname(runnerPath);
+  const candidateSpells = opts.spellsPath ?? join(runnerDir, 'spells.ts');
+  const candidateTypes = opts.typesPath ?? join(runnerDir, 'types.ts');
+  const spellsImport = existsSync(candidateSpells)
+    ? [`import { Spells } from ${JSON.stringify(candidateSpells.replace(/\\/g, '/'))};`]
+    : [];
+  const prayerImport = existsSync(candidateTypes)
+    ? [`import { PRAYER_NAMES } from ${JSON.stringify(candidateTypes.replace(/\\/g, '/'))};`]
+    : [];
+  const helpersImport = opts.helpersPath
+    ? [`import * as helpers from ${JSON.stringify(opts.helpersPath.replace(/\\/g, '/'))};`]
+    : [];
+  const argsDecl = `  const args: Record<string, any> = Object.freeze(${serializeJobArgs(opts.args)});`;
+  const deadlineSetup = opts.helpersPath
+    ? [`  helpers.setJobDeadline(Date.now() + ${Math.floor(timeoutMs)});`]
+    : [];
+
+  if (!protectionsPath) {
+    const prefix = [
+      `import { runScript } from ${spec};`,
+      ...spellsImport,
+      ...prayerImport,
+      ...helpersImport,
+      `await runScript(async (ctx) => {`,
+      `  const { bot, sdk } = ctx;`,
+      argsDecl,
+      ...deadlineSetup,
+    ];
+    return {
+      code: [
+        ...prefix,
+        body,
+        `}, { timeout: ${Math.floor(timeoutMs)} });`,
+        '',
+      ].join('\n'),
+      bodyLineOffset: prefix.length,
+      warnings: pf.warnings,
+    };
+  }
+  const prot = JSON.stringify(protectionsPath.replace(/\\/g, '/'));
+  const prefix = [
+    `import { runScript } from ${spec};`,
+    `import { startProtections } from ${prot};`,
+    ...spellsImport,
+    ...prayerImport,
+    ...helpersImport,
+    `await runScript(async (ctx) => {`,
+    `  const { bot, sdk } = ctx;`,
+    argsDecl,
+    ...deadlineSetup,
+    `  const protections = startProtections(bot, sdk);`,
+    `  try {`,
+  ];
+  return {
+    code: [
+      ...prefix,
+      body,
+      `  } finally { protections.stop(); }`,
+      `}, { timeout: ${Math.floor(timeoutMs)} });`,
+      '',
+    ].join('\n'),
+    bodyLineOffset: prefix.length,
+    warnings: pf.warnings,
+  };
 }
 
 // With protectionsPath, the job imports startProtections() and runs it during the body.
@@ -265,39 +361,7 @@ export function wrapJobCode(
   protectionsPath?: string,
   opts: WrapJobOptions = {},
 ): string {
-  validateJobCode(body, { preflight: opts.preflight });
-  const spec = JSON.stringify(runnerPath.replace(/\\/g, '/'));
-  const helpersImport = opts.helpersPath
-    ? [`import * as helpers from ${JSON.stringify(opts.helpersPath.replace(/\\/g, '/'))};`]
-    : [];
-  const argsDecl = `  const args: Record<string, any> = Object.freeze(${serializeJobArgs(opts.args)});`;
-  if (!protectionsPath) {
-    return [
-      `import { runScript } from ${spec};`,
-      ...helpersImport,
-      `await runScript(async (ctx) => {`,
-      `  const { bot, sdk } = ctx;`,
-      argsDecl,
-      body,
-      `}, { timeout: ${Math.floor(timeoutMs)} });`,
-      '',
-    ].join('\n');
-  }
-  const prot = JSON.stringify(protectionsPath.replace(/\\/g, '/'));
-  return [
-    `import { runScript } from ${spec};`,
-    `import { startProtections } from ${prot};`,
-    ...helpersImport,
-    `await runScript(async (ctx) => {`,
-    `  const { bot, sdk } = ctx;`,
-    argsDecl,
-    `  const protections = startProtections(bot, sdk);`,
-    `  try {`,
-    body,
-    `  } finally { protections.stop(); }`,
-    `}, { timeout: ${Math.floor(timeoutMs)} });`,
-    '',
-  ].join('\n');
+  return buildWrappedJob(body, runnerPath, timeoutMs, protectionsPath, opts).code;
 }
 
 // `alreadyCut` counts characters that readTail dropped before this text.
@@ -633,6 +697,7 @@ function createRunLifecycle(
     res: RawExecutionResult,
     tokens: { initialBootToken: string; bootToken: string },
     cgroupPath?: string,
+    extra?: { bodyLineOffset?: number; warnings?: string[] },
   ): JobResult => {
     const redactList = [...new Set([...opts.secrets, tokens.initialBootToken, tokens.bootToken, opts.bootToken])];
     const cleanErr = stripRunnerWarnings(res.stderr, logErr, {
@@ -641,12 +706,14 @@ function createRunLifecycle(
       secrets: redactList,
     });
     const joined = cleanErr.trim() ? `${res.stdout}\n--- stderr ---\n${cleanErr}` : res.stdout;
+    const rewritten = extra?.bodyLineOffset ? rewriteJobStackLines(joined, extra.bodyLineOffset) : joined;
     return {
       exitCode: res.exitCode,
-      output: tail(redactSecrets(joined, redactList), OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
+      output: tail(redactSecrets(rewritten, redactList), OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
       timedOut: res.timedOut,
       aborted: res.aborted,
       durationMs: res.durationMs,
+      ...(extra?.warnings && extra.warnings.length > 0 ? { warnings: extra.warnings } : {}),
     };
   };
 
@@ -664,11 +731,20 @@ async function runViaBoxd(params: {
   opts: JobRunnerOptions;
   lockout: LockoutCoordinator;
   lifecycle: RunLifecycle;
+  bodyLineOffset: number;
+  warnings: string[];
 }): Promise<JobResult> {
-  const { boxdSocket, file, limit, started, signal, opts, lockout, lifecycle } = params;
+  const { boxdSocket, file, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings } = params;
   const { initialBootToken, bootToken, env } = await lifecycle.activateAndBuildEnv();
   if (signal?.aborted) {
-    return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
+    return {
+      exitCode: -1,
+      output: '',
+      timedOut: false,
+      aborted: true,
+      durationMs: Date.now() - started,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
   }
   const disarmFlagDeadline = lifecycle.clearJobFlagAtLimit(limit, signal);
   let res: Awaited<ReturnType<typeof runBoxdJob>>;
@@ -696,13 +772,14 @@ async function runViaBoxd(params: {
   }
   await lifecycle.clearJobFlag();
   await lifecycle.waitProxyIdle();
-  return lifecycle.formatJobResult(res, { initialBootToken, bootToken });
+  return lifecycle.formatJobResult(res, { initialBootToken, bootToken }, undefined, { bodyLineOffset, warnings });
 }
 
 async function runViaLocalChild(params: {
   jobId: number;
   file: string;
   jobTmpDir: string;
+  preloadPath: string | undefined;
   limit: number;
   started: number;
   signal: AbortSignal | undefined;
@@ -714,10 +791,12 @@ async function runViaLocalChild(params: {
   logErr: (line: string) => void;
   tmpWarnState: { warned: boolean };
   lifecycle: RunLifecycle;
+  bodyLineOffset: number;
+  warnings: string[];
 }): Promise<JobResult> {
   const {
-    jobId, file, jobTmpDir, limit, started, signal, opts,
-    spawn, pkillSleepMs, signalBox, lockout, logErr, tmpWarnState, lifecycle,
+    jobId, file, jobTmpDir, preloadPath, limit, started, signal, opts,
+    spawn, pkillSleepMs, signalBox, lockout, logErr, tmpWarnState, lifecycle, bodyLineOffset, warnings,
   } = params;
 
   let subCgroup: JobCgroup | undefined;
@@ -744,10 +823,17 @@ async function runViaLocalChild(params: {
 
     const { initialBootToken, bootToken, env } = await lifecycle.activateAndBuildEnv(jobTmpDir);
     if (signal?.aborted) {
-      return { exitCode: -1, output: '', timedOut: false, aborted: true, durationMs: Date.now() - started };
+      return {
+        exitCode: -1,
+        output: '',
+        timedOut: false,
+        aborted: true,
+        durationMs: Date.now() - started,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
     }
     disarmFlagDeadline = lifecycle.clearJobFlagAtLimit(limit, signal);
-    const child = spawn(jobCommand({ ...opts, cgroupProcsPath: effectiveCgroupProcsPath, tmpDir: jobTmpDir }, file), {
+    const child = spawn(jobCommand({ ...opts, preloadPath, cgroupProcsPath: effectiveCgroupProcsPath, tmpDir: jobTmpDir }, file), {
       cwd: opts.rootDir, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
     if (!effectiveCgroupProcsPath) {
@@ -810,7 +896,7 @@ async function runViaLocalChild(params: {
         lockout.lock(reason, { permanent: false });
       }
     }
-    return lifecycle.formatJobResult(res, { initialBootToken, bootToken }, effectiveCgroupProcsPath);
+    return lifecycle.formatJobResult(res, { initialBootToken, bootToken }, effectiveCgroupProcsPath, { bodyLineOffset, warnings });
   } finally {
     disarmFlagDeadline?.();
     if (subCgroup && !keepStuckSubCgroup) {
@@ -825,6 +911,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
   const protectionsPath = opts.protections === false ? undefined : resolve(opts.rootDir, 'src', 'box', 'protections.ts');
   const candidateHelpersPath = resolve(opts.rootDir, 'src', 'box', 'helpers.ts');
   const helpersPath = existsSync(candidateHelpersPath) ? candidateHelpersPath : undefined;
+  const candidatePreloadPath = resolve(opts.rootDir, 'src', 'box', 'collision-lazy.ts');
+  const preloadPath = existsSync(candidatePreloadPath) ? candidatePreloadPath : undefined;
   const boxdSocket = (opts.boxdSocket ?? process.env.BOXD_SOCKET)?.trim() || undefined;
   const spawn = opts.spawn ?? Bun.spawn;
   const spawnSync = opts.spawnSync ?? Bun.spawnSync;
@@ -880,7 +968,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
       const lifecycle = createRunLifecycle(opts, getWarmedCacheDir(), logErr);
 
       try {
-        const wrapped = wrapJobCode(body, runnerPath, limit, protectionsPath, {
+        const { code: wrapped, bodyLineOffset, warnings } = buildWrappedJob(body, runnerPath, limit, protectionsPath, {
           ...(helpersPath ? { helpersPath } : {}),
           ...(runOpts.args !== undefined ? { args: runOpts.args } : {}),
         });
@@ -888,12 +976,13 @@ export function createJobRunner(opts: JobRunnerOptions) {
         if (opts.boxUser) chmodSync(file, 0o644);
 
         if (boxdSocket) {
-          return await runViaBoxd({ boxdSocket, file, limit, started, signal, opts, lockout, lifecycle });
+          return await runViaBoxd({ boxdSocket, file, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings });
         }
         return await runViaLocalChild({
           jobId,
           file,
           jobTmpDir,
+          preloadPath,
           limit,
           started,
           signal,
@@ -905,6 +994,8 @@ export function createJobRunner(opts: JobRunnerOptions) {
           logErr,
           tmpWarnState,
           lifecycle,
+          bodyLineOffset,
+          warnings,
         });
       } finally {
         await lifecycle.clearJobFlag();

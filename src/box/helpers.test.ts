@@ -1,5 +1,37 @@
 import { describe, expect, test } from 'bun:test';
-import { depositAllExcept, type HelperSdk } from './helpers';
+import {
+  advanceDialog,
+  baseSkillLevel,
+  checked,
+  chooseDialog,
+  climbStairs,
+  currentHp,
+  depositAllExcept,
+  disembark,
+  ensureBank,
+  fail,
+  hasTool,
+  hpRatio,
+  maxHp,
+  messageTally,
+  nearestBank,
+  ok,
+  openNearbyDoor,
+  resolveDestination,
+  SAFE_DESTINATIONS,
+  safeWalkTo,
+  sail,
+  scanSummary,
+  setJobDeadline,
+  shouldWrapUp,
+  skillLevel,
+  timeLeftMs,
+  waitTicks,
+  waitUntil,
+  walkRoute,
+  withdrawItems,
+  type HelperSdk,
+} from './helpers';
 
 const invItem = (slot: number, name: string, id = slot + 100) => ({
   slot,
@@ -181,5 +213,240 @@ describe('depositAllExcept', () => {
     expect(attempted).toEqual(['Logs']);
     expect(res).toEqual({ deposited: 0, failed: 1, remaining: 3 });
     expect(logs).toEqual(['deposit Logs: disconnected']);
+  });
+});
+
+describe('destinations, budget, outcomes, and stats helpers', () => {
+  test('SAFE_DESTINATIONS and resolveDestination handle F2P, Members, normalization, and nearest bank', () => {
+    for (const key of [
+      'catherby bank', 'catherby fishing', 'catherby range', 'seers bank', 'seers village', 'camelot',
+      'ardougne north bank', 'ardougne south bank', 'ardougne market', 'yanille bank', 'taverley',
+      'burthorpe', 'karamja', 'port sarim', 'rimmington', 'wizards tower', 'al kharid bank',
+      'lumbridge bank', 'lumbridge spinning wheel',
+    ]) {
+      expect(SAFE_DESTINATIONS[key]).toBeDefined();
+    }
+    expect(resolveDestination("  Seers'  Village ")).toEqual(SAFE_DESTINATIONS['seers village']);
+    expect(resolveDestination('VARROCK_WEST_BANK')).toEqual(SAFE_DESTINATIONS['varrock west bank']);
+    expect(resolveDestination('unknown place')).toBeNull();
+    const sdk = { getState: () => ({ player: { ...alivePlayer(), worldX: 2810, worldZ: 3440, level: 0 } }) } as unknown as HelperSdk;
+    expect(resolveDestination('nearest bank', sdk)).toEqual({ x: 2808, z: 3441 });
+  });
+
+  test('job budget rails and structured outcomes', () => {
+    setJobDeadline(Date.now() + 120_000);
+    expect(timeLeftMs()).toBeGreaterThan(100_000);
+    expect(shouldWrapUp(60_000)).toBe(false);
+    setJobDeadline(Date.now() + 20_000);
+    expect(shouldWrapUp(60_000)).toBe(true);
+    setJobDeadline(Number.NaN);
+    expect(timeLeftMs()).toBe(Infinity);
+    expect(shouldWrapUp()).toBe(false);
+
+    expect(ok('done', { count: 5 })).toEqual({ __jobOutcome: 'ok', ok: true, summary: 'done', count: 5 });
+    expect(fail('no axe', { code: 'missing' })).toEqual({ __jobOutcome: 'fail', ok: false, reason: 'no axe', code: 'missing' });
+  });
+
+  test('HP and skill getters safely read player and skills', () => {
+    const sdk = {
+      getState: () => ({
+        player: { ...alivePlayer(), hp: 14, maxHp: 20 },
+        skills: [
+          { name: 'Hitpoints', level: 14, baseLevel: 20, experience: 4500 },
+          { name: 'Woodcutting', level: 33, baseLevel: 30, experience: 14000 },
+        ],
+      }),
+      getInventory: () => [],
+    } as unknown as HelperSdk;
+    expect(currentHp(sdk)).toBe(14);
+    expect(maxHp(sdk)).toBe(20);
+    expect(hpRatio(sdk)).toBeCloseTo(0.7);
+    expect(skillLevel(sdk, 'hp')).toBe(14);
+    expect(baseSkillLevel(sdk, 'hp')).toBe(20);
+    expect(skillLevel(sdk, 'Woodcutting')).toBe(33);
+    expect(baseSkillLevel(sdk, 'woodcutting')).toBe(30);
+    expect(skillLevel(sdk, 'Mining')).toBe(0);
+  });
+});
+
+describe('tick, message, dialog, world interaction, and walking rails', () => {
+  test('waitTicks, waitUntil, messageTally, and checked track ticks, ring messages, and op rejections', async () => {
+    let tick = 10;
+    const msgs: { type: number; text: string; tick: number; observationId?: number; sender: string; fromSelf: boolean }[] = [
+      { type: 0, text: 'old', tick: 9, observationId: 1, sender: '', fromSelf: false },
+    ];
+    let opRejectedCount = 0;
+    const sdk = {
+      getState: () => ({
+        tick,
+        player: alivePlayer(),
+        gameMessages: msgs,
+        opFeedback: { mapFlagUnsetCount: 0, lastMapFlagUnsetTick: -1, opRejectedCount, lastOpRejectedTick: -1 },
+      }),
+      getInventory: () => [],
+      waitForTicks: async (n = 1) => {
+        tick += n;
+        if (tick === 12) msgs.push({ type: 0, text: 'You swing your axe.', tick, observationId: 2, sender: '', fromSelf: false });
+      },
+    } as unknown as HelperSdk;
+
+    const tally = messageTally(sdk);
+    expect(tally.pull().map(m => m.text)).toEqual(['old']);
+    expect(await waitTicks(sdk, 2)).toEqual({ ok: true, waited: 2 });
+    expect(tally.count(/swing/i)).toBe(1);
+    // Evicting old messages does not lose count.
+    msgs.splice(0, 1);
+    msgs.push({ type: 0, text: 'You swing your axe.', tick: 13, observationId: 3, sender: '', fromSelf: false });
+    expect(tally.count(/swing/i)).toBe(2);
+
+    const wu = await waitUntil(sdk, s => (s?.tick ?? 0) >= 15, { maxTicks: 5 });
+    expect(wu.ok).toBe(true);
+    expect(wu.ticks).toBe(3);
+
+    const chkOk = await checked(sdk, 'chop', async () => ({ success: true }));
+    expect(chkOk.ok).toBe(true);
+    const chkRej = await checked(sdk, 'interact', async () => {
+      opRejectedCount++;
+      return { success: true };
+    });
+    expect(chkRej.ok).toBe(false);
+    expect(chkRej.rejected).toBe(true);
+  });
+
+  test('advanceDialog and chooseDialog click once per page and pick options cleanly', async () => {
+    const clicks: number[] = [];
+    let step = 0;
+    const pages = [
+      { isOpen: true, isWaiting: true, pageId: 'p1', options: [] },
+      { isOpen: true, isWaiting: false, pageId: 'p1', options: [] },
+      { isOpen: true, isWaiting: false, pageId: 'p2', options: [{ index: 1, text: 'Yes please.', componentId: 10 }, { index: 2, text: 'No.', componentId: 11 }] },
+      { isOpen: false, isWaiting: false, options: [] },
+    ];
+    const sdk = {
+      getState: () => ({ player: alivePlayer(), dialog: pages[Math.min(step, pages.length - 1)] }),
+      getDialog: () => pages[Math.min(step, pages.length - 1)]!,
+      getInventory: () => [],
+      waitForTicks: async () => { step++; },
+      sendClickDialog: async (opt = 0) => { clicks.push(opt); return { success: true, message: 'ok' }; },
+      clickDialogByText: async (pat: string | RegExp) => {
+        const re = typeof pat === 'string' ? new RegExp(pat, 'i') : pat;
+        const m = pages[2]!.options.find(o => re.test(o.text));
+        if (m) clicks.push(m.index);
+        return { success: !!m, message: m ? 'ok' : 'no match' };
+      },
+    } as unknown as HelperSdk;
+
+    const res = await chooseDialog({}, sdk, /yes/i);
+    expect(res).toEqual({ ok: true, chosen: 'Yes please.' });
+    // Waited through p1.isWaiting without double-clicking, clicked continue once, then chose option 1.
+    expect(clicks).toEqual([0, 1]);
+  });
+
+  test('openNearbyDoor, climbStairs, sail, and disembark interact cleanly with locs and NPCs', async () => {
+    const locs: any[] = [
+      { id: 1530, name: 'Door', x: 3210, z: 3210, level: 0, distance: 2, options: ['Open'], optionsWithIndex: [{ text: 'Open', opIndex: 1 }], reachable: true },
+      { id: 1667, name: 'Staircase', x: 3205, z: 3209, level: 0, distance: 3, options: ['Climb-up'], optionsWithIndex: [{ text: 'Climb-up', opIndex: 1 }], reachable: true },
+    ];
+    let plane = 0;
+    const interacted: number[] = [];
+    const sdk = {
+      getState: () => ({
+        player: { ...alivePlayer(), level: plane },
+        nearbyLocs: locs,
+        nearbyNpcs: [{ kind: 'npc', id: 1, index: 7, name: 'Captain Tobias', x: 3029, z: 3217, distance: 2, combatLevel: 0, hp: null, maxHp: null, healthPercent: null, targetIndex: -1, inCombat: false, lastCombatTick: null, animId: -1, spotanimId: -1, options: ['Talk-to'], optionsWithIndex: [{ text: 'Talk-to', opIndex: 1 }] }],
+        dialog: { isOpen: false, isWaiting: false, options: [] },
+      }),
+      getInventory: () => [],
+      waitForTicks: async () => {},
+      sendInteractLoc: async (_x: number, _z: number, id: number) => {
+        interacted.push(id);
+        if (id === 1530) locs[0].optionsWithIndex = [{ text: 'Close', opIndex: 1 }];
+        if (id === 1667) plane = 1;
+        if (id === 2082) plane = 0;
+        return { success: true, message: 'ok' };
+      },
+    } as unknown as HelperSdk;
+
+    const doorRes = await openNearbyDoor({}, sdk);
+    expect(doorRes.opened).toBe(true);
+    const climbRes = await climbStairs({}, sdk, 'up');
+    expect(climbRes.ok).toBe(true);
+    expect(climbRes.toPlane).toBe(1);
+
+    // Ship deck exit plank disembark
+    locs.push({ id: 2082, name: 'Gangplank', x: 2956, z: 3145, level: 1, distance: 1, options: ['Cross'], optionsWithIndex: [{ text: 'Cross', opIndex: 1 }], reachable: true });
+    const disRes = await disembark({}, sdk);
+    expect(disRes.ok).toBe(true);
+    expect(plane).toBe(0);
+
+    // Sail while on deck delegates to disembark cleanly
+    plane = 1;
+    const sailRes = await sail({}, sdk, 'karamja');
+    expect(sailRes.ok).toBe(true);
+    expect(plane).toBe(0);
+  });
+
+  test('hasTool, nearestBank, ensureBank, withdrawItems, and scanSummary cover gear, banks, and scans', async () => {
+    let bankOpen = false;
+    const inv = [invItem(0, 'Tinderbox', 590)];
+    const eq = [invItem(3, 'Rune axe', 1359)];
+    const bankItems = [{ slot: 0, id: 379, name: 'Lobster', count: 10 }];
+    const sdk = {
+      getState: () => ({
+        player: { ...alivePlayer(), worldX: 3092, worldZ: 3243, level: 0 },
+        inventory: inv,
+        equipment: eq,
+        bank: { isOpen: bankOpen, items: bankItems, noteMode: false },
+        nearbyNpcs: [{ kind: 'npc', id: 1, index: 2, name: 'Banker', x: 3092, z: 3245, distance: 2, combatLevel: 0, hp: null, maxHp: null, healthPercent: null, targetIndex: -1, inCombat: false, lastCombatTick: null, animId: -1, spotanimId: -1, options: ['Bank'], optionsWithIndex: [{ text: 'Bank', opIndex: 1 }] }],
+        nearbyLocs: [{ id: 2213, name: 'Bank booth', x: 3092, z: 3244, level: 0, distance: 1, options: ['Bank'], optionsWithIndex: [{ text: 'Bank', opIndex: 1 }] }],
+        groundItems: [{ id: 526, name: 'Bones', count: 1, x: 3093, z: 3243, distance: 1 }],
+      }),
+      getInventory: () => inv,
+      getEquipment: () => eq,
+      isBankOpen: () => bankOpen,
+      getBankItems: () => bankItems,
+    } as unknown as HelperSdk;
+
+    expect(hasTool(sdk, /axe$/i)).toBe(true);
+    expect(hasTool(sdk, 'tinderbox')).toBe(true);
+    expect(hasTool(sdk, 'pickaxe')).toBe(false);
+    expect(nearestBank(sdk)?.name).toBe('Draynor');
+
+    const bot = {
+      walkTo: async () => ({ success: true }),
+      openBank: async () => { bankOpen = true; return { success: true }; },
+      withdrawItem: async (target: any) => ({ success: true, amountWithdrawn: 5, item: target }),
+    };
+    const ensured = await ensureBank(bot, sdk);
+    expect(ensured.ok).toBe(true);
+    const wd = await withdrawItems(bot, sdk, [{ name: 'Lobster', amount: 5 }, { name: 'Shark', optional: true }]);
+    expect(wd.ok).toBe(true);
+    expect(wd.withdrew).toEqual(['Lobster']);
+    expect(wd.missing).toEqual(['Shark']);
+
+    const summary = await scanSummary(sdk, 12);
+    expect(summary.place).toBe('Draynor Village (3092, 3243)');
+    expect(summary.npcs[0]?.name).toBe('Banker');
+    expect(summary.locs[0]?.name).toBe('Bank booth');
+    expect(summary.groundItems[0]?.name).toBe('Bones');
+  });
+
+  test('walkRoute and safeWalkTo refuse Wilderness by default and yield to protections.fleeing', async () => {
+    const walks: [number, number][] = [];
+    const bot = { walkTo: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; } };
+    const sdk = { getState: () => ({ player: { ...alivePlayer(), worldX: 3094, worldZ: 3510 } }) } as unknown as HelperSdk;
+
+    const wildyBlocked = await safeWalkTo(bot, sdk, { x: 3094, z: 3530 });
+    expect(wildyBlocked).toBe('wilderness');
+    expect(walks).toEqual([]);
+
+    const wildyAllowed = await safeWalkTo(bot, sdk, { x: 3094, z: 3530 }, { allowWilderness: true });
+    expect(wildyAllowed).toBe('ok');
+    expect(walks).toEqual([[3094, 3530]]);
+
+    const ac = new AbortController();
+    ac.abort('fleeing');
+    const fled = await walkRoute(bot, sdk, [{ x: 3094, z: 3500 }], { protections: { fleeing: true, signal: ac.signal } });
+    expect(fled).toBe('fleeing');
   });
 });

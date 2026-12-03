@@ -5,6 +5,8 @@ const MINE = { x: 3285, z: 3365 };
 const BANK = { x: 3185, z: 3436 };
 const DEPOSIT_LOOT = /^(copper ore|tin ore|uncut (sapphire|emerald|ruby|diamond))$/i;
 const deadline = Date.now() + MAX_MS;
+const prot = typeof protections !== 'undefined' ? protections : undefined;
+const isFleeing = () => Boolean(prot?.fleeing);
 const oreHeld = () => sdk.getInventory().filter(i => /^(copper|tin) ore$/i.test(i.name)).length;
 let mined = 0;
 let banked = 0;
@@ -13,22 +15,26 @@ let fails = 0;
 let nextTin = false;
 
 const startPlayer = sdk.getState()?.player;
-if (!startPlayer) return 'no player state';
+if (!startPlayer) return helpers.fail('no player state');
 const startLifeId = startPlayer.lifeId;
-if (!sdk.findInventoryItem(/pickaxe/i) && !sdk.findEquipmentItem(/pickaxe/i)) return "no pickaxe: buy a bronze pickaxe (1 gp) at Bob's Axes in Lumbridge (3230, 3203)";
-while (Date.now() < deadline && trips < MAX_TRIPS) {
+if (!helpers.hasTool(sdk, /pickaxe/i)) {
+  return helpers.fail("no pickaxe: buy a bronze pickaxe (1 gp) at Bob's Axes in Lumbridge (3230, 3203)");
+}
+
+while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips < MAX_TRIPS) {
   if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
   const p = sdk.getState()!.player!;
   if (sdk.getInventory().length < 28) {
     if (Math.hypot(p.worldX - MINE.x, p.worldZ - MINE.z) > 12) {
-      const wr = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId });
+      const wr = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId, protections: prot });
       if (wr === 'dead') return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+      if (wr === 'fleeing') break;
       if (wr !== 'ok') { if (++fails >= 3) break; continue; }
     }
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || helpers.shouldWrapUp() || isFleeing()) break;
     const want = nextTin ? /tin ore/i : /copper ore/i;
     const rock = sdk.findNearbyLoc(want) ?? sdk.findNearbyLoc(/(copper|tin) ore/i);
-    if (!rock) { if (++fails >= 5) { console.log('no copper or tin rock near'); break; } await sdk.waitForTicks(5); continue; }
+    if (!rock) { if (++fails >= 5) { console.log('no copper or tin rock near'); break; } await helpers.waitTicks(sdk, 5, { deadline }); continue; }
     const before = oreHeld();
     const r = await bot.mineRock(rock);
     let ok = r.success;
@@ -44,7 +50,7 @@ while (Date.now() < deadline && trips < MAX_TRIPS) {
     continue;
   }
   const before = oreHeld();
-  const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId });
+  const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId, protections: prot });
   if (toBank !== 'ok') break;
   const open = await bot.openBank();
   if (!open.success) { console.log(`bank: ${open.message}`); break; }
@@ -55,8 +61,8 @@ while (Date.now() < deadline && trips < MAX_TRIPS) {
   if (!dep.success && oreHeld() >= before) break;
   trips++;
   if (sdk.getInventory().length >= 28) return `inventory is full of other items: run bank-deposit-all; mined ${mined}, banked ${banked}`;
-  if (trips < MAX_TRIPS && Date.now() < deadline) {
-    const back = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId });
+  if (trips < MAX_TRIPS && Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing()) {
+    const back = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId, protections: prot });
     if (back !== 'ok') break;
   }
 }

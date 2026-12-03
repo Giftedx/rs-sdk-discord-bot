@@ -1,8 +1,14 @@
 // Lightweight static preflight checks for AI-written job code before spawning rsbox or saving.
+import * as helpersModule from './helpers';
 
 export interface PreflightResult {
   errors: string[];
   warnings: string[];
+}
+
+export interface ValidateOptions {
+  preflight?: boolean;
+  extraCheck?: (code: string) => string[];
 }
 
 const BLOCKED_BOT_METHODS = [
@@ -30,6 +36,29 @@ const BLOCKED_SDK_METHODS = [
 const BLOCKED_METHOD_SET = new Set([...BLOCKED_BOT_METHODS, ...BLOCKED_SDK_METHODS]);
 
 const SYNC_BOT_METHODS = new Set(['getEquipment', 'findEquippedItem']);
+
+const ASYNC_HELPER_METHODS = new Set([
+  'waitTicks',
+  'waitUntil',
+  'checked',
+  'advanceDialog',
+  'chooseDialog',
+  'openNearbyDoor',
+  'climbStairs',
+  'sail',
+  'disembark',
+  'ensureBank',
+  'withdrawItems',
+  'scanSummary',
+  'walkRoute',
+  'safeWalkTo',
+  'depositAllExcept',
+]);
+
+const KNOWN_HELPER_KEYS = new Set(Object.keys(helpersModule));
+
+const CURRENT_ANTI_PATTERN_RE = /\b(?:hp|hitpoints|skill)\s*\??\.\s*current\b/i;
+const HELPER_ACCESS_RE = /(?<![A-Za-z0-9_$.])helpers\s*\??\.\s*([A-Za-z_$][A-Za-z0-9_$]*)/g;
 
 const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'throw', 'case', 'delete', 'void', 'typeof', 'in', 'instanceof',
@@ -979,11 +1008,11 @@ export function preflightJobCode(code: string): PreflightResult {
     }
   }
 
-  // 4. Obvious unawaited async `bot.*` statement (warning only)
+  // 4. Obvious unawaited async `bot.*`, `sdk.*`, and `helpers.*` statements (warning only)
   // A run of blank lines is one start: a newline right after another one (white space between) is skipped,
   // since the \s* after the first one reads the run already (D-315: each newline of the run used to be a start,
   // and 80 000 blank lines took seconds). The lookbehind is lazy, so it stops at the nearest newline.
-  const stmtRe = /(?:^|[;{}]|(?<!\n\s*?)\n)\s*bot\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
+  const stmtRe = /(?:^|[;{}]|(?<!\n\s*?)\n)\s*(bot|sdk|helpers)\s*\??\.\s*([A-Za-z0-9_]+)\s*(?:\?\.)?\s*\(/g;
   const bracketStack: string[] = [];
   let scanIdx = 0;
   for (const m of noCommentsOrStrings.matchAll(stmtRe)) {
@@ -1003,9 +1032,33 @@ export function preflightJobCode(code: string): PreflightResult {
       if (top === '(' || top === '[') continue;
       if (awaitOrReturnEndingAt(noCommentsOrStrings, idx)) continue;
     }
-    const method = m[1]!;
-    if (SYNC_BOT_METHODS.has(method)) continue;
-    warnings.push(`bot.${method}() returns a Promise and appears unawaited.`);
+    const receiver = m[1]!;
+    const method = m[2]!;
+    if (receiver === 'bot') {
+      if (SYNC_BOT_METHODS.has(method)) continue;
+      warnings.push(`bot.${method}() returns a Promise and appears unawaited.`);
+    } else if (receiver === 'sdk') {
+      if (/^(?:send|waitFor)/.test(method) || method === 'scanNearbyLocs' || method === 'scanGroundItems') {
+        warnings.push(`sdk.${method}() returns a Promise and appears unawaited.`);
+      }
+    } else if (receiver === 'helpers') {
+      if (ASYNC_HELPER_METHODS.has(method)) {
+        warnings.push(`helpers.${method}() returns a Promise and appears unawaited.`);
+      }
+    }
+  }
+
+  // 5. Common rs-sdk `.current` anti-pattern on hp/hitpoints/skill
+  if (CURRENT_ANTI_PATTERN_RE.test(noCommentsOrStrings)) {
+    warnings.push('Use player.hp / player.maxHp or skill.level / skill.baseLevel instead of .current (undefined in rs-sdk).');
+  }
+
+  // 6. Unknown `helpers.<name>` references
+  for (const m of noCommentsOrStrings.matchAll(HELPER_ACCESS_RE)) {
+    const name = m[1]!;
+    if (!KNOWN_HELPER_KEYS.has(name)) {
+      warnings.push(`helpers.${name} is not an exported helper.`);
+    }
   }
 
   return { errors, warnings: [...new Set(warnings)] };
@@ -1017,7 +1070,7 @@ const jobTranspiler = new Bun.Transpiler({ loader: 'ts' });
  * Validates TypeScript syntax (including brace-escape prevention with `bot`, `sdk`, `protections`,
  * `args`, and `helpers` bindings) and runs static preflight checks.
  */
-export function validateJobCode(code: string, opts: { preflight?: boolean } = {}): PreflightResult {
+export function validateJobCode(code: string, opts: ValidateOptions = {}): PreflightResult {
   try {
     jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\n${code}\n}`);
     jobTranspiler.transformSync(`export async function __job(bot: any, sdk: any, protections: any, args: Record<string, any>, helpers: any) {\ntry {\n${code}\n} finally {}\n}`);
@@ -1031,6 +1084,12 @@ export function validateJobCode(code: string, opts: { preflight?: boolean } = {}
   const pf = preflightJobCode(code);
   if (pf.errors.length > 0) {
     throw new Error(`Invalid job code: ${pf.errors.join(' ')}`);
+  }
+  if (opts.extraCheck) {
+    const extra = opts.extraCheck(code);
+    if (extra.length > 0) {
+      pf.warnings = [...new Set([...pf.warnings, ...extra])];
+    }
   }
   return pf;
 }

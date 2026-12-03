@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { redactSecrets } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
 import { BOXD_MAX_FILE_BLOCKS, DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
-import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, rewriteJobStackLines, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 import { readTail, SHUTDOWN_GRACE_MS } from './supervise';
 
 describe('job runner helpers', () => {
@@ -362,8 +362,10 @@ describe('job runner hardening (C6, C12, E2)', () => {
     writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'),
       'export async function runScript(fn: any) { console.log("pw=" + process.env.PASSWORD + " tmp=" + (process.env.TMPDIR ?? "")); const r = await fn({ bot: {}, sdk: {} }); console.log("result=" + r); }\n');
     mkdirSync(join(root, 'src', 'box'), { recursive: true });
+    mkdirSync(join(root, 'src', 'shared'), { recursive: true });
     copyFileSync(join(import.meta.dir, 'protections.ts'), join(root, 'src', 'box', 'protections.ts'));
     copyFileSync(join(import.meta.dir, 'helpers.ts'), join(root, 'src', 'box', 'helpers.ts'));
+    copyFileSync(join(import.meta.dir, '..', 'shared', 'regions.ts'), join(root, 'src', 'shared', 'regions.ts'));
     return root;
   }
 
@@ -1741,5 +1743,60 @@ describe('job runner hardening (C6, C12, E2)', () => {
     } finally {
       await new Promise<void>(r => srvDeadline.close(() => r()));
     }
+  });
+
+  test('injects Spells, PRAYER_NAMES, setJobDeadline, --preload, preflight warnings, and rewrites job stack lines', async () => {
+    // 1. wrapJobCode injects Spells, PRAYER_NAMES, and helpers.setJobDeadline when paths exist.
+    const realRunnerPath = join(import.meta.dir, '..', '..', 'vendor', 'rs-sdk', 'sdk', 'runner.ts');
+    const wrappedReal = wrapJobCode('return Spells.HIGH_ALCHEMY;', realRunnerPath, 12_000, undefined, {
+      helpersPath: join(import.meta.dir, 'helpers.ts'),
+    });
+    expect(wrappedReal).toContain('import { Spells } from');
+    expect(wrappedReal).toContain('import { PRAYER_NAMES } from');
+    expect(wrappedReal).toContain('helpers.setJobDeadline(Date.now() + 12000);');
+
+    // 2. jobCommand passes --preload when preloadPath is provided.
+    expect(jobCommand({ preloadPath: '/app/src/box/collision-lazy.ts' }, '/j.ts')).toEqual([
+      process.execPath, '--smol', '--no-env-file', '--preload', '/app/src/box/collision-lazy.ts', '/j.ts',
+    ]);
+
+    // 3. rewriteJobStackLines subtracts wrapper line offset cleanly.
+    expect(rewriteJobStackLines('at /tmp/job-1.ts:12:7\nat /tmp/job-1.ts:3:1', 9)).toBe(
+      'at /tmp/job-1.ts:3:7\nat /tmp/job-1.ts:3:1',
+    );
+
+    // 4. End-to-end: runner executes with Spells/PRAYER_NAMES/collision-lazy preload, captures warnings, sets deadline, and rewrites stack line.
+    const root = fakeRootWithHelpers();
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'spells.ts'), 'export const Spells = { WIND_STRIKE: 1152 } as const;\n');
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'types.ts'), 'export const PRAYER_NAMES = ["thick_skin"] as const;\n');
+    copyFileSync(join(import.meta.dir, 'collision-lazy.ts'), join(root, 'src', 'box', 'collision-lazy.ts'));
+    const spawnCmds: string[][] = [];
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-rails'),
+      account: 'abc',
+      bootToken: 'boot-1234',
+      secrets: [],
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: ((cmd: string[], spawnOpts: any) => {
+        spawnCmds.push(cmd);
+        return Bun.spawn(cmd, spawnOpts);
+      }) as typeof Bun.spawn,
+    });
+
+    const okRes = await runner.run(
+      'bot.getInventory?.();\nreturn `${Spells.WIND_STRIKE}:${PRAYER_NAMES[0]}:${helpers.timeLeftMs() <= 20_000}`;',
+      20_000,
+    );
+    expect(okRes.exitCode).toBe(0);
+    expect(okRes.output).toContain('result=1152:thick_skin:true');
+    expect(okRes.warnings).toEqual(['bot.getInventory() returns a Promise and appears unawaited.']);
+    expect(spawnCmds[0]).toContain('--preload');
+    expect(spawnCmds[0]).toContain(join(root, 'src', 'box', 'collision-lazy.ts'));
+
+    // Runtime error on line 2 of the job body reports job-2.ts:2:... instead of wrapper line offset!
+    const errRes = await runner.run('const a = 1;\nthrow new Error("boom-line-2");', 10_000);
+    expect(errRes.exitCode).not.toBe(0);
+    expect(errRes.output).toMatch(/job-2\.ts:2:\d+/);
   });
 });
