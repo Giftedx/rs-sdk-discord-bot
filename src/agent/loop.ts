@@ -92,7 +92,7 @@ export async function runInstruction(
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
     const why = signal.reason;
-    if (why === 'time_cap') return done('This instruction used its time limit. I stopped.', 'time_cap');
+    if (why === 'time_cap') return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
     if (why === 'shutdown') return done('The bot is restarting. This request waits in the queue.', 'aborted');
     return done('Stopped by a user.', 'aborted');
   };
@@ -100,9 +100,9 @@ export async function runInstruction(
   while (true) {
     if (signal.aborted) return stopped();
     if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-    if (usd >= deps.maxInstructionUsd) return done(`This instruction used its spend limit ($${deps.maxInstructionUsd.toFixed(2)}). I stopped.`, 'spend_cap');
-    if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
-    if (turns >= deps.maxTurns) return done(`This instruction used its ${deps.maxTurns} turns. I stopped.`, 'turn_cap');
+    if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
+    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (turns >= deps.maxTurns) return done('I ran out of steps before finishing. Please try again with a smaller step!', 'turn_cap');
     turns++;
     // The final turn keeps the same `tools` (an edit of the tool set invalidates every earlier thinking block);
     // the budget warning tells the model, and the tool loop below runs only FINAL_TURN_TOOLS.
@@ -140,7 +140,7 @@ export async function runInstruction(
             await sleep(delay, signal);
             if (signal.aborted) return stopped();
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            if (leftMs() <= 0) return done(`This instruction used its time limit (${Math.round(limitMs! / 60_000)} min). I stopped.`, 'time_cap');
+            if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
             continue;
           }
         }
@@ -161,17 +161,18 @@ export async function runInstruction(
       // One spend row per attempt: a server-side fallback bills the declined attempt and the fallback model's attempt.
       for (const a of usageAttempts(model, response.model ?? model, response.usage)) usd += deps.spend.add(a.model, a.usage);
     } catch (err) {
-      return done(`Failed to save spend: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      logErr(`[agent] spend.add failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+      return done('I ran into trouble saving my cost notes and had to stop.', 'error');
     }
 
-    if (response.stop_reason === 'refusal') return done('The AI declined this instruction.', 'refusal');
+    if (response.stop_reason === 'refusal') return done('I cannot carry out this request as asked.', 'refusal');
     if (response.stop_reason === 'model_context_window_exceeded') {
       if (!contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
         turns--;
         continue;
       }
-      return done('The conversation exceeded the model context window. Please start a new instruction or reduce task scope.', 'error');
+      return done('That got too long for me to hold in mind at once. Please try a fresh or smaller request!', 'error');
     }
 
     let lastFallbackIdx = -1;
@@ -195,7 +196,7 @@ export async function runInstruction(
     if (uses.length === 0) {
       if (response.stop_reason === 'pause_turn') continue;
       const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
-      if (response.stop_reason === 'max_tokens') return done(text || 'Stopped: response hit the token limit.', 'error');
+      if (response.stop_reason === 'max_tokens') return done(text || 'I tried to say too much at once and had to stop here.', 'error');
       return done(text || 'Done.', 'no_tools');
     }
 
@@ -251,7 +252,7 @@ export async function runInstruction(
               deps.onProgress('Auto-escalated after repeated identical failures.');
               stuckHint = `Auto-escalated to ${model} after repeated identical failures on ${use.name}. Diagnose the root cause and take a different approach.`;
             } else {
-              autoStopped = `Stopped after repeated identical failures on ${use.name}.`;
+              autoStopped = 'I kept hitting the same snag and could not get past it, so I stopped here.';
             }
           }
         } else if (!READ_ONLY_TOOLS.has(use.name) || use.name === lastFailureTool) {

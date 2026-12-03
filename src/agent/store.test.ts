@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadKnowledge, searchKnowledge, waitKnowledgeReady } from './knowledge';
@@ -10,12 +10,14 @@ describe('store', () => {
     let t = Date.UTC(2026, 0, 2, 3, 4);
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')), () => new Date(t));
     s.saveScript('fish', 'Fish', 'return 1;');
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish' }]);
+    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', lines: 2, hasGoodBackup: false }]);
     s.markScriptRun('fish', true);
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', knownGoodAt: t }]);
-    s.markScriptRun('fish', false);
+    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', knownGoodAt: t, lines: 2, hasGoodBackup: true }]);
+    s.markScriptRun('fish', false, 'no shrimp spot');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
+    expect(s.listScripts()[0]!.lastError).toBe('no shrimp spot');
     s.markScriptRun('fish', true);
+    expect(s.listScripts()[0]!.lastError).toBeUndefined();
     s.saveScript('fish', 'Fish', 'return 2;');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     s.markScriptRun('fish', true);
@@ -30,7 +32,7 @@ describe('store', () => {
   test('saves, lists, reads and deletes a script', () => {
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
     s.saveScript('chop-trees', 'Chop trees\nnear Lumbridge', 'await bot.chopTree();');
-    expect(s.listScripts()).toEqual([{ name: 'chop-trees', description: 'Chop trees near Lumbridge' }]);
+    expect(s.listScripts()).toEqual([{ name: 'chop-trees', description: 'Chop trees near Lumbridge', lines: 2, hasGoodBackup: false }]);
     expect(s.readScript('chop-trees')).toContain('await bot.chopTree();');
     s.deleteScript('chop-trees');
     expect(s.listScripts()).toEqual([]);
@@ -47,7 +49,7 @@ describe('store', () => {
     s.saveScript('fish', 'Fish', 'return 1;');
     writeFileSync(join(dir, 'scripts', 'Bad Name.ts'), '// stray file\n');
     writeFileSync(join(dir, 'scripts', '.hidden.ts'), '// hidden file\n');
-    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish' }]);
+    expect(s.listScripts()).toEqual([{ name: 'fish', description: 'Fish', lines: 2, hasGoodBackup: false }]);
   });
 
   test('notes backup and accidental-wipe guard', () => {
@@ -75,7 +77,7 @@ describe('store', () => {
     // Overwrite with broken logic and clear known-good mark; listScripts ignores .good.ts.
     s.saveScript('chop', 'Chop v2', 'return 2;');
     s.markScriptRun('chop', false);
-    expect(s.listScripts()).toEqual([{ name: 'chop', description: 'Chop v2' }]);
+    expect(s.listScripts()).toEqual([{ name: 'chop', description: 'Chop v2', lines: 2, hasGoodBackup: true }]);
     s.deleteScript('chop');
     expect(existsSync(join(dir, 'scripts', 'chop.good.ts'))).toBe(false);
   });
@@ -110,5 +112,112 @@ describe('store', () => {
     expect(chunks.length).toBe(2);
     expect(searchKnowledge(chunks, 'shrimp')).toContain('draynor');
     expect(searchKnowledge(chunks, 'zzz')).toBe('No match.');
+  });
+
+  test('saveScript strips leading // comment line to prevent header stacking and supports metadata', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-meta-'));
+    let t = 1_000_000;
+    const s = createStore(dir, () => new Date(t));
+    s.saveScript('mine', 'Old desc', '// Old desc\nconst a = 1;\nreturn a;', {
+      category: 'mining',
+      tags: ['ore', 'copper', 'ore'],
+      argsDoc: '{ ore?: string }',
+      origin: 'ai',
+    });
+    expect(s.readScript('mine')).toBe('// Old desc\nconst a = 1;\nreturn a;');
+    s.saveScript('mine', 'New desc', '// Old desc\nconst a = 2;\nreturn a;');
+    expect(s.readScript('mine')).toBe('// New desc\nconst a = 2;\nreturn a;');
+
+    const [listed] = s.listScripts();
+    expect(listed).toEqual({
+      name: 'mine',
+      description: 'New desc',
+      category: 'mining',
+      tags: ['ore', 'copper'],
+      argsDoc: '{ ore?: string }',
+      origin: 'ai',
+      lines: 3,
+      hasGoodBackup: false,
+    });
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, 'scripts', 'mine.json')).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  test('markScriptRun merges into existing <name>.json and stays compatible with legacy { knownGoodAt }', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-merge-'));
+    let t = 2_000_000;
+    const s = createStore(dir, () => new Date(t));
+    s.saveScript('chop', 'Chop logs', 'return 1;', { category: 'woodcutting', tags: ['logs'], origin: 'seed' });
+    s.markScriptRun('chop', true);
+    t += 5_000;
+    s.markScriptRun('chop', false, 'Error:  no axe   found\n── State ──');
+    const [afterFail] = s.listScripts();
+    expect(afterFail).toMatchObject({
+      name: 'chop',
+      category: 'woodcutting',
+      tags: ['logs'],
+      origin: 'seed',
+      lastError: 'Error: no axe found ── State ──',
+      hasGoodBackup: true,
+    });
+    expect(afterFail!.knownGoodAt).toBeUndefined();
+
+    // Legacy sidecar with only { knownGoodAt } still reads cleanly.
+    writeFileSync(join(dir, 'scripts', 'chop.json'), JSON.stringify({ knownGoodAt: 12345 }));
+    expect(s.listScripts()[0]!.knownGoodAt).toBe(12345);
+  });
+
+  test('editScript performs unique search-and-replace, validates, preserves .good.ts, and restoreScript restores backups', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-edit-'));
+    let t = 3_000_000;
+    const s = createStore(dir, () => new Date(t));
+    s.saveScript('cook', 'Cook fish', 'const x = 1;\nconst y = 1;\nreturn x + y;', { category: 'cooking', origin: 'seed' });
+    s.markScriptRun('cook', true);
+
+    // Rejects 0 or >1 matches cleanly.
+    expect(() => s.editScript('cook', 'missing_snippet', 'z')).toThrow(/not found/);
+    expect(() => s.editScript('cook', '= 1;', '= 2;')).toThrow(/matched 2 times/);
+
+    // Rejects invalid TS or extraCheck errors without modifying disk or .good.ts.
+    expect(() => s.editScript('cook', 'const x = 1;', 'const x = ;')).toThrow(StoreError);
+    expect(() => s.editScript('cook', 'const x = 1;', 'const x = 2;', undefined, () => ({ errors: ['bad rev289 name'] }))).toThrow(/bad rev289 name/);
+    expect(s.readScript('cook')).toContain('const x = 1;');
+
+    // Successful edit preserves .good.ts, clears knownGoodAt, sets updatedAt, updates origin seed -> ai, keeps extraCheck warnings.
+    t += 10_000;
+    const pf = s.editScript('cook', 'const x = 1;', 'const x = 42;', { tags: ['shrimps'] }, () => ['warn: check name']);
+    expect(pf.warnings).toContain('warn: check name');
+    expect(s.readScript('cook')).toContain('const x = 42;');
+    expect(readFileSync(join(dir, 'scripts', 'cook.good.ts'), 'utf8')).toContain('const x = 1;');
+    expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
+    expect(s.listScripts()[0]!.origin).toBe('ai');
+    expect(s.listScripts()[0]!.tags).toEqual(['shrimps']);
+
+    // Restore from last_good.
+    s.restoreScript('cook', 'last_good');
+    expect(s.readScript('cook')).toContain('const x = 1;');
+
+    // Restore from seed.
+    s.restoreScript('cook', 'seed', '// Cook fish seed\nreturn 99;');
+    expect(s.readScript('cook')).toBe('// Cook fish seed\nreturn 99;');
+    expect(s.listScripts()[0]!.origin).toBe('seed');
+  });
+
+  test('listScripts filters by category, tag, and query', () => {
+    const s = createStore(mkdtempSync(join(tmpdir(), 'store-filter-')));
+    s.saveScript('chop-oaks', 'Chop oak trees', 'return 1;', { category: 'woodcutting', tags: ['oak', 'logs'] });
+    s.saveScript('mine-tin', 'Mine tin ore', 'return 2;', { category: 'mining', tags: ['ore', 'tin'] });
+    expect(s.listScripts({ category: 'WOODCUTTING' }).map(x => x.name)).toEqual(['chop-oaks']);
+    expect(s.listScripts({ tag: 'TIN' }).map(x => x.name)).toEqual(['mine-tin']);
+    expect(s.listScripts({ query: 'oak' }).map(x => x.name)).toEqual(['chop-oaks']);
+    expect(s.listScripts({ query: 'missing' })).toEqual([]);
+  });
+
+  test('appendDiary strips accidental leading YYYY-MM-DD( HH:MM)? prefix to prevent double-stamping', () => {
+    const s = createStore(mkdtempSync(join(tmpdir(), 'store-diary-')), () => new Date('2026-12-03T08:00:00Z'));
+    expect(s.appendDiary('2026-12-03 07:45 Chopped oak logs')).toBe('2026-12-03 08:00 Chopped oak logs');
+    expect(s.appendDiary('2026-12-01: Caught shrimps')).toBe('2026-12-03 08:00 Caught shrimps');
+    expect(s.appendDiary('2026-12-01 - Mined copper')).toBe('2026-12-03 08:00 Mined copper');
   });
 });

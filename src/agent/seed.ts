@@ -3,20 +3,51 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { writeAtomic } from '../shared/runtime';
-import { formatScriptDescription, SCRIPT_NAME } from './store';
+import { formatScriptDescription, SCRIPT_NAME, type SaveScriptMeta } from './store';
 
 export interface SeedStore {
   listScripts(): { name: string }[];
-  saveScript(name: string, description: string, body: string): void;
+  saveScript(name: string, description: string, body: string, meta?: SaveScriptMeta): void;
 }
 
 export interface SeedScript { name: string; description: string; body: string; }
+
+const SEED_META: Record<string, Omit<SaveScriptMeta, 'origin'>> = {
+  'skip-tutorial': { category: 'starter', tags: ['tutorial', 'new-account'], argsDoc: 'none' },
+  'walk-to': {
+    category: 'travel',
+    tags: ['walk', 'navigation', 'safe'],
+    argsDoc: '{ place?: string } (e.g. "varrock west bank", "draynor bank", "lumbridge")',
+  },
+  'bank-deposit-all': {
+    category: 'banking',
+    tags: ['bank', 'deposit', 'inventory'],
+    argsDoc: '{ keep?: string | RegExp } (pattern of item names to keep)',
+  },
+  'restock-tools': { category: 'shopping', tags: ['tools', 'shop', 'axe', 'pickaxe', 'net'], argsDoc: 'none' },
+  'chop-and-bank': { category: 'woodcutting', tags: ['woodcutting', 'logs', 'bank'], argsDoc: 'none' },
+  'fish-and-cook': { category: 'fishing', tags: ['fishing', 'cooking', 'food', 'shrimps'], argsDoc: 'none' },
+  'mine-and-bank': { category: 'mining', tags: ['mining', 'ore', 'bank'], argsDoc: 'none' },
+  'smelt-and-smith': {
+    category: 'smithing',
+    tags: ['smithing', 'smelting', 'bars', 'bronze'],
+    argsDoc: '{ product?: string } (e.g. "bronze dagger", "bronze sword")',
+  },
+  'kill-chickens': { category: 'combat', tags: ['combat', 'feathers', 'chickens'], argsDoc: 'none' },
+};
 
 export function parseSeed(name: string, text: string): SeedScript {
   const nl = text.indexOf('\n');
   const first = nl < 0 ? text : text.slice(0, nl);
   if (!first.startsWith('//')) throw new Error(`seed ${name}: the first line must be "// description"`);
   return { name, description: first.slice(2).trim(), body: nl < 0 ? '' : text.slice(nl + 1) };
+}
+
+export function readSeedSource(seedDir: string, name: string): string | null {
+  if (!SCRIPT_NAME.test(name) || !existsSync(seedDir)) return null;
+  const file = join(seedDir, `${name}.ts`);
+  if (!existsSync(file)) return null;
+  return readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 }
 
 export function readSeeds(seedDir: string): SeedScript[] {
@@ -44,7 +75,8 @@ export function seedStore(store: SeedStore & { readScript?(name: string): string
   const have = new Set(store.listScripts().map(s => s.name));
   const changed: string[] = [];
   const write = (seed: SeedScript) => {
-    store.saveScript(seed.name, seed.description, seed.body);
+    const meta: SaveScriptMeta = { origin: 'seed', ...(SEED_META[seed.name] ?? {}) };
+    store.saveScript(seed.name, seed.description, seed.body, meta);
     if (record && store.readScript) record.set(seed.name, hashOf(store.readScript(seed.name)));
     changed.push(seed.name);
   };

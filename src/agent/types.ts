@@ -4,6 +4,7 @@ import type { WakeKind } from '../shared/runtime';
 import type { KnowledgeChunk, KnowledgePack } from './knowledge';
 import type { SpendTracker } from './spend';
 import type { Store } from './store';
+import type { WorldData } from './world-data';
 
 export type { WakeKind };
 
@@ -60,6 +61,16 @@ export interface AgentDeps {
   canEscalate?(): boolean;
   /** Optional hook returning pending orchestrator alerts to inject into tool results. */
   consumeAlerts?(): string[];
+  /** Lazy rev-289 game-data lookup and name checker. */
+  worldData?: WorldData;
+  /** Directory of shipped seed scripts (used by restore_script). */
+  seedDir?: string;
+  /** Optional callback invoked when a saved script is created, edited, or restored. */
+  onScriptChanged?(name: string): void;
+  /** Optional callback invoked when a saved script is deleted. */
+  onScriptDeleted?(name: string): void;
+  /** Optional provider of the player's current world position and combat level. */
+  playerPos?(): { x: number; z: number; combatLevel?: number } | null;
 }
 
 export interface RunOptions {

@@ -142,8 +142,8 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       try { return read(file); } catch { return null; }
     },
     sources(): string[] { return entries.map(e => e.source); },
-    /** The best pages for the query, most specific first. When `minScore > 0`, weak matches below threshold are filtered out. */
-    search(query: string, limit = 3, minScore = 0): KnowledgeChunk[] {
+    /** The best pages for the query with scores, most specific first. When `minScore > 0`, weak matches below threshold are filtered out. */
+    searchScored(query: string, limit = 3, minScore = 0): (KnowledgeChunk & { score: number })[] {
       if (limit <= 0) return [];
       let terms = [...new Set(queryTerms(query).map(stem))];
       // A category word ("shops in port sarim") picks the folder and is not a title word.
@@ -173,11 +173,15 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
         scored.push({ e, score });
       });
       scored.sort((a, b) => b.score - a.score || a.e.source.localeCompare(b.e.source));
-      const out: KnowledgeChunk[] = [];
-      for (const { e } of scored.slice(0, limit)) {
-        try { out.push({ source: e.source, text: read(e.file) }); } catch { /* the page was removed */ }
+      const out: (KnowledgeChunk & { score: number })[] = [];
+      for (const { e, score } of scored.slice(0, limit)) {
+        try { out.push({ source: e.source, text: read(e.file), score }); } catch { /* the page was removed */ }
       }
       return out;
+    },
+    /** The best pages for the query, most specific first. When `minScore > 0`, weak matches below threshold are filtered out. */
+    search(query: string, limit = 3, minScore = 0): KnowledgeChunk[] {
+      return this.searchScored(query, limit, minScore).map(({ source, text }) => ({ source, text }));
     },
   };
 }
@@ -418,19 +422,33 @@ export function searchKnowledge(
       // A long generated page splits into parts, best items first: on a near tie, part 1 wins.
       const part = Number(/-part(\d+)\.md$/.exec(c.source)?.[1] ?? 1);
       // At least 0.5: a part past 7 must stay findable.
-      return { c, score: score * Math.max(0.5, 1 - 0.08 * (part - 1)) };
+      const rawScore = score * Math.max(0.5, 1 - 0.08 * (part - 1));
+      // Repo-verified knowledge/*.md pages take precedence over vendor/rs-sdk/learnings/*.md.
+      const rankScore = rawScore * (c.source.startsWith('knowledge/') ? 2.0 : 1.0);
+      return { c, rawScore, rankScore };
     })
-    .filter(s => s.score > minScore)
-    .sort((a, b) => b.score - a.score);
+    .filter(s => s.rawScore > minScore)
+    .sort((a, b) => b.rankScore - a.rankScore);
 
   const wikiMinScore = minScore > 0 ? Math.max(7, minScore * 2.8) : 0;
-  const wikiLimit = scored.length > 0 && limit >= 2 ? Math.min(3, limit - 1) : Math.min(3, limit);
-  const wiki = (isPack(knowledge) ? knowledge.wiki.search(query, wikiLimit, wikiMinScore) : []).map(r => {
+  const wikiLimit = Math.min(3, limit);
+  const wikiHits = isPack(knowledge)
+    ? (typeof knowledge.wiki.searchScored === 'function'
+        ? knowledge.wiki.searchScored(query, wikiLimit, wikiMinScore)
+        : knowledge.wiki.search(query, wikiLimit, wikiMinScore).map(r => ({ ...r, score: 15 })))
+    : [];
+  const wikiEntries = wikiHits.map(r => {
     const withWield = attachWieldNote(r.source, r.text, wield);
-    return { ...r, text: selectWikiSections(withWield, stemmed, maxChars) };
+    return { source: r.source, text: selectWikiSections(withWield, stemmed, maxChars), rankScore: r.score * 0.65 };
   });
-  const learningSlots = Math.max(0, limit - wiki.length);
-  const results = [...wiki, ...scored.slice(0, learningSlots).map(s => ({ ...s.c, text: clipText(s.c.text, maxChars) }))].slice(0, limit);
+  const learningEntries = scored.slice(0, limit).map(s => ({
+    source: s.c.source,
+    text: clipText(s.c.text, maxChars),
+    rankScore: s.rankScore,
+  }));
+  const results = [...learningEntries, ...wikiEntries]
+    .sort((a, b) => b.rankScore - a.rankScore || (b.source.startsWith('knowledge/') ? 1 : 0) - (a.source.startsWith('knowledge/') ? 1 : 0))
+    .slice(0, limit);
   if (results.length === 0) return 'No match.';
   return results.map(r => `[${r.source}]\n${r.text}`).join('\n\n---\n\n');
 }

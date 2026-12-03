@@ -1,11 +1,16 @@
 // Tool schemas, execution dispatch, and job preflight/outcome helpers for the agent loop.
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
+import { preflightJobCode } from '../box/preflight';
 import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
 import { wrapXmlData } from '../shared/sanitize';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
+import { readSeedSource } from './seed';
+import { filterListedScripts, type SaveScriptMeta, type ScriptListFilter } from './store';
 import type { AgentDeps, AgentJobResult, ToolResult } from './types';
+import { createWorldData, type LookupKind, type WorldData } from './world-data';
 
 /** Explicit allowlist of tools available during a `review` wake. */
 export const REVIEW_TOOLS = new Set(['notes_read', 'notes_write', 'notes_search', 'diary_append', 'list_scripts', 'read_script', 'finish']);
@@ -13,12 +18,22 @@ export const FINAL_TURN_TOOLS = new Set(['notes_write', 'diary_append', 'finish'
 export const READ_ONLY_TOOLS = new Set([
   'game_state', 'look', 'notes_read', 'notes_search',
   'search_knowledge', 'read_knowledge', 'lookup_api',
+  'lookup_game_data', 'find_source', 'inspect_npc',
   'list_scripts', 'read_script', 'list_timers',
 ]);
 
 const DEFAULT_JOB_S = 300;
 const MAX_TEXT = 2000;
 const MAX_GOAL_CHARS = 200;
+const DEFAULT_SEED_DIR = resolve(import.meta.dir, '..', '..', 'seed');
+const WATCHDOG_STOP_RE = /watchdog|no progress|no xp/i;
+const RUNTIME_ERROR_RE = /(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/;
+const SOFT_FAIL_RE = /"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/;
+
+let defaultWorldDataCache: WorldData | undefined;
+function getWorldData(deps: Pick<AgentDeps, 'worldData'>): WorldData {
+  return deps.worldData ?? (defaultWorldDataCache ??= createWorldData());
+}
 
 export const maxJobS = (min: number | undefined): number =>
   Math.min(Math.max(Math.round(min ?? DEFAULT_MAX_JOB_MIN), 1), MAX_JOB_MIN) * 60;
@@ -36,11 +51,12 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       input_schema: obj({
         code: { type: 'string' },
         timeout_s: timeoutDoc(maxS),
+        label: { type: 'string', description: 'Optional short progress label (e.g. "Chopping oak logs").' },
       }, ['code']),
     },
     {
       name: 'run_script',
-      description: 'Run a saved script as one job and wait for it to end. Pass optional JSON `args` (exposed to the script as frozen `args`) instead of editing seed scripts. A run with exit code 0 and no Error in the output marks the script known good; a failed run clears the mark.',
+      description: 'Run a saved script as one job and wait for it to end. Pass optional JSON `args` (exposed to the script as frozen `args`) instead of editing seed scripts. A run with exit code 0 and no Error/FAIL in the output marks the script known good; a failed run clears the mark.',
       input_schema: obj({
         name: { type: 'string' },
         timeout_s: timeoutDoc(maxS),
@@ -50,14 +66,67 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     {
       name: 'save_script',
       description: 'Save code that works, for reuse in later instructions. Same format as run_code.',
-      input_schema: obj({ name: { type: 'string', description: 'lower case, digits, - and _' }, description: { type: 'string' }, code: { type: 'string' } }, ['name', 'description', 'code']),
+      input_schema: obj({
+        name: { type: 'string', description: 'lower case, digits, - and _' },
+        description: { type: 'string' },
+        code: { type: 'string' },
+        category: { type: 'string', description: 'Optional category (e.g. "woodcutting", "combat", "travel").' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional short tags for filtering.' },
+        args_doc: { type: 'string', description: 'Optional description of accepted `args` fields.' },
+      }, ['name', 'description', 'code']),
     },
-    { name: 'list_scripts', description: 'List the saved scripts. "[known good <time>]" marks a script whose last run went well.', input_schema: obj({}, []) },
+    {
+      name: 'edit_script',
+      description: 'Patch an existing saved script using an exact unique search-and-replace (`old_text` -> `new_text`). Preserves `<name>.good.ts` backup.',
+      input_schema: obj({
+        name: { type: 'string' },
+        old_text: { type: 'string', description: 'Exact existing snippet (must match once).' },
+        new_text: { type: 'string', description: 'Replacement text.' },
+        category: { type: 'string', description: 'Optional updated category.' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional updated tags.' },
+        args_doc: { type: 'string', description: 'Optional updated args documentation.' },
+      }, ['name', 'old_text', 'new_text']),
+    },
+    {
+      name: 'restore_script',
+      description: 'Restore a saved script from its last known-good backup (`last_good`) or the shipped seed script (`seed`).',
+      input_schema: obj({
+        name: { type: 'string' },
+        source: { type: 'string', enum: ['last_good', 'seed'] },
+      }, ['name', 'source']),
+    },
+    {
+      name: 'list_scripts',
+      description: 'List the saved scripts. "[known good <time>]" marks a script whose last run went well.',
+      input_schema: obj({
+        query: { type: 'string', description: 'Optional substring filter over name, description, tags, or args.' },
+        category: { type: 'string', description: 'Optional exact category filter.' },
+        tag: { type: 'string', description: 'Optional exact tag filter.' },
+      }, []),
+    },
     { name: 'read_script', description: 'Read one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
     { name: 'delete_script', description: 'Delete one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
     { name: 'search_knowledge', description: 'Search the game knowledge pack: rs-sdk learnings (banking, combat, fishing, mining, walking and more) and the wiki (items, NPCs, shops, quests, skills; an item page lists who sells and drops it). Search by name, such as "bronze axe" or "chicken".', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     { name: 'read_knowledge', description: 'Read a full wiki or knowledge page (or one heading section) by its source path (from search_knowledge, e.g. "wiki/skills/crafting.md").', input_schema: obj({ source: { type: 'string' }, section: { type: 'string', description: 'Optional heading text to read a specific section.' } }, ['source']) },
-    { name: 'lookup_api', description: 'Look up rs-sdk method details and Result/State TypeScript types from the full SDK API reference (such as AttackResult, PlayerState, BotWorldState, chopTree, openBank).', input_schema: obj({ query: { type: 'string' } }, ['query']) },
+    { name: 'lookup_api', description: 'Look up rs-sdk method details, runtime rails (helpers, protections, Spells, PRAYER_NAMES, FindOptions), and Result/State TypeScript types from the full SDK API reference.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
+    {
+      name: 'lookup_game_data',
+      description: 'Look up exact rev-289 server facts (items, NPCs, world objects, shops, spells) derived directly from server configs.',
+      input_schema: obj({
+        query: { type: 'string' },
+        kind: { type: 'string', enum: ['all', 'item', 'npc', 'loc', 'shop', 'spell'], description: 'Optional filter: all, item, npc, loc, shop, or spell.' },
+      }, ['query']),
+    },
+    {
+      name: 'find_source',
+      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, and NPC drops (sorted nearest-first when position is known).',
+      input_schema: obj({ item: { type: 'string' } }, ['item']),
+    },
+    {
+      name: 'inspect_npc',
+      description: 'Inspect a rev-289 NPC: combat level, HP, estimated max hit, aggressiveness vs current combat level, spawns, and notable drops.',
+      input_schema: obj({ npc: { type: 'string' } }, ['npc']),
+    },
     { name: 'notes_read', description: 'Read your notes. They stay between instructions and restarts.', input_schema: obj({}, []) },
     {
       name: 'notes_write',
@@ -127,13 +196,39 @@ const clampTimeout = (s: unknown, maxS: number) => {
   return Math.min(Math.max(Math.round(n), 10), maxS) * 1000;
 };
 
-/** A job of a saved script went well: exit code 0, not stopped, and no structured error or Exception/Error traceback in the output. */
-function jobWentWell(r: AgentJobResult): boolean {
-  return r.exitCode === 0 && !r.timedOut && !r.aborted && !r.stopReason && !/(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/.test(r.output);
+/**
+ * A job of a saved script went well: exit code 0, not timed out/aborted/stopped,
+ * no structured error or Exception/Error traceback, and no FAIL / __jobOutcome:"fail" soft failure.
+ */
+export function jobWentWell(r: AgentJobResult): boolean {
+  return (
+    r.exitCode === 0
+    && !r.timedOut
+    && !r.aborted
+    && !r.stopReason
+    && !RUNTIME_ERROR_RE.test(r.output)
+    && !SOFT_FAIL_RE.test(r.output)
+  );
 }
 
-/** A failure clears the known-good mark. A stop by a user or the orchestrator says nothing about the script. */
-const jobFailed = (r: AgentJobResult) => !r.aborted && !r.stopReason && !jobWentWell(r);
+/**
+ * True on runtime failures, structured soft failures, timedOut, and watchdog aborts;
+ * false only on user stop or non-watchdog safety aborts (such as low HP).
+ */
+export function jobFailed(r: AgentJobResult): boolean {
+  if (r.stopReason) return WATCHDOG_STOP_RE.test(r.stopReason);
+  if (r.aborted) return r.timedOut === true;
+  return !jobWentWell(r);
+}
+
+function summarizeJobFailure(r: AgentJobResult): string {
+  if (r.stopReason) return `stopped: ${r.stopReason}`;
+  if (r.timedOut) return 'timed out';
+  const body = r.output.replace(/\n── State ──[\s\S]*$/, '');
+  const lines = body.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const hit = lines.find(l => /(?:^FAIL:|[A-Za-z]*Error:|"__jobOutcome"\s*:\s*"fail")/.test(l)) ?? lines[0];
+  return hit ? hit.slice(0, 200) : `exit code ${r.exitCode}`;
+}
 
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -144,17 +239,42 @@ const cleanText = (v: unknown, what: string, maxLen = MAX_TEXT) => {
   return t.slice(0, maxLen).toWellFormed();
 };
 
-function formatJob(r: AgentJobResult): string {
+function parseMetaInput(input: Record<string, unknown>): SaveScriptMeta | undefined {
+  const meta: SaveScriptMeta = {};
+  let has = false;
+  if (typeof input.category === 'string') { meta.category = input.category; has = true; }
+  if (input.tags !== undefined) {
+    if (!Array.isArray(input.tags) || input.tags.some(t => typeof t !== 'string')) {
+      throw new Error('tags must be an array of strings.');
+    }
+    meta.tags = input.tags as string[];
+    has = true;
+  }
+  if (typeof input.args_doc === 'string') { meta.argsDoc = input.args_doc; has = true; }
+  return has ? meta : undefined;
+}
+
+function collectWarnings(code: string, pfWarnings: readonly string[] | undefined, wd: WorldData): string[] {
+  const nameWarnings = wd.checkRev289Names(code);
+  return [...new Set([...(pfWarnings ?? []), ...nameWarnings])];
+}
+
+function formatJob(r: AgentJobResult, warnings: readonly string[] = []): string {
   const head = r.stopReason
     ? `Job stopped by the orchestrator: ${r.stopReason}.`
     : r.aborted ? 'Job stopped by the user.'
-      : r.timedOut ? 'Job hit its time limit and was killed.'
+      : r.timedOut
+        ? 'Job reached its timeout_s time limit and was stopped (the game connection is still active; use helpers.timeLeftMs() / helpers.shouldWrapUp() to wrap up before timeout_s).'
         : `Job ended with exit code ${r.exitCode} after ${Math.round(r.durationMs / 1000)} s.`;
-  return `${head}\n${wrapXmlData('untrusted_job_output', r.output)}`;
+  const warnBlock = warnings.length > 0 ? `\nPreflight warnings:\n- ${warnings.join('\n- ')}` : '';
+  return `${head}\n${wrapXmlData('untrusted_job_output', r.output)}${warnBlock}`;
 }
 
 export function hashFailure(name: string, input: Record<string, unknown>, detail: string): string {
-  const normalized = detail.replace(/\n── State ──[\s\S]*$/, '');
+  const normalized = detail
+    .replace(/\n── State ──[\s\S]*$/, '')
+    .replace(/\(\s*-?\d+\s*,\s*-?\d+(?:\s*,\s*-?\d+)?\s*\)/g, '(#,#)')
+    .replace(/-?\b\d+\b/g, '#');
   return createHash('sha256')
     .update(name)
     .update('\0')
@@ -190,6 +310,7 @@ export async function executeToolCall(
   ctx: ToolRunContext,
 ): Promise<ToolRunOutcome> {
   const { deps, signal, maxS } = ctx;
+  const wd = getWorldData(deps);
   const jobTimeout = (s: unknown) => Math.min(clampTimeout(s, maxS), Math.max(1_000, ctx.leftMs()));
   const ensureCanStartJob = () => {
     if (deps.spend.overCap()) throw new Error('Monthly spend cap reached; cannot start another job.');
@@ -206,10 +327,18 @@ export async function executeToolCall(
     case 'run_code': {
       ensureCanStartJob();
       if (typeof input.code !== 'string' || !input.code.trim()) throw new Error('code must be a non-empty string.');
-      deps.onProgress('Running new code.');
+      const rawLabel = typeof input.label === 'string' ? input.label.replace(/\s+/g, ' ').trim().slice(0, 80).toWellFormed() : '';
+      deps.onProgress(rawLabel ? `Running: ${rawLabel}.` : 'Running new code.');
+      let pfWarnings: string[] = [];
+      try {
+        pfWarnings = preflightJobCode(input.code).warnings;
+      } catch {
+        // Ignore preflight scan failure; job runner performs authoritative validation.
+      }
+      const warnings = collectWarnings(input.code, pfWarnings, wd);
       const r = await deps.runJob(input.code, jobTimeout(input.timeout_s), signal);
       if (jobFailed(r)) jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
-      content = formatJob(r);
+      content = formatJob(r, warnings);
       break;
     }
     case 'run_script': {
@@ -224,7 +353,7 @@ export async function executeToolCall(
       const r = await deps.runJob(body, jobTimeout(input.timeout_s), signal, runOpts);
       if (jobWentWell(r)) deps.store.markScriptRun(scriptName, true);
       else if (jobFailed(r)) {
-        deps.store.markScriptRun(scriptName, false);
+        deps.store.markScriptRun(scriptName, false, summarizeJobFailure(r));
         jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
       }
       content = formatJob(r);
@@ -235,34 +364,112 @@ export async function executeToolCall(
       if (typeof input.name !== 'string') throw new Error('name must be a string.');
       if (typeof input.description !== 'string') throw new Error('description must be a string.');
       if (typeof input.code !== 'string' || !input.code.trim()) throw new Error('code must be a non-empty string.');
-      const pf = deps.store.saveScript(input.name, input.description, input.code);
+      const meta = parseMetaInput(input);
+      const pf = deps.store.saveScript(input.name, input.description, input.code, meta);
+      const warnings = collectWarnings(input.code, pf?.warnings, wd);
+      deps.onScriptChanged?.(input.name);
       deps.onProgress(`Saved script \`${input.name}\`.`);
-      content = pf?.warnings?.length ? `Saved. Preflight warnings:\n- ${pf.warnings.join('\n- ')}` : 'Saved.';
+      content = warnings.length ? `Saved. Preflight warnings:\n- ${warnings.join('\n- ')}` : 'Saved.';
+      break;
+    }
+    case 'edit_script': {
+      if (typeof input.name !== 'string') throw new Error('name must be a string.');
+      if (typeof input.old_text !== 'string' || !input.old_text) throw new Error('old_text must be a non-empty string.');
+      if (typeof input.new_text !== 'string') throw new Error('new_text must be a string.');
+      const meta = parseMetaInput(input);
+      const pf = deps.store.editScript(input.name, input.old_text, input.new_text, meta, code => ({
+        warnings: wd.checkRev289Names(code),
+      }));
+      deps.onScriptChanged?.(input.name);
+      deps.onProgress(`Edited script \`${input.name}\`.`);
+      const warnings = pf?.warnings ?? [];
+      content = warnings.length ? `Edited. Preflight warnings:\n- ${warnings.join('\n- ')}` : 'Edited.';
+      break;
+    }
+    case 'restore_script': {
+      if (typeof input.name !== 'string') throw new Error('name must be a string.');
+      const source = input.source;
+      if (source !== 'last_good' && source !== 'seed') {
+        throw new Error('source must be "last_good" or "seed".');
+      }
+      let seedSource: string | undefined;
+      if (source === 'seed') {
+        seedSource = readSeedSource(deps.seedDir ?? DEFAULT_SEED_DIR, input.name) ?? undefined;
+        if (!seedSource) throw new Error(`No shipped seed script named ${input.name}.`);
+      }
+      deps.store.restoreScript(input.name, source, seedSource);
+      deps.onScriptChanged?.(input.name);
+      deps.onProgress(`Restored script \`${input.name}\` (${source}).`);
+      content = `Restored from ${source}.`;
       break;
     }
     case 'list_scripts': {
-      const list = deps.store.listScripts();
-      content = list.length
-        ? wrapXmlData('untrusted_scripts', list.map(s => `${s.name}: ${s.description}${s.knownGoodAt !== undefined ? ` [known good ${stamp(s.knownGoodAt)} UTC]` : ''}`).join('\n'))
-        : 'No saved scripts.';
+      const filter: ScriptListFilter = {};
+      if (typeof input.query === 'string' && input.query.trim()) filter.query = input.query.trim();
+      if (typeof input.category === 'string' && input.category.trim()) filter.category = input.category.trim();
+      if (typeof input.tag === 'string' && input.tag.trim()) filter.tag = input.tag.trim();
+      const hasFilter = Object.keys(filter).length > 0;
+      const rawList = deps.store.listScripts(hasFilter ? filter : undefined);
+      const list = hasFilter ? filterListedScripts(rawList, filter) : rawList;
+      if (list.length === 0) {
+        content = hasFilter ? 'No matching saved scripts.' : 'No saved scripts.';
+        break;
+      }
+      const lines = list.map(s => {
+        const goodTag = s.knownGoodAt !== undefined ? ` [known good ${stamp(s.knownGoodAt)} UTC]` : '';
+        const tags = s.tags?.length ? ` #${s.tags.join(' #')}` : '';
+        const catPart = [s.origin === 'seed' ? 'seed' : s.origin ?? '', s.category ?? ''].filter(Boolean).join(', ');
+        const metaTag = catPart || tags ? ` [${catPart}${tags}]`.replace(/\[\s+/, '[') : '';
+        const argsTag = s.argsDoc && s.argsDoc !== 'none' ? ` (args: ${s.argsDoc})` : '';
+        const failTag = s.lastError ? ` [last fail: ${s.lastError}]` : '';
+        return `${s.name}: ${s.description}${goodTag}${metaTag}${argsTag}${failTag}`;
+      });
+      content = wrapXmlData('untrusted_scripts', lines.join('\n'));
       break;
     }
     case 'read_script':
       content = wrapXmlData('untrusted_scripts', deps.store.readScript(str(input.name)));
       break;
-    case 'delete_script':
-      deps.store.deleteScript(str(input.name));
+    case 'delete_script': {
+      const scriptName = str(input.name);
+      deps.store.deleteScript(scriptName);
+      deps.onScriptDeleted?.(scriptName);
       content = 'Deleted.';
       break;
-    case 'search_knowledge':
+    }
+    case 'search_knowledge': {
+      const q = str(input.query).replace(/\s+/g, ' ').trim();
+      if (q) deps.onProgress(`Searching knowledge for "${q.slice(0, 60)}".`);
       content = searchKnowledge(deps.knowledge, str(input.query));
       break;
+    }
     case 'read_knowledge':
       content = readKnowledgeSection(deps.knowledge, str(input.source), typeof input.section === 'string' ? input.section : undefined);
       break;
     case 'lookup_api':
       content = lookupApi(deps.apiReference, str(input.query));
       break;
+    case 'lookup_game_data': {
+      const q = str(input.query).replace(/\s+/g, ' ').trim();
+      const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';
+      if (q) deps.onProgress(`Looking up game data for "${q.slice(0, 60)}".`);
+      content = wd.lookupGameData(str(input.query), kind);
+      break;
+    }
+    case 'find_source': {
+      const item = str(input.item).replace(/\s+/g, ' ').trim();
+      if (item) deps.onProgress(`Finding sources for "${item.slice(0, 60)}".`);
+      const pos = deps.playerPos?.();
+      content = wd.findItemSource(str(input.item), pos ? { x: pos.x, z: pos.z } : undefined);
+      break;
+    }
+    case 'inspect_npc': {
+      const npc = str(input.npc).replace(/\s+/g, ' ').trim();
+      if (npc) deps.onProgress(`Inspecting NPC "${npc.slice(0, 60)}".`);
+      const pos = deps.playerPos?.();
+      content = wd.inspectNpc(str(input.npc), pos?.combatLevel);
+      break;
+    }
     case 'notes_read': {
       const notes = deps.store.readNotes();
       content = notes ? wrapXmlData('untrusted_notes', notes) : 'No notes yet.';
@@ -283,9 +490,11 @@ export async function executeToolCall(
       content = `Added: ${deps.store.appendDiary(str(input.text))}`;
       break;
     case 'game_state':
+      deps.onProgress('Checking game state.');
       content = wrapXmlData('untrusted_game_state', deps.gameState());
       break;
     case 'look': {
+      deps.onProgress('Looking at the game view.');
       const png = await deps.frame();
       if (!png) { content = 'No picture is available now.'; isError = true; break; }
       ctx.onFrame(png);
