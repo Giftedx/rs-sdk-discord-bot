@@ -756,6 +756,21 @@ describe('structured goals and autopilot rows', () => {
     d.close();
   });
 
+  test('hasActiveWake reads only active rows, not every finished autopilot run', () => {
+    const d = openDb(':memory:');
+    const q = d.raw.query("INSERT INTO instructions (guild, user, text, wake, status, created_at, ended_at) VALUES ('g1', 'u', 'run', 'autopilot', 'done', ?, ?)");
+    d.raw.transaction(() => { for (let i = 0; i < 500; i++) q.run(i, i + 1); })();
+    const running = d.enqueueInstruction('g1', 'alice', 'chop', 'instruction');
+    expect(d.hasActiveWake('g1', 'autopilot')).toBe(false);
+    expect(d.hasActiveWake('g1', 'instruction')).toBe(true);
+    expect(d.cancelWaitingWakes('g1', 'instruction', 'stopped')).toBe(1);
+    expect(d.getInstruction(running)!.status).toBe('stopped');
+    const plan = d.raw.query("EXPLAIN QUERY PLAN SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1")
+      .all('g1', 'autopilot') as { detail: string }[];
+    expect(plan.map(r => r.detail).join('\n')).toContain('USING INDEX instructions_queue (guild=? AND status=?)');
+    d.close();
+  });
+
   test('lastFinishedInstruction gives the newest ended player instruction of the guild', () => {
     let t = 1_000;
     const d = openDb(':memory:', () => t);
