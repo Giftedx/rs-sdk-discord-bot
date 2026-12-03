@@ -76,6 +76,18 @@ export function isMonthlySpendCapError(err: unknown): boolean {
   return /\bmonthly spend cap reached\b/i.test(errorText(err));
 }
 
+/**
+ * The API account refused the call because of its own spend or credit limit, which the operator
+ * sets in the provider console. No retry helps until the operator changes that limit.
+ */
+export function isAccountLimitError(err: unknown): boolean {
+  const status = extractApiStatus(err);
+  if (status !== 400 && status !== 402 && status !== 403) return false;
+  return /reached your specified API usage limits|credit balance is too low/i.test(errorText(err));
+}
+
+export const ACCOUNT_LIMIT_SUMMARY = 'The AI API key has reached its usage or credit limit. The operator must raise it.';
+
 export function isPromptTooLongError(err: unknown): boolean {
   return extractApiStatus(err) === 400 && /prompt is too long|context.*length|too many tokens/i.test(errorText(err));
 }
@@ -112,6 +124,7 @@ export function isTransientApiError(err: unknown): boolean {
 
 export function sanitizeApiErrorSummary(err: unknown): string {
   if (isTimeoutError(err)) return 'The AI request timed out. Please try again.';
+  if (isAccountLimitError(err)) return ACCOUNT_LIMIT_SUMMARY;
   const status = extractApiStatus(err);
   if (status === 429) return 'The AI service is temporarily rate-limited. Please try again shortly.';
   if (status === 529) return 'The AI service is temporarily overloaded. Please try again shortly.';
