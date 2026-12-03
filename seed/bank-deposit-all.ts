@@ -59,7 +59,7 @@ if ((p.level ?? 0) !== bank.plane || p.worldZ > 6400) {
   return `cannot walk to a surface bank from level ${p.level ?? 0} (${p.worldX}, ${p.worldZ}); climb down or exit first`;
 }
 
-if (Math.hypot(bank.x - p.worldX, bank.z - p.worldZ) > 6) {
+if (Math.hypot(bank.x - p.worldX, bank.z - p.worldZ) > 2) {
   const wr = await helpers.safeWalkTo(bot, sdk, { x: bank.x, z: bank.z }, {
     deadline,
     startLifeId: p.lifeId,

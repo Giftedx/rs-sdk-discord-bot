@@ -221,7 +221,9 @@ describe('seed script behavior fixes', () => {
       findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
       findEquipmentItem: () => null,
     };
-    expect(await runSeed('chop-and-bank', bot, sdk)).toContain('no axe');
+    const noAxeRes = await runSeed('chop-and-bank', bot, sdk) as unknown;
+    expect(noAxeRes).toMatchObject({ __jobOutcome: 'fail', ok: false });
+    expect((noAxeRes as { reason: string }).reason).toContain('no axe');
 
     inv[0] = { slot: 0, id: 2, name: 'Bronze axe' };
     let chops = 0;
@@ -241,7 +243,7 @@ describe('seed script behavior fixes', () => {
       findInventoryItem: () => null,
       findEquipmentItem: () => null,
     };
-    expect(await runSeed('mine-and-bank', {}, sdkNoPlayer)).toBe('no player state');
+    expect(await runSeed('mine-and-bank', {}, sdkNoPlayer)).toMatchObject({ __jobOutcome: 'fail', ok: false, reason: 'no player state' });
 
     const walks: [number, number][] = [];
     const inv = Array.from({ length: 28 }, (_, i) => ({
@@ -444,7 +446,7 @@ describe('seed script behavior fixes', () => {
 
     // Upper floor / underground returns explicit level warning.
     const resUpstairs = await runSeed('bank-deposit-all', {}, {
-      getState: () => ({ player: { worldX: 3208, worldZ: 3220, level: 2, isDead: false, lifeId: 1 } }),
+      getState: () => ({ player: { worldX: 3200, worldZ: 3200, level: 2, isDead: false, lifeId: 1 } }),
       getInventory: () => [],
     });
     expect(resUpstairs).toContain('cannot walk to a surface bank');
