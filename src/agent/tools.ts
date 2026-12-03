@@ -11,7 +11,7 @@ import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
 import { filterListedScripts, type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
 import type { AgentDeps, AgentJobResult, ToolResult } from './types';
-import { createWorldData, type LookupKind, type WorldData } from './world-data';
+import { sharedWorldData, type LookupKind, type WorldData } from './world-data';
 import { lookupWorldFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
 
 /** Explicit allowlist of tools available during a `review` wake. */
@@ -37,9 +37,8 @@ const WATCHDOG_STOP_RE = /watchdog|no progress|no xp/i;
 const RUNTIME_ERROR_RE = /(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/;
 const SOFT_FAIL_RE = /"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/;
 
-let defaultWorldDataCache: WorldData | undefined;
 function getWorldData(deps: Pick<AgentDeps, 'worldData'>): WorldData {
-  return deps.worldData ?? (defaultWorldDataCache ??= createWorldData());
+  return deps.worldData ?? sharedWorldData();
 }
 
 export const maxJobS = (min: number | undefined): number =>

@@ -192,3 +192,36 @@ On a host without `/dev/shm`, a killed run can leave a directory `rs-chrome-*` i
 Conditions: a 4-vCPU, 16 GB Linux container, Bun 1.4.5, `RS_SKIP_BROWSER_TESTS=1`, running as root. Most of the serial time is in a few files that start many `bash` processes or wait on real timers: `src/deploy/server-scripts.test.ts` took 22.9 s alone and `src/box/job-runner.test.ts` 10.4 s. So the parallel time cannot drop below about 23 s without a change to those files. `parallel = true` in `bunfig.toml` had no effect (62.7 s), so `package.json` and job `check` pass `--parallel` on the command line. Job `windows` still runs the files in one process, since no run checked the parallel workers on Windows.
 
 Under `--parallel`, Bun runs the test preload again for each file, so `src/testing/tmp-preload.ts` removes each file's temporary directory in `afterAll`; without that, every run left one `rs-t-*` directory per file in the system temporary directory. With three `--parallel=8` runs at once (24 workers on 4 cores), the 50 ms budget of the real-wiki query in `src/agent/notes.test.ts` failed once at 57.6 ms. At one worker per core, it held in every run.
+
+## Efficiency pass, 2026-12-03
+
+This pass measured the hot code paths of the bot and gamelink processes with Bun microbenchmarks. The benchmarks call the real repository functions with a state fixture of about 33 KB, the size that this document records for the demo world.
+
+Conditions: one Windows 11 desktop, 16 logical cores, Bun 1.4.5, local disk. Each figure is the median of 5 to 7 runs. This is local evidence. No run used the Linux server, the real game client or a real game server.
+
+### Changes
+
+| Change | Before | After |
+|---|---|---|
+| All guilds share one world-data index (`sharedWorldData()` in `src/agent/world-data.ts`) | 4 guilds: 45.8 MB heap, 124-126 MB RSS added, 2.3-2.7 s of CPU to warm | 4 guilds: 12.1 MB heap, 54-58 MB RSS added, 0.61-0.63 s. One guild does not change. |
+| `hasActiveWake` and `cancelWaitingWakes` read the index `instructions_queue` (`src/orchestrator/db.ts`) | 2713 us per call at 26,000 kept autopilot rows, linear in the row count | 3.0 us per call, flat from 500 to 26,000 rows |
+
+### Paths that cost less than 0.5% of one core
+
+At 2.5 state messages per second:
+
+| Path | Cost per message | Share of one core |
+|---|---|---|
+| Proxy state tap (`extractRawSdkState` and its `includes` check) | 88 us | 0.022% |
+| Split-mode seam: SSE event, `GET /status`, `GET /state`, parse in the bot | 545 us | 0.14% |
+| `poller.tick` with a new state | 79 us | 0.020% |
+| `frame('view')` in Chromium, one every 5 s, only while an instruction runs | 10-12 ms per frame | 0.19-0.23% |
+
+The game client in Chromium stays the largest CPU user, at 57-75% of one core on the reference server (see "Results").
+
+### Measured, not changed
+
+- **SQLite `synchronous`.** The database runs in WAL mode with `synchronous=FULL`. An autocommit write took 1.5-2.2 ms with `FULL` and 0.12 ms with `NORMAL`. At the real write rate (one snapshot every 30 s and some events), that is below 0.1% of one core. `NORMAL` can lose the last commits, spend rows included, at a power loss. So the setting stays `FULL`.
+- **Chrome headless mode.** `headless: 'shell'` (chrome-headless-shell) used 133 MB of private memory against 205 MB for `headless: true`, with a synthetic canvas page at 15 fps. It needs a second Chrome binary and a check under the AppArmor profile of `/opt/rs-chrome`. Nobody ran it with the real client.
+- **Prompt-cache TTL of the message tail.** `src/agent/loop.ts` caches the tools and the system prompt for 1 hour and the message tail for 5 minutes. A job of 300 s or more lets the tail expire, and the next turn writes the whole history again. A 1-hour tail pays only when more than about 17% of turns follow such a job. The spend table holds that share (`cache_write_tokens` per row), and no one has read it yet.
+- **Status card edits.** While an instruction runs, each edit (every 15 s) uploads a new frame, because the frame changes every 5 s. The code skips an edit when nothing changed. This is the intended behaviour.

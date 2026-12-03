@@ -197,6 +197,9 @@ const MIGRATIONS: string[] = [
 const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 WHEN 'autopilot' THEN 3 ELSE 1 END";
 const wakePriority = (wake: WakeKind): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : wake === 'autopilot' ? 3 : 1);
 
+// instructions_queue reads only the waiting and running rows. The planner otherwise picks
+// instructions_guild_wake_created and reads every finished autopilot row of the guild.
+export const ACTIVE_WAKE_SQL = "SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1";
 const MAX_RESTARTS = 3;
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -379,11 +382,11 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /** True when a row of this wake kind waits or runs. */
     hasActiveWake(guild: string, wake: WakeKind): boolean {
-      return db.query("SELECT 1 FROM instructions WHERE guild = ? AND wake = ? AND status IN ('waiting', 'running') LIMIT 1").get(guild, wake) !== null;
+      return db.query(ACTIVE_WAKE_SQL).get(guild, wake) !== null;
     },
     /** Stops every waiting row of this wake kind. Returns the count. */
     cancelWaitingWakes(guild: string, wake: WakeKind, summary: string): number {
-      return db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE guild = ? AND wake = ? AND status = 'waiting'").run(now(), summary, guild, wake).changes;
+      return db.query("UPDATE instructions INDEXED BY instructions_queue SET status = 'stopped', ended_at = ?, summary = ? WHERE guild = ? AND status = 'waiting' AND wake = ?").run(now(), summary, guild, wake).changes;
     },
     addQueueVote(instructionId: number, userId: string): boolean {
       return db.query('INSERT OR IGNORE INTO queue_votes (instruction_id, user_id, created_at) VALUES (?, ?, ?)').run(instructionId, userId, now()).changes === 1;

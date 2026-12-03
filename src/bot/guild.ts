@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
 import { fileSeedRecord, seedStore } from '../agent/seed';
 import { createStore } from '../agent/store';
-import { createWorldData } from '../agent/world-data';
+import { sharedWorldData } from '../agent/world-data';
 import type { JobCgroup, JobLimits } from '../box/cgroup';
 import { createJobRunner, createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import type { SkillSample, XpChartCard } from '../cards/schema';
@@ -151,7 +151,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const seedDir = join(sh.root, 'seed');
   const added = seedStore(store, seedDir, fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
   log(added.length > 0 ? `seed scripts added: ${added.join(', ')}` : 'seed scripts: none new');
-  const worldData = createWorldData(join(sh.root, 'vendor', 'rs-sdk', 'server', 'content'));
+  const worldData = sharedWorldData(join(sh.root, 'vendor', 'rs-sdk', 'server', 'content'));
 
   const freshState = (): BotWorldState | null => {
     const s = lastGame();

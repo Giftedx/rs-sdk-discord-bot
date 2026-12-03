@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
+import { ACTIVE_WAKE_SQL, chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'orch-db-')), 'bot.sqlite');
 
@@ -753,6 +753,21 @@ describe('structured goals and autopilot rows', () => {
     expect(d.cancelWaitingWakes('g1', 'autopilot', 'Autopilot stopped.')).toBe(1);
     expect(d.getInstruction(auto)).toMatchObject({ status: 'stopped', summary: 'Autopilot stopped.' });
     expect(d.hasActiveWake('g1', 'autopilot')).toBe(false);
+    d.close();
+  });
+
+  test('hasActiveWake reads only active rows, not every finished autopilot run', () => {
+    const d = openDb(':memory:');
+    const q = d.raw.query("INSERT INTO instructions (guild, user, text, wake, status, created_at, ended_at) VALUES ('g1', 'u', 'run', 'autopilot', 'done', ?, ?)");
+    d.raw.transaction(() => { for (let i = 0; i < 500; i++) q.run(i, i + 1); })();
+    const running = d.enqueueInstruction('g1', 'alice', 'chop', 'instruction');
+    expect(d.hasActiveWake('g1', 'autopilot')).toBe(false);
+    expect(d.hasActiveWake('g1', 'instruction')).toBe(true);
+    expect(d.cancelWaitingWakes('g1', 'instruction', 'stopped')).toBe(1);
+    expect(d.getInstruction(running)!.status).toBe('stopped');
+    const plan = d.raw.query(`EXPLAIN QUERY PLAN ${ACTIVE_WAKE_SQL}`)
+      .all('g1', 'autopilot') as { detail: string }[];
+    expect(plan.map(r => r.detail).join('\n')).toContain('USING INDEX instructions_queue (guild=? AND status=?)');
     d.close();
   });
 
