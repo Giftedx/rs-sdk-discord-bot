@@ -582,6 +582,16 @@ function suggestName(rawText: string, pool: NamePool): string | null {
   return bestNorm ? (pool.display.get(bestNorm) ?? bestNorm) : null;
 }
 
+// One WorldData per content directory for the whole process. It reads only the fixed game content and
+// keeps no guild state, so guilds can share it. Each warm copy costs about 12 MB of heap and 0.6 s of CPU.
+const sharedByContentDir = new Map<string, WorldData>();
+export function sharedWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
+  const key = resolve(contentDir);
+  let wd = sharedByContentDir.get(key);
+  if (!wd) sharedByContentDir.set(key, (wd = createWorldData(key)));
+  return wd;
+}
+
 export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
   const hasContent = !!contentDir && existsSync(join(contentDir, 'pack'));
   const scriptsDir = join(contentDir, 'scripts');

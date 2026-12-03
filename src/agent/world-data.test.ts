@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createWorldData } from './world-data';
+import { createWorldData, sharedWorldData } from './world-data';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 const REAL_CONTENT = join(ROOT, 'vendor', 'rs-sdk', 'server', 'content');
@@ -121,6 +121,15 @@ function makeFixture(): string {
 }
 
 describe('world-data', () => {
+  test('sharedWorldData gives one instance per content directory', () => {
+    const a = makeFixture();
+    const b = makeFixture();
+    const wd = sharedWorldData(a);
+    expect(sharedWorldData(join(a, '.'))).toBe(wd);
+    expect(sharedWorldData(b)).not.toBe(wd);
+    expect(wd.lookupGameData('bronze axe')).toBe(createWorldData(a).lookupGameData('bronze axe'));
+  });
+
   test('falls back gracefully when contentDir is missing', () => {
     const wd = createWorldData(join(tmpdir(), 'missing-content-dir-xyz'));
     expect(wd.checkRev289Names('sdk.findInventoryItem("Bronze hatchet");')).toEqual([]);
