@@ -505,3 +505,51 @@ describe('daily notes review wake', () => {
     }))).toEqual([]);
   });
 });
+
+describe('autopilot wakes', () => {
+  const AP = 'Autopilot run: shark-combo';
+  const wakeOf = (a: ReturnType<ReturnType<typeof createWakeCoordinator>['tick']>) => a.filter(x => x.type === 'wake');
+
+  test('queues an autopilot wake when nothing else waits', () => {
+    const w = createWakeCoordinator();
+    expect(wakeOf(w.tick(input({ autopilot: AP })))).toEqual([{ type: 'wake', kind: 'autopilot', user: 'autopilot', text: AP }]);
+  });
+
+  test('waits for waiting requests, due timers, a running instruction or job, and a pause', () => {
+    const w = createWakeCoordinator();
+    expect(wakeOf(w.tick(input({ autopilot: AP, hasWaiting: true })))).toEqual([]);
+    expect(wakeOf(w.tick(input({ autopilot: AP, instructionRunning: true })))).toEqual([]);
+    expect(wakeOf(w.tick(input({ autopilot: AP, jobRunning: true })))).toEqual([]);
+    expect(wakeOf(w.tick(input({ autopilot: AP, paused: true })))).toEqual([]);
+    const fired = wakeOf(w.tick(input({ autopilot: AP, dueTimers: [{ id: 4, note: 'check' }] })));
+    expect(fired).toEqual([{ type: 'wake', kind: 'timer', user: 'timer', text: 'check', timerId: 4 }]);
+  });
+
+  test('a due timer that the hourly limit holds back keeps the autopilot waiting', () => {
+    const w = createWakeCoordinator({ maxWakesPerHour: 1 });
+    w.tick(input({ dueTimers: [{ id: 1, note: 'a' }] }));
+    expect(wakeOf(w.tick(input({ now: MIN, autopilot: AP, dueTimers: [{ id: 2, note: 'b' }] })))).toEqual([]);
+  });
+
+  test('runs when the daily allowance blocks model wakes, and then ignores timers that cannot fire', () => {
+    const w = createWakeCoordinator();
+    expect(wakeOf(w.tick(input({ autopilot: AP, budgetOk: false, dueTimers: [{ id: 1, note: 'a' }] }))))
+      .toEqual([{ type: 'wake', kind: 'autopilot', user: 'autopilot', text: AP }]);
+  });
+
+  test('a full inventory between autopilot runs wakes nobody but the autopilot', () => {
+    const w = createWakeCoordinator();
+    const full = st({ slots: 28 });
+    expect(wakeOf(w.tick(input({ state: full, autopilot: AP })))).toEqual([{ type: 'wake', kind: 'autopilot', user: 'autopilot', text: AP }]);
+    expect(wakeOf(createWakeCoordinator().tick(input({ state: full })))).toEqual([
+      { type: 'wake', kind: 'trigger', user: 'trigger', text: FULL_INVENTORY_TEXT, trigger: 'inventory_full' },
+    ]);
+  });
+
+  test('the daily review goes first, and the autopilot follows on a later tick', () => {
+    const w = createWakeCoordinator({ notesReviewHourUtc: 0 });
+    const now = 3_600_000;
+    expect(wakeOf(w.tick(input({ now, autopilot: AP }))).map(a => a.type === 'wake' && a.kind)).toEqual(['review']);
+    expect(wakeOf(w.tick(input({ now: now + MIN, autopilot: AP }))).map(a => a.type === 'wake' && a.kind)).toEqual(['autopilot']);
+  });
+});

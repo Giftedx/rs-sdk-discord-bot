@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { preflightJobCode } from '../box/preflight';
 import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
+import { GOAL_METRICS, goalTarget, parseGoalInput } from '../shared/goal';
 import { wrapXmlData } from '../shared/sanitize';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
@@ -190,8 +191,25 @@ const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'pos
   },
   set_goal: {
     name: 'set_goal',
-    description: 'Set the current goal text on the status card. Keep it short.',
-    input_schema: obj({ text: { type: 'string' } }, ['text']),
+    description: 'Set the goal on the status card. Text alone sets a plain goal. For a goal that takes more than one run (a level, an XP total, an item count, coins), also give metric, key and target: the bot then measures the progress and shows it. Add autopilot to repeat a saved script that already ran well until the target, with no model call per run. Empty text clears the goal and stops the autopilot.',
+    input_schema: obj({
+      text: { type: 'string', description: 'Short goal text, for example "500 cooked sharks". Empty text clears the goal.' },
+      metric: { type: 'string', enum: [...GOAL_METRICS], description: 'skill_level, skill_xp, item_count (inventory plus the last seen bank) or coins (inventory plus bank).' },
+      key: { type: 'string', description: 'The skill name (for example "Fishing") or the exact item name (for example "Shark"). Not needed for coins.' },
+      target: { type: 'integer', description: 'The level, XP, count or coins to reach.' },
+      autopilot: {
+        type: 'object',
+        description: 'Repeat a saved script as one job per run until the target, a 12 hour limit, 2 failed runs in a row, or a stop. A failure wakes you with the job output.',
+        properties: {
+          script: { type: 'string', description: 'The saved script to repeat.' },
+          args: { type: 'object', description: 'Optional JSON args for each run.' },
+          timeout_s: { type: 'integer', description: 'Seconds per run. Default 900, cut to the job limit.' },
+          max_hours: { type: 'number', description: 'Hours until the autopilot stops. Default 12, at most 24.' },
+        },
+        required: ['script'],
+        additionalProperties: false,
+      },
+    }, ['text']),
   },
   escalate: {
     name: 'escalate',
@@ -686,11 +704,30 @@ export async function executeToolCall(
       await deps.post(cleanText(input.text, 'The text'));
       content = 'Posted.';
       break;
-    case 'set_goal':
+    case 'set_goal': {
       if (!deps.setGoal) throw new Error('set_goal is not available.');
-      await deps.setGoal(cleanText(input.text, 'The goal', MAX_GOAL_CHARS));
-      content = 'Goal set.';
+      if (!str(input.text).trim()) {
+        await deps.setGoal('', null);
+        content = 'Goal cleared. No autopilot runs.';
+        break;
+      }
+      const spec = parseGoalInput(input, (deps.now ?? Date.now)(), maxS);
+      let warn = '';
+      if (spec?.autopilot) {
+        const name = spec.autopilot.script;
+        deps.store.readScript(name);
+        if (deps.store.listScripts().find(s => s.name === name)?.knownGoodAt === undefined) {
+          warn = ' Warning: this script has no known-good run. Two failed runs in a row stop the autopilot.';
+        }
+      }
+      await deps.setGoal(cleanText(input.text, 'The goal', MAX_GOAL_CHARS), spec);
+      content = !spec
+        ? 'Goal set.'
+        : `Goal set: ${goalTarget(spec)}. The bot measures the progress.${spec.autopilot
+          ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now and do not set a timer to continue.${warn}`
+          : ''}`;
       break;
+    }
     case 'escalate':
       if (!deps.escalationModel) throw new Error('escalate is not available.');
       if (ctx.escalated) throw new Error('You already escalated in this instruction.');

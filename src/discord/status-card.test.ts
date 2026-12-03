@@ -889,3 +889,21 @@ describe('status card links from AI and game text', () => {
     expect(linkLeaks(m.content)).toEqual({ masked: false, bare: [] });
   });
 });
+
+describe('the goal progress bar', () => {
+  const gp = { current: 340, target: 500, pct: 68, met: false, etaMs: 2 * 3_600_000, autopilot: true };
+
+  test('a running card shows a bar, the count, the time left and the autopilot', () => {
+    const m = renderCard({ ...view, goal: '500 cooked sharks', goalProgress: gp }, []);
+    expect(m.content).toContain('🎯 ▓▓▓▓▓▓▓░░░ 68% (340/500 · about 2h left · autopilot on)');
+  });
+
+  test('an idle card names the goal beside the bar, and a met goal says reached', () => {
+    const m = renderCard({ ...view, running: false, goal: '500 cooked sharks', goalProgress: { ...gp, current: 500, pct: 100, met: true, autopilot: false } }, []);
+    expect(m.content).toContain('🎯 500 cooked sharks: ▓▓▓▓▓▓▓▓▓▓ 100% (500/500 · reached)');
+  });
+
+  test('a card without a structured goal has no bar', () => {
+    expect(renderCard(view, []).content).not.toContain('🎯');
+  });
+});

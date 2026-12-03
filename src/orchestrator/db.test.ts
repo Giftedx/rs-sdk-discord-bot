@@ -709,3 +709,67 @@ describe('orchestrator db: data of a guild that is no longer configured', () => 
     d.close();
   });
 });
+
+describe('structured goals and autopilot rows', () => {
+  test('schema version 11 adds guild_state.goal_spec to an older file and keeps the goal text', () => {
+    const file = tmpFile();
+    const old = openDb(file);
+    old.setGoal('g1', 'chop trees');
+    old.raw.exec('ALTER TABLE guild_state DROP COLUMN goal_spec; PRAGMA user_version = 10;');
+    old.close();
+    const d = openDb(file);
+    expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBe(11);
+    expect(d.getGoal('g1')).toBe('chop trees');
+    expect(d.getGoalSpec('g1')).toBeNull();
+    d.close();
+  });
+
+  test('stores, replaces and clears the goal spec per guild without touching the goal text or pause', () => {
+    const d = openDb(':memory:');
+    expect(d.getGoalSpec('g1')).toBeNull();
+    d.setPaused('g1', true);
+    d.setGoal('g1', '500 sharks');
+    d.setGoalSpec('g1', { metric: 'item_count', key: 'Shark', target: 500 });
+    d.setGoalSpec('g2', { metric: 'coins', key: 'Coins', target: 9 });
+    expect(d.getGoalSpec('g1')).toEqual({ metric: 'item_count', key: 'Shark', target: 500 });
+    expect(d.getGoal('g1')).toBe('500 sharks');
+    expect(d.isPaused('g1')).toBe(true);
+    d.setGoalSpec('g1', null);
+    expect(d.getGoalSpec('g1')).toBeNull();
+    expect(d.getGoalSpec('g2')).toEqual({ metric: 'coins', key: 'Coins', target: 9 });
+    d.close();
+  });
+
+  test('an autopilot row runs after waiting instructions and other wakes', () => {
+    const d = openDb(':memory:');
+    const auto = d.enqueueInstruction('g1', 'autopilot', 'run', 'autopilot');
+    const inst = d.enqueueInstruction('g1', 'alice', 'chop', 'instruction');
+    const timer = d.enqueueInstruction('g1', 'timer', 'check', 'timer');
+    expect(d.waitingOrder('g1')).toEqual([timer, inst, auto]);
+    expect(d.nextWaiting('g1')!.id).toBe(timer);
+    expect(d.hasActiveWake('g1', 'autopilot')).toBe(true);
+    expect(d.hasActiveWake('g2', 'autopilot')).toBe(false);
+    expect(d.cancelWaitingWakes('g1', 'autopilot', 'Autopilot stopped.')).toBe(1);
+    expect(d.getInstruction(auto)).toMatchObject({ status: 'stopped', summary: 'Autopilot stopped.' });
+    expect(d.hasActiveWake('g1', 'autopilot')).toBe(false);
+    d.close();
+  });
+
+  test('lastFinishedInstruction gives the newest ended player instruction of the guild', () => {
+    let t = 1_000;
+    const d = openDb(':memory:', () => t);
+    expect(d.lastFinishedInstruction('g1')).toBeNull();
+    const a = d.enqueueInstruction('g1', 'alice', 'fish 500 sharks');
+    const b = d.enqueueInstruction('g1', 'bob', 'chop');
+    const w = d.enqueueInstruction('g1', 'timer', 'check', 'timer');
+    d.startInstruction(a); t = 2_000; d.finishInstruction(a, 'done', 'Caught 20 sharks.', 0);
+    d.startInstruction(w); t = 3_000; d.finishInstruction(w, 'done', 'Checked.', 0);
+    d.startInstruction(b);
+    expect(d.lastFinishedInstruction('g1')).toMatchObject({ id: a, text: 'fish 500 sharks', summary: 'Caught 20 sharks.' });
+    t = 4_000; d.finishInstruction(b, 'stopped', 'Stopped by a user.', 0);
+    expect(d.lastFinishedInstruction('g1')?.id).toBe(b);
+    expect(d.lastFinishedInstruction('g2')).toBeNull();
+    d.close();
+  });
+});

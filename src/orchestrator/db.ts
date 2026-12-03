@@ -189,10 +189,13 @@ const MIGRATIONS: string[] = [
   // or renamed); null while it is configured. pruneOrphanGuilds() deletes its rows once that is
   // longer ago than the instruction retention.
   `ALTER TABLE guild_state ADD COLUMN unconfigured_since INTEGER;`,
+  // The structured goal (metric, target, baseline and autopilot) as JSON beside the goal text.
+  `ALTER TABLE guild_state ADD COLUMN goal_spec TEXT;`,
 ];
 
-const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 ELSE 1 END";
-const wakePriority = (wake: WakeKind): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : 1);
+// Lower runs first. An autopilot run comes after every waiting instruction, so players can always interject.
+const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 WHEN 'autopilot' THEN 3 ELSE 1 END";
+const wakePriority = (wake: WakeKind): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : wake === 'autopilot' ? 3 : 1);
 
 const MAX_RESTARTS = 3;
 
@@ -359,6 +362,28 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     setGoal(guild: string, goal: string | null): void {
       db.query('INSERT INTO guild_state (guild, paused, goal) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET goal = excluded.goal').run(guild, goal);
+    },
+    /** The structured goal as stored (parsed JSON), or null. src/shared/goal.ts readGoalSpec() checks it. */
+    getGoalSpec(guild: string): unknown {
+      const r = db.query('SELECT goal_spec FROM guild_state WHERE guild = ?').get(guild) as { goal_spec: string | null } | null;
+      return parseJson(r?.goal_spec ?? null);
+    },
+    setGoalSpec(guild: string, spec: unknown): void {
+      const json = spec === null || spec === undefined ? null : JSON.stringify(spec);
+      db.query('INSERT INTO guild_state (guild, paused, goal_spec) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET goal_spec = excluded.goal_spec').run(guild, json);
+    },
+    /** The newest player instruction of the guild that ended (done or stopped), or null. */
+    lastFinishedInstruction(guild: string): InstructionRow | null {
+      const r = db.query("SELECT * FROM instructions WHERE guild = ? AND wake = 'instruction' AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;
+      return r ? toInstruction(r) : null;
+    },
+    /** True when a row of this wake kind waits or runs. */
+    hasActiveWake(guild: string, wake: WakeKind): boolean {
+      return db.query("SELECT 1 FROM instructions WHERE guild = ? AND wake = ? AND status IN ('waiting', 'running') LIMIT 1").get(guild, wake) !== null;
+    },
+    /** Stops every waiting row of this wake kind. Returns the count. */
+    cancelWaitingWakes(guild: string, wake: WakeKind, summary: string): number {
+      return db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE guild = ? AND wake = ? AND status = 'waiting'").run(now(), summary, guild, wake).changes;
     },
     addQueueVote(instructionId: number, userId: string): boolean {
       return db.query('INSERT OR IGNORE INTO queue_votes (instruction_id, user_id, created_at) VALUES (?, ?, ?)').run(instructionId, userId, now()).changes === 1;

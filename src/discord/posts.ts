@@ -372,6 +372,12 @@ export class MainPosts {
     );
   }
 
+  /** Posts one line of the bot, such as a reached goal, within the hourly cap. Returns true if it was posted. */
+  announce(text: string): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false);
+    return this.post(text);
+  }
+
   /** Records the event for the recap only. For events that already have their own message. */
   record(e: GameEvent): void {
     const now = this.o.timers.now();

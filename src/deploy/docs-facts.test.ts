@@ -744,7 +744,9 @@ describe('running-the-bot.md and the bot', () => {
     expect(read('src/bot/poller.ts')).toContain('budgetOk: bStatus.canWake,');
     const wakes = read('src/orchestrator/wakes.ts');
     expect(wakes).toContain('if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;');
-    expect(wakes).toContain('if (started || input.instructionRunning || input.paused || !input.budgetOk) return actions;');
+    expect(wakes).toContain('if (started || input.instructionRunning || input.paused) return actions;');
+    // Past this point only the autopilot (no model call) may still be queued.
+    expect(wakes).toContain('if (!input.budgetOk) return autopilot();');
     const runNext = functionSource(read('src/bot/executor.ts').replace(/^ {2}/gm, ''), 'runNext');
     expect(runNext).toContain("constoverCap=budgetSnap?budgetSnap.blocked==='month_cap':budget.overCap();");
     expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch||isPaused||overCap)return;');

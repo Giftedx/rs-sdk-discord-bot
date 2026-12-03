@@ -123,6 +123,11 @@ export interface WakeInput {
   hasFood?: boolean;
   /** Optional activity signature (bank/shop/GE/dialog/equipment/combat) to avoid false watchdog kills. */
   activityKey?: string;
+  /**
+   * The text of the next autopilot run, when the goal has an active autopilot and no autopilot row
+   * waits or runs. An autopilot run makes no model call, so the daily allowance does not hold it back.
+   */
+  autopilot?: string | null;
 }
 
 export type TriggerKind = Extract<EventKind, 'death'> | 'low_hp' | 'inventory_full';
@@ -131,7 +136,7 @@ export type WakeEventKind = TriggerKind | 'watchdog' | 'wake_skipped';
 export const FULL_INVENTORY_TEXT = 'The inventory is full (28 of 28 slots) and no job runs. Bank, drop or use items, then go on with the current goal.';
 
 export type WakeAction =
-  | { type: 'wake'; kind: Extract<WakeKind, 'timer' | 'trigger' | 'review'>; user: string; text: string; timerId?: number; trigger?: TriggerKind }
+  | { type: 'wake'; kind: Extract<WakeKind, 'timer' | 'trigger' | 'review' | 'autopilot'>; user: string; text: string; timerId?: number; trigger?: TriggerKind }
   | { type: 'abort_job'; reason: string }
   | { type: 'event'; event: WakeEventKind; text: string };
 
@@ -368,14 +373,24 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         }
       }
 
-      if (started || input.instructionRunning || input.paused || !input.budgetOk) return actions;
+      if (started || input.instructionRunning || input.paused) return actions;
 
       // A waiting request runs first: guild.ts starts it on each tick. No wake jumps ahead of it.
       if (input.hasWaiting) return actions;
 
+      // The autopilot comes last: after waiting requests, due timers and the review.
+      const autopilot = (): WakeAction[] => {
+        if (input.autopilot && !input.jobRunning && !(input.budgetOk && input.dueTimers.length > 0)) {
+          actions.push({ type: 'wake', kind: 'autopilot', user: 'autopilot', text: input.autopilot });
+        }
+        return actions;
+      };
+      if (!input.budgetOk) return autopilot();
+
       // A full inventory with no job: one trigger wake when it gets full (and at most one per
-      // cooldown); it arms again only after the inventory has room.
-      if (state && g.fullArmed && !input.jobRunning && (state.slots ?? 0) >= INVENTORY_SLOTS
+      // cooldown); it arms again only after the inventory has room. While an autopilot runs, its
+      // script handles the inventory, so a full inventory between runs wakes nobody.
+      if (state && !input.autopilot && g.fullArmed && !input.jobRunning && (state.slots ?? 0) >= INVENTORY_SLOTS
         && (g.lastFullAt === null || now - g.lastFullAt >= o.fullInventoryCooldownMs)) {
         g.lastFullAt = now;
         if (!canRateWake(g, now)) {
@@ -406,9 +421,10 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
           g.wakes.push(now);
           g.lastReviewAt = now;
           actions.push({ type: 'wake', kind: 'review', user: 'review', text: REVIEW_TEXT });
+          return actions;
         }
       }
-      return actions;
+      return autopilot();
     },
   };
 }

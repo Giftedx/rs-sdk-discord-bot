@@ -3,6 +3,7 @@
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
+import { goalSummary } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
@@ -234,7 +235,10 @@ export function createGuildPoller(ctx: GuildContext) {
     const paused = db.isPaused(guildName);
     const jobRunning = runner.isRunning();
     const canNonUrgent = ctx.current === null && !paused && bStatus.canWake;
-    const hasWaiting = canNonUrgent ? db.countWaiting(guildName) > 0 : false;
+    // An autopilot run makes no model call: only a pause, the monthly cap or other work holds it back.
+    const autopilotOn = ctx.current === null && !paused && bStatus.blocked !== 'month_cap'
+      && ctx.getGoalSpec()?.autopilot != null && !db.hasActiveWake(guildName, 'autopilot');
+    const hasWaiting = canNonUrgent || autopilotOn ? db.countWaiting(guildName) > 0 : false;
     const checkTimersAndReview = canNonUrgent && !hasWaiting && !jobRunning;
     const hasFood = state ? hasEdibleFood(state) : undefined;
     const actions = wakes.tick({
@@ -252,6 +256,7 @@ export function createGuildPoller(ctx: GuildContext) {
       wrappingUp: ctx.current?.framesStopped === true,
       ...(hasFood !== undefined ? { hasFood } : {}),
       ...(state ? { activityKey: buildActivityKey(state) } : {}),
+      autopilot: autopilotOn ? autopilotText() : null,
     });
     for (const a of actions) {
       if (a.type === 'abort_job') {
@@ -289,6 +294,14 @@ export function createGuildPoller(ctx: GuildContext) {
       lastInstructionId = null;
     }
     ctx.runNext(bStatus, paused);
+  }
+
+  /** The queue text of an autopilot run: the goal line, so the queue and the logs say what it is for. */
+  function autopilotText(): string {
+    const gp = ctx.goalProgress();
+    const ap = gp?.spec.autopilot;
+    if (!gp || !ap) return 'Autopilot run.';
+    return `Autopilot run of ${ap.script}: ${goalSummary(ctx.getGoal(), gp.spec, gp.progress)}`;
   }
 
   return {

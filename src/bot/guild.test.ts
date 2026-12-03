@@ -3244,7 +3244,9 @@ describe('a classified chat stop', () => {
     const fx = makeFixture({
       anthropicCreate: async () => { await classifyGate; return okReply('{"to_bot":true,"kind":"stop"}'); },
       betaCreate: async (params, reqOpts) => {
-        const text = JSON.stringify((params as { messages: { content: unknown }[] }).messages[0]?.content ?? '');
+        const whole = JSON.stringify((params as { messages: { content: unknown }[] }).messages[0]?.content ?? '');
+        // Only the instruction counts: the wake context before it names the queue and the last instruction.
+        const text = whole.slice(Math.max(0, whole.indexOf('Instruction from Discord user')));
         const gate = gateFor(text.includes('chop oak trees') ? 'A' : text.includes('mine copper ore') ? 'B' : 'other');
         gate.start();
         await new Promise<void>(resolve => {
@@ -4394,5 +4396,76 @@ describe('the status card at attach', () => {
     expect(recentFetches).toEqual([{ limit: RECENT_CARD_LOOKUP }]);
     await guild.stop();
     db.close();
+  });
+});
+
+describe('/goal and the autopilot controls', () => {
+  const AP_SPEC = {
+    metric: 'item_count', key: 'Shark', target: 500, baseline: 100, startedAt: 1_000,
+    autopilot: { script: 'shark-combo', timeoutS: 900, maxHours: 12, startedAt: Date.now(), runs: 3, failures: 0 },
+  };
+
+  async function goalFixture() {
+    const fx = makeFixture({ allowedRoleId: '223456789012345678', operatorRoleId: '323456789012345678' });
+    fx.db.setGoal(fx.gCfg.name, '500 sharks');
+    fx.db.setGoalSpec(fx.gCfg.name, AP_SPEC);
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const replies: { content?: string; flags?: number }[] = [];
+    const cmd = (commandName: string, member: unknown, bool: boolean | null = null) => ({
+      commandName,
+      member,
+      user: { id: 'u1', username: 'u1' },
+      options: { getString: () => null, getBoolean: () => bool, getInteger: () => null },
+      reply: async (p: { content?: string; flags?: number }) => { replies.push(p); },
+    }) as unknown as ChatInputCommandInteraction;
+    const autopilotOf = () => (fx.db.getGoalSpec(fx.gCfg.name) as { autopilot: unknown } | null)?.autopilot ?? null;
+    return { ...fx, guild, replies, cmd, autopilotOf };
+  }
+  const member = { roles: ['223456789012345678'] };
+
+  test('/goal shows the goal and the autopilot to allowed members only, ephemerally', async () => {
+    const t = await goalFixture();
+    await t.guild.onCommand(t.cmd('goal', { roles: [] }));
+    expect(t.replies.at(-1)!.content).toContain('do not have the role');
+    await t.guild.onCommand(t.cmd('goal', member));
+    const text = t.replies.at(-1)!.content!;
+    expect(t.replies.at(-1)!.flags).toBe(MessageFlags.Ephemeral);
+    expect(text).toContain('**Goal:** 500 sharks');
+    expect(text).toContain('**Autopilot:** on. It repeats `shark-combo`: 3 runs done, 0 failed in a row.');
+    await t.guild.stop();
+    t.db.close();
+  });
+
+  test('/goal clear:true clears the goal and the autopilot, and cancels a waiting autopilot run', async () => {
+    const t = await goalFixture();
+    t.guild.setPaused(true);
+    t.db.setGoalSpec(t.gCfg.name, AP_SPEC);
+    const fresh = await startGuild(t.sh, t.gCfg);
+    const id = t.db.enqueueInstruction(t.gCfg.name, 'autopilot', 'Autopilot run', 'autopilot');
+    await fresh.onCommand(t.cmd('goal', member, true));
+    expect(t.replies.at(-1)!.content).toBe('Goal cleared. The autopilot is off.');
+    expect(t.db.getGoal(t.gCfg.name)).toBeNull();
+    expect(t.db.getGoalSpec(t.gCfg.name)).toBeNull();
+    expect(t.db.getInstruction(id)!.status).toBe('stopped');
+    await fresh.stop();
+    await t.guild.stop();
+    t.db.close();
+  });
+
+  test('a stop with nothing running ends the autopilot, and so does a pause', async () => {
+    const t = await goalFixture();
+    await t.guild.onCommand(t.cmd('stop', member));
+    expect(t.replies.at(-1)!.content).toBe('Okay, I stopped the autopilot.');
+    expect(t.autopilotOf()).toBeNull();
+    expect(t.db.getGoal(t.gCfg.name)).toBe('500 sharks');
+    await t.guild.stop();
+
+    t.db.setGoalSpec(t.gCfg.name, AP_SPEC);
+    const again = await startGuild(t.sh, t.gCfg);
+    again.setPaused(true);
+    expect(t.autopilotOf()).toBeNull();
+    await again.stop();
+    t.db.close();
   });
 });

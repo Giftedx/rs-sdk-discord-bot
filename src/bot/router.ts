@@ -14,6 +14,7 @@ import type { InstructionRow } from '../orchestrator/db';
 import type { CompactState as WakeState } from '../orchestrator/wakes';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
+import { goalTarget, progressBar, shortDuration } from '../shared/goal';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
@@ -542,6 +543,8 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!row || row.guild !== guildCfg.name || row.status !== 'waiting') return false;
     // A timer wake has no requester: only an operator may take it out of the queue.
     if (row.wake === 'timer') return operatorAuthorized && db.cancelWaiting(row.id);
+    // Removing a waiting autopilot run stops the autopilot, so the next tick does not queue it again.
+    if (row.wake === 'autopilot') return ctx.stopAutopilot('cancelled by a user');
     if (row.wake !== 'instruction') return false;
     const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
     if (!isRequester && !operatorAuthorized) return false;
@@ -553,14 +556,61 @@ export function createGuildRouter(ctx: GuildContext) {
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
    */
   function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
-    if (target === null) return { stopped: false, replyText: 'I am not doing anything right now.' };
+    // A stop also ends the autopilot, so it does not start the next run after this one.
+    const autopilotOff = ctx.stopAutopilot('stopped by a user');
+    const apText = autopilotOff ? ' The autopilot is off.' : '';
+    if (target === null) {
+      return autopilotOff
+        ? { stopped: true, replyText: 'Okay, I stopped the autopilot.' }
+        : { stopped: false, replyText: 'I am not doing anything right now.' };
+    }
     const cur = ctx.current;
-    if (!cur || cur.row.id !== target) return { stopped: false, replyText: 'That instruction already ended.' };
+    if (!cur || cur.row.id !== target) return { stopped: autopilotOff, replyText: `That instruction already ended.${apText}` };
     if (cur.agent) {
       cur.abort.abort('user');
-      return { stopped: true, replyText: 'Okay, I am stopping what I was doing.' };
+      return { stopped: true, replyText: `Okay, I am stopping what I was doing.${apText}` };
     }
-    return { stopped: true, replyText: 'I am wrapping up that instruction right now.' };
+    return { stopped: true, replyText: `I am wrapping up that instruction right now.${apText}` };
+  }
+
+  /** The /goal reply: the goal, a progress bar and the autopilot state. Already cleaned for Discord. */
+  function goalText(): string {
+    const goal = ctx.getGoal();
+    const gp = ctx.goalProgress();
+    if (!goal && !gp) return 'No goal is set. Ask for something long, for example "fish 500 sharks", and I set one.';
+    const name = neutralizeLinks(capCodePoints(cleanUntrusted(goal ?? (gp ? goalTarget(gp.spec) : '')), 200));
+    const lines = [`**Goal:** ${name}`];
+    if (gp) {
+      const p = gp.progress;
+      lines.push(p
+        ? `${progressBar(p.pct)} · ${p.current.toLocaleString('en-US')}/${p.target.toLocaleString('en-US')}${p.met ? ' · reached' : p.etaMs !== undefined ? ` · about ${shortDuration(p.etaMs)} left` : ''}`
+        : `Progress: unknown until the game state is fresh (target ${goalTarget(gp.spec)}).`);
+      const ap = gp.spec.autopilot;
+      lines.push(ap
+        ? `**Autopilot:** on. It repeats \`${clean(ap.script)}\`: ${ap.runs} run${ap.runs === 1 ? '' : 's'} done, ${ap.failures} failed in a row. It stops <t:${Math.floor((ap.startedAt + ap.maxHours * 3_600_000) / 1000)}:R> at the latest.`
+        : '**Autopilot:** off.');
+      if (ap) lines.push('-# To stop it, say stop, or use /goal clear:true.');
+    }
+    return capDiscordText(lines.join('\n'));
+  }
+
+  async function handleGoalCommand(interaction: ChatInputCommandInteraction, member: RoleCheckMember): Promise<void> {
+    if (!allowed(member) && !canOperate(member)) {
+      await interaction.reply({ content: 'You do not have the role that can see or stop the goal.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    if (interaction.options?.getBoolean?.('clear') === true) {
+      const had = ctx.getGoal() !== null || ctx.getGoalSpec() !== null;
+      ctx.setGoal('');
+      // A running autopilot job stops too; a running instruction of a player goes on.
+      const cur = ctx.current;
+      if (cur?.agent && cur.row.wake === 'autopilot') cur.abort.abort('user');
+      log('goal cleared via slash command');
+      void ctx.card?.update();
+      await interaction.reply({ content: had ? 'Goal cleared. The autopilot is off.' : 'No goal is set.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    await interaction.reply({ content: goalText(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
   function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
@@ -574,6 +624,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   function applyPaused(paused: boolean, reason?: string): string {
     db.setPaused(guildCfg.name, paused);
+    if (paused) ctx.stopAutopilot('the bot was paused');
     if (!paused) ctx.runNext();
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
@@ -1135,6 +1186,7 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       cur.abort.abort('user');
+      ctx.stopAutopilot('stopped by a user');
       await interaction.reply({ content: 'Stopping what I was doing.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
@@ -1255,6 +1307,9 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       case 'status':
         await replyStatus(interaction, member, userId);
+        return;
+      case 'goal':
+        await handleGoalCommand(interaction, member);
         return;
       case 'stop': {
         if (!allowed(member) && !canOperate(member)) {

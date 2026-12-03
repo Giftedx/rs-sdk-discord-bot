@@ -171,6 +171,30 @@ describe('optional tools and wake kinds', () => {
     expect(results.find(x => x.tool_use_id === 't1')!.is_error).toBeUndefined();
   });
 
+  test('set_goal takes a structured goal with an autopilot, refuses a bad one, and empty text clears', async () => {
+    const goals: [string, unknown][] = [];
+    const { d, calls } = deps([
+      reply([
+        { type: 'tool_use', id: 't1', name: 'set_goal', input: { text: '500 sharks', metric: 'item_count', key: 'Shark', target: 500, autopilot: { script: 'shark-combo', max_hours: 30 } } },
+        { type: 'tool_use', id: 't2', name: 'set_goal', input: { text: 'x', metric: 'skill_level', key: 'Sailing', target: 50 } },
+        { type: 'tool_use', id: 't3', name: 'set_goal', input: { text: 'y', metric: 'coins', target: 5, autopilot: { script: 'missing' } } },
+        { type: 'tool_use', id: 't4', name: 'set_goal', input: { text: '  ' } },
+      ]),
+      reply([{ type: 'tool_use', id: 't5', name: 'finish', input: { summary: 's' } }]),
+    ], { setGoal: (t, spec) => { goals.push([t, spec]); }, now: () => 5_000, maxJobMin: 15 });
+    d.store.saveScript('shark-combo', 'fish and cook sharks', 'return 1;');
+    await runInstruction(d, 'x', 'bob', new AbortController().signal);
+    expect(goals).toEqual([
+      ['500 sharks', { metric: 'item_count', key: 'Shark', target: 500, baseline: null, startedAt: 5_000, autopilot: { script: 'shark-combo', timeoutS: 900, maxHours: 24, startedAt: 5_000, runs: 0, failures: 0 } }],
+      ['', null],
+    ]);
+    const results = (calls[1] as { messages: { content: { tool_use_id: string; is_error?: boolean; content: unknown }[] }[] }).messages.at(-1)!.content;
+    expect(JSON.stringify(results.find(x => x.tool_use_id === 't1')!.content)).toContain('no known-good run');
+    expect(results.find(x => x.tool_use_id === 't2')!.is_error).toBe(true);
+    expect(results.find(x => x.tool_use_id === 't3')!.is_error).toBe(true);
+    expect(JSON.stringify(results.find(x => x.tool_use_id === 't4')!.content)).toContain('Goal cleared');
+  });
+
   test('escalate switches the model once', async () => {
     const { d, calls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'escalate', input: { reason: 'stuck' } }]),

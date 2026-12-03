@@ -12,6 +12,7 @@ export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
   trigger: 'Auto-check',
   timer: 'Scheduled check',
   review: 'Daily notes tidy',
+  autopilot: 'Autopilot',
 };
 
 export function wakeLabel(wake: WakeKind, user?: string): string {
@@ -20,6 +21,8 @@ export function wakeLabel(wake: WakeKind, user?: string): string {
 
 export interface ViewInput {
   goal: string | null;
+  /** The measured progress of a structured goal. */
+  goalProgress?: CardView['goalProgress'] | null;
   running: string | null;
   step: string | null;
   hp: { hp: number; maxHp: number } | null;
@@ -66,6 +69,7 @@ export function cardView(v: ViewInput): CardView {
     : (v.paused ? 'Paused by operator.' : v.budgetNote ?? undefined);
   return {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
+    ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp: v.hp,
     queueLength: v.queueLength,

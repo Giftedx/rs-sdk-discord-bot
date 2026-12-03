@@ -152,6 +152,10 @@ export const SLASH_COMMANDS = [
     .addStringOption(o => o.setName('instruction').setDescription('What you want the character to do in-game').setRequired(false)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
+    .setName('goal')
+    .setDescription('Show the goal, its progress and the autopilot')
+    .addBooleanOption(o => o.setName('clear').setDescription('True to clear the goal and stop the autopilot').setRequired(false)),
+  new SlashCommandBuilder()
     .setName('pause')
     .setDescription('Pause or resume the bot (operators only)')
     .addBooleanOption(o => o.setName('paused').setDescription('True to pause, false to resume').setRequired(false)),

@@ -16,6 +16,7 @@ import type { Budget, BudgetStatus } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import type { WakeCoordinator } from '../orchestrator/wakes';
 import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import type { GoalProgress, GoalSpec } from '../shared/goal';
 import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
@@ -69,6 +70,8 @@ export interface GuildContext {
   gallery: Gallery | null;
   posts: MainPosts | null;
   goal: string | null;
+  /** The structured goal (metric, target, autopilot), or null for a text goal or no goal. */
+  goalSpec: GoalSpec | null;
   step: string | null;
   script: string | null;
   lastReceipt: Receipt | null;
@@ -87,7 +90,15 @@ export interface GuildContext {
   gameState(): string;
   gameStateSummary?: () => string | null;
   getGoal(): string | null;
-  setGoal(text: string): void;
+  /** Sets the goal text and its structured part (null: a text goal). Empty text clears both and stops the autopilot. */
+  setGoal(text: string, spec?: GoalSpec | null): void;
+  getGoalSpec(): GoalSpec | null;
+  /** Saves a changed structured goal, for example the run count of the autopilot. */
+  saveGoalSpec(spec: GoalSpec | null): void;
+  /** The progress of the structured goal now, or null. Stores the baseline at the first measure. */
+  goalProgress(): { spec: GoalSpec; progress: GoalProgress | null } | null;
+  /** Clears the autopilot and stops its waiting runs. Returns false when no autopilot was set. */
+  stopAutopilot(reason: string): boolean;
   pushAlert(alert: string): void;
   emit(e: GameEvent, ownMessage?: boolean, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void;
   draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;

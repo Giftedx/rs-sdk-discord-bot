@@ -27,6 +27,7 @@ import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { formatPlace, nearestBank } from '../shared/regions';
+import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
 import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
@@ -34,6 +35,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
+import type { BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
@@ -220,6 +222,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   }
 
   const savedGoal = db.getGoal(g.name);
+  const savedGoalSpec = readGoalSpec(db.getGoalSpec(g.name));
+  const seenBank = (): GoalBank | null => db.getSeen<BankSeen>(g.name, 'bank')?.value ?? null;
   const cardSemaphore = sh.cardSemaphore ?? createSemaphore(2);
 
   const ctx: GuildContext = {
@@ -251,6 +255,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     posts: null,
     // The goal is agent state: kept as the agent wrote it (secrets redacted), and cleaned only for display.
     goal: savedGoal,
+    goalSpec: savedGoalSpec,
     step: null,
     script: null,
     lastReceipt: null,
@@ -268,10 +273,47 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     gameState,
     gameStateSummary,
     getGoal: () => ctx.goal,
-    setGoal: t => {
+    setGoal: (t, spec = null) => {
+      if (!t.trim()) {
+        ctx.stopAutopilot('the goal was cleared');
+        ctx.goal = null;
+        ctx.saveGoalSpec(null);
+        db.setGoal(g.name, null);
+        return;
+      }
       const kept = redactSecrets(t, secretList);
+      // A new goal replaces the old one, autopilot included: stop runs that wait for the old one.
+      if (ctx.goalSpec?.autopilot) db.cancelWaitingWakes(g.name, 'autopilot', 'Replaced by a new goal.');
       ctx.goal = kept;
       db.setGoal(g.name, kept);
+      const withBase: GoalSpec | null = spec ? { ...spec, baseline: goalBaseline(spec, freshState(), seenBank()) } : null;
+      ctx.saveGoalSpec(withBase);
+    },
+    getGoalSpec: () => ctx.goalSpec,
+    saveGoalSpec: spec => {
+      ctx.goalSpec = spec;
+      db.setGoalSpec(g.name, spec);
+    },
+    goalProgress: () => {
+      const spec = ctx.goalSpec;
+      if (!spec) return null;
+      const s = freshState();
+      const bank = seenBank();
+      if (spec.baseline === null && s) {
+        const base = goalBaseline(spec, s, bank);
+        if (base !== null) ctx.saveGoalSpec({ ...spec, baseline: base, startedAt: Date.now() });
+      }
+      const cur = ctx.goalSpec ?? spec;
+      return { spec: cur, progress: goalProgress(cur, s, bank) };
+    },
+    stopAutopilot: reason => {
+      const spec = ctx.goalSpec;
+      const cancelled = db.cancelWaitingWakes(g.name, 'autopilot', `Autopilot stopped: ${reason}.`);
+      if (!spec?.autopilot) return cancelled > 0;
+      ctx.saveGoalSpec({ ...spec, autopilot: null });
+      log(`autopilot stopped: ${reason}`);
+      void ctx.card?.update();
+      return true;
     },
     pushAlert: alert => {
       if (ctx.pendingAlerts.length < 10) ctx.pendingAlerts.push(alert);
@@ -333,6 +375,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const cur = ctx.current;
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
     const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
+    const gp = ctx.goalProgress();
     // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
     // Row 2: [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗] [How to Play]
     const buttons: CardButton[] = [
@@ -355,6 +398,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
+      goalProgress: gp?.progress ? { ...gp.progress, autopilot: gp.spec.autopilot !== null } : null,
       running: cur?.row.text ?? null,
       step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,

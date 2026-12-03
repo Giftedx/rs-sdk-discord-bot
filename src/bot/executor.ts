@@ -5,7 +5,7 @@ import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import { inferCategory } from '../agent/script-similarity';
 import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
-import { classifyJob } from '../agent/tools';
+import { classifyJob, summarizeJobFailure } from '../agent/tools';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
@@ -15,6 +15,9 @@ import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
+import {
+  AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
+} from '../shared/goal';
 import { asBuffer, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
 import { capCodePoints, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
@@ -109,9 +112,22 @@ async function deliverDoneMessage(
   });
 }
 
+const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
+
+/** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
+export function lastInstructionText(row: { text: string; summary: string | null; status: string } | null): string | null {
+  if (!row) return null;
+  const outcome = row.summary ? oneLine(row.summary, 200) : row.status;
+  return `Last instruction: "${oneLine(row.text, 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
+}
+
 /** The short context that goes before each wake of the AI. */
 export function wakeContextText(v: {
   goal: string | null;
+  /** The measured goal line (src/shared/goal.ts goalSummary); it replaces the goal text. */
+  goalLine?: string | null;
+  /** The lastInstructionText() line. */
+  lastInstruction?: string | null;
   queue: string[];
   tab: string;
   hp: { hp: number; maxHp: number } | null;
@@ -125,7 +141,8 @@ export function wakeContextText(v: {
   scriptsIndex?: string | null;
 }): string {
   return [
-    `Goal: ${v.goal ?? 'none set'}.`,
+    `Goal: ${v.goalLine ?? v.goal ?? 'none set'}.`,
+    ...(v.lastInstruction && v.includeQueue !== false ? [`${v.lastInstruction.replace(/\.$/, '')}.`] : []),
     ...(v.includeQueue !== false
       ? [`Queue: ${v.queue.length === 0 ? 'empty' : `${v.queue.length} waiting, next: ${v.queue[0]!.slice(0, 200)}`}.`]
       : []),
@@ -259,10 +276,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     } catch {
       scriptsIndex = null;
     }
+    const gp = ctx.goalProgress();
+    const includeQueue = ctxOpts?.includeQueue ?? true;
     return wakeContextText({
       goal: ctx.getGoal(),
+      goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
+      // A review wake gets no player text: the same rule as the queue.
+      lastInstruction: includeQueue ? lastInstructionText(db.lastFinishedInstruction(guildCfg.name)) : null,
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
-      includeQueue: ctxOpts?.includeQueue ?? true,
+      includeQueue,
       timers: db.listTimers(guildCfg.name),
       tab: tabLine(link.tabStatus(), link.tabReason()),
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
@@ -273,6 +295,89 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       routineOnly: budget.status().routineOnly,
       scriptsIndex,
     });
+  }
+
+  /** Runs one job under the box lock, with the watchdog job signal, the progress measure and the script telemetry. */
+  async function runTrackedJob(code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown; scriptName?: string }): Promise<AgentJobResult> {
+    const js = jobSignal(signal);
+    if (ctx.current) ctx.current.job = js;
+    const scriptName = options?.scriptName ?? null;
+    ctx.script = scriptName;
+    const startMs = Date.now();
+    const startState = ctx.freshState();
+    const startXp = totalSkillXp(startState);
+    const startItems = inventorySignature(startState);
+    let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
+    try {
+      const lockKey = boxLockKey(cfg.boxdSocket, guildCfg);
+      let entered = false;
+      try {
+        result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
+          entered = true;
+          if (js.signal.aborted) {
+            const why = js.reason();
+            return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
+          }
+          const r = await runner.run(code, timeoutMs, js.signal, options);
+          const why = js.reason();
+          return why ? { ...r, stopReason: why } : r;
+        }, js.signal);
+      } catch (err) {
+        if (!entered && js.signal.aborted) {
+          const why = js.reason();
+          result = { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
+        } else {
+          throw err;
+        }
+      }
+      if ((result.aborted || result.timedOut) && !result.output.includes('── State ──')) {
+        try {
+          const s = ctx.freshState();
+          const stateSummary = s
+            ? [
+                s.player ? `Place: ${formatPlace(s.player.worldX, s.player.worldZ, s.player.level)}` : null,
+                formatWorldStateSummary(s),
+              ].filter(Boolean).join('\n')
+            : ctx.gameState().slice(0, 1_500);
+          if (stateSummary.trim()) {
+            result = {
+              ...result,
+              output: `${result.output.trimEnd()}\n\n── State ──\n${stateSummary.trim()}`.trim(),
+            };
+          }
+        } catch { /* ignore state formatting errors */ }
+      }
+      try {
+        const endState = ctx.freshState();
+        const endXp = totalSkillXp(endState);
+        const endItems = inventorySignature(endState);
+        result = {
+          ...result,
+          progress: {
+            xpGained: startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0,
+            itemsChanged: startItems !== null && endItems !== null && startItems !== endItems,
+          },
+        };
+      } catch { /* no progress data */ }
+      return result;
+    } finally {
+      js.dispose();
+      if (ctx.current) ctx.current.job = null;
+      ctx.script = null;
+      if (scriptName) {
+        const outcome = classifyJob(result);
+        const ok = outcome === 'ok' || outcome === 'timeout';
+        const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
+        let xpGained = result.progress?.xpGained ?? 0;
+        if (!result.progress) {
+          const endXp = totalSkillXp(ctx.freshState());
+          xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
+        }
+        try {
+          db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
+        } catch { /* ignore telemetry errors */ }
+      }
+    }
   }
 
   const makeDeps = (
@@ -295,87 +400,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         budget.release?.(reservation);
       }
     },
-    runJob: async (code, timeoutMs, signal, options) => {
-      const js = jobSignal(signal);
-      if (ctx.current) ctx.current.job = js;
-      const scriptName = options?.scriptName ?? null;
-      ctx.script = scriptName;
-      const startMs = Date.now();
-      const startState = ctx.freshState();
-      const startXp = totalSkillXp(startState);
-      const startItems = inventorySignature(startState);
-      let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
-      try {
-        const lockKey = boxLockKey(cfg.boxdSocket, guildCfg);
-        let entered = false;
-        try {
-          result = await ctx.withLock(lockKey, async (): Promise<AgentJobResult> => {
-            entered = true;
-            if (js.signal.aborted) {
-              const why = js.reason();
-              return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
-            }
-            const r = await runner.run(code, timeoutMs, js.signal, options);
-            const why = js.reason();
-            return why ? { ...r, stopReason: why } : r;
-          }, js.signal);
-        } catch (err) {
-          if (!entered && js.signal.aborted) {
-            const why = js.reason();
-            result = { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
-          } else {
-            throw err;
-          }
-        }
-        if ((result.aborted || result.timedOut) && !result.output.includes('── State ──')) {
-          try {
-            const s = ctx.freshState();
-            const stateSummary = s
-              ? [
-                  s.player ? `Place: ${formatPlace(s.player.worldX, s.player.worldZ, s.player.level)}` : null,
-                  formatWorldStateSummary(s),
-                ].filter(Boolean).join('\n')
-              : ctx.gameState().slice(0, 1_500);
-            if (stateSummary.trim()) {
-              result = {
-                ...result,
-                output: `${result.output.trimEnd()}\n\n── State ──\n${stateSummary.trim()}`.trim(),
-              };
-            }
-          } catch { /* ignore state formatting errors */ }
-        }
-        try {
-          const endState = ctx.freshState();
-          const endXp = totalSkillXp(endState);
-          const endItems = inventorySignature(endState);
-          result = {
-            ...result,
-            progress: {
-              xpGained: startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0,
-              itemsChanged: startItems !== null && endItems !== null && startItems !== endItems,
-            },
-          };
-        } catch { /* no progress data */ }
-        return result;
-      } finally {
-        js.dispose();
-        if (ctx.current) ctx.current.job = null;
-        ctx.script = null;
-        if (scriptName) {
-          const outcome = classifyJob(result);
-          const ok = outcome === 'ok' || outcome === 'timeout';
-          const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
-          let xpGained = result.progress?.xpGained ?? 0;
-          if (!result.progress) {
-            const endXp = totalSkillXp(ctx.freshState());
-            xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
-          }
-          try {
-            db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
-          } catch { /* ignore telemetry errors */ }
-        }
-      }
-    },
+    runJob: runTrackedJob,
     store: telemetryStore,
     knowledge: ctx.knowledge,
     apiReference: ctx.apiReference,
@@ -416,9 +441,157 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       return ok;
     },
     post: text => { ctx.advLog?.add(text); },
-    setGoal: text => { ctx.setGoal(text); void ctx.card?.update(); },
+    setGoal: (text, spec) => { ctx.setGoal(text, spec ?? null); void ctx.card?.update(); },
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
   });
+
+  // One message carries a chain of autopilot runs: each run edits it, so the channel gets one
+  // message per chain and not one per run. Any other wake starts a new chain message.
+  let autopilotMsg: Awaited<ReturnType<TextChannel['send']>> | null = null;
+
+  /** Why the autopilot must end before its next run, or null. */
+  function autopilotEnd(spec: GoalSpec, p: GoalProgress | null, now: number): string | null {
+    const ap = spec.autopilot;
+    if (!ap) return 'no autopilot is set';
+    if (p?.met) return 'goal reached';
+    if (now - ap.startedAt >= ap.maxHours * 3_600_000) return `it ran for its ${ap.maxHours} hour limit`;
+    if (budget.overCap()) return 'the monthly spend cap is reached';
+    return null;
+  }
+
+  const goalProgressText = (p: GoalProgress | null): string => p
+    ? `${p.current.toLocaleString('en-US')}/${p.target.toLocaleString('en-US')} (${p.pct}%)${p.etaMs !== undefined && !p.met ? `, about ${shortDuration(p.etaMs)} left` : ''}`
+    : 'progress unknown';
+
+  async function celebrate(spec: GoalSpec, p: GoalProgress | null, runs: number): Promise<void> {
+    const name = ctx.getGoal() ?? goalTarget(spec);
+    const text = `🎉 Goal reached: ${name} (${goalProgressText(p)})${runs > 0 ? ` after ${runs} autopilot run${runs === 1 ? '' : 's'}` : ''}.`;
+    ctx.advLog?.add(text);
+    await ctx.posts?.announce(text);
+  }
+
+  /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. */
+  function handBack(spec: GoalSpec, script: string, output: string): void {
+    const trimmed = capCodePoints(output.replace(/\n── State ──[\s\S]*$/, '').trim(), 1_200);
+    const text = [
+      `The autopilot stopped after ${AUTOPILOT_MAX_FAILURES} failed runs in a row of the saved script "${script}" toward the goal "${ctx.getGoal() ?? goalTarget(spec)}".`,
+      `Output of the last run:\n${trimmed || '(no output)'}`,
+      'Read the script, fix it, and test it once with run_script. Then call set_goal again with the autopilot, or say what blocks you.',
+    ].join('\n');
+    db.enqueueInstruction(guildCfg.name, 'autopilot', text, 'trigger');
+  }
+
+  /**
+   * One autopilot wake: runs the saved script of the goal as one job through the normal job path
+   * (box lock, watchdog, telemetry, Stop button) with no model call, then measures the goal again.
+   * The poller queues the next run; this decides if there is one.
+   */
+  async function runAutopilot(row: InstructionRow, ch: TextChannel, cur: RunningInstruction): Promise<void> {
+    const finish = (status: 'done' | 'stopped', summary: string) => db.finishInstruction(row.id, status, summary.slice(0, 2_000), 0);
+    const spec0 = ctx.getGoalSpec();
+    const ap0 = spec0?.autopilot ?? null;
+    const before = ctx.goalProgress();
+    const endWhy = spec0 ? autopilotEnd(spec0, before?.progress ?? null, Date.now()) : 'no autopilot is set';
+    if (!spec0 || !ap0 || endWhy) {
+      if (spec0 && ap0) {
+        ctx.stopAutopilot(endWhy ?? 'stopped');
+        if (before?.progress?.met) await celebrate(spec0, before.progress, ap0.runs);
+      }
+      finish('stopped', `Autopilot not run: ${endWhy ?? 'no autopilot is set'}.`);
+      return;
+    }
+    let body: string;
+    try {
+      body = ctx.store.readScript(ap0.script);
+    } catch (err) {
+      ctx.stopAutopilot(`the script ${ap0.script} cannot be read`);
+      handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
+      finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).`);
+      return;
+    }
+
+    const runNo = ap0.runs + 1;
+    const head = `**Autopilot** run ${runNo}: \`${ap0.script}\` toward ${clean(ctx.getGoal() ?? goalTarget(spec0))}`;
+    const working = {
+      content: cleanUntrusted(`${head}\n-# Goal ${goalProgressText(before?.progress ?? null)}. Say stop or press Stop to end the autopilot.`),
+      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`${STOP_BTN_PREFIX}${row.id}`).setLabel('Stop').setStyle(ButtonStyle.Danger),
+      )],
+      allowedMentions: { parse: [] as [] },
+    };
+    let msg = autopilotMsg;
+    if (msg && !(await msg.edit(working).then(() => true, () => false))) msg = null;
+    if (!msg) msg = await ch.send(working).catch(err => { log(`send failed: ${errText(err)}`); return null; });
+    autopilotMsg = msg;
+
+    ctx.step = `Autopilot run ${runNo} of ${ap0.script}`;
+    log(`instruction ${row.id} started (autopilot run ${runNo}, ${ap0.script})`);
+    void ctx.card?.instructionStarted();
+    const timeoutMs = Math.min(ap0.timeoutS, Math.max(1, Math.round(cfg.maxJobMin)) * 60) * 1_000;
+    const backstop = setTimeout(() => { log(`autopilot run ${row.id} passed its time limit: stopped`); cur.abort.abort('time_cap'); }, timeoutMs + TIME_CAP_GRACE_MS);
+    const r: AgentJobResult = await runTrackedJob(body, timeoutMs, cur.abort.signal, { scriptName: ap0.script, ...(ap0.args ? { args: ap0.args } : {}) })
+      .catch(err => ({ exitCode: -1, output: `The job failed: ${errText(err)}`, timedOut: false, aborted: false, durationMs: 0 }))
+      .finally(() => clearTimeout(backstop));
+    cur.agent = false;
+    ctx.script = null;
+
+    if (cur.requeuedByShutdown) return;
+    if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
+      cur.requeuedByShutdown = true;
+      try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
+      return;
+    }
+    // A productive time-out is a good run: a gather script usually runs until its time limit.
+    const outcome = classifyJob(r);
+    const ok = outcome === 'ok' || outcome === 'timeout';
+    if (ok) ctx.store.markScriptRun(ap0.script, outcome);
+    else if (outcome === 'fail') ctx.store.markScriptRun(ap0.script, 'fail', summarizeJobFailure(r));
+    const userStopped = cur.abort.signal.aborted && cur.abort.signal.reason === 'user';
+    const failed = outcome === 'fail' && !userStopped;
+    const mins = Math.max(1, Math.round(r.durationMs / 60_000));
+    const how = userStopped ? 'stopped by a user' : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${mins} min` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+
+    const spec1 = ctx.getGoalSpec();
+    const ap1 = spec1?.autopilot ?? null;
+    // The goal changed during the run (cleared, replaced, or stopped): this run counts for nothing more.
+    const same = spec1 !== null && ap1 !== null && ap1.startedAt === ap0.startedAt && ap1.script === ap0.script;
+    const after = ctx.goalProgress();
+    const p = after?.progress ?? null;
+    let tail: string;
+    let status: 'done' | 'stopped' = 'done';
+    if (!same || !spec1 || !ap1) {
+      tail = 'The autopilot is off.';
+      status = 'stopped';
+    } else {
+      const next = { ...ap1, runs: ap1.runs + 1, failures: failed ? ap1.failures + 1 : ok ? 0 : ap1.failures };
+      const why = userStopped
+        ? 'stopped by a user'
+        : next.failures >= AUTOPILOT_MAX_FAILURES ? `${AUTOPILOT_MAX_FAILURES} failed runs in a row` : autopilotEnd({ ...spec1, autopilot: next }, p, Date.now());
+      if (why) {
+        ctx.stopAutopilot(why);
+        tail = `The autopilot is off: ${why}.`;
+        if (userStopped) status = 'stopped';
+        if (p?.met) await celebrate(spec1, p, next.runs);
+        else if (next.failures >= AUTOPILOT_MAX_FAILURES) handBack(spec1, ap1.script, r.output);
+      } else {
+        ctx.saveGoalSpec({ ...spec1, autopilot: next });
+        tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'The next run follows when the queue is empty.';
+      }
+    }
+    const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
+    finish(status, summary);
+    log(`instruction ${row.id} ended: autopilot ${how}`);
+    if (ctx.stopping) return;
+    const fresh = ctx.freshState();
+    if (fresh) ctx.rememberSeen(fresh);
+    const done = { content: cleanUntrusted(`**Autopilot** run ${runNo} (\`${ap0.script}\`): ${how}.\n-# Goal ${goalProgressText(p)}. ${tail}`), components: [], allowedMentions: { parse: [] as [] } };
+    if (msg) {
+      const edited = await msg.edit(done).then(() => true, () => false);
+      if (!edited) autopilotMsg = await ch.send(done).catch(() => null);
+    } else {
+      autopilotMsg = await ch.send(done).catch(() => null);
+    }
+  }
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
@@ -460,6 +633,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
       isReview = wake === 'review';
       ctx.step = null;
+      if (wake === 'autopilot') {
+        await runAutopilot(row, ch, cur);
+        return;
+      }
+      autopilotMsg = null;
 
       const lines: string[] = [];
       const from = wakeLabel(wake, row.user);
@@ -684,5 +862,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   return {
     runNext,
     stopRunning,
+    /** The wake context block; exposed for tests of what each wake kind sees. */
+    wakeContext,
   };
 }

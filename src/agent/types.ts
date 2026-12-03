@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { JobResult } from '../box/job-runner';
+import type { GoalSpec } from '../shared/goal';
 import type { WakeKind } from '../shared/runtime';
 import type { KnowledgeChunk, KnowledgePack } from './knowledge';
 import type { SpendTracker } from './spend';
@@ -41,8 +42,11 @@ export interface AgentDeps {
   cancelTimer?(id: number | string): boolean | void | Promise<boolean | void>;
   /** When set, the AI gets post (a line in the adventure log). */
   post?(text: string): void | Promise<void>;
-  /** When set, the AI gets set_goal (the goal text of the status card). */
-  setGoal?(text: string): void | Promise<void>;
+  /**
+   * When set, the AI gets set_goal (the goal of the status card). spec is the structured goal, or
+   * null for a text goal. Empty text clears the goal and its autopilot.
+   */
+  setGoal?(text: string, spec?: GoalSpec | null): void | Promise<void>;
   /** When set, the AI gets escalate: the rest of the instruction uses this model. */
   escalationModel?: string;
   /** A compact context block for the first message, such as a game state summary and the queue. */

@@ -30,6 +30,14 @@ _Avoid_: prompt, command, task, order
 One queued pass of the agent loop, started by an instruction, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts are part of it, and it ends when the AI finishes, reaches a limit, or is stopped.
 _Avoid_: turn, run, tick, invocation
 
+**Goal**:
+The aim that the AI sets with `set_goal`: a short text, and optionally a metric, a key and a target that the bot measures from the game state and the last seen bank.
+_Avoid_: objective, quest, task
+
+**Autopilot**:
+The orchestrator rule that repeats one saved script of the AI toward a goal, one job per run, with no model call, until the target, a failure limit, a time limit or a stop.
+_Avoid_: auto-run, loop mode, grind mode
+
 **Progress watchdog**:
 The orchestrator rule that stops a job when the account shows no game progress for a set time.
 _Avoid_: stall timer, timeout

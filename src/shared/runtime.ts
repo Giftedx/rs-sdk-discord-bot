@@ -61,7 +61,7 @@ export async function withDeadline<T>(
 }
 
 /** Canonical agent wake kinds shared across agent loop and orchestrator wakes. */
-export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review'] as const;
+export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review', 'autopilot'] as const;
 export type WakeKind = (typeof WAKE_KINDS)[number];
 
 /** Canonical game event kinds emitted by state diffing and instruction completion. */

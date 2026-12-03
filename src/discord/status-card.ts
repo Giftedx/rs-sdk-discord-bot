@@ -1,5 +1,6 @@
 // One pinned status message per guild. It is edited on a timer only while an instruction runs.
 import { isValidSkillEntry, type SkillSample } from '../cards/schema';
+import { progressBar, shortDuration } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import { capCodePoints, DISCORD_MAX, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import type { Handle, Logger, Timers } from './types';
@@ -31,6 +32,8 @@ export interface CardEditOptions {
 
 export interface CardView {
   goal: string;
+  /** The measured progress of a structured goal; the card draws a bar. */
+  goalProgress?: { current: number; target: number; pct: number; met: boolean; etaMs?: number; autopilot: boolean };
   step: string;
   hp: { hp: number; maxHp: number } | null;
   queueLength: number;
@@ -218,6 +221,15 @@ export function renderCard(
     lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${activity}${startedRel ? ` · started ${startedRel}` : ''}`);
   } else {
     lines.push('💤 Idle. Ready for your next request.');
+  }
+  const gp = v.goalProgress;
+  if (gp) {
+    const tail = [
+      `${gp.current.toLocaleString('en-US')}/${gp.target.toLocaleString('en-US')}`,
+      ...(gp.met ? ['reached'] : gp.etaMs !== undefined ? [`about ${shortDuration(gp.etaMs)} left`] : []),
+      ...(gp.autopilot ? ['autopilot on'] : []),
+    ];
+    lines.push(`🎯 ${v.running ? '' : `${cap(v.goal, 80)}: `}${progressBar(gp.pct)} (${tail.join(' · ')})`);
   }
   const stats = [`❤️ HP ${hp}`];
   if (v.inventory) stats.push(`🎒 ${v.inventory.used}/${v.inventory.max}`);
