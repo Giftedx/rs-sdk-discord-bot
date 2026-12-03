@@ -10,33 +10,36 @@ let banked = 0;
 let trips = 0;
 let fails = 0;
 
-const AXE = /^(bronze|iron|steel|black|mithril|adamant|rune) axe$/i;
-const hasAxe = () => !!sdk.findInventoryItem(AXE) || !!sdk.findEquipmentItem(AXE);
+const AXE = /^(bronze|iron|steel|black|mithril|adamant|rune|dragon) axe$/i;
+const prot = typeof protections !== 'undefined' ? protections : undefined;
+const isFleeing = () => Boolean(prot?.fleeing);
 const startPlayer = sdk.getState()?.player;
-if (!startPlayer) return 'no player state';
+if (!startPlayer) return helpers.fail('no player state');
 const startLifeId = startPlayer.lifeId;
-if (!hasAxe()) return 'no axe: buy a bronze axe (16 gp) at Bob\'s Axes in Lumbridge (3230, 3203)';
+if (!helpers.hasTool(sdk, AXE)) {
+  return helpers.fail("no axe: buy a bronze axe (16 gp) at Bob's Axes in Lumbridge (3230, 3203)");
+}
 
-while (Date.now() < deadline && trips < MAX_TRIPS) {
+while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips < MAX_TRIPS) {
   if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
   const p = sdk.getState()!.player!;
   if (sdk.getInventory().length < 28) {
     if (Math.hypot(p.worldX - TREES.x, p.worldZ - TREES.z) > 15) {
-      const wr = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true });
-      if (wr === 'combat') return `attacked on the way to the trees; chopped ${chopped}, banked ${banked}`;
+      const wr = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true, protections: prot });
+      if (wr === 'combat' || wr === 'fleeing') return `attacked on the way to the trees; chopped ${chopped}, banked ${banked}`;
       if (wr === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
       if (wr !== 'ok') break;
     }
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || helpers.shouldWrapUp() || isFleeing()) break;
     const r = await bot.chopTree(/^tree$/i);
     if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
     if (r.success) { chopped++; fails = 0; } else if (++fails >= 5) { console.log(`chop failed: ${r.message}`); break; }
     continue;
   }
   const before = logsHeld();
-  const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId, stopOnCombat: true });
-  if (toBank === 'combat') {
-    await bot.walkTo(TREES.x, TREES.z);
+  const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId, stopOnCombat: true, protections: prot });
+  if (toBank === 'combat' || toBank === 'fleeing') {
+    await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, protections: prot });
     return `attacked on the way to the bank, went back to the Lumbridge trees; chopped ${chopped}, banked ${banked}, ${logsHeld()} logs held`;
   }
   if (toBank === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
@@ -50,9 +53,9 @@ while (Date.now() < deadline && trips < MAX_TRIPS) {
   if (!dep.success && logsHeld() >= before) break;
   trips++;
   if (sdk.getInventory().length >= 28) return `inventory is full of other items: run bank-deposit-all; chopped ${chopped}, banked ${banked}`;
-  if (trips < MAX_TRIPS && Date.now() < deadline) {
-    const toTrees = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true });
-    if (toTrees === 'combat') return `attacked on the way back to the trees; chopped ${chopped}, banked ${banked}`;
+  if (trips < MAX_TRIPS && Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing()) {
+    const toTrees = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true, protections: prot });
+    if (toTrees === 'combat' || toTrees === 'fleeing') return `attacked on the way back to the trees; chopped ${chopped}, banked ${banked}`;
     if (toTrees === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
     if (toTrees !== 'ok') break;
   }

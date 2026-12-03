@@ -1,6 +1,33 @@
-// Read-only helper functions exposed inside sandboxed jobs as `helpers`.
-// Zero runtime imports so the box user can load this standalone without bot modules.
-import type { InventoryItem, PlayerState } from '../../vendor/rs-sdk/sdk/types';
+// Read-only and reliability helper functions exposed inside sandboxed jobs as `helpers`.
+// Imports only ../shared/regions and type-only rs-sdk types so the box user can load this standalone.
+import {
+  BANKS,
+  formatPlace,
+  nearestBank as nearestBankCoord,
+  onEntrana,
+  regionName,
+  wildernessLevel,
+  type BankLocation,
+  type NearestBankResult,
+} from '../shared/regions';
+import type {
+  ActionResult,
+  BankItem,
+  BankState,
+  DialogOption,
+  DialogState,
+  GameMessage,
+  GroundItem,
+  InterfaceState,
+  InventoryItem,
+  NearbyLoc,
+  NearbyNpc,
+  OpFeedbackState,
+  PlayerState,
+  SkillState,
+} from '../../vendor/rs-sdk/sdk/types';
+
+export { BANKS, formatPlace, onEntrana, regionName, wildernessLevel, type BankLocation, type NearestBankResult };
 
 export interface HelperPoint {
   x: number;
@@ -10,17 +37,73 @@ export interface HelperPoint {
 export interface HelperBot {
   walkTo(x: number, z: number, tolerance?: number, options?: { timeout?: number }): Promise<{ success: boolean; message?: string }>;
   depositItem(target: InventoryItem | string | RegExp, amount?: number): Promise<{ success: boolean; message?: string }>;
+  openBank?(timeout?: number): Promise<{ success: boolean; message?: string }>;
+  closeBank?(timeout?: number): Promise<{ success: boolean; message?: string }>;
+  withdrawItem?(target: BankItem | string | RegExp | number, amount?: number, options?: { asNote?: boolean }): Promise<{ success: boolean; message?: string; amountWithdrawn?: number; item?: InventoryItem }>;
+  openDoor?(target?: NearbyLoc | string | RegExp): Promise<{ success: boolean; message?: string; door?: NearbyLoc }>;
+  interactLoc?(target: NearbyLoc | string | RegExp, option?: number | string | RegExp): Promise<{ success: boolean; message?: string; reason?: string }>;
+  talkTo?(target: NearbyNpc | string | RegExp): Promise<{ success: boolean; message?: string }>;
+  dismissBlockingUI?(): Promise<void>;
+}
+
+export interface HelperWorldState {
+  tick?: number;
+  player: PlayerState | null;
+  skills?: SkillState[];
+  inventory?: InventoryItem[];
+  equipment?: InventoryItem[];
+  nearbyNpcs?: NearbyNpc[];
+  nearbyLocs?: NearbyLoc[];
+  groundItems?: GroundItem[];
+  gameMessages?: GameMessage[];
+  dialog?: DialogState;
+  interface?: InterfaceState;
+  bank?: BankState;
+  opFeedback?: OpFeedbackState;
 }
 
 export interface HelperSdk {
-  getState(): { player: PlayerState | null } | null;
+  getState(): HelperWorldState | null;
   getInventory(): InventoryItem[];
+  getEquipment?(): InventoryItem[];
+  getSkill?(name: string): SkillState | null;
+  getBankItems?(): BankItem[];
+  isBankOpen?(): boolean;
+  getNearbyNpcs?(): NearbyNpc[];
+  getNearbyLocs?(): NearbyLoc[];
+  getGroundItems?(): GroundItem[];
+  getDialog?(): DialogState | null;
+  findInventoryItem?(pattern: string | RegExp): InventoryItem | null;
+  findEquipmentItem?(pattern: string | RegExp): InventoryItem | null;
+  findBankItem?(pattern: string | RegExp): BankItem | null;
+  findNearbyNpc?(pattern: string | RegExp, options?: { reachable?: boolean }): NearbyNpc | null;
+  findNearbyLoc?(pattern: string | RegExp, options?: { reachable?: boolean; withOption?: string | RegExp }): NearbyLoc | null;
+  scanNearbyLocs?(radius?: number): Promise<NearbyLoc[]>;
+  scanGroundItems?(radius?: number): Promise<GroundItem[]>;
+  waitForTicks?(ticks?: number): Promise<unknown>;
+  sendInteractLoc?(x: number, z: number, locId: number, option?: number): Promise<ActionResult>;
+  sendTalkToNpc?(npcIndex: number): Promise<ActionResult>;
+  sendClickDialog?(option?: number): Promise<ActionResult>;
+  clickDialogByText?(pattern: string | RegExp): Promise<ActionResult>;
 }
 
-export type WalkRouteResult = 'ok' | 'combat' | 'dead' | 'failed' | 'deadline';
+export type WalkRouteResult = 'ok' | 'combat' | 'dead' | 'fleeing' | 'wilderness' | 'failed' | 'deadline';
+
+export interface WalkOptions {
+  deadline?: number;
+  startLifeId?: number;
+  stopOnCombat?: boolean;
+  tolerance?: number;
+  timeout?: number;
+  log?: (line: string) => void;
+  protections?: { fleeing?: boolean; signal?: AbortSignal };
+  allowWilderness?: boolean;
+}
 
 export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
   lumbridge: { x: 3222, z: 3218 },
+  'lumbridge bank': { x: 3208, z: 3220 },
+  'lumbridge spinning wheel': { x: 3209, z: 3213 },
   'lumbridge trees': { x: 3195, z: 3220 },
   'lumbridge cows': { x: 3253, z: 3290 },
   'lumbridge chickens': { x: 3237, z: 3295 },
@@ -32,6 +115,11 @@ export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
   'draynor bank': { x: 3092, z: 3243 },
   'draynor fishing': { x: 3087, z: 3230 },
   gerrants: { x: 3014, z: 3224 },
+  'port sarim': { x: 3023, z: 3218 },
+  rimmington: { x: 2956, z: 3214 },
+  'wizards tower': { x: 3109, z: 3167 },
+  'al kharid bank': { x: 3269, z: 3167 },
+  'al kharid toll gate': { x: 3268, z: 3228 },
   'varrock west bank': { x: 3185, z: 3436 },
   'varrock east bank': { x: 3253, z: 3420 },
   'varrock anvil': { x: 3188, z: 3426 },
@@ -42,8 +130,130 @@ export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
   'falador east bank': { x: 3013, z: 3355 },
   'edgeville bank': { x: 3094, z: 3491 },
   'barbarian village fishing': { x: 3110, z: 3434 },
-  'al kharid toll gate': { x: 3268, z: 3228 },
+  karamja: { x: 2915, z: 3170 },
+  taverley: { x: 2895, z: 3445 },
+  burthorpe: { x: 2898, z: 3545 },
+  'catherby bank': { x: 2808, z: 3441 },
+  'catherby fishing': { x: 2852, z: 3428 },
+  'catherby range': { x: 2817, z: 3444 },
+  'seers bank': { x: 2725, z: 3493 },
+  'seers village': { x: 2714, z: 3484 },
+  camelot: { x: 2757, z: 3477 },
+  'ardougne north bank': { x: 2615, z: 3332 },
+  'ardougne south bank': { x: 2655, z: 3283 },
+  'ardougne market': { x: 2661, z: 3305 },
+  'yanille bank': { x: 2612, z: 3093 },
 };
+
+const normalizeDestKey = (raw: string): string =>
+  raw.trim().toLowerCase().replace(/['\u2019]/g, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+
+const NORMALIZED_DESTINATIONS = new Map<string, HelperPoint>(
+  Object.entries(SAFE_DESTINATIONS).map(([k, v]) => [normalizeDestKey(k), v]),
+);
+
+/** Resolves a named destination (case/apostrophe/whitespace-normalized) or `'nearest bank'`. */
+export function resolveDestination(name: string, sdk?: Pick<HelperSdk, 'getState'>): HelperPoint | null {
+  const key = normalizeDestKey(name);
+  if (!key) return null;
+  if (key === 'nearest bank') {
+    const p = sdk?.getState()?.player;
+    if (!p) return null;
+    const bank = nearestBankCoord(p.worldX, p.worldZ, p.level ?? 0);
+    return { x: bank.x, z: bank.z };
+  }
+  return SAFE_DESTINATIONS[name.trim().toLowerCase()] ?? NORMALIZED_DESTINATIONS.get(key) ?? null;
+}
+
+// ============ Job Budget Rails ============
+
+let jobDeadlineMs: number | null = null;
+
+/** Sets the wall-clock deadline (epoch ms) for the active job. */
+export function setJobDeadline(ms: number): void {
+  jobDeadlineMs = Number.isFinite(ms) ? ms : null;
+}
+
+/** Milliseconds remaining until the job deadline, or Infinity if no deadline is set. */
+export function timeLeftMs(): number {
+  if (jobDeadlineMs === null) return Infinity;
+  return Math.max(0, jobDeadlineMs - Date.now());
+}
+
+/** True when remaining job time is at or below `marginMs` (default 60s). */
+export function shouldWrapUp(marginMs = 60_000): boolean {
+  if (jobDeadlineMs === null) return false;
+  return timeLeftMs() <= marginMs;
+}
+
+// ============ Structured Outcomes ============
+
+export type JobOkOutcome<T extends Record<string, unknown> = Record<string, unknown>> = {
+  __jobOutcome: 'ok';
+  ok: true;
+  summary: string;
+} & T;
+
+export type JobFailOutcome<T extends Record<string, unknown> = Record<string, unknown>> = {
+  __jobOutcome: 'fail';
+  ok: false;
+  reason: string;
+} & T;
+
+/** Returns a structured success outcome object for job scripts. */
+export function ok<T extends Record<string, unknown> = Record<string, unknown>>(
+  summary: string,
+  data?: T,
+): JobOkOutcome<T> {
+  return { ...(data ?? ({} as T)), __jobOutcome: 'ok', ok: true, summary };
+}
+
+/** Returns a structured failure outcome object for job scripts (recognized by the agent loop). */
+export function fail<T extends Record<string, unknown> = Record<string, unknown>>(
+  reason: string,
+  data?: T,
+): JobFailOutcome<T> {
+  return { ...(data ?? ({} as T)), __jobOutcome: 'fail', ok: false, reason };
+}
+
+// ============ Safe HP & Skill Getters ============
+
+/** Current Hitpoints level (0 if player state is unavailable). */
+export function currentHp(sdk: Pick<HelperSdk, 'getState'>): number {
+  return sdk.getState()?.player?.hp ?? 0;
+}
+
+/** Maximum Hitpoints level (0 if player state is unavailable). */
+export function maxHp(sdk: Pick<HelperSdk, 'getState'>): number {
+  return sdk.getState()?.player?.maxHp ?? 0;
+}
+
+/** Hitpoints ratio in `[0, 1]` (0 when maxHp <= 0 or player state is unavailable). */
+export function hpRatio(sdk: Pick<HelperSdk, 'getState'>): number {
+  const p = sdk.getState()?.player;
+  return p && p.maxHp > 0 ? p.hp / p.maxHp : 0;
+}
+
+function findSkill(sdk: Pick<HelperSdk, 'getState' | 'getSkill'>, name: string): SkillState | null {
+  const requested = name.trim().toLowerCase();
+  const normalized = /^(hp|hitpoint|hitpoints)$/.test(requested) ? 'hitpoints' : requested;
+  if (typeof sdk.getSkill === 'function') {
+    const direct = sdk.getSkill(normalized);
+    if (direct) return direct;
+  }
+  const skills = sdk.getState()?.skills ?? [];
+  return skills.find(s => s.name.toLowerCase() === normalized) ?? null;
+}
+
+/** Boosted/current level of a skill (case-insensitive; aliases `hp` -> `Hitpoints`). */
+export function skillLevel(sdk: Pick<HelperSdk, 'getState' | 'getSkill'>, name: string): number {
+  return findSkill(sdk, name)?.level ?? 0;
+}
+
+/** Base (unboosted) level of a skill (case-insensitive; aliases `hp` -> `Hitpoints`). */
+export function baseSkillLevel(sdk: Pick<HelperSdk, 'getState' | 'getSkill'>, name: string): number {
+  return findSkill(sdk, name)?.baseLevel ?? 0;
+}
 
 /** True when the player exists, is alive, and (if provided) still has the expected lifeId. */
 export function isAlive(sdk: Pick<HelperSdk, 'getState'>, startLifeId?: number): boolean {
@@ -52,6 +262,775 @@ export function isAlive(sdk: Pick<HelperSdk, 'getState'>, startLifeId?: number):
   if (startLifeId !== undefined && p.lifeId !== startLifeId) return false;
   return true;
 }
+
+// ============ Tick & Action Reliability Rails ============
+
+export interface WaitTicksResult {
+  ok: boolean;
+  waited: number;
+  reason?: 'deadline' | 'aborted' | 'dead';
+}
+
+/** Waits up to `ticks` game ticks, stopping early on deadline, AbortSignal, or optional death. */
+export async function waitTicks(
+  sdk: Pick<HelperSdk, 'getState' | 'waitForTicks'>,
+  ticks: number,
+  opts: { deadline?: number; signal?: AbortSignal; stopOnDeath?: boolean } = {},
+): Promise<WaitTicksResult> {
+  const total = Math.max(0, Math.floor(ticks));
+  let waited = 0;
+  for (let i = 0; i < total; i++) {
+    if (opts.signal?.aborted) return { ok: false, waited, reason: 'aborted' };
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, waited, reason: 'deadline' };
+    if (opts.stopOnDeath && !isAlive(sdk)) return { ok: false, waited, reason: 'dead' };
+    if (typeof sdk.waitForTicks === 'function') {
+      await sdk.waitForTicks(1);
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 600));
+    }
+    waited++;
+  }
+  if (opts.signal?.aborted) return { ok: false, waited, reason: 'aborted' };
+  if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, waited, reason: 'deadline' };
+  if (opts.stopOnDeath && !isAlive(sdk)) return { ok: false, waited, reason: 'dead' };
+  return { ok: true, waited };
+}
+
+export interface WaitUntilResult {
+  ok: boolean;
+  ticks: number;
+  state: HelperWorldState | null;
+  reason: 'matched' | 'timeout' | 'deadline' | 'aborted' | 'dead';
+}
+
+/** Polls `predicate` once per tick until it returns true or a limit is reached. */
+export async function waitUntil(
+  sdk: Pick<HelperSdk, 'getState' | 'waitForTicks'>,
+  predicate: (state: HelperWorldState | null) => boolean,
+  opts: { maxTicks?: number; deadline?: number; signal?: AbortSignal; stopOnDeath?: boolean } = {},
+): Promise<WaitUntilResult> {
+  const maxTicks = Math.max(0, Math.floor(opts.maxTicks ?? 50));
+  for (let ticks = 0; ticks <= maxTicks; ticks++) {
+    const state = sdk.getState();
+    if (opts.signal?.aborted) return { ok: false, ticks, state, reason: 'aborted' };
+    if (opts.stopOnDeath && !isAlive(sdk)) return { ok: false, ticks, state, reason: 'dead' };
+    if (predicate(state)) return { ok: true, ticks, state, reason: 'matched' };
+    if (ticks === maxTicks) break;
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+      return { ok: false, ticks, state, reason: 'deadline' };
+    }
+    const w = await waitTicks(sdk, 1, opts);
+    if (!w.ok) return { ok: false, ticks: ticks + w.waited, state: sdk.getState(), reason: w.reason ?? 'aborted' };
+  }
+  return { ok: false, ticks: maxTicks, state: sdk.getState(), reason: 'timeout' };
+}
+
+export interface MessageTally {
+  pull(): GameMessage[];
+  all(): readonly GameMessage[];
+  count(re: RegExp): number;
+}
+
+/**
+ * Tracks new `gameMessages` across the client's 50-entry rolling buffer without double-counting
+ * or losing messages within the same tick/observation.
+ */
+export function messageTally(sdk: Pick<HelperSdk, 'getState'>, typeFilter?: number): MessageTally {
+  const seen: GameMessage[] = [];
+  const perGroup = new Map<string, number>();
+  const pull = (): GameMessage[] => {
+    const fresh: GameMessage[] = [];
+    const nth = new Map<string, number>();
+    const msgs = sdk.getState()?.gameMessages ?? [];
+    for (const m of msgs) {
+      if (typeFilter !== undefined && m.type !== typeFilter) continue;
+      const g = typeof m.observationId === 'number' ? `o${m.observationId}` : `t${m.tick}`;
+      const k = (nth.get(g) ?? 0) + 1;
+      nth.set(g, k);
+      if (k > (perGroup.get(g) ?? 0)) {
+        perGroup.set(g, k);
+        seen.push(m);
+        fresh.push(m);
+      }
+    }
+    return fresh;
+  };
+  return {
+    pull,
+    all: () => {
+      pull();
+      return seen;
+    },
+    count: (re: RegExp) => {
+      pull();
+      return seen.filter(m => {
+        re.lastIndex = 0;
+        return re.test(m.text);
+      }).length;
+    },
+  };
+}
+
+export interface CheckedResult<T> {
+  ok: boolean;
+  label: string;
+  rejected: boolean;
+  messages: GameMessage[];
+  result: T;
+  reason?: string;
+}
+
+/**
+ * Runs an action while watching `opFeedback.opRejectedCount` and newly arrived `gameMessages`,
+ * then optionally runs `verify()` to confirm the game-state effect.
+ */
+export async function checked<T>(
+  sdk: Pick<HelperSdk, 'getState'>,
+  label: string,
+  actionFn: () => Promise<T>,
+  verify?: (result: T, state: HelperWorldState | null) => boolean | Promise<boolean>,
+): Promise<CheckedResult<T>> {
+  const tally = messageTally(sdk);
+  tally.pull();
+  const rejectedBefore = sdk.getState()?.opFeedback?.opRejectedCount ?? 0;
+  const result = await actionFn();
+  const messages = tally.pull();
+  const stateAfter = sdk.getState();
+  const rejectedAfter = stateAfter?.opFeedback?.opRejectedCount ?? rejectedBefore;
+  const rejected = rejectedAfter > rejectedBefore;
+  const actionSuccess =
+    typeof result === 'object' && result !== null && 'success' in result
+      ? Boolean((result as { success?: unknown }).success)
+      : true;
+  const actionMsg =
+    typeof result === 'object' && result !== null && 'message' in result && typeof (result as { message?: unknown }).message === 'string'
+      ? (result as { message: string }).message
+      : undefined;
+
+  if (!actionSuccess) {
+    return { ok: false, label, rejected, messages, result, reason: actionMsg ?? `${label} failed` };
+  }
+  if (rejected) {
+    return { ok: false, label, rejected: true, messages, result, reason: `${label} was rejected by server` };
+  }
+  if (verify) {
+    const verified = await verify(result, stateAfter);
+    if (!verified) {
+      return { ok: false, label, rejected: false, messages, result, reason: `${label} did not pass verification` };
+    }
+  }
+  return { ok: true, label, rejected: false, messages, result };
+}
+
+export interface DialogAdvanceResult {
+  ok: boolean;
+  pages: number;
+  hasOptions: boolean;
+  options: DialogOption[];
+  closed: boolean;
+}
+
+/**
+ * Advances click-to-continue dialog pages with a single clean click per page/tick,
+ * respecting `dialog.isWaiting` and `dialog.pageId` so it never double-clicks.
+ * Stops as soon as options appear or the dialog closes.
+ */
+export async function advanceDialog(
+  _bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getDialog' | 'sendClickDialog' | 'waitForTicks'>,
+  opts: { maxPages?: number; deadline?: number; signal?: AbortSignal } = {},
+): Promise<DialogAdvanceResult> {
+  const maxPages = Math.max(1, opts.maxPages ?? 15);
+  let pages = 0;
+  let lastClickedPageId: string | undefined;
+
+  for (let step = 0; step < maxPages * 3; step++) {
+    if (opts.signal?.aborted) break;
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) break;
+    const dialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+    if (!dialog?.isOpen) {
+      return { ok: true, pages, hasOptions: false, options: [], closed: true };
+    }
+    if (dialog.options.length > 0) {
+      return { ok: true, pages, hasOptions: true, options: dialog.options, closed: false };
+    }
+    if (dialog.isWaiting || (dialog.pageId !== undefined && dialog.pageId === lastClickedPageId)) {
+      await waitTicks(sdk, 1, opts);
+      continue;
+    }
+    if (pages >= maxPages) break;
+    lastClickedPageId = dialog.pageId;
+    if (typeof sdk.sendClickDialog === 'function') {
+      await sdk.sendClickDialog(0);
+    }
+    pages++;
+    await waitTicks(sdk, 1, opts);
+  }
+
+  const finalDialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+  return {
+    ok: !finalDialog?.isOpen || finalDialog.options.length > 0,
+    pages,
+    hasOptions: Boolean(finalDialog?.isOpen && finalDialog.options.length > 0),
+    options: finalDialog?.isOpen ? finalDialog.options : [],
+    closed: !finalDialog?.isOpen,
+  };
+}
+
+/**
+ * Advances any preceding continue pages, then chooses a dialog option by visible text,
+ * RegExp, or server-assigned 1-based option index.
+ */
+export async function chooseDialog(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getDialog' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
+  choice: string | RegExp | number,
+  opts: { maxAdvance?: number; deadline?: number; signal?: AbortSignal } = {},
+): Promise<{ ok: boolean; chosen?: string; reason?: string }> {
+  const adv = await advanceDialog(bot, sdk, {
+    maxPages: opts.maxAdvance ?? 15,
+    deadline: opts.deadline,
+    signal: opts.signal,
+  });
+  const dialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+  if (!dialog?.isOpen) {
+    return { ok: false, reason: 'no_dialog' };
+  }
+  if (!adv.hasOptions && dialog.options.length === 0) {
+    return { ok: false, reason: 'no_options' };
+  }
+
+  if (typeof choice === 'number') {
+    const match = dialog.options.find(o => o.index === choice)
+      ?? (choice >= 1 && choice <= dialog.options.length ? dialog.options[choice - 1] : undefined);
+    if (!match) {
+      return { ok: false, reason: 'no_match' };
+    }
+    if (typeof sdk.sendClickDialog === 'function') {
+      await sdk.sendClickDialog(match.index);
+    }
+    await waitTicks(sdk, 1, opts);
+    return { ok: true, chosen: match.text };
+  }
+
+  const re = typeof choice === 'string' ? new RegExp(choice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : choice;
+  re.lastIndex = 0;
+  const match = dialog.options.find(o => {
+    re.lastIndex = 0;
+    return re.test(o.text);
+  });
+  if (!match) {
+    return { ok: false, reason: 'no_match' };
+  }
+
+  if (typeof sdk.clickDialogByText === 'function' && dialog.pageId && match.componentId !== undefined) {
+    const res = await sdk.clickDialogByText(re);
+    if (!res.success) {
+      return { ok: false, reason: res.reason ?? res.message };
+    }
+  } else if (typeof sdk.sendClickDialog === 'function') {
+    await sdk.sendClickDialog(match.index);
+  }
+  await waitTicks(sdk, 1, opts);
+  return { ok: true, chosen: match.text };
+}
+
+/** Opens a nearby closed door or gate within `maxDist` tiles, optionally closest to `toward`. */
+export async function openNearbyDoor(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getNearbyLocs' | 'sendInteractLoc' | 'waitForTicks'>,
+  opts: { maxDist?: number; toward?: HelperPoint; name?: string | RegExp } = {},
+): Promise<{ ok: boolean; opened: boolean; door?: NearbyLoc; message: string }> {
+  const maxDist = opts.maxDist ?? 8;
+  const nameRe = typeof opts.name === 'string'
+    ? new RegExp(opts.name, 'i')
+    : (opts.name ?? /door|gate/i);
+  const locs = sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [];
+  const candidates = locs.filter(l => {
+    nameRe.lastIndex = 0;
+    return l.distance <= maxDist
+      && l.reachable !== false
+      && nameRe.test(l.name)
+      && l.optionsWithIndex?.some(o => /^open$/i.test(o.text));
+  });
+  if (candidates.length === 0) {
+    return { ok: false, opened: false, message: 'No closed door or gate nearby' };
+  }
+  candidates.sort((a, b) => {
+    if (opts.toward) {
+      return Math.hypot(a.x - opts.toward.x, a.z - opts.toward.z) - Math.hypot(b.x - opts.toward.x, b.z - opts.toward.z);
+    }
+    return a.distance - b.distance;
+  });
+  const door = candidates[0]!;
+  if (typeof bot.openDoor === 'function') {
+    const res = await bot.openDoor(door);
+    return { ok: res.success, opened: res.success, door: res.door ?? door, message: res.message ?? (res.success ? `Opened ${door.name}` : `Failed to open ${door.name}`) };
+  }
+  const openOpt = door.optionsWithIndex.find(o => /^open$/i.test(o.text))!;
+  if (typeof sdk.sendInteractLoc !== 'function') {
+    return { ok: false, opened: false, door, message: 'No openDoor or sendInteractLoc available' };
+  }
+  const r = await sdk.sendInteractLoc(door.x, door.z, door.id, openOpt.opIndex);
+  if (!r.success) {
+    return { ok: false, opened: false, door, message: r.message };
+  }
+  const wait = await waitUntil(sdk, s => {
+    const cur = (s?.nearbyLocs ?? []).find(l => l.x === door.x && l.z === door.z && l.id === door.id);
+    if (!cur) return true;
+    return !cur.optionsWithIndex.some(o => /^open$/i.test(o.text));
+  }, { maxTicks: 6 });
+  return { ok: wait.ok, opened: wait.ok, door, message: wait.ok ? `Opened ${door.name}` : `Door ${door.name} did not open` };
+}
+
+/** Climbs a nearby staircase, ladder, or trapdoor in the requested direction (`'up' | 'down'`). */
+export async function climbStairs(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getNearbyLocs' | 'getDialog' | 'sendInteractLoc' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
+  direction: 'up' | 'down',
+  opts: { maxDist?: number; name?: string | RegExp } = {},
+): Promise<{ ok: boolean; fromPlane: number; toPlane: number; loc?: NearbyLoc; message: string }> {
+  const p = sdk.getState()?.player;
+  if (!p) return { ok: false, fromPlane: 0, toPlane: 0, message: 'No player state' };
+  const fromPlane = p.level ?? 0;
+  const fromZ = p.worldZ;
+  const maxDist = opts.maxDist ?? 15;
+  const nameRe = typeof opts.name === 'string'
+    ? new RegExp(opts.name, 'i')
+    : (opts.name ?? /stair|ladder|trapdoor|steps/i);
+  const dirOptRe = direction === 'up' ? /^climb[- ]?up$/i : /^climb[- ]?down$/i;
+  const locs = (sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [])
+    .filter(l => l.distance <= maxDist && l.reachable !== false);
+
+  const pickOption = (loc: NearbyLoc) =>
+    loc.optionsWithIndex?.find(o => { dirOptRe.lastIndex = 0; return dirOptRe.test(o.text); })
+    ?? (nameRe.test(loc.name) ? loc.optionsWithIndex?.find(o => /^climb$/i.test(o.text)) : undefined);
+
+  const candidates = locs
+    .map(loc => ({ loc, opt: pickOption(loc) }))
+    .filter((entry): entry is { loc: NearbyLoc; opt: { text: string; opIndex: number } } => {
+      if (!entry.opt) return false;
+      if (opts.name !== undefined) {
+        nameRe.lastIndex = 0;
+        return nameRe.test(entry.loc.name);
+      }
+      return true;
+    })
+    .sort((a, b) => a.loc.distance - b.loc.distance);
+
+  const chosen = candidates[0];
+  if (!chosen) {
+    return { ok: false, fromPlane, toPlane: fromPlane, message: `No ${direction} stairs or ladder within ${maxDist} tiles` };
+  }
+
+  if (typeof bot.interactLoc === 'function') {
+    const res = await bot.interactLoc(chosen.loc, chosen.opt.text);
+    if (!res.success && !(sdk.getDialog?.()?.isOpen || sdk.getState()?.dialog?.isOpen)) {
+      return { ok: false, fromPlane, toPlane: sdk.getState()?.player?.level ?? fromPlane, loc: chosen.loc, message: res.message ?? 'Climb failed' };
+    }
+  } else if (typeof sdk.sendInteractLoc === 'function') {
+    const res = await sdk.sendInteractLoc(chosen.loc.x, chosen.loc.z, chosen.loc.id, chosen.opt.opIndex);
+    if (!res.success) {
+      return { ok: false, fromPlane, toPlane: fromPlane, loc: chosen.loc, message: res.message };
+    }
+  } else {
+    return { ok: false, fromPlane, toPlane: fromPlane, loc: chosen.loc, message: 'No interactLoc or sendInteractLoc available' };
+  }
+
+  const transitioned = (s: HelperWorldState | null): boolean => {
+    const cur = s?.player;
+    if (!cur) return false;
+    return (cur.level ?? 0) !== fromPlane || Math.abs(cur.worldZ - fromZ) > 100;
+  };
+
+  // Handle "Climb up or down?" dialog if a middle-floor staircase opens one.
+  await waitUntil(sdk, s => transitioned(s) || Boolean(s?.dialog?.isOpen), { maxTicks: 8 });
+  if (!transitioned(sdk.getState()) && (sdk.getDialog?.()?.isOpen || sdk.getState()?.dialog?.isOpen)) {
+    await chooseDialog(bot, sdk, direction === 'up' ? /up/i : /down/i, { maxAdvance: 4 });
+  }
+
+  const res = await waitUntil(sdk, transitioned, { maxTicks: 10 });
+  const toPlane = sdk.getState()?.player?.level ?? fromPlane;
+  return {
+    ok: res.ok,
+    fromPlane,
+    toPlane,
+    loc: chosen.loc,
+    message: res.ok ? `Climbed ${direction} (${fromPlane} -> ${toPlane})` : `Did not change floor after interacting with ${chosen.loc.name}`,
+  };
+}
+
+// Gangplank loc IDs from vendor/rs-sdk: `_off` exits ship decks, `_on` boards ships.
+const DISEMBARK_PLANK_IDS = new Set([2082, 2084, 2086, 2088, 2413, 2415]);
+const BOARD_PLANK_IDS = new Set([2081, 2083, 2085, 2087, 2412, 2414]);
+
+interface SailRouteSpec {
+  npc: RegExp;
+  choices: RegExp[];
+  boardPlankOnly?: boolean;
+}
+
+const SAIL_ROUTES: Record<string, SailRouteSpec> = {
+  karamja: { npc: /captain tobias|seaman (?:lorris|thresnor)/i, choices: [/yes/i, /karamja/i] },
+  'musa point': { npc: /captain tobias|seaman (?:lorris|thresnor)/i, choices: [/yes/i, /karamja/i] },
+  entrana: { npc: /monk of entrana/i, choices: [/yes|okay|search/i, /entrana/i] },
+  'port sarim': { npc: /customs officer|monk of entrana/i, choices: [/yes|pay|search|journey/i, /port sarim/i] },
+  mainland: { npc: /customs officer|monk of entrana/i, choices: [/yes|pay|search|journey/i, /port sarim/i] },
+  brimhaven: { npc: /captain barnaby|trader crewmember/i, choices: [/brimhaven/i, /yes|okay/i] },
+  ardougne: { npc: /captain barnaby|trader crewmember/i, choices: [/ardougne/i, /yes|okay/i] },
+  catherby: { npc: /trader crewmember/i, choices: [/catherby/i, /yes|okay/i] },
+  khazard: { npc: /trader crewmember/i, choices: [/khazard/i, /yes|okay/i] },
+  crandor: { npc: /ned/i, choices: [/yes|sail/i] },
+};
+
+/** Disembarks a ship deck across its exit gangplank using pure SDK loc interactions. */
+export async function disembark(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getNearbyLocs' | 'getDialog' | 'findNearbyLoc' | 'sendInteractLoc' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
+  opts: { attempts?: number; deadline?: number; signal?: AbortSignal } = {},
+): Promise<{ ok: boolean; message: string }> {
+  const attempts = opts.attempts ?? 4;
+  for (let i = 0; i < attempts; i++) {
+    if (opts.signal?.aborted) return { ok: false, message: 'Aborted while disembarking' };
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, message: 'Deadline reached while disembarking' };
+    if ((sdk.getState()?.player?.level ?? 0) === 0) {
+      return { ok: true, message: 'On ground level' };
+    }
+    await advanceDialog(bot, sdk, { maxPages: 6, deadline: opts.deadline, signal: opts.signal });
+    if ((sdk.getState()?.player?.level ?? 0) === 0) {
+      return { ok: true, message: 'Disembarked onto dock' };
+    }
+
+    const locs = sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [];
+    const hasCross = (l: NearbyLoc) => /^gangplank$/i.test(l.name) && l.optionsWithIndex?.some(o => /^cross$/i.test(o.text));
+    const exitPlanks = locs
+      .filter(l => hasCross(l) && DISEMBARK_PLANK_IDS.has(l.id))
+      .sort((a, b) => a.distance - b.distance);
+    const nonBoard = locs
+      .filter(l => hasCross(l) && !BOARD_PLANK_IDS.has(l.id))
+      .sort((a, b) => a.distance - b.distance);
+    const queried = sdk.findNearbyLoc?.(/^gangplank$/i, { withOption: /^cross$/i, reachable: true }) ?? null;
+    const plank = exitPlanks[0] ?? (queried && !BOARD_PLANK_IDS.has(queried.id) ? queried : null) ?? nonBoard[0] ?? queried;
+
+    if (!plank) {
+      await waitTicks(sdk, 2, opts);
+      continue;
+    }
+
+    if (plank.distance > 1 && typeof bot.walkTo === 'function') {
+      await bot.walkTo(plank.x, plank.z, 1);
+      if ((sdk.getState()?.player?.level ?? 0) === 0) return { ok: true, message: 'Disembarked onto dock' };
+    }
+
+    const crossOpt = plank.optionsWithIndex.find(o => /^cross$/i.test(o.text));
+    const opIndex = crossOpt?.opIndex ?? 1;
+    if (typeof sdk.sendInteractLoc === 'function') {
+      await sdk.sendInteractLoc(plank.x, plank.z, plank.id, opIndex);
+    } else if (typeof bot.interactLoc === 'function') {
+      await bot.interactLoc(plank, 'Cross');
+    } else {
+      return { ok: false, message: 'No sendInteractLoc or interactLoc available' };
+    }
+
+    const landed = await waitUntil(sdk, s => (s?.player?.level ?? 1) === 0, {
+      maxTicks: 10,
+      deadline: opts.deadline,
+      signal: opts.signal,
+    });
+    if (landed.ok) {
+      await advanceDialog(bot, sdk, { maxPages: 4, deadline: opts.deadline, signal: opts.signal });
+      return { ok: true, message: 'Disembarked onto dock' };
+    }
+  }
+  return { ok: false, message: 'Failed to disembark ship' };
+}
+
+/** Boards or charters a ship to `destination` (e.g. `'karamja'`, `'entrana'`, `'port sarim'`), then disembarks. */
+export async function sail(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getNearbyNpcs' | 'getNearbyLocs' | 'getDialog' | 'findNearbyNpc' | 'findNearbyLoc' | 'sendTalkToNpc' | 'sendInteractLoc' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
+  destination: string | { npc: string | RegExp; choices?: (string | RegExp)[]; boardPlank?: boolean },
+  opts: { deadline?: number; signal?: AbortSignal } = {},
+): Promise<{ ok: boolean; destination: string; message: string }> {
+  const destLabel = typeof destination === 'string' ? destination.trim() : 'custom';
+  const start = sdk.getState()?.player;
+  if (!start) return { ok: false, destination: destLabel, message: 'No player state' };
+
+  // Already on a deck -> just disembark.
+  if ((start.level ?? 0) === 1) {
+    const off = await disembark(bot, sdk, opts);
+    return { ok: off.ok, destination: destLabel, message: off.message };
+  }
+
+  const route: SailRouteSpec | null = typeof destination === 'string'
+    ? (SAIL_ROUTES[normalizeDestKey(destination)] ?? null)
+    : {
+        npc: typeof destination.npc === 'string' ? new RegExp(destination.npc, 'i') : destination.npc,
+        choices: (destination.choices ?? [/yes/i]).map(c => (typeof c === 'string' ? new RegExp(c, 'i') : c)),
+        boardPlankOnly: destination.boardPlank,
+      };
+
+  // Check if a dockside boarding gangplank (`_on`) is right next to us when requested or no NPC is configured.
+  const locs = sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [];
+  const boardPlank = locs.find(
+    l => /^gangplank$/i.test(l.name) && BOARD_PLANK_IDS.has(l.id) && l.optionsWithIndex?.some(o => /^cross$/i.test(o.text)),
+  );
+
+  if (route?.boardPlankOnly && boardPlank && typeof sdk.sendInteractLoc === 'function') {
+    const op = boardPlank.optionsWithIndex.find(o => /^cross$/i.test(o.text))!.opIndex;
+    await sdk.sendInteractLoc(boardPlank.x, boardPlank.z, boardPlank.id, op);
+    const boarded = await waitUntil(sdk, s => (s?.player?.level ?? 0) === 1, { maxTicks: 10, ...opts });
+    if (boarded.ok) {
+      const off = await disembark(bot, sdk, opts);
+      return { ok: off.ok, destination: destLabel, message: off.message };
+    }
+  }
+
+  if (!route) {
+    return { ok: false, destination: destLabel, message: `Unknown sail destination: ${destLabel}` };
+  }
+
+  const npcs = sdk.getNearbyNpcs?.() ?? sdk.getState()?.nearbyNpcs ?? [];
+  const npc = sdk.findNearbyNpc?.(route.npc, { reachable: true })
+    ?? npcs.filter(n => { route.npc.lastIndex = 0; return route.npc.test(n.name); }).sort((a, b) => a.distance - b.distance)[0];
+  if (!npc) {
+    if (boardPlank && typeof sdk.sendInteractLoc === 'function') {
+      const op = boardPlank.optionsWithIndex.find(o => /^cross$/i.test(o.text))!.opIndex;
+      await sdk.sendInteractLoc(boardPlank.x, boardPlank.z, boardPlank.id, op);
+      const boarded = await waitUntil(sdk, s => (s?.player?.level ?? 0) === 1, { maxTicks: 10, ...opts });
+      if (boarded.ok) {
+        const off = await disembark(bot, sdk, opts);
+        return { ok: off.ok, destination: destLabel, message: off.message };
+      }
+    }
+    return { ok: false, destination: destLabel, message: `No sailor NPC found for ${destLabel}` };
+  }
+
+  const startX = start.worldX;
+  const startZ = start.worldZ;
+  if (typeof bot.talkTo === 'function') {
+    const t = await bot.talkTo(npc);
+    if (!t.success) return { ok: false, destination: destLabel, message: t.message ?? `Could not talk to ${npc.name}` };
+  } else if (typeof sdk.sendTalkToNpc === 'function') {
+    const t = await sdk.sendTalkToNpc(npc.index);
+    if (!t.success) return { ok: false, destination: destLabel, message: t.message };
+  }
+
+  for (let tick = 0; tick < 45; tick++) {
+    if (opts.signal?.aborted) return { ok: false, destination: destLabel, message: 'Aborted while sailing' };
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, destination: destLabel, message: 'Deadline reached while sailing' };
+    const cur = sdk.getState()?.player;
+    if (cur && ((cur.level ?? 0) === 1 || Math.hypot(cur.worldX - startX, cur.worldZ - startZ) > 30)) {
+      if ((cur.level ?? 0) === 1) {
+        const off = await disembark(bot, sdk, opts);
+        return { ok: off.ok, destination: destLabel, message: off.message };
+      }
+      return { ok: true, destination: destLabel, message: `Sailed to ${destLabel}` };
+    }
+    const d = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+    if (d?.isOpen && !d.isWaiting) {
+      if (d.options.length > 0) {
+        const match = d.options.find(o => route.choices.some(re => { re.lastIndex = 0; return re.test(o.text); }));
+        if (match) {
+          await chooseDialog(bot, sdk, match.index, opts);
+        } else {
+          await chooseDialog(bot, sdk, d.options[0]!.index, opts);
+        }
+        continue;
+      }
+      await advanceDialog(bot, sdk, { maxPages: 1, deadline: opts.deadline, signal: opts.signal });
+      continue;
+    }
+    await waitTicks(sdk, 1, opts);
+  }
+
+  return { ok: false, destination: destLabel, message: `Timed out sailing to ${destLabel}` };
+}
+
+// ============ Inventory, Equipment, Bank & Scan Helpers ============
+
+/** True when an item matching `nameOrRe` is present in EITHER inventory OR equipped gear. */
+export function hasTool(
+  sdk: Pick<HelperSdk, 'getState' | 'getInventory' | 'getEquipment' | 'findInventoryItem' | 'findEquipmentItem'>,
+  nameOrRe: string | RegExp,
+): boolean {
+  const re = typeof nameOrRe === 'string'
+    ? new RegExp(nameOrRe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+    : new RegExp(nameOrRe.source, nameOrRe.flags.replace(/[gy]/g, ''));
+  const inv = sdk.getInventory?.() ?? sdk.getState()?.inventory ?? [];
+  if (inv.some(it => re.test(it.name))) return true;
+  const eq = sdk.getEquipment?.() ?? sdk.getState()?.equipment ?? [];
+  if (eq.some(it => re.test(it.name))) return true;
+  if (typeof sdk.findInventoryItem === 'function' && sdk.findInventoryItem(re)) return true;
+  if (typeof sdk.findEquipmentItem === 'function' && sdk.findEquipmentItem(re)) return true;
+  return false;
+}
+
+/** Returns the closest surface-reachable bank to the player's current position, or null if no player state. */
+export function nearestBank(sdk: Pick<HelperSdk, 'getState'>): NearestBankResult | null {
+  const p = sdk.getState()?.player;
+  if (!p) return null;
+  return nearestBankCoord(p.worldX, p.worldZ, p.level ?? 0);
+}
+
+/** Walks to the nearest bank if needed and opens the bank interface. */
+export async function ensureBank(
+  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'dismissBlockingUI'>,
+  sdk: Pick<HelperSdk, 'getState' | 'isBankOpen'>,
+  opts: { walk?: boolean; deadline?: number; startLifeId?: number; protections?: { fleeing?: boolean; signal?: AbortSignal } } = {},
+): Promise<{ ok: boolean; bank: NearestBankResult | null; message: string }> {
+  const bank = nearestBank(sdk);
+  if (sdk.isBankOpen?.() || sdk.getState()?.bank?.isOpen) {
+    return { ok: true, bank, message: 'Bank is already open' };
+  }
+  const p = sdk.getState()?.player;
+  if (!p) return { ok: false, bank: null, message: 'No player state' };
+
+  if (opts.walk !== false && bank) {
+    const dist = Math.hypot(bank.x - p.worldX, bank.z - p.worldZ);
+    if (bank.plane !== (p.level ?? 0) || p.worldZ >= 6400) {
+      return { ok: false, bank, message: `Cannot walk to ${bank.name} bank (floor ${bank.plane}) from floor ${p.level ?? 0} (${p.worldX}, ${p.worldZ})` };
+    }
+    if (dist > 10) {
+      const wr = await safeWalkTo(bot, sdk, { x: bank.x, z: bank.z }, {
+        deadline: opts.deadline,
+        startLifeId: opts.startLifeId ?? p.lifeId,
+        protections: opts.protections,
+      });
+      if (wr !== 'ok') {
+        return { ok: false, bank, message: `Could not reach ${bank.name} bank: ${wr}` };
+      }
+    }
+  }
+
+  await bot.dismissBlockingUI?.();
+  if (typeof bot.openBank !== 'function') {
+    return { ok: false, bank, message: 'bot.openBank unavailable' };
+  }
+  const res = await bot.openBank();
+  return {
+    ok: res.success,
+    bank,
+    message: res.message ?? (res.success ? `Opened ${bank?.name ?? 'nearest'} bank` : 'Failed to open bank'),
+  };
+}
+
+export interface WithdrawItemSpec {
+  name: string | RegExp;
+  amount?: number;
+  asNote?: boolean;
+  optional?: boolean;
+}
+
+/** Withdraws a list of items from an open (or nearby) bank, reporting what was withdrawn vs missing. */
+export async function withdrawItems(
+  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'withdrawItem' | 'dismissBlockingUI'>,
+  sdk: Pick<HelperSdk, 'getState' | 'getBankItems' | 'findBankItem' | 'isBankOpen'>,
+  items: readonly WithdrawItemSpec[],
+  opts: { walk?: boolean; deadline?: number; startLifeId?: number } = {},
+): Promise<{ ok: boolean; withdrew: string[]; missing: string[]; message: string }> {
+  const opened = await ensureBank(bot, sdk, { walk: opts.walk ?? false, deadline: opts.deadline, startLifeId: opts.startLifeId });
+  if (!opened.ok) {
+    return { ok: false, withdrew: [], missing: items.map(i => String(i.name)), message: opened.message };
+  }
+  if (typeof bot.withdrawItem !== 'function') {
+    return { ok: false, withdrew: [], missing: items.map(i => String(i.name)), message: 'bot.withdrawItem unavailable' };
+  }
+
+  const withdrew: string[] = [];
+  const missing: string[] = [];
+  const bankItems = sdk.getBankItems?.() ?? sdk.getState()?.bank?.items ?? [];
+
+  for (const spec of items) {
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) break;
+    const re = typeof spec.name === 'string'
+      ? new RegExp(spec.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+      : new RegExp(spec.name.source, spec.name.flags.replace(/[gy]/g, ''));
+    const match = sdk.findBankItem?.(re) ?? bankItems.find(b => re.test(b.name)) ?? null;
+    if (!match) {
+      missing.push(String(spec.name));
+      if (!spec.optional) {
+        return { ok: false, withdrew, missing, message: `Missing bank item: ${String(spec.name)}` };
+      }
+      continue;
+    }
+    const r = await bot.withdrawItem(match, spec.amount ?? 1, { asNote: spec.asNote });
+    if (!r.success) {
+      missing.push(match.name);
+      if (!spec.optional) {
+        return { ok: false, withdrew, missing, message: r.message ?? `Failed to withdraw ${match.name}` };
+      }
+      continue;
+    }
+    withdrew.push(match.name);
+  }
+
+  return {
+    ok: true,
+    withdrew,
+    missing,
+    message: `Withdrew ${withdrew.length} item(s)${missing.length ? `; skipped missing: ${missing.join(', ')}` : ''}`,
+  };
+}
+
+/** Returns a concise summary of nearby NPCs, locs, and ground items within `radius` tiles. */
+export async function scanSummary(
+  sdk: Pick<HelperSdk, 'getState' | 'getNearbyNpcs' | 'getNearbyLocs' | 'getGroundItems' | 'scanNearbyLocs' | 'scanGroundItems'>,
+  radius = 12,
+): Promise<{
+  place: string;
+  npcs: Array<{ name: string; index: number; distance: number; combatLevel: number; options: string[] }>;
+  locs: Array<{ name: string; id: number; x: number; z: number; distance: number; options: string[] }>;
+  groundItems: Array<{ name: string; id: number; count: number; x: number; z: number; distance: number }>;
+}> {
+  const p = sdk.getState()?.player;
+  const place = p ? formatPlace(p.worldX, p.worldZ, p.level ?? 0) : 'Unknown';
+  const rawLocs = typeof sdk.scanNearbyLocs === 'function'
+    ? await sdk.scanNearbyLocs(radius)
+    : (sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? []);
+  const rawGround = typeof sdk.scanGroundItems === 'function'
+    ? await sdk.scanGroundItems(radius)
+    : (sdk.getGroundItems?.() ?? sdk.getState()?.groundItems ?? []);
+  const rawNpcs = sdk.getNearbyNpcs?.() ?? sdk.getState()?.nearbyNpcs ?? [];
+
+  return {
+    place,
+    npcs: rawNpcs
+      .filter(n => n.distance <= radius)
+      .sort((a, b) => a.distance - b.distance)
+      .map(n => ({
+        name: n.name,
+        index: n.index,
+        distance: n.distance,
+        combatLevel: n.combatLevel,
+        options: n.options?.length ? n.options : (n.optionsWithIndex?.map(o => o.text) ?? []),
+      })),
+    locs: rawLocs
+      .filter(l => l.distance <= radius)
+      .sort((a, b) => a.distance - b.distance)
+      .map(l => ({
+        name: l.name,
+        id: l.id,
+        x: l.x,
+        z: l.z,
+        distance: l.distance,
+        options: l.options?.length ? l.options : (l.optionsWithIndex?.map(o => o.text) ?? []),
+      })),
+    groundItems: rawGround
+      .filter(g => g.distance <= radius)
+      .sort((a, b) => a.distance - b.distance)
+      .map(g => ({
+        name: g.name,
+        id: g.id,
+        count: g.count,
+        x: g.x,
+        z: g.z,
+        distance: g.distance,
+      })),
+  };
+}
+
+// ============ Safe Waypoints & Walking ============
 
 function distToSegment(p: HelperPoint, a: HelperPoint, b: HelperPoint): number {
   const dx = b.x - a.x;
@@ -187,59 +1166,86 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   return [to];
 }
 
-/** Walks a sequence of waypoints, checking deadline, death, and optional combat interruption. */
+const isFleeing = (protections?: { fleeing?: boolean; signal?: AbortSignal }): boolean =>
+  Boolean(protections?.fleeing || protections?.signal?.aborted);
+
+async function raceWalkWithSignal(
+  walkPromise: Promise<{ success: boolean; message?: string }>,
+  signal?: AbortSignal,
+): Promise<{ kind: 'fleeing' } | { kind: 'walk'; res: { success: boolean; message?: string } }> {
+  if (!signal) return { kind: 'walk', res: await walkPromise };
+  if (signal.aborted) return { kind: 'fleeing' };
+  let onAbort!: () => void;
+  const abortPromise = new Promise<{ kind: 'fleeing' }>(resolve => {
+    onAbort = () => resolve({ kind: 'fleeing' });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([
+      walkPromise.then(res => ({ kind: 'walk' as const, res })),
+      abortPromise,
+    ]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Walks a sequence of waypoints, checking deadline, death, Wilderness guard (`allowWilderness` default false),
+ * protections fleeing signal, and optional combat interruption.
+ */
 export async function walkRoute(
   bot: Pick<HelperBot, 'walkTo'>,
   sdk: Pick<HelperSdk, 'getState'>,
   points: readonly HelperPoint[],
-  opts: {
-    deadline?: number;
-    startLifeId?: number;
-    stopOnCombat?: boolean;
-    tolerance?: number;
-    timeout?: number;
-    log?: (line: string) => void;
-  } = {},
+  opts: WalkOptions = {},
 ): Promise<WalkRouteResult> {
   const log = opts.log ?? console.log;
+  const allowWilderness = opts.allowWilderness === true;
   for (const pt of points) {
     if (opts.deadline !== undefined && Date.now() >= opts.deadline) return 'deadline';
     if (!isAlive(sdk, opts.startLifeId)) return 'dead';
-    const w = opts.tolerance !== undefined || opts.timeout !== undefined
-      ? await bot.walkTo(pt.x, pt.z, opts.tolerance, opts.timeout !== undefined ? { timeout: opts.timeout } : undefined)
-      : await bot.walkTo(pt.x, pt.z);
+    if (isFleeing(opts.protections)) return 'fleeing';
+    if (!allowWilderness && wildernessLevel(pt.x, pt.z) > 0) {
+      log(`refused walking into Wilderness (${pt.x}, ${pt.z}): pass allowWilderness: true to override`);
+      return 'wilderness';
+    }
+    const walkPromise = opts.tolerance !== undefined || opts.timeout !== undefined
+      ? bot.walkTo(pt.x, pt.z, opts.tolerance, opts.timeout !== undefined ? { timeout: opts.timeout } : undefined)
+      : bot.walkTo(pt.x, pt.z);
+    const outcome = await raceWalkWithSignal(walkPromise, opts.protections?.signal);
+    if (outcome.kind === 'fleeing' || isFleeing(opts.protections)) return 'fleeing';
     if (opts.stopOnCombat && sdk.getState()?.player?.combat?.inCombat) return 'combat';
     if (!isAlive(sdk, opts.startLifeId)) return 'dead';
-    if (!w.success) {
-      log(`walk (${pt.x}, ${pt.z}): ${w.message ?? 'failed'}`);
+    if (!outcome.res.success) {
+      log(`walk (${pt.x}, ${pt.z}): ${outcome.res.message ?? 'failed'}`);
       return 'failed';
     }
   }
   return 'ok';
 }
 
-/** Walks from the player's current position to a named destination or coordinate via safe waypoints. */
+/** Walks from the player's current position to a named destination (including `'nearest bank'`) or coordinate via safe waypoints. */
 export async function safeWalkTo(
   bot: Pick<HelperBot, 'walkTo'>,
   sdk: Pick<HelperSdk, 'getState'>,
   dest: string | HelperPoint,
-  opts: {
-    deadline?: number;
-    startLifeId?: number;
-    stopOnCombat?: boolean;
-    tolerance?: number;
-    timeout?: number;
-    log?: (line: string) => void;
-  } = {},
+  opts: WalkOptions = {},
 ): Promise<WalkRouteResult> {
-  const target = typeof dest === 'string' ? SAFE_DESTINATIONS[dest.trim().toLowerCase()] : dest;
+  const log = opts.log ?? console.log;
+  const target = typeof dest === 'string' ? resolveDestination(dest, sdk) : dest;
   if (!target) {
-    (opts.log ?? console.log)(`unknown destination: ${String(dest)}`);
+    log(`unknown destination: ${String(dest)}`);
     return 'failed';
   }
   const p = sdk.getState()?.player;
   if (!p || p.isDead || (opts.startLifeId !== undefined && p.lifeId !== opts.startLifeId)) {
     return 'dead';
+  }
+  if (isFleeing(opts.protections)) return 'fleeing';
+  if (opts.allowWilderness !== true && wildernessLevel(target.x, target.z) > 0) {
+    log(`refused walking into Wilderness (${target.x}, ${target.z}): pass allowWilderness: true to override`);
+    return 'wilderness';
   }
   const points = safeWaypoints({ x: p.worldX, z: p.worldZ }, target);
   return walkRoute(bot, sdk, points, opts);

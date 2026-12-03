@@ -471,4 +471,118 @@ describe('protections', () => {
     expect(attempts.length).toBe(5);
     expect(p.status().flees).toBe(0);
   });
+
+  test('configure() adjusts eatAt, fleeAt, and reserve, and FOOD_HEAL covers expanded rev-289 foods', async () => {
+    expect(bestFood([item(0, 'Trout'), item(1, 'Cooked karambwan'), item(2, 'Manta ray')])?.name).toBe('Manta ray');
+    expect(bestFood([item(0, 'Trout'), item(1, 'Lobster')], undefined, ['Lobster'])?.name).toBe('Trout');
+
+    const st = player(15, 20);
+    const inv = [item(0, 'Shark'), item(1, 'Tuna')];
+    const eaten: string[] = [];
+    let t = 0;
+    const sdk = {
+      getState: () => ({ tick: 1, player: st }),
+      getInventory: () => inv,
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async () => ({ success: true }),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 10, message: '' }; },
+    }, sdk, { log: () => {}, now: () => t, setTimer: () => 1, clearTimer: () => {} });
+
+    // At 15/20 (75%) default eatAt (40%) does nothing.
+    await p.tick();
+    expect(eaten).toEqual([]);
+
+    // Configure eatAt=0.80 and reserve Shark -> eats Tuna instead of Shark.
+    p.configure({ eatAt: 0.8, reserve: /shark/i });
+    await p.tick();
+    expect(eaten).toEqual(['Tuna']);
+    expect(p.status().eats).toBe(1);
+  });
+
+  test('dynamic HP floor (2 * recentMaxHit), 1800ms eat cooldown, and critical-HP eat with UI open', async () => {
+    const st = player(15, 50);
+    const inv = [item(0, 'Lobster')];
+    const eaten: string[] = [];
+    let bankOpen = true;
+    let t = 0;
+    const events: Array<{ tick: number; type: 'damage_taken'; damage: number; sourceType: 'npc'; sourceIndex: number; targetType: 'player'; targetIndex: number }> = [];
+    const sdk = {
+      getState: () => ({
+        tick: 10,
+        player: st,
+        combatEvents: events,
+        bank: { isOpen: bankOpen },
+      }),
+      getInventory: () => inv,
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async () => ({ success: true }),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 12, message: '' }; },
+    }, sdk, { log: () => {}, now: () => t, setTimer: () => 1, clearTimer: () => {} });
+
+    // Above 40% (15/50 = 30% -> wait, use 25/50 = 50% with max hit 14 => floor 28!).
+    st.hp = 25;
+    st.combat = { inCombat: true, targetIndex: -1, targetType: 'none' as 'npc' | 'none', lastDamageTick: 9 } as typeof st.combat;
+    events.push({ tick: 9, type: 'damage_taken', damage: 14, sourceType: 'npc', sourceIndex: 1, targetType: 'player', targetIndex: 0 });
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+
+    // Within 1800ms cooldown -> does not spam eat on next tick.
+    t += 600;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+
+    // Past 1800ms cooldown + critical HP (<= 25% = 12/50) even out of combat with bank open -> eats!
+    t += 1_300;
+    st.hp = 12;
+    st.combat = { inCombat: false, targetIndex: -1, targetType: 'none' as 'npc' | 'none', lastDamageTick: -1 } as typeof st.combat;
+    events.length = 0;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster', 'Lobster']);
+    void bankOpen;
+  });
+
+  test('wilderness flee strictly prefers lower wildernessLevel and trail backtrack tiles', async () => {
+    const npc = { kind: 'npc', index: 5, name: 'Skeleton', x: 3088, z: 3545, distance: 1, inCombat: true };
+    const st = player(10, 10);
+    // Walk north into deeper Wilderness along a trail: (3088, 3530) -> (3088, 3540) -> (3088, 3546)
+    st.worldX = 3088;
+    st.worldZ = 3530;
+    const walks: [number, number][] = [];
+    const sdk = {
+      getState: () => ({ tick: 20, player: { ...st } }),
+      getInventory: () => [item(0, 'Shrimps')],
+      getNearbyNpc: (i: number) => (i === 5 ? npc : null),
+      getNearbyNpcs: () => [npc],
+      sendWalk: async (x: number, z: number) => { walks.push([x, z]); return { success: true }; },
+    } as unknown as ProtectionSdk;
+    let invEmpty = false;
+    const sdkDynamic = {
+      ...sdk,
+      getInventory: () => (invEmpty ? [] : [item(0, 'Shrimps')]),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdkDynamic, {
+      log: () => {}, setTimer: () => 1, clearTimer: () => {},
+    });
+
+    // Record trail while HP is full.
+    await p.tick();
+    st.worldZ = 3540;
+    await p.tick();
+    st.worldZ = 3546;
+    await p.tick();
+
+    // Now drop HP to 2/10 with no food while attacker is south (z=3545) — primary vector points north (deeper wildy),
+    // but Wilderness-safe + trail backtrack must flee SOUTH to lower wildernessLevel!
+    invEmpty = true;
+    st.hp = 2;
+    await p.tick();
+    expect(walks.length).toBe(1);
+    expect(walks[0]![1]).toBeLessThan(st.worldZ);
+  });
 });
