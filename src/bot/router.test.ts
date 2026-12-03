@@ -446,11 +446,11 @@ describe('createGuildRouter', () => {
     fx.db.close();
   });
 
-  test('a member gets one welcome on their first message, and a member with earlier requests gets none', async () => {
+  test('a member gets one welcome on their first message to the bot, and chat between people gets none', async () => {
     const fx = makeRouterFixture({
       welcome: true,
-      anthropicCreate: async () => ({
-        content: [{ type: 'text', text: '{"to_bot":false}' }],
+      anthropicCreate: async (params: unknown) => ({
+        content: [{ type: 'text', text: JSON.stringify(params).includes('hey bot') ? '{"to_bot":true,"kind":"question","card":null}' : '{"to_bot":false}' }],
         usage: { input_tokens: 1, output_tokens: 1 },
         stop_reason: 'end_turn',
         model: 'claude-haiku-5-5',
@@ -465,23 +465,26 @@ describe('createGuildRouter', () => {
       react: async () => {},
       reply: async (p: { content: string }) => { replies.push({ uid, content: p.content }); },
     }) as unknown as Message;
+    const welcomes = () => replies.filter(r => r.content.includes('👋 Welcome!'));
 
-    await fx.router.onMessage(mkMsg('m1', 'new1'), 'hello everyone', false, async () => [], 'bot');
-    await fx.router.onMessage(mkMsg('m2', 'new1'), 'hello again', false, async () => [], 'bot');
-    expect(replies).toHaveLength(1);
-    expect(replies[0]!.content).toContain('👋 Welcome!');
-    expect(replies[0]!.content).toContain('/help');
+    // Chat that is not for the bot gets no welcome.
+    await fx.router.onMessage(mkMsg('m0', 'new1'), 'hello everyone', false, async () => [], 'bot');
+    expect(welcomes()).toHaveLength(0);
+    await fx.router.onMessage(mkMsg('m1', 'new1'), 'hey bot what are you doing', false, async () => [], 'bot');
+    await fx.router.onMessage(mkMsg('m2', 'new1'), 'hey bot again', false, async () => [], 'bot');
+    expect(welcomes()).toHaveLength(1);
+    expect(welcomes()[0]!.content).toContain('/help');
 
     // A member who already gave instructions before welcomes existed is marked, not greeted.
     fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Old', 'chop logs', 'instruction', { userId: 'old1' });
-    await fx.router.onMessage(mkMsg('m3', 'old1'), 'hi', false, async () => [], 'bot');
-    expect(replies).toHaveLength(1);
+    await fx.router.onMessage(mkMsg('m3', 'old1'), 'hey bot hi', false, async () => [], 'bot');
+    expect(welcomes()).toHaveLength(1);
     expect(fx.db.getSeen(fx.ctx.guildCfg.name, 'welcomed:old1')).not.toBeNull();
 
     // The welcome survives a restart of the router: it is kept in the database.
     const again = createGuildRouter(fx.ctx);
-    await again.onMessage(mkMsg('m4', 'new1'), 'back again', false, async () => [], 'bot');
-    expect(replies).toHaveLength(1);
+    await again.onMessage(mkMsg('m4', 'new1'), 'hey bot back again', false, async () => [], 'bot');
+    expect(welcomes()).toHaveLength(1);
     fx.db.close();
   });
 });

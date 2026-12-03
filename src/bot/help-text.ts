@@ -90,7 +90,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
     },
     {
       name: '⏳ Long tasks',
-      value: `Big goals run in ${h.jobMinutes}-minute chunks. I keep going on my own between chunks and show progress on the status card. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
+      value: `Big goals run in ${h.jobMinutes}-minute chunks. I keep going on my own between chunks and show progress on the status card. Use \`/goal\` to see the progress bar. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
     },
     {
       name: '🚫 What I will not do',

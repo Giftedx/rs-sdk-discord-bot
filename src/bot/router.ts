@@ -556,8 +556,12 @@ export function createGuildRouter(ctx: GuildContext) {
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
    */
   function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
-    // A stop also ends the autopilot, so it does not start the next run after this one.
-    const autopilotOff = ctx.stopAutopilot('stopped by a user');
+    // A stop of an autopilot run, or a stop while nothing else runs, also ends the autopilot. A stop of a
+    // player's request that came between autopilot runs ends only that request.
+    const runningRow = ctx.current?.row ?? null;
+    const autopilotOff = runningRow === null || runningRow.wake === 'autopilot' || runningRow.id !== target
+      ? ctx.stopAutopilot('stopped by a user')
+      : false;
     const apText = autopilotOff ? ' The autopilot is off.' : '';
     if (target === null) {
       return autopilotOff
@@ -810,8 +814,6 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    if (takeWelcome(message.author.id)) await reply(welcomeText(cfg.readAll));
-
     if (budget.overCap()) {
       if (direct && isPlainStop(text)) {
         await reply(stopCurrentWork(stopTarget).replyText);
@@ -853,6 +855,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) return;
+    // Only a message for the bot gets the one-time welcome: chat between people stays quiet.
+    if (takeWelcome(message.author.id)) await reply(welcomeText(cfg.readAll));
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
@@ -1186,8 +1190,9 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       cur.abort.abort('user');
-      ctx.stopAutopilot('stopped by a user');
-      await interaction.reply({ content: 'Stopping what I was doing.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      // The Stop button of an autopilot run ends the autopilot; on a player's request it ends only that request.
+      const apOff = cur.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
+      await interaction.reply({ content: `Stopping what I was doing.${apOff ? ' The autopilot is off.' : ''}`, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
 

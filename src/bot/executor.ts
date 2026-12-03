@@ -547,9 +547,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (ok) ctx.store.markScriptRun(ap0.script, outcome);
     else if (outcome === 'fail') ctx.store.markScriptRun(ap0.script, 'fail', summarizeJobFailure(r));
     const userStopped = cur.abort.signal.aborted && cur.abort.signal.reason === 'user';
-    const failed = outcome === 'fail' && !userStopped;
+    // A run with no XP, no item change and no goal change did nothing (for example a script that returns
+    // at once with "no harpoon"). It counts as a failed run, so such a script cannot loop for hours.
+    const goalBefore = before?.progress?.current;
+    const goalAfter = ctx.goalProgress()?.progress?.current;
+    const noProgress = r.progress !== undefined && r.progress.xpGained === 0 && !r.progress.itemsChanged
+      && (goalBefore === undefined || goalAfter === undefined || goalBefore === goalAfter);
+    const failed = !userStopped && (outcome === 'fail' || noProgress);
     const mins = Math.max(1, Math.round(r.durationMs / 60_000));
-    const how = userStopped ? 'stopped by a user' : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${mins} min` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const how = userStopped ? 'stopped by a user' : noProgress ? `made no progress in ${mins} min` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${mins} min` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;

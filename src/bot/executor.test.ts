@@ -513,6 +513,23 @@ describe('autopilot runs', () => {
     }
   });
 
+  test('ok runs that change nothing count as failures, so a do-nothing script cannot loop', async () => {
+    const t = autopilotContext(async () => ({ ...okJob, output: 'no harpoon', durationMs: 1_000 }));
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const first = await runOneAutopilot(t, executor);
+      expect(t.spec()!.autopilot).toMatchObject({ runs: 1, failures: 1 });
+      expect(t.db.getInstruction(first)!.summary).toContain('made no progress');
+      await runOneAutopilot(t, executor);
+      expect(t.spec()!.autopilot).toBeNull();
+      const queued = t.db.raw.query("SELECT text FROM instructions WHERE wake = 'trigger'").all() as { text: string }[];
+      expect(queued.length).toBe(1);
+      expect(queued[0]!.text).toContain('no harpoon');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
   test('a user stop during a run ends the autopilot and does not count as a failure', async () => {
     const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'stopped', timedOut: false, aborted: true, durationMs: 5 }), { once: true });
