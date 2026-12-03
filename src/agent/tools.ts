@@ -11,6 +11,7 @@ import { readSeedSource } from './seed';
 import { filterListedScripts, type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
 import type { AgentDeps, AgentJobResult, ToolResult } from './types';
 import { createWorldData, type LookupKind, type WorldData } from './world-data';
+import { lookupWorldFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
 
 /** Explicit allowlist of tools available during a `review` wake. */
 export const REVIEW_TOOLS = new Set([
@@ -133,10 +134,10 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     { name: 'lookup_api', description: 'Look up rs-sdk method details, runtime rails (helpers, protections, Spells, PRAYER_NAMES, FindOptions), and Result/State TypeScript types from the full SDK API reference.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     {
       name: 'lookup_game_data',
-      description: 'Look up exact rev-289 server facts (items, NPCs, world objects, shops, spells) derived directly from server configs.',
+      description: 'Look up exact rev-289 server facts (items, NPCs, world objects, shops, spells) derived directly from server configs. World kinds, each answer citing its source: site = the 5 nearest places by path from the player with stand tiles (query "bank", "fishing shark", "willow trees", "iron rocks", "furnace", or an NPC such as "imp"); quest = rewards and proven steps ("Imp Catcher"); skill = level and XP per action ("shark", "burnt meat"); travel = boats, carts, tolls and gates ("Karamja", "Al Kharid").',
       input_schema: obj({
         query: { type: 'string' },
-        kind: { type: 'string', enum: ['all', 'item', 'npc', 'loc', 'shop', 'spell'], description: 'Optional filter: all, item, npc, loc, shop, or spell.' },
+        kind: { type: 'string', enum: ['all', 'item', 'npc', 'loc', 'shop', 'spell', 'site', 'quest', 'skill', 'travel'], description: 'Optional filter: all, item, npc, loc, shop, spell, site, quest, skill, or travel.' },
       }, ['query']),
     },
     {
@@ -601,8 +602,13 @@ export async function executeToolCall(
       break;
     case 'lookup_game_data': {
       const q = str(input.query).replace(/\s+/g, ' ').trim();
-      const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';
       if (q) deps.onProgress(`Looking up game data for "${q.slice(0, 60)}".`);
+      if (WORLD_FACT_KINDS.includes(input.kind as WorldFactKind)) {
+        const pos = deps.playerPos?.();
+        content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z } : undefined);
+        break;
+      }
+      const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';
       content = wd.lookupGameData(str(input.query), kind);
       break;
     }

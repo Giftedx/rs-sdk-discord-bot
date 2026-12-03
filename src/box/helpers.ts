@@ -1,5 +1,5 @@
 // Read-only and reliability helper functions exposed inside sandboxed jobs as `helpers`.
-// Imports only ../shared/regions and type-only rs-sdk types so the box user can load this standalone.
+// Imports only ../shared modules and type-only rs-sdk types so the box user can load this standalone.
 import {
   BANKS,
   formatPlace,
@@ -10,6 +10,18 @@ import {
   type BankLocation,
   type NearestBankResult,
 } from '../shared/regions';
+import {
+  areaAt,
+  matchNpcs,
+  matchSites,
+  parseSiteQuery,
+  placeLabel,
+  requirementsMet,
+  resolvePlaceName,
+  worldKnowledge,
+  type FishMethod,
+  type WorldKnowledge,
+} from '../shared/world-knowledge';
 import type {
   ActionResult,
   BankItem,
@@ -98,6 +110,8 @@ export interface WalkOptions {
   log?: (line: string) => void;
   protections?: { fleeing?: boolean; signal?: AbortSignal };
   allowWilderness?: boolean;
+  /** Pay and pass scripted gates (the Al Kharid toll gate) on the way. Default true. */
+  crossings?: boolean;
 }
 
 export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
@@ -152,17 +166,370 @@ const NORMALIZED_DESTINATIONS = new Map<string, HelperPoint>(
   Object.entries(SAFE_DESTINATIONS).map(([k, v]) => [normalizeDestKey(k), v]),
 );
 
-/** Resolves a named destination (case/apostrophe/whitespace-normalized) or `'nearest bank'`. */
-export function resolveDestination(name: string, sdk?: Pick<HelperSdk, 'getState'>): HelperPoint | null {
+let worldOverride: WorldKnowledge | null = null;
+/** Replaces the knowledge/world reader (tests only). Pass null to restore the committed data. */
+export function setWorldKnowledgeForTests(wk: WorldKnowledge | null): void {
+  worldOverride = wk;
+}
+const world = (): WorldKnowledge => worldOverride ?? worldKnowledge();
+
+export interface ResolvedDestination extends HelperPoint {
+  plane: number;
+  label: string;
+  /** Where the tile came from: `safe:<key>`, a bank or site id, `area:<id>`, or `nearest:<kind>`. */
+  from: string;
+}
+
+/**
+ * Resolves a place name to a tile with its source. Order: `'nearest bank'` / `'nearest <kind>'` (by path from the
+ * player), SAFE_DESTINATIONS, a bank name (`'catherby bank'`), a named area (`'Fishing Guild'`), then an area plus a
+ * site kind (`'al kharid furnace'`). Returns null for an unknown name; never substitutes another place.
+ */
+export function resolvePlace(name: string, sdk?: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>): ResolvedDestination | null {
   const key = normalizeDestKey(name);
   if (!key) return null;
-  if (key === 'nearest bank') {
-    const p = sdk?.getState()?.player;
-    if (!p) return null;
-    const bank = nearestBankCoord(p.worldX, p.worldZ, p.level ?? 0);
-    return { x: bank.x, z: bank.z };
+  if (/^(nearest|closest) bank$|^bank$/.test(key)) {
+    if (!sdk) return null;
+    const bank = nearestBank(sdk);
+    return bank ? { x: bank.x, z: bank.z, plane: bank.plane, label: `${bank.name} bank`, from: 'nearest:bank' } : null;
   }
-  return SAFE_DESTINATIONS[name.trim().toLowerCase()] ?? NORMALIZED_DESTINATIONS.get(key) ?? null;
+  const nearest = /^(?:nearest|closest) (.+)$/.exec(key);
+  if (nearest) {
+    if (!sdk) return null;
+    const site = nearestSite(sdk, nearest[1]!);
+    return site ? { x: site.x, z: site.z, plane: site.p, label: site.name, from: `nearest:${site.kind}` } : null;
+  }
+  const safeKey = SAFE_DESTINATIONS[name.trim().toLowerCase()] ? name.trim().toLowerCase() : key;
+  const safe = SAFE_DESTINATIONS[name.trim().toLowerCase()] ?? NORMALIZED_DESTINATIONS.get(key);
+  if (safe) return { x: safe.x, z: safe.z, plane: 0, label: safeKey, from: `safe:${safeKey}` };
+  const place = resolvePlaceName(world(), name);
+  return place ? { x: place.x, z: place.z, plane: place.p, label: place.label, from: place.from } : null;
+}
+
+/** Resolves a named destination to `{ x, z }` (see resolvePlace), or null for an unknown name. */
+export function resolveDestination(name: string, sdk?: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>): HelperPoint | null {
+  const r = resolvePlace(name, sdk);
+  return r ? { x: r.x, z: r.z } : null;
+}
+
+// ============ World Sites, Banks & Crossings ============
+
+const ISLANDS = new Set(['karamja', 'entrana', 'crandor', 'ape-atoll', 'crash-island', 'miscellania', 'tutorial-island']);
+
+/** The island id ('karamja', 'entrana', ...) of a surface tile, or 'mainland'. */
+export function islandOf(x: number, z: number): string {
+  const areas = world().areas();
+  let a = areaAt(areas, x, z);
+  for (let i = 0; a?.parent && i < 6; i++) a = areas.find(b => b.id === a!.parent) ?? null;
+  return a && ISLANDS.has(a.id) ? a.id : 'mainland';
+}
+
+interface TollGate {
+  label: string;
+  west: HelperPoint;
+  east: HelperPoint;
+  gate: HelperPoint;
+}
+
+// The Al Kharid toll gate (border_gate_toll_left/right at 3268, 3227/3228). Its fence runs north-south on the
+// x = 3267/3268 line from the river to the Al Kharid mine, so a leg between z 3136 and 3290 that changes side
+// must pass the gate. Fee, answer and waiver come from knowledge/world/crossings.json.
+const AL_KHARID_TOLL: TollGate = {
+  label: 'Al Kharid toll gate',
+  west: { x: 3266, z: 3227 },
+  east: { x: 3269, z: 3227 },
+  gate: { x: 3268, z: 3227 },
+};
+
+// East is Al Kharid and the Kharidian Desert south of the river (Shantay Pass); west is Lumbridge and the swamp.
+const tollSide = (p: HelperPoint): 'west' | 'east' | null => {
+  if (p.z > 3290 || p.z < 2880) return null;
+  if (p.x > 3391) return null;
+  if (p.x >= 3268 || (p.z < 3136 && p.x >= 3150)) return 'east';
+  return p.z >= 3136 ? 'west' : null;
+};
+
+/** The scripted gate a straight leg from `from` to `to` must pass, or null. */
+export function tollGateBetween(from: HelperPoint, to: HelperPoint): TollGate | null {
+  const a = tollSide(from);
+  const b = tollSide(to);
+  return a && b && a !== b ? AL_KHARID_TOLL : null;
+}
+
+const polyline = (from: HelperPoint, points: readonly HelperPoint[]): number => {
+  let total = 0;
+  let cur = from;
+  for (const pt of points) {
+    total += Math.hypot(pt.x - cur.x, pt.z - cur.z);
+    cur = pt;
+  }
+  return total;
+};
+
+/** Estimated walking cost in tiles along safeWaypoints, with a detour through the toll gate when needed. */
+export function estimatePathCost(from: HelperPoint, to: HelperPoint): number {
+  const toll = tollGateBetween(from, to);
+  if (!toll) return polyline(from, safeWaypoints(from, to));
+  const [near, far] = tollSide(from) === 'west' ? [toll.west, toll.east] : [toll.east, toll.west];
+  return polyline(from, safeWaypoints(from, near)) + 3 + polyline(far, safeWaypoints(far, to)) + 5;
+}
+
+const coinCount = (sdk: Partial<HelperSdk> & Pick<HelperSdk, 'getState'>): number =>
+  (sdk.getInventory?.() ?? sdk.getState()?.inventory ?? [])
+    .filter(i => /^coins$/i.test(i.name))
+    .reduce((n, i) => n + i.count, 0);
+
+const skillOf = (sdk: Partial<HelperSdk> & Pick<HelperSdk, 'getState'>) => (name: string): number => {
+  const n = name.toLowerCase();
+  const direct = typeof sdk.getSkill === 'function' ? sdk.getSkill(n) : null;
+  return (direct ?? sdk.getState()?.skills?.find(s => s.name.toLowerCase() === n))?.baseLevel ?? 0;
+};
+
+export interface NearestSiteResult {
+  name: string;
+  kind: string;
+  x: number;
+  z: number;
+  p: number;
+  area: string;
+  /** Straight-line tiles from the start. */
+  distance: number;
+  /** Estimated tiles along the safe route (toll detour included). */
+  cost: number;
+  f2p: boolean;
+  wild: number;
+  what: Record<string, number>;
+  req?: string[][];
+  fish?: FishMethod[];
+}
+
+export interface NearestSiteOptions {
+  /** Words or a RegExp the site must match: a fish ("shark"), tree ("willow"), ore ("iron"), shop or area. */
+  filter?: string | RegExp;
+  /** Start tile; default the player. */
+  from?: HelperPoint & { plane?: number };
+  limit?: number;
+  f2pOnly?: boolean;
+  allowWilderness?: boolean;
+  /** Include sites whose quest/skill/item requirement is not known to be met. Default false. */
+  includeRestricted?: boolean;
+  /** Include sites on other islands (a boat trip away) and underground. Default false. */
+  anyIsland?: boolean;
+}
+
+/**
+ * Sites of `kind` from knowledge/world, nearest first by estimated path cost. `kind` is a site kind or a phrase
+ * such as `'bank'`, `'fishing shark'`, `'willow trees'`, `'iron rocks'`, `'furnace'`, or an NPC name such as `'imp'`.
+ * Leaves out Wilderness sites, other islands and unmet requirements unless the options allow them.
+ */
+export function nearestSites(
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  kind: string,
+  opts: NearestSiteOptions = {},
+): NearestSiteResult[] {
+  const p = sdk.getState()?.player;
+  const from = opts.from ?? (p ? { x: p.worldX, z: p.worldZ, plane: p.level ?? 0 } : null);
+  if (!from) return [];
+  const fromPlane = from.plane ?? 0;
+  const wk = world();
+  const q = parseSiteQuery(kind);
+  const textFilter = typeof opts.filter === 'string' ? `${q.filter} ${opts.filter}` : q.filter;
+  const reFilter = opts.filter instanceof RegExp ? new RegExp(opts.filter.source, opts.filter.flags.replace(/[gy]/g, '')) : null;
+  const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
+  const island = islandOf(from.x, from.z);
+  const underground = from.z >= 6400;
+
+  type Row = Omit<NearestSiteResult, 'distance' | 'cost'>;
+  let rows: Row[];
+  if (q.kind === null || q.kind === 'npc') {
+    const npcName = textFilter.trim();
+    rows = matchNpcs(wk.npcs(), npcName).flatMap(([name, spawns]) => spawns.map(([x, z, plane, count, f2p]) => ({
+      name: `${name.charAt(0).toUpperCase()}${name.slice(1)} x${count}`,
+      kind: 'npc',
+      x,
+      z,
+      p: plane,
+      area: placeLabel(wk.areas(), x, z),
+      f2p: f2p === 1,
+      wild: wildernessLevel(x, z),
+      what: { [name]: count },
+    })));
+    if (rows.length === 0 && q.kind === null) {
+      rows = matchSites(wk.sites(), null, textFilter);
+    }
+  } else {
+    rows = matchSites(wk.sites(), q.kind, textFilter);
+  }
+
+  const results: NearestSiteResult[] = [];
+  for (const s of rows) {
+    if (reFilter) {
+      reFilter.lastIndex = 0;
+      if (!reFilter.test(`${s.name} ${Object.keys(s.what).join(' ')} ${(s.fish ?? []).flatMap(m => m.catches.map(c => c[0])).join(' ')}`)) continue;
+    }
+    if (opts.f2pOnly && !s.f2p) continue;
+    if (!opts.allowWilderness && s.wild > 0) continue;
+    if (!opts.includeRestricted && !requirementsMet(s.req, ctx)) continue;
+    if (!opts.anyIsland && (s.z >= 6400) !== underground) continue;
+    if (!underground && !opts.anyIsland && islandOf(s.x, s.z) !== island) continue;
+    const distance = Math.hypot(s.x - from.x, s.z - from.z);
+    // A floor costs about one staircase; another island costs a boat trip.
+    const offIsland = !underground && islandOf(s.x, s.z) !== island ? 300 : 0;
+    const cost = estimatePathCost(from, s) + Math.abs(s.p - fromPlane) * 30 + offIsland;
+    results.push({ ...s, distance, cost });
+  }
+  results.sort((a, b) => a.cost - b.cost);
+  return results.slice(0, Math.max(1, opts.limit ?? 5));
+}
+
+/** The nearest site (see nearestSites), or null when none is reachable under the options. */
+export function nearestSite(
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  kind: string,
+  opts: NearestSiteOptions = {},
+): NearestSiteResult | null {
+  return nearestSites(sdk, kind, { ...opts, limit: 1 })[0] ?? null;
+}
+
+export interface WorldBankResult extends NearestBankResult {
+  /** Estimated tiles along the safe route. */
+  cost: number;
+  /** True when the route passes the Al Kharid toll gate. */
+  toll: boolean;
+  id: string;
+}
+
+/**
+ * The nearest bank by estimated path from the player, from the full knowledge/world bank list. Leaves out banks
+ * behind unmet quest or skill requirements and banks on another island. A bank behind the toll gate costs extra and
+ * needs 10 coins unless `tollWaived` (Prince Ali Rescue). On an upper floor of Lumbridge Castle it returns the castle bank.
+ */
+export function nearestBank(
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  opts: { from?: HelperPoint; tollWaived?: boolean; f2pOnly?: boolean } = {},
+): WorldBankResult | null {
+  const p = sdk.getState()?.player;
+  const from = opts.from ?? (p ? { x: p.worldX, z: p.worldZ } : null);
+  if (!from) return null;
+  const plane = opts.from ? 0 : (p?.level ?? 0);
+  if (plane > 0 || from.z >= 6400) {
+    const b = nearestBankCoord(from.x, from.z, plane);
+    return { ...b, cost: b.distance, toll: false, id: `regions:${b.name}` };
+  }
+  const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
+  const island = islandOf(from.x, from.z);
+  let best: WorldBankResult | null = null;
+  for (const b of world().banks()) {
+    if (b.p !== 0 || b.z >= 4000) continue;
+    if (opts.f2pOnly && !b.f2p) continue;
+    if (!requirementsMet(b.req, ctx)) continue;
+    if (islandOf(b.x, b.z) !== island) continue;
+    const toll = tollGateBetween(from, b) !== null;
+    let cost = estimatePathCost(from, b);
+    if (toll && !opts.tollWaived && ctx.coins < 10) cost += 400;
+    if (!best || cost < best.cost) {
+      best = {
+        name: b.name.replace(/ bank$/i, ''),
+        x: b.x,
+        z: b.z,
+        plane: b.p,
+        distance: Math.hypot(b.x - from.x, b.z - from.z),
+        cost,
+        toll,
+        id: b.id,
+      };
+    }
+  }
+  return best;
+}
+
+/** A bank by name (`'Catherby'`, `'varrock west bank'`), or null. Use it when a player names the bank. */
+export function findBank(name: string): WorldBankResult | null {
+  const key = normalizeDestKey(name).replace(/ bank$/, '');
+  if (!key) return null;
+  const b = world().banks().find(bank => normalizeDestKey(bank.name).replace(/ bank$/, '') === key);
+  return b ? { name: b.name.replace(/ bank$/i, ''), x: b.x, z: b.z, plane: b.p, distance: 0, cost: 0, toll: false, id: b.id } : null;
+}
+
+/**
+ * Pays and passes the Al Kharid toll gate from the current side: walks to the gate, opens it (or talks to a Border
+ * Guard), answers the toll question with 10 coins, and waits for the guard to move the player through. With fewer
+ * than 10 coins it still tries, since Prince Ali Rescue waives the toll; a pay question then fails with a reason.
+ */
+export async function crossTollGate(
+  bot: Pick<HelperBot, 'walkTo'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  opts: { deadline?: number; signal?: AbortSignal; log?: (line: string) => void } = {},
+): Promise<{ ok: boolean; paid: boolean; message: string }> {
+  const data = world().crossings().find(c => /al kharid toll/i.test(c.label));
+  const fee = data?.coins ?? 10;
+  const answers = (data?.choices.length ? data.choices : ['Yes, ok.']).map(c => normalizeDestKey(c));
+  const toll = AL_KHARID_TOLL;
+  const pos = () => {
+    const pl = sdk.getState()?.player;
+    return pl ? { x: pl.worldX, z: pl.worldZ } : null;
+  };
+  const start = pos();
+  if (!start) return { ok: false, paid: false, message: 'No player state' };
+  const startSide = start.x >= 3268 ? 'east' : 'west';
+  const crossed = () => {
+    const cur = pos();
+    return cur !== null && (cur.x >= 3268 ? 'east' : 'west') !== startSide;
+  };
+  const approach = startSide === 'west' ? toll.west : toll.east;
+  if (Math.hypot(start.x - approach.x, start.z - approach.z) > 2) {
+    const w = await bot.walkTo(approach.x, approach.z, 1);
+    if (crossed()) return { ok: true, paid: false, message: `Passed the ${toll.label}` };
+    if (!w.success) return { ok: false, paid: false, message: `could not reach the ${toll.label}: ${w.message ?? 'walk failed'}` };
+  }
+  const coins = coinCount(sdk);
+
+  const locs = sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? [];
+  const gate = locs
+    .filter(l => /gate/i.test(l.name) && Math.hypot(l.x - toll.gate.x, l.z - toll.gate.z) <= 3 && l.optionsWithIndex?.some(o => /^open$/i.test(o.text)))
+    .sort((a, b) => Math.hypot(a.x - toll.gate.x, a.z - toll.gate.z) - Math.hypot(b.x - toll.gate.x, b.z - toll.gate.z))[0];
+  if (gate) {
+    const op = gate.optionsWithIndex.find(o => /^open$/i.test(o.text))!;
+    if (typeof bot.interactLoc === 'function') await bot.interactLoc(gate, op.text);
+    else if (typeof sdk.sendInteractLoc === 'function') await sdk.sendInteractLoc(gate.x, gate.z, gate.id, op.opIndex);
+    else return { ok: false, paid: false, message: 'No interactLoc or sendInteractLoc available' };
+  } else {
+    const npcs = sdk.getNearbyNpcs?.() ?? sdk.getState()?.nearbyNpcs ?? [];
+    const guard = npcs.filter(n => /border guard/i.test(n.name)).sort((a, b) => a.distance - b.distance)[0];
+    if (!guard) return { ok: false, paid: false, message: `No gate or Border Guard visible at the ${toll.label}` };
+    if (typeof bot.talkTo === 'function') await bot.talkTo(guard);
+    else if (typeof sdk.sendTalkToNpc === 'function') await sdk.sendTalkToNpc(guard.index);
+    else return { ok: false, paid: false, message: 'No talkTo or sendTalkToNpc available' };
+  }
+
+  let paid = false;
+  for (let tick = 0; tick < 30; tick++) {
+    if (crossed()) {
+      await advanceDialog(bot, sdk, { maxPages: 3, deadline: opts.deadline, signal: opts.signal });
+      return { ok: true, paid, message: paid ? `Paid ${fee} coins at the ${toll.label}` : `Passed the ${toll.label} (no toll asked)` };
+    }
+    if (opts.signal?.aborted) return { ok: false, paid, message: 'Aborted at the toll gate' };
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, paid, message: 'Deadline reached at the toll gate' };
+    const d = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+    if (d?.isOpen && !d.isWaiting && d.options.length > 0) {
+      const pay = d.options.find(o => answers.includes(normalizeDestKey(o.text)));
+      if (!pay) return { ok: false, paid, message: `unexpected toll dialog options: ${d.options.map(o => o.text).join(' | ')}` };
+      if (coins < fee) {
+        const no = d.options.find(o => /^no/i.test(o.text));
+        if (no) await chooseDialog(bot, sdk, no.index, opts);
+        return { ok: false, paid, message: `the ${toll.label} costs ${fee} coins and only ${coins} are carried (Prince Ali Rescue waives it)` };
+      }
+      await chooseDialog(bot, sdk, pay.index, opts);
+      paid = true;
+      continue;
+    }
+    if (d?.isOpen && !d.isWaiting) {
+      await advanceDialog(bot, sdk, { maxPages: 1, deadline: opts.deadline, signal: opts.signal });
+      continue;
+    }
+    await waitTicks(sdk, 1, opts);
+  }
+  return { ok: false, paid, message: `did not pass the ${toll.label}` };
 }
 
 // ============ Job Budget Rails ============
@@ -873,25 +1240,28 @@ export function hasTool(
   return false;
 }
 
-/** Returns the closest surface-reachable bank to the player's current position, or null if no player state. */
-export function nearestBank(sdk: Pick<HelperSdk, 'getState'>): NearestBankResult | null {
-  const p = sdk.getState()?.player;
-  if (!p) return null;
-  return nearestBankCoord(p.worldX, p.worldZ, p.level ?? 0);
-}
-
-/** Walks to the nearest bank if needed and opens the bank interface. */
+/**
+ * Walks to a bank if needed and opens the bank interface. With `bank` it uses exactly that bank (by name) and fails
+ * for an unknown name; without it, the nearest bank by path (see nearestBank).
+ */
 export async function ensureBank(
-  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'dismissBlockingUI'>,
-  sdk: Pick<HelperSdk, 'getState' | 'isBankOpen'>,
-  opts: { walk?: boolean; deadline?: number; startLifeId?: number; protections?: { fleeing?: boolean; signal?: AbortSignal } } = {},
+  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'dismissBlockingUI'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'isBankOpen'> & Partial<HelperSdk>,
+  opts: { walk?: boolean; bank?: string; deadline?: number; startLifeId?: number; protections?: { fleeing?: boolean; signal?: AbortSignal } } = {},
 ): Promise<{ ok: boolean; bank: NearestBankResult | null; message: string }> {
-  const bank = nearestBank(sdk);
+  const named = opts.bank?.trim() ? findBank(opts.bank) : null;
+  if (opts.bank?.trim() && !named) {
+    return { ok: false, bank: null, message: `unknown bank "${opts.bank}": known banks are ${world().banks().map(b => b.name).join(', ')}` };
+  }
+  const bank = named ?? nearestBank(sdk);
   if (sdk.isBankOpen?.() || sdk.getState()?.bank?.isOpen) {
     return { ok: true, bank, message: 'Bank is already open' };
   }
   const p = sdk.getState()?.player;
   if (!p) return { ok: false, bank: null, message: 'No player state' };
+  if (bank && (p.level ?? 0) === 0 && p.worldZ < 6400 && islandOf(bank.x, bank.z) !== islandOf(p.worldX, p.worldZ)) {
+    return { ok: false, bank, message: `${bank.name} bank is on another island from ${formatPlace(p.worldX, p.worldZ)}; sail first (helpers.sail)` };
+  }
 
   if (opts.walk !== false && bank) {
     const dist = Math.hypot(bank.x - p.worldX, bank.z - p.worldZ);
@@ -931,8 +1301,8 @@ export interface WithdrawItemSpec {
 
 /** Withdraws a list of items from an open (or nearby) bank, reporting what was withdrawn vs missing. */
 export async function withdrawItems(
-  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'withdrawItem' | 'dismissBlockingUI'>,
-  sdk: Pick<HelperSdk, 'getState' | 'getBankItems' | 'findBankItem' | 'isBankOpen'>,
+  bot: Pick<HelperBot, 'walkTo' | 'openBank' | 'withdrawItem' | 'dismissBlockingUI'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getBankItems' | 'findBankItem' | 'isBankOpen'> & Partial<HelperSdk>,
   items: readonly WithdrawItemSpec[],
   opts: { walk?: boolean; deadline?: number; startLifeId?: number } = {},
 ): Promise<{ ok: boolean; withdrew: string[]; missing: string[]; message: string }> {
@@ -1112,6 +1482,11 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return dedupeWaypoints(waypoints);
   }
 
+  // The north-south rules below avoid the Varrock south gate. When the northern end is Falador or further west
+  // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
+  const northEnd = from.z >= to.z ? from : to;
+  if (northEnd.x < 3060) return [to];
+
   // South (Lumbridge / Draynor) -> Varrock / Edgeville (avoid Varrock South Gate Dark Wizards at ~3225, 3368)
   if (from.z < 3320 && to.z >= 3350) {
     if (to.x >= 3265) {
@@ -1202,8 +1577,8 @@ async function raceWalkWithSignal(
  * protections fleeing signal, and optional combat interruption.
  */
 export async function walkRoute(
-  bot: Pick<HelperBot, 'walkTo'>,
-  sdk: Pick<HelperSdk, 'getState'>,
+  bot: Pick<HelperBot, 'walkTo'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
   points: readonly HelperPoint[],
   opts: WalkOptions = {},
 ): Promise<WalkRouteResult> {
@@ -1216,6 +1591,14 @@ export async function walkRoute(
     if (!allowWilderness && wildernessLevel(pt.x, pt.z) > 0) {
       log(`refused walking into Wilderness (${pt.x}, ${pt.z}): pass allowWilderness: true to override`);
       return 'wilderness';
+    }
+    const here = sdk.getState()?.player;
+    if (opts.crossings !== false && here && (here.level ?? 0) === 0 && tollGateBetween({ x: here.worldX, z: here.worldZ }, pt)) {
+      const crossing = await crossTollGate(bot, sdk, { deadline: opts.deadline, signal: opts.protections?.signal, log });
+      log(`toll gate: ${crossing.message}`);
+      if (isFleeing(opts.protections)) return 'fleeing';
+      if (!isAlive(sdk, opts.startLifeId)) return 'dead';
+      if (!crossing.ok) return 'failed';
     }
     const walkPromise = opts.tolerance !== undefined || opts.timeout !== undefined
       ? bot.walkTo(pt.x, pt.z, opts.tolerance, opts.timeout !== undefined ? { timeout: opts.timeout } : undefined)
@@ -1232,18 +1615,21 @@ export async function walkRoute(
   return 'ok';
 }
 
-/** Walks from the player's current position to a named destination (including `'nearest bank'`) or coordinate via safe waypoints. */
+/**
+ * Walks from the player's current position to a named destination (see resolvePlace: `'nearest bank'`, a bank,
+ * an area or `'<area> <kind>'`) or a coordinate via safe waypoints, paying the Al Kharid toll gate on the way.
+ * An unknown name throws an Error naming it: it never walks somewhere else instead.
+ */
 export async function safeWalkTo(
-  bot: Pick<HelperBot, 'walkTo'>,
-  sdk: Pick<HelperSdk, 'getState'>,
+  bot: Pick<HelperBot, 'walkTo'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
   dest: string | HelperPoint,
   opts: WalkOptions = {},
 ): Promise<WalkRouteResult> {
   const log = opts.log ?? console.log;
   const target = typeof dest === 'string' ? resolveDestination(dest, sdk) : dest;
   if (!target) {
-    log(`unknown destination: ${String(dest)}`);
-    return 'failed';
+    throw new Error(`unknown destination "${String(dest)}": not a SAFE_DESTINATIONS key, bank, area or "<area> <kind>" name; look it up (lookup_game_data kind site) and pass coordinates`);
   }
   const p = sdk.getState()?.player;
   if (!p || p.isDead || (opts.startLifeId !== undefined && p.lifeId !== opts.startLifeId)) {

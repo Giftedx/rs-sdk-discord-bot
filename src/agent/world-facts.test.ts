@@ -1,0 +1,55 @@
+import { describe, expect, test } from 'bun:test';
+import { lookupWorldFacts } from './world-facts';
+
+const LUMBRIDGE = { x: 3222, z: 3218 };
+const CATHERBY = { x: 2810, z: 3440 };
+
+describe('lookupWorldFacts', () => {
+  test('site: nearest bank, shark spots and imp spawns with stand tiles and the source', () => {
+    const bank = lookupWorldFacts('site', 'bank', CATHERBY);
+    expect(bank).toContain('Source: knowledge/world');
+    expect(bank.split('\n')[2]).toContain('Catherby bank');
+    expect(bank).toContain('stand (2809, 3441)');
+    expect(bank).toContain('helpers.nearestBank');
+
+    const sharks = lookupWorldFacts('site', 'fishing shark', LUMBRIDGE);
+    expect(sharks).toContain('near Catherby');
+    expect(sharks).toContain('Harpoon [Harpoon] Raw shark 76');
+    expect(sharks).toContain('members');
+
+    const imps = lookupWorldFacts('site', 'imp', LUMBRIDGE);
+    expect(imps).toContain('npcs.json');
+    expect(imps).toContain('Imp x1');
+    expect(imps).toContain('stand (3217, 3226)');
+
+    expect(lookupWorldFacts('site', 'bank')).toContain('player position unknown');
+    expect(lookupWorldFacts('site', 'zzzz')).toContain('No site matches');
+  });
+
+  test('quest: Imp Catcher, Witch\'s Potion and Doric\'s Quest steps cite their sources', () => {
+    const imp = lookupWorldFacts('quest', 'Imp Catcher');
+    expect(imp).toContain('## Imp Catcher: 1 QP, 875 magic XP');
+    expect(imp).toContain('MIZGOG (3103, 3163)');
+    expect(imp).toContain('BEADS 1470/1472/1474/1476');
+    expect(lookupWorldFacts('quest', "witch's potion")).toContain('HETTY (2968, 3206)');
+    expect(lookupWorldFacts('quest', "Doric's Quest")).toContain('DORIC (2952, 3451)');
+    expect(lookupWorldFacts('quest', 'no such quest')).toContain('No quest matches');
+  });
+
+  test('skill: shark level and how burnt meat is made', () => {
+    const shark = lookupWorldFacts('skill', 'shark');
+    expect(shark).toContain('fishing 76: Raw shark');
+    expect(shark).toContain('tool Harpoon');
+    expect(lookupWorldFacts('skill', 'burnt meat')).toContain('cooking 0: Cooked meat -> Burnt meat, 0 XP');
+  });
+
+  test('travel: Karamja boats and the Al Kharid toll', () => {
+    const karamja = lookupWorldFacts('travel', 'karamja');
+    expect(karamja).toContain('Captain Tobias at (3028, 3216)');
+    expect(karamja).toContain('fare 30 coins');
+    const toll = lookupWorldFacts('travel', 'al kharid');
+    expect(toll).toContain('Border Guard');
+    expect(toll).toContain('"Yes, ok."');
+    expect(toll).toContain('free after Prince Ali Rescue');
+  });
+});

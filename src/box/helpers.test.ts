@@ -230,7 +230,7 @@ describe('destinations, budget, outcomes, and stats helpers', () => {
     expect(resolveDestination('VARROCK_WEST_BANK')).toEqual(SAFE_DESTINATIONS['varrock west bank']);
     expect(resolveDestination('unknown place')).toBeNull();
     const sdk = { getState: () => ({ player: { ...alivePlayer(), worldX: 2810, worldZ: 3440, level: 0 } }) } as unknown as HelperSdk;
-    expect(resolveDestination('nearest bank', sdk)).toEqual({ x: 2808, z: 3441 });
+    expect(resolveDestination('nearest bank', sdk)).toEqual({ x: 2809, z: 3441 });
   });
 
   test('job budget rails and structured outcomes', () => {
