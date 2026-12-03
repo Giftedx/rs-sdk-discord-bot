@@ -20,13 +20,13 @@ describe('showCardKind', () => {
     expect(showCardKind("what's in the bank")).toBe('bank');
     expect(showCardKind('please show your stats')).toBe('skills');
     expect(showCardKind('open the bank')).toBe('bank');
+    expect(showCardKind('show me where you are')).toBe('frame');
   });
 
   test('other instructions get no card', () => {
     expect(showCardKind('buy a weapon')).toBeNull();
     expect(showCardKind('go to the bank and deposit everything')).toBeNull();
     expect(showCardKind('train your skills')).toBeNull();
-    expect(showCardKind('show me where you are')).toBeNull();
   });
 });
 
@@ -39,11 +39,18 @@ describe('pickInfoCard', () => {
     expect(pickInfoCard('show me your stats')).toBe('skills');
     expect(pickInfoCard('any GE offers done?')).toBe('ge');
     expect(pickInfoCard('how is the grand exchange going')).toBe('ge');
+    expect(pickInfoCard('where are you?')).toBe('frame');
+    expect(pickInfoCard('what do you see right now')).toBe('frame');
+    expect(pickInfoCard('how much xp today')).toBe('xp_chart');
+    expect(pickInfoCard('give me a progress recap')).toBe('xp_chart');
+    expect(pickInfoCard('what is your woodcutting level?')).toBe('skills');
+    expect(pickInfoCard('how much gp do you have?')).toBe('inventory');
+    expect(pickInfoCard('what axe are you using')).toBe('equipment');
   });
 
   test('picks nothing for other questions, and does not match inside words', () => {
-    expect(pickInfoCard('where are you?')).toBeNull();
-    expect(pickInfoCard('what is the best axe')).toBeNull();
+    expect(pickInfoCard('how does smithing work in general?')).toBe('skills');
+    expect(pickInfoCard('how do quests work?')).toBeNull();
     expect(pickInfoCard('are you in a general area')).toBeNull();
     expect(pickInfoCard('are the bankers nice')).toBeNull();
   });

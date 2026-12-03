@@ -28,7 +28,7 @@ import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
-import { isCancelEmoji, type RoleCheckMember } from './router';
+import { ADMIT_TEXT, isCancelEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
@@ -145,20 +145,21 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
 }
 
 export const SLASH_COMMANDS = [
-  new SlashCommandBuilder().setName('status').setDescription('Show current bot status and game state'),
+  new SlashCommandBuilder().setName('status').setDescription('Show a private visual stat sheet, game state, and queue controls'),
   new SlashCommandBuilder()
     .setName('queue')
-    .setDescription('Show the waiting queue or add an instruction')
-    .addStringOption(o => o.setName('instruction').setDescription('Instruction to enqueue').setRequired(false)),
-  new SlashCommandBuilder().setName('stop').setDescription('Stop the currently running instruction'),
+    .setDescription('Show the waiting queue or add a request for the character')
+    .addStringOption(o => o.setName('instruction').setDescription('What you want the character to do in-game').setRequired(false)),
+  new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
     .setName('pause')
     .setDescription('Pause or resume the bot (operators only)')
     .addBooleanOption(o => o.setName('paused').setDescription('True to pause, false to resume').setRequired(false)),
   new SlashCommandBuilder()
     .setName('cancel')
-    .setDescription('Cancel a queued instruction')
-    .addIntegerOption(o => o.setName('id').setDescription('Queued instruction ID').setRequired(false)),
+    .setDescription('Cancel a waiting request (defaults to your latest if id is omitted)')
+    .addIntegerOption(o => o.setName('id').setDescription('Waiting request ID (optional)').setRequired(false)),
+  new SlashCommandBuilder().setName('help').setDescription('Show a beginner guide: how to play, buttons, and starter ideas'),
 ].map(c => c.toJSON());
 
 export interface BotMainDeps {
@@ -671,7 +672,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const stripped = stripMentions(message.content, [botId, botRoleId]);
       if (stripped === '') {
         if (direct && mayRefuse(g.name, message.author.id)) {
-          await message.reply({ content: 'Give me an instruction.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+          await message.reply({ content: ADMIT_TEXT.empty, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
         }
         return;
       }

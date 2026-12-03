@@ -3,23 +3,26 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
-import type { Store } from '../agent/store';
+import type { ScriptListFilter, Store } from '../agent/store';
+import { jobWentWell } from '../agent/tools';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
-import { compactState as eventState } from '../events/diff';
+import { compactState as eventState, held } from '../events/diff';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
 import { asBuffer, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints } from '../shared/sanitize';
+import { capCodePoints, wrapXmlData } from '../shared/sanitize';
+import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind } from './info-cards';
 import {
-  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine,
+  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 export type { RunningInstruction };
@@ -29,6 +32,7 @@ const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const HEADER_TEXT_MAX = 250;
 const MAX_RECEIPT_NEWLINES = 11;
+const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
 export const STOP_BTN_PREFIX = 'stop_current:';
 /** The most AI timers a guild may hold pending at once. */
@@ -110,6 +114,9 @@ export function wakeContextText(v: {
   routineOnly: boolean;
   timers?: { id: number; due: number; note: string }[];
   includeQueue?: boolean;
+  place?: string | null;
+  nearestBank?: NearestBankResult | null;
+  scriptsIndex?: string | null;
 }): string {
   return [
     `Goal: ${v.goal ?? 'none set'}.`,
@@ -122,8 +129,13 @@ export function wakeContextText(v: {
     `Game tab: ${v.tab}.`,
     v.hp ? `HP ${v.hp.hp}/${v.hp.maxHp}.` : 'No fresh game state.',
     ...(v.position ? [`Position ${v.position.x}, ${v.position.z}, level ${v.position.plane}.`] : []),
+    ...(v.place ? [`Place: ${v.place}.`] : []),
+    ...(v.nearestBank
+      ? [`Nearest bank: ${v.nearestBank.name} (${v.nearestBank.x}, ${v.nearestBank.z}${v.nearestBank.plane > 0 ? `, floor ${v.nearestBank.plane}` : ''}, ~${Math.round(v.nearestBank.distance)} tiles).`]
+      : []),
     ...(v.inventoryUsed !== null ? [`Inventory ${v.inventoryUsed}/28.`] : []),
     ...(v.routineOnly ? ['The budget is low: do only routine work, keep it short.'] : []),
+    ...(v.scriptsIndex ? [v.scriptsIndex] : []),
   ].join(' ');
 }
 
@@ -132,31 +144,38 @@ export interface GuildExecutorOptions {
   turnTimeoutMs?: number;
 }
 
+const MAX_WAKE_SCRIPTS_CHARS = 1_200;
+
+function formatCompactScriptsIndex(scripts: ReturnType<Store['listScripts']>): string | null {
+  if (scripts.length === 0) return null;
+  const lines: string[] = [];
+  let len = 0;
+  for (const s of scripts) {
+    const status = s.knownGoodAt !== undefined ? ' [known good]' : s.lastError ? ' [last fail]' : '';
+    const args = s.argsDoc && s.argsDoc !== 'none' ? ` (args: ${s.argsDoc.slice(0, 50)})` : '';
+    const entry = `${s.name}${status}${args}`;
+    const add = (lines.length > 0 ? 1 : 0) + entry.length;
+    if (len + add > MAX_WAKE_SCRIPTS_CHARS) {
+      if (lines.length === 0) lines.push(entry.slice(0, MAX_WAKE_SCRIPTS_CHARS));
+      break;
+    }
+    lines.push(entry);
+    len += add;
+  }
+  return `Saved scripts:\n${wrapXmlData('untrusted_scripts', lines.join('\n'))}`;
+}
+
 export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOptions = {}) {
   const { cfg, guildCfg, db, budget, runner, link, clean, cleanUntrusted, log } = ctx;
   const turnTimeoutMs = opts.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   let inFlight: Promise<void> | null = null;
 
-  function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
-    const s = ctx.freshState();
-    const p = s?.player;
-    return wakeContextText({
-      goal: ctx.getGoal(),
-      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
-      includeQueue: ctxOpts?.includeQueue ?? true,
-      timers: db.listTimers(guildCfg.name),
-      tab: tabLine(link.tabStatus(), link.tabReason()),
-      hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
-      position: p ? { x: p.worldX, z: p.worldZ, plane: p.level } : null,
-      inventoryUsed: s ? s.inventory.length : null,
-      routineOnly: budget.status().routineOnly,
-    });
-  }
-
   const telemetryStore: Store = {
     ...ctx.store,
-    listScripts() {
-      const base = ctx.store.listScripts();
+    ...(typeof ctx.store.editScript === 'function' ? { editScript: (...a) => ctx.store.editScript(...a) } : {}),
+    ...(typeof ctx.store.restoreScript === 'function' ? { restoreScript: (...a) => ctx.store.restoreScript(...a) } : {}),
+    listScripts(filter?: ScriptListFilter) {
+      const base = ctx.store.listScripts(filter);
       let statsMap = new Map<string, ReturnType<OrchestratorDb['listScriptStats']>[number]>();
       try {
         statsMap = new Map(db.listScriptStats(guildCfg.name).map(s => [s.name, s]));
@@ -173,6 +192,31 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       });
     },
   };
+
+  function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
+    const s = ctx.freshState();
+    const p = s?.player;
+    let scriptsIndex: string | null = null;
+    try {
+      scriptsIndex = formatCompactScriptsIndex(telemetryStore.listScripts());
+    } catch {
+      scriptsIndex = null;
+    }
+    return wakeContextText({
+      goal: ctx.getGoal(),
+      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
+      includeQueue: ctxOpts?.includeQueue ?? true,
+      timers: db.listTimers(guildCfg.name),
+      tab: tabLine(link.tabStatus(), link.tabReason()),
+      hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
+      position: p ? { x: p.worldX, z: p.worldZ, plane: p.level } : null,
+      place: p ? formatPlace(p.worldX, p.worldZ, p.level) : null,
+      nearestBank: p ? nearestBank(p.worldX, p.worldZ, p.level) : null,
+      inventoryUsed: s ? s.inventory.length : null,
+      routineOnly: budget.status().routineOnly,
+      scriptsIndex,
+    });
+  }
 
   const makeDeps = (
     onProgress: (line: string) => void,
@@ -224,13 +268,30 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             throw err;
           }
         }
+        if ((result.aborted || result.timedOut) && !result.output.includes('── State ──')) {
+          try {
+            const s = ctx.freshState();
+            const stateSummary = s
+              ? [
+                  s.player ? `Place: ${formatPlace(s.player.worldX, s.player.worldZ, s.player.level)}` : null,
+                  formatWorldStateSummary(s),
+                ].filter(Boolean).join('\n')
+              : ctx.gameState().slice(0, 1_500);
+            if (stateSummary.trim()) {
+              result = {
+                ...result,
+                output: `${result.output.trimEnd()}\n\n── State ──\n${stateSummary.trim()}`.trim(),
+              };
+            }
+          } catch { /* ignore state formatting errors */ }
+        }
         return result;
       } finally {
         js.dispose();
         if (ctx.current) ctx.current.job = null;
         ctx.script = null;
         if (scriptName) {
-          const ok = !result.aborted && !result.timedOut && result.exitCode === 0;
+          const ok = jobWentWell(result);
           const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
           const endXp = totalSkillXp(ctx.freshState());
           const xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
@@ -254,6 +315,18 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     onProgress,
     canEscalate: () => !budget.status().routineOnly,
     consumeAlerts: () => ctx.pendingAlerts.splice(0),
+    ...(ctx.worldData ? { worldData: ctx.worldData } : {}),
+    ...(ctx.seedDir ? { seedDir: ctx.seedDir } : {}),
+    onScriptChanged: name => {
+      try { db.resetScriptStats(guildCfg.name, name); } catch { /* ignore telemetry errors */ }
+    },
+    onScriptDeleted: name => {
+      try { db.deleteScriptStats(guildCfg.name, name); } catch { /* ignore telemetry errors */ }
+    },
+    playerPos: () => {
+      const p = ctx.freshState()?.player;
+      return p ? { x: p.worldX, z: p.worldZ, combatLevel: p.combatLevel } : null;
+    },
     setTimer: (minutes, note) => {
       if (db.listTimers(guildCfg.name).length >= MAX_PENDING_TIMERS) throw new Error(`at most ${MAX_PENDING_TIMERS} pending timers per guild`);
       db.addTimer(guildCfg.name, Date.now() + minutes * 60_000, note);
@@ -283,7 +356,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       .catch(err => {
         log(`instruction ${row.id} failed: ${errText(err)}`);
         if (!ctx.stopping) {
-          try { db.finishInstruction(row.id, 'stopped', `Error: ${errText(err)}`.slice(0, 2_000), 0); } catch { /* db is gone */ }
+          try { db.finishInstruction(row.id, 'stopped', FRIENDLY_ERROR_SUMMARY, 0); } catch { /* db is gone */ }
         }
       })
       .finally(() => { if (inFlight === p) inFlight = null; });
@@ -301,17 +374,20 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       framesStopped: false,
       requeuedByShutdown: false,
       startedAt,
+      gainedItems: {},
     };
     ctx.current = cur;
     ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
+    let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
+      isReview = wake === 'review';
       ctx.step = null;
 
       const lines: string[] = [];
-      const from = wake === 'instruction' ? `from ${row.user}` : `${wake} wake`;
+      const from = wakeLabel(wake, row.user);
       const safeRowText = capHeaderText(clean(row.text));
       const header = `**Working on** (${from}): ${safeRowText}`;
       const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
@@ -323,8 +399,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             .setStyle(ButtonStyle.Danger),
         ),
       ];
-      const msg = await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
-        .catch(err => { log(`send failed: ${errText(err)}`); return null; });
+      const msg = isReview
+        ? null
+        : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
+            .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       if (ctx.stopping || abort.signal.aborted) {
         if (interruptedOnlyByShutdown(cur)) {
           if (!cur.requeuedByShutdown) {
@@ -355,20 +433,25 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
 
       const models = modelsFor(budget.status(), cfg);
-      const startState = (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })();
+      const startState = !isReview ? (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })() : null;
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
-      if (link.tabStatus() === 'in_game') link.startFrames();
-      void ctx.card?.instructionStarted();
+      if (!isReview) {
+        if (link.tabStatus() === 'in_game') link.startFrames();
+        void ctx.card?.instructionStarted();
+      }
 
       const onProgress = (line: string) => {
         lines.push(line);
         ctx.step = line;
-        scheduleEdit();
+        if (!isReview) scheduleEdit();
       };
       backstop = setTimeout(() => { log(`instruction ${row.id} passed its time limit: stopped`); abort.abort('time_cap'); }, cfg.maxInstructionMs + TIME_CAP_GRACE_MS);
 
       const result: InstructionResult = await runInstruction(makeDeps(onProgress, models), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
-        .catch(err => ({ summary: `Error: ${errText(err)}`, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null }));
+        .catch(err => {
+          log(`instruction ${row.id} errored: ${errText(err)}`);
+          return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
+        });
 
       cur.agent = false;
       clearTimeout(backstop);
@@ -386,19 +469,37 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
       if (ctx.stopping) return;
 
+      const ended = endedOf(result.stopReason);
+      if (isReview) {
+        const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
+        ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
+        return;
+      }
+
       const fresh = ctx.freshState();
       if (fresh) ctx.rememberSeen(fresh);
       const endState = fresh ? eventState(fresh) : null;
-      const ended = endedOf(result.stopReason);
+      const bankedItems: Record<string, number> = {};
+      if (startState && endState && cur.gainedItems) {
+        const eq = startState.equipment !== undefined && endState.equipment !== undefined;
+        const beforeHeld = held(startState, eq);
+        const afterHeld = held(endState, eq);
+        for (const [name, gained] of Object.entries(cur.gainedItems)) {
+          if (gained <= 0) continue;
+          const netHeldGain = Math.max(0, (afterHeld[name] ?? 0) - (beforeHeld[name] ?? 0));
+          const banked = gained - netHeldGain;
+          if (banked > 0) bankedItems[name] = banked;
+        }
+      }
       ctx.lastReceipt = buildReceipt({
-        by: wake === 'instruction' ? row.user : `${wake} wake`,
+        by: wake === 'instruction' ? row.user : WAKE_LABELS[wake],
         ended,
         instruction: row.text,
         summary: result.summary,
         turns: result.turns,
         costUsd: result.usd,
         durationMs: Date.now() - startedAt,
-        changes: receiptChanges(startState, endState),
+        changes: receiptChanges(startState, endState, bankedItems),
       }, clean);
 
       if (ctx.stopping) return;
@@ -439,8 +540,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (!viewEmbedded && shot) files.push(new AttachmentBuilder(asBuffer(shot), { name: 'frame.png' }));
 
       const showKind = cfg.cards && wake === 'instruction' && ended === 'done' ? showCardKind(row.text) : null;
-      const shown = showKind ? ctx.infoCard(showKind) : null;
-      if (showKind && !shown) log(`${showKind} card: no data to draw`);
+      const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
+      if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
         const infoPng = await ctx.cardSemaphore.acquire(() => link.drawCard(shown.req.kind, shown.req.data as never))
           .catch(err => { log(`${shown.req.kind} card not drawn: ${errText(err)}`); return null; });
@@ -472,7 +573,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.current = null;
       ctx.step = null;
       if (!ctx.stopping) {
-        void ctx.card?.instructionEnded();
+        if (!isReview) void ctx.card?.instructionEnded();
         try { ctx.runTick(); } catch (err) { log(`tick after instruction failed: ${errText(err)}`); }
         runNext();
       }

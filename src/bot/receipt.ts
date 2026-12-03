@@ -3,7 +3,20 @@ import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill, SkillSample } fr
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
+import { formatPlace } from '../shared/regions';
+import type { WakeKind } from '../shared/runtime';
 import { hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+
+export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
+  trigger_urgent: 'Auto-safety check',
+  trigger: 'Auto-check',
+  timer: 'Scheduled check',
+  review: 'Daily notes tidy',
+};
+
+export function wakeLabel(wake: WakeKind, user?: string): string {
+  return wake === 'instruction' ? (user ? `from ${user}` : 'Request') : WAKE_LABELS[wake];
+}
 
 export interface ViewInput {
   goal: string | null;
@@ -27,6 +40,9 @@ export interface ViewInput {
   updatedAt?: number;
   buttons?: CardButton[];
   paused?: boolean;
+  readAll?: boolean;
+  place?: string;
+  queueItems?: { text: string; user?: string; votes?: number }[];
 }
 
 /** The status of the game tab in one line, with the reason when the tab is out of the game. */
@@ -34,9 +50,18 @@ export function tabLine(status: string, reason: string | null | undefined): stri
   return status !== 'in_game' && reason ? `${status} (${reason.slice(0, 200)})` : status;
 }
 
+/** Friendly tab status line for players (hides internal enums and raw diagnostics). */
+export function friendlyTabNote(status: string, reason?: string | null): string | undefined {
+  if (status === 'in_game') return undefined;
+  if (status === 'login_refused') {
+    return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
+  }
+  return 'Reconnecting to the game...';
+}
+
 export function cardView(v: ViewInput): CardView {
   const note = v.tabStatus !== 'in_game'
-    ? `game tab: ${tabLine(v.tabStatus, v.tabReason)}`
+    ? friendlyTabNote(v.tabStatus, v.tabReason)
     : (v.paused ? 'Paused by operator.' : v.budgetNote ?? undefined);
   return {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
@@ -56,6 +81,9 @@ export function cardView(v: ViewInput): CardView {
     ...(v.lastEventAt !== undefined ? { lastEventAt: v.lastEventAt } : {}),
     ...(v.updatedAt !== undefined ? { updatedAt: v.updatedAt } : {}),
     ...(v.buttons && v.buttons.length > 0 ? { buttons: v.buttons } : {}),
+    ...(v.readAll !== undefined ? { readAll: v.readAll } : {}),
+    ...(v.place ? { place: v.place } : {}),
+    ...(v.queueItems && v.queueItems.length > 0 ? { queueItems: v.queueItems } : {}),
   };
 }
 
@@ -110,7 +138,11 @@ export function buildReceipt(v: {
 }
 
 /** The skills and items that changed between the start and the end of an instruction. */
-export function receiptChanges(before: EventState | null, after: EventState | null): { skills: ReceiptSkill[]; inventory: ReceiptItem[] } {
+export function receiptChanges(
+  before: EventState | null,
+  after: EventState | null,
+  bankedItems?: Record<string, number>,
+): { skills: ReceiptSkill[]; inventory: ReceiptItem[] } {
   if (!before || !after) return { skills: [], inventory: [] };
   const skills: ReceiptSkill[] = [];
   for (const [name, a] of Object.entries(after.skills)) {
@@ -120,10 +152,13 @@ export function receiptChanges(before: EventState | null, after: EventState | nu
   const eq = before.equipment !== undefined && after.equipment !== undefined;
   const beforeHeld = held(before, eq);
   const afterHeld = held(after, eq);
+  const banked = bankedItems ?? {};
   const inventory: ReceiptItem[] = [];
-  for (const name of new Set([...Object.keys(beforeHeld), ...Object.keys(afterHeld)])) {
+  for (const name of new Set([...Object.keys(beforeHeld), ...Object.keys(afterHeld), ...Object.keys(banked)])) {
     const b = beforeHeld[name] ?? 0;
-    const a = afterHeld[name] ?? 0;
+    const rawExtra = banked[name];
+    const extra = typeof rawExtra === 'number' && Number.isFinite(rawExtra) && rawExtra > 0 ? Math.round(rawExtra) : 0;
+    const a = (afterHeld[name] ?? 0) + extra;
     if (a !== b) inventory.push({ name, before: b, after: a });
   }
   return {
@@ -161,7 +196,7 @@ const withId = <T extends { name: string }>(list: T[], idOf?: (name: string) => 
     return id === undefined ? it : { ...it, id };
   });
 
-const placeText = (s: EventState) => `Tile ${s.x}, ${s.z}${s.plane > 0 ? `, floor ${s.plane}` : ''}`;
+const placeText = (s: EventState) => formatPlace(s.x, s.z, s.plane ?? s.level ?? 0);
 
 export function cardFor(subject: CardSubject, state: EventState | null, receipt: Receipt | null, at: Date, idOf?: (name: string) => number | undefined, clean?: (text: string) => string): CardRequest | null {
   switch (subject.kind) {

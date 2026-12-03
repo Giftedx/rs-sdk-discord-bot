@@ -5,8 +5,8 @@ import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from '../shared/sanitize';
 
-export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
-export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade'];
+export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart';
+export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart'];
 
 // The words that ask for each card. The first match wins, so the narrow kinds come first.
 const PICK: [InfoKind, RegExp][] = [
@@ -14,11 +14,13 @@ const PICK: [InfoKind, RegExp][] = [
   ['trade', /\b(trade|trading|traded)\b/i],
   ['shop', /\b(shop|shops|store|shopkeeper|stock)\b/i],
   ['bank', /\bbank(ed)?\b/i],
-  ['equipment', /\b(wear|wearing|worn|equip|equipped|equipment|gear|armou?r|weapons?|wield|wielding|outfit)\b/i],
-  ['inventory', /\b(inventory|invent|inv|backpack|bag|carry|carrying|holding)\b/i],
+  ['frame', /\b(?:where (?:are you|you are)|screenshots?|what (?:do you|can you) see|game view|frame)\b|\bshow\s+(?:me\s+)?(?:the\s+)?game\b/i],
+  ['xp_chart', /\b(xp today|recap|progress|gains?|chart)\b/i],
+  ['equipment', /\b(wear|wearing|worn|equip|equipped|equipment|gear|armou?r|weapons?|wield|wielding|outfit|axe|pickaxe|sword|shield|bow)\b/i],
+  ['inventory', /\b(inventory|invent|inv|backpack|bag|carry|carrying|holding|gp|gold|coins?|money)\b/i],
   ['prayer', /\b(pray|praying|prayers?)\b/i],
   ['nearby', /\b(nearby|around (you|here|us)|near (you|us|here)|close by|next to you|npcs?|monsters?|players?|on the ground)\b/i],
-  ['skills', /\b(skills?|stats|levels?|xp|experience)\b/i],
+  ['skills', /\b(skills?|stats|levels?|xp|experience|woodcutting|mining|fishing|cooking|smithing|attack|strength|defence|magic|ranged|thieving|combat|total)\b/i],
 ];
 
 /** The card that a question asks for, or null. */

@@ -125,4 +125,13 @@ describe('classifyMessage', () => {
     expect(p).toContain('A follow-up from a person whom the bot answered in the recent lines, on the same subject, is for the bot.');
     expect(p).toContain('A plain request for game information ("list all the rune armour"');
   });
+
+  test('the classifier prompt routes show/check state queries to question+card and includes frame/xp_chart', () => {
+    const { system } = addresseeParts(input);
+    expect(system).toContain('"show bank"');
+    expect(system).toContain('"where are you"');
+    expect(system).toContain('"frame"');
+    expect(system).toContain('"xp_chart"');
+    expect(system).toContain('unless they explicitly ask the bot to walk/go open/refresh something in-game');
+  });
 });

@@ -1,0 +1,389 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import type Anthropic from '@anthropic-ai/sdk';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import { createStore } from '../agent/store';
+import { createBudget } from '../orchestrator/budget';
+import { openDb } from '../orchestrator/db';
+import { createWakeCoordinator } from '../orchestrator/wakes';
+import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { loadBotConfig } from './config';
+import type { GuildContext } from './guild-context';
+import { createItemIdBook } from './receipt';
+import { BANK_BTN_ID, createGuildRouter, HELP_BTN_ID } from './router';
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function makeWorldState(skills: { name: string; level: number; baseLevel: number; experience: number }[]): BotWorldState {
+  return {
+    tick: 42,
+    inGame: true,
+    player: {
+      name: 'hero',
+      worldX: 3222,
+      worldZ: 3218,
+      level: 0,
+      combatLevel: 3,
+      hp: 10,
+      maxHp: 10,
+      runEnergy: 100,
+      weight: 0,
+      isDead: false,
+      combat: { inCombat: false, targetIndex: -1, lastAttackTick: 0 },
+    },
+    skills,
+    inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
+    equipment: [],
+    nearbyNpcs: [],
+    nearbyPlayers: [],
+    nearbyLocs: [],
+    groundItems: [],
+    gameMessages: [],
+    recentEvents: [],
+    combatEvents: [],
+  } as unknown as BotWorldState;
+}
+
+function makeRouterFixture(opts: {
+  confirmDestructive?: boolean;
+  readAll?: boolean;
+  allowedRoleId?: string;
+  operatorRoleId?: string;
+  anthropicCreate?: (params: unknown) => Promise<unknown>;
+  state?: BotWorldState | null;
+} = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'rs-router-test-'));
+  dirs.push(root);
+  const cfg = loadBotConfig({
+    DISCORD_TOKEN: 'x',
+    DISCORD_CHANNEL_ID: '123456789012345678',
+    ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
+    ...(opts.operatorRoleId ? { DISCORD_OPERATOR_ROLE_ID: opts.operatorRoleId } : {}),
+    ...(opts.readAll !== undefined ? { DISCORD_READ_ALL: opts.readAll ? '1' : '0' } : {}),
+    ...(opts.confirmDestructive !== undefined ? { DISCORD_CONFIRM_DESTRUCTIVE: opts.confirmDestructive ? '1' : '0' } : {}),
+    RS_ACCOUNT: 'mybot1',
+    RS_SERVER_HOST: 'game.example.org',
+    GAMELINK_SOCKET: join(root, 'gamelink.sock'),
+    GAMELINK_TOKEN_FILE: join(root, 'gamelink.token'),
+    BOT_ALLOW_UNSANDBOXED: '1',
+    DATA_DIR: join(root, 'data'),
+  }, root);
+  const guildCfg = cfg.guilds[0]!;
+  const db = openDb(':memory:');
+  const channelSent: { id: string; content: string }[] = [];
+  const drawnCards: string[] = [];
+  let frameCalls = 0;
+  let state: BotWorldState | null = opts.state !== undefined ? opts.state : makeWorldState([
+    { name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 },
+    { name: 'Attack', level: 1, baseLevel: 1, experience: 0 },
+    { name: 'Woodcutting', level: 1, baseLevel: 1, experience: 0 },
+    { name: 'Fishing', level: 1, baseLevel: 1, experience: 0 },
+  ]);
+
+  const store = createStore(join(root, 'store'));
+  let nextPubId = 1;
+  const ctx = {
+    cfg,
+    guildCfg,
+    splitMode: false,
+    db,
+    budget: createBudget(db, 30, { guild: guildCfg.name }),
+    runner: { isRunning: () => false, currentJobId: () => null, run: async () => { throw new Error('unused'); } },
+    link: {
+      tabStatus: () => 'in_game',
+      tabReason: () => null,
+      startFrames: () => {},
+      stopFrames: () => {},
+      framesActive: () => false,
+      frame: async () => { frameCalls++; return PNG; },
+      latestFrame: () => null,
+      drawCard: async (kind: string) => { drawnCards.push(kind); return PNG; },
+    },
+    anthropic: {
+      messages: {
+        create: opts.anthropicCreate ?? (async () => ({
+          content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: cfg.smallModel,
+        })),
+      },
+    } as unknown as Anthropic,
+    store,
+    knowledge: [],
+    apiReference: '',
+    wakes: createWakeCoordinator({ watchdogMs: cfg.watchdogMs }),
+    withLock: createKeyedLock(),
+    cardSemaphore: createSemaphore(1),
+    itemIds: createItemIdBook(),
+    getHealthSummary: () => 'Gateway connection: ws://127.0.0.1:8080 (connected)',
+    stopping: false,
+    channel: {
+      send: async (p: { content: string }) => {
+        const id = `pub-${nextPubId++}`;
+        channelSent.push({ id, content: p.content });
+        return { id, edit: async () => ({}) };
+      },
+    } as unknown as TextChannel,
+    card: { update: async () => {}, instructionStarted: async () => {}, instructionEnded: async () => {} } as unknown as GuildContext['card'],
+    advLog: null,
+    gallery: null,
+    posts: null,
+    goal: 'Train skills',
+    step: null,
+    script: null,
+    lastReceipt: null,
+    initialFrame: null,
+    logThreadInfo: null,
+    galleryThreadInfo: null,
+    recentFrames: [],
+    pendingAlerts: [],
+    current: null,
+    clean: (t: string) => t,
+    cleanUntrusted: (t: string) => t,
+    log: () => {},
+    freshState: () => state,
+    gameState: () => '# World State\nGateway: ws://127.0.0.1:8080\nCoins 500',
+    getGoal: () => ctx.goal,
+    setGoal: (g: string) => { ctx.goal = g; },
+    pushAlert: () => {},
+    emit: () => {},
+    draw: async () => PNG,
+    prevEvents: () => null,
+    rememberSeen: () => {},
+    infoCard: () => null,
+    runTick: () => {},
+    runNext: () => {},
+  } as unknown as GuildContext;
+
+  const router = createGuildRouter(ctx);
+  ctx.infoCard = router.infoCard;
+  return {
+    root,
+    ctx,
+    db,
+    store,
+    router,
+    channelSent,
+    drawnCards,
+    getFrameCalls: () => frameCalls,
+    setState: (s: BotWorldState | null) => { state = s; },
+  };
+}
+
+describe('createGuildRouter', () => {
+  test('/help and How to Play button return beginner guide with dynamic level-based starter ideas', async () => {
+    const fx = makeRouterFixture({ readAll: true });
+    const replies: { content: string; flags?: number }[] = [];
+    const cmd = {
+      commandName: 'help',
+      user: { id: 'u1', username: 'sam' },
+      member: { displayName: 'Sam', roles: [] },
+      reply: async (p: { content: string; flags?: number }) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction;
+
+    await fx.router.onCommand(cmd);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.flags).toBe(MessageFlags.Ephemeral);
+    expect(replies[0]!.content).toContain('Shared 2004 RuneScape character');
+    expect(replies[0]!.content).toContain('Market (GE)');
+    expect(replies[0]!.content).toContain('Kill chickens in Lumbridge');
+
+    // Level up skills -> starter ideas adapt to higher levels cleanly.
+    fx.setState(makeWorldState([
+      { name: 'Hitpoints', level: 25, baseLevel: 25, experience: 8_000 },
+      { name: 'Attack', level: 20, baseLevel: 20, experience: 4_500 },
+      { name: 'Woodcutting', level: 35, baseLevel: 35, experience: 23_000 },
+      { name: 'Fishing', level: 25, baseLevel: 25, experience: 8_000 },
+    ]));
+    await fx.router.onButton({
+      customId: HELP_BTN_ID,
+      user: { id: 'u1', username: 'sam' },
+      member: { displayName: 'Sam', roles: [] },
+      reply: async (p: { content: string; flags?: number }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(replies).toHaveLength(2);
+    expect(replies[1]!.flags).toBe(MessageFlags.Ephemeral);
+    expect(replies[1]!.content).toContain('willow');
+
+    fx.db.close();
+  });
+
+  test('question fallback uses pickInfoCard when classifier returns card:null, attaches frame/xp_chart PNGs, and leaves wiki questions card-free', async () => {
+    const seenPrompts: { system?: unknown; messages?: unknown }[] = [];
+    const fx = makeRouterFixture({
+      anthropicCreate: async params => {
+        const p = params as { system?: string };
+        seenPrompts.push(params as { system?: unknown; messages?: unknown });
+        if (p.system?.includes('You sort messages')) {
+          return {
+            content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+            stop_reason: 'end_turn',
+            model: 'claude-haiku-5-5',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'Here you go!' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-haiku-5-5',
+        };
+      },
+    });
+
+    // Seed two snapshots so xp_chart has a 24h series.
+    const now = Date.now();
+    fx.db.addSnapshot(fx.ctx.guildCfg.name, { hp: 10, maxHp: 10, x: 3222, z: 3218, plane: 0, inCombat: false, skills: { Woodcutting: { level: 1, xp: 0 } }, inventory: {} }, now - 60_000);
+    fx.db.addSnapshot(fx.ctx.guildCfg.name, { hp: 10, maxHp: 10, x: 3222, z: 3218, plane: 0, inCombat: false, skills: { Woodcutting: { level: 2, xp: 150 } }, inventory: {} }, now);
+
+    const replies: { content: string; files?: { name: string }[] }[] = [];
+    const mkMsg = (id: string) => ({
+      id,
+      channel: {},
+      author: { id: `u-${id}`, username: `u-${id}` },
+      member: { displayName: `u-${id}`, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string; files?: { name: string }[] }) => { replies.push(p); },
+    }) as unknown as Message;
+
+    // 1. "where are you?" with card:null -> attaches live frame.png.
+    await fx.router.onMessage(mkMsg('q1'), 'where are you?', true, async () => [], 'bot');
+    expect(fx.getFrameCalls()).toBe(1);
+    expect(replies.at(-1)?.files?.map(f => f.name)).toEqual(['frame.png']);
+
+    // 2. "xp today?" with card:null -> attaches xp_chart.png.
+    await fx.router.onMessage(mkMsg('q2'), 'how much xp today?', true, async () => [], 'bot');
+    expect(fx.drawnCards).toContain('xp_chart');
+    expect(replies.at(-1)?.files?.map(f => f.name)).toEqual(['xp_chart.png']);
+
+    // 3. General wiki question -> card:null stays null (no image attached), and personality + <bot_guide> reach answer model.
+    writeFileSync(join(fx.root, 'store', 'personality.md'), 'Friendly Lumbridge adventurer.');
+    await fx.router.onMessage(mkMsg('q3'), 'how do quests work?', true, async () => [], 'bot');
+    expect(replies.at(-1)?.files ?? []).toEqual([]);
+    const answerSys = String(seenPrompts.at(-1)?.system ?? '');
+    expect(answerSys).toContain('<bot_guide>');
+    expect(answerSys).toContain('Friendly Lumbridge adventurer.');
+
+    fx.db.close();
+  });
+
+  test('narrowed DESTRUCTIVE_RE allows safe phrases while confirming true destructive actions, and unseen Bank shows friendly copy', async () => {
+    const fx = makeRouterFixture({
+      confirmDestructive: true,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+
+    const replies: { content: string; components?: unknown[] }[] = [];
+    const mkMsg = (id: string, uid: string) => ({
+      id,
+      channel: {},
+      author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string; components?: unknown[] }) => { replies.push(p); },
+    }) as unknown as Message;
+
+    await fx.router.onMessage(mkMsg('m1', 'u1'), 'pick up drops around cows', true, async () => [], 'bot');
+    expect(replies).toHaveLength(0);
+    await fx.router.onMessage(mkMsg('m2', 'u2'), 'clear out cows in Lumbridge', true, async () => [], 'bot');
+    expect(replies).toHaveLength(0);
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(2);
+
+    // True destructive action still prompts confirmation.
+    await fx.router.onMessage(mkMsg('m3', 'u3'), 'clear my inventory', true, async () => [], 'bot');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.content).toContain('Confirm potentially destructive request');
+    expect(replies[0]!.components?.length).toBeGreaterThan(0);
+
+    // Unseen Bank button reply uses beginner-friendly copy.
+    const btnReplies: { content: string; flags?: number }[] = [];
+    await fx.router.onButton({
+      customId: BANK_BTN_ID,
+      user: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [] },
+      reply: async (p: { content: string; flags?: number }) => { btnReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(btnReplies[0]!.flags).toBe(MessageFlags.Ephemeral);
+    expect(btnReplies[0]!.content).toContain("I haven't opened the bank yet");
+
+    fx.db.close();
+  });
+
+  test('statusText hides raw SDK/gateway/script telemetry from players while keeping it for operators, and /queue posts votable public notice', async () => {
+    const OP_ROLE = '323456789012345678';
+    const fx = makeRouterFixture({ operatorRoleId: OP_ROLE });
+    fx.db.recordScriptRun(fx.ctx.guildCfg.name, 'chop-oaks', { ok: true, durationMs: 12_000, xpGained: 250 });
+
+    const playerStatus = fx.router.statusText(false);
+    expect(playerStatus).toContain('**Location:** Lumbridge (3222, 3218)');
+    expect(playerStatus).not.toContain('# World State');
+    expect(playerStatus).not.toContain('Gateway connection');
+    expect(playerStatus).not.toContain('**Scripts:**');
+
+    const opStatus = fx.router.statusText(true);
+    expect(opStatus).toContain('# World State');
+    expect(opStatus).toContain('Gateway connection');
+    expect(opStatus).toContain('**Scripts:** chop-oaks (1/1)');
+
+    // Seed an earlier item so /queue item #2 can be voted up by 👍.
+    fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Bob', 'chop logs', 'instruction', { userId: 'u0' });
+
+    // /queue instruction:... posts a public channel notice, saves its messageId, and supports 👍 votes + /queue listing.
+    const cmdReplies: { content: string; flags?: number }[] = [];
+    await fx.router.onCommand({
+      commandName: 'queue',
+      user: { id: 'u1', username: 'sam' },
+      member: { displayName: 'Sam', roles: [] },
+      options: { getString: (k: string) => (k === 'instruction' ? 'mine copper' : null) },
+      reply: async (p: { content: string; flags?: number }) => { cmdReplies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(fx.channelSent).toHaveLength(1);
+    expect(fx.channelSent[0]!.content).toContain('Queued (#2) by Sam: mine copper');
+    expect(fx.channelSent[0]!.content).toContain('React 👍');
+    expect(cmdReplies.at(-1)?.content).toBe('Queued (#2): mine copper');
+
+    // Another user votes 👍 on the public /queue notice -> vote is recorded and reflected in /queue list & statusText.
+    const pubId = fx.channelSent[0]!.id;
+    await fx.router.onReaction({
+      messageId: pubId,
+      userId: 'u2',
+      userIsBot: false,
+      emoji: '👍',
+    });
+    expect(fx.db.countQueueVotes(2)).toBe(1);
+
+    await fx.router.onCommand({
+      commandName: 'queue',
+      user: { id: 'u2', username: 'alex' },
+      member: { displayName: 'Alex', roles: [] },
+      options: { getString: () => null },
+      reply: async (p: { content: string; flags?: number }) => { cmdReplies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+    expect(cmdReplies.at(-1)?.content).toContain('#2: mine copper — by Sam (👍 1)');
+
+    // Operator /status receives includeOperatorInfo=true via PermissionFlagsBits.ManageGuild.
+    await fx.router.onCommand({
+      commandName: 'status',
+      user: { id: 'op1', username: 'mod' },
+      member: { displayName: 'Mod', roles: [OP_ROLE], permissions: PermissionFlagsBits.ManageGuild },
+      reply: async (p: { content: string; flags?: number }) => { cmdReplies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+    expect(cmdReplies.at(-1)?.content).toContain('# World State');
+
+    fx.db.close();
+  });
+});

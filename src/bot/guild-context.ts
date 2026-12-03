@@ -4,6 +4,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
 import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
 import type { Store } from '../agent/store';
+import type { WorldData } from '../agent/world-data';
 import type { JobRunner } from '../box/job-runner';
 import type { AdventureLog } from '../discord/adventure-log';
 import type { Gallery } from '../discord/gallery';
@@ -36,6 +37,7 @@ export interface RunningInstruction {
   framesStopped: boolean;
   requeuedByShutdown: boolean;
   startedAt: number;
+  gainedItems?: Record<string, number>;
 }
 
 export interface GuildContext {
@@ -54,6 +56,8 @@ export interface GuildContext {
   readonly withLock: ReturnType<typeof createKeyedLock>;
   readonly cardSemaphore: ReturnType<typeof createSemaphore>;
   readonly itemIds: ReturnType<typeof createItemIdBook>;
+  readonly worldData?: WorldData;
+  readonly seedDir?: string;
   readonly stopWaitMs?: number;
   readonly getHealthSummary?: () => string | null;
   readonly now?: () => number;
@@ -68,6 +72,7 @@ export interface GuildContext {
   step: string | null;
   script: string | null;
   lastReceipt: Receipt | null;
+  initialFrame?: Uint8Array | null;
   logThreadInfo: { id: string; url: string | null } | null;
   galleryThreadInfo: { id: string; url: string | null } | null;
   recentFrames: { at: number; png: Uint8Array }[];
@@ -80,6 +85,7 @@ export interface GuildContext {
   log(line: string): void;
   freshState(): BotWorldState | null;
   gameState(): string;
+  gameStateSummary?: () => string | null;
   getGoal(): string | null;
   setGoal(text: string): void;
   pushAlert(alert: string): void;

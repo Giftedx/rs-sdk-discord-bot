@@ -3,12 +3,44 @@
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { errText } from '../shared/runtime';
+import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
 const SNAPSHOT_MS = 30_000;
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
+
+function hasEdibleFood(s: BotWorldState): boolean | undefined {
+  if (s.inventory.length === 0) return false;
+  let hasOptionsMeta = false;
+  for (const it of s.inventory) {
+    if (!Array.isArray(it.optionsWithIndex)) continue;
+    hasOptionsMeta = true;
+    if (it.optionsWithIndex.some(op => /^eat$/i.test(op.text.trim()))) return true;
+  }
+  return hasOptionsMeta ? false : undefined;
+}
+
+function buildActivityKey(s: BotWorldState): string {
+  const lastHitTick = (s.combatEvents ?? []).reduce(
+    (max, ev) => (typeof ev.tick === 'number' && ev.tick > max ? ev.tick : max),
+    -1,
+  );
+  const eq = (s.equipment ?? [])
+    .map(e => `${e.slot}:${e.id}:${e.count}`)
+    .sort()
+    .join(',');
+  return [
+    `b${s.bank?.isOpen ? 1 : 0}`,
+    `s${s.shop?.isOpen ? 1 : 0}`,
+    `g${s.ge?.isOpen ? 1 : 0}`,
+    `t${s.trade?.isOpen ? 1 : 0}`,
+    `c${s.player?.combat?.inCombat ? 1 : 0}`,
+    `h${lastHitTick}:${(s.combatEvents ?? []).length}`,
+    `eq:${eq}`,
+  ].join('|');
+}
 
 function bankCountMap(items: readonly { name: string; count: number }[]): Map<string, number> {
   const m = new Map<string, number>();
@@ -32,6 +64,8 @@ export function createGuildPoller(ctx: GuildContext) {
   let lastBufferedFramePng: Uint8Array | null = null;
   let lastInstructionId: number | null = null;
   let pendingDeathFrame: Promise<Uint8Array | null> | null = null;
+  let initialFrameInFlight = false;
+  let initialFrameAttempted = false;
 
   /**
    * Saves open bank/GE/shop/trade snapshots when changed; clears lastSeenJson when a window
@@ -93,14 +127,34 @@ export function createGuildPoller(ctx: GuildContext) {
       }
       // Clear prevEvents across logout/relogin transitions so stale pre-logout state cannot diff falsely.
       if (lastTab === 'in_game' || !inGame) flushSession(ctx.channel !== null);
+      if (!inGame) {
+        ctx.initialFrame = null;
+        initialFrameAttempted = false;
+      }
       lastTab = tab;
       void ctx.card?.update();
     } else if (!inGame) {
       flushSession(ctx.channel !== null);
     }
 
+    if (link.latestFrame()) ctx.initialFrame = null;
+
     // Wait until attach() sets the channel so early events and wakes are never dropped silently.
     if (ctx.channel === null) return;
+
+    if (inGame && !ctx.current && !link.latestFrame() && !ctx.initialFrame && !initialFrameInFlight && !initialFrameAttempted) {
+      initialFrameAttempted = true;
+      initialFrameInFlight = true;
+      void link.frame()
+        .then(png => {
+          if (png && !ctx.stopping && link.tabStatus() === 'in_game') {
+            ctx.initialFrame = png;
+            void ctx.card?.update();
+          }
+        })
+        .catch(() => {})
+        .finally(() => { initialFrameInFlight = false; });
+    }
 
     const curId = ctx.current?.row.id ?? null;
     if (curId !== null && curId !== lastInstructionId) {
@@ -177,6 +231,7 @@ export function createGuildPoller(ctx: GuildContext) {
     const canNonUrgent = ctx.current === null && !paused && bStatus.canWake;
     const hasWaiting = canNonUrgent ? db.countWaiting(guildName) > 0 : false;
     const checkTimersAndReview = canNonUrgent && !hasWaiting && !jobRunning;
+    const hasFood = state ? hasEdibleFood(state) : undefined;
     const actions = wakes.tick({
       guild: guildName,
       now,
@@ -190,6 +245,8 @@ export function createGuildPoller(ctx: GuildContext) {
       paused,
       lastReviewAt: checkTimersAndReview && cfg.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
       wrappingUp: ctx.current?.framesStopped === true,
+      ...(hasFood !== undefined ? { hasFood } : {}),
+      ...(state ? { activityKey: buildActivityKey(state) } : {}),
     });
     for (const a of actions) {
       if (a.type === 'abort_job') {

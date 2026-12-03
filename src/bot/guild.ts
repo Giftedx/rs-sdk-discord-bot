@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { KnowledgeChunk, KnowledgePack } from '../agent/knowledge';
 import { fileSeedRecord, seedStore } from '../agent/seed';
 import { createStore } from '../agent/store';
+import { createWorldData } from '../agent/world-data';
 import type { JobCgroup, JobLimits } from '../box/cgroup';
 import { createJobRunner, createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import type { SkillSample, XpChartCard } from '../cards/schema';
@@ -18,13 +19,14 @@ import { Gallery, isGalleryEvent } from '../discord/gallery';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
-import { eventText, type GameEvent } from '../events/diff';
+import { eventText, isRealSkill, type GameEvent } from '../events/diff';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator/wakes';
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
+import { formatPlace, nearestBank } from '../shared/regions';
 import { bounded, errText } from '../shared/runtime';
 import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
@@ -35,7 +37,7 @@ import type { GuildContext } from './guild-context';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -144,21 +146,62 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   });
 
   const store = createStore(g.dataDir);
-  const added = seedStore(store, join(sh.root, 'seed'), fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
+  const seedDir = join(sh.root, 'seed');
+  const added = seedStore(store, seedDir, fileSeedRecord(join(g.dataDir, 'seed-hashes.json')));
   log(added.length > 0 ? `seed scripts added: ${added.join(', ')}` : 'seed scripts: none new');
+  const worldData = createWorldData(join(sh.root, 'vendor', 'rs-sdk', 'server', 'content'));
 
   const freshState = (): BotWorldState | null => {
     const s = lastGame();
     return s && Date.now() - s.at < STATE_FRESH_MS ? s.state : null;
   };
 
+  function formatNearbyOptions(s: BotWorldState): string[] {
+    const lines: string[] = [];
+    const dedup = <T extends { name: string; distance: number; options?: string[] }>(list: T[] | undefined, cap: number): string[] => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      const sorted = [...(list ?? [])]
+        .filter(x => x.distance <= 12 && Array.isArray(x.options) && x.options.some(o => Boolean(o && o.trim())))
+        .sort((a, b) => a.distance - b.distance);
+      for (const item of sorted) {
+        const opts = item.options!.map(o => o.trim()).filter(Boolean);
+        const key = `${item.name}|${opts.join(',')}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(`${item.name} (${Math.round(item.distance)}t): [${opts.join(', ')}]`);
+        if (out.length >= cap) break;
+      }
+      return out;
+    };
+    const npcOpts = dedup(s.nearbyNpcs, 10);
+    if (npcOpts.length > 0) lines.push(`Nearby NPC options (<=12t): ${npcOpts.join('; ')}`);
+    const locOpts = dedup(s.nearbyLocs, 14);
+    if (locOpts.length > 0) lines.push(`Nearby loc options (<=12t): ${locOpts.join('; ')}`);
+    return lines;
+  }
+
+  function gameStateSummary(): string | null {
+    const last = lastGame();
+    if (!last) return null;
+    const p = last.state.player;
+    const placeLine = p
+      ? (() => {
+          const bank = nearestBank(p.worldX, p.worldZ, p.level);
+          return `Place: ${formatPlace(p.worldX, p.worldZ, p.level)}. Nearest bank: ${bank.name} (${bank.x}, ${bank.z}${bank.plane > 0 ? `, floor ${bank.plane}` : ''}, ~${Math.round(bank.distance)} tiles).`;
+        })()
+      : null;
+    const optLines = formatNearbyOptions(last.state);
+    const text = formatWorldState(last.state, Date.now() - last.at, { brief: true });
+    const body = [placeLine, ...optLines, text].filter(Boolean).join('\n');
+    return body.length > 8_000 ? `${body.slice(0, 8_000).toWellFormed()}\n[... cut ...]` : body.toWellFormed();
+  }
+
   function gameState(): string {
     const ps = link.proxyStatus();
     const head = `Game tab: ${tabLine(link.tabStatus(), link.tabReason())}. Gateway connection: ${ps.connected ? `up (${ps.gateway})` : `down${ps.lastError ? ` (${ps.lastError})` : ''}`}.`;
-    const last = lastGame();
-    if (!last) return `${head}\nNo game state yet.`;
-    const text = formatWorldState(last.state, Date.now() - last.at, { brief: true });
-    return `${head}\n${text.length > 8_000 ? `${text.slice(0, 8_000).toWellFormed()}\n[... cut ...]` : text.toWellFormed()}`;
+    const body = gameStateSummary();
+    return body ? `${head}\n${body}` : `${head}\nNo game state yet.`;
   }
 
   const budget = createBudget(db, cfg.monthlyCapUsd, {
@@ -195,6 +238,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     withLock: sh.withLock,
     cardSemaphore,
     itemIds: createItemIdBook(),
+    worldData,
+    seedDir,
     ...(sh.stopWaitMs !== undefined ? { stopWaitMs: sh.stopWaitMs } : {}),
     ...(sh.getHealthSummary ? { getHealthSummary: () => sh.getHealthSummary!(g.name) } : {}),
 
@@ -209,6 +254,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     step: null,
     script: null,
     lastReceipt: null,
+    initialFrame: null,
     logThreadInfo: null,
     galleryThreadInfo: null,
     recentFrames: [],
@@ -220,6 +266,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     freshState,
     gameState,
+    gameStateSummary,
     getGoal: () => ctx.goal,
     setGoal: t => {
       const kept = redactSecrets(t, secretList);
@@ -231,8 +278,18 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     },
     emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void {
       db.addEvent(g.name, e.kind, eventText(e), e);
-      if (e.kind === 'item_gain') ctx.advLog?.addItems(e.items);
-      else ctx.advLog?.add(logLine(e, requester));
+      if (e.kind === 'item_gain') {
+        ctx.advLog?.addItems(e.items);
+        if (ctx.current?.gainedItems) {
+          for (const it of e.items) {
+            if (it.count > 0 && it.name) {
+              ctx.current.gainedItems[it.name] = (ctx.current.gainedItems[it.name] ?? 0) + it.count;
+            }
+          }
+        }
+      } else {
+        ctx.advLog?.add(logLine(e, requester));
+      }
       if (ctx.gallery && isGalleryEvent(e, cfg.milestoneLevels ?? undefined)) {
         const extraFrames = collectStripFrames(e.kind === 'death');
         void ctx.gallery.onEvent(e, e.kind === 'death' ? deathFrame : undefined, extraFrames);
@@ -277,17 +334,24 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
     const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
     // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
-    // Row 2: [GE] [Nearby] [Adventure Log ↗] [Gallery ↗]
+    // Row 2: [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗] [How to Play]
     const buttons: CardButton[] = [
       { id: SKILLS_BTN_ID, label: 'Skills' },
       { id: INVENTORY_BTN_ID, label: 'Inventory' },
       { id: EQUIPMENT_BTN_ID, label: 'Equipment' },
       { id: BANK_BTN_ID, label: 'Bank' },
-      { id: GE_BTN_ID, label: 'GE' },
+      { id: GE_BTN_ID, label: 'Market (GE)' },
       { id: NEARBY_BTN_ID, label: 'Nearby' },
     ];
     if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
     if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
+    buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
+
+    const queueItems = waiting.slice(0, 3).map(r => ({
+      text: clean(r.text),
+      ...(r.wake === 'instruction' ? { user: clean(r.user) } : {}),
+      votes: db.countQueueVotes(r.id),
+    }));
 
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
@@ -303,11 +367,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         const maxText = Math.max(8, 49 - badge.length);
         return `${capCodePoints(safeText, maxText)}${badge}`;
       }),
+      queueItems,
+      readAll: cfg.readAll,
+      ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
       tabStatus: link.tabStatus(),
       tabReason: link.tabReason(),
-      frame: link.latestFrame()?.png ?? null,
+      frame: link.latestFrame()?.png ?? ctx.initialFrame ?? null,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
       xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS),
       lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
@@ -416,6 +483,18 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: skillSamples,
+        topAdventurersSince: since => db.topAdventurersSince(g.name, since),
+        levelsSummary: () => {
+          const s = freshState() ?? (lastGame()?.state ?? null);
+          if (!s) return null;
+          const total = s.skills
+            .filter(k => isRealSkill(k.name))
+            .reduce((sum, k) => sum + (Number.isFinite(k.baseLevel) ? k.baseLevel : 0), 0);
+          const combat = s.player?.combatLevel;
+          return total > 0 || (combat !== undefined && combat > 0)
+            ? { ...(total > 0 ? { totalLevel: total } : {}), ...(combat !== undefined && combat > 0 ? { combatLevel: combat } : {}) }
+            : null;
+        },
         ...(cfg.cards ? {
           draw: (subj: CardSubject) => ctx.draw(subj),
           drawChart: (d: XpChartCard) => cardSemaphore.acquire(() => link.drawCard('xp_chart', d)),

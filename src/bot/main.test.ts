@@ -13,6 +13,7 @@ import type { Guild } from './guild';
 import {
   createChannelHistoryBuffer, mentionsBot, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
 } from './main';
+import { ADMIT_TEXT } from './router';
 
 const dirs: string[] = [];
 const makeTmp = () => {
@@ -501,7 +502,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const handle = await botPromise;
     expect(ctx.notifications).toEqual(['READY=1']);
     expect(slashRegistered).toHaveLength(1);
-    expect(slashRegistered[0]).toHaveLength(5);
+    expect(slashRegistered[0]).toHaveLength(6);
 
     // InteractionCreate dispatches isChatInputCommand() onto g.onCommand().
     ctx.clients[0]!.emit(Events.InteractionCreate, {
@@ -948,13 +949,13 @@ describe('runBot lifecycle, routing, and resilience', () => {
     for (let i = 0; i < 30; i++) client.emit(Events.MessageCreate, mention(`c${i}`, `u-${i}`, '  '));
     await new Promise(r => setTimeout(r, 20));
     expect(replies).toHaveLength(10);
-    expect(replies.slice(1).every(r => r.text === 'Give me an instruction.')).toBe(true);
+    expect(replies.slice(1).every(r => r.text === ADMIT_TEXT.empty)).toBe(true);
 
     // A minute later the member is answered again.
     nowMs += 61_000;
     client.emit(Events.MessageCreate, mention('d1', 'u1', '  '));
     await new Promise(r => setTimeout(r, 20));
-    expect(replies.at(-1)).toEqual({ user: 'u1', text: 'Give me an instruction.' });
+    expect(replies.at(-1)).toEqual({ user: 'u1', text: ADMIT_TEXT.empty });
     expect(replies).toHaveLength(11);
     await handle.shutdown(0);
   });

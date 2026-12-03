@@ -5,10 +5,15 @@ import {
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
 } from 'discord.js';
 import { searchKnowledge } from '../agent/knowledge';
+import { xpChartData } from '../cards/xp-chart';
+import { xpGains } from '../discord/posts';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
 import { STATUS_ID } from '../discord/status-card';
+import { periodBounds } from '../orchestrator/budget';
 import type { InstructionRow } from '../orchestrator/db';
+import type { CompactState as WakeState } from '../orchestrator/wakes';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
+import { formatPlace } from '../shared/regions';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
@@ -17,9 +22,9 @@ import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
-  type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
+  type BankSeen, type GeSeen, type InfoKind, type InfoState, type ShopSeen, type TradeSeen,
 } from './info-cards';
-import type { CardRequest } from './receipt';
+import { friendlyTabNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
@@ -30,7 +35,7 @@ const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 256;
 const MAX_PENDING_CONFIRMS_PER_USER = 4;
-const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped|s)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
+const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?\s+(?:my\s+|the\s+|your\s+)?(?:inv(?:entory)?|bag|backpack|bank|gear|equipment|items?|all|everything|notes?|scripts?)|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
 
 /** The longest instruction text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
@@ -42,6 +47,7 @@ export interface AdmissionCheck {
   (userId: string, text: string, waiting: number, userWaiting?: number, opts?: { commit?: boolean }): AdmitResult;
   check(userId: string, text: string, waiting: number, userWaiting?: number): AdmitResult;
   commit(userId: string): void;
+  cooldownLeftMs(userId: string): number;
 }
 
 /** Checks a new instruction against length, cooldown, queue cap, and per-user queue limit. */
@@ -61,6 +67,12 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
     if (waiting >= opts.max) return { ok: false, reason: 'full' };
     if (userWaiting >= maxPerUser) return { ok: false, reason: 'user_limit' };
     return { ok: true, text: t };
+  }
+
+  function cooldownLeftMs(userId: string): number {
+    const last = lastByUser.get(userId);
+    if (last === undefined) return 0;
+    return Math.max(0, opts.userCooldownMs - (now() - last));
   }
 
   function commit(userId: string): void {
@@ -84,15 +96,16 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
   }) as AdmissionCheck;
   fn.check = check;
   fn.commit = commit;
+  fn.cooldownLeftMs = cooldownLeftMs;
   return fn;
 }
 
 export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], string> = {
   full: 'The queue is full. Try again later.',
   cooldown: 'Wait a little before your next instruction.',
-  empty: 'Give me an instruction.',
-  too_long: 'That instruction is too long.',
-  user_limit: 'You already have enough requests waiting in the queue.',
+  empty: 'Try telling me what to do or asking a question! For example: "chop some oak trees" or "what\'s in your bank?". Run /help or click **How to Play** for more ideas.',
+  too_long: `That request is too long (max ${MAX_INSTRUCTION_CHARS.toLocaleString('en-US')} characters). Please shorten it a bit.`,
+  user_limit: `You already have ${DEFAULT_MAX_QUEUED_PER_USER} requests waiting in the queue — use /cancel (or react ❌) to cancel one first.`,
 };
 
 export const SKILLS_BTN_ID = 'skills';
@@ -101,6 +114,7 @@ export const EQUIPMENT_BTN_ID = 'equipment';
 export const BANK_BTN_ID = 'bank';
 export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
+export const HELP_BTN_ID = 'how_to_play';
 export const PAUSE_BTN_ID = 'pause_toggle';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
 export const CANCEL_TIMER_BTN_PREFIX = 'cancel_timer:';
@@ -139,8 +153,46 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   NEARBY_BTN_ID,
 ]);
 
-export const isCancelEmoji = (emoji: string | null | undefined): boolean =>
+const ROLE_REFUSAL_MSG = 'You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!';
+
+const PERSONAL_STATE_RE = /\b(?:you|your|yours|you're|you've|we|our|ours|we're|we've|current(?:ly)?|right now|screenshot|recap|xp today|gains?|chart|show|check|view|open)\b|what(?:'s| is) in\b/i;
+const isPersonalStateQuestion = (text: string): boolean => PERSONAL_STATE_RE.test(text);
+
+const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
+  bank: "I haven't opened the bank yet — tell me to check the bank and I'll walk over and take a look!",
+  ge: "I haven't opened the Grand Exchange yet — tell me to check the GE and I'll walk over and take a look!",
+  shop: "I haven't opened a shop yet — tell me to visit a shop and I'll check its stock!",
+  trade: "I haven't had a trade screen open recently.",
+};
+
+function starterIdeas(s: InfoState | null): string[] {
+  const lvl = (name: string): number => {
+    const found = s?.skills?.find(k => k.name.toLowerCase() === name.toLowerCase());
+    return found && Number.isFinite(found.baseLevel) ? found.baseLevel : 1;
+  };
+  const combat = Math.max(lvl('Attack'), lvl('Strength'), lvl('Defence'));
+  const wc = lvl('Woodcutting');
+  const fish = lvl('Fishing');
+  const mine = lvl('Mining');
+  const ideas: string[] = [];
+  if (combat < 15) ideas.push('Kill chickens in Lumbridge and bury the bones');
+  else if (combat < 40) ideas.push('Fight cows in Lumbridge and bank the cowhides');
+  else ideas.push('Fight hill giants or train melee and bank the loot');
+  if (wc < 15) ideas.push('Chop trees near Lumbridge and bank the logs');
+  else if (wc < 30) ideas.push('Chop oak trees and bank the oak logs');
+  else ideas.push('Chop willow trees in Draynor Village and bank them');
+  if (fish < 15) ideas.push('Catch shrimps at Lumbridge Swamp and cook them');
+  else if (fish < 40) ideas.push('Fish trout and salmon at Barbarian Village and cook them');
+  else ideas.push('Catch lobsters and cook them');
+  if (mine < 15) ideas.push('Mine copper and tin south-east of Varrock and smelt bronze');
+  else if (mine < 30) ideas.push('Mine iron ore and bank it');
+  else ideas.push('Mine coal and iron and smelt steel bars');
+  return ideas;
+}
+
+const isCancelEmoji = (emoji: string | null | undefined): boolean =>
   typeof emoji === 'string' && /^(?:\u{274c}|\u{2716}\u{fe0f}?)$/u.test(emoji);
+export { isCancelEmoji };
 
 const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   const m = /^\s*(pause|resume)(?:\s+(?:bot|queue|wakes))?[!.]*\s*$/i.exec(text);
@@ -203,6 +255,17 @@ export function createGuildRouter(ctx: GuildContext) {
   const mayReplyRefusal = (userId: string, kind: 'refusal' | 'limit' = 'refusal'): boolean =>
     (kind === 'limit' ? limitReplyUserLimit : refusalUserLimit)(userId) && refusalGuildLimit(guildCfg.name);
   const guildQuestionSemaphore = createSemaphore(2);
+  const capReachedMessage = (): string => {
+    const resetDate = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
+    return `My monthly spend cap is reached, so I cannot take new requests until it resets on ${resetDate}.`;
+  };
+  const admitMessage = (reason: Exclude<AdmitResult, { ok: true }>['reason'], userId: string): string => {
+    if (reason === 'cooldown') {
+      const secs = Math.max(1, Math.ceil(admit.cooldownLeftMs(userId) / 1000));
+      return `Please wait ${secs}s before sending another request.`;
+    }
+    return ADMIT_TEXT[reason];
+  };
   const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
   let confirmSeq = 0;
 
@@ -292,6 +355,24 @@ export function createGuildRouter(ctx: GuildContext) {
     const saved = <T,>(key: SeenKey) => db.getSeen<T>(guildCfg.name, key);
     let req: CardRequest | null = null;
     let facts = '';
+    if (kind === 'frame') return null;
+    if (kind === 'xp_chart') {
+      const samples = db.snapshotsSince<WakeState>(guildCfg.name, now - 24 * 3_600_000)
+        .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
+        .map(s => ({ time: s.time, skills: s.state.skills }));
+      const chart = xpChartData(samples, now);
+      if (!chart) return null;
+      const gains = xpGains(samples);
+      const gainList = Object.entries(gains)
+        .filter(([, v]) => v > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k} +${v.toLocaleString('en-US')}`)
+        .join(', ');
+      return {
+        req: { kind: 'xp_chart', data: chart },
+        facts: gainList ? `XP gained in the last 24 hours: ${gainList}.` : 'XP chart for the last 24 hours.',
+      };
+    }
     if (kind === 'bank') {
       const seen = saved<BankSeen>('bank');
       if (seen) { req = { kind, data: bankData(seen.value, now - seen.time) }; facts = bankText(seen.value, now - seen.time); }
@@ -351,20 +432,32 @@ export function createGuildRouter(ctx: GuildContext) {
     const goalText = goal ? ` (goal: ${capUntrusted(cleanUntrusted(goal), 120)})` : '';
     const pausedText = paused ? ' [PAUSED]' : '';
     const queueText = waiting.length
-      ? capUntrusted(waiting.map((w, i) => `${i + 1}. ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join(' | '), 350)
+      ? capUntrusted(waiting.map((w, i) => {
+          const votes = db.countQueueVotes(w.id);
+          const by = w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
+          const voteBadge = votes > 0 ? ` (👍 ${votes})` : '';
+          return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${by}${voteBadge}`;
+        }).join(' | '), 350)
       : 'empty';
     const timerText = timers.length
       ? capUntrusted(timers.map(t => `${utcClock(t.due)} ${cleanUntrusted(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
-    const safeGameState = clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900);
     const threads = threadsLine();
+    const s = ctx.freshState();
+    const p = s?.player;
+    const tabNote = friendlyTabNote(link.tabStatus(), link.tabReason());
+    const playerGameLine = p
+      ? `**Location:** ${formatPlace(p.worldX, p.worldZ, p.level)} · **HP:** ${p.hp}/${p.maxHp}${p.combat?.inCombat ? ' (in combat)' : ''} · **Combat:** lvl ${p.combatLevel}`
+      : `**Game:** ${tabNote ?? 'Connecting to the game...'}`;
+
+    const safeGameState = includeOperatorInfo ? clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900) : '';
     const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
     let scriptLine: string | null = null;
     if (includeOperatorInfo) {
       try {
         const stats = db.listScriptStats(guildCfg.name).slice(0, 3);
         if (stats.length > 0) {
-          scriptLine = stats.map(s => `${s.name} (${s.successes}/${s.runs})`).join(' · ');
+          scriptLine = stats.map(st => `${st.name} (${st.successes}/${st.runs})`).join(' · ');
         }
       } catch { /* ignore */ }
     }
@@ -372,6 +465,7 @@ export function createGuildRouter(ctx: GuildContext) {
     // and the bot's own thread mentions are joined after it.
     const head = clean([
       `**Now:** ${nowText}${goalText}${pausedText}`,
+      ...(!includeOperatorInfo ? [playerGameLine] : []),
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
     ].join('\n'));
@@ -379,7 +473,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ...(scriptLine ? [`**Scripts:** ${scriptLine}`] : []),
       ...(healthLine ? [`**Health:** ${healthLine}`] : []),
       `**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`,
-      '```', safeGameState, '```',
+      ...(includeOperatorInfo ? ['```', safeGameState, '```'] : []),
     ].join('\n'));
     const out = [head, ...(threads ? [threads] : []), tail].join('\n');
     // The same cut as clean() makes at Discord's message limit.
@@ -396,10 +490,23 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
-    if (budget.overCap()) return 'My monthly spend cap is reached, so I cannot answer right now.';
+    if (budget.overCap()) return capReachedMessage();
     let knowledge = '';
     try { knowledge = searchKnowledge(ctx.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
-    const parts = questionParts({ status: statusText(), extra, knowledge, history, author, text });
+    const summary = ctx.gameStateSummary?.() ?? null;
+    const qaStatus = summary
+      ? `${statusText(false)}\n\`\`\`\n${clean(summary).replace(/```/g, '`\u200b``').slice(0, 1_800)}\n\`\`\``
+      : statusText(false);
+    const parts = questionParts({
+      status: qaStatus,
+      extra,
+      knowledge,
+      history,
+      author,
+      text,
+      personality: ctx.store.readPersonality(),
+      readAll: cfg.readAll,
+    });
     try {
       return (await small(parts, 512)) || 'Sorry, I could not answer that.';
     } catch (err) {
@@ -632,7 +739,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (!isAllowed) {
-      if (direct) await refuse('You do not have the role that can talk to me.');
+      if (direct) await refuse(ROLE_REFUSAL_MSG);
       return;
     }
 
@@ -641,7 +748,7 @@ export function createGuildRouter(ctx: GuildContext) {
         await reply(stopCurrentWork(stopTarget).replyText);
         return;
       }
-      if (direct) await refuse('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      if (direct) await refuse(capReachedMessage());
       return;
     }
 
@@ -697,14 +804,14 @@ export function createGuildRouter(ctx: GuildContext) {
 
     // C13: Re-check budget cap after small-model classification before enqueuing.
     if (budget.overCap()) {
-      await refuse('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      await refuse(capReachedMessage());
       return;
     }
 
     // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
     const ok = admit.check(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
     if (!ok.ok) {
-      await refuse(ADMIT_TEXT[ok.reason], 'limit');
+      await refuse(admitMessage(ok.reason, message.author.id), 'limit');
       return;
     }
 
@@ -743,15 +850,34 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (budget.overCap()) {
-      if (direct) await refuse('My monthly spend cap is reached, so I cannot answer right now.');
+      if (direct) await refuse(capReachedMessage());
       return;
     }
     if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
-    const kind = cardHint !== undefined ? cardHint : pickInfoCard(text);
+    const kind = cardHint !== undefined && cardHint !== null
+      ? cardHint
+      : (cardHint === undefined || isPersonalStateQuestion(text))
+        ? pickInfoCard(text)
+        : null;
+    if (kind === 'frame') {
+      const s = ctx.freshState();
+      const p = s?.player;
+      const frameFacts = p ? `Location: ${formatPlace(p.worldX, p.worldZ, p.level)}.` : '';
+      const [answer, png] = await guildQuestionSemaphore.acquire(() =>
+        Promise.all([
+          answerQuestion(author, text, history, frameFacts),
+          link.frame().catch(() => null).then(f => f ?? link.latestFrame()?.png ?? null),
+        ]),
+      );
+      if (ctx.stopping) return;
+      await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: 'frame.png' })] : [], true);
+      return;
+    }
     const info = kind ? infoCard(kind) : null;
+    const extraFacts = info?.facts.slice(0, 6_000) ?? (kind === 'xp_chart' ? 'No XP gained in the last 24 hours yet.' : '');
     const [answer, png] = await guildQuestionSemaphore.acquire(() =>
       Promise.all([
-        answerQuestion(author, text, history, info?.facts.slice(0, 6_000) ?? ''),
+        answerQuestion(author, text, history, extraFacts),
         cfg.cards && info && !budget.overCap()
           ? ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
               log(`${info.req.kind} card not drawn: ${errText(err)}`);
@@ -811,7 +937,10 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     const info = infoCard(cardKind);
     if (!info) {
-      await interaction.reply({ content: 'No fresh game state for that card yet.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({
+        content: UNSEEN_CARD_MSG[cardKind] ?? "I'm still connecting to the game — try again in a moment!",
+        flags: MessageFlags.Ephemeral,
+      }).catch(() => {});
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
@@ -868,16 +997,47 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (budget.overCap()) {
-      await clearConfirmButtons('My monthly spend cap is reached, so I cannot take new requests until it resets.');
+      await clearConfirmButtons(capReachedMessage());
       return;
     }
     const ok = admit.check(pending.userId, pending.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, pending.userId));
     if (!ok.ok) {
-      await clearConfirmButtons(ADMIT_TEXT[ok.reason]);
+      await clearConfirmButtons(admitMessage(ok.reason, pending.userId));
       return;
     }
     enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId);
     await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
+  }
+
+  async function replyHelp(
+    interaction: ButtonInteraction | ChatInputCommandInteraction,
+    member: RoleCheckMember,
+  ): Promise<void> {
+    const howToTalk = cfg.readAll
+      ? 'Just talk in this channel in plain English (or use `/queue`) to give me a task or ask a question.'
+      : '@mention me, reply to one of my messages, or use `/queue` to give me a task or ask a question.';
+    const ideas = starterIdeas(ctx.freshState()).map(idea => `- "${idea}"`).join('\n');
+    const roleNote = guildCfg.allowedRoleId && !allowed(member) && !canOperate(member)
+      ? '\n\nNote: You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!'
+      : '';
+    const content = clean([
+      '**How to Play** — Shared 2004 RuneScape character played by AI for this channel.',
+      '',
+      `**Controls:** ${howToTalk}`,
+      '- `/queue` to view the queue or add a request · `/status` for your private stat sheet & cancel buttons',
+      '- React 👍 on a queued request to vote it up · React ❌ (or `/cancel`) to cancel your waiting request',
+      '- Use `/stop` or the **Stop** button (or say `stop`) to stop what I am doing right now',
+      '',
+      '**Status Card Buttons:**',
+      '- **Status** = private stat sheet & queue controls · **Skills** = skill levels · **Inventory** = carried items (28 slots)',
+      '- **Equipment** = worn gear · **Bank** = last seen bank · **Market (GE)** = Grand Exchange marketplace',
+      '- **Nearby** = monsters, players & loot around me · **Adventure Log** = live event feed · **Gallery** = milestone & death screenshots',
+      '',
+      '**Starter ideas to try right now:**',
+      ideas,
+      '- Ask a question like `"what\'s in your bank?"`, `"where are you?"`, or `"what axe can you use?"`',
+    ].join('\n') + roleNote);
+    await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
   async function onButton(interaction: ButtonInteraction): Promise<void> {
@@ -887,6 +1047,11 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId === STATUS_ID) {
       await replyStatus(interaction, member, userId);
+      return;
+    }
+
+    if (interaction.customId === HELP_BTN_ID) {
+      await replyHelp(interaction, member);
       return;
     }
 
@@ -966,7 +1131,7 @@ export function createGuildRouter(ctx: GuildContext) {
     author: string,
   ): Promise<void> {
     if (!allowed(member)) {
-      await interaction.reply({ content: 'You do not have the role that can talk to me.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({ content: ROLE_REFUSAL_MSG, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
     const raw = interaction.options?.getString?.('instruction') ?? null;
@@ -976,8 +1141,14 @@ export function createGuildRouter(ctx: GuildContext) {
       // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
       // the links are wrapped again after it. The list is cut at 1800 code points and then at
       // Discord's limit in UTF-16 units (an astral character counts two), with room for that '>'.
+      const listLine = (w: InstructionRow, i: number) => {
+        const votes = db.countQueueVotes(w.id);
+        const by = w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
+        const voteBadge = votes > 0 ? ` (👍 ${votes})` : '';
+        return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${by}${voteBadge}`;
+      };
       const text = waiting.length > 0
-        ? neutralizeLinks(capDiscordText(capCodePoints(waiting.map((w, i) => `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}`).join('\n'), 1800), DISCORD_MAX - 2))
+        ? neutralizeLinks(capDiscordText(capCodePoints(waiting.map(listLine).join('\n'), 1800), DISCORD_MAX - 2))
         : 'Queue is empty.';
       await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
@@ -988,12 +1159,12 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (budget.overCap()) {
-      await interaction.reply({ content: 'My monthly spend cap is reached, so I cannot take new requests until it resets.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({ content: capReachedMessage(), flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
     const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
     if (!ok.ok) {
-      await interaction.reply({ content: ADMIT_TEXT[ok.reason], flags: MessageFlags.Ephemeral }).catch(() => {});
+      await interaction.reply({ content: admitMessage(ok.reason, uid), flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
     const confirmOutcome = createDestructiveConfirm({ userId: uid, author, text: ok.text });
@@ -1005,17 +1176,30 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       return;
     }
-    const id = enqueueAndRun(author, ok.text, uid);
-    await interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    admit.commit(uid);
+    const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
+    const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);
+    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`);
+    const [pubMsg] = await Promise.all([
+      ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } }).catch(() => null),
+      interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {}),
+    ]);
+    const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
+    if (pubId) db.setMessageId(id, pubId);
+    void ctx.card?.update();
+    ctx.runNext();
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     if (ctx.stopping) return;
     const member = interaction.member as RoleCheckMember;
     const userId = interaction.user?.id;
-    const author = interaction.user?.username ?? 'user';
+    const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
 
     switch (interaction.commandName) {
+      case 'help':
+        await replyHelp(interaction, member);
+        return;
       case 'status':
         await replyStatus(interaction, member, userId);
         return;

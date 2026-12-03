@@ -3,7 +3,7 @@ import { validateCardData } from '../cards/schema';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import {
   buildReceipt, cardFor, cardLastEvent, cardView, createItemIdBook,
-  endedOf, receiptChanges, receiptEvent, tabLine,
+  endedOf, friendlyTabNote, receiptChanges, receiptEvent, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
@@ -22,13 +22,16 @@ describe('cardView', () => {
     const v = cardView({ ...base, running: 'chop', step: 'job 1', tabStatus: 'reloading', budgetNote: 'daily allowance used', frame: png });
     expect(v.goal).toBe('chop');
     expect(v.step).toBe('job 1');
-    expect(v.note).toBe('game tab: reloading');
+    expect(v.note).toBe('Reconnecting to the game...');
     expect(v.frame).toBe(png);
   });
   test('the reason of the tab, the inventory, xp samples, the last event and the script', () => {
     const samples = [{ time: 0, skills: {} }, { time: 60_000, skills: {} }];
-    const v = cardView({ ...base, running: 'chop', tabStatus: 'login_refused', tabReason: 'Invalid username or password.', inventory: { used: 3, max: 28 }, xpSamples: samples, lastEvent: 'Got 1 x Logs.', script: 'chop-trees' });
-    expect(v.note).toBe('game tab: login_refused (Invalid username or password.)');
+    const v = cardView({ ...base, running: 'chop', tabStatus: 'login_refused', tabReason: 'Invalid username or password.', inventory: { used: 3, max: 28 }, xpSamples: samples, lastEvent: 'Got 1 x Logs.', script: 'chop-trees', readAll: true, place: 'Lumbridge (3222, 3218)', queueItems: [{ text: 'chop oaks', user: 'sam', votes: 2 }] });
+    expect(v.note).toBe('Game login refused — an operator needs to check the account.');
+    expect(v.readAll).toBe(true);
+    expect(v.place).toBe('Lumbridge (3222, 3218)');
+    expect(v.queueItems).toEqual([{ text: 'chop oaks', user: 'sam', votes: 2 }]);
     expect(v.inventory).toEqual({ used: 3, max: 28 });
     expect(v.xpSamples).toBe(samples);
     expect(v.lastEvent).toBe('Got 1 x Logs.');
@@ -60,6 +63,25 @@ describe('receiptChanges', () => {
     const eqBefore = { ...state, inventory: { Logs: 2 }, equipment: { 'Bronze axe': 1 } };
     const eqAfter = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
     expect(receiptChanges(eqBefore, eqAfter).inventory).toEqual([]);
+
+    // Banked items gained during a script (via item_gain events) still appear as net positive gains.
+    const bankedBefore = { ...state, inventory: { 'Bronze axe': 1 } };
+    const bankedAfter = { ...state, inventory: { 'Bronze axe': 1, Logs: 4 } };
+    expect(receiptChanges(bankedBefore, bankedAfter, { Logs: 24, Coins: 0 }).inventory).toEqual([
+      { name: 'Logs', before: 0, after: 28 },
+    ]);
+  });
+
+  test('wakeLabel and friendlyTabNote translate internal wakes and tab states', () => {
+    expect(wakeLabel('instruction', 'sam')).toBe('from sam');
+    expect(wakeLabel('trigger_urgent')).toBe(WAKE_LABELS.trigger_urgent);
+    expect(wakeLabel('trigger')).toBe('Auto-check');
+    expect(wakeLabel('timer')).toBe('Scheduled check');
+    expect(wakeLabel('review')).toBe('Daily notes tidy');
+    expect(friendlyTabNote('in_game')).toBeUndefined();
+    expect(friendlyTabNote('starting')).toBe('Reconnecting to the game...');
+    expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
+    expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
   });
 });
 
@@ -112,7 +134,7 @@ describe('cardFor', () => {
   });
   test('death carries the lost items and the killer guess', () => {
     expect(cardFor({ kind: 'death', lost: [{ name: 'Bronze axe', count: 1 }], killer: 'Goblin' }, state, null, at)?.data)
-      .toEqual({ place: 'Tile 3222, 3218', time: '2026-11-27 10:15 UTC', items: [{ name: 'Bronze axe', count: 1 }], killer: 'Goblin' });
+      .toEqual({ place: 'Lumbridge (3222, 3218)', time: '2026-11-27 10:15 UTC', items: [{ name: 'Bronze axe', count: 1 }], killer: 'Goblin' });
   });
   test('recap carries the xp per skill', () => {
     const recap = { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill: [{ skill: 'Attack', xp: 300 }] };
@@ -132,10 +154,10 @@ describe('cardFor', () => {
     expect(cardFor(receiptEvent('chop', 'finished'), null, r, at, book.get)?.data).toMatchObject({ inventory: [{ id: 995, name: 'Coins', before: 5, after: 9 }] });
   });
   test('death names the floor above the ground', () => {
-    expect(cardFor({ kind: 'death' }, { ...state, plane: 1 }, null, at)?.data).toMatchObject({ place: 'Tile 3222, 3218, floor 1' });
+    expect(cardFor({ kind: 'death' }, { ...state, plane: 1 }, null, at)?.data).toMatchObject({ place: 'Lumbridge, floor 1 (3222, 3218)' });
   });
   test('death names the tile and the time', () => {
-    expect(cardFor({ kind: 'death' }, state, null, at)).toEqual({ kind: 'death', data: { place: 'Tile 3222, 3218', time: '2026-11-27 10:15 UTC' } });
+    expect(cardFor({ kind: 'death' }, state, null, at)).toEqual({ kind: 'death', data: { place: 'Lumbridge (3222, 3218)', time: '2026-11-27 10:15 UTC' } });
   });
   test('receipt only with a receipt', () => {
     const e = receiptEvent('chop', 'finished');

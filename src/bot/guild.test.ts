@@ -16,7 +16,7 @@ import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
 import { startGuild, type Shared } from './guild';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
-  DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
+  DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
   MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
@@ -1082,20 +1082,20 @@ describe('Wave 2 bot behaviors in guild', () => {
     await guild3.stop();
 
     const statusOutputs = [...channelSent, ...channelEdits].map(m => m.content).join('\n');
-    expect(statusOutputs).toContain('[status card]');
-    expect(statusOutputs).toContain('The account died. Probably killed by Npc <secret>.');
+    expect(statusOutputs).toContain('🧭 **Adventurer Status**');
+    expect(statusOutputs).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(statusOutputs).not.toContain(rotated);
 
-    expect(channelSent.map(m => m.content).join('\n')).toContain('The account died. Probably killed by Npc <secret>.');
+    expect(channelSent.map(m => m.content).join('\n')).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(channelSent.map(m => m.content).join('\n')).not.toContain(rotated);
 
     expect(gallerySent.length).toBeGreaterThan(0);
-    expect(gallerySent.map(g => g.content).join('\n')).toContain('I died. Probably killed by Npc <secret>');
+    expect(gallerySent.map(g => g.content).join('\n')).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(gallerySent.map(g => g.content).join('\n')).not.toContain(rotated);
 
     const advLogOutputs = [...logSent, ...logEdits].map(l => l.content).join('\n');
-    expect(advLogOutputs).toContain('I finished a request for alice (no_tools: Finished with <secret>): test <secret>');
-    expect(advLogOutputs).toContain('I died. Probably killed by Npc <secret>');
+    expect(advLogOutputs).toContain('✅ I finished a request for alice (done: Finished with <secret>): test <secret>');
+    expect(advLogOutputs).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(advLogOutputs).not.toContain(rotated);
 
     db.close();
@@ -1267,14 +1267,15 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
 
-    // Check 2-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: GE,Nearby,Adventure Log,Gallery).
-    const statusCardSend = channelSent.find(m => m.content.includes('[status card]'));
+    // Check 2-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: Market (GE),Nearby,Adventure Log,Gallery,How to Play).
+    const statusCardSend = channelSent.find(m => m.content.includes('🧭 **Adventurer Status**'));
     expect(statusCardSend?.components).toHaveLength(2);
     const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
       .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
     expect(allBtnIds).toEqual([
       STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
       GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
+      HELP_BTN_ID,
     ]);
 
     // [Bank], [GE], [Nearby] render cards with flags: MessageFlags.Ephemeral.
@@ -1624,9 +1625,9 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(msgReplies.at(-1)).toBe('I am not doing anything right now.');
 
     await sendChat('m-op-instr', opMember, 'chop oak trees');
-    expect(msgReplies.at(-1)).toBe('You do not have the role that can talk to me.');
+    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
     await sendChat('m-op-q', opMember, 'what level am I?');
-    expect(msgReplies.at(-1)).toBe('You do not have the role that can talk to me.');
+    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
     expect(smallCalls).toBe(0);
 
     // F-017: in role-gated channel, outsider cannot click [Stop], while allowed teammate CAN stop an autonomous (userId: null) job.
@@ -2457,20 +2458,26 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
   test('F-027: executor stopRunning gates restart log on ctx.current.agent during wrap-up timeout', async () => {
     let releaseFrame!: () => void;
     let wrapUpResolve!: () => void;
+    let agentDone = false;
     const inWrapUp = new Promise<void>(r => { wrapUpResolve = r; });
     const { sh, gCfg, db, discord, logs } = makeFixture({
       cards: true,
       stopWaitMs: 25,
-      frame: () => new Promise<Uint8Array | null>(r => {
-        releaseFrame = () => r(null);
-        wrapUpResolve();
-      }),
-      betaCreate: async () => ({
-        content: [{ type: 'text', text: 'Done.' }],
-        usage: { input_tokens: 1, output_tokens: 1 },
-        stop_reason: 'end_turn',
-        model: 'claude-sonnet-5-5',
-      }),
+      frame: () => !agentDone
+        ? Promise.resolve(null)
+        : new Promise<Uint8Array | null>(r => {
+            releaseFrame = () => r(null);
+            wrapUpResolve();
+          }),
+      betaCreate: async () => {
+        agentDone = true;
+        return {
+          content: [{ type: 'text', text: 'Done.' }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+          model: 'claude-sonnet-5-5',
+        };
+      },
     });
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
@@ -2805,7 +2812,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     // Now user IS on cooldown -> next /queue fails with cooldown message.
     await guild.onCommand(mkQueueCmd('chop trees'));
-    expect(cmdReplies.at(-1)?.content).toBe(ADMIT_TEXT.cooldown);
+    expect(cmdReplies.at(-1)?.content).toMatch(/^Please wait \d+s before sending another request\.$/);
 
     // Surrogate-pair-safe truncation in /queue listing when entries contain astral emoji across 1800 boundary.
     for (let i = 0; i < 4; i++) {
@@ -3578,7 +3585,7 @@ describe('refusal and limit replies', () => {
     const replies: string[] = [];
     try {
       for (let i = 0; i < 20; i++) await guild.onMessage(outsiderSays('u-out', `m-${i}`, replies), `chop trees ${i}`, true, async () => [], 'bot');
-      expect(replies).toEqual(['You do not have the role that can talk to me.']);
+      expect(replies).toEqual(['You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!']);
       setSystemTime(new Date(Date.now() + 31_000));
       await guild.onMessage(outsiderSays('u-out', 'm-later', replies), 'chop trees later', true, async () => [], 'bot');
       expect(replies).toHaveLength(2);
@@ -3659,7 +3666,8 @@ describe('refusal replies after the message sort', () => {
 
     const capped: string[] = [];
     for (let i = 0; i < 3; i++) await guild.onMessage(says('u3', `m-mine-${i}`, capped), `mine iron ${i}`, true, async () => [], 'bot');
-    expect(capped).toEqual(['My monthly spend cap is reached, so I cannot take new requests until it resets.']);
+    expect(capped).toHaveLength(1);
+    expect(capped[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
     expect(db.countWaiting(guildName)).toBe(0);
     await guild.stop();
     db.close();
@@ -3739,7 +3747,8 @@ describe('the monthly spend cap in the router', () => {
     const replies: string[] = [];
     await guild.onMessage(says('u1', 'm1', replies), 'chop some trees', true, async () => [], 'bot');
     expect(small.calls.n).toBe(0);
-    expect(replies).toEqual(['My monthly spend cap is reached, so I cannot take new requests until it resets.']);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
     expect(db.countWaiting(gCfg.name)).toBe(0);
     await guild.stop();
     db.close();
@@ -3768,7 +3777,8 @@ describe('the monthly spend cap in the router', () => {
     const replies: string[] = [];
     await guild.onMessage(says('u1', 'm1', replies), 'how much does a lobster heal?', true, async () => [], 'bot');
     expect(small.calls.n).toBe(0);
-    expect(replies).toEqual(['My monthly spend cap is reached, so I cannot take new requests until it resets.']);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
     await guild.stop();
     db.close();
   });
@@ -3795,7 +3805,8 @@ describe('the monthly spend cap in the router', () => {
     await guild.onMessage(msg, 'how much does a lobster heal?', true, async () => [], 'bot');
     expect(calls).toBe(1);
     expect(typing).toBe(0);
-    expect(replies).toEqual(['My monthly spend cap is reached, so I cannot answer right now.']);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
     await guild.stop();
     db.close();
   });
@@ -3852,7 +3863,7 @@ describe('executor bounds', () => {
     await waitFor(() => db.getInstruction(rowId)?.status !== 'running', 'the instruction to end');
 
     expect(db.getInstruction(rowId)?.status).toBe('stopped');
-    expect(db.getInstruction(rowId)?.summary).toBe('Error: send exploded');
+    expect(db.getInstruction(rowId)?.summary).toBe('I ran into a hiccup trying that — feel free to try again.');
     expect(logs.some(l => l.includes(`instruction ${rowId} failed: send exploded`))).toBe(true);
     await guild.stop();
     db.close();
@@ -4194,7 +4205,7 @@ describe('links in AI- and game-derived bot messages', () => {
     const timerId = db.addTimer(gCfg.name, Date.now() - 1_000, 'see [x](https://evil.invalid/p)');
     expect(db.fireTimer(timerId, gCfg.name, 'timer', 'see [x](https://evil.invalid/p)')).not.toBeNull();
     const waiting = await statusReply();
-    expect(waiting).toContain('**Queue:** 1. see [x]\u200b(<https://evil.invalid/p>)');
+    expect(waiting).toContain(`**Queue:** 1. #${timerId ? 1 : 1}: see [x]\u200b(<https://evil.invalid/p>)`);
     expect(waiting).not.toContain('](http');
 
     guild.setPaused(false);
@@ -4375,7 +4386,7 @@ describe('the status card at attach', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
 
-    expect(channelSent.filter(m => m.content.includes('[status card]'))).toHaveLength(1);
+    expect(channelSent.filter(m => m.content.includes('🧭 **Adventurer Status**'))).toHaveLength(1);
     expect(logs.filter(l => l.includes('status card: cannot read'))).toEqual([]);
     expect(recentFetches).toEqual([{ limit: RECENT_CARD_LOOKUP }]);
     await guild.stop();

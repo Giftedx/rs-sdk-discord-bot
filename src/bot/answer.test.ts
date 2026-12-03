@@ -30,4 +30,16 @@ describe('questionPrompt', () => {
     expect(p).toContain('{"from":"u7","is_bot":true,"text":"line 7"}');
     expect(p).toContain(`<question>\n${JSON.stringify({ from: 'alice', is_bot: false, text: 'x'.repeat(1_000) })}\n</question>`);
   });
+
+  test('injects static cached <bot_guide> for readAll/mentions modes and personality when provided', () => {
+    const withAll = questionParts({ ...base, readAll: true, personality: 'Cheerful lumbridge woodcutter.' });
+    const withMentions = questionParts({ ...base, readAll: false });
+    expect(withAll.system).toContain('<bot_guide>');
+    expect(withAll.system).toContain('reads every message in this channel');
+    expect(withAll.system).toContain('How to Play');
+    expect(withMentions.system).toContain('@mentions');
+    expect(withAll.system).toContain('Your personality (stay in character while keeping facts exact):');
+    expect(withAll.system).toContain('Cheerful lumbridge woodcutter.');
+    expect(withMentions.system).not.toContain('Your personality');
+  });
 });
