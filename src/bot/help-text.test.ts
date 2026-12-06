@@ -42,6 +42,7 @@ describe('helpEmbed', () => {
     expect(embedLength(e)).toBeLessThanOrEqual(EMBED_LIMITS.total);
     const all = e.fields.map(f => f.value).join('\n');
     expect(e.description).toContain('Type in this channel in plain words');
+    expect(e.description).toContain('If I did not answer a message of yours, react 🤖 to it within 10 minutes and I take it as if you had mentioned me.');
     expect(all).toContain('15-minute chunks');
     expect(all).toContain('Trade with or follow other players');
     expect(all).toContain('Wilderness');
@@ -52,6 +53,7 @@ describe('helpEmbed', () => {
   test('names the mention rule without read-all, the configured job length, and the watch-only note', () => {
     const e = helpEmbed({ readAll: false, state: null, jobMinutes: 30, watchOnly: true });
     expect(e.description).toContain('@mention me');
+    expect(e.description).not.toContain('🤖');
     expect(e.fields.find(f => f.name === '⏳ Long tasks')!.value).toContain('30-minute chunks');
     expect(e.fields.at(-1)!.name).toBe('👀 Watching only');
   });

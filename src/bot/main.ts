@@ -30,7 +30,7 @@ import { discordClientOptions } from './client-options';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
-import { ADMIT_TEXT, isCancelEmoji, type RoleCheckMember } from './router';
+import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
@@ -762,7 +762,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (!g) return;
       const input = await reactionInput(reaction, user, {
         shouldCheckUser: (messageId, emoji) =>
-          (isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null,
+          // A 🤖 goes to a message that was not queued: the router knows which messages it did not take.
+          isPromoteEmoji(emoji)
+          || ((isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null),
         allowUser: reactionLimiterFor(g.name),
       });
       if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));

@@ -52,9 +52,15 @@ export interface AddresseeInput {
   text: string;
   // A mention of the bot or a reply to a bot message: the message is for the bot.
   direct: boolean;
+  // DISCORD_DEDICATED_CHANNEL: the channel is only for the bot, so an unsure sort goes to the bot.
+  dedicatedChannel?: boolean;
 }
 
 const KINDS: readonly MessageKind[] = ['instruction', 'question', 'stop', 'none'];
+const TIE_BREAK_SHARED = 'Otherwise, if you are not sure, it is not for the bot.';
+// Prod, 9 days to 2026-12-03 in a channel used only for the bot: 20 of 50 "not for the bot" sorts
+// were followed within 3 minutes by the same person asking again.
+const TIE_BREAK_DEDICATED = 'Otherwise, if you are not sure, it is for the bot: kind "instruction" if it asks for a game action, else "question". Chat that is clearly between people stays not for the bot.';
 const MAX_LINE = 300;
 const MAX_BOT_NAME = 64;
 
@@ -74,7 +80,7 @@ export function addresseeParts(input: AddresseeInput): { system: string; user: s
     'You sort messages in a Discord channel. In this channel, people direct an AI bot that plays a shared game account. The <bot_name> data tag holds the name that people see and type for the bot in this server, as a JSON string. People also talk to each other in the channel, often about the bot, and leave notes for each other.',
     '',
     'If the new message is marked direct (mentions the bot or replies to it), it is for the bot.',
-    'If it is not direct: decide if the new message talks TO the bot (asks it, tells it, greets it, answers it). Talk ABOUT the bot to other people, notes for other people, and chat between people are not for the bot. A question or request about the game that uses "you" or "your" for the account ("what can you use", "check your bank") is for the bot. A plain request for game information ("list all the rune armour", "show me the bank", "how much does a lobster heal") is for the bot. A follow-up from a person whom the bot answered in the recent lines, on the same subject, is for the bot. Otherwise, if you are not sure, it is not for the bot.',
+    `If it is not direct: decide if the new message talks TO the bot (asks it, tells it, greets it, answers it). Talk ABOUT the bot to other people, notes for other people, and chat between people are not for the bot. A question or request about the game that uses "you" or "your" for the account ("what can you use", "check your bank") is for the bot. A plain request for game information ("list all the rune armour", "show me the bank", "how much does a lobster heal") is for the bot. A follow-up from a person whom the bot answered in the recent lines, on the same subject, is for the bot. ${input.dedicatedChannel ? TIE_BREAK_DEDICATED : TIE_BREAK_SHARED}`,
     '',
     'Kinds: "instruction" = asks the bot to do something in the game; "question" = asks the bot something or greets it, no game action needed; "stop" = tells the bot to stop or cancel what it is doing now; "none" = not for the bot.',
     'Requests to view/show/check the account\'s live or saved state ("show bank", "check your stats", "what\'s in your inventory", "what gear are you wearing", "check GE", "what\'s nearby", "where are you", "what do you see", "xp today", "recap") are "question" with the matching "card", NOT "instruction" — unless they explicitly ask the bot to walk/go open/refresh something in-game (e.g. "go to the bank and open it").',

@@ -42,7 +42,11 @@ const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped)?|discard(?:ing|ed|s)?|(?:throw(?:i
 // A failed sort drops a plain message. During an API outage that is every message, so the guild
 // gets one notice per window instead of silence (2026-11-28: 23 messages dropped with no reply).
 const SORT_FAILED_NOTICE_MS = 30 * 60_000;
-export const SORT_FAILED_NOTICE = 'I could not read that message, so I may have missed a request. Mention me to send it for sure, or try again in a few minutes.';
+export const SORT_FAILED_NOTICE = 'I could not read that message, so I may have missed a request. React 🤖 to it or mention me to send it for sure, or try again in a few minutes.';
+// The author of a message that the bot did not take can react 🤖 to send it as a mention, once,
+// within this window (2026-12-03: "get all the items you need for goblin diplomacy" sorted as chat).
+export const PROMOTE_WINDOW_MS = 10 * 60_000;
+const MAX_PROMOTABLE = 256;
 /** The longest instruction text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
 export const DEFAULT_MAX_QUEUED_PER_USER = 2;
@@ -185,6 +189,10 @@ const isCancelEmoji = (emoji: string | null | undefined): boolean =>
   typeof emoji === 'string' && /^(?:\u{274c}|\u{2716}\u{fe0f}?)$/u.test(emoji);
 export { isCancelEmoji };
 
+/** The robot face, with or without a trailing U+FE0F: the reaction that sends a message to the bot. */
+export const isPromoteEmoji = (emoji: string | null | undefined): boolean =>
+  typeof emoji === 'string' && /^\u{1F916}\u{FE0F}?$/u.test(emoji);
+
 const isPauseCommand = (text: string): 'pause' | 'resume' | null => {
   const m = /^\s*(pause|resume)(?:\s+(?:bot|queue|wakes))?[!.]*\s*$/i.exec(text);
   return m ? (m[1]!.toLowerCase() as 'pause' | 'resume') : null;
@@ -237,6 +245,17 @@ export function createGuildRouter(ctx: GuildContext) {
   const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
   const queueCommandLimit = createRateLimit(10, 60_000);
   const cancelReactLimit = createRateLimit(5, 10_000);
+  const promoteReactLimit = createRateLimit(5, 10_000);
+  const dedicatedChannel = guildCfg.dedicatedChannel ?? cfg.dedicatedChannel ?? false;
+  /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
+  const promotable = new Map<string, {
+    userId: string;
+    sentAt: number;
+    message: Message;
+    text: string;
+    loadHistory: () => Promise<ChannelLine[]>;
+    botName: string;
+  }>();
   // Refusal and limit replies spend no model call, so they need their own bound: else anyone who can
   // post fills the channel (and the bot's message bucket) with one bot reply per mention.
   // A member gets at most one refusal and one queue or confirmation limit reply per window: a limit
@@ -774,6 +793,41 @@ export function createGuildRouter(ctx: GuildContext) {
     }
   }
 
+  /** Remembers a plain message that the bot did not take, so that its author can send it with 🤖. */
+  function rememberUntaken(message: Message, text: string, loadHistory: () => Promise<ChannelLine[]>, botName: string): void {
+    const now = Date.now();
+    if (promotable.size >= MAX_PROMOTABLE) {
+      for (const [k, v] of promotable) if (now - v.sentAt > PROMOTE_WINDOW_MS) promotable.delete(k);
+    }
+    while (promotable.size >= MAX_PROMOTABLE) promotable.delete(promotable.keys().next().value as string);
+    const created: unknown = message.createdTimestamp;
+    promotable.set(message.id, {
+      userId: message.author.id,
+      sentAt: typeof created === 'number' && Number.isFinite(created) ? created : now,
+      message,
+      text,
+      loadHistory,
+      botName,
+    });
+  }
+
+  /** A 🤖 reaction of the author on a message that the bot did not take: handle it as a mention, once. */
+  async function promoteByReaction(input: ReactionInput): Promise<void> {
+    if (input.userIsBot) return;
+    const entry = promotable.get(input.messageId);
+    if (!entry || entry.userId !== input.userId) return;
+    if (Date.now() - entry.sentAt > PROMOTE_WINDOW_MS) {
+      promotable.delete(input.messageId);
+      return;
+    }
+    if (!promoteReactLimit(input.userId)) return;
+    // Taken before the role check waits, so a second reaction event cannot send it twice.
+    promotable.delete(input.messageId);
+    if (!(await mayTalk(input.userId))) return;
+    log(`message ${input.messageId} sent to the bot by its author's reaction`);
+    await onMessage(entry.message, entry.text, true, entry.loadHistory, entry.botName);
+  }
+
   async function onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
     if (ctx.stopping) return;
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
@@ -828,7 +882,10 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    if (!direct && !ambientClassifyLimit(guildCfg.name)) return;
+    if (!direct && !ambientClassifyLimit(guildCfg.name)) {
+      rememberUntaken(message, text, loadHistory, botName);
+      return;
+    }
 
     if (!classifyLimit(message.author.id)) {
       if (direct) {
@@ -837,6 +894,8 @@ export function createGuildRouter(ctx: GuildContext) {
         } else {
           await refuse('Too many requests right now; wait a moment before sending another.');
         }
+      } else {
+        rememberUntaken(message, text, loadHistory, botName);
       }
       return;
     }
@@ -845,14 +904,16 @@ export function createGuildRouter(ctx: GuildContext) {
     if (ctx.stopping) return;
     const author = message.member?.displayName ?? message.author.username;
     let addr: Awaited<ReturnType<typeof classifyMessageWithSystem>>;
+    const sortInput = { botName, history, author, text, direct, dedicatedChannel };
     if (direct) {
-      addr = await classifyMessageWithSystem({ botName, history, author, text, direct }, parts => small(parts, 256), log);
+      addr = await classifyMessageWithSystem(sortInput, parts => small(parts, 256), log);
     } else {
       try {
         addr = await ambientClassifySemaphore.acquire(() =>
-          classifyMessageWithSystem({ botName, history, author, text, direct }, parts => small(parts, 256), log),
+          classifyMessageWithSystem(sortInput, parts => small(parts, 256), log),
         );
       } catch {
+        rememberUntaken(message, text, loadHistory, botName);
         return;
       }
     }
@@ -860,6 +921,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
+      rememberUntaken(message, text, loadHistory, botName);
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
       if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
       return;
@@ -980,6 +1042,10 @@ export function createGuildRouter(ctx: GuildContext) {
     if (ctx.stopping) return;
     if (isThumbsUp(input.emoji)) {
       if (await votes.onReaction(input)) log('a queue vote moved a request up one place');
+      return;
+    }
+    if (isPromoteEmoji(input.emoji)) {
+      await promoteByReaction(input);
       return;
     }
     if (!input.userIsBot && isCancelEmoji(input.emoji)) {

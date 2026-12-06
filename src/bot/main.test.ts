@@ -2113,6 +2113,48 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(reactionsByGuild.g2).toEqual(['msg-g2']);
     await handle.shutdown(0);
   });
+
+  test('a 🤖 reaction reaches the guild on a message with no waiting request; other emoji there do not', async () => {
+    const seen: string[] = [];
+    const baseDeps = makeDeps().deps;
+    const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
+    const gBase = cfgBase.guilds[0]!;
+    const db = openDb(':memory:');
+    const mkGuildLink = (name: string): LocalGuildLink => ({
+      name, account: 'hero1', proxyPort: 0, bootToken: 'boot', tabStatus: () => 'in_game', tabReason: () => null,
+      proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+      latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
+      startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+      reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
+    });
+    const ctx = makeDeps({
+      openDb: () => db,
+      loadConfig: () => ({ ...cfgBase, guilds: [{ ...gBase, name: 'g1', channelId: '111111111111111111', dataDir: join(cfgBase.dataDir, 'g1') }] }),
+      openLocalGameLink: async () => ({ guilds: new Map([['g1', mkGuildLink('g1')]]), close: async () => {} }),
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => 'in_game', tabReason: () => null,
+        proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
+        attach: async () => {}, tick: () => {}, allowed: () => true,
+        onMessage: async () => {},
+        onReaction: async input => { seen.push(`${input.messageId} ${input.emoji}`); },
+        onButton: async () => {}, onCommand: async () => {},
+        setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
+      }),
+    });
+
+    const handle = await runBot(ctx.deps);
+    const client = ctx.clients[0]!;
+    for (const [id, emoji] of [['msg-chat', '🤖'], ['msg-chat2', '🤖\u{fe0f}'], ['msg-x', '👍'], ['msg-y', '❌'], ['msg-z', '🦀']] as const) {
+      client.emit(Events.MessageReactionAdd,
+        { message: { id, channelId: '111111111111111111' }, emoji: { name: emoji } },
+        { id: 'u-author', bot: false, partial: false });
+    }
+    await new Promise(r => setTimeout(r, 20));
+    expect(seen).toEqual(['msg-chat 🤖', 'msg-chat2 🤖\u{fe0f}']);
+    await handle.shutdown(0);
+  });
 });
 
 describe('API account limit alert', () => {

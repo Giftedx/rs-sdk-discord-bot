@@ -57,7 +57,7 @@ export function tryExamples(s: InfoState | null): string[] {
 }
 
 const talkLine = (readAll: boolean): string => readAll
-  ? 'Type in this channel in plain words, or use `/queue`.'
+  ? 'Type in this channel in plain words, or use `/queue`.\nIf I did not answer a message of yours, react 🤖 to it within 10 minutes and I take it as if you had mentioned me.'
   : '@mention me or reply to one of my messages in plain words, or use `/queue`.';
 
 export interface HelpInput {

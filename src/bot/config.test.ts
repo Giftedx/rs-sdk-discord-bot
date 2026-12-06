@@ -18,6 +18,16 @@ function messageOf(fn: () => unknown): string | null {
   }
 }
 
+describe('DISCORD_DEDICATED_CHANNEL', () => {
+  test('is off by default, takes 0 or 1, and refuses other values by name', () => {
+    expect(loadBotConfig(base, '/r').dedicatedChannel).toBe(false);
+    expect(loadBotConfig({ ...base, DISCORD_DEDICATED_CHANNEL: '' }, '/r').dedicatedChannel).toBe(false);
+    expect(loadBotConfig({ ...base, DISCORD_DEDICATED_CHANNEL: '0' }, '/r').dedicatedChannel).toBe(false);
+    expect(loadBotConfig({ ...base, DISCORD_DEDICATED_CHANNEL: '1' }, '/r').dedicatedChannel).toBe(true);
+    expect(messageOf(() => loadBotConfig({ ...base, DISCORD_DEDICATED_CHANNEL: 'yes' }, '/r'))).toBe('DISCORD_DEDICATED_CHANNEL must be 0 or 1');
+  });
+});
+
 describe('JOB_* job limits', () => {
   test('the bot and rs-boxd take the same JOB_* values and refuse the same ones with the same message', () => {
     const cases: Array<Record<string, string>> = [{}];

@@ -14,7 +14,9 @@ import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
-import { BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, HELP_BTN_ID, SORT_FAILED_NOTICE } from './router';
+import {
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, SORT_FAILED_NOTICE,
+} from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const dirs: string[] = [];
@@ -56,6 +58,7 @@ function makeRouterFixture(opts: {
   welcome?: boolean;
   confirmDestructive?: boolean;
   readAll?: boolean;
+  dedicatedChannel?: boolean;
   allowedRoleId?: string;
   operatorRoleId?: string;
   anthropicCreate?: (params: unknown) => Promise<unknown>;
@@ -70,6 +73,7 @@ function makeRouterFixture(opts: {
     ...(opts.allowedRoleId ? { DISCORD_ALLOWED_ROLE_ID: opts.allowedRoleId } : { DISCORD_ALLOW_EVERYONE: '1' }),
     ...(opts.operatorRoleId ? { DISCORD_OPERATOR_ROLE_ID: opts.operatorRoleId } : {}),
     ...(opts.readAll !== undefined ? { DISCORD_READ_ALL: opts.readAll ? '1' : '0' } : {}),
+    ...(opts.dedicatedChannel !== undefined ? { DISCORD_DEDICATED_CHANNEL: opts.dedicatedChannel ? '1' : '0' } : {}),
     ...(opts.confirmDestructive !== undefined ? { DISCORD_CONFIRM_DESTRUCTIVE: opts.confirmDestructive ? '1' : '0' } : {}),
     RS_ACCOUNT: 'mybot1',
     RS_SERVER_HOST: 'game.example.org',
@@ -553,5 +557,176 @@ describe('createGuildRouter', () => {
     await fx.router.onMessage(msg, 'lol nice', false, async () => [], 'bot');
     expect(replies).toEqual([]);
     fx.db.close();
+  });
+});
+
+describe('the 🤖 reaction on a message the bot did not take', () => {
+  const ROBOT = '🤖';
+  const DIRECT_LINE = 'Direct mention or reply to bot: yes';
+  type Call = { system?: string; direct: boolean };
+
+  /** A model stub: the sort answer depends on whether the prompt marks the message direct. */
+  function sortStub(indirect: string | Error, direct = '{"to_bot":true,"kind":"instruction"}') {
+    const calls: Call[] = [];
+    const create = async (params: unknown) => {
+      const p = params as { system?: string; messages: { content: string }[] };
+      const isDirect = p.messages[0]!.content.includes(DIRECT_LINE);
+      calls.push({ ...(p.system !== undefined ? { system: p.system } : {}), direct: isDirect });
+      if (!isDirect && indirect instanceof Error) throw indirect;
+      return {
+        content: [{ type: 'text', text: isDirect ? direct : indirect }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      };
+    };
+    return { calls, create };
+  }
+
+  function chatMsg(id: string, uid: string, opts: { createdTimestamp?: number; roles?: string[] } = {}) {
+    const replies: string[] = [];
+    const reacts: string[] = [];
+    const msg = {
+      id,
+      channel: {},
+      author: { id: uid, username: uid },
+      member: { displayName: uid, roles: opts.roles ?? [] },
+      ...(opts.createdTimestamp !== undefined ? { createdTimestamp: opts.createdTimestamp } : {}),
+      react: async (e: string) => { reacts.push(e); },
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Message;
+    return { msg, replies, reacts };
+  }
+
+  const robot = (messageId: string, userId: string, userIsBot = false) => ({ messageId, userId, userIsBot, emoji: ROBOT });
+  const NOT_FOR_BOT = '{"to_bot":false,"kind":"none","card":null}';
+
+  test('the author of a message sorted as chat sends it to the bot once, through the normal queue', async () => {
+    const stub = sortStub(NOT_FOR_BOT);
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    const guild = fx.ctx.guildCfg.name;
+    const m = chatMsg('m1', 'u1');
+    await fx.router.onMessage(m.msg, 'get all the items you need for goblin diplomacy', false, async () => [], 'bot');
+    expect(fx.db.countWaiting(guild)).toBe(0);
+
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(stub.calls.map(c => c.direct)).toEqual([false, true]);
+    expect(fx.db.countWaiting(guild)).toBe(1);
+    const id = fx.db.waitingByMessage(guild, 'm1');
+    expect(fx.db.getInstruction(id!)?.text).toBe('get all the items you need for goblin diplomacy');
+    expect(m.reacts).toEqual(['⏳']);
+
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(stub.calls).toHaveLength(2);
+    expect(fx.db.countWaiting(guild)).toBe(1);
+    fx.db.close();
+  });
+
+  test('only the author may promote, never a bot, and not after 10 minutes', async () => {
+    const stub = sortStub(NOT_FOR_BOT);
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    const guild = fx.ctx.guildCfg.name;
+    await fx.router.onMessage(chatMsg('m1', 'u1').msg, 'go fish some shrimps', false, async () => [], 'bot');
+    await fx.router.onMessage(chatMsg('m-old', 'u1', { createdTimestamp: Date.now() - 10 * 60_000 - 1_000 }).msg, 'go chop some logs', false, async () => [], 'bot');
+
+    await fx.router.onReaction(robot('m1', 'u2'));
+    await fx.router.onReaction(robot('m1', 'u1', true));
+    await fx.router.onReaction(robot('m-old', 'u1'));
+    await fx.router.onReaction(robot('unknown', 'u1'));
+    await fx.router.onReaction({ messageId: 'm1', userId: 'u1', userIsBot: false, emoji: '🦀' });
+    expect(stub.calls.filter(c => c.direct)).toHaveLength(0);
+    expect(fx.db.countWaiting(guild)).toBe(0);
+
+    // The refused reactions did not use up the promotion.
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(fx.db.countWaiting(guild)).toBe(1);
+    fx.db.close();
+  });
+
+  test('a message the bot already took is not promoted', async () => {
+    const stub = sortStub('{"to_bot":true,"kind":"question","card":null}');
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    await fx.router.onMessage(chatMsg('m1', 'u1').msg, 'hey bot how are you', false, async () => [], 'bot');
+    const before = stub.calls.length;
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(stub.calls).toHaveLength(before);
+    fx.db.close();
+  });
+
+  test('a message whose sort failed can be promoted, and the notice names the reaction', async () => {
+    expect(SORT_FAILED_NOTICE).toContain(ROBOT);
+    const stub = sortStub(new Error('500 overloaded'));
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    const m = chatMsg('m1', 'u1');
+    await fx.router.onMessage(m.msg, 'chop some oak logs', false, async () => [], 'bot');
+    expect(m.replies).toEqual([SORT_FAILED_NOTICE]);
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(1);
+    fx.db.close();
+  });
+
+  test('the role check runs again at the reaction', async () => {
+    const ROLE = '223456789012345678';
+    const stub = sortStub(NOT_FOR_BOT);
+    const fx = makeRouterFixture({ anthropicCreate: stub.create, allowedRoleId: ROLE });
+    (fx.ctx.channel as unknown as { guild: unknown }).guild = { members: { fetch: async () => ({ roles: [] }) } };
+    await fx.router.onMessage(chatMsg('m1', 'u1', { roles: [ROLE] }).msg, 'go fish some shrimps', false, async () => [], 'bot');
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(stub.calls.filter(c => c.direct)).toHaveLength(0);
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+    fx.db.close();
+  });
+
+  test('a promoted message goes through the admission checks', async () => {
+    const stub = sortStub(NOT_FOR_BOT);
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    const guild = fx.ctx.guildCfg.name;
+    for (let i = 0; i < DEFAULT_MAX_QUEUED_PER_USER; i++) fx.db.enqueueInstruction(guild, 'u1', `task ${i}`, 'instruction', { userId: 'u1' });
+    const m = chatMsg('m1', 'u1');
+    await fx.router.onMessage(m.msg, 'go fish some shrimps', false, async () => [], 'bot');
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(m.replies).toEqual([ADMIT_TEXT.user_limit]);
+    expect(fx.db.countWaiting(guild)).toBe(DEFAULT_MAX_QUEUED_PER_USER);
+    fx.db.close();
+  });
+
+  test('a message dropped by the sort rate limit can be promoted, and promote reactions are rate limited per member', async () => {
+    const stub = sortStub(NOT_FOR_BOT, '{"to_bot":true,"kind":"question","card":null}');
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    // Six chat lines use up the guild's sorts for the minute; the next six are not sorted at all.
+    for (let i = 0; i < 6; i++) await fx.router.onMessage(chatMsg(`c${i}`, 'u2').msg, `chat ${i}`, false, async () => [], 'bot');
+    for (let i = 0; i < 6; i++) await fx.router.onMessage(chatMsg(`m${i}`, 'u1').msg, `note ${i}`, false, async () => [], 'bot');
+    expect(stub.calls).toHaveLength(6);
+    for (let i = 0; i < 6; i++) await fx.router.onReaction(robot(`m${i}`, 'u1'));
+    expect(stub.calls.filter(c => c.direct && c.system?.includes('You sort messages'))).toHaveLength(5);
+    fx.db.close();
+  });
+});
+
+describe('DISCORD_DEDICATED_CHANNEL', () => {
+  const TIE_BREAK_YES = 'Otherwise, if you are not sure, it is for the bot:';
+  const systemsOf = async (opts: { dedicatedChannel?: boolean; guildOverride?: boolean }) => {
+    const systems: string[] = [];
+    const fx = makeRouterFixture({
+      ...(opts.dedicatedChannel !== undefined ? { dedicatedChannel: opts.dedicatedChannel } : {}),
+      anthropicCreate: async (params: unknown) => {
+        systems.push((params as { system?: string }).system ?? '');
+        return { content: [{ type: 'text', text: '{"to_bot":false,"kind":"none"}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    const router = opts.guildOverride === undefined
+      ? fx.router
+      : createGuildRouter({ ...fx.ctx, guildCfg: { ...fx.ctx.guildCfg, dedicatedChannel: opts.guildOverride } });
+    const msg = { id: 'm1', channel: {}, author: { id: 'u1', username: 'u1' }, member: { displayName: 'u1', roles: [] }, react: async () => {}, reply: async () => {} } as unknown as Message;
+    await router.onMessage(msg, 'get all the items you need for goblin diplomacy', false, async () => [], 'bot');
+    fx.db.close();
+    return systems;
+  };
+
+  test('the sort prompt takes the dedicated tie-break from the env, and a guild entry overrides it', async () => {
+    expect((await systemsOf({}))[0]).not.toContain(TIE_BREAK_YES);
+    expect((await systemsOf({ dedicatedChannel: true }))[0]).toContain(TIE_BREAK_YES);
+    expect((await systemsOf({ dedicatedChannel: true, guildOverride: false }))[0]).not.toContain(TIE_BREAK_YES);
+    expect((await systemsOf({ dedicatedChannel: false, guildOverride: true }))[0]).toContain(TIE_BREAK_YES);
   });
 });

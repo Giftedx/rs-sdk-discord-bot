@@ -37,6 +37,8 @@ export interface BotConfig {
   smallModel: string;
   // Read every message of the channel (needs the Message Content intent in the portal).
   readAll: boolean;
+  /** DISCORD_DEDICATED_CHANNEL: the channel is only for the bot, so an unsure sort goes to the bot. A GUILDS_FILE entry can override it. */
+  dedicatedChannel?: boolean;
   effort: Effort;
   maxTurns: number;
   maxInstructionUsd: number;
@@ -164,6 +166,7 @@ export function loadBotConfig(
   if (galleryThreadName.toLowerCase() === logThreadName.toLowerCase()) throw new ConfigError('DISCORD_GALLERY_THREAD must differ from DISCORD_LOG_THREAD');
   const suppressNotifications = parseBoolFlag(env, 'DISCORD_SILENT', undefined);
   const readAll = parseBoolFlag(env, 'DISCORD_READ_ALL', true);
+  const dedicatedChannel = parseBoolFlag(env, 'DISCORD_DEDICATED_CHANNEL', false);
   const idleGuard = parseBoolFlag(env, 'GAMELINK_IDLE_GUARD', true);
   const cards = parseBoolFlag(env, 'DISCORD_CARDS', true);
   const showSpend = parseBoolFlag(env, 'DISCORD_SHOW_SPEND', false);
@@ -189,6 +192,7 @@ export function loadBotConfig(
     escalationModel,
     smallModel,
     readAll,
+    dedicatedChannel,
     effort,
     maxTurns: int(env, 'AI_MAX_TURNS', 25, 1, 200),
     maxInstructionUsd: num(env, 'AI_MAX_INSTRUCTION_USD', 2, 0.01, 100),

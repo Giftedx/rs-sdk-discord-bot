@@ -76,6 +76,21 @@ describe('parseGuildsFile', () => {
     )).toThrow(ConfigError);
   });
 
+  test('takes an optional boolean dedicatedChannel per guild and refuses other values', () => {
+    const [unset, on, off] = parseGuildsFile(JSON.stringify([
+      validEntry(),
+      validEntry({ name: 'beta', channelId: '345678901234567890', account: 'acct2', passwordEnv: 'PW_BETA', dedicatedChannel: true }),
+      validEntry({ name: 'gamma', channelId: '456789012345678901', account: 'acct3', passwordEnv: 'PW_ALPHA', dedicatedChannel: false }),
+    ]), baseEnv, '/data', null);
+    expect('dedicatedChannel' in unset!).toBe(false);
+    expect(on!.dedicatedChannel).toBe(true);
+    expect(off!.dedicatedChannel).toBe(false);
+    for (const bad of ['1', 1, null]) {
+      expect(() => parseGuildsFile(JSON.stringify([validEntry({ dedicatedChannel: bad })]), baseEnv, '/data', null))
+        .toThrow('GUILDS_FILE entry 1: dedicatedChannel must be true or false');
+    }
+  });
+
   test('enforces the 20-guild cap (allows 20, rejects 21)', () => {
     const env: Record<string, string | undefined> = { RS_SERVER_HOST: 'game.example.org' };
     const makeList = (count: number) =>

@@ -134,4 +134,16 @@ describe('classifyMessage', () => {
     expect(system).toContain('"xp_chart"');
     expect(system).toContain('unless they explicitly ask the bot to walk/go open/refresh something in-game');
   });
+
+  test('a dedicated channel turns the tie-break to the bot and changes nothing else', () => {
+    const NOT_SURE_NO = 'Otherwise, if you are not sure, it is not for the bot.';
+    const NOT_SURE_YES = 'Otherwise, if you are not sure, it is for the bot: kind "instruction" if it asks for a game action, else "question". Chat that is clearly between people stays not for the bot.';
+    const shared = addresseeParts(input).system;
+    expect(addresseeParts({ ...input, dedicatedChannel: false }).system).toBe(shared);
+    expect(shared).toContain(NOT_SURE_NO);
+    expect(shared).not.toContain(NOT_SURE_YES);
+    const dedicated = addresseeParts({ ...input, dedicatedChannel: true });
+    expect(dedicated.system).toBe(shared.replace(NOT_SURE_NO, NOT_SURE_YES));
+    expect(dedicated.user).toBe(addresseeParts(input).user);
+  });
 });

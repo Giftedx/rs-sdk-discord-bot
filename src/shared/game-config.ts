@@ -19,6 +19,8 @@ export interface GuildConfig {
   channelId: string;
   allowedRoleId: string | null;
   operatorRoleId?: string | null;
+  // Overrides DISCORD_DEDICATED_CHANNEL for this guild. Unset: the env value applies.
+  dedicatedChannel?: boolean;
   game: Config;
   dataDir: string;
   boxUser: string | null;
@@ -46,6 +48,7 @@ interface GuildEntry {
   allowedRoleId?: unknown;
   allowEveryone?: unknown;
   operatorRoleId?: unknown;
+  dedicatedChannel?: unknown;
   account?: unknown;
   passwordEnv?: unknown;
   dataSubdir?: unknown;
@@ -86,6 +89,9 @@ export function parseGuildsFile(
     const operatorRoleId = e.operatorRoleId !== undefined
       ? parseOptionalSnowflake(e.operatorRoleId, `${at}: operatorRoleId`)
       : defaultOperatorRoleId;
+    if (e.dedicatedChannel !== undefined && typeof e.dedicatedChannel !== 'boolean') {
+      throw new ConfigError(`${at}: dedicatedChannel must be true or false`);
+    }
     const passwordEnv = typeof e.passwordEnv === 'string' ? e.passwordEnv : '';
     if (!ENV_NAME.test(passwordEnv)) throw new ConfigError(`${at}: passwordEnv must be the name of an environment variable`);
     const dataSubdir = typeof e.dataSubdir === 'string' ? e.dataSubdir : name;
@@ -129,6 +135,7 @@ export function parseGuildsFile(
       channelId,
       allowedRoleId: role,
       ...(operatorRoleId !== null ? { operatorRoleId } : {}),
+      ...(e.dedicatedChannel !== undefined ? { dedicatedChannel: e.dedicatedChannel } : {}),
       game,
       dataDir: resolve(dataDir, dataSubdir),
       boxUser,
