@@ -20,6 +20,22 @@ export interface AgentTimerInfo {
   note: string;
 }
 
+/** One row of the item ledger: the gains of one item in one 8x8-tile region, plane and source. */
+export interface ItemLedgerEntry {
+  item: string;
+  /** floor(x / 8) and floor(z / 8). */
+  regionX: number;
+  regionZ: number;
+  plane: number;
+  /** A saved script name, 'instruction' or 'manual'. */
+  source: string;
+  total: number;
+  /** The number of gain events. */
+  runs: number;
+  firstAt: number;
+  lastAt: number;
+}
+
 export interface AgentDeps {
   model: string;
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -75,6 +91,10 @@ export interface AgentDeps {
   onScriptDeleted?(name: string): void;
   /** Optional provider of the player's current world position and combat level. */
   playerPos?(): { x: number; z: number; combatLevel?: number } | null;
+  /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */
+  itemLedger?(item: string): ItemLedgerEntry[] | Promise<ItemLedgerEntry[]>;
+  /** When set, the AI gets record_quest. `added` is false when the quest was already recorded at `at`. */
+  recordQuest?(name: string): { added: boolean; at: number } | Promise<{ added: boolean; at: number }>;
 }
 
 export interface RunOptions {

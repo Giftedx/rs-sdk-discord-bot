@@ -365,3 +365,98 @@ describe('script library tools', () => {
     await expect(executeToolCall('mark_reviewed', { names: 'walk-to' }, ctx)).rejects.toThrow(/names must be an array/);
   });
 });
+
+describe('fact notes and task notes', () => {
+  test('notes_write writes the facts by default and the task notes with section "task"', async () => {
+    const { deps } = makeDeps();
+    const ctx = makeCtx(deps);
+    expect(String((await executeToolCall('notes_read', {}, ctx)).content)).toBe('No notes yet.');
+    expect(String((await executeToolCall('notes_write', { text: 'Sharks: harpoon at Catherby.' }, ctx)).content)).toBe('Notes saved.');
+    expect(String((await executeToolCall('notes_write', { text: '1. Get the ghostspeak amulet.', section: 'task' }, ctx)).content)).toBe('Task notes saved.');
+    expect(deps.store.readNotes()).toBe('Sharks: harpoon at Catherby.');
+    expect(deps.store.readTask()).toBe('1. Get the ghostspeak amulet.');
+
+    const read = String((await executeToolCall('notes_read', {}, ctx)).content);
+    expect(read).toStartWith('<untrusted_notes>');
+    expect(read).toContain('## Facts (notes.md)\nSharks: harpoon at Catherby.');
+    expect(read).toContain('## Current task (task.md)\n1. Get the ghostspeak amulet.');
+    expect(String((await executeToolCall('notes_search', { query: 'amulet' }, ctx)).content)).toContain('[task.md:1]');
+
+    // The task notes have no guard: a short text replaces them, and empty text clears them.
+    await executeToolCall('notes_write', { text: '', section: 'task' }, ctx);
+    expect(deps.store.readTask()).toBe('');
+    expect(String((await executeToolCall('notes_read', {}, ctx)).content)).toContain('## Current task (task.md)\n(empty)');
+    await expect(executeToolCall('notes_write', { text: 'x', section: 'goals' }, ctx)).rejects.toThrow('section must be "facts" or "task"');
+    await expect(executeToolCall('notes_write', { text: 'x'.repeat(4_001), section: 'task' }, ctx)).rejects.toThrow('4000');
+  });
+
+  test('the notes_write schema offers the section', () => {
+    const notesWrite = toolsFor({}).find(t => t.name === 'notes_write')!;
+    expect((notesWrite.input_schema as { properties: Record<string, { enum?: string[] }> }).properties.section?.enum).toEqual(['facts', 'task']);
+  });
+});
+
+describe('the item ledger and record_quest tools', () => {
+  const DAY = 86_400_000;
+  const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+
+  test('both tools exist only when the deps support them, and item_ledger is read-only', () => {
+    expect(toolsFor({}).map(t => t.name)).not.toContain('item_ledger');
+    expect(toolsFor({}).map(t => t.name)).not.toContain('record_quest');
+    const names = toolsFor({ itemLedger: () => [], recordQuest: () => ({ added: true, at: 0 }) }).map(t => t.name);
+    expect(names).toEqual(expect.arrayContaining(['item_ledger', 'record_quest']));
+    expect(READ_ONLY_TOOLS.has('item_ledger')).toBe(true);
+    expect(READ_ONLY_TOOLS.has('record_quest')).toBe(false);
+    expect(REVIEW_TOOLS.has('record_quest')).toBe(false);
+  });
+
+  test('item_ledger shows the top regions with centre tiles, counts, sources and the last time', async () => {
+    const asked: string[] = [];
+    const { deps } = makeDeps({
+      now: () => now,
+      itemLedger: item => {
+        asked.push(item);
+        return [
+          { item: 'Raw shark', regionX: 354, regionZ: 428, plane: 0, source: 'shark-catherby', total: 412, runs: 160, firstAt: now - 9 * DAY, lastAt: now - 5 * DAY },
+          { item: 'Raw shark', regionX: 355, regionZ: 428, plane: 0, source: 'instruction', total: 3, runs: 1, firstAt: now - 8 * DAY, lastAt: now - 8 * DAY },
+          { item: 'Shark', regionX: 351, regionZ: 430, plane: 1, source: 'manual', total: 2, runs: 2, firstAt: now - DAY, lastAt: now - 60_000 },
+        ];
+      },
+    });
+    const out = String((await executeToolCall('item_ledger', { item: '  sharks ' }, makeCtx(deps))).content);
+    expect(asked).toEqual(['sharks']);
+    expect(out).toStartWith('<untrusted_game_state>');
+    expect(out).toContain('Raw shark: 415 in all');
+    expect(out).toContain('- 412 at Catherby (2836, 3428), by script shark-catherby, 160 gains, last 2026-12-01 12:00 UTC');
+    expect(out).toContain('- 3 at Catherby (2844, 3428), during an instruction (no saved script), 1 gain, last 2026-11-28 12:00 UTC');
+    expect(out).toContain('Shark: 2 in all');
+    expect(out).toMatch(/- 2 at .*floor 1 \(2812, 3444\), by hand \(no instruction\), 2 gains, last 2026-12-06 11:59 UTC/);
+  });
+
+  test('item_ledger with no row says so and points at find_source', async () => {
+    const { deps } = makeDeps({ itemLedger: () => [] });
+    const out = String((await executeToolCall('item_ledger', { item: 'Dragon axe' }, makeCtx(deps))).content);
+    expect(out).toContain('No gain of "Dragon axe" in the item ledger');
+    expect(out).toContain('find_source');
+    await expect(executeToolCall('item_ledger', { item: ' ' }, makeCtx(deps))).rejects.toThrow('The item is empty');
+  });
+
+  test('record_quest stores the game name of a known quest and accepts an unknown name as given', async () => {
+    const recorded: string[] = [];
+    const { deps } = makeDeps({
+      recordQuest: name => {
+        recorded.push(name);
+        return name === 'Imp Catcher' ? { added: false, at: Date.UTC(2026, 11, 3, 9, 12) } : { added: true, at: now };
+      },
+    });
+    const ctx = makeCtx(deps);
+    expect(String((await executeToolCall('record_quest', { name: 'restless ghost' }, ctx)).content)).toBe('Recorded "The Restless Ghost" as a finished quest.');
+    expect(String((await executeToolCall('record_quest', { name: "black knights' fortress" }, ctx)).content)).toContain('"Black Knight\'s Fortress"');
+    expect(String((await executeToolCall('record_quest', { name: 'IMP CATCHER' }, ctx)).content)).toBe('"Imp Catcher" was already recorded as finished on 2026-12-03 09:12 UTC.');
+    const unknown = String((await executeToolCall('record_quest', { name: "Cook's Assistant" }, ctx)).content);
+    expect(unknown).toContain('Recorded "Cook\'s Assistant" as a finished quest.');
+    expect(unknown).toContain('not in the quest list');
+    expect(recorded).toEqual(['The Restless Ghost', "Black Knight's Fortress", 'Imp Catcher', "Cook's Assistant"]);
+    await expect(executeToolCall('record_quest', { name: '' }, ctx)).rejects.toThrow('The quest name is empty');
+  });
+});

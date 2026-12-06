@@ -5,12 +5,14 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { preflightJobCode } from '../box/preflight';
 import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
 import { GOAL_METRICS, goalTarget, parseGoalInput } from '../shared/goal';
+import { formatPlace } from '../shared/regions';
 import { wrapXmlData } from '../shared/sanitize';
+import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
 import { filterListedScripts, type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
-import type { AgentDeps, AgentJobResult, ToolResult } from './types';
+import type { AgentDeps, AgentJobResult, ItemLedgerEntry, ToolResult } from './types';
 import { sharedWorldData, type LookupKind, type WorldData } from './world-data';
 import { lookupWorldFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
 
@@ -27,6 +29,7 @@ export const READ_ONLY_TOOLS = new Set([
   'search_knowledge', 'read_knowledge', 'lookup_api',
   'lookup_game_data', 'find_source', 'inspect_npc',
   'list_scripts', 'read_script', 'list_timers',
+  'item_ledger',
 ]);
 
 const DEFAULT_JOB_S = 300;
@@ -150,16 +153,17 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       description: 'Inspect a rev-289 NPC: combat level, HP, estimated max hit, aggressiveness vs current combat level, spawns, and notable drops.',
       input_schema: obj({ npc: { type: 'string' } }, ['npc']),
     },
-    { name: 'notes_read', description: 'Read your notes. They stay between instructions and restarts.', input_schema: obj({}, []) },
+    { name: 'notes_read', description: 'Read your notes: the fact notes (notes.md) and the task notes (task.md). They stay between instructions and restarts.', input_schema: obj({}, []) },
     {
       name: 'notes_write',
-      description: 'Replace your notes with new text (max 20000 characters). Keep what you learned: places, what worked, what failed, long-term goals.',
+      description: 'Replace one part of your notes with new text. section "facts" (default, notes.md, max 20000 characters): lasting facts such as places, what worked, what failed, gotchas and finished goals; a large cut needs confirm_shrink. section "task" (task.md, max 4000 characters): the steps of the current task; replace it freely, and write empty text to clear it when the task is done.',
       input_schema: obj({
         text: { type: 'string' },
-        confirm_shrink: { type: 'boolean', description: 'Set true only when you intentionally cut the notes below half of their largest size, or clear them.' },
+        section: { type: 'string', enum: ['facts', 'task'], description: 'Optional: "facts" (default) or "task".' },
+        confirm_shrink: { type: 'boolean', description: 'Facts only. Set true only when you intentionally cut the fact notes below half of their largest size, or clear them.' },
       }, ['text']),
     },
-    { name: 'notes_search', description: 'Search your notes and your diary for words. Each hit shows the file and line.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
+    { name: 'notes_search', description: 'Search your fact notes, your task notes and your diary for words. Each hit shows the file and line.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     { name: 'diary_append', description: 'Add one short dated line to your diary: what you did in this instruction and how it went. Write one entry per instruction, before finish.', input_schema: obj({ text: { type: 'string', description: 'max 300 characters' } }, ['text']) },
     { name: 'game_state', description: 'Read the current game state: position, HP, skills, inventory, nearby things, recent messages.', input_schema: obj({}, []) },
     { name: 'look', description: 'See the newest picture of the game view.', input_schema: obj({}, []) },
@@ -219,7 +223,7 @@ const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'pos
 
 /** The tools of one run: the base tools plus each optional tool that deps support. */
 export function toolsFor(
-  deps: Pick<AgentDeps, 'setTimer' | 'listTimers' | 'cancelTimer' | 'post' | 'setGoal' | 'escalationModel' | 'maxJobMin'>,
+  deps: Pick<AgentDeps, 'setTimer' | 'listTimers' | 'cancelTimer' | 'post' | 'setGoal' | 'escalationModel' | 'maxJobMin' | 'itemLedger' | 'recordQuest'>,
 ): Anthropic.Beta.BetaTool[] {
   const out = baseTools(maxJobS(deps.maxJobMin));
   if (deps.setTimer) out.push(OPTIONAL_TOOLS.set_timer);
@@ -228,7 +232,91 @@ export function toolsFor(
   if (deps.post) out.push(OPTIONAL_TOOLS.post);
   if (deps.setGoal) out.push(OPTIONAL_TOOLS.set_goal);
   if (deps.escalationModel) out.push(OPTIONAL_TOOLS.escalate);
+  out.push(...memoryToolsFor(deps));
   return out;
+}
+
+// ---------- Item ledger and finished quests ----------
+
+const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTool> = {
+  item_ledger: {
+    name: 'item_ledger',
+    description: 'Where and how this account got an item before: the item gains that the bot saw in the game (kept 90 days after the last gain), with the top places (the centre tile of each 8x8 area), counts, how (the saved script that ran, an instruction, or by hand) and the last time. Check it before you say that an item can not be obtained.',
+    input_schema: obj({ item: { type: 'string', description: 'The item name or a part of it, for example "shark".' } }, ['item']),
+  },
+  record_quest: {
+    name: 'record_quest',
+    description: 'Record a finished quest by its name, after the game said "Quest complete!". The wake context lists the finished quests.',
+    input_schema: obj({ name: { type: 'string', description: 'The quest name, for example "The Restless Ghost".' } }, ['name']),
+  },
+};
+
+function memoryToolsFor(deps: Pick<AgentDeps, 'itemLedger' | 'recordQuest'>): Anthropic.Beta.BetaTool[] {
+  return [
+    ...(deps.itemLedger ? [MEMORY_TOOLS.item_ledger] : []),
+    ...(deps.recordQuest ? [MEMORY_TOOLS.record_quest] : []),
+  ];
+}
+
+const LEDGER_ITEMS_SHOWN = 3;
+const LEDGER_ROWS_PER_ITEM = 5;
+const MAX_QUEST_NAME = 100;
+
+const ledgerSource = (source: string): string =>
+  source === 'instruction' ? 'during an instruction (no saved script)'
+    : source === 'manual' ? 'by hand (no instruction)'
+      : `by script ${source}`;
+
+/** The item_ledger answer: per item (the most relevant first), its top places with centre tile, count, source and last time. */
+export function formatItemLedger(query: string, rows: readonly ItemLedgerEntry[]): string {
+  if (rows.length === 0) {
+    return `No gain of "${query}" in the item ledger (it keeps gains for 90 days after the last one). That does not mean the item can not be obtained: check find_source, lookup_game_data and your notes.`;
+  }
+  const byItem = new Map<string, ItemLedgerEntry[]>();
+  for (const r of rows) byItem.set(r.item, [...(byItem.get(r.item) ?? []), r]);
+  const parts: string[] = [];
+  for (const [item, list] of [...byItem].slice(0, LEDGER_ITEMS_SHOWN)) {
+    const sum = list.reduce((n, r) => n + r.total, 0);
+    const lines = list.slice(0, LEDGER_ROWS_PER_ITEM).map(r => {
+      const place = formatPlace(r.regionX * 8 + 4, r.regionZ * 8 + 4, r.plane);
+      return `- ${r.total} at ${place}, ${ledgerSource(r.source)}, ${r.runs} gain${r.runs === 1 ? '' : 's'}, last ${stamp(r.lastAt)} UTC`;
+    });
+    parts.push(`${item}: ${sum} in all\n${lines.join('\n')}`);
+  }
+  return `Item ledger (gains that the bot saw, most relevant first):\n${parts.join('\n')}`;
+}
+
+/** The quest name of knowledge/world/quests.json that `raw` names (a missing "The" is fine), or null. */
+export function knownQuestName(raw: string, quests?: readonly Pick<WorldQuest, 'name' | 'alias'>[]): string | null {
+  const key = (s: string) => normalizeName(s).replace(/^the /, '');
+  const want = key(raw);
+  let list = quests;
+  try {
+    list ??= worldKnowledge().quests();
+  } catch {
+    return null;
+  }
+  for (const q of list) {
+    if (key(q.name) === want || (q.alias !== undefined && key(q.alias) === want)) return q.name;
+  }
+  return null;
+}
+
+async function executeMemoryTool(name: 'item_ledger' | 'record_quest', input: Record<string, unknown>, deps: AgentDeps): Promise<string> {
+  if (name === 'item_ledger') {
+    if (!deps.itemLedger) throw new Error('item_ledger is not available.');
+    const item = cleanText(str(input.item).replace(/\s+/g, ' '), 'The item', 100);
+    deps.onProgress(`Checking the item ledger for "${item.slice(0, 60)}".`);
+    return wrapXmlData('untrusted_game_state', formatItemLedger(item, await deps.itemLedger(item)));
+  }
+  if (!deps.recordQuest) throw new Error('record_quest is not available.');
+  const given = cleanText(str(input.name).replace(/\s+/g, ' '), 'The quest name', MAX_QUEST_NAME);
+  const known = knownQuestName(given);
+  const quest = known ?? given;
+  const r = await deps.recordQuest(quest);
+  if (!r.added) return `"${quest}" was already recorded as finished on ${stamp(r.at)} UTC.`;
+  deps.onProgress(`Recorded the quest ${quest}.`);
+  return `Recorded "${quest}" as a finished quest.${known ? '' : ' The name is not in the quest list of the knowledge pack: check the spelling with lookup_game_data kind "quest".'}`;
 }
 
 const clampTimeout = (s: unknown, maxS: number) => {
@@ -644,12 +732,22 @@ export async function executeToolCall(
       break;
     }
     case 'notes_read': {
-      const notes = deps.store.readNotes();
-      content = notes ? wrapXmlData('untrusted_notes', notes) : 'No notes yet.';
+      const facts = deps.store.readNotes();
+      const task = deps.store.readTask();
+      content = facts || task
+        ? wrapXmlData('untrusted_notes', `## Facts (notes.md)\n${facts || '(empty)'}\n\n## Current task (task.md)\n${task || '(empty)'}`)
+        : 'No notes yet.';
       break;
     }
     case 'notes_write': {
       if (typeof input.text !== 'string') throw new Error('text must be a string.');
+      const section = input.section ?? 'facts';
+      if (section !== 'facts' && section !== 'task') throw new Error('section must be "facts" or "task".');
+      if (section === 'task') {
+        deps.store.writeTask(input.text);
+        content = input.text.trim() ? 'Task notes saved.' : 'Task notes cleared.';
+        break;
+      }
       deps.store.writeNotes(input.text, { allowShrink: input.confirm_shrink === true });
       content = 'Notes saved.';
       break;
@@ -738,6 +836,10 @@ export async function executeToolCall(
     case 'finish':
       finished = str(input.summary) || 'Done.';
       content = 'Finished.';
+      break;
+    case 'item_ledger':
+    case 'record_quest':
+      content = await executeMemoryTool(name, input, deps);
       break;
     default:
       content = `Unknown tool ${name}.`;

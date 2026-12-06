@@ -63,11 +63,28 @@ function omitQueueFromContext(text: string): string {
   return [prefix, suffix].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 }
 
+// ---------- Fact notes, task notes, item ledger and finished quests ----------
+
+/** The task notes (task.md, at most MAX_TASK_CHARS) for the first message, or '' when there are none. */
+function taskNotesBlock(store: AgentDeps['store']): string {
+  let task = '';
+  try { task = typeof store.readTask === 'function' ? store.readTask().trim() : ''; } catch { return ''; }
+  return task ? `Your task notes (task.md):\n${wrapXmlData('untrusted_notes', task.toWellFormed())}` : '';
+}
+
+const MEMORY_RULES = `- Your notes have two parts. The fact notes (notes_write with the default section "facts", notes.md) keep lasting facts: places, what worked, gotchas, finished goals. Add to them and never replace them with the steps of one task. The task notes (notes_write with section "task", task.md) keep the steps of the current task: replace them freely, and clear them with empty text when the task is done. The context shows the task notes.
+- Before you say that an item can not be obtained, caught or made, call \`item_ledger\`: it shows where and how this account got the item before (place, script, count, last time). Check the run counts of your saved scripts too.
+- When an orchestrator alert says that a quest was completed, call \`record_quest\` with the name of that quest (your task notes and \`lookup_game_data\` kind \`quest\` have the names). The context lists the finished quests: check it before you say whether a quest is done.`;
+
+const REVIEW_MEMORY_RULES = `- The fact notes (notes.md) keep lasting facts: tidy them, and keep places, what worked, gotchas and finished goals. The task notes (task.md) keep the steps of the current task: when the diary or the finished quests show that the task is done, move its lasting facts to the fact notes and clear the task notes (notes_write with section "task" and empty text).`;
+
 /** The context block of the first message: the last diary lines and deps.wakeContext (without queue on review wakes). */
 export function wakeContextBlock(deps: Pick<AgentDeps, 'store' | 'wakeContext'>, wake: WakeKind = 'instruction'): string {
   const parts: string[] = [];
   const diary = deps.store.diaryTail(DIARY_LINES_IN_CONTEXT);
   if (diary.length) parts.push(`Your last diary lines:\n${wrapXmlData('untrusted_diary', diary.join('\n'))}`);
+  const task = taskNotesBlock(deps.store);
+  if (task) parts.push(task);
   const includeQueue = wake !== 'review';
   let extra = '';
   try { extra = deps.wakeContext?.({ includeQueue }).trim() ?? ''; } catch (err) { extra = `(The context is not available: ${err instanceof Error ? err.message : String(err)})`; }
@@ -333,6 +350,7 @@ export function systemPrompt(apiReference: string, opts: SystemPromptOptions = {
 ${personalityBlock}
 How to work:
 - Review your notes, saved script list, and recent diary lines. Merge repeats, remove stale or incorrect claims, and keep useful locations, working script summaries, and long-term goals.
+${REVIEW_MEMORY_RULES}
 - Do not attempt any game actions or edit saved scripts. You may tidy the script catalog: use \`archive_script\` for a script that a newer script superseded, or that went unused for 7+ days with a low success rate (it stays recoverable). Never archive a script that is "known good" and used in the last 7 days. After you check the others, call \`mark_reviewed\` with their names; skip scripts that \`list_scripts\` shows as "reviewed, unchanged".
 - Add one short summary line to the diary with diary_append (skip empty or repetitive timer noise), then call finish.
 - Speak in the voice of your personality, keeping facts exact.
@@ -366,6 +384,7 @@ How to work:
 - "continue" or "keep going" means: go on with the last instruction and the goal in the context.
 - Read the job output. If an action fails, read the reason, fix the code, and try again. After 3 failed tries of one approach, try another approach or finish and say what blocks you.
 - Before you finish, write useful discoveries to your notes, and add one diary line with \`diary_append\` only when something meaningful happened (skip repetitive timer-fired noise when nothing changed).
+${MEMORY_RULES}
 - Speak in the voice of your personality, but keep the facts exact.
 - Call finish with a short, plain summary. Two or three sentences.
 

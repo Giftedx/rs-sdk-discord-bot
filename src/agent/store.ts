@@ -21,6 +21,8 @@ const MAX_NOTES_CHARS = 20_000;
 /** Notes whose largest size is under this keep only the per-write guard. */
 const NOTES_PEAK_FLOOR = 1_000;
 const MAX_NOTES_ARCHIVES = 20;
+/** The task notes (task.md): the steps of the current task, with no shrink guard. */
+export const MAX_TASK_CHARS = 4_000;
 const MAX_DIARY_LINE = 300;
 const MAX_DIARY_LINES = 200;
 const MAX_ERROR_SUMMARY = 240;
@@ -300,6 +302,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   const prevNotesFile = `${notesFile}.prev`;
   const peakNotesFile = `${notesFile}.peak`;
   const notesArchiveDir = join(dataDir, 'notes-archive');
+  const taskFile = join(dataDir, 'task.md');
   const diaryFile = join(dataDir, 'diary.md');
   const personalityFile = join(dataDir, 'personality.md');
   mkdirSync(scriptsDir, { recursive: true });
@@ -829,6 +832,21 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       if (!writeOpts.allowShrink) writeAtomic(peakNotesFile, String(Math.max(peak, text.length)));
     },
 
+    /** task.md: the steps of the current task. */
+    readTask(): string {
+      return readText(taskFile);
+    },
+
+    /** Replaces task.md with no shrink guard: a task ends and the next one starts. Blank text removes the file. */
+    writeTask(text: string): void {
+      if (text.length > MAX_TASK_CHARS) throw new StoreError(`task notes are longer than ${MAX_TASK_CHARS} characters`);
+      if (!text.trim()) {
+        rmSync(taskFile, { force: true });
+        return;
+      }
+      writeAtomic(taskFile, text);
+    },
+
     /** personality.md. The AI has no tool that writes it. */
     readPersonality(): string {
       return readText(personalityFile).trim();
@@ -850,13 +868,13 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       return n > 0 ? diaryLines().slice(-n) : [];
     },
 
-    /** Word-boundary + stemmed search over notes.md and diary.md. Each hit shows file:line. */
+    /** Word-boundary + stemmed search over notes.md, task.md and diary.md. Each hit shows file:line. */
     searchNotes(query: string, limit = 10): string {
       const terms = [...new Set(queryTerms(query).map(stem))];
       if (terms.length === 0) return 'Give some search words.';
       const hits: { at: string; line: string; score: number; order: number }[] = [];
       let order = 0;
-      for (const [name, text] of [['notes.md', readText(notesFile)], ['diary.md', readText(diaryFile)]] as const) {
+      for (const [name, text] of [['notes.md', readText(notesFile)], ['task.md', readText(taskFile)], ['diary.md', readText(diaryFile)]] as const) {
         text.split('\n').forEach((line, i) => {
           const words = line.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
           const stems = words.map(stem);

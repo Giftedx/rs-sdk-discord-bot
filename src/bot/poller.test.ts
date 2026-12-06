@@ -267,3 +267,53 @@ describe('createGuildPoller', () => {
     fx.db.close();
   });
 });
+
+describe('item gains and quest completions for the item ledger and the finished quests', () => {
+  const questMessage = (tick: number) => ({ type: 0, text: 'Congratulations! Quest complete!', sender: '', tick, fromSelf: false });
+
+  test('an item gain goes to emit with the position of the state that produced it', () => {
+    const fx = makePollerFixture();
+    const emitted: unknown[][] = [];
+    fx.ctx.emit = (...args: unknown[]) => { emitted.push(args); };
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    fx.poller.tick();
+    fx.setState(makeWorldState({
+      player: { ...makeWorldState().player!, worldX: 2837, worldZ: 3431, level: 0 },
+      inventory: [{ slot: 0, id: 383, name: 'Raw shark', count: 1 }],
+    } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    const gain = emitted.find(a => (a[0] as { kind: string }).kind === 'item_gain');
+    expect(gain?.[0]).toEqual({ kind: 'item_gain', items: [{ name: 'Raw shark', count: 1 }] });
+    expect(gain?.[4]).toEqual({ x: 2837, z: 3431, plane: 0 });
+    fx.db.close();
+  });
+
+  test('a quest completion during an instruction asks the AI to call record_quest; none without an AI run', () => {
+    const fx = makePollerFixture();
+    const alerts: string[] = [];
+    fx.ctx.pushAlert = a => { alerts.push(a); };
+    fx.setTab('in_game');
+    fx.setState(makeWorldState({ gameMessages: [] }));
+    fx.poller.tick();
+
+    // No instruction runs: the event is posted, but no alert waits for an AI.
+    fx.setState(makeWorldState({ gameMessages: [questMessage(20)] } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    expect(alerts).toEqual([]);
+
+    // An autopilot run has no AI to read the alert.
+    fx.ctx.current = { agent: false, row: { id: 3 } } as unknown as GuildContext['current'];
+    fx.setState(makeWorldState({ gameMessages: [questMessage(20), questMessage(30)] } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    expect(alerts).toEqual([]);
+
+    fx.ctx.current = { agent: true, row: { id: 4 } } as unknown as GuildContext['current'];
+    fx.setState(makeWorldState({ gameMessages: [questMessage(30), questMessage(40)] } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain('Quest complete!');
+    expect(alerts[0]).toContain('record_quest');
+    fx.db.close();
+  });
+});

@@ -420,6 +420,59 @@ describe('wakeContextText goal and last instruction', () => {
   });
 });
 
+describe('the item ledger and finished quests in the executor', () => {
+  const base = { goal: 'fish', queue: [], tab: 'in_game', hp: null, position: null, inventoryUsed: null, routineOnly: false };
+
+  test('the wake context lists the finished quests, newest first, in one short line', () => {
+    expect(wakeContextText(base)).not.toContain('Finished quests');
+    expect(wakeContextText({ ...base, finishedQuests: [] })).not.toContain('Finished quests');
+    const text = wakeContextText({ ...base, finishedQuests: ['The Restless Ghost', 'Imp Catcher'], scriptsIndex: 'Saved scripts: x' });
+    expect(text).toContain('Finished quests (2): The Restless Ghost, Imp Catcher. Saved scripts: x');
+    const many = wakeContextText({ ...base, finishedQuests: Array.from({ length: 60 }, (_, i) => `Quest number ${i}`) });
+    const line = many.slice(many.indexOf('Finished quests'));
+    expect(line).toStartWith('Finished quests (60): Quest number 0, Quest number 1,');
+    expect(line).toMatch(/, \+\d+ more\.$/);
+    expect(line.length).toBeLessThan(400);
+  });
+
+  test('the executor gives the finished quests to every wake, and its tools record quests and read the ledger', async () => {
+    let turn = 0;
+    const seen: string[] = [];
+    const { ctx, db } = makeContext(async params => {
+      const p = params as { messages?: unknown[] };
+      seen.push(JSON.stringify(p.messages ?? []));
+      turn++;
+      const use = (name: string, input: unknown) => ({
+        content: [{ type: 'tool_use', id: `tu-${turn}`, name, input }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'tool_use',
+        model: 'claude-sonnet-5-5',
+      });
+      if (turn === 1) return use('record_quest', { name: 'restless ghost' });
+      if (turn === 2) return use('item_ledger', { item: 'shark' });
+      return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+    });
+    db.recordQuest(ctx.guildCfg.name, 'Imp Catcher', null);
+    db.addItemGains(ctx.guildCfg.name, [{ name: 'Raw shark', count: 7 }], { x: 2837, z: 3431, plane: 0 }, 'shark-catherby');
+    const executor = createGuildExecutor(ctx);
+    expect(executor.wakeContext({ includeQueue: false })).toContain('Finished quests (1): Imp Catcher.');
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'did we finish the ghost quest?');
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
+    } finally {
+      await executor.stopRunning();
+    }
+    expect(seen[0]).toContain('Finished quests (1): Imp Catcher.');
+    expect(db.finishedQuests(ctx.guildCfg.name)).toEqual([
+      { name: 'The Restless Ghost', at: expect.any(Number), instructionId: id },
+      { name: 'Imp Catcher', at: expect.any(Number), instructionId: null },
+    ]);
+    expect(seen[2]).toContain('Raw shark: 7 in all');
+    expect(seen[2]).toContain('by script shark-catherby');
+  });
+});
+
 describe('autopilot runs', () => {
   type RunFn = (code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown; scriptName?: string }) => Promise<unknown>;
 

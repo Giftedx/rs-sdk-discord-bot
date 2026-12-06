@@ -719,7 +719,7 @@ describe('structured goals and autopilot rows', () => {
     old.close();
     const d = openDb(file);
     expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(11);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(11);
     expect(d.getGoal('g1')).toBe('chop trees');
     expect(d.getGoalSpec('g1')).toBeNull();
     d.close();
@@ -785,6 +785,127 @@ describe('structured goals and autopilot rows', () => {
     t = 4_000; d.finishInstruction(b, 'stopped', 'Stopped by a user.', 0);
     expect(d.lastFinishedInstruction('g1')?.id).toBe(b);
     expect(d.lastFinishedInstruction('g2')).toBeNull();
+    d.close();
+  });
+});
+
+describe('the item ledger and the finished quests', () => {
+  const DAY = 86_400_000;
+
+  test('a file at the previous schema gets both tables, and the migration runs again without harm', () => {
+    const file = tmpFile();
+    const old = openDb(file);
+    old.raw.exec(`DROP TABLE item_ledger; DROP TABLE finished_quests; PRAGMA user_version = ${SCHEMA_VERSION - 1};`);
+    old.close();
+    const d = openDb(file);
+    expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 1 }], { x: 2837, z: 3431, plane: 0 }, 'shark-catherby');
+    expect(d.itemLedger('g1', 'raw shark')).toHaveLength(1);
+    expect(d.recordQuest('g1', 'Imp Catcher', 7).added).toBe(true);
+    // The step creates only what is missing, so a reordered merge can run it on a file that has the tables.
+    d.raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1};`);
+    d.close();
+    const again = openDb(file);
+    expect(again.itemLedger('g1', 'raw shark')).toHaveLength(1);
+    expect(again.finishedQuests('g1')).toHaveLength(1);
+    again.close();
+  });
+
+  test('gains add up per item, 8x8 region, plane and source, and count each gain event as one run', () => {
+    let t = 1_000 * DAY;
+    const d = openDb(':memory:', () => t);
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 2 }, { name: 'Raw tuna', count: 1 }], { x: 2837, z: 3431, plane: 0 }, 'shark-catherby');
+    t += 60_000;
+    // The same 8x8 region (2832..2839, 3424..3431): one row.
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 3 }], { x: 2833, z: 3425, plane: 0 }, 'shark-catherby');
+    // Another region, another plane, another guild, and entries that are no gain.
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 1 }], { x: 2840, z: 3431, plane: 0 }, 'instruction');
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 1 }], { x: 2837, z: 3431, plane: 1 }, 'shark-catherby');
+    d.addItemGains('g2', [{ name: 'Raw shark', count: 9 }], { x: 2837, z: 3431, plane: 0 }, 'manual');
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 0 }, { name: '', count: 4 }, { name: 'Raw shark', count: Number.NaN }], { x: 2837, z: 3431, plane: 0 }, 'manual');
+
+    const rows = d.itemLedger('g1', 'Raw shark');
+    expect(rows[0]).toEqual({
+      item: 'Raw shark', regionX: 354, regionZ: 428, plane: 0, source: 'shark-catherby',
+      total: 5, runs: 2, firstAt: 1_000 * DAY, lastAt: 1_000 * DAY + 60_000,
+    });
+    expect(rows.map(r => [r.regionX, r.plane, r.source, r.total])).toEqual([
+      [354, 0, 'shark-catherby', 5], [355, 0, 'instruction', 1], [354, 1, 'shark-catherby', 1],
+    ]);
+    expect(d.itemLedger('g2', 'raw shark').map(r => r.total)).toEqual([9]);
+    d.close();
+  });
+
+  test('a lookup matches part of the name and a plural, and puts the exact name first', () => {
+    const d = openDb(':memory:');
+    d.addItemGains('g1', [{ name: 'Raw shark', count: 50 }], { x: 2837, z: 3431, plane: 0 }, 'shark-catherby');
+    d.addItemGains('g1', [{ name: 'Shark', count: 2 }], { x: 2816, z: 3440, plane: 0 }, 'cook-shark');
+    expect(d.itemLedger('g1', 'shark').map(r => r.item)).toEqual(['Shark', 'Raw shark']);
+    expect(d.itemLedger('g1', 'SHARKS').map(r => r.item)).toEqual(['Shark', 'Raw shark']);
+    // LIKE wildcards in the query are plain characters.
+    expect(d.itemLedger('g1', '%')).toEqual([]);
+    expect(d.itemLedger('g1', '_')).toEqual([]);
+    expect(d.itemLedger('g1', 'r_w')).toEqual([]);
+    d.addItemGains('g1', [{ name: '100%_wild', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    expect(d.itemLedger('g1', '%_w').map(r => r.item)).toEqual(['100%_wild']);
+    expect(d.itemLedger('g1', '  ')).toEqual([]);
+    expect(d.itemLedger('g1', 'shark', 1)).toHaveLength(1);
+    d.close();
+  });
+
+  test('the prune drops ledger rows with no gain since the cut-off and keeps the rest', () => {
+    let t = 1_000 * DAY;
+    const d = openDb(':memory:', () => t);
+    d.addItemGains('g1', [{ name: 'Logs', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    d.addItemGains('g1', [{ name: 'Oak logs', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    t += 80 * DAY;
+    d.addItemGains('g1', [{ name: 'Oak logs', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    t += 20 * DAY;
+    expect(d.pruneItemLedger(t - 90 * DAY)).toBe(1);
+    expect(d.itemLedger('g1', 'logs').map(r => r.item)).toEqual(['Oak logs']);
+    d.close();
+  });
+
+  test('a finished quest is stored once per guild with its time and instruction, newest first', () => {
+    let t = 5_000;
+    const d = openDb(':memory:', () => t);
+    expect(d.finishedQuests('g1')).toEqual([]);
+    expect(d.recordQuest('g1', 'The Restless Ghost', 11)).toEqual({ added: true, at: 5_000 });
+    t = 6_000;
+    expect(d.recordQuest('g1', 'Imp Catcher', null)).toEqual({ added: true, at: 6_000 });
+    t = 7_000;
+    // A second record of one quest keeps the first time.
+    expect(d.recordQuest('g1', 'the restless ghost', 12)).toEqual({ added: false, at: 5_000 });
+    expect(d.finishedQuests('g1')).toEqual([
+      { name: 'Imp Catcher', at: 6_000, instructionId: null },
+      { name: 'The Restless Ghost', at: 5_000, instructionId: 11 },
+    ]);
+    expect(d.finishedQuests('g2')).toEqual([]);
+    d.close();
+  });
+
+  test('a guild has at most 200 finished quests', () => {
+    const d = openDb(':memory:');
+    for (let i = 0; i < 200; i++) d.recordQuest('g1', `Quest ${i}`, null);
+    expect(() => d.recordQuest('g1', 'Quest 200', null)).toThrow('at most 200');
+    expect(d.recordQuest('g1', 'Quest 5', null).added).toBe(false);
+    d.close();
+  });
+
+  test('the purge of a guild that is no longer configured removes its ledger and quest rows', () => {
+    let t = 1_000 * DAY;
+    const d = openDb(':memory:', () => t);
+    for (const g of ['old', 'g1']) {
+      d.addItemGains(g, [{ name: 'Logs', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+      d.recordQuest(g, 'Imp Catcher', null);
+    }
+    d.pruneOrphanGuilds(['g1'], t - 90 * DAY);
+    t += 91 * DAY;
+    expect(d.pruneOrphanGuilds(['g1'], t - 90 * DAY).purged).toEqual(['old']);
+    expect(d.itemLedger('old', 'logs')).toEqual([]);
+    expect(d.finishedQuests('old')).toEqual([]);
+    expect(d.itemLedger('g1', 'logs')).toHaveLength(1);
+    expect(d.finishedQuests('g1')).toHaveLength(1);
     d.close();
   });
 });

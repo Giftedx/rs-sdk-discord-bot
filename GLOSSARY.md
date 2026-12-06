@@ -159,8 +159,24 @@ A reference copy of the upstream SDK script template used to exercise the proxy 
 _Avoid_: example script, sample
 
 **Notes**:
-Persistent files that the AI reads and updates across wakes and restarts.
+Persistent files that the AI reads and updates across wakes and restarts: the fact notes and the task notes.
 _Avoid_: memory, scratchpad, logs
+
+**Fact notes**:
+The part of the notes (`notes.md`) that keeps lasting facts, such as places, what worked, gotchas and finished goals, with a guard against large cuts.
+_Avoid_: long-term memory, main notes
+
+**Task notes**:
+The part of the notes (`task.md`) that keeps the steps of the current task, which the AI replaces freely and clears when the task ends.
+_Avoid_: scratchpad, todo list, plan file
+
+**Item ledger**:
+The record of item gains that the bot saw, added up per item, 8x8-tile region and source, which answers where and how the account got an item.
+_Avoid_: loot log, drop table, item history
+
+**Finished quests**:
+The list of quests that the AI recorded as complete for a guild, shown in the wake context.
+_Avoid_: quest log, quest journal
 
 **Knowledge pack**:
 Read-only game reference pages, wiki indexes, and generated item catalogs searchable by the AI.

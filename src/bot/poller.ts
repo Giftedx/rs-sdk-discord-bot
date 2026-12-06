@@ -220,12 +220,19 @@ export function createGuildPoller(ctx: GuildContext) {
           if (ctx.current) {
             ctx.pushAlert(`Account died${e.killer ? ` (killer: ${e.killer})` : ''}.`);
           }
+        } else if (e.kind === 'item_gain') {
+          // The item ledger files the gain under the place of this state.
+          ctx.emit(e, false, undefined, undefined, { x: cs.x, z: cs.z, plane: cs.plane });
         } else {
           ctx.emit(e);
         }
       }
       const finished = quests.observe(state.gameMessages ?? []);
       for (let i = 0; i < finished; i++) ctx.emit({ kind: 'quest' });
+      // The state has no quest name, so the AI of the running instruction records it (finished quests).
+      if (finished > 0 && ctx.current?.agent) {
+        ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
+      }
       prevEvents = cs;
     }
 

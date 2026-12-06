@@ -121,6 +121,23 @@ export function lastInstructionText(row: { text: string; summary: string | null;
   return `Last instruction: "${oneLine(row.text, 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
+const FINISHED_QUESTS_CHARS = 300;
+
+/** "Finished quests (N): A, B, +K more." with the names newest first, or null for none. */
+export function finishedQuestsLine(names: readonly string[] | undefined): string | null {
+  if (!names || names.length === 0) return null;
+  const shown: string[] = [];
+  let used = 0;
+  for (const raw of names) {
+    const name = oneLine(raw, 100);
+    if (shown.length > 0 && used + name.length + 2 > FINISHED_QUESTS_CHARS) break;
+    shown.push(name);
+    used += name.length + 2;
+  }
+  const more = names.length - shown.length;
+  return `Finished quests (${names.length}): ${shown.join(', ')}${more > 0 ? `, +${more} more` : ''}.`;
+}
+
 /** The short context that goes before each wake of the AI. */
 export function wakeContextText(v: {
   goal: string | null;
@@ -139,7 +156,10 @@ export function wakeContextText(v: {
   place?: string | null;
   nearestBank?: NearestBankResult | null;
   scriptsIndex?: string | null;
+  /** The names of the finished quests, newest first. */
+  finishedQuests?: readonly string[];
 }): string {
+  const quests = finishedQuestsLine(v.finishedQuests);
   return [
     `Goal: ${v.goalLine ?? v.goal ?? 'none set'}.`,
     ...(v.lastInstruction && v.includeQueue !== false ? [`${v.lastInstruction.replace(/\.$/, '')}.`] : []),
@@ -158,6 +178,7 @@ export function wakeContextText(v: {
       : []),
     ...(v.inventoryUsed !== null ? [`Inventory ${v.inventoryUsed}/28.`] : []),
     ...(v.routineOnly ? ['The budget is low: do only routine work, keep it short.'] : []),
+    ...(quests ? [quests] : []),
     ...(v.scriptsIndex ? [v.scriptsIndex] : []),
   ].join(' ');
 }
@@ -294,7 +315,16 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       inventoryUsed: s ? s.inventory.length : null,
       routineOnly: budget.status().routineOnly,
       scriptsIndex,
+      finishedQuests: finishedQuestNames(),
     });
+  }
+
+  function finishedQuestNames(): string[] {
+    try {
+      return db.finishedQuests(guildCfg.name).map(q => q.name);
+    } catch {
+      return [];
+    }
   }
 
   /** Runs one job under the box lock, with the watchdog job signal, the progress measure and the script telemetry. */
@@ -443,6 +473,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     post: text => { ctx.advLog?.add(text); },
     setGoal: (text, spec) => { ctx.setGoal(text, spec ?? null); void ctx.card?.update(); },
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
+    // Item ledger and finished quests.
+    itemLedger: item => db.itemLedger(guildCfg.name, item),
+    recordQuest: name => {
+      const r = db.recordQuest(guildCfg.name, name, ctx.current?.row.id ?? null);
+      if (r.added) log('quest recorded');
+      return r;
+    },
   });
 
   // One message carries a chain of autopilot runs: each run edits it, so the channel gets one

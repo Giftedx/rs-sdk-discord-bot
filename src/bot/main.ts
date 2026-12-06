@@ -312,6 +312,8 @@ function pruneOldDbData(db: OrchestratorDb, now: number, configured: readonly st
     if (ins > 0) log(`pruned ${ins} old instruction(s)`);
     const sp = db.pruneOldSpend(before90d);
     if (sp > 0) log(`pruned ${sp} old spend row(s)`);
+    const led = db.pruneItemLedger(before90d);
+    if (led > 0) log(`pruned ${led} item ledger row(s)`);
     db.maintenance();
     Bun.gc(false);
   } catch (err) {

@@ -79,6 +79,36 @@ export interface ScriptStatRow {
   lastRunAt: number | null;
 }
 
+/** One item ledger row: the gains of one item in one 8x8-tile region, plane and source. */
+export interface ItemLedgerRow {
+  item: string;
+  /** floor(x / 8) and floor(z / 8) of the tile where the gain was seen. */
+  regionX: number;
+  regionZ: number;
+  plane: number;
+  /** The saved script that ran, else 'instruction' (an instruction without a saved script) or 'manual'. */
+  source: string;
+  total: number;
+  /** The number of gain events. */
+  runs: number;
+  firstAt: number;
+  lastAt: number;
+}
+
+export interface FinishedQuestRow {
+  name: string;
+  at: number;
+  instructionId: number | null;
+}
+
+/** The most finished quests that one guild keeps. The game has fewer quests; the cap stops a flood of invented names. */
+export const MAX_FINISHED_QUESTS = 200;
+const MAX_LEDGER_ITEM_CHARS = 100;
+const MAX_LEDGER_SOURCE_CHARS = 40;
+const MAX_QUEST_NAME_CHARS = 100;
+
+const escapeLike = (s: string): string => s.replace(/[\\%_]/g, c => `\\${c}`);
+
 // Each entry moves the schema one version up. Never edit an entry that has shipped; add one.
 const MIGRATIONS: string[] = [
   `CREATE TABLE instructions (
@@ -191,6 +221,30 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE guild_state ADD COLUMN unconfigured_since INTEGER;`,
   // The structured goal (metric, target, baseline and autopilot) as JSON beside the goal text.
   `ALTER TABLE guild_state ADD COLUMN goal_spec TEXT;`,
+  // The item ledger: item gains added up per 8x8-tile region (item_ledger.region_x = floor(x / 8)),
+  // plane and source, kept 90 days after the last gain. The finished quests: one row per quest name.
+  // IF NOT EXISTS: the step does not depend on its place in this list.
+  `CREATE TABLE IF NOT EXISTS item_ledger (
+     guild TEXT NOT NULL,
+     item TEXT NOT NULL COLLATE NOCASE,
+     region_x INTEGER NOT NULL,
+     region_z INTEGER NOT NULL,
+     plane INTEGER NOT NULL,
+     source TEXT NOT NULL,
+     total INTEGER NOT NULL,
+     runs INTEGER NOT NULL,
+     first_at INTEGER NOT NULL,
+     last_at INTEGER NOT NULL,
+     PRIMARY KEY (guild, item, region_x, region_z, plane, source)
+   );
+   CREATE INDEX IF NOT EXISTS item_ledger_last_at ON item_ledger (last_at);
+   CREATE TABLE IF NOT EXISTS finished_quests (
+     guild TEXT NOT NULL,
+     name TEXT NOT NULL COLLATE NOCASE,
+     at INTEGER NOT NULL,
+     instruction_id INTEGER,
+     PRIMARY KEY (guild, name)
+   );`,
 ];
 
 // Lower runs first. An autopilot run comes after every waiting instruction, so players can always interject.
@@ -590,6 +644,7 @@ export function openDb(path: string, now: () => number = Date.now) {
         const orphans = (db.query(`
           SELECT guild FROM instructions UNION SELECT guild FROM timers UNION SELECT guild FROM guild_state
           UNION SELECT guild FROM seen UNION SELECT guild FROM script_stats
+          UNION SELECT guild FROM item_ledger UNION SELECT guild FROM finished_quests
         `).all() as { guild: string }[]).map(r => r.guild).filter(g => !configured.includes(g));
         db.query(`UPDATE guild_state SET unconfigured_since = NULL WHERE unconfigured_since IS NOT NULL AND guild IN (${inSet})`).run(...configured);
         const mark = db.query('INSERT INTO guild_state (guild, paused, unconfigured_since) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET unconfigured_since = COALESCE(guild_state.unconfigured_since, excluded.unconfigured_since)');
@@ -598,7 +653,7 @@ export function openDb(path: string, now: () => number = Date.now) {
           .run(t, ...configured).changes;
         const purged = (db.query(`SELECT guild FROM guild_state WHERE unconfigured_since < ? AND guild NOT IN (${inSet}) ORDER BY guild`).all(before, ...configured) as { guild: string }[]).map(r => r.guild);
         for (const g of purged) {
-          for (const table of ['instructions', 'timers', 'seen', 'script_stats', 'guild_state']) {
+          for (const table of ['instructions', 'timers', 'seen', 'script_stats', 'item_ledger', 'finished_quests', 'guild_state']) {
             db.query(`DELETE FROM ${table} WHERE guild = ?`).run(g);
           }
           pausedCache.delete(g);
@@ -607,6 +662,78 @@ export function openDb(path: string, now: () => number = Date.now) {
         return { stopped, purged };
       })();
     },
+    // Item ledger and finished quests.
+    /** Adds one gain event: each item adds its count to the row of its region, plane and source, and one run. */
+    addItemGains(guild: string, items: readonly { name: string; count: number }[], at: { x: number; z: number; plane: number }, source: string, time = now()): void {
+      if (![at.x, at.z, at.plane].every(Number.isFinite)) return;
+      const rx = Math.floor(at.x / 8);
+      const rz = Math.floor(at.z / 8);
+      const plane = Math.trunc(at.plane);
+      const src = source.slice(0, MAX_LEDGER_SOURCE_CHARS).toWellFormed() || 'manual';
+      const add = db.query(`
+        INSERT INTO item_ledger (guild, item, region_x, region_z, plane, source, total, runs, first_at, last_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT (guild, item, region_x, region_z, plane, source) DO UPDATE SET
+          total = item_ledger.total + excluded.total,
+          runs = item_ledger.runs + 1,
+          last_at = excluded.last_at
+      `);
+      db.transaction(() => {
+        for (const it of items) {
+          const name = it.name.trim().slice(0, MAX_LEDGER_ITEM_CHARS).toWellFormed();
+          if (!name || !Number.isFinite(it.count) || it.count <= 0) continue;
+          add.run(guild, name, rx, rz, plane, src, Math.round(it.count), time, time);
+        }
+      })();
+    },
+    /**
+     * The ledger rows of the items whose name contains `query` (a plural also tries the singular),
+     * the exact name first, then the largest totals.
+     */
+    itemLedger(guild: string, query: string, limit = 20): ItemLedgerRow[] {
+      const q = query.replace(/\s+/g, ' ').trim().slice(0, MAX_LEDGER_ITEM_CHARS);
+      const cap = Number.isFinite(limit) ? Math.max(1, Math.min(100, Math.floor(limit))) : 20;
+      if (!q) return [];
+      const find = (term: string) => db.query(`
+        SELECT * FROM item_ledger WHERE guild = ? AND item LIKE ? ESCAPE '\\'
+        ORDER BY item = ? DESC, total DESC, last_at DESC, rowid ASC LIMIT ?
+      `).all(guild, `%${escapeLike(term)}%`, term, cap) as Raw[];
+      let rows = find(q);
+      if (rows.length === 0 && q.length > 3 && /s$/i.test(q)) rows = find(q.slice(0, -1));
+      return rows.map(r => ({
+        item: r.item as string,
+        regionX: r.region_x as number,
+        regionZ: r.region_z as number,
+        plane: r.plane as number,
+        source: r.source as string,
+        total: r.total as number,
+        runs: r.runs as number,
+        firstAt: r.first_at as number,
+        lastAt: r.last_at as number,
+      }));
+    },
+    pruneItemLedger(before: number): number {
+      return db.query('DELETE FROM item_ledger WHERE last_at < ?').run(before).changes;
+    },
+    /** Stores a finished quest once per guild. A second record keeps the first time. Throws at MAX_FINISHED_QUESTS. */
+    recordQuest(guild: string, name: string, instructionId: number | null, time = now()): { added: boolean; at: number } {
+      const quest = name.replace(/\s+/g, ' ').trim().slice(0, MAX_QUEST_NAME_CHARS).toWellFormed();
+      if (!quest) throw new Error('the quest name is empty');
+      return db.transaction(() => {
+        const old = db.query('SELECT at FROM finished_quests WHERE guild = ? AND name = ?').get(guild, quest) as { at: number } | null;
+        if (old) return { added: false, at: old.at };
+        const n = (db.query('SELECT COUNT(*) AS n FROM finished_quests WHERE guild = ?').get(guild) as { n: number }).n;
+        if (n >= MAX_FINISHED_QUESTS) throw new Error(`a guild keeps at most ${MAX_FINISHED_QUESTS} finished quests`);
+        db.query('INSERT INTO finished_quests (guild, name, at, instruction_id) VALUES (?, ?, ?, ?)').run(guild, quest, time, instructionId);
+        return { added: true, at: time };
+      })();
+    },
+    /** The finished quests of a guild, newest first. */
+    finishedQuests(guild: string): FinishedQuestRow[] {
+      return (db.query('SELECT name, at, instruction_id FROM finished_quests WHERE guild = ? ORDER BY at DESC, rowid DESC').all(guild) as Raw[])
+        .map(r => ({ name: r.name as string, at: r.at as number, instructionId: (r.instruction_id as number | null) ?? null }));
+    },
+
     pruneOldSpend(before: number): number {
       const changes = db.query('DELETE FROM spend WHERE time < ?').run(before).changes;
       if (changes > 0) spendVer++;

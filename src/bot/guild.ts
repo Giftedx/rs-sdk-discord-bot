@@ -79,6 +79,11 @@ export function isPermanentDiscordError(err: unknown): boolean {
 
 export type Guild = Awaited<ReturnType<typeof startGuild>>;
 
+/** How an item gain came: the saved script that runs, else 'instruction' while one runs, else 'manual'. */
+export function itemLedgerSource(ctx: Pick<GuildContext, 'script' | 'current'>): string {
+  return ctx.script ?? (ctx.current ? 'instruction' : 'manual');
+}
+
 export async function startGuild(sh: Shared, g: GuildConfig) {
   const { cfg, db } = sh;
   const log = (line: string) => sh.log(`[${g.name}] ${line}`);
@@ -318,9 +323,16 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     pushAlert: alert => {
       if (ctx.pendingAlerts.length < 10) ctx.pendingAlerts.push(alert);
     },
-    emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void {
+    emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null, at?: { x: number; z: number; plane: number }): void {
       db.addEvent(g.name, e.kind, eventText(e), e);
       if (e.kind === 'item_gain') {
+        if (at) {
+          try {
+            db.addItemGains(g.name, e.items, at, itemLedgerSource(ctx));
+          } catch (err) {
+            log(`item ledger not updated: ${errText(err)}`);
+          }
+        }
         ctx.advLog?.addItems(e.items);
         if (ctx.current?.gainedItems) {
           for (const it of e.items) {

@@ -811,6 +811,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           db.startInstruction(oldId);
           db.finishInstruction(oldId, 'done', 'MARKER_OLD_SUMMARY mined iron', 0.1);
           db.recordSpend({ guild: 'g1', instructionId: oldId, model: 'claude-test', inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 0.1 });
+          db.addItemGains('g1', [{ name: 'Logs', count: 1 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
           db.pruneOrphanGuilds = () => { throw new Error('database disk image is malformed'); };
           const maintenance = db.maintenance;
           db.maintenance = () => { maintenanceRuns++; maintenance(); };
@@ -827,6 +828,8 @@ describe('runBot lifecycle, routing, and resilience', () => {
       expect((db.raw.query('SELECT COUNT(*) AS n FROM spend').get() as { n: number }).n).toBe(0);
       expect(t.ctx.logs.some(l => l.includes('pruned 1 old instruction(s)'))).toBe(true);
       expect(t.ctx.logs.some(l => l.includes('pruned 1 old spend row(s)'))).toBe(true);
+      expect(db.itemLedger('g1', 'logs')).toEqual([]);
+      expect(t.ctx.logs.some(l => l.includes('pruned 1 item ledger row(s)'))).toBe(true);
       expect(maintenanceRuns).toBe(1);
       expect(t.ctx.logs.some(l => l.includes('guilds that are no longer configured') && l.includes('database disk image is malformed'))).toBe(true);
       await handle.shutdown(0);

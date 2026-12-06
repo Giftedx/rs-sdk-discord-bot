@@ -100,7 +100,8 @@ export interface GuildContext {
   /** Clears the autopilot and stops its waiting runs. Returns false when no autopilot was set. */
   stopAutopilot(reason: string): boolean;
   pushAlert(alert: string): void;
-  emit(e: GameEvent, ownMessage?: boolean, requester?: string, deathFrame?: Promise<Uint8Array | null> | null): void;
+  /** `at` is the place of the state that produced the event; an item gain with it goes to the item ledger. */
+  emit(e: GameEvent, ownMessage?: boolean, requester?: string, deathFrame?: Promise<Uint8Array | null> | null, at?: { x: number; z: number; plane: number }): void;
   draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
 
   prevEvents(): EventState | null;

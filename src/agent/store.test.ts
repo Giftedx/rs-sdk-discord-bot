@@ -73,6 +73,35 @@ describe('store', () => {
     expect(readFileSync(join(dir, 'notes.md.prev'), 'utf8')).toBe('bank is east of the castle and south of the square');
   });
 
+  test('the task notes are free to replace or clear, have no guard, and leave the facts and their peak alone', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-task-'));
+    const s = createStore(dir);
+    s.writeNotes('f'.repeat(2000));
+    expect(s.readTask()).toBe('');
+    s.writeTask('1. Talk to Father Aereck.\n2. Get the amulet from Father Urhney.\n'.repeat(20));
+    s.writeTask('3. Find the skull.');
+    expect(s.readTask()).toBe('3. Find the skull.');
+    s.writeTask('   ');
+    expect(s.readTask()).toBe('');
+    expect(existsSync(join(dir, 'task.md'))).toBe(false);
+    expect(() => s.writeTask('t'.repeat(4_001))).toThrow('4000 characters');
+    s.writeTask('t'.repeat(4_000));
+    expect(s.readTask()).toHaveLength(4_000);
+    expect(s.readNotes()).toBe('f'.repeat(2000));
+    expect(readFileSync(join(dir, 'notes.md.peak'), 'utf8')).toBe('2000');
+    expect(() => s.writeNotes('g'.repeat(900))).toThrow(StoreError);
+  });
+
+  test('notes_search searches the facts, the task notes and the diary', () => {
+    const s = createStore(mkdtempSync(join(tmpdir(), 'store-task-search-')), () => new Date('2026-12-06T10:00:00Z'));
+    s.writeNotes('# Places\nSharks: harpoon at Catherby (2837, 3431)');
+    s.writeTask('Restless Ghost: get the skull from the Wizard Tower basement');
+    s.appendDiary('Caught 20 sharks at Catherby');
+    const out = s.searchNotes('skull');
+    expect(out).toBe('[task.md:1] Restless Ghost: get the skull from the Wizard Tower basement');
+    expect(s.searchNotes('catherby')).toContain('[notes.md:2]');
+  });
+
   test('notes cannot wear down below half of their largest size over many small writes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-notes-peak-'));
     const s = createStore(dir);

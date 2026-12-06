@@ -13,7 +13,8 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
-import { startGuild, type Shared } from './guild';
+import { itemLedgerSource, startGuild, type Shared } from './guild';
+import type { RunningInstruction } from './guild-context';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
@@ -267,6 +268,36 @@ async function waitFor(cond: () => boolean, what: string, ms = 2_000): Promise<v
     await new Promise(r => setTimeout(r, 5));
   }
 }
+
+describe('the item ledger in the guild', () => {
+  test('the source of a gain is the saved script that runs, else the instruction, else manual', () => {
+    expect(itemLedgerSource({ script: 'shark-catherby', current: {} as RunningInstruction })).toBe('shark-catherby');
+    expect(itemLedgerSource({ script: null, current: {} as RunningInstruction })).toBe('instruction');
+    expect(itemLedgerSource({ script: null, current: null })).toBe('manual');
+  });
+
+  test('an item gain that the poller sees goes to the ledger under the 8x8 region where it happened', async () => {
+    const { sh, gCfg, db, discord, setState } = makeFixture({ stateSnapshot: { at: Date.now(), state: SAMPLE_STATE } });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    guild.tick();
+    setState({
+      at: Date.now(),
+      state: {
+        ...SAMPLE_STATE,
+        player: { ...SAMPLE_STATE.player, worldX: 2837, worldZ: 3431 },
+        inventory: [...SAMPLE_STATE.inventory, { slot: 1, id: 383, name: 'Raw shark', count: 1 }],
+      },
+    });
+    guild.tick();
+    expect(db.recentEvents(10, gCfg.name).some(e => e.type === 'item_gain')).toBe(true);
+    expect(db.itemLedger(gCfg.name, 'shark')).toEqual([
+      expect.objectContaining({ item: 'Raw shark', regionX: 354, regionZ: 428, plane: 0, source: 'manual', total: 1, runs: 1 }),
+    ]);
+    await guild.stop();
+    db.close();
+  });
+});
 
 describe('guild statusText and runOne', () => {
   test('statusText cleans secrets, rotated bootToken, and account names before slicing at cap boundaries', async () => {
