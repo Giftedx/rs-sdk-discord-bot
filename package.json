@@ -42,7 +42,7 @@
     "typescript": "^7"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0",
+    "@anthropic-ai/sdk": "^1.16.0",
     "discord.js": "^14.28.1",
     "puppeteer": "^25"
   },
