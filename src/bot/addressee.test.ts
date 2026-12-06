@@ -41,9 +41,9 @@ describe('classifyMessage', () => {
     expect(seen).toContain('{"from":"ann","is_bot":false,"text":"the bot is slow today"}');
     expect(seen).toContain('{"from":"bob","is_bot":false,"text":"go chop trees"}');
     const logged: string[] = [];
-    expect(await classifyMessage(input, async () => { throw new Error('down'); }, l => logged.push(l))).toEqual({ toBot: false, kind: 'none', failed: true });
+    expect(await classifyMessage(input, async () => { throw new Error('down'); }, l => logged.push(l))).toEqual({ toBot: false, kind: 'none', failed: true, apiError: true });
     expect(logged).toEqual(['message sort failed: down']);
-    expect(await classifyMessage({ ...input, direct: true }, async () => { throw new Error('down'); })).toEqual({ toBot: true, kind: 'instruction', failed: true });
+    expect(await classifyMessage({ ...input, direct: true }, async () => { throw new Error('down'); })).toEqual({ toBot: true, kind: 'instruction', failed: true, apiError: true });
     expect(await classifyMessage({ ...input, direct: true }, async () => '')).toEqual({ toBot: true, kind: 'instruction', failed: true });
   });
   test('an unparseable reply is asked once more; the log shows the reply shape', async () => {

@@ -39,11 +39,11 @@ const MAX_PENDING_CONFIRMS = 256;
 const MAX_PENDING_CONFIRMS_PER_USER = 4;
 const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?\s+(?:my\s+|the\s+|your\s+)?(?:inv(?:entory)?|bag|backpack|bank|gear|equipment|items?|all|everything|notes?|scripts?)|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
 
-/** The longest instruction text that the queue takes. */
 // A failed sort drops a plain message. During an API outage that is every message, so the guild
 // gets one notice per window instead of silence (2026-11-28: 23 messages dropped with no reply).
 const SORT_FAILED_NOTICE_MS = 30 * 60_000;
 export const SORT_FAILED_NOTICE = 'I could not read that message, so I may have missed a request. Mention me to send it for sure, or try again in a few minutes.';
+/** The longest instruction text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
 export const DEFAULT_MAX_QUEUED_PER_USER = 2;
 
@@ -860,7 +860,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
-      if (addr.failed && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
+      // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
+      if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
       return;
     }
     // Only a message for the bot gets the one-time welcome: chat between people stays quiet.

@@ -11,6 +11,8 @@ import type { Handle, Logger, Timers } from './types';
 // every 10 levels floods the channel. Settable with MILESTONE_LEVELS.
 export const MILESTONE_LEVELS: readonly number[] = [10, 25, 50, 75, 90, 99];
 export const DEFAULT_MAX_PER_HOUR = 4;
+/** Quest posts skip DEFAULT_MAX_PER_HOUR but keep their own bound. */
+export const QUEST_MAX_PER_HOUR = 6;
 export const DEFAULT_MERGE_WINDOW_SEC = 60;
 export const MAX_IN_MEMORY_EVENTS = 10_000;
 const HOUR = 3_600_000;
@@ -269,6 +271,7 @@ export function msUntilUtcHour(now: number, hour: number): number {
 export class MainPosts {
   private events: { at: number; e: GameEvent }[] = [];
   private sent: { at: number }[] = [];
+  private questSent: number[] = [];
   private recapTimer: Handle | null = null;
   private mergeTimer: Handle | null = null;
   private pendingLevels: LevelUp[] = [];
@@ -339,8 +342,21 @@ export class MainPosts {
     }
     if (!isMilestone(e, this.levels)) return false;
     const portrait = this.o.portrait;
-    // A quest is rare (a few dozen in the game), so its post never waits behind level-ups.
-    return this.post(postText(e, this.levels), e, e.kind === 'death' && portrait ? () => portrait() : undefined, e.kind === 'quest' && this.postsOn());
+    // A quest is rare (a few dozen in the game), so its post never waits behind level-ups. Its own
+    // cap still bounds a false quest signal that repeats.
+    if (e.kind === 'quest' && this.postsOn()) {
+      const now = this.o.timers.now();
+      this.questSent = this.questSent.filter((at) => at > now - HOUR);
+      if (this.questSent.length >= QUEST_MAX_PER_HOUR) {
+        this.o.log(`posts: quest cap of ${QUEST_MAX_PER_HOUR} per hour reached, quest post dropped`);
+        return false;
+      }
+      this.questSent.push(now);
+      const ok = await this.post(postText(e, this.levels), e, undefined, true);
+      if (!ok) this.questSent.splice(this.questSent.indexOf(now), 1);
+      return ok;
+    }
+    return this.post(postText(e, this.levels), e, e.kind === 'death' && portrait ? () => portrait() : undefined);
   }
 
   /** Posts the waiting level-ups as one post if one of them is a milestone. */

@@ -87,6 +87,16 @@ describe('MainPosts', () => {
     expect(sent).toHaveLength(2);
   });
 
+  test('quest posts have their own cap of 6 per hour', async () => {
+    const { timers, sent, logs, posts } = setup({ maxPerHour: 1 });
+    for (let i = 0; i < 8; i++) await posts.onEvent({ kind: 'quest' });
+    expect(sent).toHaveLength(6);
+    expect(logs).toContain('posts: quest cap of 6 per hour reached, quest post dropped');
+    await timers.advance(3_600_001);
+    await posts.onEvent({ kind: 'quest' });
+    expect(sent).toHaveLength(7);
+  });
+
   test('a quest post does not use a slot of the hourly cap', async () => {
     const { sent, posts } = setup({ maxPerHour: 1 });
     await posts.onEvent({ kind: 'quest' });

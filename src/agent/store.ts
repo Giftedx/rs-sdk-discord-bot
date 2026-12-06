@@ -18,6 +18,9 @@ const MAX_CHANGE_NOTE = 120;
 const MAX_LINEAGE = 10;
 const MAX_SCRIPT_CHARS = 40_000;
 const MAX_NOTES_CHARS = 20_000;
+/** Notes whose largest size is under this keep only the per-write guard. */
+const NOTES_PEAK_FLOOR = 1_000;
+const MAX_NOTES_ARCHIVES = 20;
 const MAX_DIARY_LINE = 300;
 const MAX_DIARY_LINES = 200;
 const MAX_ERROR_SUMMARY = 240;
@@ -296,6 +299,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   const notesFile = join(dataDir, 'notes.md');
   const prevNotesFile = `${notesFile}.prev`;
   const peakNotesFile = `${notesFile}.peak`;
+  const notesArchiveDir = join(dataDir, 'notes-archive');
   const diaryFile = join(dataDir, 'diary.md');
   const personalityFile = join(dataDir, 'personality.md');
   mkdirSync(scriptsDir, { recursive: true });
@@ -799,13 +803,30 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
         if (text.trim().length === 0) {
           throw new StoreError('refusing to overwrite non-empty notes with empty text without allowShrink');
         }
-        if (text.length < peak * 0.5) {
+        // Small notes keep the old rule (a cut to 20% of the last write), so a short task note can be replaced.
+        if (peak >= NOTES_PEAK_FLOOR && text.length < peak * 0.5) {
           throw new StoreError(`refusing to shrink notes below half of their largest size (${peak} chars) to ${text.length} chars without allowShrink; keep the lasting facts`);
         }
+        if (text.length < prev.length * 0.2) {
+          throw new StoreError(`refusing to shrink notes by >80% (${prev.length} -> ${text.length} chars) without allowShrink`);
+        }
+      }
+      if (writeOpts.allowShrink) {
+        // A confirmed shrink resets the peak, so the old notes stay in a dated archive (the newest 20).
+        if (prev.length > 0) {
+          mkdirSync(notesArchiveDir, { recursive: true });
+          const d = now();
+          const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+          writeAtomic(join(notesArchiveDir, `notes-${stamp}.md`), prev);
+          const old = readdirSync(notesArchiveDir).filter(f => /^notes-\d{8}T\d{6}Z\.md$/.test(f)).sort();
+          for (const f of old.slice(0, Math.max(0, old.length - MAX_NOTES_ARCHIVES))) rmSync(join(notesArchiveDir, f), { force: true });
+        }
+        // The peak goes down before the notes do: a crash between the two never leaves a peak that refuses the next write.
+        writeAtomic(peakNotesFile, String(text.length));
       }
       if (existsSync(notesFile)) writeAtomic(prevNotesFile, prev);
       writeAtomic(notesFile, text);
-      writeAtomic(peakNotesFile, String(writeOpts.allowShrink ? text.length : Math.max(peak, text.length)));
+      if (!writeOpts.allowShrink) writeAtomic(peakNotesFile, String(Math.max(peak, text.length)));
     },
 
     /** personality.md. The AI has no tool that writes it. */

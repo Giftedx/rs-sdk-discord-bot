@@ -531,4 +531,27 @@ describe('createGuildRouter', () => {
     expect(replies).toEqual([]);
     fx.db.close();
   });
+
+  test('a plain message whose sort reply cannot be parsed gets no notice', async () => {
+    const fx = makeRouterFixture({
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: 'Sure, here is my answer in prose.' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const replies: string[] = [];
+    const msg = {
+      id: 'm1',
+      channel: {},
+      author: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Message;
+    await fx.router.onMessage(msg, 'lol nice', false, async () => [], 'bot');
+    expect(replies).toEqual([]);
+    fx.db.close();
+  });
 });

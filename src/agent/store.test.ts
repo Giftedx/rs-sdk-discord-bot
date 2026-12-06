@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadKnowledge, searchKnowledge, waitKnowledgeReady } from './knowledge';
@@ -76,23 +76,46 @@ describe('store', () => {
   test('notes cannot wear down below half of their largest size over many small writes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-notes-peak-'));
     const s = createStore(dir);
-    s.writeNotes('a'.repeat(1000));
-    s.writeNotes('b'.repeat(700));
-    // 450 is more than 20% of the last write (700), but less than half of the largest (1000).
-    expect(() => s.writeNotes('c'.repeat(450))).toThrow('half of their largest size (1000 chars)');
-    expect(s.readNotes()).toBe('b'.repeat(700));
+    s.writeNotes('a'.repeat(2000));
+    s.writeNotes('b'.repeat(1400));
+    // 900 is more than 20% of the last write (1400), but less than half of the largest (2000).
+    expect(() => s.writeNotes('c'.repeat(900))).toThrow('half of their largest size (2000 chars)');
+    expect(s.readNotes()).toBe('b'.repeat(1400));
     // The largest size is kept on disk: a new store sees it.
-    expect(() => createStore(dir).writeNotes('c'.repeat(450))).toThrow(StoreError);
+    expect(() => createStore(dir).writeNotes('c'.repeat(900))).toThrow(StoreError);
   });
 
   test('a confirmed shrink of the notes resets their largest size', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-notes-reset-'));
     const s = createStore(dir);
-    s.writeNotes('a'.repeat(1000));
-    s.writeNotes('b'.repeat(100), { allowShrink: true });
-    s.writeNotes('c'.repeat(60));
-    expect(s.readNotes()).toBe('c'.repeat(60));
-    expect(() => s.writeNotes('d'.repeat(40))).toThrow(StoreError);
+    s.writeNotes('a'.repeat(4000));
+    s.writeNotes('b'.repeat(2000), { allowShrink: true });
+    s.writeNotes('c'.repeat(1200));
+    expect(s.readNotes()).toBe('c'.repeat(1200));
+    expect(() => s.writeNotes('d'.repeat(900))).toThrow(StoreError);
+  });
+
+  test('small notes keep the old rule: a cut to 20% of the last write', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-small-'));
+    const s = createStore(dir);
+    s.writeNotes('a'.repeat(120));
+    s.writeNotes('b'.repeat(50));
+    expect(s.readNotes()).toBe('b'.repeat(50));
+    expect(() => s.writeNotes('c'.repeat(9))).toThrow(StoreError);
+  });
+
+  test('a confirmed shrink keeps the old notes in a dated archive, the newest 20 only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-archive-'));
+    let t = Date.UTC(2026, 11, 6, 8, 0, 0);
+    const s = createStore(dir, () => new Date(t));
+    s.writeNotes('a'.repeat(2000));
+    s.writeNotes('short', { allowShrink: true });
+    expect(readFileSync(join(dir, 'notes-archive', 'notes-20261206T080000Z.md'), 'utf8')).toBe('a'.repeat(2000));
+    for (let i = 0; i < 25; i++) {
+      t += 1000;
+      s.writeNotes(`note ${i}`, { allowShrink: true });
+    }
+    expect(readdirSync(join(dir, 'notes-archive'))).toHaveLength(20);
   });
 
   test('markScriptRun(true) pins the known-good version; deleteScript removes every version', () => {

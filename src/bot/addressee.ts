@@ -13,6 +13,8 @@ export interface Addressee {
   card?: InfoKind | null;
   // The model call failed: the answer is the fallback of parseAddressee('').
   failed?: true;
+  // The model call threw (API error or limit), not a reply that could not be parsed.
+  apiError?: true;
 }
 
 // A message that starts with a plain stop word. When the model call fails or hits rate limit, a direct
@@ -161,6 +163,6 @@ export async function classifyMessageWithSystem(
     }
   } catch (err) {
     log?.(`message sort failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { ...parseAddressee('', input.direct), failed: true };
+    return { ...parseAddressee('', input.direct), failed: true, apiError: true };
   }
 }
