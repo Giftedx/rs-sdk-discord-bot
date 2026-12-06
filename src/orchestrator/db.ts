@@ -557,16 +557,20 @@ export function openDb(path: string, now: () => number = Date.now) {
       return r.id;
     },
     /**
-     * USD that a player request used: the player instruction `rootId` plus each 'continue' row of the guild
-     * whose text starts with "Continue request #<rootId> " (src/shared/continuation.ts continuationPrefix).
-     * substr() compares the prefix as plain text, so no character in it acts as a wildcard.
+     * USD that a player request used: the spend rows of the player instruction `rootId` and of each
+     * 'continue' row of the guild whose text starts with "Continue request #<rootId> "
+     * (src/shared/continuation.ts continuationPrefix). The spend table, not instructions.usd: a run that a
+     * restart cut short stores no usd, but its model calls have spend rows. substr() compares the prefix
+     * as plain text, so no character in it acts as a wildcard.
      */
     requestSpend(guild: string, rootId: number): number {
       const prefix = `Continue request #${rootId} `;
       return (db.query(`
-        SELECT COALESCE((SELECT usd FROM instructions WHERE id = ? AND guild = ?), 0)
-             + COALESCE((SELECT SUM(usd) FROM instructions INDEXED BY instructions_guild_wake_created
-                         WHERE guild = ? AND wake = 'continue' AND substr(text, 1, ?) = ?), 0) AS s
+        SELECT COALESCE(SUM(usd), 0) AS s FROM spend WHERE instruction_id IN (
+          SELECT id FROM instructions WHERE id = ? AND guild = ?
+          UNION ALL
+          SELECT id FROM instructions INDEXED BY instructions_guild_wake_created
+          WHERE guild = ? AND wake = 'continue' AND substr(text, 1, ?) = ?)
       `).get(rootId, guild, guild, prefix.length, prefix) as { s: number }).s;
     },
     /** The count of events of one type and guild at or after `since`. For the quests goal metric. */

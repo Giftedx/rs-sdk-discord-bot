@@ -52,7 +52,8 @@ function makeContext(create: (params: unknown, opts: { signal?: AbortSignal; max
     guildCfg,
     splitMode: true,
     db,
-    budget: createBudget(db, 100, { guild: guildCfg.name }),
+    // Each model call is spent on the running instruction, as in guild.ts.
+    budget: createBudget(db, 100, { guild: guildCfg.name, context: () => ({ guild: guildCfg.name, instructionId: ctx.current?.row.id ?? null }) }),
     runner: { run: async () => { throw new Error('this test runs no jobs'); } },
     link: {
       tabStatus: () => 'out_of_game',
@@ -416,6 +417,9 @@ describe('wakeContextText goal and last instruction', () => {
     expect(lastInstructionText({ text: 'mine', summary: null, status: 'stopped' })).toBe('Last instruction: "mine" → stopped: stopped');
     expect(lastInstructionText({ text: 'mine', summary: 'x'.repeat(500), status: 'done' })!.length).toBeLessThan(240);
     expect(lastInstructionText(null)).toBeNull();
+    // A continuation shows its request and step, not the chain text with the AI's last summary.
+    expect(lastInstructionText({ wake: 'continue', text: 'Continue request #7 (step 1 of 6): do 3 quests\nLast step: Quest 1 done.', summary: 'Quest 2 done.', status: 'done' }))
+      .toBe('Last instruction: "do 3 quests (step 1 of 6)" → Quest 2 done.');
     expect(wakeContextText({ ...base, goal: null })).toStartWith('Goal: none set. Queue: empty.');
   });
 });
@@ -659,6 +663,12 @@ describe('continue mode', () => {
       const working = channelMessages.filter(m => m.startsWith('**Working on** (continuing for alice):'));
       expect(working.length).toBeGreaterThan(0);
       for (const m of working) expect(m).not.toContain('$');
+      // Players see the request and the step, not the chain text.
+      expect(working.some(m => m.startsWith('**Working on** (continuing for alice): complete 3 quests (step 1 of 6)'))).toBe(true);
+      for (const m of channelMessages) {
+        expect(m).not.toContain('Continue request #');
+        expect(m).not.toContain('Last step:');
+      }
       expect(channelMessages.filter(m => m.includes('-# More to do: I go on with step'))).toHaveLength(2);
     } finally {
       await executor.stopRunning();
@@ -719,6 +729,25 @@ describe('continue mode', () => {
       const cont = db.raw.query("SELECT id FROM instructions WHERE wake = 'continue'").get() as { id: number };
       expect(db.getInstruction(cont.id)).toMatchObject({ summary: 'I hit the budget limit for this request and stopped here.' });
       expect(rowCount(db)).toBe(2);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('at the monthly cap, a waiting continuation ends and other waiting rows stay', async () => {
+    const { ctx, db } = makeContext(async () => { throw new Error('no model call over the cap'); });
+    const executor = createGuildExecutor(ctx);
+    const g = ctx.guildCfg.name;
+    const root = db.enqueueInstruction(g, 'alice', 'do 3 quests');
+    db.startInstruction(root);
+    db.finishInstruction(root, 'done', 'Quest 1 done.', 0);
+    const cont = db.enqueueInstruction(g, 'alice', `Continue request #${root} (step 1 of 6): do 3 quests\nLast step: Quest 1 done.`, 'continue');
+    const player = db.enqueueInstruction(g, 'bob', 'chop a tree');
+    db.recordSpend({ guild: g, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
+    try {
+      executor.runNext();
+      expect(db.getInstruction(cont)).toMatchObject({ status: 'stopped', summary: 'Stopped: the monthly spend cap is reached.' });
+      expect(db.getInstruction(player)!.status).toBe('waiting');
     } finally {
       await executor.stopRunning();
     }

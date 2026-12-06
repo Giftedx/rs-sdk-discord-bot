@@ -820,8 +820,17 @@ describe('structured goals and autopilot rows', () => {
 
   test('requestSpend adds the spend of a player instruction and of its continuations only', () => {
     const d = openDb(':memory:');
-    const run = (id: number, usd: number) => { d.startInstruction(id); d.finishInstruction(id, 'done', 's', usd); };
+    // The spend table counts, not instructions.usd: each model call has a spend row of its instruction.
+    const spend = (guild: string, id: number, usd: number) => d.recordSpend({
+      guild, instructionId: id, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd,
+    });
+    const run = (id: number, usd: number) => {
+      const row = d.getInstruction(id)!;
+      d.startInstruction(id); spend(row.guild, id, usd); d.finishInstruction(id, 'done', 's', usd);
+    };
     const root = d.enqueueInstruction('g1', 'alice', 'do 5 quests');
+    // A restart cut the first run: its spend counts, though the row stores the usd of the second run only.
+    d.startInstruction(root); spend('g1', root, 1); d.requeueAfterShutdown(root);
     run(root, 0.25);
     // Ids whose prefix is the root id, another guild, and LIKE wildcards in the text must not count.
     const other = d.enqueueInstruction('g1', 'bob', 'chop');
@@ -831,9 +840,12 @@ describe('structured goals and autopilot rows', () => {
     run(d.enqueueInstruction('g1', 'alice', 'Continue request #% (step 1 of 6): x\nLast step: a', 'continue'), 9);
     run(d.enqueueInstruction('g2', 'alice', `Continue request #${root} (step 1 of 6): x\nLast step: a`, 'continue'), 11);
     run(d.enqueueInstruction('g1', 'timer', `Continue request #${root} (step 1 of 6): x\nLast step: a`, 'timer'), 13);
-    // A running continuation counts with what it has stored so far (0 until it ends).
-    d.startInstruction(d.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 2 of 6): do 5 quests\nLast step: b`, 'continue'));
-    expect(d.requestSpend('g1', root)).toBeCloseTo(0.75, 9);
+    // A running continuation counts with the model calls it made so far.
+    const running = d.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 2 of 6): do 5 quests\nLast step: b`, 'continue');
+    d.startInstruction(running); spend('g1', running, 0.125);
+    // Spend with no instruction (the message sort) does not count.
+    d.recordSpend({ guild: 'g1', instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 100 });
+    expect(d.requestSpend('g1', root)).toBeCloseTo(1.875, 9);
     expect(d.requestSpend('g2', root)).toBeCloseTo(11, 9);
     expect(d.requestSpend('g1', 9_999)).toBe(0);
     d.close();

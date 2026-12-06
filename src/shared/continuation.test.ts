@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  CONTINUE_MIN_STEP_USD,
   continuationDecision, continuationPrefix, continuationText, parseContinuation, parseFinishStatus, type ContinuationChain,
 } from './continuation';
 
@@ -78,6 +79,10 @@ describe('continuationDecision', () => {
     expect(continuationDecision({ ...base, wake: 'continue', rowText: continuationText(chain({ step: 6 })) }))
       .toEqual({ next: null, why: 'the limit of 6 continuation steps is reached' });
     expect(continuationDecision({ ...base, usedUsd: 1.5 })).toEqual({ next: null, why: 'the request used its spend limit' });
+    // A step needs CONTINUE_MIN_STEP_USD of headroom: less would stop at its first model call.
+    expect(CONTINUE_MIN_STEP_USD).toBe(0.1);
+    expect(continuationDecision({ ...base, usedUsd: 1.41 })).toEqual({ next: null, why: 'the request used its spend limit' });
+    expect(continuationDecision({ ...base, usedUsd: 1.39 }).next).not.toBeNull();
     expect(continuationDecision({ ...base, paused: true })).toEqual({ next: null, why: 'the bot is paused' });
     expect(continuationDecision({ ...base, overCap: true })).toEqual({ next: null, why: 'the monthly spend cap is reached' });
   });

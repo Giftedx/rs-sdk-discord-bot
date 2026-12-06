@@ -3264,6 +3264,77 @@ describe('a user Stop that lands before a shutdown', () => {
   });
 });
 
+describe('the Stop button of a request in continue mode', () => {
+  /** A model call that waits until its signal aborts. */
+  const blockUntilAbort = (entered: () => void) => async (_p: Record<string, unknown>, reqOpts?: { signal?: AbortSignal }) => {
+    entered();
+    return new Promise((_resolve, reject) => {
+      const s = reqOpts?.signal;
+      if (s?.aborted) reject(new Error('request aborted'));
+      s?.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+    });
+  };
+  const waitFor = async (cond: () => boolean) => {
+    for (let i = 0; i < 300 && !cond(); i++) await new Promise(r => setTimeout(r, 10));
+    expect(cond()).toBe(true);
+  };
+  const chainText = (root: number, request: string) => `Continue request #${root} (step 1 of 6): ${request}\nLast step: Step 1 done.`;
+
+  test('stops a later step of the same request that already runs', async () => {
+    let enter!: () => void;
+    const entered = new Promise<void>(r => { enter = r; });
+    const { sh, gCfg, db, discord } = makeFixture({ betaCreate: blockUntilAbort(() => enter()) });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const root = db.enqueueInstruction(gCfg.name, 'alice', 'do 3 quests', 'instruction', { userId: 'u1' });
+    db.startInstruction(root);
+    db.finishInstruction(root, 'done', 'Step 1 done.', 0);
+    const next = db.enqueueInstruction(gCfg.name, 'alice', chainText(root, 'do 3 quests'), 'continue', { userId: 'u1' });
+    guild.tick();
+    await entered;
+    expect(db.runningInstruction(gCfg.name)?.id).toBe(next);
+
+    const replies: string[] = [];
+    await guild.onButton(stopButtonFor(root, replies));
+    await waitFor(() => db.getInstruction(next)?.status === 'stopped');
+    expect(replies).toEqual(['Stopping what I was doing.']);
+    await guild.stop();
+    db.close();
+  });
+
+  test('cancels the waiting next step of a finished step, and no other work', async () => {
+    let enter!: () => void;
+    const entered = new Promise<void>(r => { enter = r; });
+    const { sh, gCfg, db, discord } = makeFixture({ betaCreate: blockUntilAbort(() => enter()) });
+    const guild = await startGuild(sh, gCfg);
+    await guild.attach(discord, () => {});
+    const done = (text: string) => {
+      const id = db.enqueueInstruction(gCfg.name, 'alice', text, 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Step 1 done.', 0);
+      return id;
+    };
+    const root = done('do 3 quests');
+    const otherRoot = done('fish 100 trout');
+    const next = db.enqueueInstruction(gCfg.name, 'alice', chainText(root, 'do 3 quests'), 'continue', { userId: 'u1' });
+    const otherNext = db.enqueueInstruction(gCfg.name, 'alice', chainText(otherRoot, 'fish 100 trout'), 'continue', { userId: 'u1' });
+    // A player instruction runs before the continuations.
+    const player = db.enqueueInstruction(gCfg.name, 'bob', 'chop logs', 'instruction', { userId: 'u2' });
+    guild.tick();
+    await entered;
+    expect(db.runningInstruction(gCfg.name)?.id).toBe(player);
+
+    const replies: string[] = [];
+    await guild.onButton(stopButtonFor(root, replies));
+    expect(db.getInstruction(next)?.status).toBe('stopped');
+    expect(db.getInstruction(otherNext)?.status).toBe('waiting');
+    expect(db.getInstruction(player)?.status).toBe('running');
+    expect(replies).toEqual(['That step already ended. Its next step will not run.']);
+    await guild.stop();
+    db.close();
+  });
+});
+
 describe('a classified chat stop', () => {
   const okReply = (text: string) => ({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' });
 

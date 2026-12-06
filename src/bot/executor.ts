@@ -115,11 +115,20 @@ async function deliverDoneMessage(
 
 const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
+/**
+ * The text of a row that players read: for a continuation, its request and step. The chain text also
+ * holds the last summary of the AI, which is for the next step only.
+ */
+export function rowDisplayText(row: { wake?: string; text: string }): string {
+  const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
+  return c ? `${c.request} (step ${c.step} of ${c.maxSteps})` : row.text;
+}
+
 /** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
-export function lastInstructionText(row: { text: string; summary: string | null; status: string } | null): string | null {
+export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string } | null): string | null {
   if (!row) return null;
   const outcome = row.summary ? oneLine(row.summary, 200) : row.status;
-  return `Last instruction: "${oneLine(row.text, 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
+  return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
 const FINISHED_QUESTS_CHARS = 300;
@@ -676,6 +685,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const ch = ctx.channel;
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
     const isPaused = paused ?? db.isPaused(guildCfg.name);
+    if (overCap) {
+      // A continuation must not wait out the cap: a waiting row keeps the account in the game, stops the
+      // timers and the review, and would run weeks later with an old last step.
+      const n = db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the monthly spend cap is reached.');
+      if (n > 0) log(`monthly spend cap: ${n} waiting continuation(s) cancelled`);
+    }
     if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
     const row = db.nextWaiting(guildCfg.name);
     // A row that needs the game waits in the queue while the tab logs in after an idle logout.
@@ -721,7 +736,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       const lines: string[] = [];
       const from = wakeLabel(wake, row.user);
-      const safeRowText = capHeaderText(clean(row.text));
+      const safeRowText = capHeaderText(clean(rowDisplayText(row)));
       const header = `**Working on** (${from}): ${safeRowText}`;
       const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
       const stopComponents = [
@@ -835,7 +850,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.lastReceipt = buildReceipt({
         by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
         ended,
-        instruction: row.text,
+        instruction: rowDisplayText(row),
         summary: result.summary,
         turns: result.turns,
         costUsd: result.usd,
@@ -854,7 +869,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       let receiptPng: Uint8Array | null = null;
       let viewEmbedded = false;
 
-      const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: row.text, outcome: result.summary };
+      const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
       if (cfg.cards && ctx.splitMode && latestValid) {
         cur.framesStopped = true;
         link.stopFrames();
@@ -907,7 +922,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       await pendingEdit;
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
-      ctx.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+      ctx.emit(receiptEvent(rowDisplayText(row), `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     } finally {
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);

@@ -14,6 +14,8 @@ export type FinishStatus = (typeof FINISH_STATUSES)[number];
 /** The default of AI_CONTINUE_MAX_STEPS and AI_CONTINUE_MAX_USD. */
 export const CONTINUE_DEFAULT_MAX_STEPS = 6;
 export const CONTINUE_DEFAULT_MAX_USD = 1.5;
+/** The least of the request dollar limit that must be left for a next step: less stops at its first model call. */
+export const CONTINUE_MIN_STEP_USD = 0.1;
 
 const REQUEST_MAX = 600;
 const SUMMARY_MAX = 600;
@@ -102,7 +104,7 @@ export function continuationDecision(i: ContinueInput): ContinueDecision {
   const step = prev.step + 1;
   if (step > i.limits.maxSteps) return { next: null, why: `the limit of ${i.limits.maxSteps} continuation steps is reached` };
   // The reason names no amount: the receipt line is public, and the spend follows DISCORD_SHOW_SPEND.
-  if (!(i.usedUsd < i.limits.maxUsd)) return { next: null, why: 'the request used its spend limit' };
+  if (!(i.limits.maxUsd - i.usedUsd >= CONTINUE_MIN_STEP_USD)) return { next: null, why: 'the request used its spend limit' };
   if (i.paused) return { next: null, why: 'the bot is paused' };
   if (i.overCap) return { next: null, why: 'the monthly spend cap is reached' };
   return {

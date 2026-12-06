@@ -15,6 +15,7 @@ import type { CompactState as WakeState } from '../orchestrator/wakes';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
+import { parseContinuation } from '../shared/continuation';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
@@ -576,6 +577,32 @@ export function createGuildRouter(ctx: GuildContext) {
     return db.cancelWaiting(row.id);
   }
 
+  /** The player request of a row: its own id, or the root id of a continuation. Null for other wakes. */
+  function requestOf(row: InstructionRow | null): number | null {
+    if (row?.wake === 'instruction') return row.id;
+    if (row?.wake === 'continue') return parseContinuation(row.text)?.rootId ?? null;
+    return null;
+  }
+
+  /** True when `running` is a later step (a continuation) of the request of row `target`. */
+  function laterStepOf(running: InstructionRow, target: number): boolean {
+    if (running.wake !== 'continue' || running.id === target) return false;
+    const root = requestOf(running);
+    return root !== null && root === requestOf(db.getInstruction(target));
+  }
+
+  /** Cancels the waiting continuations of the request of row `target`. Returns the count. */
+  function cancelNextSteps(target: number): number {
+    const root = requestOf(db.getInstruction(target));
+    if (root === null) return 0;
+    let n = 0;
+    for (const row of db.listQueue(guildCfg.name)) {
+      if (row.status === 'waiting' && row.wake === 'continue' && requestOf(row) === root && db.cancelWaiting(row.id)) n++;
+    }
+    if (n > 0) log(`stop: ${n} waiting continuation(s) of request ${root} cancelled`);
+    return n;
+  }
+
   /**
    * Stops the instruction that was running when the stop was sent (`target`, read before any await),
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
@@ -597,7 +624,10 @@ export function createGuildRouter(ctx: GuildContext) {
         : { stopped: false, replyText: 'I am not doing anything right now.' };
     }
     const cur = ctx.current;
-    if (!cur || cur.row.id !== target) return { stopped: autopilotOff, replyText: `That instruction already ended.${apText}` };
+    // The step that the stop targets can end, and its continuation start, while the stop is sorted.
+    if (!cur || (cur.row.id !== target && !laterStepOf(cur.row, target))) {
+      return { stopped: autopilotOff, replyText: `That instruction already ended.${apText}` };
+    }
     if (cur.agent) {
       cur.abort.abort('user');
       return { stopped: true, replyText: `Okay, I am stopping what I was doing.${apText}` };
@@ -1267,13 +1297,18 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       const rowId = Number(interaction.customId.slice(STOP_BTN_PREFIX.length));
       const cur = ctx.current;
-      if (!cur || !cur.agent || cur.row.id !== rowId) {
-        await interaction.reply({ content: 'That instruction is no longer running.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      // A step of a request in continue mode: the button also stops the later steps of that request.
+      const target = cur && (cur.row.id === rowId || laterStepOf(cur.row, rowId)) ? cur : null;
+      if (!target || !target.agent) {
+        const content = cancelNextSteps(rowId) > 0
+          ? 'That step already ended. Its next step will not run.'
+          : 'That instruction is no longer running.';
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      cur.abort.abort('user');
+      target.abort.abort('user');
       // The Stop button of an autopilot run ends the autopilot; on a player's request it ends only that request.
-      const apOff = cur.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
+      const apOff = target.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
       await interaction.reply({ content: `Stopping what I was doing.${apOff ? ' The autopilot is off.' : ''}`, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
