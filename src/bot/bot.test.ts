@@ -18,6 +18,15 @@ describe('loadBotConfig', () => {
     expect(c.idleGuard).toBe(true);
     expect(c.maxTurns).toBe(25);
   });
+  test('IDLE_LOGOUT_MIN: whole minutes from 0 (off) to 1440, default 60', () => {
+    expect(loadBotConfig(base, '/r').idleLogoutMs).toBe(60 * 60_000);
+    expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '0' }, '/r').idleLogoutMs).toBe(0);
+    expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '15' }, '/r').idleLogoutMs).toBe(15 * 60_000);
+    expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '1440' }, '/r').idleLogoutMs).toBe(1_440 * 60_000);
+    for (const bad of ['-1', '1441', '2.5', 'soon']) {
+      expect(() => loadBotConfig({ ...base, IDLE_LOGOUT_MIN: bad }, '/r')).toThrow(/IDLE_LOGOUT_MIN/);
+    }
+  });
   test('job limit, notes review, gallery thread and silent posts', () => {
     const c = loadBotConfig(base, '/root');
     expect(c.maxJobMin).toBe(15);

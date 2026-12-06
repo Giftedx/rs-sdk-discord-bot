@@ -9,7 +9,12 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
-const SNAPSHOT_MS = 30_000;
+// A snapshot row is written when the compact state differs from the last row, at most one per
+// SNAPSHOT_MIN_GAP_MS, and at least one per SNAPSHOT_HEARTBEAT_MS while the tab is in the game.
+// The rows are a step function: a reader takes the newest row at or before a time as the state then
+// (OrchestratorDb.snapshotsSince leads with the state at its start time).
+export const SNAPSHOT_MIN_GAP_MS = 30_000;
+export const SNAPSHOT_HEARTBEAT_MS = 10 * 60_000;
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
 
@@ -62,6 +67,7 @@ export function createGuildPoller(ctx: GuildContext) {
   let prevEvents: CompactState | null = null;
   let prevBankItems: Map<string, number> | null = null;
   let lastSnapshotAt = 0;
+  let lastSnapshotJson = '';
   let lastTab: string | null = null;
   let lastBufferedFrameAt = -1;
   let lastBufferedFramePng: Uint8Array | null = null;
@@ -179,9 +185,13 @@ export function createGuildPoller(ctx: GuildContext) {
 
     const state = ctx.freshState();
     const cs = inGame && state ? compactState(state) : null;
-    if (cs && now - lastSnapshotAt >= SNAPSHOT_MS) {
-      db.addSnapshot(guildName, cs);
-      lastSnapshotAt = now;
+    if (cs && now - lastSnapshotAt >= SNAPSHOT_MIN_GAP_MS) {
+      const json = JSON.stringify(cs);
+      if (json !== lastSnapshotJson || now - lastSnapshotAt >= SNAPSHOT_HEARTBEAT_MS) {
+        db.addSnapshot(guildName, cs, now);
+        lastSnapshotAt = now;
+        lastSnapshotJson = json;
+      }
     }
 
     if (cs && state) {
@@ -300,6 +310,7 @@ export function createGuildPoller(ctx: GuildContext) {
       lastBufferedFramePng = stale?.png ?? null;
       lastInstructionId = null;
     }
+    ctx.idle?.tick(now);
     ctx.runNext(bStatus, paused);
   }
 

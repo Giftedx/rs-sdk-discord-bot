@@ -35,9 +35,10 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
+import { createIdleLogout, LOGIN_NOTE } from './idle-logout';
 import type { BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
-import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
 } from './router';
@@ -82,6 +83,20 @@ export type Guild = Awaited<ReturnType<typeof startGuild>>;
 /** How an item gain came: the saved script that runs, else 'instruction' while one runs, else 'manual'. */
 export function itemLedgerSource(ctx: Pick<GuildContext, 'script' | 'current'>): string {
   return ctx.script ?? (ctx.current ? 'instruction' : 'manual');
+}
+
+/**
+ * The skill samples of snapshot rows (OrchestratorDb.snapshotsSince). A row is written on change, so
+ * with `now` the newest row is repeated at `now`: it is still the state then. The status card needs
+ * that sample, because its XP rate is over the time up to the last sample.
+ */
+export function skillSamplesOf(rows: readonly { time: number; state: WakeState | null }[], now?: number): SkillSample[] {
+  const out = rows
+    .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
+    .map(s => ({ time: s.time, skills: s.state!.skills }));
+  const last = out.at(-1);
+  if (now !== undefined && last && last.time < now) out.push({ time: now, skills: last.skills });
+  return out;
 }
 
 export async function startGuild(sh: Shared, g: GuildConfig) {
@@ -375,10 +390,28 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
 
-  const skillSamples = (since: number): SkillSample[] =>
-    db.snapshotsSince<WakeState>(g.name, since)
-      .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
-      .map(s => ({ time: s.time, skills: s.state.skills }));
+  const sendNote = (content: string) => {
+    void ctx.channel?.send({ content, allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+  };
+  ctx.idle = createIdleLogout({
+    idleMs: cfg.idleLogoutMs,
+    link,
+    working: () => ctx.current !== null || runner.isRunning() || ctx.goalSpec?.autopilot != null,
+    workAhead: now => db.countWaiting(g.name) > 0 || db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs),
+    log,
+    now: () => Date.now(),
+    endRow: (row, text) => {
+      if (!db.startInstruction(row.id)) return;
+      db.finishInstruction(row.id, 'stopped', text, 0);
+      const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
+      sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
+    },
+    onLogin: () => sendNote(LOGIN_NOTE),
+    onChange: () => { void ctx.card?.update(); },
+  });
+
+  const skillSamples = (since: number, now?: number): SkillSample[] =>
+    skillSamplesOf(db.snapshotsSince<WakeState>(g.name, since), now);
 
   function view() {
     const s = freshState();
@@ -433,7 +466,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       tabReason: link.tabReason(),
       frame: link.latestFrame()?.png ?? ctx.initialFrame ?? null,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
-      xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS),
+      xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now()),
       lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
       lastEventAt: lastVisibleEvent?.time,
       startedAt: cur?.startedAt,
@@ -539,7 +572,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         spendSince: guildSpendSince,
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
-        xpSamplesSince: skillSamples,
+        xpSamplesSince: since => skillSamples(since),
         topAdventurersSince: since => db.topAdventurersSince(g.name, since),
         levelsSummary: () => {
           const s = freshState() ?? (lastGame()?.state ?? null);

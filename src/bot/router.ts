@@ -26,7 +26,7 @@ import {
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
-import { friendlyTabNote, type CardRequest } from './receipt';
+import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
@@ -1090,7 +1090,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const info = infoCard(cardKind);
     if (!info) {
       await interaction.reply({
-        content: UNSEEN_CARD_MSG[cardKind] ?? "I'm still connecting to the game — try again in a moment!",
+        content: UNSEEN_CARD_MSG[cardKind] ?? restingCardNote(link.tabStatus(), link.tabReason()) ?? "I'm still connecting to the game — try again in a moment!",
         ...(cardKind === 'bank' ? { components: [checkBankRow()] } : {}),
         flags: MessageFlags.Ephemeral,
       }).catch(() => {});

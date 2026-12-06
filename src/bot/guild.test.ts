@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator } from '../box/job-runner';
 import { RECENT_CARD_LOOKUP, STATUS_ID } from '../discord/status-card';
-import type { GameLink, GuildLink } from '../gamelink/link';
+import { LOGGED_OUT_REASON, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock } from '../shared/concurrency';
@@ -15,6 +15,8 @@ import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
 import { itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
+import { isResting } from './idle-logout';
+import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
@@ -65,7 +67,11 @@ function makeFixture(opts: {
   bootToken?: string;
   cgroup?: JobCgroup | null;
   stateSnapshot?: { state: unknown; at: number } | null;
-  tabStatus?: () => 'in_game' | 'out_of_game' | 'reloading' | 'login_refused';
+  tabStatus?: () => 'in_game' | 'out_of_game' | 'reloading' | 'login_refused' | 'starting';
+  tabReason?: () => string | null;
+  login?: () => Promise<boolean>;
+  logout?: () => Promise<boolean>;
+  env?: Record<string, string>;
   latestFrame?: () => { at: number; png: Uint8Array } | null;
   frame?: () => Promise<Uint8Array | null>;
   drawCard?: (kind: string, data: unknown, frame?: Uint8Array | 'latest' | null) => Promise<Uint8Array | null>;
@@ -98,6 +104,7 @@ function makeFixture(opts: {
     ...(opts.gamelinkSocket ? { GAMELINK_SOCKET: opts.gamelinkSocket, GAMELINK_TOKEN_FILE: '/tmp/token' } : {}),
     DATA_DIR: dataDir,
     DISCORD_CARDS: opts.cards ? '1' : '0',
+    ...opts.env,
   }, root);
   const gCfg = cfg.guilds[0]!;
   const db = openDb(':memory:');
@@ -119,7 +126,7 @@ function makeFixture(opts: {
     proxyPort: 0,
     get bootToken() { return bootToken; },
     tabStatus: opts.tabStatus ?? (() => 'in_game'),
-    tabReason: () => null,
+    tabReason: opts.tabReason ?? (() => null),
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
     latestFrame: opts.latestFrame ?? (() => null),
     frame: opts.frame ?? (async () => null),
@@ -131,7 +138,8 @@ function makeFixture(opts: {
     actionsInFlight: () => 0,
     waitIdle: opts.waitIdle ?? (async () => true),
     drawCard: opts.drawCard ?? (async () => null),
-    logout: async () => true,
+    logout: opts.logout ?? (async () => true),
+    login: opts.login ?? (async () => true),
     close: async () => {},
     state: () => currentState,
   };
@@ -1822,7 +1830,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       actionsInFlight: () => 0,
       waitIdle: async () => true,
       drawCard: async () => null,
-      logout: async () => true,
+      logout: async () => true, login: async () => true,
       close: async () => {},
       state: () => null,
     });
@@ -4498,5 +4506,134 @@ describe('/goal and the autopilot controls', () => {
     expect(t.autopilotOf()).toBeNull();
     await again.stop();
     t.db.close();
+  });
+});
+
+describe('idle logout and the login before work', () => {
+  /** A game link whose tab rests after an idle logout and logs in on request. */
+  function restingLink(start: 'in_game' | 'out_of_game' = 'out_of_game') {
+    let status: 'in_game' | 'out_of_game' | 'starting' = start;
+    let reason: string | null = start === 'out_of_game' ? LOGGED_OUT_REASON : null;
+    const calls: string[] = [];
+    return {
+      calls,
+      setInGame: () => { status = 'in_game'; reason = null; },
+      opts: {
+        tabStatus: () => status,
+        tabReason: () => reason,
+        login: async () => { calls.push('login'); status = 'starting'; reason = null; return true; },
+        logout: async () => { calls.push('logout'); status = 'out_of_game'; reason = LOGGED_OUT_REASON; return true; },
+      },
+    };
+  }
+
+  test('a player request logs a resting account in and starts once the tab is in the game', async () => {
+    const tab = restingLink();
+    const fx = makeFixture({ ...tab.opts, stateSnapshot: { state: SAMPLE_STATE, at: Date.now() } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    guild.tick();
+    guild.tick();
+    await waitFor(() => tab.calls.length > 0, 'the login request');
+    expect(tab.calls).toEqual(['login']);
+    expect(fx.db.getInstruction(id)!.status).toBe('waiting');
+    expect(fx.channelSent.some(m => m.content.startsWith('**Working on**'))).toBe(false);
+    await waitFor(() => fx.channelSent.some(m => m.content.includes('Logging in now')), 'the login note');
+    expect(fx.logs.some(l => l.includes('logging the game tab in for instruction'))).toBe(true);
+
+    tab.setInGame();
+    fx.setState({ state: SAMPLE_STATE, at: Date.now() });
+    guild.tick();
+    await waitFor(() => fx.db.getInstruction(id)!.status === 'done', 'the instruction to finish');
+    expect(tab.calls).toEqual(['login']);
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('a request ends with a clear message when the game does not log in within 90 s', async () => {
+    const tab = restingLink();
+    const fx = makeFixture(tab.opts);
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    try {
+      guild.tick();
+      await waitFor(() => tab.calls.length > 0, 'the login request');
+      setSystemTime(new Date(Date.now() + 91_000));
+      guild.tick();
+      await waitFor(() => fx.db.getInstruction(id)!.status === 'stopped', 'the instruction to end');
+    } finally {
+      setSystemTime();
+    }
+    expect(fx.db.getInstruction(id)!.summary).toBe('The game did not log in within 90 s, so this did not start. Try again in a few minutes.');
+    await waitFor(() => fx.channelSent.some(m => m.content.includes('did not log in within 90 s')), 'the channel message');
+    const msg = fx.channelSent.find(m => m.content.includes('did not log in within 90 s'))!.content;
+    expect(msg).toContain('**Not started** (from alice): chop some trees');
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('the Status reply says the account is logged out while idle, and info buttons offer the next request without a login', async () => {
+    const tab = restingLink();
+    const fx = makeFixture({ ...tab.opts, cards: true });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const replies: { content: string }[] = [];
+    await guild.onButton({
+      customId: STATUS_ID, member: { roles: [] }, user: { id: 'u1' },
+      reply: async (p: { content: string }) => { replies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(replies[0]!.content).toContain('**Game:** Logged out (idle).');
+    for (const id of [SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, NEARBY_BTN_ID]) {
+      await guild.onButton({
+        customId: id, member: { roles: [] }, user: { id: `u-${id}` },
+        reply: async (p: { content: string }) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      expect(replies.at(-1)!.content).toBe(RESTING_CARD_NOTE);
+    }
+    expect(tab.calls).toEqual([]);
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('the guild logs the tab out after IDLE_LOGOUT_MIN with no work, and not while work waits or a timer is near', async () => {
+    const tab = restingLink('in_game');
+    const fx = makeFixture({ ...tab.opts, env: { IDLE_LOGOUT_MIN: '1' } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const t0 = Date.now();
+    try {
+      // A timer due within the idle time keeps the account in the game.
+      const timerId = fx.db.addTimer(fx.gCfg.name, t0 + 100_000, 'check the furnace');
+      setSystemTime(new Date(t0 + 61_000));
+      guild.tick();
+      await Bun.sleep(10);
+      expect(tab.calls).toEqual([]);
+      fx.db.deleteTimerForGuild(fx.gCfg.name, timerId);
+      // A request that waits in the paused queue is work too.
+      fx.db.setPaused(fx.gCfg.name, true);
+      const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+      setSystemTime(new Date(t0 + 200_000));
+      guild.tick();
+      await Bun.sleep(10);
+      expect(tab.calls).toEqual([]);
+      expect(fx.db.cancelWaiting(id)).toBe(true);
+      setSystemTime(new Date(t0 + 259_000));
+      guild.tick();
+      await Bun.sleep(10);
+      expect(tab.calls).toEqual([]);
+      setSystemTime(new Date(t0 + 261_000));
+      guild.tick();
+      await waitFor(() => tab.calls.length > 0, 'the idle logout');
+    } finally {
+      setSystemTime();
+    }
+    expect(tab.calls).toEqual(['logout']);
+    await waitFor(() => fx.logs.some(l => l.includes('idle logout: no work for')), 'the log line');
+    expect(fx.logs.filter(l => l.includes('idle logout')).length).toBe(1);
+    expect(isResting(guild.tabStatus(), guild.tabReason())).toBe(true);
+    await guild.stop();
+    fx.db.close();
   });
 });

@@ -6,6 +6,7 @@ import { held, totalLevel, type CompactState as EventState, type GameEvent } fro
 import { formatPlace } from '../shared/regions';
 import type { WakeKind } from '../shared/runtime';
 import { hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { isResting } from './idle-logout';
 
 export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
   trigger_urgent: 'Auto-safety check',
@@ -54,9 +55,18 @@ export function tabLine(status: string, reason: string | null | undefined): stri
   return status !== 'in_game' && reason ? `${status} (${reason.slice(0, 200)})` : status;
 }
 
+/** The reply to an info button that needs the live game while the account rests after an idle logout. */
+export const RESTING_CARD_NOTE = 'The account is resting (logged out while idle). Send a request and it logs in again; then this card shows the live game.';
+
+/** RESTING_CARD_NOTE while the account rests after an idle logout, else null. */
+export function restingCardNote(status: string, reason: string | null | undefined): string | null {
+  return isResting(status, reason) ? RESTING_CARD_NOTE : null;
+}
+
 /** Friendly tab status line for players (hides internal enums and raw diagnostics). */
 export function friendlyTabNote(status: string, reason?: string | null): string | undefined {
   if (status === 'in_game') return undefined;
+  if (isResting(status, reason)) return 'Logged out (idle). The next request logs the account in again.';
   if (status === 'login_refused') {
     return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
   }

@@ -173,6 +173,7 @@ By default, `RS_SERVER_HOST` points to the `rs-sdk` demo world (`rs-sdk.maxbittk
 - Ask the `rs-sdk` maintainer before you log a bot into the demo world. State that an AI drives it.
 - Permission that someone else received does not cover your bot.
 - Use one account.
+- Do not keep an account in the world with no work. The bot logs the account out after `IDLE_LOGOUT_MIN` minutes with no work (60 by default), and logs it in again for the next request.
 - Do not flood game chat. The proxy limits chat to 6 messages per minute.
 - Do not depend on the demo world. It gives no guarantee of uptime or saved progress.
 

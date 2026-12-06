@@ -49,6 +49,8 @@ export interface BotConfig {
   watchdogMs: number;
   dataDir: string;
   idleGuard: boolean;
+  // IDLE_LOGOUT_MIN in ms: the bot logs the game tab out after this long with no work. 0: off.
+  idleLogoutMs: number;
   queueMax: number;
   userCooldownMs: number;
   boxUser: string | null;
@@ -202,6 +204,7 @@ export function loadBotConfig(
     watchdogMs: num(env, 'WATCHDOG_MINUTES', 5, 1, 120) * 60_000,
     dataDir,
     idleGuard,
+    idleLogoutMs: int(env, 'IDLE_LOGOUT_MIN', 60, 0, 1_440) * 60_000,
     queueMax: int(env, 'QUEUE_MAX', 5, 1, 50),
     userCooldownMs: num(env, 'USER_COOLDOWN_S', 30, 0, 3_600) * 1000,
     boxUser,

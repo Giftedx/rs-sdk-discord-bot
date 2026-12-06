@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { validateCardData } from '../cards/schema';
+import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import {
   buildReceipt, cardFor, cardLastEvent, cardView, createItemIdBook,
-  endedOf, friendlyTabNote, receiptChanges, receiptEvent, tabLine, WAKE_LABELS, wakeLabel,
+  endedOf, friendlyTabNote, receiptChanges, receiptEvent, RESTING_CARD_NOTE, restingCardNote, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
@@ -82,6 +83,11 @@ describe('receiptChanges', () => {
     expect(friendlyTabNote('starting')).toBe('Reconnecting to the game...');
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
     expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
+    // After an idle logout the account rests: no error, and the next request logs it in.
+    expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Logged out (idle). The next request logs the account in again.');
+    expect(restingCardNote('out_of_game', LOGGED_OUT_REASON)).toBe(RESTING_CARD_NOTE);
+    expect(restingCardNote('out_of_game', null)).toBeNull();
+    expect(restingCardNote('starting', null)).toBeNull();
   });
 });
 

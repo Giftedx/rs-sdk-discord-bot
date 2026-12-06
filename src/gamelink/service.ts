@@ -9,7 +9,8 @@
 //   POST /guilds/:name/job            {"active": boolean}: the job flag of the proxy
 //   POST /guilds/:name/card           {"kind", "data"}: PNG of a drawn card
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
-//   POST /guilds/:name/logout
+//   POST /guilds/:name/logout         {"ok": boolean}: the tab leaves the game and stays out until login
+//   POST /guilds/:name/login          {"ok": boolean}: after a logout, the tab logs in again (relogin delay first)
 import { chmodSync, existsSync, lstatSync, rmSync, statfsSync } from 'node:fs';
 import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
 import { browserCompanions, readTreesPss } from '../measure/proc';
@@ -445,6 +446,11 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
     }
     case 'POST logout': {
       const ok = await g.logout();
+      if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
+      return json({ ok });
+    }
+    case 'POST login': {
+      const ok = await g.login();
       if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
       return json({ ok });
     }

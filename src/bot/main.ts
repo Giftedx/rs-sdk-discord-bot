@@ -30,6 +30,7 @@ import { discordClientOptions } from './client-options';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
+import { isResting } from './idle-logout';
 import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
@@ -1164,7 +1165,10 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         clearNotice(`login:${g.name}`);
       }
       const ps = g.proxyStatus?.();
-      if (ps && !ps.connected) {
+      // After an idle logout the gateway connection may drop by design: the 5 minutes start at the login.
+      if (ps && !ps.connected && isResting(tab ?? '', g.tabReason?.())) {
+        disconnectedSince.delete(g.name);
+      } else if (ps && !ps.connected) {
         const since = disconnectedSince.get(g.name) ?? now;
         disconnectedSince.set(g.name, since);
         if (now - since >= DISCONNECT_ALERT_MS) {

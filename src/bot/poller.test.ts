@@ -12,7 +12,12 @@ import type { WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
-import { createGuildPoller } from './poller';
+import { xpChartData } from '../cards/xp-chart';
+import { xpGains } from '../discord/posts';
+import { currentSkill, XP_RATE_WINDOW_MS } from '../discord/status-card';
+import type { CompactState } from '../events/compact';
+import { skillSamplesOf } from './guild';
+import { createGuildPoller, SNAPSHOT_HEARTBEAT_MS, SNAPSHOT_MIN_GAP_MS } from './poller';
 import { createItemIdBook } from './receipt';
 
 const dirs: string[] = [];
@@ -75,8 +80,10 @@ function makePollerFixture() {
   let cardUpdates = 0;
   let frameCalls = 0;
   let nextFrame: Uint8Array | null = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  let clock = 1_000_000_000;
 
   const ctx = {
+    now: () => clock,
     cfg,
     guildCfg,
     splitMode: false,
@@ -161,6 +168,8 @@ function makePollerFixture() {
     setLatest: (f: { at: number; png: Uint8Array } | null) => { latest = f; },
     setState: (s: BotWorldState | null) => { state = s; },
     setNextFrame: (png: Uint8Array | null) => { nextFrame = png; },
+    now: () => clock,
+    advance: (ms: number) => { clock += ms; },
     getFrameCalls: () => frameCalls,
     getCardUpdates: () => cardUpdates,
   };
@@ -314,6 +323,149 @@ describe('item gains and quest completions for the item ledger and the finished 
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toContain('Quest complete!');
     expect(alerts[0]).toContain('record_quest');
+    fx.db.close();
+  });
+});
+
+describe('an idle logout in the poller', () => {
+  test('a logout and a later login with a changed state emit no event, and reset the session once', () => {
+    const fx = makePollerFixture();
+    const emitted: string[] = [];
+    let resets = 0;
+    fx.ctx.emit = e => { emitted.push(e.kind); };
+    (fx.ctx.wakes as unknown as { resetSession: () => void }).resetSession = () => { resets++; };
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    fx.poller.tick();
+    fx.poller.tick();
+    expect(emitted).toEqual([]);
+    // The idle logout: gamelink reports the tab out of the game, and the state goes stale.
+    fx.setTab('out_of_game');
+    fx.setState(null);
+    fx.poller.tick();
+    expect(resets).toBeGreaterThanOrEqual(1);
+    fx.advance(3 * 3_600_000);
+    fx.poller.tick();
+    // The login: less HP, another place, more XP and new items. None of it is an event of this session.
+    fx.setTab('in_game');
+    fx.setState(makeWorldState({
+      player: { ...makeWorldState().player!, hp: 3, worldX: 3400, worldZ: 3400 },
+      skills: [{ name: 'Hitpoints', level: 11, baseLevel: 11, experience: 1400 }],
+      inventory: [{ slot: 0, id: 1511, name: 'Logs', count: 5 }],
+    } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    fx.poller.tick();
+    expect(emitted).toEqual([]);
+    fx.db.close();
+  });
+});
+
+describe('snapshots on change', () => {
+  const woodcutting = (xp: number, x = 3222) => makeWorldState({
+    skills: [{ name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 }, { name: 'Woodcutting', level: 1, baseLevel: 1, experience: xp }],
+    player: { ...makeWorldState().player!, worldX: x },
+  } as unknown as Partial<BotWorldState>);
+  const rows = (fx: ReturnType<typeof makePollerFixture>) =>
+    fx.db.snapshotsSince<{ skills: Record<string, { xp: number }>; x: number }>(fx.ctx.guildCfg.name, 0)
+      .map(r => ({ time: r.time, xp: r.state.skills.Woodcutting!.xp, x: r.state.x }));
+
+  test('writes a changed state at most every 30 s, an unchanged one every 10 minutes, and none out of the game', () => {
+    expect(SNAPSHOT_MIN_GAP_MS).toBe(30_000);
+    expect(SNAPSHOT_HEARTBEAT_MS).toBe(10 * 60_000);
+    const fx = makePollerFixture();
+    const t0 = fx.now();
+    fx.setTab('in_game');
+    fx.setState(woodcutting(0));
+    fx.poller.tick();
+    expect(rows(fx)).toEqual([{ time: t0, xp: 0, x: 3222 }]);
+
+    // The same state: no row until the heartbeat.
+    for (let i = 0; i < 19; i++) { fx.advance(30_000); fx.poller.tick(); }
+    expect(rows(fx)).toHaveLength(1);
+
+    // A change waits for the 30 s gap after the last row, and the newest state then goes in.
+    fx.advance(25_000);
+    fx.setState(woodcutting(25));
+    fx.poller.tick();
+    expect(rows(fx)).toHaveLength(2);
+    expect(rows(fx)[1]).toEqual({ time: t0 + 19 * 30_000 + 25_000, xp: 25, x: 3222 });
+    fx.advance(10_000);
+    fx.setState(woodcutting(50));
+    fx.poller.tick();
+    expect(rows(fx)).toHaveLength(2);
+    fx.advance(20_000);
+    fx.setState(woodcutting(50, 3223));
+    fx.poller.tick();
+    expect(rows(fx)).toHaveLength(3);
+    expect(rows(fx)[2]!.xp).toBe(50);
+
+    // Unchanged for 10 minutes: one heartbeat row.
+    const last = rows(fx)[2]!.time;
+    while (fx.now() < last + SNAPSHOT_HEARTBEAT_MS - 5_000) { fx.advance(5_000); fx.poller.tick(); }
+    expect(rows(fx)).toHaveLength(3);
+    fx.advance(5_000);
+    fx.poller.tick();
+    expect(rows(fx)).toHaveLength(4);
+    expect(rows(fx)[3]!.time).toBe(last + SNAPSHOT_HEARTBEAT_MS);
+
+    // Out of the game: no rows. Back in the game with the same state: a row at once.
+    fx.setTab('out_of_game');
+    for (let i = 0; i < 30; i++) { fx.advance(60_000); fx.poller.tick(); }
+    expect(rows(fx)).toHaveLength(4);
+    fx.setTab('in_game');
+    fx.poller.tick();
+    expect(rows(fx)).toHaveLength(5);
+    expect(rows(fx)[4]!.time).toBe(fx.now());
+    fx.db.close();
+  });
+  // The readers once had a row every 30 s. They must give the same XP from on-change rows with gaps.
+  test('the XP readers give the same results from on-change rows as from 30 s rows', () => {
+    const fx = makePollerFixture();
+    const dense = openDb(':memory:');
+    const guild = fx.ctx.guildCfg.name;
+    const t0 = fx.now();
+    const HOUR = 3_600_000;
+    // Idle for 50 min, chop for 20 min (+25 XP every 10 s), idle for about 2 h, chop for 15 min, idle.
+    // The second burst starts between two heartbeat rows.
+    const xpAt = (t: number): number => {
+      const burst = (from: number, to: number) => Math.max(0, Math.floor((Math.min(t, to) - from) / 10_000)) * 25;
+      return burst(t0 + 50 * 60_000, t0 + 70 * 60_000) + burst(t0 + 194.5 * 60_000, t0 + 209.5 * 60_000);
+    };
+    fx.setTab('in_game');
+    const end = t0 + 5 * HOUR;
+    for (let t = t0; t <= end; t += 5_000) {
+      while (fx.now() < t) fx.advance(5_000);
+      fx.setState(woodcutting(xpAt(t)));
+      fx.poller.tick();
+      if ((t - t0) % 30_000 === 0) {
+        dense.addSnapshot(guild, { skills: { Woodcutting: { level: 1, xp: xpAt(t) } } }, t);
+      }
+    }
+    const sparseCount = fx.db.snapshotsSince(guild, 0).length;
+    expect(sparseCount).toBeLessThan(dense.snapshotsSince(guild, 0).length / 3);
+    // As read at `now`: the rows after it do not exist yet.
+    const samples = (db: typeof dense, since: number, now: number = end) =>
+      skillSamplesOf(db.snapshotsSince<CompactState>(guild, since).filter(r => r.time <= now), now);
+    // Window starts in idle stretches, also just before a burst (the gap before it is up to 10 minutes long).
+    for (const since of [t0 - HOUR, t0 + 49 * 60_000, t0 + 75 * 60_000, t0 + 192 * 60_000]) {
+      for (const now of [t0 + 80 * 60_000, t0 + 3 * HOUR, end]) {
+        if (now <= since) continue;
+        const want = xpAt(now) - xpAt(Math.max(since, t0));
+        expect(xpGains(samples(fx.db, since, now)).Woodcutting ?? 0).toBe(want);
+        expect(xpGains(samples(dense, since, now)).Woodcutting ?? 0).toBe(want);
+      }
+    }
+    // The XP chart of the last 24 hours, by hour.
+    expect(xpChartData(samples(fx.db, end - 24 * HOUR), end)).toEqual(xpChartData(samples(dense, end - 24 * HOUR), end));
+    // The current skill of the status card: during a burst, just after it, and long after it.
+    for (const now of [t0 + 60 * 60_000, t0 + 72 * 60_000, t0 + 80 * 60_000, t0 + 100 * 60_000, t0 + 200 * 60_000, t0 + 212 * 60_000]) {
+      const got = currentSkill(samples(fx.db, now - XP_RATE_WINDOW_MS, now));
+      const old = currentSkill(samples(dense, now - XP_RATE_WINDOW_MS, now));
+      expect(got?.name).toBe(old?.name);
+      // A changed state can wait up to 30 s for its row: at most 30 s of XP (75) over the 15 minute window.
+      if (old) expect(Math.abs(got!.xpPerHour - old.xpPerHour)).toBeLessThanOrEqual(75 * 3_600_000 / XP_RATE_WINDOW_MS);
+    }
+    dense.close();
     fx.db.close();
   });
 });

@@ -146,7 +146,7 @@ function makeCanaryHarness(opts: {
     actionsInFlight: () => 0,
     waitIdle: async () => true,
     drawCard: async () => PNG_1,
-    logout: async () => true,
+    logout: async () => true, login: async () => true,
     close: async () => {},
     state: () => stateSnap,
   } as unknown as GuildLink;
@@ -578,7 +578,7 @@ describe('E5 local-stack multi-feature canary', () => {
           cardErrors++;
           throw new Error('card draw err');
         },
-        logout: async () => true,
+        logout: async () => true, login: async () => true,
         close: async () => {},
       }]]),
       browserConnected: () => true,

@@ -642,7 +642,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const isPaused = paused ?? db.isPaused(guildCfg.name);
     if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
     const row = db.nextWaiting(guildCfg.name);
-    if (!row || !db.startInstruction(row.id)) return;
+    // A row that needs the game waits in the queue while the tab logs in after an idle logout.
+    if (!row || ctx.idle?.hold(row) || !db.startInstruction(row.id)) return;
     const p: Promise<void> = runOne(row, ch)
       .catch(err => {
         log(`instruction ${row.id} failed: ${errText(err)}`);

@@ -325,6 +325,10 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
       const r = await (await post('logout', {}, 45_000)).json() as { ok?: unknown };
       return r.ok === true;
     },
+    async login() {
+      const r = await (await post('login', {})).json() as { ok?: unknown };
+      return r.ok === true;
+    },
     close() {
       if (closePromise) return closePromise;
       closed = true;

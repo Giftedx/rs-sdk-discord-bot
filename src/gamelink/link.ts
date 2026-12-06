@@ -77,9 +77,14 @@ export interface GuildLink {
   // Null when there is no card tab.
   // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
   drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
-  // True when the tab left the game: it then stays out, with no relogin, until a relog (SIGHUP).
-  // False when the logout did not finish: the tab stays supervised as before the call.
+  // True when the tab left the game: it then stays out, with no relogin, until login() or a relog
+  // (SIGHUP), and tabReason() is LOGGED_OUT_REASON. False when the logout did not finish: the tab
+  // stays supervised as before the call.
   logout(): Promise<boolean>;
+  // After logout(): a new supervisor logs the tab in again (autoLogin on a page reload), at the
+  // earliest a relogin delay after the logout. True when the tab is supervised (also when it already
+  // was). False after a refused login (only a relog clears it) or while the link closes.
+  login(): Promise<boolean>;
   // In-process: log out and stop the parts. Socket client: stop polling; gamelink keeps the session.
   close(): Promise<void>;
 }
@@ -145,6 +150,8 @@ export function reconnectAll(link: LocalGameLink, log: (line: string) => void): 
 }
 
 export const FRAME_FRESH_MS = 15_000;
+// The tab reason while the tab is out of the game after logout() and before login().
+export const LOGGED_OUT_REASON = 'logged out on request';
 export const TOKEN_MIN_CHARS = 32;
 
 // The token file holds one line. Error messages never contain the token.
@@ -275,7 +282,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       const loginAt: number = nextFirstLoginAt(prevLoginAt, Date.now(), startDelay());
       prevLoginAt = loginAt;
       log(`game server ${g.game.serverHost}, proxy port ${g.game.proxyPort}, first login in ${Math.round((loginAt - Date.now()) / 1000)} s`);
-      const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal, kind => emitEvent(g.name, kind));
+      const guildP = startLocalGuild(pb, cards, g, opts.idleGuard, loginAt, log, opts.deps, opts.signal, kind => emitEvent(g.name, kind), startDelay);
       const guildCleanupP = guildP.then(lg => {
         if (!guilds.has(g.name) && (aborted || opts.signal?.aborted)) {
           return lg.close().catch(err => opts.log(`[${g.name}] stop failed: ${errText(err)}`));
@@ -324,6 +331,7 @@ async function startLocalGuild(
   deps?: LocalLinkDeps,
   signal?: AbortSignal,
   emitEvent: (kind: GameLinkEventKind) => void = () => {},
+  reloginDelay: () => number = () => reloginDelayMs(),
 ): Promise<LocalGuildLink> {
   const now = deps?.now ?? Date.now;
   const bootToken = randomBytes(24).toString('base64url');
@@ -399,6 +407,7 @@ async function startLocalGuild(
   let closing: Promise<void> | null = null;
   let epoch = 0;
   let postLogoutStatus: TabStatus | null = null;
+  let loggedOutAt = 0;
   const currentTabStatus = (): TabStatus => postLogoutStatus ?? supervisor.status();
   let currentBootToken = bootToken;
   let frameInFlight: Promise<Uint8Array | null> | null = null;
@@ -440,7 +449,7 @@ async function startLocalGuild(
     proxyPort: prx.port,
     get bootToken() { return currentBootToken; },
     tabStatus: currentTabStatus,
-    tabReason: () => supervisor.reason(),
+    tabReason: () => (postLogoutStatus !== null ? LOGGED_OUT_REASON : supervisor.reason()),
     proxyStatus: () => prx.status(),
     auditStats: () => prx.auditStats?.() ?? { authFailures: 0, policyDenials: {}, connectionsRefused: 0, connectionsEvicted: 0, handshakeTimeouts: 0 },
     rawState: () => (lastRawState === null || lastRawState === 'null' ? null : { json: lastRawState, at: lastStateAt }),
@@ -500,13 +509,31 @@ async function startLocalGuild(
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
       if (epoch === myEpoch && !closing) {
-        if (out) postLogoutStatus = 'out_of_game';
+        if (out) {
+          postLogoutStatus = 'out_of_game';
+          loggedOutAt = now();
+        }
         // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
         // unless the game refused the login: that supervisor stays stopped until a relog.
         else if (postLogoutStatus === null && supervisor.status() !== 'login_refused') supervisor.start();
       }
       emitEvent('status');
       return out;
+    },
+    async login() {
+      if (closing || supervisor.status() === 'login_refused') return false;
+      if (postLogoutStatus === null) return true;
+      epoch++;
+      onDemandFrame = null;
+      postLogoutStatus = null;
+      // A session ended at the logout: the next login waits a relogin delay after it (docs/development.md).
+      const delayMs = Math.max(0, loggedOutAt + reloginDelay() - now());
+      log(`login requested; the login follows in ${Math.round(delayMs / 1000)} s`);
+      supervisor = makeSupervisor(delayMs);
+      sup = supervisor;
+      supervisor.start();
+      emitEvent('status');
+      return true;
     },
     async relog(firstLoginDelayMs) {
       if (closing) return false;

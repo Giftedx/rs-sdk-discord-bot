@@ -3,7 +3,7 @@ import type { Browser } from 'puppeteer';
 import type { Config } from '../shared/config';
 import type { ProfiledBrowser } from './browser-profile';
 import type { GameTab } from './game-tab';
-import { FRAME_FRESH_MS, openLocalGameLink, relogAll, WAIT_IDLE_CAP_MS, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
+import { FRAME_FRESH_MS, LOGGED_OUT_REASON, openLocalGameLink, relogAll, WAIT_IDLE_CAP_MS, type GuildLink, type LocalGameLink, type LocalGuildLink } from './link';
 import type { ProxyHandle } from './proxy';
 
 // The game config of gamelink only: split mode keeps Discord and Anthropic settings out of it (ADR-0001).
@@ -751,6 +751,128 @@ describe('openLocalGameLink', () => {
       intervals.mockRestore();
     }
     expect(g.tabStatus()).toBe('login_refused');
+    await link.close();
+  });
+
+  test('login() after logout() logs the tab in again through the autoLogin reload, and tabReason() names the logout meanwhile', async () => {
+    let inGame = true;
+    let reloads = 0;
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    const logs: string[] = [];
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: true,
+      cards: false,
+      startDelay: () => 0,
+      log: l => logs.push(l),
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => inGame,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => { reloads++; inGame = true; },
+          logout: async () => { inGame = false; return true; },
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+    // A login() of a supervised tab changes nothing.
+    const reloadsBefore = reloads;
+    expect(await g.login()).toBe(true);
+    await Bun.sleep(30);
+    expect(reloads).toBe(reloadsBefore);
+    expect(g.tabStatus()).toBe('in_game');
+
+    expect(await g.logout()).toBe(true);
+    expect(g.tabStatus()).toBe('out_of_game');
+    expect(g.tabReason()).toBe(LOGGED_OUT_REASON);
+    // The tab stays out: no supervisor reloads it.
+    await Bun.sleep(30);
+    expect(reloads).toBe(reloadsBefore);
+    expect(g.tabStatus()).toBe('out_of_game');
+
+    expect(await g.login()).toBe(true);
+    for (let i = 0; i < 80 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+    expect(reloads).toBe(reloadsBefore + 1);
+    expect(g.tabReason()).toBeNull();
+    expect(logs.some(l => l.includes('login requested'))).toBe(true);
+    await link.close();
+  });
+
+  test('login() does not clear a refused login: only a relog (SIGHUP) does', async () => {
+    let reloads = 0;
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => 'Invalid username or password.',
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => { reloads++; },
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'login_refused'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('login_refused');
+    expect(await g.login()).toBe(false);
+    // Out of the game after a logout: the refusal still holds.
+    expect(await g.logout()).toBe(true);
+    const reloadsBefore = reloads;
+    expect(await g.login()).toBe(false);
+    await Bun.sleep(30);
+    expect(reloads).toBe(reloadsBefore);
     await link.close();
   });
 

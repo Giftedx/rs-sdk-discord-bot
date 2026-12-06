@@ -246,7 +246,12 @@ describe('orchestrator db: since queries', () => {
     db.addSnapshot('g1', { skills: { Attack: { level: 2, xp: 90 } } }, 1_500);
     db.addSnapshot('g1', { skills: { Attack: { level: 3, xp: 200 } } }, 2_500);
     db.addSnapshot('g2', { skills: {} }, 2_000);
-    expect(db.snapshotsSince<{ skills: Record<string, { xp: number }> }>('g1', 1_000).map(s => [s.time, s.state.skills.Attack!.xp])).toEqual([[1_500, 90], [2_500, 200]]);
+    // Rows are written on change: the newest row before the start time is the state at it.
+    expect(db.snapshotsSince<{ skills: Record<string, { xp: number }> }>('g1', 1_000).map(s => [s.time, s.state.skills.Attack!.xp])).toEqual([[1_000, 0], [1_500, 90], [2_500, 200]]);
+    expect(db.snapshotsSince<{ skills: Record<string, { xp: number }> }>('g1', 1_500).map(s => [s.time, s.state.skills.Attack!.xp])).toEqual([[1_500, 90], [2_500, 200]]);
+    expect(db.snapshotsSince('g1', 400)).toHaveLength(3);
+    expect(db.snapshotsSince<{ skills: Record<string, { xp: number }> }>('g1', 9_000).map(s => [s.time, s.state.skills.Attack!.xp])).toEqual([[9_000, 200]]);
+    expect(db.snapshotsSince('g3', 0)).toEqual([]);
     db.addEvent('g1', 'death', 'old');
     t = 3_000;
     db.addEvent('g1', 'level_up', 'new', { kind: 'level_up', skill: 'Attack', from: 1, level: 2 });

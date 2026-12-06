@@ -20,6 +20,7 @@ import type { GoalProgress, GoalSpec } from '../shared/goal';
 import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
+import type { IdleLogout } from './idle-logout';
 import type { InfoKind, InfoState } from './info-cards';
 import type { CardRequest, createItemIdBook, Receipt } from './receipt';
 
@@ -62,6 +63,8 @@ export interface GuildContext {
   readonly stopWaitMs?: number;
   readonly getHealthSummary?: () => string | null;
   readonly now?: () => number;
+  /** The idle logout and the login before work (src/bot/idle-logout.ts). */
+  idle?: IdleLogout;
 
   stopping: boolean;
   channel: TextChannel | null;

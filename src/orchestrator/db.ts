@@ -589,10 +589,16 @@ export function openDb(path: string, now: () => number = Date.now) {
         : db.query('SELECT time, json FROM snapshots WHERE guild IS ? ORDER BY time DESC, id DESC LIMIT 1').get(guild)) as Raw | null;
       return r ? { time: r.time as number, state: parseJson(r.json) as T } : null;
     },
-    // Oldest first. For the XP per hour of the status card and the XP of the daily recap.
+    // Oldest first. For the XP per hour of the status card, the XP chart and the XP of the daily recap.
+    // The bot writes a row when the state changes (and a heartbeat while in the game), so the rows are
+    // a step function: the first item is the state at `since`, which is the newest older row re-dated
+    // to `since` (when there is one and no row has exactly that time).
     snapshotsSince<T = unknown>(guild: string | null, since: number, limit = 5_000): { time: number; state: T }[] {
       const rows = db.query('SELECT time, json FROM snapshots WHERE guild IS ? AND time >= ? ORDER BY time ASC, id ASC LIMIT ?').all(guild, since, limit) as Raw[];
-      return rows.map(r => ({ time: r.time as number, state: parseJson(r.json) as T }));
+      const out = rows.map(r => ({ time: r.time as number, state: parseJson(r.json) as T }));
+      if (out[0]?.time === since) return out;
+      const before = db.query('SELECT json FROM snapshots WHERE guild IS ? AND time < ? ORDER BY time DESC, id DESC LIMIT 1').get(guild, since) as Raw | null;
+      return before ? [{ time: since, state: parseJson(before.json) as T }, ...out] : out;
     },
     // For the daily recap after a restart. Item gains are the most rows, so every other kind comes
     // first, each part newest first: a limit never drops a level-up or a death for an item gain.

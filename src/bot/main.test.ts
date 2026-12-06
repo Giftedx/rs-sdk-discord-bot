@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gamelinkWaitReason } from '../gamelink/client';
-import type { GamelinkHealthSnapshot, LocalGameLink, LocalGuildLink } from '../gamelink/link';
+import { LOGGED_OUT_REASON, type GamelinkHealthSnapshot, type LocalGameLink, type LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
 import type { Guild } from './guild';
@@ -77,7 +77,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
     actionsInFlight: () => 0,
     waitIdle: async () => true,
     drawCard: async () => null,
-    logout: async () => true,
+    logout: async () => true, login: async () => true,
     relog: async () => true,
     reconnectProxy: () => {},
     close: async () => {},
@@ -143,6 +143,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
       watchdogMs: 60_000,
       dataDir,
       idleGuard: true,
+      idleLogoutMs: 0,
       queueMax: 5,
       userCooldownMs: 0,
       boxUser: null,
@@ -446,7 +447,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
             latestFrame: () => null, frame: async () => null, portrait: async () => null,
             framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
             setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-            drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+            drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
           }]]),
           health: async () => ({
             browser: { connected: true, pid: 100, processCount: 2, pssMb: 2_500 },
@@ -637,7 +638,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
         startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, relog: async () => true,
         reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
       });
       const ctx = makeDeps({
@@ -847,7 +848,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         latestFrame: () => null, frame: async () => null, portrait: async () => null,
         framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
         setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-        drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
       });
       let g2Counters = { cardErrors: 0, proxyAuthFailures: 0, proxyConnectionsRefused: 0 };
       let g1Counters = { cardErrors: 0, proxyAuthFailures: 0, proxyConnectionsRefused: 0 };
@@ -1028,7 +1029,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
               latestFrame: () => null, frame: async () => null, portrait: async () => null,
               framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
               setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-              drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+              drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
             }]]),
             close: async () => {},
           };
@@ -1173,7 +1174,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           latestFrame: () => null, frame: async () => null, portrait: async () => null,
           framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
           setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
         }]]),
         health: async () => healthSnap,
         close: async () => {},
@@ -1273,7 +1274,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           latestFrame: () => null, frame: async () => null, portrait: async () => null,
           framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
           setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
         }]]),
         health: async () => healthSnap,
         close: async () => {},
@@ -1365,7 +1366,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           latestFrame: () => null, frame: async () => null, portrait: async () => null,
           framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
           setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
         }]]),
         health: async () => { nowMs += healthLatencyMs; return healthSnap; },
         close: async () => {},
@@ -1437,7 +1438,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       proxyStatus: () => ({ connected: true, gateway: 'direct' as const, lastError: null, reconnects: 0 }),
       latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
       startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
     });
     // No healthPollMs override: the bot polls /health at its production interval.
     const ctx = makeDeps({
@@ -1587,7 +1588,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           latestFrame: () => null, frame: async () => null, portrait: async () => null,
           framesActive: () => false, startFrames: () => {}, stopFrames: () => {},
           setJobActive: async () => {}, actionsInFlight: () => 0, waitIdle: async () => true,
-          drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
         }]]),
         health: async (): Promise<GamelinkHealthSnapshot> => ({
           authFailures: 0,
@@ -1812,7 +1813,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
         startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+        waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
       }])),
       close: async () => {},
     });
@@ -1934,7 +1935,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
             proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
             latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
             startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-            waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+            waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
           }]]),
           close: async () => { closedSock1 = true; },
         };
@@ -2026,7 +2027,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
           startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-          waitIdle: async () => true, drawCard: async () => null, logout: async () => true, close: async () => {}, state: () => null,
+          waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, close: async () => {}, state: () => null,
         }]]),
         health: async (): Promise<GamelinkHealthSnapshot> => {
           healthCalls++;
@@ -2066,7 +2067,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
       latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
       startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, relog: async () => true,
       reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
     });
 
@@ -2128,7 +2129,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
       latestFrame: () => null, frame: async () => null, portrait: async () => null, framesActive: () => false,
       startFrames: () => {}, stopFrames: () => {}, setJobActive: async () => {}, actionsInFlight: () => 0,
-      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, relog: async () => true,
+      waitIdle: async () => true, drawCard: async () => null, logout: async () => true, login: async () => true, relog: async () => true,
       reconnectProxy: () => {}, close: async () => {}, state: () => null, rawState: () => null, stateSeq: () => 0,
     });
     const ctx = makeDeps({
@@ -2228,6 +2229,53 @@ describe('API account limit alert', () => {
     expect(await call()).toBe('err');
     await new Promise(r => setTimeout(r, 10));
     expect(alertMessages).toHaveLength(4);
+    await handle.shutdown(0);
+  });
+});
+
+describe('the gateway alert during an idle logout', () => {
+  test('a resting tab raises no gateway disconnect alert, and the 5 minutes start again when it logs in', async () => {
+    let nowMs = 1_000_000;
+    let tab: 'in_game' | 'out_of_game' = 'out_of_game';
+    let reason: string | null = LOGGED_OUT_REASON;
+    const ctx = makeDeps({
+      now: () => nowMs,
+      startGuild: async (_sh, g) => ({
+        name: g.name, channelId: g.channelId, account: g.game.account.name,
+        tabStatus: () => tab,
+        tabReason: () => reason,
+        proxyStatus: () => ({ connected: false, gateway: 'direct', lastError: 'dropped', reconnects: 0 }),
+        attach: async () => {},
+        tick: () => {},
+        allowed: () => true,
+        onMessage: async () => {},
+        onReaction: async () => {},
+        onButton: async () => {},
+        onCommand: async () => {},
+        setPaused: () => {},
+        isPaused: () => false,
+        refreshCard: () => {},
+        stop: async () => {},
+      }),
+    });
+    const handle = await runBot(ctx.deps);
+    const alerts = () => ctx.logs.filter(l => l.includes('Gateway disconnected'));
+    for (let i = 0; i < 4; i++) {
+      handle.tick();
+      nowMs += 3 * 60_000;
+    }
+    handle.tick();
+    expect(alerts()).toEqual([]);
+    // Logged in again and still disconnected: the alert waits its own 5 minutes.
+    tab = 'in_game';
+    reason = null;
+    handle.tick();
+    nowMs += 4 * 60_000;
+    handle.tick();
+    expect(alerts()).toEqual([]);
+    nowMs += 60_000;
+    handle.tick();
+    expect(alerts()).toHaveLength(1);
     await handle.shutdown(0);
   });
 });

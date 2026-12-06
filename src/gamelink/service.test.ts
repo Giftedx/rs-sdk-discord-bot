@@ -45,6 +45,7 @@ function fakeGuild() {
       return PNG;
     },
     logout: async () => { calls.push('logout'); return true; },
+    login: async () => { calls.push('login'); return true; },
     close: async () => {},
   };
   return {
@@ -115,7 +116,7 @@ describe('gamelink socket', () => {
     expect(statSync(sock).mode & 0o777).toBe(0o660);
   });
 
-  test('client round trip: status, state, frames, job flag, card, logout', async () => {
+  test('client round trip: status, state, frames, job flag, card, logout, login', async () => {
     const c = client.guilds.get('main')!;
     expect(c.serverHost).toBe('game.example.org');
     expect(c.proxyPort).toBe(7790);
@@ -133,11 +134,12 @@ describe('gamelink socket', () => {
     expect([...(await c.drawCard('death', {} as never))!]).toEqual([...PNG]);
     await expect(c.drawCard('status', {} as never)).rejects.toThrow(/HTTP 400/);
     expect(await c.logout()).toBe(true);
+    expect(await c.login()).toBe(true);
     c.startFrames();
     await Bun.sleep(100);
     expect(c.framesActive()).toBe(true);
     // The first job:false is the reset at connect: a crashed bot may have left the flag on.
-    expect(calls).toEqual(['job:false', 'job:true', 'job:false', 'card:death', 'logout', 'frames:start']);
+    expect(calls).toEqual(['job:false', 'job:true', 'job:false', 'card:death', 'logout', 'login', 'frames:start']);
   });
 
   test('a card takes a PNG frame; anything else is refused before the draw', async () => {
