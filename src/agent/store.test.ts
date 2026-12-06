@@ -73,6 +73,28 @@ describe('store', () => {
     expect(readFileSync(join(dir, 'notes.md.prev'), 'utf8')).toBe('bank is east of the castle and south of the square');
   });
 
+  test('notes cannot wear down below half of their largest size over many small writes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-peak-'));
+    const s = createStore(dir);
+    s.writeNotes('a'.repeat(1000));
+    s.writeNotes('b'.repeat(700));
+    // 450 is more than 20% of the last write (700), but less than half of the largest (1000).
+    expect(() => s.writeNotes('c'.repeat(450))).toThrow('half of their largest size (1000 chars)');
+    expect(s.readNotes()).toBe('b'.repeat(700));
+    // The largest size is kept on disk: a new store sees it.
+    expect(() => createStore(dir).writeNotes('c'.repeat(450))).toThrow(StoreError);
+  });
+
+  test('a confirmed shrink of the notes resets their largest size', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-reset-'));
+    const s = createStore(dir);
+    s.writeNotes('a'.repeat(1000));
+    s.writeNotes('b'.repeat(100), { allowShrink: true });
+    s.writeNotes('c'.repeat(60));
+    expect(s.readNotes()).toBe('c'.repeat(60));
+    expect(() => s.writeNotes('d'.repeat(40))).toThrow(StoreError);
+  });
+
   test('markScriptRun(true) pins the known-good version; deleteScript removes every version', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-good-'));
     const s = createStore(dir);

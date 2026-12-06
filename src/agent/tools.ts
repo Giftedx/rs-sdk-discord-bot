@@ -156,7 +156,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       description: 'Replace your notes with new text (max 20000 characters). Keep what you learned: places, what worked, what failed, long-term goals.',
       input_schema: obj({
         text: { type: 'string' },
-        confirm_shrink: { type: 'boolean', description: 'Set true only when intentionally shrinking notes by >80% or clearing them.' },
+        confirm_shrink: { type: 'boolean', description: 'Set true only when you intentionally cut the notes below half of their largest size, or clear them.' },
       }, ['text']),
     },
     { name: 'notes_search', description: 'Search your notes and your diary for words. Each hit shows the file and line.', input_schema: obj({ query: { type: 'string' } }, ['query']) },

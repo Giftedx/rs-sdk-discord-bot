@@ -14,7 +14,7 @@ import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
-import { BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, HELP_BTN_ID } from './router';
+import { BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, HELP_BTN_ID, SORT_FAILED_NOTICE } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const dirs: string[] = [];
@@ -485,6 +485,50 @@ describe('createGuildRouter', () => {
     const again = createGuildRouter(fx.ctx);
     await again.onMessage(mkMsg('m4', 'new1'), 'hey bot back again', false, async () => [], 'bot');
     expect(welcomes()).toHaveLength(1);
+    fx.db.close();
+  });
+
+  test('a plain message that cannot be sorted gets one notice per window, not silence', async () => {
+    const fx = makeRouterFixture({
+      anthropicCreate: async () => { throw new Error('400 You have reached your specified API usage limits.'); },
+    });
+    const replies: string[] = [];
+    const mkMsg = (id: string, uid: string) => ({
+      id,
+      channel: {},
+      author: { id: uid, username: uid },
+      member: { displayName: uid, roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    }) as unknown as Message;
+
+    await fx.router.onMessage(mkMsg('m1', 'u1'), 'chop some oak logs', false, async () => [], 'bot');
+    await fx.router.onMessage(mkMsg('m2', 'u2'), 'and bank them', false, async () => [], 'bot');
+    expect(replies).toEqual([SORT_FAILED_NOTICE]);
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+    fx.db.close();
+  });
+
+  test('a plain message that sorts as chat gets no notice', async () => {
+    const fx = makeRouterFixture({
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":false,"kind":"none","card":null}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const replies: string[] = [];
+    const msg = {
+      id: 'm1',
+      channel: {},
+      author: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [] },
+      react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Message;
+    await fx.router.onMessage(msg, 'lol nice', false, async () => [], 'bot');
+    expect(replies).toEqual([]);
     fx.db.close();
   });
 });

@@ -1,5 +1,5 @@
 // Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
-// A hard limit caps milestone, death, and receipt posts per hour; the daily recap is exempt (exemptCap = true) and controlled by DISCORD_RECAP_HOUR_UTC.
+// A hard limit caps milestone, death, and receipt posts per hour. Quest posts, goal announcements and the daily recap are exempt (exemptCap = true); DISCORD_RECAP_HOUR_UTC sets the recap hour.
 import { isValidSkillEntry, type SkillSample, type XpChartCard } from '../cards/schema';
 import { xpChartData } from '../cards/xp-chart';
 import { eventText, type GameEvent } from '../events/diff';
@@ -339,7 +339,8 @@ export class MainPosts {
     }
     if (!isMilestone(e, this.levels)) return false;
     const portrait = this.o.portrait;
-    return this.post(postText(e, this.levels), e, e.kind === 'death' && portrait ? () => portrait() : undefined);
+    // A quest is rare (a few dozen in the game), so its post never waits behind level-ups.
+    return this.post(postText(e, this.levels), e, e.kind === 'death' && portrait ? () => portrait() : undefined, e.kind === 'quest' && this.postsOn());
   }
 
   /** Posts the waiting level-ups as one post if one of them is a milestone. */
@@ -372,10 +373,15 @@ export class MainPosts {
     );
   }
 
-  /** Posts one line of the bot, such as a reached goal, within the hourly cap. Returns true if it was posted. */
+  /** Posts one line of the bot, such as a reached goal, outside the hourly cap. Returns true if it was posted. */
   announce(text: string): Promise<boolean> {
     if (this.stopped) return Promise.resolve(false);
-    return this.post(text);
+    return this.post(text, undefined, undefined, this.postsOn());
+  }
+
+  /** DISCORD_POSTS_PER_HOUR=0 turns off every event post, the cap-exempt quest and goal posts too. */
+  private postsOn(): boolean {
+    return this.maxPerHour > 0;
   }
 
   /** Records the event for the recap only. For events that already have their own message. */
@@ -500,7 +506,7 @@ export class MainPosts {
     const now = this.o.timers.now();
     this.sent = this.sent.filter((s) => s.at > now - HOUR);
     if (!exemptCap && this.sent.length >= this.maxPerHour) {
-      this.o.log(`posts: hourly cap of ${this.maxPerHour} reached, post dropped`);
+      this.o.log(`posts: hourly cap of ${this.maxPerHour} reached, ${subject?.kind ?? 'text'} post dropped`);
       return false;
     }
     const slot = exemptCap ? null : { at: now };

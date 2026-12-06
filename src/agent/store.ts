@@ -295,6 +295,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
   const scriptsDir = join(dataDir, 'scripts');
   const notesFile = join(dataDir, 'notes.md');
   const prevNotesFile = `${notesFile}.prev`;
+  const peakNotesFile = `${notesFile}.peak`;
   const diaryFile = join(dataDir, 'diary.md');
   const personalityFile = join(dataDir, 'personality.md');
   mkdirSync(scriptsDir, { recursive: true });
@@ -791,16 +792,20 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
     writeNotes(text: string, writeOpts: { allowShrink?: boolean } = {}): void {
       if (text.length > MAX_NOTES_CHARS) throw new StoreError(`notes are longer than ${MAX_NOTES_CHARS} characters`);
       const prev = readText(notesFile);
+      // The guard compares with the largest size the notes ever had, not only the last write: on
+      // 2026-12-03 many small rewrites wore the prod notes down to the current task (529 chars).
+      const peak = Math.max(prev.length, Number.parseInt(readText(peakNotesFile), 10) || 0);
       if (prev.length > 0 && !writeOpts.allowShrink) {
         if (text.trim().length === 0) {
           throw new StoreError('refusing to overwrite non-empty notes with empty text without allowShrink');
         }
-        if (text.length < prev.length * 0.2) {
-          throw new StoreError(`refusing to shrink notes by >80% (${prev.length} -> ${text.length} chars) without allowShrink`);
+        if (text.length < peak * 0.5) {
+          throw new StoreError(`refusing to shrink notes below half of their largest size (${peak} chars) to ${text.length} chars without allowShrink; keep the lasting facts`);
         }
       }
       if (existsSync(notesFile)) writeAtomic(prevNotesFile, prev);
       writeAtomic(notesFile, text);
+      writeAtomic(peakNotesFile, String(writeOpts.allowShrink ? text.length : Math.max(peak, text.length)));
     },
 
     /** personality.md. The AI has no tool that writes it. */

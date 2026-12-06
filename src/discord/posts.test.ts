@@ -72,6 +72,42 @@ describe('MainPosts', () => {
     expect(sent).toHaveLength(5);
   });
 
+  test('a quest post goes out when the hourly cap is full', async () => {
+    const { sent, posts } = setup({ maxPerHour: 1 });
+    await posts.onEvent({ kind: 'death' });
+    expect(await posts.onEvent({ kind: 'quest' })).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('Quest complete!');
+  });
+
+  test('a goal announcement goes out when the hourly cap is full', async () => {
+    const { sent, posts } = setup({ maxPerHour: 1 });
+    await posts.onEvent({ kind: 'death' });
+    expect(await posts.announce('🎉 Goal reached: 500 sharks.')).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('a quest post does not use a slot of the hourly cap', async () => {
+    const { sent, posts } = setup({ maxPerHour: 1 });
+    await posts.onEvent({ kind: 'quest' });
+    await posts.onEvent({ kind: 'death' });
+    expect(sent).toHaveLength(2);
+  });
+
+  test('DISCORD_POSTS_PER_HOUR=0 also stops quest posts and goal announcements', async () => {
+    const { sent, posts } = setup({ maxPerHour: 0 });
+    expect(await posts.onEvent({ kind: 'quest' })).toBe(false);
+    expect(await posts.announce('🎉 Goal reached: 500 sharks.')).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  test('a dropped post names its kind in the log', async () => {
+    const { logs, posts } = setup({ maxPerHour: 1 });
+    await posts.onEvent({ kind: 'death' });
+    await posts.onEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
+    expect(logs).toContain('posts: hourly cap of 1 reached, instruction_done post dropped');
+  });
+
   test('daily recap at the set UTC hour from the last 24 h', async () => {
     const { timers, sent, posts } = setup({ recapHourUtc: 12, spend: 0.42, maxPerHour: 100 });
     await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 1, level: 3 });
