@@ -10,6 +10,7 @@ import { RECENT_CARD_LOOKUP, STATUS_ID } from '../discord/status-card';
 import { LOGGED_OUT_REASON, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
+import { continuationText } from '../shared/continuation';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
@@ -4530,7 +4531,7 @@ describe('/goal and the autopilot controls', () => {
     const t = await goalFixture();
     // Paused in the database only, so the waiting rows do not start.
     t.db.setPaused(t.gCfg.name, true);
-    const cont = () => t.db.enqueueInstruction(t.gCfg.name, 'alice', 'Continue request #1 (step 1 of 6, $0.10 of $1.50 used): do 5 quests\nLast step: Quest 1 done.', 'continue', { userId: 'u1' });
+    const cont = () => t.db.enqueueInstruction(t.gCfg.name, 'alice', 'Continue request #1 (step 1 of 6): do 5 quests\nLast step: Quest 1 done.', 'continue', { userId: 'u1' });
     const a = cont();
     await t.guild.onCommand(t.cmd('stop', member));
     expect(t.db.getInstruction(a)!.status).toBe('stopped');
@@ -4542,6 +4543,19 @@ describe('/goal and the autopilot controls', () => {
     await t.guild.onCommand(cancel);
     expect(t.replies.at(-1)!.content).toBe(`Cancelled queued request #${c}.`);
     expect(t.db.getInstruction(c)!.status).toBe('stopped');
+    await t.guild.stop();
+    t.db.close();
+  });
+
+  test('the queue preview of a waiting continuation shows its step and request but no spend', async () => {
+    const t = await goalFixture();
+    t.db.setPaused(t.gCfg.name, true);
+    const text = continuationText({ rootId: 41, step: 2, maxSteps: 6, request: 'do 5 quests', lastSummary: 'Quest 2 done for 300 coins.' });
+    t.db.enqueueInstruction(t.gCfg.name, 'alice', text, 'continue', { userId: 'u1' });
+    await t.guild.onCommand(t.cmd('queue', member));
+    const listed = t.replies.at(-1)!.content!;
+    expect(listed).toContain('Continue request #41 (step 2 of 6): do 5 quests');
+    expect(listed).not.toContain('$');
     await t.guild.stop();
     t.db.close();
   });

@@ -1,7 +1,9 @@
 // Continue mode: a player instruction that the AI finishes with status "more" gets a 'continue' wake
-// for its next step, up to a step limit and a dollar limit for the whole request. The chain lives in
-// the text of the continuation row (no schema change), so it survives a restart. Pure functions; the
-// executor (src/bot/executor.ts) queues the rows.
+// for its next step, up to a step limit and a dollar limit for the whole request. The chain (root id,
+// step, request, last summary) lives in the text of the continuation row (no schema change), so it
+// survives a restart. The text holds no spend, because players see it in the queue and the Working on
+// header: the executor sums the spend of a request from the database (db.requestSpend). Pure
+// functions; the executor (src/bot/executor.ts) queues the rows.
 import type { WakeKind } from './runtime';
 import { capCodePoints } from './sanitize';
 
@@ -23,10 +25,6 @@ export interface ContinuationChain {
   step: number;
   /** The step limit when the row was queued. */
   maxSteps: number;
-  /** USD that the player instruction and the steps before this one used. */
-  usd: number;
-  /** The dollar limit of the whole request when the row was queued. */
-  maxUsd: number;
   /** The text of the player instruction, on one line. */
   request: string;
   /** The finish summary of the step before, on one line. */
@@ -41,7 +39,6 @@ export interface ContinueLimits {
 }
 
 const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
-const money = (usd: number): string => `$${usd.toFixed(2)}`;
 
 /** Reads the status argument of finish. Anything that is not "more" or "blocked" is "done". */
 export function parseFinishStatus(raw: unknown): FinishStatus {
@@ -49,12 +46,17 @@ export function parseFinishStatus(raw: unknown): FinishStatus {
   return s === 'more' || s === 'blocked' ? s : 'done';
 }
 
-/** The text of a continuation row: a header line with the request, then the summary of the last step. */
-export function continuationText(c: ContinuationChain): string {
-  return `Continue request #${c.rootId} (step ${c.step} of ${c.maxSteps}, ${money(c.usd)} of ${money(c.maxUsd)} used): ${oneLine(c.request, REQUEST_MAX)}\nLast step: ${oneLine(c.lastSummary, SUMMARY_MAX)}`;
+/** The start of the text of every continuation row of one request. The space ends the id: #12 is not #1. */
+export function continuationPrefix(rootId: number): string {
+  return `Continue request #${rootId} `;
 }
 
-const HEADER_RE = /^Continue request #(\d+) \(step (\d+) of (\d+), \$(\d+(?:\.\d+)?) of \$(\d+(?:\.\d+)?) used\): ([^\n]*)\nLast step: ([^\n]*)$/;
+/** The text of a continuation row: a header line with the request, then the summary of the last step. */
+export function continuationText(c: ContinuationChain): string {
+  return `${continuationPrefix(c.rootId)}(step ${c.step} of ${c.maxSteps}): ${oneLine(c.request, REQUEST_MAX)}\nLast step: ${oneLine(c.lastSummary, SUMMARY_MAX)}`;
+}
+
+const HEADER_RE = /^Continue request #(\d+) \(step (\d+) of (\d+)\): ([^\n]*)\nLast step: ([^\n]*)$/;
 
 /** The chain of a continuation row, or null when the text is not one. */
 export function parseContinuation(text: string): ContinuationChain | null {
@@ -64,10 +66,8 @@ export function parseContinuation(text: string): ContinuationChain | null {
     rootId: Number(m[1]),
     step: Number(m[2]),
     maxSteps: Number(m[3]),
-    usd: Number(m[4]),
-    maxUsd: Number(m[5]),
-    request: m[6]!,
-    lastSummary: m[7]!,
+    request: m[4]!,
+    lastSummary: m[5]!,
   };
 }
 
@@ -80,8 +80,8 @@ export interface ContinueInput {
   /** The finish status, when the run ended with finish. */
   status: FinishStatus | undefined;
   summary: string;
-  /** USD of the run that ended. */
-  usd: number;
+  /** USD that the whole request used so far: the player instruction and every step, this run included. */
+  usedUsd: number;
   limits: ContinueLimits;
   paused: boolean;
   overCap: boolean;
@@ -95,19 +95,19 @@ export type ContinueDecision = { next: ContinuationChain } | { next: null; why: 
 
 export function continuationDecision(i: ContinueInput): ContinueDecision {
   const prev: Omit<ContinuationChain, 'lastSummary'> | null = i.wake === 'instruction'
-    ? { rootId: i.rowId, step: 0, maxSteps: i.limits.maxSteps, usd: 0, maxUsd: i.limits.maxUsd, request: i.rowText }
+    ? { rootId: i.rowId, step: 0, maxSteps: i.limits.maxSteps, request: i.rowText }
     : i.wake === 'continue' ? parseContinuation(i.rowText) : null;
   if (!prev || i.stopReason !== 'finished' || i.status !== 'more') return { next: null, why: null };
   if (i.limits.maxSteps <= 0) return { next: null, why: 'continuing is off' };
   const step = prev.step + 1;
-  const usd = prev.usd + (Number.isFinite(i.usd) && i.usd > 0 ? i.usd : 0);
   if (step > i.limits.maxSteps) return { next: null, why: `the limit of ${i.limits.maxSteps} continuation steps is reached` };
-  if (usd >= i.limits.maxUsd) return { next: null, why: `the request used its ${money(i.limits.maxUsd)} limit` };
+  // The reason names no amount: the receipt line is public, and the spend follows DISCORD_SHOW_SPEND.
+  if (!(i.usedUsd < i.limits.maxUsd)) return { next: null, why: 'the request used its spend limit' };
   if (i.paused) return { next: null, why: 'the bot is paused' };
   if (i.overCap) return { next: null, why: 'the monthly spend cap is reached' };
   return {
     next: {
-      rootId: prev.rootId, step, maxSteps: i.limits.maxSteps, usd, maxUsd: i.limits.maxUsd,
+      rootId: prev.rootId, step, maxSteps: i.limits.maxSteps,
       request: oneLine(prev.request, REQUEST_MAX), lastSummary: oneLine(i.summary, SUMMARY_MAX),
     },
   };

@@ -556,6 +556,19 @@ export function openDb(path: string, now: () => number = Date.now) {
         .get(guild, type, text, data === undefined ? null : JSON.stringify(data), now()) as { id: number };
       return r.id;
     },
+    /**
+     * USD that a player request used: the player instruction `rootId` plus each 'continue' row of the guild
+     * whose text starts with "Continue request #<rootId> " (src/shared/continuation.ts continuationPrefix).
+     * substr() compares the prefix as plain text, so no character in it acts as a wildcard.
+     */
+    requestSpend(guild: string, rootId: number): number {
+      const prefix = `Continue request #${rootId} `;
+      return (db.query(`
+        SELECT COALESCE((SELECT usd FROM instructions WHERE id = ? AND guild = ?), 0)
+             + COALESCE((SELECT SUM(usd) FROM instructions INDEXED BY instructions_guild_wake_created
+                         WHERE guild = ? AND wake = 'continue' AND substr(text, 1, ?) = ?), 0) AS s
+      `).get(rootId, guild, guild, prefix.length, prefix) as { s: number }).s;
+    },
     /** The count of events of one type and guild at or after `since`. For the quests goal metric. */
     countEventsSince(guild: string, type: DbEventType, since: number): number {
       return (db.query('SELECT COUNT(*) AS n FROM events WHERE guild = ? AND type = ? AND time >= ?').get(guild, type, since) as { n: number }).n;

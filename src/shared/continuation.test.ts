@@ -1,22 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  continuationDecision, continuationText, parseContinuation, parseFinishStatus, type ContinuationChain,
+  continuationDecision, continuationPrefix, continuationText, parseContinuation, parseFinishStatus, type ContinuationChain,
 } from './continuation';
 
 const chain = (o: Partial<ContinuationChain> = {}): ContinuationChain => ({
-  rootId: 287, step: 2, maxSteps: 6, usd: 0.42, maxUsd: 1.5, request: 'go and complete 5 quests', lastSummary: 'Finished Cook\'s Assistant.', ...o,
+  rootId: 287, step: 2, maxSteps: 6, request: 'go and complete 5 quests', lastSummary: 'Finished Cook\'s Assistant.', ...o,
 });
 
 const limits = { maxSteps: 6, maxUsd: 1.5 };
 const base = {
   wake: 'instruction' as const, rowId: 287, rowText: 'go and complete 5 quests', stopReason: 'finished',
-  status: 'more' as const, summary: 'Finished quest 1.', usd: 0.3, limits, paused: false, overCap: false,
+  status: 'more' as const, summary: 'Finished quest 1.', usedUsd: 0.3, limits, paused: false, overCap: false,
 };
 
 describe('continuation text', () => {
-  test('round-trips the chain through the row text', () => {
+  test('round-trips the chain through the row text, with no spend in it', () => {
     const text = continuationText(chain());
-    expect(text).toBe('Continue request #287 (step 2 of 6, $0.42 of $1.50 used): go and complete 5 quests\nLast step: Finished Cook\'s Assistant.');
+    expect(text).toBe('Continue request #287 (step 2 of 6): go and complete 5 quests\nLast step: Finished Cook\'s Assistant.');
+    expect(text).not.toContain('$');
+    expect(text.startsWith(continuationPrefix(287))).toBe(true);
+    expect(text.startsWith(continuationPrefix(28))).toBe(false);
     expect(parseContinuation(text)).toEqual(chain());
   });
 
@@ -30,7 +33,7 @@ describe('continuation text', () => {
 
   test('refuses text that is not a continuation', () => {
     expect(parseContinuation('go and complete 5 quests')).toBeNull();
-    expect(parseContinuation('Continue request #x (step 1 of 6, $0 of $1 used): a\nLast step: b')).toBeNull();
+    expect(parseContinuation('Continue request #x (step 1 of 6): a\nLast step: b')).toBeNull();
   });
 });
 
@@ -48,14 +51,13 @@ describe('parseFinishStatus', () => {
 describe('continuationDecision', () => {
   test('a player instruction that ends with "more" queues step 1 with its request and summary', () => {
     expect(continuationDecision(base)).toEqual({
-      next: { rootId: 287, step: 1, maxSteps: 6, usd: 0.3, maxUsd: 1.5, request: 'go and complete 5 quests', lastSummary: 'Finished quest 1.' },
+      next: { rootId: 287, step: 1, maxSteps: 6, request: 'go and complete 5 quests', lastSummary: 'Finished quest 1.' },
     });
   });
 
-  test('a continuation carries the root, the request and the spend forward', () => {
-    const d = continuationDecision({ ...base, wake: 'continue', rowId: 300, rowText: continuationText(chain()), summary: 'Quest 3 done.', usd: 0.2 });
-    expect(d.next).toMatchObject({ rootId: 287, step: 3, request: 'go and complete 5 quests', lastSummary: 'Quest 3 done.' });
-    expect(d.next!.usd).toBeCloseTo(0.62, 6);
+  test('a continuation carries the root and the request forward', () => {
+    const d = continuationDecision({ ...base, wake: 'continue', rowId: 300, rowText: continuationText(chain()), summary: 'Quest 3 done.' });
+    expect(d.next).toEqual({ rootId: 287, step: 3, maxSteps: 6, request: 'go and complete 5 quests', lastSummary: 'Quest 3 done.' });
   });
 
   test('"done", "blocked", a missing status and any end other than finish queue nothing and say nothing', () => {
@@ -75,8 +77,7 @@ describe('continuationDecision', () => {
     expect(continuationDecision({ ...base, limits: { maxSteps: 0, maxUsd: 1.5 } })).toEqual({ next: null, why: 'continuing is off' });
     expect(continuationDecision({ ...base, wake: 'continue', rowText: continuationText(chain({ step: 6 })) }))
       .toEqual({ next: null, why: 'the limit of 6 continuation steps is reached' });
-    expect(continuationDecision({ ...base, wake: 'continue', rowText: continuationText(chain({ usd: 1.3 })), usd: 0.2 }))
-      .toEqual({ next: null, why: 'the request used its $1.50 limit' });
+    expect(continuationDecision({ ...base, usedUsd: 1.5 })).toEqual({ next: null, why: 'the request used its spend limit' });
     expect(continuationDecision({ ...base, paused: true })).toEqual({ next: null, why: 'the bot is paused' });
     expect(continuationDecision({ ...base, overCap: true })).toEqual({ next: null, why: 'the monthly spend cap is reached' });
   });

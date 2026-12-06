@@ -14,7 +14,7 @@ import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
-import { continuationDecision, continuationText, parseContinuation, type ContinueDecision } from '../shared/continuation';
+import { continuationDecision, continuationText, parseContinuation, type ContinuationChain, type ContinueDecision } from '../shared/continuation';
 import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
 import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
@@ -643,7 +643,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
    * within the step and dollar limits. The row waits behind player instructions (src/orchestrator/db.ts
    * wake priority) and keeps the requester, so the requester can cancel it.
    */
-  function queueContinuation(row: InstructionRow, wake: WakeKind, result: InstructionResult): ContinueDecision {
+  function queueContinuation(row: InstructionRow, wake: WakeKind, result: InstructionResult, chainIn: ContinuationChain | null): ContinueDecision {
+    // The spend of the request comes from the database: the row text holds none (players see it).
+    const rootId = wake === 'instruction' ? row.id : chainIn?.rootId ?? null;
     const d = continuationDecision({
       wake,
       rowId: row.id,
@@ -651,7 +653,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       stopReason: result.stopReason,
       status: result.finishStatus,
       summary: result.summary,
-      usd: result.usd,
+      usedUsd: rootId === null ? 0 : db.requestSpend(guildCfg.name, rootId),
       limits: { maxSteps: cfg.continueMaxSteps, maxUsd: cfg.continueMaxUsd },
       paused: db.isPaused(guildCfg.name),
       overCap: budget.overCap(),
@@ -782,7 +784,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       // A continuation may spend only what is left of the dollar limit of its request.
       const chainIn = wake === 'continue' ? parseContinuation(row.text) : null;
-      const usdCap = chainIn ? Math.max(0, Math.min(cfg.maxInstructionUsd, cfg.continueMaxUsd - chainIn.usd)) : cfg.maxInstructionUsd;
+      const usdCap = chainIn
+        ? Math.max(0, Math.min(cfg.maxInstructionUsd, cfg.continueMaxUsd - db.requestSpend(guildCfg.name, chainIn.rootId)))
+        : cfg.maxInstructionUsd;
       const result: InstructionResult = await runInstruction(makeDeps(onProgress, models, usdCap), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
@@ -803,7 +807,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         return;
       }
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
-      const cont = queueContinuation(row, wake, result);
+      const cont = queueContinuation(row, wake, result, chainIn);
       if (ctx.stopping) return;
 
       const ended = endedOf(result.stopReason);

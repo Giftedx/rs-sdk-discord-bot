@@ -649,14 +649,16 @@ describe('continue mode', () => {
       expect(rows).toHaveLength(3);
       const [, c1, c2] = rows;
       expect(c1).toMatchObject({ wake: 'continue', user: 'alice', userId: '111111111111111111', status: 'done', summary: 'Finished quest 2.' });
-      expect(c1!.text).toStartWith(`Continue request #${root} (step 1 of 6, $`);
-      expect(c1!.text).toEndWith('used): complete 3 quests\nLast step: Finished quest 1.');
-      expect(c2!.text).toStartWith(`Continue request #${root} (step 2 of 6, $`);
+      expect(c1!.text).toBe(`Continue request #${root} (step 1 of 6): complete 3 quests\nLast step: Finished quest 1.`);
+      expect(c2!.text).toBe(`Continue request #${root} (step 2 of 6): complete 3 quests\nLast step: Finished quest 2.`);
       expect(c2!.status).toBe('done');
       // The continuation sees the request and the last step; nothing more is queued after "done".
       expect(prompts[1]).toContain('complete 3 quests');
       expect(prompts[1]).toContain('Finished quest 1.');
-      expect(channelMessages.some(m => m.startsWith('**Working on** (continuing for alice):'))).toBe(true);
+      // The Working on header of a continuation shows no spend.
+      const working = channelMessages.filter(m => m.startsWith('**Working on** (continuing for alice):'));
+      expect(working.length).toBeGreaterThan(0);
+      for (const m of working) expect(m).not.toContain('$');
       expect(channelMessages.filter(m => m.includes('-# More to do: I go on with step'))).toHaveLength(2);
     } finally {
       await executor.stopRunning();

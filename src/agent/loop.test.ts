@@ -230,7 +230,7 @@ describe('optional tools and wake kinds', () => {
 
   test('a continuation wake gets the request as a Discord instruction and the summary of the last step', async () => {
     const { d, calls } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input: { summary: 's' } }])]);
-    const text = 'Continue request #7 (step 2 of 6, $0.40 of $1.50 used): go and complete 5 quests\nLast step: Finished Sheep Shearer.';
+    const text = 'Continue request #7 (step 2 of 6): go and complete 5 quests\nLast step: Finished Sheep Shearer.';
     await runInstruction(d, text, 'alice', new AbortController().signal, 'continue');
     const first = JSON.stringify((calls[0] as { messages: { content: unknown }[] }).messages[0]!.content);
     expect(first).toContain('<untrusted_discord_instruction>');

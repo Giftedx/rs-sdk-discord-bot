@@ -818,6 +818,27 @@ describe('structured goals and autopilot rows', () => {
     d.close();
   });
 
+  test('requestSpend adds the spend of a player instruction and of its continuations only', () => {
+    const d = openDb(':memory:');
+    const run = (id: number, usd: number) => { d.startInstruction(id); d.finishInstruction(id, 'done', 's', usd); };
+    const root = d.enqueueInstruction('g1', 'alice', 'do 5 quests');
+    run(root, 0.25);
+    // Ids whose prefix is the root id, another guild, and LIKE wildcards in the text must not count.
+    const other = d.enqueueInstruction('g1', 'bob', 'chop');
+    run(other, 5);
+    run(d.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 1 of 6): do 5 quests\nLast step: a`, 'continue'), 0.5);
+    run(d.enqueueInstruction('g1', 'alice', `Continue request #${root}0 (step 1 of 6): x\nLast step: a`, 'continue'), 7);
+    run(d.enqueueInstruction('g1', 'alice', 'Continue request #% (step 1 of 6): x\nLast step: a', 'continue'), 9);
+    run(d.enqueueInstruction('g2', 'alice', `Continue request #${root} (step 1 of 6): x\nLast step: a`, 'continue'), 11);
+    run(d.enqueueInstruction('g1', 'timer', `Continue request #${root} (step 1 of 6): x\nLast step: a`, 'timer'), 13);
+    // A running continuation counts with what it has stored so far (0 until it ends).
+    d.startInstruction(d.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 2 of 6): do 5 quests\nLast step: b`, 'continue'));
+    expect(d.requestSpend('g1', root)).toBeCloseTo(0.75, 9);
+    expect(d.requestSpend('g2', root)).toBeCloseTo(11, 9);
+    expect(d.requestSpend('g1', 9_999)).toBe(0);
+    d.close();
+  });
+
   test('countEventsSince counts the events of one type and guild at or after a time', () => {
     let t = 1_000;
     const d = openDb(':memory:', () => t);
