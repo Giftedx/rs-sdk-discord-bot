@@ -23,7 +23,7 @@ import { questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext } from './guild-context';
 import {
-  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, statusCardData, tradeData,
+  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
@@ -123,6 +123,7 @@ export const SKILLS_BTN_ID = 'skills';
 export const INVENTORY_BTN_ID = 'inventory';
 export const EQUIPMENT_BTN_ID = 'equipment';
 export const BANK_BTN_ID = 'bank';
+export const QUESTS_BTN_ID = 'quests';
 export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
 export const HELP_BTN_ID = 'how_to_play';
@@ -166,6 +167,7 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   INVENTORY_BTN_ID,
   EQUIPMENT_BTN_ID,
   BANK_BTN_ID,
+  QUESTS_BTN_ID,
   GE_BTN_ID,
   NEARBY_BTN_ID,
 ]);
@@ -392,6 +394,10 @@ export function createGuildRouter(ctx: GuildContext) {
     let req: CardRequest | null = null;
     let facts = '';
     if (kind === 'frame') return null;
+    if (kind === 'quests') {
+      const rows = db.finishedQuests(guildCfg.name);
+      return { req: { kind: 'quests', data: questsData(rows) }, facts: questsText(rows) };
+    }
     if (kind === 'xp_chart') {
       const samples = db.snapshotsSince<WakeState>(guildCfg.name, now - 24 * 3_600_000)
         .filter(s => s.state && typeof s.state.skills === 'object' && s.state.skills !== null)
@@ -531,9 +537,14 @@ export function createGuildRouter(ctx: GuildContext) {
     let knowledge = '';
     try { knowledge = searchKnowledge(ctx.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
     const summary = ctx.gameStateSummary?.() ?? null;
-    const qaStatus = summary
+    let questLine = '';
+    try {
+      const rows = db.finishedQuests(guildCfg.name);
+      if (rows.length > 0) questLine = `\n${questsText(rows)}`;
+    } catch { /* ignore quest lookup failure */ }
+    const qaStatus = (summary
       ? `${statusText(false)}\n\`\`\`\n${clean(summary).replace(/```/g, '`\u200b``').slice(0, 1_800)}\n\`\`\``
-      : statusText(false);
+      : statusText(false)) + questLine;
     const parts = questionParts({
       status: qaStatus,
       extra,

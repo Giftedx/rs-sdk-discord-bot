@@ -83,6 +83,10 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 4px;font-size:13px}
 .legend span{display:inline-flex;align-items:center;gap:6px;color:#fff;white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border:1px solid #000}
+.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:4px}
+.qt{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;background:#2e2820;border:1px solid #1a1611;min-width:0}
+.qt .qn{flex:1;min-width:0;font-size:13px;color:#00ff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qt .qp{font-size:12px;color:#ffff00;white-space:nowrap;flex:none}
 svg text{fill:#ff981f;font-size:11px;font-family:inherit;font-weight:bold}
 `;
 
@@ -607,6 +611,35 @@ export const CARD_PAGE_SCRIPT = `
     }
     box.appendChild(svg);
     c.appendChild(box);
+  };
+
+  R.quests = function(c, d){
+    var count = d.completed.length;
+    var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' completed' : count + ' completed';
+    head(c, 'Quests', right);
+    var statList = [[d.totalQuests ? count + ' / ' + d.totalQuests : fmt(count), 'Completed']];
+    if (d.questPoints !== undefined) {
+      statList.push([d.totalQp ? fmt(d.questPoints) + ' / ' + fmt(d.totalQp) : fmt(d.questPoints), 'Quest Points']);
+    }
+    c.appendChild(stats(statList, statList.length));
+    if (d.totalQuests) {
+      c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
+    }
+    var p = well('Completed quests');
+    if (!count) {
+      p.appendChild(el('div','more','No completed quests recorded yet.'));
+    } else {
+      var g = el('div','qgrid');
+      d.completed.forEach(function(q){
+        var t = el('div','qt');
+        t.appendChild(el('span','qn',q.name));
+        if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + ' QP'));
+        g.appendChild(t);
+      });
+      p.appendChild(g);
+    }
+    c.appendChild(p);
+    c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
   };
 
   // Cuts one icon per skill out of the sprite sheets (data: URLs) and makes magenta transparent.

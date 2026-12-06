@@ -21,7 +21,7 @@ import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
-import { RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
+import { MAX_CARD_BUTTONS, RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
 
@@ -35,7 +35,7 @@ function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBui
 }
 
 function cardPayload(msg: CardMessage, keepAttachment = false) {
-  const capped = msg.buttons.slice(0, 10);
+  const capped = msg.buttons.slice(0, MAX_CARD_BUTTONS);
   const components: ActionRowBuilder<ButtonBuilder>[] = [];
   for (let i = 0; i < capped.length; i += 5) {
     components.push(

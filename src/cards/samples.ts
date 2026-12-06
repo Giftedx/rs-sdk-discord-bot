@@ -139,4 +139,16 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { name: 'Firemaking', values: Array.from({ length: 24 }, (_, i) => (i % 4 === 0 ? 300 : 0)) },
     ],
   },
+  quests: {
+    completed: [
+      { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },
+      { name: 'Ernest the Chicken', qp: 4, date: '2026-12-03' },
+      { name: 'Imp Catcher', qp: 1, date: '2026-12-03' },
+      { name: 'Romeo & Juliet', qp: 5, date: '2026-12-03' },
+      { name: 'The Cook\'s Quest', qp: 1, date: '2026-12-03' },
+    ],
+    questPoints: 14,
+    totalQuests: 68,
+    totalQp: 145,
+  },
 };

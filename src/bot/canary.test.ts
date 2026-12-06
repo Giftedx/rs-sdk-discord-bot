@@ -305,13 +305,14 @@ describe('E5 local-stack multi-feature canary', () => {
     const g1 = await startGuild(h1.sh, h1.gCfg);
     await g1.attach(h1.discord, () => {});
 
-    // Verify 2-row StatusCard rendered (Row 1: 5 buttons, Row 2: 5 buttons including How to Play and thread links).
+    // Verify 3-row StatusCard rendered (Row 1: 5 buttons, Row 2: 5 buttons, Row 3: How to Play).
     const cardMsg = h1.channelSent.find(m => m.content.includes('Adventurer Status'));
     expect(cardMsg).toBeDefined();
     const rows = (cardMsg!.components ?? []) as { components: { data: { label?: string; custom_id?: string } }[] }[];
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Skills', 'Inventory', 'Equipment', 'Bank']);
-    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Market (GE)', 'Nearby', 'Adventure Log ↗', 'Gallery ↗', 'How to Play']);
+    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Quests', 'Market (GE)', 'Nearby', 'Adventure Log ↗', 'Gallery ↗']);
+    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['How to Play']);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
     expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);

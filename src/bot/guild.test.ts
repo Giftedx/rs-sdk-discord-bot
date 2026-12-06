@@ -21,7 +21,7 @@ import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
-  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, SKILLS_BTN_ID,
+  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -32,7 +32,11 @@ const makeTmp = () => {
 };
 
 afterEach(() => {
-  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length > 0) {
+    try {
+      rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    } catch { /* best-effort cleanup */ }
+  }
 });
 
 const SAMPLE_STATE = {
@@ -1308,19 +1312,19 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
 
-    // Check 2-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: Market (GE),Nearby,Adventure Log,Gallery,How to Play).
+    // Check 3-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: Quests,Market (GE),Nearby,Adventure Log,Gallery; Row 3: How to Play).
     const statusCardSend = channelSent.find(m => m.content.includes('🧭 **Adventurer Status**'));
-    expect(statusCardSend?.components).toHaveLength(2);
+    expect(statusCardSend?.components).toHaveLength(3);
     const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
       .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
     expect(allBtnIds).toEqual([
       STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
-      GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
+      QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
       HELP_BTN_ID,
     ]);
 
-    // [Bank], [GE], [Nearby] render cards with flags: MessageFlags.Ephemeral.
-    for (const id of [BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID]) {
+    // [Quests], [Bank], [GE], [Nearby] render cards with flags: MessageFlags.Ephemeral.
+    for (const id of [QUESTS_BTN_ID, BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID]) {
       const btnOut: { flags?: number }[] = [];
       await guild.onButton({
         customId: id,
@@ -1330,7 +1334,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       } as unknown as ButtonInteraction);
       expect(btnOut[0]!.flags).toBe(MessageFlags.Ephemeral);
     }
-    expect(drawnKinds).toEqual(['bank', 'ge', 'nearby']);
+    expect(drawnKinds).toEqual(['quests', 'bank', 'ge', 'nearby']);
 
     // Queue & run an instruction to verify [Stop] button on Working on, scoped to requester/operator, cleared on Done.
     const rowId = db.enqueueInstruction(gCfg.name, 'alice', 'chop oaks', 'instruction', { userId: 'u-owner' });
@@ -4699,7 +4703,8 @@ describe('idle logout and the login before work', () => {
 
   test('the Status reply says the account is logged out while idle, and info buttons offer the next request without a login', async () => {
     const tab = restingLink();
-    const fx = makeFixture({ ...tab.opts, cards: true });
+    const drawn: string[] = [];
+    const fx = makeFixture({ ...tab.opts, cards: true, drawCard: async kind => { drawn.push(kind); return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); } });
     const guild = await startGuild(fx.sh, fx.gCfg);
     await guild.attach(fx.discord, () => {});
     const replies: { content: string }[] = [];
@@ -4715,6 +4720,14 @@ describe('idle logout and the login before work', () => {
       } as unknown as ButtonInteraction);
       expect(replies.at(-1)!.content).toBe(RESTING_CARD_NOTE);
     }
+    // Quests reads from the database, so [Quests] still draws its card while resting.
+    const questReplies: { files?: unknown[] }[] = [];
+    await guild.onButton({
+      customId: QUESTS_BTN_ID, member: { roles: [] }, user: { id: 'u-quests' },
+      reply: async (p: { files?: unknown[] }) => { questReplies.push(p); },
+    } as unknown as ButtonInteraction);
+    expect(drawn).toEqual(['quests']);
+    expect(questReplies[0]!.files).toHaveLength(1);
     expect(tab.calls).toEqual([]);
     await guild.stop();
     fx.db.close();

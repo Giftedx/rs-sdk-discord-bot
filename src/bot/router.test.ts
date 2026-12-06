@@ -729,4 +729,33 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     expect((await systemsOf({ dedicatedChannel: true, guildOverride: false }))[0]).not.toContain(TIE_BREAK_YES);
     expect((await systemsOf({ dedicatedChannel: false, guildOverride: true }))[0]).toContain(TIE_BREAK_YES);
   });
+
+  test('quest questions receive finished quests in facts and attach quests.png even while state is null', async () => {
+    const prompts: string[] = [];
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async (params: unknown) => {
+        const p = params as { system?: string; messages?: { content: string }[] };
+        if (p.system?.includes('You sort messages')) {
+          return { content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":"quests"}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+        }
+        prompts.push(p.messages?.[0]?.content ?? '');
+        return { content: [{ type: 'text', text: 'I finished Demon Slayer and Imp Catcher.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    fx.db.recordQuest(fx.ctx.guildCfg.name, 'Demon Slayer', null);
+    fx.db.recordQuest(fx.ctx.guildCfg.name, 'Imp Catcher', null);
+    const replies: { content?: string; files?: { name?: string }[] }[] = [];
+    const msg = {
+      id: 'm1', channel: {}, author: { id: 'u1', username: 'alice' }, member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (payload: { content?: string; files?: { name?: string }[] }) => { replies.push(payload); },
+    } as unknown as Message;
+    await fx.router.onMessage(msg, 'check what quests you have completed already', false, async () => [], 'bot');
+    expect(fx.drawnCards).toEqual(['quests']);
+    expect(prompts[0]).toContain('Finished quests recorded (2 of');
+    expect(prompts[0]).toContain('Demon Slayer (3 QP), Imp Catcher (1 QP)');
+    expect(replies[0]?.files?.map(f => f.name)).toEqual(['quests.png']);
+    fx.db.close();
+  });
 });

@@ -1,8 +1,8 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -84,6 +84,19 @@ export interface GeCard {
   /** When the bot last saw the exchange, preformatted. */
   seen: string;
   offers: GeOffer[];
+}
+
+export interface QuestEntry {
+  name: string;
+  qp?: number;
+  date?: string;
+}
+
+export interface QuestsCard {
+  completed: QuestEntry[];
+  questPoints?: number;
+  totalQuests?: number;
+  totalQp?: number;
 }
 
 export interface CardItem {
@@ -199,6 +212,7 @@ export interface CardDataMap {
   prayer: PrayerCard;
   nearby: NearbyCard;
   trade: TradeCard;
+  quests: QuestsCard;
 }
 
 /** The width of each card and its largest height. The picture is as high as its content. */
@@ -219,6 +233,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   prayer: { width: 560, height: 480 },
   nearby: { width: 560, height: 900 },
   trade: { width: 560, height: 480 },
+  quests: { width: 560, height: 900 },
 };
 
 /** The smallest height of a card picture. */
@@ -266,6 +281,8 @@ const LIMITS = {
   shopItems: 40,
   nearby: 8,
   tradeItems: 28,
+  quests: 100,
+  questName: 60,
 };
 
 export const MAX_LEVEL = 99;
@@ -566,6 +583,25 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         return of;
       });
       out = { seen: str(o, 'seen', LIMITS.time, w), offers } satisfies GeCard;
+      break;
+    }
+    case 'quests': {
+      const completed = rows(o, 'completed', LIMITS.quests, w, (k, kw) => {
+        const entry: QuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
+        const qp = optNum(k, 'qp', kw, 0, 50);
+        if (qp !== undefined) entry.qp = qp;
+        const date = optStr(k, 'date', LIMITS.time, kw);
+        if (date) entry.date = date;
+        return entry;
+      }) ?? [];
+      const q: QuestsCard = { completed };
+      const questPoints = optNum(o, 'questPoints', w, 0, 500);
+      if (questPoints !== undefined) q.questPoints = questPoints;
+      const totalQuests = optNum(o, 'totalQuests', w, 1, 500);
+      if (totalQuests !== undefined) q.totalQuests = totalQuests;
+      const totalQp = optNum(o, 'totalQp', w, 1, 1000);
+      if (totalQp !== undefined) q.totalQp = totalQp;
+      out = q;
       break;
     }
     default:

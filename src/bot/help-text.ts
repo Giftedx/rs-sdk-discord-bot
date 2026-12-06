@@ -81,7 +81,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       name: '🔘 What the buttons do',
       value: [
         '**Status**: private details, and buttons to cancel your requests',
-        '**Skills · Inventory · Equipment · Bank**: pictures of our levels and items',
+        '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and completed quests',
         '**Market (GE)**: the last market offers I saw · **Nearby**: monsters, players and loot near me',
         '**Adventure Log · Gallery**: a feed of events, and pictures of big moments',
         '**Stop** (on my work message): stop what I am doing now',

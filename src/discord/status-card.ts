@@ -14,7 +14,7 @@ export const STATUS_ID = 'status';
 export const CARD_LEGEND = '📖 ❤️ HP = health · 🎒 = bag slots used (28 max) · ⭐ xp/h = experience per hour in the skill I train · /help explains the rest';
 /** How many of the newest channel messages the card reads, in one page, when no pinned card is found. */
 export const RECENT_CARD_LOOKUP = 50;
-export const MAX_CARD_BUTTONS = 10;
+export const MAX_CARD_BUTTONS = 15;
 export const CARD_INTERVAL_MS = 15_000;
 export const XP_RATE_WINDOW_MS = 15 * 60_000;
 const MIN_RATE_SPAN_MS = 60_000;
@@ -61,7 +61,7 @@ export interface CardView {
   lastEventAt?: number;
   /** Epoch ms of this card update (rendered with Discord <t:unix:R>). */
   updatedAt?: number;
-  /** Optional extra buttons (thread links / inspection buttons), up to 10 total (2 ActionRows) including Status. */
+  /** Optional extra buttons (thread links / inspection buttons), up to 15 total (3 ActionRows) including Status. */
   buttons?: CardButton[];
   /** Whether the bot reads all channel messages (true/undefined) or requires an @mention (false). */
   readAll?: boolean;

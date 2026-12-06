@@ -28,7 +28,7 @@ const buildBotGuide = (readAll: boolean): string =>
       'How this Discord bot works:',
       `- Channel mode: ${readAll ? 'reads every message in this channel (no @mention needed), or use /queue.' : 'answers @mentions, replies to the bot, or /queue.'}`,
       '- Slash commands: /help (beginner guide), /status (private stat sheet & queue controls), /queue (view queue or add a request), /cancel (cancel your waiting request, or latest if id omitted), /stop (stop current action), /pause (operators only).',
-      '- Status Card buttons: Status, Skills, Inventory, Equipment, Bank, Market (GE) (Grand Exchange marketplace), Nearby (monsters/players/loot around me), Adventure Log (event feed thread), Gallery (milestone & death screenshots), How to Play.',
+      '- Status Card buttons: Status, Skills, Inventory, Equipment, Bank, Quests, Market (GE) (Grand Exchange marketplace), Nearby (monsters/players/loot around me), Adventure Log (event feed thread), Gallery (milestone & death screenshots), How to Play.',
       '- Queue reactions: react 👍 on a queued request message to vote it higher in the queue (you cannot vote on your own request); react ❌ on your own waiting request to cancel it.',
       '- Game basics (2004 RuneScape / rs-sdk): shared character with 28 inventory slots, skills (levels 1-99), banks for safe item storage, NPC shops for buying and selling, built-in combat eat/flee protections, and Lumbridge respawn on death. The Grand Exchange may not be reachable on this server.',
       `- Limits: ${BOT_LIMITS}`,

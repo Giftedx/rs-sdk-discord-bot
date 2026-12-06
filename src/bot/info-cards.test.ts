@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { CardDataError, validateCardData } from '../cards/schema';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -46,13 +46,43 @@ describe('pickInfoCard', () => {
     expect(pickInfoCard('what is your woodcutting level?')).toBe('skills');
     expect(pickInfoCard('how much gp do you have?')).toBe('inventory');
     expect(pickInfoCard('what axe are you using')).toBe('equipment');
+    expect(pickInfoCard('check what quests you have completed already')).toBe('quests');
+    expect(pickInfoCard('how many quest points do we have?')).toBe('quests');
+    expect(pickInfoCard('what is our qp?')).toBe('quests');
   });
 
   test('picks nothing for other questions, and does not match inside words', () => {
     expect(pickInfoCard('how does smithing work in general?')).toBe('skills');
-    expect(pickInfoCard('how do quests work?')).toBeNull();
+    expect(pickInfoCard('how do minigames work?')).toBeNull();
     expect(pickInfoCard('are you in a general area')).toBeNull();
     expect(pickInfoCard('are the bankers nice')).toBeNull();
+  });
+
+  test('questsData and questsText resolve quest points, sort A-Z, and validate as a quests card', () => {
+    const catalog = [
+      { name: "The Cook's Quest", alias: "Cook's Assistant", qp: 1 },
+      { name: 'Demon Slayer', qp: 3 },
+      { name: 'Imp Catcher', qp: 1 },
+    ];
+    expect(questsText([], catalog)).toBe('Finished quests recorded: none yet.');
+    expect(questsData([], catalog)).toEqual({ completed: [], questPoints: 0, totalQuests: 3, totalQp: 5 });
+
+    const rows = [
+      { name: 'Demon Slayer', at: Date.UTC(2026, 11, 6, 12, 45) },
+      { name: "cook's assistant", at: Date.UTC(2026, 11, 3, 10, 0) },
+    ];
+    const card = questsData(rows, catalog);
+    expect(card).toEqual({
+      completed: [
+        { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },
+        { name: "The Cook's Quest", qp: 1, date: '2026-12-03' },
+      ],
+      questPoints: 4,
+      totalQuests: 3,
+      totalQp: 5,
+    });
+    expect(() => validateCardData('quests', card)).not.toThrow();
+    expect(questsText(rows, catalog)).toBe("Finished quests recorded (2 of 3, 4/5 QP): Demon Slayer (3 QP), The Cook's Quest (1 QP).");
   });
 });
 

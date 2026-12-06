@@ -637,7 +637,7 @@ describe('secrets and cuts on the card', () => {
     ).toEqual({ name: 'Attack', level: 50, xpPerHour: 1200 });
   });
 
-  test('supports queuePreview, live <t:unix:R> timestamps, and up to 10 buttons', () => {
+  test('supports queuePreview, live <t:unix:R> timestamps, and up to 15 buttons', () => {
     const m = renderCard(
       {
         ...view,
@@ -652,10 +652,15 @@ describe('secrets and cuts on the card', () => {
           { id: 'eq', label: 'Equipment' },
           { id: 'sk', label: 'Skills' },
           { id: 'b5', label: 'Bank' },
-          { id: 'b6', label: 'GE' },
-          { id: 'b7', label: 'Nearby' },
-          { id: 'b8', label: 'Eight' },
+          { id: 'b6', label: 'Quests' },
+          { id: 'b7', label: 'GE' },
+          { id: 'b8', label: 'Nearby' },
           { id: 'b9', label: 'Nine' },
+          { id: 'b10', label: 'Ten' },
+          { id: 'b11', label: 'Eleven' },
+          { id: 'b12', label: 'Twelve' },
+          { id: 'b13', label: 'Thirteen' },
+          { id: 'b14', label: 'Fourteen' },
           { id: 'extra', label: 'Overflow' },
         ],
       },
@@ -666,10 +671,10 @@ describe('secrets and cuts on the card', () => {
     expect(m.content).toContain('Last (<t:1700000120:R>): Killed Goblin');
     expect(m.content).toContain('↳ Next: mine iron · cook trout · bank logs');
     expect(m.content).not.toContain('ignored 4th');
-    expect(m.buttons).toHaveLength(10);
+    expect(m.buttons).toHaveLength(15);
     expect(m.buttons[0]!.id).toBe(STATUS_ID);
     expect(m.buttons[1]!.url).toBe('https://discord.com/channels/1/2');
-    expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk', 'b5', 'b6', 'b7', 'b8', 'b9']);
+    expect(m.buttons.map((b) => b.id)).toEqual([STATUS_ID, 'log', 'inv', 'eq', 'sk', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10', 'b11', 'b12', 'b13', 'b14']);
   });
 
   test('D-08: memoizes across advancing updatedAt clock and updates updatedAt on semantic change', async () => {

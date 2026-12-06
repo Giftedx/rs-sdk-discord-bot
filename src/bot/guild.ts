@@ -40,7 +40,7 @@ import type { BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -424,12 +424,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
     const gp = ctx.goalProgress();
     // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
-    // Row 2: [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗] [How to Play]
+    // Row 2: [Quests] [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗]
+    // Row 3: [How to Play]
     const buttons: CardButton[] = [
       { id: SKILLS_BTN_ID, label: 'Skills' },
       { id: INVENTORY_BTN_ID, label: 'Inventory' },
       { id: EQUIPMENT_BTN_ID, label: 'Equipment' },
       { id: BANK_BTN_ID, label: 'Bank' },
+      { id: QUESTS_BTN_ID, label: 'Quests' },
       { id: GE_BTN_ID, label: 'Market (GE)' },
       { id: NEARBY_BTN_ID, label: 'Nearby' },
     ];

@@ -99,7 +99,21 @@ describe('validateCardData', () => {
   test('rejects an unknown kind', () => {
     expect(() => validateCardData('nope' as never, {})).toThrow(/unknown card kind/);
     expect(isCardKind('status')).toBe(true);
+    expect(isCardKind('quests')).toBe(true);
     expect(isCardKind('nope')).toBe(false);
+  });
+
+  test('quests card allows empty completed list and rejects invalid qp', () => {
+    expect(validateCardData('quests', { completed: [] })).toEqual({ completed: [] });
+    const q = validateCardData('quests', {
+      completed: [{ name: 'Imp Catcher', qp: 1, date: '2026-12-03' }],
+      questPoints: 1,
+      totalQuests: 68,
+      totalQp: 145,
+    });
+    expect(q.completed).toEqual([{ name: 'Imp Catcher', qp: 1, date: '2026-12-03' }]);
+    expect(() => validateCardData('quests', { completed: [{ name: 'Imp Catcher', qp: -1 }] })).toThrow(/qp/);
+    expect(() => validateCardData('quests', { completed: [{ name: '' }] })).toThrow(/empty/);
   });
 });
 

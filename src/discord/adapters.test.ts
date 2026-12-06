@@ -146,7 +146,7 @@ describe('cardChannel', () => {
     }
   });
 
-  test('send omits ActionRow when buttons are empty and supports up to 2 ActionRows (10 buttons)', async () => {
+  test('send omits ActionRow when buttons are empty and supports up to 3 ActionRows (15 buttons)', async () => {
     const sent: Record<string, unknown>[] = [];
     const channel = {
       send: async (payload: Record<string, unknown>) => {
@@ -172,13 +172,19 @@ describe('cardChannel', () => {
       { id: 'b8', label: 'Eight' },
       { id: 'b9', label: 'Nine' },
       { id: 'b10', label: 'Ten' },
-      { id: 'b11', label: 'Eleven (ignored)' },
+      { id: 'b11', label: 'Eleven' },
+      { id: 'b12', label: 'Twelve' },
+      { id: 'b13', label: 'Thirteen' },
+      { id: 'b14', label: 'Fourteen' },
+      { id: 'b15', label: 'Fifteen' },
+      { id: 'b16', label: 'Sixteen (ignored)' },
     ];
     expect(await cc.send({ content: 'many buttons', frame: new Uint8Array([1, 2]), buttons })).toBe('id-2');
     const rows = sent[1]!.components as { components: { data: Record<string, unknown> }[] }[];
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expect(rows[0]!.components).toHaveLength(5);
     expect(rows[1]!.components).toHaveLength(5);
+    expect(rows[2]!.components).toHaveLength(5);
     expect(rows[0]!.components[0]!.data.style).toBe(ButtonStyle.Secondary);
     expect(rows[0]!.components[1]!.data.style).toBe(ButtonStyle.Danger);
     expect(rows[0]!.components[2]!.data.style).toBe(ButtonStyle.Link);
