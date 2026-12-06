@@ -792,6 +792,49 @@ describe('structured goals and autopilot rows', () => {
     expect(d.lastFinishedInstruction('g2')).toBeNull();
     d.close();
   });
+
+  test('a continuation row waits behind player instructions and runs before an autopilot run', () => {
+    const d = openDb(':memory:');
+    const auto = d.enqueueInstruction('g1', 'autopilot', 'run', 'autopilot');
+    const cont = d.enqueueInstruction('g1', 'alice', 'Continue request #1', 'continue');
+    const inst = d.enqueueInstruction('g1', 'bob', 'chop', 'instruction');
+    const timer = d.enqueueInstruction('g1', 'timer', 'check', 'timer');
+    expect(d.waitingOrder('g1')).toEqual([timer, inst, cont, auto]);
+    expect(d.listQueue('g1').map(r => r.id)).toEqual([timer, inst, cont, auto]);
+    // A new order of the player rows keeps the continuation behind them.
+    d.setWaitingOrder('g1', [cont, inst]);
+    expect(d.waitingOrder('g1')).toEqual([timer, inst, cont, auto]);
+    d.close();
+  });
+
+  test('lastFinishedInstruction also gives a continuation of a player request', () => {
+    let t = 1_000;
+    const d = openDb(':memory:', () => t);
+    const a = d.enqueueInstruction('g1', 'alice', 'do 5 quests');
+    d.startInstruction(a); t = 2_000; d.finishInstruction(a, 'done', 'Quest 1 done.', 0);
+    const c = d.enqueueInstruction('g1', 'alice', 'Continue request', 'continue');
+    d.startInstruction(c); t = 3_000; d.finishInstruction(c, 'done', 'Quest 2 done.', 0);
+    expect(d.lastFinishedInstruction('g1')).toMatchObject({ id: c, summary: 'Quest 2 done.' });
+    d.close();
+  });
+
+  test('countEventsSince counts the events of one type and guild at or after a time', () => {
+    let t = 1_000;
+    const d = openDb(':memory:', () => t);
+    d.addEvent('g1', 'quest', 'Quest complete!');
+    t = 2_000;
+    d.addEvent('g1', 'quest', 'Quest complete!');
+    d.addEvent('g1', 'death', 'Died.');
+    d.addEvent('g2', 'quest', 'Quest complete!');
+    t = 3_000;
+    d.addEvent('g1', 'quest', 'Quest complete!');
+    expect(d.countEventsSince('g1', 'quest', 0)).toBe(3);
+    expect(d.countEventsSince('g1', 'quest', 2_000)).toBe(2);
+    expect(d.countEventsSince('g1', 'quest', 3_001)).toBe(0);
+    expect(d.countEventsSince('g2', 'quest', 0)).toBe(1);
+    expect(d.countEventsSince('g1', 'death', 0)).toBe(1);
+    d.close();
+  });
 });
 
 describe('the item ledger and the finished quests', () => {

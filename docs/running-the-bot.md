@@ -120,6 +120,8 @@ The bot and gamelink read these environment variables (`src/bot/config.ts`, `src
 | `AI_MAX_TURNS` | | `25` | Model call limit per instruction (1 to 200). |
 | `AI_MAX_INSTRUCTION_USD` | | `2` | Per-instruction USD spend cap (0.01 to 100). |
 | `AI_MAX_INSTRUCTION_MIN` | | `120` | Wall-clock limit per instruction in minutes (1 to 1440). |
+| `AI_CONTINUE_MAX_STEPS` | | `6` | Continue mode: the most continuation steps of one instruction that the AI finished with status "more" (0 to 50; `0` turns continue mode off). |
+| `AI_CONTINUE_MAX_USD` | | `1.5` | Continue mode: USD limit of one instruction and all its continuations together (0 to 100). A continuation also gets the rest of this limit as its spend limit. |
 | `AI_MAX_JOB_MIN` | | `15` | Longest job timeout in minutes (1 to 60). |
 | `NOTES_REVIEW_HOUR_UTC` | | unset | UTC hour (0 to 23) for the daily notes review wake on `ESCALATION_MODEL` using the 7-tool `REVIEW_TOOLS` allowlist. |
 | `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |

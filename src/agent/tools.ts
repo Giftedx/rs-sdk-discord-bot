@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { preflightJobCode } from '../box/preflight';
 import { DEFAULT_MAX_JOB_MIN, MAX_JOB_MIN } from '../shared/config';
+import { FINISH_STATUSES, parseFinishStatus, type FinishStatus } from '../shared/continuation';
 import { GOAL_METRICS, goalTarget, parseGoalInput } from '../shared/goal';
 import { formatPlace } from '../shared/regions';
 import { wrapXmlData } from '../shared/sanitize';
@@ -167,7 +168,14 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     { name: 'diary_append', description: 'Add one short dated line to your diary: what you did in this instruction and how it went. Write one entry per instruction, before finish.', input_schema: obj({ text: { type: 'string', description: 'max 300 characters' } }, ['text']) },
     { name: 'game_state', description: 'Read the current game state: position, HP, skills, inventory, nearby things, recent messages.', input_schema: obj({}, []) },
     { name: 'look', description: 'See the newest picture of the game view.', input_schema: obj({}, []) },
-    { name: 'finish', description: 'End the instruction. Give a short summary for the Discord channel: what you did and the result.', input_schema: obj({ summary: { type: 'string' } }, ['summary']) },
+    {
+      name: 'finish',
+      description: 'End the instruction. Give a short summary for the Discord channel: what you did and the result. Set status "more" when work of the request is left and the next step needs no player input: the bot then wakes you again for the next step. Set status "blocked" when a player must decide or give something: the summary says what.',
+      input_schema: obj({
+        summary: { type: 'string' },
+        status: { type: 'string', enum: [...FINISH_STATUSES], description: 'done (default): the request is complete or cannot go on. more: work is left and you can go on alone. blocked: a player must decide first.' },
+      }, ['summary']),
+    },
   ];
 }
 
@@ -194,12 +202,12 @@ const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'pos
   },
   set_goal: {
     name: 'set_goal',
-    description: 'Set the goal on the status card. Text alone sets a plain goal. For a goal that takes more than one run (a level, an XP total, an item count, coins), also give metric, key and target: the bot then measures the progress and shows it. Add autopilot to repeat a saved script that already ran well until the target, with no model call per run. Empty text clears the goal and stops the autopilot.',
+    description: 'Set the goal on the status card. Text alone sets a plain goal. For a goal that takes more than one run (a level, an XP total, an item count, coins, a number of quests), also give metric, key and target: the bot then measures the progress and shows it. Add autopilot to repeat a saved script that already ran well until the target, with no model call per run. Empty text clears the goal and stops the autopilot.',
     input_schema: obj({
       text: { type: 'string', description: 'Short goal text, for example "500 cooked sharks". Empty text clears the goal.' },
-      metric: { type: 'string', enum: [...GOAL_METRICS], description: 'skill_level, skill_xp, item_count (inventory plus the last seen bank) or coins (inventory plus bank).' },
-      key: { type: 'string', description: 'The skill name (for example "Fishing") or the exact item name (for example "Shark"). Not needed for coins.' },
-      target: { type: 'integer', description: 'The level, XP, count or coins to reach.' },
+      metric: { type: 'string', enum: [...GOAL_METRICS], description: 'skill_level, skill_xp, item_count (inventory plus the last seen bank), coins (inventory plus bank) or quests (quests finished after set_goal, from the "Quest complete!" message).' },
+      key: { type: 'string', description: 'The skill name (for example "Fishing") or the exact item name (for example "Shark"). Not needed for coins or quests.' },
+      target: { type: 'integer', description: 'The level, XP, count, coins or number of quests to reach.' },
       autopilot: {
         type: 'object',
         description: 'Repeat a saved script as one job per run until the target, a 12 hour limit, 2 failed runs in a row, or a stop. A failure wakes you with the job output.',
@@ -518,6 +526,8 @@ export interface ToolRunOutcome {
   isError: boolean;
   jobFailureDetail: string | null;
   finished: string | null;
+  /** The status argument of finish, when finish ran. */
+  finishStatus?: FinishStatus;
 }
 
 /** Executes one validated tool_use block and returns its formatted result and state deltas. */
@@ -539,6 +549,7 @@ export async function executeToolCall(
   let isError = false;
   let jobFailureDetail: string | null = null;
   let finished: string | null = null;
+  let finishStatus: FinishStatus | undefined;
 
   switch (name) {
     case 'run_code': {
@@ -822,7 +833,9 @@ export async function executeToolCall(
         ? 'Goal set.'
         : `Goal set: ${goalTarget(spec)}. The bot measures the progress.${spec.autopilot
           ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now and do not set a timer to continue.${warn}`
-          : ''}`;
+          : spec.metric === 'quests'
+            ? ' The count starts now. No script repeats a quest: work on one quest at a time, and finish with status "more" while quests are left, so the bot wakes you for the next step.'
+            : ''}`;
       break;
     }
     case 'escalate':
@@ -835,6 +848,7 @@ export async function executeToolCall(
       break;
     case 'finish':
       finished = str(input.summary) || 'Done.';
+      finishStatus = parseFinishStatus(input.status);
       content = 'Finished.';
       break;
     case 'item_ledger':
@@ -846,5 +860,5 @@ export async function executeToolCall(
       isError = true;
   }
 
-  return { content, isError, jobFailureDetail, finished };
+  return { content, isError, jobFailureDetail, finished, ...(finishStatus ? { finishStatus } : {}) };
 }

@@ -14,10 +14,14 @@ export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
   timer: 'Scheduled check',
   review: 'Daily notes tidy',
   autopilot: 'Autopilot',
+  continue: 'Continuing',
 };
 
 export function wakeLabel(wake: WakeKind, user?: string): string {
-  return wake === 'instruction' ? (user ? `from ${user}` : 'Request') : WAKE_LABELS[wake];
+  if (wake === 'instruction') return user ? `from ${user}` : 'Request';
+  // A continuation row keeps the name of the player who asked for the request.
+  if (wake === 'continue') return user ? `continuing for ${user}` : WAKE_LABELS.continue;
+  return WAKE_LABELS[wake];
 }
 
 export interface ViewInput {

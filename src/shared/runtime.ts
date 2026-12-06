@@ -60,8 +60,11 @@ export async function withDeadline<T>(
   }
 }
 
-/** Canonical agent wake kinds shared across agent loop and orchestrator wakes. */
-export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review', 'autopilot'] as const;
+/**
+ * Canonical agent wake kinds shared across agent loop and orchestrator wakes. A 'continue' wake is the
+ * next step of a player instruction that the AI finished with status "more" (src/shared/continuation.ts).
+ */
+export const WAKE_KINDS = ['instruction', 'timer', 'trigger', 'trigger_urgent', 'review', 'autopilot', 'continue'] as const;
 export type WakeKind = (typeof WAKE_KINDS)[number];
 
 /** Canonical game event kinds emitted by state diffing and instruction completion. */

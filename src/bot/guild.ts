@@ -27,7 +27,7 @@ import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
 import { formatPlace, nearestBank } from '../shared/regions';
-import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalSpec } from '../shared/goal';
+import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalCounters, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
 import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
@@ -244,6 +244,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const savedGoal = db.getGoal(g.name);
   const savedGoalSpec = readGoalSpec(db.getGoalSpec(g.name));
   const seenBank = (): GoalBank | null => db.getSeen<BankSeen>(g.name, 'bank')?.value ?? null;
+  // The quests metric counts the quest events (the "Quest complete!" message) since the goal was set.
+  const goalCounters: GoalCounters = { questsSince: since => db.countEventsSince(g.name, 'quest', since) };
   const cardSemaphore = sh.cardSemaphore ?? createSemaphore(2);
 
   const ctx: GuildContext = {
@@ -306,7 +308,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       if (ctx.goalSpec?.autopilot) db.cancelWaitingWakes(g.name, 'autopilot', 'Replaced by a new goal.');
       ctx.goal = kept;
       db.setGoal(g.name, kept);
-      const withBase: GoalSpec | null = spec ? { ...spec, baseline: goalBaseline(spec, freshState(), seenBank()) } : null;
+      const withBase: GoalSpec | null = spec ? { ...spec, baseline: goalBaseline(spec, freshState(), seenBank(), goalCounters) } : null;
       ctx.saveGoalSpec(withBase);
     },
     getGoalSpec: () => ctx.goalSpec,
@@ -320,11 +322,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const s = freshState();
       const bank = seenBank();
       if (spec.baseline === null && s) {
-        const base = goalBaseline(spec, s, bank);
+        const base = goalBaseline(spec, s, bank, goalCounters);
         if (base !== null) ctx.saveGoalSpec({ ...spec, baseline: base, startedAt: Date.now() });
       }
       const cur = ctx.goalSpec ?? spec;
-      return { spec: cur, progress: goalProgress(cur, s, bank) };
+      return { spec: cur, progress: goalProgress(cur, s, bank, Date.now(), goalCounters) };
     },
     stopAutopilot: reason => {
       const spec = ctx.goalSpec;

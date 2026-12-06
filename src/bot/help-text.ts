@@ -90,7 +90,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
     },
     {
       name: '⏳ Long tasks',
-      value: `Big goals run in ${h.jobMinutes}-minute chunks. I keep going on my own between chunks and show progress on the status card. Use \`/goal\` to see the progress bar. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
+      value: `Big goals run in ${h.jobMinutes}-minute chunks. I keep going on my own between chunks and show progress on the status card. Use \`/goal\` to see the progress bar. A request with steps, such as "complete 3 quests", goes on step by step without a new message, up to a limit; if I need you to decide, I say so. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
     },
     {
       name: '🚫 What I will not do',

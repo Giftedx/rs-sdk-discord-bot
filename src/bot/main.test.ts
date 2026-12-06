@@ -138,6 +138,8 @@ function makeDeps(over: Partial<BotMainDeps> & {
       maxTurns: 5,
       maxInstructionUsd: 2,
       maxInstructionMs: 60_000,
+      continueMaxSteps: 6,
+      continueMaxUsd: 1.5,
       monthlyCapUsd: 30,
       spendResetDay: 1,
       watchdogMs: 60_000,

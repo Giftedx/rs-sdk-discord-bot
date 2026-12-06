@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { JobResult } from '../box/job-runner';
+import type { FinishStatus } from '../shared/continuation';
 import type { GoalSpec } from '../shared/goal';
 import type { WakeKind } from '../shared/runtime';
 import type { KnowledgeChunk, KnowledgePack } from './knowledge';
@@ -119,5 +120,7 @@ export interface InstructionResult {
   model: string;
   escalated: boolean;
   stopReason: 'finished' | 'no_tools' | 'turn_cap' | 'spend_cap' | 'time_cap' | 'month_cap' | 'aborted' | 'refusal' | 'error';
+  /** The status that finish gave (stopReason 'finished' only): done, more or blocked. */
+  finishStatus?: FinishStatus;
   lastFrame: Uint8Array | null;
 }

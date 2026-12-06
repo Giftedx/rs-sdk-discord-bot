@@ -615,3 +615,162 @@ describe('autopilot runs', () => {
     }
   });
 });
+
+describe('continue mode', () => {
+  type Finish = { summary: string; status?: string };
+  const finishReply = (f: Finish, inputTokens = 1) => ({
+    content: [{ type: 'tool_use', id: `tu-${Math.random()}`, name: 'finish', input: f }],
+    usage: { input_tokens: inputTokens, output_tokens: 1 },
+    stop_reason: 'tool_use',
+    model: 'claude-sonnet-5-5',
+  });
+  /** The first user message of a model call. */
+  const firstText = (params: unknown): string => JSON.stringify((params as { messages: { content: unknown }[] }).messages[0]!.content);
+  const rowCount = (db: ReturnType<typeof openDb>): number => (db.raw.query('SELECT COUNT(*) AS n FROM instructions').get() as { n: number }).n;
+
+  async function settle(db: ReturnType<typeof openDb>, ctx: GuildContext): Promise<void> {
+    await until(() => ctx.current === null && db.listQueue(ctx.guildCfg.name).length === 0, 3_000);
+  }
+
+  test('a player instruction that finishes with "more" gets continuation steps until "done"', async () => {
+    const replies: Finish[] = [
+      { summary: 'Finished quest 1.', status: 'more' },
+      { summary: 'Finished quest 2.', status: 'more' },
+      { summary: 'All 3 quests done.' },
+    ];
+    const prompts: string[] = [];
+    const { ctx, db, channelMessages } = makeContext(async params => { prompts.push(firstText(params)); return finishReply(replies.shift()!); });
+    const executor = createGuildExecutor(ctx);
+    const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'complete 3 quests', 'instruction', { userId: '111111111111111111' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      const rows = (db.raw.query('SELECT id FROM instructions ORDER BY id').all() as { id: number }[]).map(r => db.getInstruction(r.id)!);
+      expect(rows).toHaveLength(3);
+      const [, c1, c2] = rows;
+      expect(c1).toMatchObject({ wake: 'continue', user: 'alice', userId: '111111111111111111', status: 'done', summary: 'Finished quest 2.' });
+      expect(c1!.text).toStartWith(`Continue request #${root} (step 1 of 6, $`);
+      expect(c1!.text).toEndWith('used): complete 3 quests\nLast step: Finished quest 1.');
+      expect(c2!.text).toStartWith(`Continue request #${root} (step 2 of 6, $`);
+      expect(c2!.status).toBe('done');
+      // The continuation sees the request and the last step; nothing more is queued after "done".
+      expect(prompts[1]).toContain('complete 3 quests');
+      expect(prompts[1]).toContain('Finished quest 1.');
+      expect(channelMessages.some(m => m.startsWith('**Working on** (continuing for alice):'))).toBe(true);
+      expect(channelMessages.filter(m => m.includes('-# More to do: I go on with step'))).toHaveLength(2);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('the step limit ends the chain and says so in the last receipt', async () => {
+    let calls = 0;
+    const { ctx, db, channelMessages } = makeContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: 'more' }); });
+    ctx.cfg.continueMaxSteps = 2;
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 9 quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(calls).toBe(3);
+      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 2 continuation steps is reached. Say "continue" to go on.');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('0 steps turns continue mode off, and the dollar limit ends the chain', async () => {
+    for (const set of [(c: GuildContext) => { c.cfg.continueMaxSteps = 0; }, (c: GuildContext) => { c.cfg.continueMaxUsd = 0.000_001; }]) {
+      let calls = 0;
+      const { ctx, db } = makeContext(async () => { calls++; return finishReply({ summary: 'Step.', status: 'more' }); });
+      set(ctx);
+      const executor = createGuildExecutor(ctx);
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 9 quests');
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(calls).toBe(1);
+        expect(rowCount(db)).toBe(1);
+      } finally {
+        await executor.stopRunning();
+      }
+    }
+  });
+
+  test('a continuation gets only the rest of the request dollar limit as its spend limit', async () => {
+    // 150k input tokens of claude-sonnet-5-5 cost $0.30 per call.
+    let calls = 0;
+    const { ctx, db } = makeContext(async () => {
+      calls++;
+      if (calls === 1) return finishReply({ summary: 'Step 1.', status: 'more' }, 150_000);
+      return { content: [{ type: 'tool_use', id: `gs-${calls}`, name: 'game_state', input: {} }], usage: { input_tokens: 150_000, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5' };
+    });
+    ctx.cfg.continueMaxUsd = 0.5;
+    ctx.cfg.maxInstructionUsd = 2;
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 2 quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      // $0.30 of $0.50 is used, so the continuation stops after one $0.30 turn and not at the $2 instruction limit.
+      expect(calls).toBe(2);
+      const cont = db.raw.query("SELECT id FROM instructions WHERE wake = 'continue'").get() as { id: number };
+      expect(db.getInstruction(cont.id)).toMatchObject({ summary: 'I hit the budget limit for this request and stopped here.' });
+      expect(rowCount(db)).toBe(2);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('a waiting player instruction runs before the continuation', async () => {
+    const order: string[] = [];
+    let calls = 0;
+    const { ctx, db } = makeContext(async params => {
+      calls++;
+      const text = firstText(params);
+      order.push(text.includes('This wake is step') ? 'continue' : text.includes('chop a tree') ? 'bob' : 'alice');
+      if (calls === 1) db.enqueueInstruction(ctx.guildCfg.name, 'bob', 'chop a tree');
+      return finishReply(calls === 1 ? { summary: 'Finished quest 1.', status: 'more' } : { summary: 'Done.' });
+    });
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 2 quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(order).toEqual(['alice', 'bob', 'continue']);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('"blocked" queues nothing and the receipt says that a player must decide', async () => {
+    const { ctx, db, channelMessages } = makeContext(async () => finishReply({ summary: 'Which quest first: Sheep Shearer or Imp Catcher?', status: 'blocked' }));
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do some quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(rowCount(db)).toBe(1);
+      expect(channelMessages.some(m => m.startsWith('**Needs your input** (from alice): do some quests') && m.includes('Which quest first'))).toBe(true);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('a pause during a step queues no continuation and the receipt says why', async () => {
+    const { ctx, db, channelMessages } = makeContext(async () => {
+      db.setPaused(ctx.guildCfg.name, true);
+      return finishReply({ summary: 'Step 1.', status: 'more' });
+    });
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 2 quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(rowCount(db)).toBe(1);
+      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the bot is paused.');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+});

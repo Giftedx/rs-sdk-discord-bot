@@ -10,6 +10,7 @@ import {
   DEFAULT_GAMELINK_SOCKET, parseGuildsFile,
   type GamelinkClientConfig, type GuildConfig,
 } from '../shared/game-config';
+import { CONTINUE_DEFAULT_MAX_STEPS, CONTINUE_DEFAULT_MAX_USD } from '../shared/continuation';
 import { readJobLimits, type JobLimitSettings } from '../shared/job-limits';
 import { errText } from '../shared/runtime';
 
@@ -44,6 +45,10 @@ export interface BotConfig {
   maxInstructionUsd: number;
   // The wall-clock limit of one instruction (AI_MAX_INSTRUCTION_MIN).
   maxInstructionMs: number;
+  // Continue mode: continuation steps per player instruction (AI_CONTINUE_MAX_STEPS, 0 = off) and the
+  // USD limit of a player instruction and its continuations together (AI_CONTINUE_MAX_USD).
+  continueMaxSteps: number;
+  continueMaxUsd: number;
   monthlyCapUsd: number;
   spendResetDay: number;
   watchdogMs: number;
@@ -199,6 +204,8 @@ export function loadBotConfig(
     maxTurns: int(env, 'AI_MAX_TURNS', 25, 1, 200),
     maxInstructionUsd: num(env, 'AI_MAX_INSTRUCTION_USD', 2, 0.01, 100),
     maxInstructionMs: num(env, 'AI_MAX_INSTRUCTION_MIN', 120, 1, 1_440) * 60_000,
+    continueMaxSteps: int(env, 'AI_CONTINUE_MAX_STEPS', CONTINUE_DEFAULT_MAX_STEPS, 0, 50),
+    continueMaxUsd: num(env, 'AI_CONTINUE_MAX_USD', CONTINUE_DEFAULT_MAX_USD, 0, 100),
     monthlyCapUsd: num(env, 'AI_MONTHLY_CAP_USD', 30, 0, 10_000),
     spendResetDay: int(env, 'SPEND_RESET_DAY', 1, 1, 28),
     watchdogMs: num(env, 'WATCHDOG_MINUTES', 5, 1, 120) * 60_000,

@@ -60,9 +60,10 @@ export async function runInstruction(
   const sleep = deps.sleep ?? defaultSleep;
   const logErr = deps.log ?? console.error;
   const startedAt = now();
-  // A Discord instruction always gets a high-relevance knowledge search first. A wake (timer, trigger, review)
-  // has the AI's own note as its text, so it gets none.
-  const facts = wake === 'instruction' ? knowledgeBlock(deps.knowledge, instruction) : '';
+  // A Discord instruction (and a continuation of one, whose text holds the request) always gets a
+  // high-relevance knowledge search first. A wake (timer, trigger, review) has the AI's own note as its
+  // text, so it gets none.
+  const facts = wake === 'instruction' || wake === 'continue' ? knowledgeBlock(deps.knowledge, instruction) : '';
   const context = [wakeContextBlock(deps, wake), facts].filter(Boolean).join('\n\n');
   const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context) }];
   const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
@@ -88,8 +89,8 @@ export async function runInstruction(
   let consecutiveFailures = 0;
   let warnedLowBudget = false;
   let warnedFinalTurn = false;
-  const done = (summary: string, stopReason: InstructionResult['stopReason']): InstructionResult =>
-    ({ summary, turns, usd, model, escalated, stopReason, lastFrame });
+  const done = (summary: string, stopReason: InstructionResult['stopReason'], finishStatus?: InstructionResult['finishStatus']): InstructionResult =>
+    ({ summary, turns, usd, model, escalated, stopReason, ...(finishStatus ? { finishStatus } : {}), lastFrame });
   // The caller gives the reason as signal.reason: 'user' (someone said stop), 'time_cap'
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
@@ -204,6 +205,7 @@ export async function runInstruction(
 
     const results: Anthropic.Beta.BetaContentBlockParam[] = [];
     let finished: string | null = null;
+    let finishStatus: InstructionResult['finishStatus'];
     let stuckHint: string | null = null;
     let autoStopped: string | null = null;
     // At max_tokens the last tool call can be cut off: its input is not complete.
@@ -229,7 +231,10 @@ export async function runInstruction(
         content = out.content;
         isError = out.isError;
         jobFailureDetail = out.jobFailureDetail;
-        if (out.finished !== null) finished = out.finished;
+        if (out.finished !== null) {
+          finished = out.finished;
+          finishStatus = out.finishStatus;
+        }
       } catch (err) {
         content = err instanceof Error ? err.message : String(err);
         isError = true;
@@ -289,7 +294,7 @@ export async function runInstruction(
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
     pruneOldToolResults(messages);
-    if (finished !== null) return done(finished, 'finished');
+    if (finished !== null) return done(finished, 'finished', finishStatus);
     if (signal.aborted) return stopped();
   }
 }

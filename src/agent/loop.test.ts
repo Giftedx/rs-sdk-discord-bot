@@ -195,6 +195,52 @@ describe('optional tools and wake kinds', () => {
     expect(JSON.stringify(results.find(x => x.tool_use_id === 't4')!.content)).toContain('Goal cleared');
   });
 
+  test('finish carries its status: more, blocked, or done by default', async () => {
+    const run = async (input: Record<string, unknown>) => {
+      const { d } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input }])]);
+      return runInstruction(d, 'do 5 quests', 'bob', new AbortController().signal);
+    };
+    expect(await run({ summary: 'Quest 1 done.', status: 'more' })).toMatchObject({ stopReason: 'finished', summary: 'Quest 1 done.', finishStatus: 'more' });
+    expect((await run({ summary: 'Which quest?', status: 'blocked' })).finishStatus).toBe('blocked');
+    expect((await run({ summary: 'All done.' })).finishStatus).toBe('done');
+    expect((await run({ summary: 'x', status: 'soon' })).finishStatus).toBe('done');
+    const { d } = deps([reply([{ type: 'text', text: 'ok' }], 'end_turn')]);
+    expect((await runInstruction(d, 'x', 'bob', new AbortController().signal)).finishStatus).toBeUndefined();
+  });
+
+  test('the finish tool offers the status, and set_goal offers the quests metric', async () => {
+    const { d, calls } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input: { summary: 's' } }])], { setGoal: () => {} });
+    await runInstruction(d, 'x', 'bob', new AbortController().signal);
+    const tools = (calls[0] as { tools: { name: string; input_schema: { properties: Record<string, { enum?: string[] }> } }[] }).tools;
+    expect(tools.find(t => t.name === 'finish')!.input_schema.properties.status!.enum).toEqual(['done', 'more', 'blocked']);
+    expect(tools.find(t => t.name === 'set_goal')!.input_schema.properties.metric!.enum).toContain('quests');
+  });
+
+  test('set_goal with the quests metric needs no key and says that continue mode drives it', async () => {
+    const goals: [string, unknown][] = [];
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 't1', name: 'set_goal', input: { text: '5 quests', metric: 'quests', target: 5 } }]),
+      reply([{ type: 'tool_use', id: 't2', name: 'finish', input: { summary: 's' } }]),
+    ], { setGoal: (t, spec) => { goals.push([t, spec]); }, now: () => 5_000 });
+    await runInstruction(d, 'x', 'bob', new AbortController().signal);
+    expect(goals).toEqual([['5 quests', { metric: 'quests', key: 'Quests', target: 5, baseline: null, startedAt: 5_000, autopilot: null }]]);
+    const results = (calls[1] as { messages: { content: { tool_use_id: string; content: unknown }[] }[] }).messages.at(-1)!.content;
+    expect(JSON.stringify(results.find(x => x.tool_use_id === 't1')!.content)).toContain('status \\"more\\"');
+  });
+
+  test('a continuation wake gets the request as a Discord instruction and the summary of the last step', async () => {
+    const { d, calls } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input: { summary: 's' } }])]);
+    const text = 'Continue request #7 (step 2 of 6, $0.40 of $1.50 used): go and complete 5 quests\nLast step: Finished Sheep Shearer.';
+    await runInstruction(d, text, 'alice', new AbortController().signal, 'continue');
+    const first = JSON.stringify((calls[0] as { messages: { content: unknown }[] }).messages[0]!.content);
+    expect(first).toContain('<untrusted_discord_instruction>');
+    expect(first).toContain('go and complete 5 quests');
+    expect(first).toContain('<untrusted_last_step>');
+    expect(first).toContain('Finished Sheep Shearer.');
+    expect(first).toContain('step 2 of at most 6');
+    expect(first).not.toContain('Continue request #7');
+  });
+
   test('escalate switches the model once', async () => {
     const { d, calls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'escalate', input: { reason: 'stuck' } }]),

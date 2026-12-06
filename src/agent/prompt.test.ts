@@ -42,6 +42,14 @@ describe('prompt', () => {
     expect(sys).toContain('chopTree()');
   });
 
+  test('systemPrompt tells the AI to finish with status more or blocked, and to set a goal for countable targets', () => {
+    const sys = systemPrompt('# API', { wake: 'instruction' });
+    expect(sys).toContain('status "more"');
+    expect(sys).toContain('status "blocked"');
+    expect(sys).toContain('metric quests');
+    expect(sys).toContain('<untrusted_last_step>');
+  });
+
   test('systemPrompt is static across calls, includes Runtime Rails, Members guidance, and new tool/diary docs', () => {
     const a = systemPrompt('# API', { wake: 'instruction', personality: 'Brave explorer.' });
     const b = systemPrompt('# API', { wake: 'instruction', personality: 'Brave explorer.' });

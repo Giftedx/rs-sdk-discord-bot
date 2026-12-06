@@ -165,7 +165,8 @@ The AI does not run all day. A wake is one queued pass of the agent loop. The or
 - An urgent trigger (`trigger_urgent`): a death, or HP below 30% (it arms again at 40%). It runs before every other waiting row.
 - A full inventory while no job runs (`trigger`).
 - The daily notes review at `NOTES_REVIEW_HOUR_UTC` (`review`).
-- The next run of an autopilot (`autopilot`). This wake makes no model call. It runs after every waiting instruction, timer and review.
+- The next step of an instruction that the AI finished with status "more" (`continue`). It runs after every waiting instruction, and before an autopilot run.
+- The next run of an autopilot (`autopilot`). This wake makes no model call. It runs after every waiting instruction, continuation, timer and review.
 
 Jobs run inside a wake: the agent loop waits for each job, reads its result, and calls the model again. A wake ends when the AI calls `finish` or stops calling tools, at a cap (turns, time or spend), or on a stop. While a job runs, the orchestrator can stop it: a death, or low HP during combat, stops the job so that the loop reads the new state at once, and the progress watchdog stops a job that makes no XP, inventory or floor (plane) change and does not move out of a 4-tile area for `WATCHDOG_MINUTES`.
 
@@ -175,16 +176,25 @@ The orchestrator reads the triggers from the game state. It does not trust the o
 
 Goals and the autopilot (`src/shared/goal.ts`, `runAutopilot` in `src/bot/executor.ts`):
 
-- A goal is the text of `set_goal`. It can also have a metric, a key and a target: `skill_level`, `skill_xp`, `item_count` (inventory plus the last seen bank) or `coins` (inventory plus bank). The bot stores the structured part as JSON in `guild_state.goal_spec` (schema version 11).
+- A goal is the text of `set_goal`. It can also have a metric, a key and a target: `skill_level`, `skill_xp`, `item_count` (inventory plus the last seen bank), `coins` (inventory plus bank) or `quests` (quests finished since the goal was set). The bot stores the structured part as JSON in `guild_state.goal_spec` (schema version 11).
 - When a structured goal is set, the bot stores the measured value as the baseline, with the time. A skill level goal measures in XP. The progress is the current value against the target. The ETA uses the rate since the baseline.
 - The bank count comes from the `seen` row of the bank. The bot updates that row only while the bank window is open. So an item count can be old until the next bank visit.
 - The wake context starts with the goal line, for example `Goal: 500 cooked sharks — 340/500 (68%), autopilot shark-combo run 7, ETA ~2h.` The status card shows a progress bar. `/goal` shows the goal, the bar and the autopilot state.
-- The wake context also has the last player instruction and its outcome (`Last instruction: "..." → ...`). So "continue" has a meaning.
+- The wake context also has the last player instruction (or continuation) and its outcome (`Last instruction: "..." → ...`). So "continue" has a meaning.
 - An autopilot repeats one saved script toward the goal. The AI writes and chooses the script. The orchestrator only repeats it and measures. One run is one job on the normal job path: the same box, lock, watchdog, telemetry and Stop button. No model call is made.
 - The poller queues an `autopilot` wake only when no row waits, no timer is due, no job runs and the guild is not paused or at the monthly cap. The daily allowance does not hold it back, because a run costs no model spend. A full inventory between runs starts no trigger wake: the script handles the inventory.
 - The autopilot ends when the target is met (the bot posts a line in the main channel, within the post limit), after 2 failed runs in a row, after `max_hours` (default 12, at most 24), at the monthly cap, or on a stop. A user stop, a pause, `/goal clear:true` and the removal of a waiting autopilot row all end it. It does not start again by itself.
 - After 2 failed runs in a row, the bot queues one `trigger` wake. Its text has the trimmed output of the last run, so the AI can fix the script.
 - A chain of runs edits one message in the channel. A run does not post a new message.
+- The `quests` metric counts the quests finished since the goal was set: the `quest` events (the server message "Quest complete!", `src/events/quest.ts`) with a time at or after the start of the goal. It needs no key and no game state. The guild gives the count to `src/shared/goal.ts` through `GoalCounters`, so `src/shared/` does not read the database. The events stay for 14 days, so a quests goal older than that counts too few. No script repeats a quest, so a quests goal normally has no autopilot: continue mode drives it.
+
+Continue mode (`src/shared/continuation.ts`, `queueContinuation` in `src/bot/executor.ts`):
+
+- `finish` has an optional `status`: `done` (the default), `more` (work of the request is left and the next step needs no player), or `blocked` (a player must decide or give something; the summary says what).
+- When an instruction, or a continuation of one, ends with `finish` and status `more`, the executor queues one `continue` row for the same request. The row keeps the requester name and Discord user ID. Its text holds the chain: `Continue request #<id> (step <n> of <max>, $<used> of $<limit> used): <request>` and, on a second line, `Last step: <summary>`. So the chain needs no schema change and survives a restart. The continuation wake gives the AI the request as a Discord instruction and the last summary as data.
+- The chain stops after `AI_CONTINUE_MAX_STEPS` continuations (default 6; 0 turns continue mode off), when the instruction and its continuations together used `AI_CONTINUE_MAX_USD` (default 1.50), on a pause, or at the monthly cap. A continuation also has a spend limit of the rest of that dollar limit (at most `AI_MAX_INSTRUCTION_USD`). A finish with `done` or `blocked`, an end at any other cap, and a stop of a step end the chain. A stop (`stop`, `/stop`) and a pause also stop a waiting continuation, and the requester or an operator can remove one from the queue.
+- Players go first: a continuation waits behind every waiting instruction, like a timer.
+- A continuation posts what an instruction posts: a `Working on` message (`continuing for <name>`) and its receipt. The receipt of a step that goes on has the line `More to do: I go on with step <n> of <max>.`; when a limit ends a chain that asked for more, the line says why. A `blocked` end has the head **Needs your input** and keeps its summary in the text.
 
 A long instruction runs as a saved script in a job. While a job runs, the loop makes no model call: the AI is called again only when the job ends or the orchestrator stops it. This is the main control on cost.
 
@@ -206,7 +216,7 @@ Tools of the AI:
 | `look` | Get the newest frame as picture input. |
 | `game_state` | Read the current game state. |
 | `post`, `set_goal` | Write to the adventure log, and set the persisted goal of the status card (text capped at 200 characters, with optional metric, key, target and autopilot). Empty text clears the goal and stops the autopilot. |
-| `set_timer`, `list_timers`, `cancel_timer`, `finish`, `escalate` | Schedule, list, or cancel pending wakes (up to 10 timers per guild), finish an instruction, and request a stronger model. |
+| `set_timer`, `list_timers`, `cancel_timer`, `finish`, `escalate` | Schedule, list, or cancel pending wakes (up to 10 timers per guild), finish an instruction (with status `done`, `more` or `blocked`, see continue mode), and request a stronger model. |
 
 The item ledger and the finished quests (`src/orchestrator/db.ts`, `src/bot/guild.ts`, `src/bot/poller.ts`):
 

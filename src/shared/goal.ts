@@ -1,7 +1,7 @@
 // Structured goals: what the AI aims for, how far the account is, and the autopilot that repeats a
 // saved script toward it. Pure functions; the bot stores the goal and feeds in the game state.
 
-export const GOAL_METRICS = ['skill_level', 'skill_xp', 'item_count', 'coins'] as const;
+export const GOAL_METRICS = ['skill_level', 'skill_xp', 'item_count', 'coins', 'quests'] as const;
 export type GoalMetric = (typeof GOAL_METRICS)[number];
 
 /** The longest autopilot in hours, and the default. */
@@ -26,7 +26,7 @@ export interface Autopilot {
 
 export interface GoalSpec {
   metric: GoalMetric;
-  /** The skill name or the item name. "Coins" for the coins metric. */
+  /** The skill name or the item name. "Coins" for the coins metric, "Quests" for the quests metric. */
   key: string;
   target: number;
   /** The measured value when the goal was set: XP for skill_level, else the metric. Null until measured. */
@@ -44,6 +44,14 @@ export interface GoalState {
 
 /** The last bank contents that the bot saw. */
 export interface GoalBank { items: { name: string; count: number }[] }
+
+/**
+ * Counts that the game state does not hold. The bot reads them from its database. questsSince is the
+ * number of quests finished (quest events) at or after `since` (ms).
+ */
+export interface GoalCounters {
+  questsSince(since: number): number;
+}
 
 export interface GoalProgress {
   /** The value to show: the level, the XP or the count. */
@@ -111,6 +119,8 @@ export function parseGoalInput(input: GoalInput, now: number, maxTimeoutS: numbe
   let key: string;
   if (metric === 'coins') {
     key = 'Coins';
+  } else if (metric === 'quests') {
+    key = 'Quests';
   } else {
     if (typeof input.key !== 'string' || !input.key.trim()) throw new Error('key must name the skill or the item.');
     if (metric === 'skill_level' || metric === 'skill_xp') {
@@ -183,7 +193,13 @@ const countOf = (items: readonly { name: string; count: number }[], key: string)
 interface Measure { shown: number; value: number; targetValue: number }
 
 /** The value to show, the value to rate, and the target in the same unit. Null when the state cannot tell. */
-function measure(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null): Measure | null {
+function measure(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null, counters?: GoalCounters): Measure | null {
+  // Quests finished since the goal was set: the count of quest events, not a value of the state.
+  if (goal.metric === 'quests') {
+    if (!counters) return null;
+    const n = counters.questsSince(goal.startedAt);
+    return Number.isFinite(n) ? { shown: n, value: n, targetValue: goal.target } : null;
+  }
   if (!state) return null;
   if (goal.metric === 'skill_level' || goal.metric === 'skill_xp') {
     const k = state.skills.find(s => sameName(s.name, goal.key));
@@ -200,13 +216,18 @@ function measure(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null)
 }
 
 /** The value that a new goal stores as its baseline, or null when the state cannot tell. */
-export function goalBaseline(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null): number | null {
-  return measure(goal, state, bank)?.value ?? null;
+export function goalBaseline(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null, counters?: GoalCounters): number | null {
+  return measure(goal, state, bank, counters)?.value ?? null;
 }
 
-/** How far the account is toward the goal, from fresh state and the last seen bank. Null without state. */
-export function goalProgress(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null, now = Date.now()): GoalProgress | null {
-  const m = measure(goal, state, bank);
+/**
+ * How far the account is toward the goal, from fresh state, the last seen bank and the counters.
+ * Null when they cannot tell (no state, or no counter for the quests metric).
+ */
+export function goalProgress(
+  goal: GoalSpec, state: GoalState | null, bank: GoalBank | null, now = Date.now(), counters?: GoalCounters,
+): GoalProgress | null {
+  const m = measure(goal, state, bank, counters);
   if (!m) return null;
   const met = m.shown >= goal.target;
   const pct = met ? 100 : Math.max(0, Math.min(99, Math.floor((m.value / Math.max(1, m.targetValue)) * 100)));
@@ -243,6 +264,7 @@ export function goalTarget(goal: GoalSpec): string {
     case 'skill_xp': return `${n(goal.target)} ${goal.key} XP`;
     case 'coins': return `${n(goal.target)} coins`;
     case 'item_count': return `${n(goal.target)} ${goal.key}`;
+    case 'quests': return `${n(goal.target)} quest${goal.target === 1 ? '' : 's'}`;
   }
 }
 

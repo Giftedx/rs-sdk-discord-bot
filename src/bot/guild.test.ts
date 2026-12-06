@@ -4507,6 +4507,44 @@ describe('/goal and the autopilot controls', () => {
     await again.stop();
     t.db.close();
   });
+
+  test('/goal shows a quests goal as the quests finished since the goal was set', async () => {
+    const t = await goalFixture();
+    t.db.setGoal(t.gCfg.name, '5 quests');
+    const startedAt = Date.now() - 60_000;
+    t.db.setGoalSpec(t.gCfg.name, { metric: 'quests', key: 'Quests', target: 5, baseline: 0, startedAt, autopilot: null });
+    t.db.addEvent(t.gCfg.name, 'quest', 'Quest complete!');
+    t.db.addEvent(t.gCfg.name, 'quest', 'Quest complete!');
+    const fresh = await startGuild(t.sh, t.gCfg);
+    await fresh.onCommand(t.cmd('goal', member));
+    const text = t.replies.at(-1)!.content!;
+    expect(text).toContain('**Goal:** 5 quests');
+    expect(text).toContain('2/5');
+    expect(text).toContain('**Autopilot:** off.');
+    await fresh.stop();
+    await t.guild.stop();
+    t.db.close();
+  });
+
+  test('a stop and a pause cancel a waiting continuation, and its requester can cancel it', async () => {
+    const t = await goalFixture();
+    // Paused in the database only, so the waiting rows do not start.
+    t.db.setPaused(t.gCfg.name, true);
+    const cont = () => t.db.enqueueInstruction(t.gCfg.name, 'alice', 'Continue request #1 (step 1 of 6, $0.10 of $1.50 used): do 5 quests\nLast step: Quest 1 done.', 'continue', { userId: 'u1' });
+    const a = cont();
+    await t.guild.onCommand(t.cmd('stop', member));
+    expect(t.db.getInstruction(a)!.status).toBe('stopped');
+    const b = cont();
+    t.guild.setPaused(true);
+    expect(t.db.getInstruction(b)!.status).toBe('stopped');
+    const c = cont();
+    const cancel = { ...t.cmd('cancel', member), options: { getString: () => null, getBoolean: () => null, getInteger: () => c } } as unknown as ChatInputCommandInteraction;
+    await t.guild.onCommand(cancel);
+    expect(t.replies.at(-1)!.content).toBe(`Cancelled queued request #${c}.`);
+    expect(t.db.getInstruction(c)!.status).toBe('stopped');
+    await t.guild.stop();
+    t.db.close();
+  });
 });
 
 describe('idle logout and the login before work', () => {

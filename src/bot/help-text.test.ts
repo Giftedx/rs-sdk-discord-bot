@@ -44,6 +44,7 @@ describe('helpEmbed', () => {
     expect(e.description).toContain('Type in this channel in plain words');
     expect(e.description).toContain('If I did not answer a message of yours, react 🤖 to it within 10 minutes and I take it as if you had mentioned me.');
     expect(all).toContain('15-minute chunks');
+    expect(all).toContain('complete 3 quests');
     expect(all).toContain('Trade with or follow other players');
     expect(all).toContain('Wilderness');
     expect(all).toContain('gamble');

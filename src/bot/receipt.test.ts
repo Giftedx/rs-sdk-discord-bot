@@ -79,6 +79,8 @@ describe('receiptChanges', () => {
     expect(wakeLabel('trigger')).toBe('Auto-check');
     expect(wakeLabel('timer')).toBe('Scheduled check');
     expect(wakeLabel('review')).toBe('Daily notes tidy');
+    expect(wakeLabel('continue', 'sam')).toBe('continuing for sam');
+    expect(wakeLabel('continue')).toBe('Continuing');
     expect(friendlyTabNote('in_game')).toBeUndefined();
     expect(friendlyTabNote('starting')).toBe('Reconnecting to the game...');
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');

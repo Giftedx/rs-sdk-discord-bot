@@ -569,7 +569,8 @@ export function createGuildRouter(ctx: GuildContext) {
     if (row.wake === 'timer') return operatorAuthorized && db.cancelWaiting(row.id);
     // Removing a waiting autopilot run stops the autopilot, so the next tick does not queue it again.
     if (row.wake === 'autopilot') return ctx.stopAutopilot('cancelled by a user');
-    if (row.wake !== 'instruction') return false;
+    // A continuation keeps the requester of its player instruction, so the same rule applies.
+    if (row.wake !== 'instruction' && row.wake !== 'continue') return false;
     const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
     if (!isRequester && !operatorAuthorized) return false;
     return db.cancelWaiting(row.id);
@@ -586,6 +587,9 @@ export function createGuildRouter(ctx: GuildContext) {
     const autopilotOff = runningRow === null || runningRow.wake === 'autopilot' || runningRow.id !== target
       ? ctx.stopAutopilot('stopped by a user')
       : false;
+    // A stop also ends continue mode: the next step of a request that waits in the queue does not run.
+    const continuations = db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped by a user.');
+    if (continuations > 0) log(`stop: ${continuations} waiting continuation(s) cancelled`);
     const apText = autopilotOff ? ' The autopilot is off.' : '';
     if (target === null) {
       return autopilotOff
@@ -652,7 +656,10 @@ export function createGuildRouter(ctx: GuildContext) {
 
   function applyPaused(paused: boolean, reason?: string): string {
     db.setPaused(guildCfg.name, paused);
-    if (paused) ctx.stopAutopilot('the bot was paused');
+    if (paused) {
+      ctx.stopAutopilot('the bot was paused');
+      db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the bot was paused.');
+    }
     if (!paused) ctx.runNext();
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);

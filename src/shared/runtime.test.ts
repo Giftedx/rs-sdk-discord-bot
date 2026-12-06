@@ -130,7 +130,7 @@ describe('withDeadline', () => {
 
 describe('WAKE_KINDS and EVENT_KINDS', () => {
   test('expose canonical wake and event kind lists matching loop/wakes/diff', () => {
-    expect(WAKE_KINDS).toEqual(["instruction", "timer", "trigger", "trigger_urgent", "review", "autopilot"]);
+    expect(WAKE_KINDS).toEqual(["instruction", "timer", "trigger", "trigger_urgent", "review", "autopilot", "continue"]);
     expect(EVENT_KINDS).toEqual(["level_up", "total_level", "death", "item_gain", "instruction_done", "quest"]);
     const wake: WakeKind = WAKE_KINDS[0];
     const event: EventKind = EVENT_KINDS[0];

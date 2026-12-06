@@ -14,6 +14,7 @@ import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
+import { continuationDecision, continuationText, parseContinuation, type ContinueDecision } from '../shared/continuation';
 import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
 import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
@@ -413,6 +414,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   const makeDeps = (
     onProgress: (line: string) => void,
     m: { model: string; escalationModel: string | null },
+    maxInstructionUsd = cfg.maxInstructionUsd,
   ): AgentDeps => ({
     model: m.model,
     effort: cfg.effort,
@@ -438,7 +440,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     frame: () => link.frame(),
     spend: budget,
     maxTurns: cfg.maxTurns,
-    maxInstructionUsd: cfg.maxInstructionUsd,
+    maxInstructionUsd,
     maxInstructionMs: cfg.maxInstructionMs,
     maxJobMin: cfg.maxJobMin,
     wakeContext,
@@ -636,6 +638,38 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
+  /**
+   * Continue mode: queues the next step of a player request that the AI finished with status "more",
+   * within the step and dollar limits. The row waits behind player instructions (src/orchestrator/db.ts
+   * wake priority) and keeps the requester, so the requester can cancel it.
+   */
+  function queueContinuation(row: InstructionRow, wake: WakeKind, result: InstructionResult): ContinueDecision {
+    const d = continuationDecision({
+      wake,
+      rowId: row.id,
+      rowText: row.text,
+      stopReason: result.stopReason,
+      status: result.finishStatus,
+      summary: result.summary,
+      usd: result.usd,
+      limits: { maxSteps: cfg.continueMaxSteps, maxUsd: cfg.continueMaxUsd },
+      paused: db.isPaused(guildCfg.name),
+      overCap: budget.overCap(),
+    });
+    if (d.next) {
+      const id = db.enqueueInstruction(guildCfg.name, row.user, continuationText(d.next), 'continue', { userId: row.userId });
+      log(`instruction ${row.id}: more to do, continuation ${id} queued (step ${d.next.step} of ${d.next.maxSteps}, request ${d.next.rootId})`);
+    } else if (d.why) {
+      log(`instruction ${row.id}: more to do, no continuation: ${d.why}`);
+    }
+    return d;
+  }
+
+  /** The line under a receipt that says if the request goes on. */
+  const continuationNote = (d: ContinueDecision): string | null => (d.next
+    ? `-# More to do: I go on with step ${d.next.step} of ${d.next.maxSteps}. Say stop to end it.`
+    : d.why ? `-# More is left, but I stop here: ${d.why}. Say "continue" to go on.` : null);
+
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
@@ -746,7 +780,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
       backstop = setTimeout(() => { log(`instruction ${row.id} passed its time limit: stopped`); abort.abort('time_cap'); }, cfg.maxInstructionMs + TIME_CAP_GRACE_MS);
 
-      const result: InstructionResult = await runInstruction(makeDeps(onProgress, models), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
+      // A continuation may spend only what is left of the dollar limit of its request.
+      const chainIn = wake === 'continue' ? parseContinuation(row.text) : null;
+      const usdCap = chainIn ? Math.max(0, Math.min(cfg.maxInstructionUsd, cfg.continueMaxUsd - chainIn.usd)) : cfg.maxInstructionUsd;
+      const result: InstructionResult = await runInstruction(makeDeps(onProgress, models, usdCap), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
@@ -766,6 +803,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         return;
       }
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
+      const cont = queueContinuation(row, wake, result);
       if (ctx.stopping) return;
 
       const ended = endedOf(result.stopReason);
@@ -791,7 +829,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         }
       }
       ctx.lastReceipt = buildReceipt({
-        by: wake === 'instruction' ? row.user : WAKE_LABELS[wake],
+        by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
         ended,
         instruction: row.text,
         summary: result.summary,
@@ -853,16 +891,19 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);
       const newlineCount = (cleanedSummary.match(/\n/g) ?? []).length;
-      const fullOnCard = receiptPng !== null && ended === 'done' && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
-      const head = `**${ended === 'done' ? 'Done' : ended === 'stopped' ? 'Stopped' : 'Failed'}** (${from}): ${safeRowText}`;
-      const text = fullOnCard
+      // A blocked end asks the players something: its summary is in the text, not only on the card.
+      const blocked = ended === 'done' && result.finishStatus === 'blocked';
+      const fullOnCard = receiptPng !== null && ended === 'done' && !blocked && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
+      const head = `**${blocked ? 'Needs your input' : ended === 'done' ? 'Done' : ended === 'stopped' ? 'Stopped' : 'Failed'}** (${from}): ${safeRowText}`;
+      const contLine = continuationNote(cont);
+      const text = (fullOnCard
         ? `${head}\n-# ${period}`
-        : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`;
+        : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
       const done = { content: cleanUntrusted(text), components: [], files, allowedMentions: { parse: [] as [] } };
       await pendingEdit;
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
-      ctx.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' ? row.user : undefined);
+      ctx.emit(receiptEvent(row.text, `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     } finally {
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);

@@ -71,6 +71,17 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, ESCALATION_MODEL: 'Bad Model' }, '/r')).toThrow(/ESCALATION_MODEL/);
     expect(() => loadBotConfig({ ...base, AI_MAX_INSTRUCTION_MIN: '0' }, '/r')).toThrow(/AI_MAX_INSTRUCTION_MIN/);
   });
+  test('continue mode limits: defaults, 0 turns it off, bad values are refused', () => {
+    const d = loadBotConfig(base, '/r');
+    expect(d.continueMaxSteps).toBe(6);
+    expect(d.continueMaxUsd).toBe(1.5);
+    const c = loadBotConfig({ ...base, AI_CONTINUE_MAX_STEPS: '0', AI_CONTINUE_MAX_USD: '0.75' }, '/r');
+    expect(c.continueMaxSteps).toBe(0);
+    expect(c.continueMaxUsd).toBe(0.75);
+    expect(() => loadBotConfig({ ...base, AI_CONTINUE_MAX_STEPS: '-1' }, '/r')).toThrow(/AI_CONTINUE_MAX_STEPS/);
+    expect(() => loadBotConfig({ ...base, AI_CONTINUE_MAX_STEPS: '2.5' }, '/r')).toThrow(/AI_CONTINUE_MAX_STEPS/);
+    expect(() => loadBotConfig({ ...base, AI_CONTINUE_MAX_USD: 'lots' }, '/r')).toThrow(/AI_CONTINUE_MAX_USD/);
+  });
   test('refuses bad values and never prints them', () => {
     expect(() => loadBotConfig({ ...base, DISCORD_TOKEN: '' }, '/r')).toThrow(/DISCORD_TOKEN/);
     expect(() => loadBotConfig({ ...base, DISCORD_CHANNEL_ID: 'general' }, '/r')).toThrow(/DISCORD_CHANNEL_ID/);

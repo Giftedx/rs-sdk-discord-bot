@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  AUTOPILOT_DEFAULT_HOURS, AUTOPILOT_MAX_HOURS, goalBaseline, goalProgress, goalSummary, parseGoalInput,
+  AUTOPILOT_DEFAULT_HOURS, AUTOPILOT_MAX_HOURS, goalBaseline, goalProgress, goalSummary, goalTarget, parseGoalInput,
   progressBar, readGoalSpec, shortDuration, skillName, xpForLevel, type GoalSpec, type GoalState,
 } from './goal';
 
@@ -139,5 +139,40 @@ describe('text helpers', () => {
     expect(goalSummary('500 cooked sharks', g, { current: 340, target: 500, pct: 68, met: false, etaMs: 2 * HOUR }))
       .toBe('500 cooked sharks — 340/500 (68%), autopilot shark-combo run 7, ETA ~2h');
     expect(goalSummary(null, spec({}), null)).toBe('500 Shark — progress unknown (target 500)');
+  });
+});
+
+describe('the quests metric', () => {
+  // Quest-complete events at these times; the counter counts the ones at or after `since`.
+  const questTimes = [T0 - HOUR, T0 + HOUR, T0 + 2 * HOUR];
+  const counters = { questsSince: (since: number) => questTimes.filter(t => t >= since).length };
+
+  test('needs no key, and an autopilot stays optional', () => {
+    expect(parseGoalInput({ metric: 'quests', target: 5 }, T0, 900))
+      .toEqual({ metric: 'quests', key: 'Quests', target: 5, baseline: null, startedAt: T0, autopilot: null });
+    expect(parseGoalInput({ metric: 'quests', key: 'anything', target: 2 }, T0, 900)?.key).toBe('Quests');
+    expect(readGoalSpec(JSON.parse(JSON.stringify(parseGoalInput({ metric: 'quests', target: 5 }, T0, 900)))))
+      .toMatchObject({ metric: 'quests', target: 5, autopilot: null });
+  });
+
+  test('counts the quests finished since the goal was set, with or without game state', () => {
+    const g = spec({ metric: 'quests', key: 'Quests', target: 5, baseline: 0 });
+    expect(goalProgress(g, null, null, T0 + 2 * HOUR, counters)).toMatchObject({ current: 2, target: 5, pct: 40, met: false });
+    expect(goalProgress(g, state(), null, T0 + 2 * HOUR, counters)?.current).toBe(2);
+    expect(goalProgress({ ...g, target: 2 }, null, null, T0 + 2 * HOUR, counters)).toMatchObject({ current: 2, pct: 100, met: true });
+    // 2 quests in 2 hours from a baseline of 0: 3 left is 3 hours.
+    expect(goalProgress(g, null, null, T0 + 2 * HOUR, counters)?.etaMs).toBe(3 * HOUR);
+  });
+
+  test('without a counter the progress is unknown', () => {
+    const g = spec({ metric: 'quests', key: 'Quests', target: 5 });
+    expect(goalProgress(g, state(), null, T0)).toBeNull();
+    expect(goalBaseline(g, state(), null)).toBeNull();
+    expect(goalBaseline({ ...g, startedAt: T0 + 3 * HOUR }, null, null, counters)).toBe(0);
+  });
+
+  test('names the target in quests', () => {
+    expect(goalTarget(spec({ metric: 'quests', key: 'Quests', target: 5 }))).toBe('5 quests');
+    expect(goalTarget(spec({ metric: 'quests', key: 'Quests', target: 1 }))).toBe('1 quest');
   });
 });

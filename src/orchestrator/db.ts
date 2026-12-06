@@ -247,9 +247,11 @@ const MIGRATIONS: string[] = [
    );`,
 ];
 
-// Lower runs first. An autopilot run comes after every waiting instruction, so players can always interject.
-const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 WHEN 'autopilot' THEN 3 ELSE 1 END";
-const wakePriority = (wake: WakeKind): number => (wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : wake === 'autopilot' ? 3 : 1);
+// Lower runs first. A continuation and an autopilot run come after every waiting instruction, so players
+// can always interject; a continuation of a player request goes before an autopilot run.
+const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 WHEN 'continue' THEN 3 WHEN 'autopilot' THEN 4 ELSE 1 END";
+const wakePriority = (wake: WakeKind): number => (
+  wake === 'trigger_urgent' ? 0 : wake === 'instruction' ? 2 : wake === 'continue' ? 3 : wake === 'autopilot' ? 4 : 1);
 
 // instructions_queue reads only the waiting and running rows. The planner otherwise picks
 // instructions_guild_wake_created and reads every finished autopilot row of the guild.
@@ -429,9 +431,9 @@ export function openDb(path: string, now: () => number = Date.now) {
       const json = spec === null || spec === undefined ? null : JSON.stringify(spec);
       db.query('INSERT INTO guild_state (guild, paused, goal_spec) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET goal_spec = excluded.goal_spec').run(guild, json);
     },
-    /** The newest player instruction of the guild that ended (done or stopped), or null. */
+    /** The newest player instruction (or continuation of one) of the guild that ended (done or stopped), or null. */
     lastFinishedInstruction(guild: string): InstructionRow | null {
-      const r = db.query("SELECT * FROM instructions WHERE guild = ? AND wake = 'instruction' AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;
+      const r = db.query("SELECT * FROM instructions WHERE guild = ? AND wake IN ('instruction', 'continue') AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;
       return r ? toInstruction(r) : null;
     },
     /** True when a row of this wake kind waits or runs. */
@@ -553,6 +555,10 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('INSERT INTO events (guild, type, text, data, time) VALUES (?, ?, ?, ?, ?) RETURNING id')
         .get(guild, type, text, data === undefined ? null : JSON.stringify(data), now()) as { id: number };
       return r.id;
+    },
+    /** The count of events of one type and guild at or after `since`. For the quests goal metric. */
+    countEventsSince(guild: string, type: DbEventType, since: number): number {
+      return (db.query('SELECT COUNT(*) AS n FROM events WHERE guild = ? AND type = ? AND time >= ?').get(guild, type, since) as { n: number }).n;
     },
     recentEvents(limit = 20, guild?: string): EventRow[] {
       const rows = (guild === undefined
