@@ -9,6 +9,8 @@ export interface FrameSource {
   frame(mode: FrameMode): Promise<Uint8Array>;
   // When present: a frame is dropped if the tab is not in the game after the capture.
   inGame?(): Promise<boolean>;
+  // When present: distinguishes a transient map load from an actual logout in the log.
+  loggedIn?(): Promise<boolean>;
   // When present: checkRig() runs it once; a failure turns frames off for this tab.
   selfCheck?(): Promise<void>;
 }
@@ -75,7 +77,8 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       if (opts.source.inGame) {
         const readyBefore = await opts.source.inGame().catch(() => false);
         if (!readyBefore) {
-          log('frame store: frame dropped: the tab is out of the game');
+          const loading = opts.source.loggedIn ? await opts.source.loggedIn().catch(() => false) : false;
+          log(loading ? 'frame store: frame skipped: the map is loading' : 'frame store: frame dropped: the tab is out of the game');
           return false;
         }
         if (myRun !== run || handle === null) return false;
@@ -85,7 +88,8 @@ export function createFrameStore(opts: FrameStoreOptions): FrameStore {
       if (opts.source.inGame) {
         const ready = await opts.source.inGame().catch(() => false);
         if (!ready) {
-          log('frame store: frame dropped: the tab left the game during the capture');
+          const loading = opts.source.loggedIn ? await opts.source.loggedIn().catch(() => false) : false;
+          log(loading ? 'frame store: frame skipped: the map is loading' : 'frame store: frame dropped: the tab left the game during the capture');
           return false;
         }
         if (myRun !== run || handle === null) return false;

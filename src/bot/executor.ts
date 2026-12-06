@@ -131,7 +131,7 @@ export function lastInstructionText(row: { wake?: string; text: string; summary:
   return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
-const FINISHED_QUESTS_CHARS = 300;
+const FINISHED_QUESTS_CHARS = 800;
 
 /** "Finished quests (N): A, B, +K more." with the names newest first, or null for none. */
 export function finishedQuestsLine(names: readonly string[] | undefined): string | null {
@@ -264,6 +264,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   const { cfg, guildCfg, db, budget, runner, link, clean, cleanUntrusted, log } = ctx;
   const turnTimeoutMs = opts.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   let inFlight: Promise<void> | null = null;
+  let lastCelebratedGoalStartedAt: number | null = null;
 
   const telemetryStore: Store = {
     ...ctx.store,
@@ -782,6 +783,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       const models = modelsFor(budget.status(), cfg);
       const startState = !isReview ? (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })() : null;
+      const startGoal = !isReview ? ctx.goalProgress() : null;
+      const startGoalMet = startGoal?.progress?.met === true;
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
       if (!isReview) {
         if (link.tabStatus() === 'in_game') link.startFrames();
@@ -923,6 +926,17 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
       ctx.emit(receiptEvent(rowDisplayText(row), `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+      const endGoal = ctx.goalProgress();
+      if (
+        endGoal
+        && endGoal.spec.autopilot === null
+        && endGoal.progress?.met
+        && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
+        && !(startGoal && startGoal.spec.startedAt === endGoal.spec.startedAt && startGoalMet)
+      ) {
+        lastCelebratedGoalStartedAt = endGoal.spec.startedAt;
+        await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
+      }
     } finally {
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);

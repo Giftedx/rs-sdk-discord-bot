@@ -436,7 +436,7 @@ describe('the item ledger and finished quests in the executor', () => {
     const line = many.slice(many.indexOf('Finished quests'));
     expect(line).toStartWith('Finished quests (60): Quest number 0, Quest number 1,');
     expect(line).toMatch(/, \+\d+ more\.$/);
-    expect(line.length).toBeLessThan(400);
+    expect(line.length).toBeLessThan(900);
   });
 
   test('the executor gives the finished quests to every wake, and its tools record quests and read the ledger', async () => {
@@ -800,6 +800,41 @@ describe('continue mode', () => {
       await settle(db, ctx);
       expect(rowCount(db)).toBe(1);
       expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the bot is paused.');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('celebrates once when a non-autopilot structured goal reaches met', async () => {
+    let questsDone = 1;
+    const { ctx, db } = makeContext(async () => {
+      questsDone = 2;
+      return finishReply({ summary: 'Completed the 2nd quest.' });
+    });
+    const posted: string[] = [];
+    const adv: string[] = [];
+    const spec: GoalSpec = { metric: 'quests', key: 'Quests', target: 2, baseline: 0, startedAt: 1_000, autopilot: null };
+    const c = ctx as unknown as Record<string, unknown>;
+    c.getGoal = () => 'Complete 2 new quests';
+    c.getGoalSpec = () => spec;
+    c.goalProgress = () => ({ spec, progress: { current: questsDone, target: 2, pct: questsDone >= 2 ? 100 : 50, met: questsDone >= 2 } });
+    c.posts = { announce: async (t: string) => { posted.push(t); return true; } };
+    c.advLog = { add: (t: string) => adv.push(t) };
+
+    const executor = createGuildExecutor(ctx);
+    try {
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'finish quest 2');
+      executor.runNext();
+      await settle(db, ctx);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain('🎉 Goal reached: Complete 2 new quests (2/2 (100%))');
+      expect(adv.some(l => l.includes('🎉 Goal reached:'))).toBe(true);
+
+      // A later instruction while the same goal stays met does not celebrate again.
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'check bank');
+      executor.runNext();
+      await settle(db, ctx);
+      expect(posted).toHaveLength(1);
     } finally {
       await executor.stopRunning();
     }

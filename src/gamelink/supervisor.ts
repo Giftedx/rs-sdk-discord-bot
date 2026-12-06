@@ -20,6 +20,7 @@ export function reloginDelayMs(random: () => number = Math.random): number {
 
 export interface SupervisedTab {
   inGame(): Promise<boolean>;
+  loggedIn?(): Promise<boolean>;
   keepAlive(): Promise<void>;
   reload(opts?: { ignoreCache?: boolean }): Promise<void>;
   // The login message of the client, or null.
@@ -173,8 +174,17 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       return;
     }
     if (outSince === null) outSince = t;
-    if (status === 'in_game') { setStatus('out_of_game'); log('game tab left the game'); }
-    else if (status === 'reloading') { setStatus('out_of_game'); }
+    if (status === 'in_game') {
+      // Map/floor loads briefly drop sceneState below 2 while gameClient.ingame stays true.
+      const stillLoggedIn = opts.tab.loggedIn ? await opts.tab.loggedIn().catch(() => false) : false;
+      if (stopped) return;
+      if (stillLoggedIn && t - outSince < outGraceMs) {
+        if (opts.idleGuard) await opts.tab.keepAlive().catch(() => {});
+        return;
+      }
+      setStatus('out_of_game');
+      log('game tab left the game');
+    } else if (status === 'reloading') { setStatus('out_of_game'); }
 
     const message = await readMessage();
     if (stopped) return;

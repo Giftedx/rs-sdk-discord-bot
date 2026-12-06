@@ -195,3 +195,24 @@ test('transient checkRig errors can retry, while RigCheckError disables and clea
   expect(s.disabled).toBe(true);
   expect(s.latest()).toBeNull();
 });
+
+test('logs map loading instead of left the game when loggedIn() is true during !inGame()', async () => {
+  const lines: string[] = [];
+  const { timers } = fakeTimers();
+  let calls = 0;
+  const s = createFrameStore({
+    source: {
+      frame: async () => png(9),
+      inGame: async () => { calls++; return calls === 1; },
+      loggedIn: async () => true,
+    },
+    timers,
+    log: l => lines.push(l),
+  });
+  s.start();
+  await Bun.sleep(5);
+  expect(s.latest()).toBeNull();
+  expect(lines).toContain('frame store: frame skipped: the map is loading');
+  expect(lines.some(l => l.includes('left the game'))).toBe(false);
+  s.stop();
+});

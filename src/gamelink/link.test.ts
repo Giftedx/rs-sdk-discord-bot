@@ -823,6 +823,64 @@ describe('openLocalGameLink', () => {
     await link.close();
   });
 
+  test('logout() parks the game tab and pauses proxy stale watch only when logout succeeds', async () => {
+    let logoutResult = false;
+    let parkCalls = 0;
+    let noteOutCalls = 0;
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          park: async () => { parkCalls++; },
+          logout: async () => logoutResult,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          noteTabOutOfGame: () => { noteOutCalls++; },
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+
+    expect(await g.logout()).toBe(false);
+    expect(parkCalls).toBe(0);
+    expect(noteOutCalls).toBe(0);
+
+    logoutResult = true;
+    expect(await g.logout()).toBe(true);
+    expect(parkCalls).toBe(1);
+    expect(noteOutCalls).toBe(1);
+    await link.close();
+  });
+
   test('login() does not clear a refused login: only a relog (SIGHUP) does', async () => {
     let reloads = 0;
     const pb: ProfiledBrowser = {

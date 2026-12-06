@@ -18,8 +18,8 @@ const MAX_CHANGE_NOTE = 120;
 const MAX_LINEAGE = 10;
 const MAX_SCRIPT_CHARS = 40_000;
 const MAX_NOTES_CHARS = 20_000;
-/** Notes whose largest size is under this keep only the per-write guard. */
-const NOTES_PEAK_FLOOR = 1_000;
+/** Notes whose largest size is under this keep only the per-write guard (task notes live in task.md). */
+const NOTES_PEAK_FLOOR = 200;
 const MAX_NOTES_ARCHIVES = 20;
 /** The task notes (task.md): the steps of the current task, with no shrink guard. */
 export const MAX_TASK_CHARS = 4_000;

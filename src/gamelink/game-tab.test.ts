@@ -211,18 +211,34 @@ describe('game tab', () => {
     expect(Date.now() - start).toBeLessThan(6000);
   }, T);
 
-  browserTest('inGame needs gameClient.ingame and a loaded map (sceneState 2)', async () => {
+  browserTest('inGame needs gameClient.ingame and a loaded map (sceneState 2), while loggedIn only checks ingame', async () => {
     const t = await tab();
     expect(await t.inGame()).toBe(true);
+    expect(await t.loggedIn!()).toBe(true);
     const found = await gamePage();
     await found.evaluate(() => { (window as any).gameClient.sceneState = 1; });
     expect(await t.inGame()).toBe(false);
+    expect(await t.loggedIn!()).toBe(true);
     await found.evaluate(() => { delete (window as any).gameClient.sceneState; });
     expect(await t.inGame()).toBe(false);
+    expect(await t.loggedIn!()).toBe(true);
     await found.evaluate(() => { (window as any).gameClient.sceneState = 2; (window as any).gameClient.ingame = false; });
     expect(await t.inGame()).toBe(false);
+    expect(await t.loggedIn!()).toBe(false);
     await found.evaluate(() => { delete (window as any).gameClient; });
     expect(await t.inGame()).toBe(false);
+    expect(await t.loggedIn!()).toBe(false);
+  }, T);
+
+  browserTest('park() moves the tab to about:blank and reload() logs back in', async () => {
+    const t = await tab();
+    expect(await t.inGame()).toBe(true);
+    await t.park!();
+    expect((await browser.pages()).some(p => p.url() === 'about:blank')).toBe(true);
+    expect(await t.inGame()).toBe(false);
+    expect(await t.loginMessage()).toBeNull();
+    await t.reload();
+    expect(await t.inGame()).toBe(true);
   }, T);
 
   browserTest('loginMessage joins loginMes1 and loginMes2; null without a client', async () => {

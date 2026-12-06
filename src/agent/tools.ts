@@ -254,7 +254,7 @@ const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTo
   },
   record_quest: {
     name: 'record_quest',
-    description: 'Record a finished quest by its name, after the game said "Quest complete!". The wake context lists the finished quests.',
+    description: 'Record a finished quest by its name, both when the game says "Quest complete!" and whenever an NPC or the game shows the quest was already completed earlier. It updates only the finished-quests list and does not add credit to a quests goal. The wake context lists the finished quests.',
     input_schema: obj({ name: { type: 'string', description: 'The quest name, for example "The Restless Ghost".' } }, ['name']),
   },
 };

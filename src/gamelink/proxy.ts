@@ -83,6 +83,8 @@ export interface ProxyHandle {
   auditStats?(): AuditStats;
   // Drops the gateway socket and connects again at once, the direct route first. For SIGUSR1.
   reconnect(): void;
+  // Pauses the state-silence stale timer while the game tab is intentionally parked out of the game.
+  noteTabOutOfGame?(): void;
   // Actions sent to the gateway whose sdk_action_result has not come yet.
   actionsInFlight(): number;
   // True when no action is in flight, at once or within timeoutMs (capped at WAIT_IDLE_CAP_MS).
@@ -374,6 +376,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let currentBootToken = opts.bootToken;
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
+  let pauseStaleWatch: (() => void) | null = null;
   let reconnectTimer: unknown = null;
   let upstreamTimer: unknown = null;         // the handshake timeout, then the ping or the stale timer
   let refusals = 0;                          // consecutive refused logins
@@ -498,6 +501,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     const wasReady = upstreamReady;
     upstream = null;
     upstreamReady = false;
+    pauseStaleWatch = null;
     lastConnected = null;
     clearUpstreamTimer();
     lastError = reason;
@@ -585,6 +589,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       staleWatch = true;
       pingSentAt = null;
       armStale();
+    };
+    pauseStaleWatch = () => {
+      if (upstream !== ws || !upstreamReady) return;
+      staleWatch = false;
+      stateMessages = 0;
+      armPing();
     };
     armUpstreamTimer(ws, upstreamHandshakeTimeoutMs, `no sdk_connected from the gateway within ${upstreamHandshakeTimeoutMs} ms`);
 
@@ -884,6 +894,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         const wasReady = upstreamReady;
         upstream = null;
         upstreamReady = false;
+        pauseStaleWatch = null;
         clearUpstreamTimer();
         clearInFlight();
         notifyIdle();
@@ -892,6 +903,9 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       }
       log('reconnect to the gateway requested');
       connectUpstream();
+    },
+    noteTabOutOfGame() {
+      pauseStaleWatch?.();
     },
     async stop() {
       stopped = true;

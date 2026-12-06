@@ -133,6 +133,14 @@ describe('store', () => {
     expect(() => s.writeNotes('c'.repeat(9))).toThrow(StoreError);
   });
 
+  test('medium notes (>= 200 chars) are protected by the peak guard against wearing down', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-notes-medium-'));
+    const s = createStore(dir);
+    s.writeNotes('a'.repeat(529));
+    expect(() => s.writeNotes('b'.repeat(211))).toThrow('half of their largest size (529 chars)');
+    expect(s.readNotes()).toBe('a'.repeat(529));
+  });
+
   test('a confirmed shrink keeps the old notes in a dated archive, the newest 20 only', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-notes-archive-'));
     let t = Date.UTC(2026, 11, 6, 8, 0, 0);

@@ -1545,3 +1545,26 @@ test('tracks authFailures and policyDenials and emits rate-limited redacted audi
     expect(l).not.toContain('::secretchatpayload');
   }
 });
+
+test('noteTabOutOfGame pauses staleWatch after live state messages until two more arrive', async () => {
+  const ft = fakeTimers();
+  const { gw, proxy } = await setup({ timers: ft.timers, reconnectDelayMs: () => 20 });
+  gw.send({ type: 'sdk_state', state: { tick: 1 } });
+  gw.send({ type: 'sdk_state', state: { tick: 2 } });
+  await waitFor(() => ft.has(60_000));
+
+  proxy.noteTabOutOfGame?.();
+  expect(ft.has(60_000)).toBe(false);
+  expect(ft.has(30_000)).toBe(true);
+  ft.fire(60_000);
+  await Bun.sleep(20);
+  expect(gw.connectCount).toBe(1);
+  expect(proxy.status()).toMatchObject({ connected: true, lastError: null, reconnects: 0 });
+
+  // Two subsequent state messages re-arm staleWatch.
+  gw.send({ type: 'sdk_state', state: { tick: 3 } });
+  await Bun.sleep(10);
+  expect(ft.has(60_000)).toBe(false);
+  gw.send({ type: 'sdk_state', state: { tick: 4 } });
+  await waitFor(() => ft.has(60_000));
+});

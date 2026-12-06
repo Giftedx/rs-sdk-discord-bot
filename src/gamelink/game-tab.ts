@@ -53,11 +53,15 @@ export interface GameTabOptions {
 export interface GameTab {
   selfCheck(): Promise<void>;
   inGame(): Promise<boolean>;
+  // True while the client is logged in, including brief map/floor loads (sceneState !== 2).
+  loggedIn?(): Promise<boolean>;
   // The login message of the client (loginMes1 and loginMes2 of Client.ts), or null.
   loginMessage(): Promise<string | null>;
   frame(mode: FrameMode): Promise<Uint8Array>;
   keepAlive(): Promise<void>;
   reload(opts?: { ignoreCache?: boolean }): Promise<void>;
+  // Parks the tab on about:blank while resting so the login screen canvas stops burning CPU.
+  park?(): Promise<void>;
   // Clicks the logout button of the client until the page is out of the game. True when it left.
   logout(deadlineMs?: number): Promise<boolean>;
   close(): Promise<void>;
@@ -357,6 +361,13 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       return ready;
     },
 
+    async loggedIn() {
+      return withDeadline(page.evaluate(() => {
+        const gc = (window as unknown as { gameClient?: { ingame?: unknown } }).gameClient;
+        return gc?.ingame === true;
+      }), evalDeadlineMs, 'loggedIn check timed out');
+    },
+
     async loginMessage() {
       const text = await withDeadline(page.evaluate(() => {
         const gc = (window as unknown as { gameClient?: { loginMes1?: unknown; loginMes2?: unknown } }).gameClient;
@@ -397,6 +408,16 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       }
       await reloadRedacted(page, safeUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
       await loginPage();
+    },
+
+    async park() {
+      fpsApplied = false;
+      if (page.isClosed() || opts.browser.connected === false || page.url() === 'about:blank') return;
+      await withDeadline(
+        page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: gotoTimeoutMs }),
+        Math.min(5_000, gotoTimeoutMs),
+        'park to about:blank timed out',
+      ).catch(() => {});
     },
 
     async logout(deadlineMs = 15_000) {

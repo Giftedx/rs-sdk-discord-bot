@@ -248,4 +248,61 @@ describe('supervisor', () => {
     expect(statuses).toEqual(['reloading', 'out_of_game']);
     expect(logs.some(l => l.includes('left the game'))).toBe(false);
   });
+
+  test('tolerates transient map loads while loggedIn() is true, and transitions if stuck past outGraceMs', async () => {
+    let t = 0;
+    let inGame = true;
+    let loggedIn = true;
+    let keepAlives = 0;
+    let reloads = 0;
+    const logs: string[] = [];
+    const statuses: string[] = [];
+    const s = createSupervisor({
+      tab: {
+        inGame: async () => inGame,
+        loggedIn: async () => loggedIn,
+        keepAlive: async () => { keepAlives++; },
+        reload: async () => { reloads++; inGame = true; loggedIn = true; },
+      },
+      idleGuard: true,
+      outGraceMs: 60_000,
+      reloginDelay: () => 20_000,
+      now: () => t,
+      log: line => logs.push(line),
+      onStatusChange: next => statuses.push(next),
+    });
+
+    await s.check();
+    expect(s.status()).toBe('in_game');
+    expect(keepAlives).toBe(1);
+
+    // Map/floor transition: inGame drops briefly, loggedIn stays true.
+    inGame = false;
+    t = 10_000;
+    await s.check();
+    expect(s.status()).toBe('in_game');
+    expect(keepAlives).toBe(2);
+    expect(statuses).toEqual(['in_game']);
+    expect(logs.some(l => l.includes('left the game'))).toBe(false);
+
+    // Map finishes loading: outSince resets cleanly.
+    inGame = true;
+    t = 15_000;
+    await s.check();
+    expect(s.status()).toBe('in_game');
+    expect(statuses).toEqual(['in_game']);
+
+    // Stuck loading for >= outGraceMs must still transition to out_of_game and reload.
+    inGame = false;
+    t = 20_000;
+    await s.check();
+    expect(s.status()).toBe('in_game');
+    t = 80_000;
+    await s.check();
+    expect(s.status()).toBe('out_of_game');
+    expect(logs.some(l => l.includes('left the game'))).toBe(true);
+    t = 100_000;
+    await s.check();
+    expect(reloads).toBe(1);
+  });
 });

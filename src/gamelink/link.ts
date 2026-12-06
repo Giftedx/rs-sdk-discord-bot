@@ -508,10 +508,14 @@ async function startLocalGuild(
       store.stop();
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);
+      if (out && epoch === myEpoch && !closing) {
+        await gameTab.park?.().catch(() => {});
+      }
       if (epoch === myEpoch && !closing) {
         if (out) {
           postLogoutStatus = 'out_of_game';
           loggedOutAt = now();
+          prx.noteTabOutOfGame?.();
         }
         // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
         // unless the game refused the login: that supervisor stays stopped until a relog.
