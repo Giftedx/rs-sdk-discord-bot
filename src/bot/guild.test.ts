@@ -120,8 +120,8 @@ function makeFixture(opts: {
   const gallerySent: { content: string; png?: Uint8Array; files?: unknown[] }[] = [];
   const logSent: { content: string }[] = [];
   const logEdits: { content: string }[] = [];
-  const channelSent: { content: string; components?: unknown[] }[] = [];
-  const channelEdits: { id: string; content: string; components?: unknown[] }[] = [];
+  const channelSent: { content: string; components?: unknown[]; files?: unknown[] }[] = [];
+  const channelEdits: { id: string; content: string; components?: unknown[]; files?: unknown[] }[] = [];
   const logs: string[] = [];
 
   const guildLink: GuildLink = {
@@ -208,8 +208,15 @@ function makeFixture(opts: {
       fetchPins: async () => ({ items: [], hasMore: false }),
       // The newest messages as a discord.js Collection (a Map by id): none, so the card lookup finds no earlier card.
       fetch: async (query: { limit?: number }) => { recentFetches.push(query); return new Map(); },
-      edit: async (id: string, payload: { content?: string; components?: unknown[] }) => {
-        if (payload.content) channelEdits.push({ id, content: payload.content, ...(payload.components !== undefined ? { components: payload.components } : {}) });
+      edit: async (id: string, payload: { content?: string; components?: unknown[]; files?: unknown[] }) => {
+        if (payload.content) {
+          channelEdits.push({
+            id,
+            content: payload.content,
+            ...(payload.components !== undefined ? { components: payload.components } : {}),
+            ...(payload.files !== undefined ? { files: payload.files } : {}),
+          });
+        }
       },
       pin: async () => {},
     },
@@ -247,11 +254,17 @@ function makeFixture(opts: {
         },
       }),
     },
-    send: async (payload: { content?: string; components?: unknown[] }) => {
+    send: async (payload: { content?: string; components?: unknown[]; files?: unknown[] }) => {
       if (payload.content?.startsWith('**Working on**') && opts.onWorkSend) {
         return opts.onWorkSend({ content: payload.content });
       }
-      if (payload.content) channelSent.push({ content: payload.content, ...(payload.components !== undefined ? { components: payload.components } : {}) });
+      if (payload.content) {
+        channelSent.push({
+          content: payload.content,
+          ...(payload.components !== undefined ? { components: payload.components } : {}),
+          ...(payload.files !== undefined ? { files: payload.files } : {}),
+        });
+      }
       const id = `msg-${sentCardIds.length + 1}`;
       sentCardIds.push(id);
       return { id, edit: async (p: { content?: string; components?: unknown[] }) => {
@@ -541,7 +554,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(typeof calls[1]!.system).toBe('string');
     expect(calls[1]!.max_tokens).toBeLessThanOrEqual(512);
     expect((calls[1]!.messages as { content: string }[])[0]!.content).toContain('<knowledge>');
-    expect(drawn).toEqual([]); // card: null suppressed false-positive prayer card!
+    expect(drawn.filter(k => k !== 'live_status')).toEqual([]); // card: null suppressed false-positive prayer card!
     expect(replies[0]!.content).toBe('You need level 43 Prayer.');
 
     await guild.stop();
@@ -674,7 +687,8 @@ describe('Wave 2 bot behaviors in guild', () => {
       expect(edits).toHaveLength(1);
       expect(edits[0]!.files).toHaveLength(1);
     }
-    expect(drawn).toEqual(['status', 'skills', 'inventory', 'equipment']);
+    expect(drawn).toContain('live_status');
+    expect(drawn.filter(k => k !== 'live_status')).toEqual(['status', 'skills', 'inventory', 'equipment']);
     expect(smallCalls).toBe(0);
 
     await guild.stop();
@@ -793,11 +807,15 @@ describe('Wave 2 bot behaviors in guild', () => {
     await new Promise(r => setTimeout(r, 30));
 
     expect(frameCalls).toBe(0);
-    expect(drawCalls).toHaveLength(1);
-    expect(drawCalls[0]!.kind).toBe('instruction_receipt');
-    expect(drawCalls[0]!.frame).toBe('latest');
-    expect(drawCalls[0]!.framesActiveDuringDraw).toBe(false);
-    expect(drawCalls[0]!.framesActiveAfterTick).toBe(false);
+    const liveDraws = drawCalls.filter(c => c.kind === 'live_status');
+    expect(liveDraws.length).toBeGreaterThanOrEqual(1);
+    expect(liveDraws[0]!.frame).toBe('latest');
+    const receiptDraws = drawCalls.filter(c => c.kind !== 'live_status');
+    expect(receiptDraws).toHaveLength(1);
+    expect(receiptDraws[0]!.kind).toBe('instruction_receipt');
+    expect(receiptDraws[0]!.frame).toBe('latest');
+    expect(receiptDraws[0]!.framesActiveDuringDraw).toBe(false);
+    expect(receiptDraws[0]!.framesActiveAfterTick).toBe(false);
 
     await guild.stop();
     db.close();
@@ -1094,6 +1112,10 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(String(statusCardDraw!.data.goal)).not.toContain('hero42acct');
     expect(String(statusCardDraw!.data.goal)).toContain('<secret>');
     expect(String(statusCardDraw!.data.goal)).toContain('my character');
+    const liveCardDraw = drawnCards.find(c => c.kind === 'live_status');
+    expect(liveCardDraw).toBeDefined();
+    expect(JSON.stringify(liveCardDraw)).not.toContain(rotated);
+    expect(JSON.stringify(liveCardDraw)).not.toContain('hero42acct');
     await guild2.stop();
 
     const guild3 = await startGuild(sh, gCfg);
@@ -1334,7 +1356,8 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       } as unknown as ButtonInteraction);
       expect(btnOut[0]!.flags).toBe(MessageFlags.Ephemeral);
     }
-    expect(drawnKinds).toEqual(['quests', 'bank', 'ge', 'nearby']);
+    expect(drawnKinds).toContain('live_status');
+    expect(drawnKinds.filter(k => k !== 'live_status')).toEqual(['quests', 'bank', 'ge', 'nearby']);
 
     // Queue & run an instruction to verify [Stop] button on Working on, scoped to requester/operator, cleared on Done.
     const rowId = db.enqueueInstruction(gCfg.name, 'alice', 'chop oaks', 'instruction', { userId: 'u-owner' });
@@ -1744,7 +1767,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       expect(edits).toHaveLength(1);
       expect(edits[0]!.files).toHaveLength(1);
     }
-    expect(drawn).toEqual(['skills', 'inventory', 'equipment', 'bank', 'nearby']);
+    expect(drawn.filter(k => k !== 'live_status')).toEqual(['skills', 'inventory', 'equipment', 'bank', 'nearby']);
 
     const rejected: { content?: string; flags?: number }[] = [];
     await guild.onButton({
@@ -2633,7 +2656,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     await guild.onMessage(mkMsg('1'), 'what is in the shop?', true, async () => [], 'bot');
     await guild.onMessage(mkMsg('2'), 'what is in the trade?', true, async () => [], 'bot');
     await guild.onMessage(mkMsg('3'), 'what prayers are on?', true, async () => [], 'bot');
-    expect(drawnCards).toEqual(['shop', 'trade', 'prayer']);
+    expect(drawnCards.filter(k => k !== 'live_status')).toEqual(['shop', 'trade', 'prayer']);
     expect(promptsSeen[0]).toContain('General Store');
     expect(promptsSeen[1]).toContain('bob');
     expect(promptsSeen[2]).toContain('Thick Skin');
@@ -4726,7 +4749,7 @@ describe('idle logout and the login before work', () => {
       customId: QUESTS_BTN_ID, member: { roles: [] }, user: { id: 'u-quests' },
       reply: async (p: { files?: unknown[] }) => { questReplies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(drawn).toEqual(['quests']);
+    expect(drawn.filter(k => k !== 'live_status')).toEqual(['quests']);
     expect(questReplies[0]!.files).toHaveLength(1);
     expect(tab.calls).toEqual([]);
     await guild.stop();
@@ -4771,5 +4794,55 @@ describe('idle logout and the login before work', () => {
     expect(isResting(guild.tabStatus(), guild.tabReason())).toBe(true);
     await guild.stop();
     fx.db.close();
+  });
+
+  test('pinned StatusCard draws live_status status.png and auto-updates on idle state change and idle frame refresh', async () => {
+    const frame1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    const frame2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2]);
+    const cardPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+    let frameCall = 0;
+    const liveDraws: { data: Record<string, unknown>; frame: Uint8Array | 'latest' | null | undefined }[] = [];
+    const t0 = Date.now();
+    const fx = makeFixture({
+      cards: true,
+      stateSnapshot: { at: t0, state: SAMPLE_STATE },
+      frame: async () => (++frameCall === 1 ? frame1 : frame2),
+      drawCard: async (kind, data, frame) => {
+        if (kind === 'live_status') liveDraws.push({ data: data as Record<string, unknown>, frame });
+        return cardPng;
+      },
+    });
+    try {
+      const guild = await startGuild(fx.sh, fx.gCfg);
+      await guild.attach(fx.discord, () => {});
+      expect(liveDraws).toHaveLength(1);
+      expect(fx.channelSent).toHaveLength(1);
+      expect(fx.channelSent[0]!.content).toStartWith('🧭 **Adventurer Status**');
+      expect(fx.channelSent[0]!.content).not.toContain('\n');
+      expect((fx.channelSent[0]!.files as { name: string }[])[0]!.name).toBe('status.png');
+
+      // Initial idle frame capture populates initialFrame and redraws pinned StatusCard.
+      guild.tick();
+      await waitFor(() => liveDraws.length >= 2, 'initial idle frame card draw');
+      expect(liveDraws[1]!.frame).toEqual(frame1);
+
+      // 35s later with HP change while idle -> snapshot write triggers automatic StatusCard update.
+      setSystemTime(new Date(t0 + 35_000));
+      fx.setState({ at: t0 + 35_000, state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 7 } } });
+      guild.tick();
+      await waitFor(() => liveDraws.length >= 3, 'idle state snapshot card update');
+      expect((liveDraws[2]!.data.hp as { hp: number }).hp).toBe(7);
+
+      // 65s after initial frame capture -> periodic idle frame refresh captures frame2 and updates StatusCard.
+      setSystemTime(new Date(t0 + 65_000));
+      guild.tick();
+      await waitFor(() => liveDraws.length >= 4, 'periodic idle frame refresh');
+      expect(liveDraws.at(-1)!.frame).toEqual(frame2);
+
+      await guild.stop();
+    } finally {
+      setSystemTime();
+      fx.db.close();
+    }
   });
 });

@@ -1,8 +1,8 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -164,6 +164,45 @@ export interface DailyRecapCard {
   xp?: { skill: string; xp: number }[];
 }
 
+export type LiveStatusState = 'live' | 'idle' | 'resting' | 'paused' | 'offline';
+
+export interface LiveStatusGoal {
+  title: string;
+  current?: number;
+  target?: number;
+  pct?: number;
+  met?: boolean;
+  eta?: string;
+  autopilot?: boolean;
+}
+
+export interface LiveStatusQueueItem {
+  text: string;
+  user?: string;
+  votes?: number;
+}
+
+export interface LiveStatusCard {
+  state: LiveStatusState;
+  place?: string;
+  headline: string;
+  detail?: string;
+  detailLabel?: string;
+  goal?: LiveStatusGoal;
+  hp?: { hp: number; maxHp: number };
+  inventory?: { used: number; max: number };
+  quests?: { done: number; total?: number };
+  totalLevel?: number;
+  combatLevel?: number;
+  training?: { name: string; level: number; xpPerHour: number };
+  queueLength: number;
+  queue?: LiveStatusQueueItem[];
+  note?: string;
+  noteTone?: 'warn' | 'error' | 'info';
+  spend?: { usedUsd: number; capUsd: number };
+  hint?: string;
+}
+
 export interface StatusCard {
   hp: number;
   maxHp: number;
@@ -202,6 +241,7 @@ export interface CardDataMap {
   instruction_receipt: InstructionReceiptCard;
   daily_recap: DailyRecapCard;
   status: StatusCard;
+  live_status: LiveStatusCard;
   xp_chart: XpChartCard;
   equipment: EquipmentCard;
   inventory: InventoryCard;
@@ -223,6 +263,8 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   instruction_receipt: { width: 548, height: 1060 },
   daily_recap: { width: 600, height: 560 },
   status: { width: 720, height: 600 },
+  // 548 matches instruction_receipt so the 512x334 game view renders crisp 1:1 inside its frame.
+  live_status: { width: 548, height: 1120 },
   xp_chart: { width: 600, height: 400 },
   equipment: { width: 560, height: 440 },
   inventory: { width: 560, height: 900 },
@@ -602,6 +644,99 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const totalQp = optNum(o, 'totalQp', w, 1, 1000);
       if (totalQp !== undefined) q.totalQp = totalQp;
       out = q;
+      break;
+    }
+    case 'live_status': {
+      const state = o.state;
+      if (state !== 'live' && state !== 'idle' && state !== 'resting' && state !== 'paused' && state !== 'offline') {
+        throw new CardDataError(`${w}.state: invalid state`);
+      }
+      const ls: LiveStatusCard = {
+        state,
+        headline: str(o, 'headline', 200, w),
+        queueLength: num(o, 'queueLength', w, 0, 10_000),
+      };
+      const place = optStr(o, 'place', 80, w);
+      if (place) ls.place = place;
+      const detail = optStr(o, 'detail', 200, w);
+      if (detail) ls.detail = detail;
+      const detailLabel = optStr(o, 'detailLabel', 24, w);
+      if (detailLabel) ls.detailLabel = detailLabel;
+      const hint = optStr(o, 'hint', 140, w);
+      if (hint) ls.hint = hint;
+      const note = optStr(o, 'note', 300, w);
+      if (note) ls.note = note;
+      if (o.noteTone !== undefined) {
+        if (o.noteTone !== 'warn' && o.noteTone !== 'error' && o.noteTone !== 'info') {
+          throw new CardDataError(`${w}.noteTone: invalid tone`);
+        }
+        ls.noteTone = o.noteTone;
+      }
+      if (o.goal !== undefined) {
+        const gw = `${w}.goal`;
+        const g = obj(o.goal, gw);
+        const goal: LiveStatusGoal = { title: str(g, 'title', 120, gw) };
+        const current = optNum(g, 'current', gw, 0, 1_000_000_000);
+        if (current !== undefined) goal.current = current;
+        const target = optNum(g, 'target', gw, 1, 1_000_000_000);
+        if (target !== undefined) goal.target = target;
+        if (g.pct !== undefined) goal.pct = num(g, 'pct', gw, 0, 100, false);
+        if (g.met !== undefined) {
+          if (typeof g.met !== 'boolean') throw new CardDataError(`${gw}.met: not a boolean`);
+          goal.met = g.met;
+        }
+        const eta = optStr(g, 'eta', 40, gw);
+        if (eta) goal.eta = eta;
+        if (g.autopilot !== undefined) {
+          if (typeof g.autopilot !== 'boolean') throw new CardDataError(`${gw}.autopilot: not a boolean`);
+          goal.autopilot = g.autopilot;
+        }
+        ls.goal = goal;
+      }
+      if (o.hp !== undefined) {
+        const hw = `${w}.hp`;
+        const h = obj(o.hp, hw);
+        ls.hp = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
+      }
+      if (o.inventory !== undefined) {
+        const iw = `${w}.inventory`;
+        const iv = obj(o.inventory, iw);
+        ls.inventory = { used: num(iv, 'used', iw, 0, 28), max: num(iv, 'max', iw, 1, 28) };
+      }
+      if (o.quests !== undefined) {
+        const qw = `${w}.quests`;
+        const q = obj(o.quests, qw);
+        const total = optNum(q, 'total', qw, 1, 500);
+        ls.quests = { done: num(q, 'done', qw, 0, 500), ...(total !== undefined ? { total } : {}) };
+      }
+      const totalLevel = optNum(o, 'totalLevel', w, 1, 3_000);
+      if (totalLevel !== undefined) ls.totalLevel = totalLevel;
+      const combatLevel = optNum(o, 'combatLevel', w, 1, 200);
+      if (combatLevel !== undefined) ls.combatLevel = combatLevel;
+      if (o.training !== undefined) {
+        const tw = `${w}.training`;
+        const tr = obj(o.training, tw);
+        ls.training = {
+          name: str(tr, 'name', 30, tw),
+          level: num(tr, 'level', tw, 1, 99),
+          xpPerHour: num(tr, 'xpPerHour', tw, 0, 1_000_000_000),
+        };
+      }
+      const qList = rows(o, 'queue', 3, w, (k, kw) => {
+        const item: LiveStatusQueueItem = { text: str(k, 'text', 60, kw) };
+        const user = optStr(k, 'user', 24, kw);
+        if (user) item.user = user;
+        const votes = optNum(k, 'votes', kw, 0, 10_000);
+        if (votes !== undefined) item.votes = votes;
+        return item;
+      });
+      if (qList && qList.length > 0) ls.queue = qList;
+      if (o.spend !== undefined) {
+        const sw = `${w}.spend`;
+        const sp = obj(o.spend, sw);
+        ls.spend = { usedUsd: num(sp, 'usedUsd', sw, 0, 1_000_000_000, false), capUsd: num(sp, 'capUsd', sw, 0, 1_000_000_000, false) };
+      }
+      out = ls;
       break;
     }
     default:

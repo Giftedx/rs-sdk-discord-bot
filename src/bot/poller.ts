@@ -15,6 +15,7 @@ import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-ca
 // (OrchestratorDb.snapshotsSince leads with the state at its start time).
 export const SNAPSHOT_MIN_GAP_MS = 30_000;
 export const SNAPSHOT_HEARTBEAT_MS = 10 * 60_000;
+export const IDLE_FRAME_REFRESH_MS = 60_000;
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
 
@@ -75,6 +76,9 @@ export function createGuildPoller(ctx: GuildContext) {
   let pendingDeathFrame: Promise<Uint8Array | null> | null = null;
   let initialFrameInFlight = false;
   let initialFrameAttempted = false;
+  let initialFrameSeenLatest: Uint8Array | null = null;
+  let lastIdleFrameAt = 0;
+  let lastBudgetKey: string | null = null;
 
   /**
    * Saves open bank/GE/shop/trade snapshots when changed; clears lastSeenJson when a window
@@ -139,7 +143,9 @@ export function createGuildPoller(ctx: GuildContext) {
       if (lastTab === 'in_game' || !inGame) flushSession(ctx.channel !== null);
       if (!inGame) {
         ctx.initialFrame = null;
+        initialFrameSeenLatest = null;
         initialFrameAttempted = false;
+        lastIdleFrameAt = 0;
       }
       lastTab = tab;
       void ctx.card?.update();
@@ -147,23 +153,39 @@ export function createGuildPoller(ctx: GuildContext) {
       flushSession(ctx.channel !== null);
     }
 
-    if (link.latestFrame()) ctx.initialFrame = null;
+    const latestNow = link.latestFrame();
+    if (latestNow && latestNow.png !== initialFrameSeenLatest) {
+      ctx.initialFrame = null;
+      initialFrameSeenLatest = null;
+    }
 
     // Wait until attach() sets the channel so early events and wakes are never dropped silently.
     if (ctx.channel === null) return;
 
-    if (inGame && !ctx.current && !link.latestFrame() && !ctx.initialFrame && !initialFrameInFlight && !initialFrameAttempted) {
-      initialFrameAttempted = true;
-      initialFrameInFlight = true;
-      void link.frame()
-        .then(png => {
-          if (png && !ctx.stopping && link.tabStatus() === 'in_game') {
-            ctx.initialFrame = png;
-            void ctx.card?.update();
-          }
-        })
-        .catch(() => {})
-        .finally(() => { initialFrameInFlight = false; });
+    let cardDirty = false;
+    if (ctx.current !== null || link.framesActive() || !inGame) {
+      lastIdleFrameAt = 0;
+    } else if (!initialFrameInFlight) {
+      if (lastIdleFrameAt === 0 && latestNow) lastIdleFrameAt = latestNow.at;
+      const needInitial = !initialFrameAttempted && !latestNow && !ctx.initialFrame;
+      const needPeriodic = lastIdleFrameAt > 0
+        && now - lastIdleFrameAt >= IDLE_FRAME_REFRESH_MS
+        && (!latestNow || now - latestNow.at >= IDLE_FRAME_REFRESH_MS);
+      if (needInitial || needPeriodic) {
+        if (needInitial) initialFrameAttempted = true;
+        initialFrameInFlight = true;
+        lastIdleFrameAt = now;
+        void link.frame()
+          .then(png => {
+            if (png && !ctx.stopping && link.tabStatus() === 'in_game') {
+              initialFrameSeenLatest = link.latestFrame()?.png ?? null;
+              ctx.initialFrame = png;
+              void ctx.card?.update();
+            }
+          })
+          .catch(() => {})
+          .finally(() => { initialFrameInFlight = false; });
+      }
     }
 
     const curId = ctx.current?.row.id ?? null;
@@ -191,6 +213,7 @@ export function createGuildPoller(ctx: GuildContext) {
         db.addSnapshot(guildName, cs, now);
         lastSnapshotAt = now;
         lastSnapshotJson = json;
+        if (!ctx.current) cardDirty = true;
       }
     }
 
@@ -235,10 +258,14 @@ export function createGuildPoller(ctx: GuildContext) {
           ctx.emit(e, false, undefined, undefined, { x: cs.x, z: cs.z, plane: cs.plane });
         } else {
           ctx.emit(e);
+          cardDirty = true;
         }
       }
       const finished = quests.observe(state.gameMessages ?? []);
-      for (let i = 0; i < finished; i++) ctx.emit({ kind: 'quest' });
+      for (let i = 0; i < finished; i++) {
+        ctx.emit({ kind: 'quest' });
+        cardDirty = true;
+      }
       // The state has no quest name, so the AI of the running instruction records it (finished quests).
       if (finished > 0 && ctx.current?.agent) {
         ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
@@ -249,6 +276,9 @@ export function createGuildPoller(ctx: GuildContext) {
     // Share one budget.status() and paused snapshot across wakes.tick and runNext();
     // skip non-urgent queue/timer/review queries when a wake cannot start.
     const bStatus = budget.status();
+    const budgetKey = `${bStatus.reason ?? ''}|${bStatus.routineOnly ? 1 : 0}`;
+    if (lastBudgetKey !== null && budgetKey !== lastBudgetKey) cardDirty = true;
+    lastBudgetKey = budgetKey;
     const paused = db.isPaused(guildName);
     const jobRunning = runner.isRunning();
     const canNonUrgent = ctx.current === null && !paused && bStatus.canWake;
@@ -310,6 +340,7 @@ export function createGuildPoller(ctx: GuildContext) {
       lastBufferedFramePng = stale?.png ?? null;
       lastInstructionId = null;
     }
+    if (cardDirty) void ctx.card?.update();
     ctx.idle?.tick(now);
     ctx.runNext(bStatus, paused);
   }

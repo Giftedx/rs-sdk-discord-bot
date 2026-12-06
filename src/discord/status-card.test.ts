@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
-import { CARD_LEGEND, CARD_MARKER, STATUS_ID, StatusCard, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
+import { CARD_LEGEND, CARD_MARKER, STATUS_ID, StatusCard, buildLiveStatusData, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, renderCardHeader, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
 
 class FakeChannel implements CardChannel {
   pinned: RecentMessage[] = [];
@@ -910,5 +910,125 @@ describe('the goal progress bar', () => {
 
   test('a card without a structured goal has no bar', () => {
     expect(renderCard(view, []).content).not.toContain('🎯');
+  });
+});
+
+describe('live_status graphical pinned card mode', () => {
+  test('buildLiveStatusData sanitizes secrets/account names, preserves stateKind/training/quests, and skips duplicate idle notes', () => {
+    const data = buildLiveStatusData({
+      stateKind: 'resting',
+      running: false,
+      goal: 'Complete 5 new quests',
+      goalProgress: { current: 2, target: 5, pct: 40, met: false, etaMs: 9 * 3_600_000, autopilot: true },
+      step: 'Idle.',
+      hp: { hp: 99, maxHp: 99 },
+      inventory: { used: 19, max: 28 },
+      quests: { done: 14, total: 68 },
+      totalLevel: 312,
+      combatLevel: 42,
+      place: 'Lumbridge (3200, 3268)',
+      lastEvent: 'hero42acct talked to Duke with hunter22',
+      xpSamples: [
+        { time: 0, skills: { Cooking: { level: 30, xp: 13_363 } } },
+        { time: 120_000, skills: { Cooking: { level: 31, xp: 14_863 } } },
+      ],
+      queueLength: 2,
+      queueItems: [{ text: 'cook trout for hero42acct', user: 'alice', votes: 3 }],
+      note: 'Logged out (idle). The next request logs the account in again.',
+      spend: { usedUsd: 5.54, capUsd: 10 },
+      showSpend: true,
+    }, ['hunter22'], ['hero42acct'], true);
+
+    expect(data.state).toBe('resting');
+    expect(data.headline).toContain('Logged out (idle)');
+    expect(data.note).toBeUndefined();
+    expect(data.detailLabel).toBe('Last');
+    expect(data.detail).not.toContain('hunter22');
+    expect(data.detail).not.toContain('hero42acct');
+    expect(data.detail).toContain('my character');
+    expect(data.goal).toEqual({
+      title: 'Complete 5 new quests',
+      current: 2,
+      target: 5,
+      pct: 40,
+      met: false,
+      eta: '9h',
+      autopilot: true,
+    });
+    expect(data.quests).toEqual({ done: 14, total: 68 });
+    expect(data.training).toEqual({ name: 'Cooking', level: 31, xpPerHour: 45_000 });
+    expect(data.queue).toEqual([{ text: 'cook trout for my character', user: 'alice', votes: 3 }]);
+    expect(data.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
+  });
+
+  test('renderImage posts 1-line header + status.png, skips unchanged draws, uses keepAttachment when only buttons change, and falls back to text on null or error', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    const logs: string[] = [];
+    const png1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    const png2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]);
+    let frameRef = new Uint8Array([1, 2]);
+    let v: CardView = { ...view, updatedAt: 1_700_000_000_000, frame: frameRef, buttons: [{ id: 'skills', label: 'Skills' }] };
+    let drawMode: 'ok' | 'null' | 'throw' = 'ok';
+    let drawCount = 0;
+    const card = new StatusCard({
+      channel: ch,
+      view: () => v,
+      secrets: [],
+      timers,
+      log: l => logs.push(l),
+      renderImage: async () => {
+        drawCount++;
+        if (drawMode === 'null') return null;
+        if (drawMode === 'throw') throw new Error('renderer busy');
+        return drawCount === 1 ? png1 : png2;
+      },
+    });
+
+    await card.init();
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.sent[0]!.content).toBe(renderCardHeader(1_700_000_000_000));
+    expect(ch.sent[0]!.attachmentName).toBe('status.png');
+    expect(ch.sent[0]!.frame).toBe(png1);
+    expect(drawCount).toBe(1);
+
+    // Same semantic state, frame ref, and buttons (even if updatedAt ticks) -> no draw, no edit.
+    v = { ...v, updatedAt: 1_700_000_015_000 };
+    await card.update();
+    expect(drawCount).toBe(1);
+    expect(ch.edits).toHaveLength(0);
+
+    // Only buttons change -> edit with keepAttachment: true and zero redraws.
+    v = { ...v, buttons: [{ id: 'skills', label: 'Skills' }, { id: 'quests', label: 'Quests' }] };
+    await card.update();
+    expect(drawCount).toBe(1);
+    expect(ch.edits).toHaveLength(1);
+    expect(ch.edits[0]!.opts).toEqual({ keepAttachment: true });
+
+    // State or frame changes -> redraws status.png and uploads new attachment.
+    frameRef = new Uint8Array([3, 4]);
+    v = { ...v, frame: frameRef };
+    await card.update();
+    expect(drawCount).toBe(2);
+    expect(ch.edits).toHaveLength(2);
+    expect(ch.edits[1]!.opts).toBeUndefined();
+    expect(ch.edits[1]!.msg.frame).toBe(png2);
+    expect(ch.edits[1]!.msg.attachmentName).toBe('status.png');
+
+    // renderImage throwing falls back cleanly to full plain-text renderCard once per warning.
+    drawMode = 'throw';
+    v = { ...v, step: 'chopping oaks' };
+    await card.update();
+    expect(ch.edits).toHaveLength(3);
+    expect(ch.edits[2]!.msg.content).toContain('chopping oaks');
+    expect(ch.edits[2]!.msg.attachmentName).toBeUndefined();
+    expect(logs.some(l => l.includes('falling back to text'))).toBe(true);
+
+    // Subsequent null fallback keeps plain text intact.
+    drawMode = 'null';
+    v = { ...v, step: 'banking oaks' };
+    await card.update();
+    expect(ch.edits).toHaveLength(4);
+    expect(ch.edits[3]!.msg.content).toContain('banking oaks');
   });
 });

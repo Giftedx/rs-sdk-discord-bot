@@ -123,6 +123,7 @@ function makeCanaryHarness(opts: {
 
   const channelSent: { id: string; content: string; components?: unknown[] }[] = [];
   const channelEdits: { id: string; content: string; components?: unknown[] }[] = [];
+  const drawnCards: { kind: string; data: Record<string, unknown> }[] = [];
   const gallerySent: { content: string; files?: { attachment: Uint8Array; name: string }[] }[] = [];
   const logSent: { content: string }[] = [];
   const membersMap = new Map<string, { roles: string[]; permissions?: bigint }>();
@@ -145,7 +146,10 @@ function makeCanaryHarness(opts: {
     setJobActive: async () => {},
     actionsInFlight: () => 0,
     waitIdle: async () => true,
-    drawCard: async () => PNG_1,
+    drawCard: async (kind: string, data: unknown) => {
+      drawnCards.push({ kind, data: data as Record<string, unknown> });
+      return PNG_1;
+    },
     logout: async () => true, login: async () => true,
     close: async () => {},
     state: () => stateSnap,
@@ -260,7 +264,7 @@ function makeCanaryHarness(opts: {
   } as unknown as Client;
 
   return {
-    root, sh, gCfg, db, discord, channelSent, channelEdits, gallerySent, logSent, membersMap, logs,
+    root, sh, gCfg, db, discord, channelSent, channelEdits, drawnCards, gallerySent, logSent, membersMap, logs,
     setTab: (tab: typeof tabStatusVal, reason: string | null = null) => { tabStatusVal = tab; tabReasonVal = reason; },
     setState: (state: unknown) => { stateSnap = state ? { state, at: Date.now() } : null; },
     setFrames: (frames: Uint8Array[]) => { framesList = frames; framesAt = Date.now(); },
@@ -363,10 +367,15 @@ describe('E5 local-stack multi-feature canary', () => {
     expect(h1.db.waitingOrder(h1.gCfg.name)).toEqual([idB, idA]);
     expect(h1.db.getQueueVotes(idB)).toEqual(['u1']);
 
-    // Check StatusCard refresh renders `(👍 1)` badge.
+    // Check StatusCard refresh renders vote count in live_status card payload and edits the pinned card.
     g1.refreshCard();
     await new Promise(r => setTimeout(r, 20));
-    expect(h1.channelEdits.some(e => e.content.includes('(👍 1)'))).toBe(true);
+    expect(h1.drawnCards.some(c =>
+      c.kind === 'live_status'
+      && Array.isArray(c.data.queue)
+      && c.data.queue.some((q: { text?: string; votes?: number }) => q.text === 'second queued task' && q.votes === 1),
+    )).toBe(true);
+    expect(h1.channelEdits.some(e => e.content.startsWith('🧭 **Adventurer Status**'))).toBe(true);
 
     // Non-operator fails /pause; operator succeeds via /pause and /status includes Pause/Resume button.
     await g1.onCommand(mkCmd('pause', { roles: [roleAllowed] }, 'u1', { bool: true }));

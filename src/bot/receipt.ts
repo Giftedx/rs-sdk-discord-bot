@@ -1,5 +1,5 @@
 // Card view, receipt, item-id book, and event-card formatting for one guild.
-import type { CardDataMap, CardKind, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
+import type { CardDataMap, CardKind, LiveStatusState, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
@@ -51,6 +51,9 @@ export interface ViewInput {
   readAll?: boolean;
   place?: string;
   queueItems?: { text: string; user?: string; votes?: number }[];
+  quests?: { done: number; total?: number };
+  totalLevel?: number;
+  combatLevel?: number;
   showSpend?: boolean;
 }
 
@@ -78,9 +81,22 @@ export function friendlyTabNote(status: string, reason?: string | null): string 
 }
 
 export function cardView(v: ViewInput): CardView {
-  const note = v.tabStatus !== 'in_game'
-    ? friendlyTabNote(v.tabStatus, v.tabReason)
-    : (v.paused ? 'Paused by operator.' : v.budgetNote ?? undefined);
+  let stateKind: LiveStatusState;
+  let note: string | undefined;
+  let noteTone: 'warn' | 'error' | 'info' | undefined;
+  if (v.tabStatus !== 'in_game') {
+    stateKind = isResting(v.tabStatus, v.tabReason) ? 'resting' : 'offline';
+    note = friendlyTabNote(v.tabStatus, v.tabReason);
+    noteTone = v.tabStatus === 'login_refused' ? 'error' : 'info';
+  } else if (v.paused) {
+    stateKind = 'paused';
+    note = 'Paused by operator.';
+    noteTone = 'warn';
+  } else {
+    stateKind = v.running !== null ? 'live' : 'idle';
+    note = v.budgetNote ?? undefined;
+    if (note) noteTone = note.toLowerCase().includes('cap') ? 'error' : 'warn';
+  }
   return {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
@@ -90,7 +106,9 @@ export function cardView(v: ViewInput): CardView {
     spend: v.spend,
     ...(v.showSpend ? { showSpend: true } : {}),
     running: v.running !== null,
+    stateKind,
     ...(note ? { note } : {}),
+    ...(noteTone ? { noteTone } : {}),
     ...(v.frame ? { frame: v.frame } : {}),
     ...(v.inventory ? { inventory: v.inventory } : {}),
     ...(v.xpSamples && v.xpSamples.length > 1 ? { xpSamples: v.xpSamples } : {}),
@@ -104,6 +122,9 @@ export function cardView(v: ViewInput): CardView {
     ...(v.readAll !== undefined ? { readAll: v.readAll } : {}),
     ...(v.place ? { place: v.place } : {}),
     ...(v.queueItems && v.queueItems.length > 0 ? { queueItems: v.queueItems } : {}),
+    ...(v.quests ? { quests: v.quests } : {}),
+    ...(v.totalLevel !== undefined ? { totalLevel: v.totalLevel } : {}),
+    ...(v.combatLevel !== undefined ? { combatLevel: v.combatLevel } : {}),
   };
 }
 

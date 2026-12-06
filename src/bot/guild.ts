@@ -12,7 +12,7 @@ import { createStore } from '../agent/store';
 import { sharedWorldData } from '../agent/world-data';
 import type { JobCgroup, JobLimits } from '../box/cgroup';
 import { createJobRunner, createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
-import type { SkillSample, XpChartCard } from '../cards/schema';
+import { isCardFrame, type SkillSample, type XpChartCard } from '../cards/schema';
 import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
@@ -30,6 +30,7 @@ import { formatPlace, nearestBank } from '../shared/regions';
 import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalCounters, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
 import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
+import { worldKnowledge } from '../shared/world-knowledge';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
@@ -415,6 +416,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const skillSamples = (since: number, now?: number): SkillSample[] =>
     skillSamplesOf(db.snapshotsSince<WakeState>(g.name, since), now);
 
+  let totalQuestsCache: number | undefined;
+  try {
+    const q = worldKnowledge().quests().length;
+    if (q > 0) totalQuestsCache = q;
+  } catch { /* optional world knowledge pack */ }
+
   function view() {
     const s = freshState();
     const p = s?.player;
@@ -444,6 +451,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       ...(r.wake === 'instruction' ? { user: clean(r.user) } : {}),
       votes: db.countQueueVotes(r.id),
     }));
+    const totalLevel = s
+      ? s.skills
+          .filter(k => isRealSkill(k.name))
+          .reduce((sum, k) => sum + (Number.isFinite(k.baseLevel) ? k.baseLevel : 0), 0)
+      : 0;
+    const combatLevel = p && Number.isFinite(p.combatLevel) && p.combatLevel > 0 ? p.combatLevel : undefined;
+    const doneQuests = db.finishedQuests(g.name).length;
+    const frame = ctx.initialFrame ?? link.latestFrame()?.png ?? null;
 
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
@@ -463,12 +478,15 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       queueItems,
       readAll: cfg.readAll,
       ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
+      quests: { done: doneQuests, ...(totalQuestsCache !== undefined ? { total: totalQuestsCache } : {}) },
+      ...(totalLevel > 0 ? { totalLevel } : {}),
+      ...(combatLevel !== undefined ? { combatLevel } : {}),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       showSpend: cfg.showSpend,
       budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
       tabStatus: link.tabStatus(),
       tabReason: link.tabReason(),
-      frame: link.latestFrame()?.png ?? ctx.initialFrame ?? null,
+      frame,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
       xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now()),
       lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
@@ -533,7 +551,24 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       } catch { /* optional thread discovery */ }
 
       const dynamicSecrets = { secrets: secretList, names: allAccounts, embedNames: true };
-      const sc = new StatusCard({ channel: cardChannel(ch), view, ...dynamicSecrets, timers: realTimers, log });
+      const sc = new StatusCard({
+        channel: cardChannel(ch),
+        view,
+        ...dynamicSecrets,
+        timers: realTimers,
+        log,
+        ...(cfg.cards ? {
+          renderImage: (data, frame) => {
+            const latest = link.latestFrame()?.png;
+            const arg = frame
+              ? (ctx.splitMode && latest && frame === latest
+                  ? 'latest'
+                  : (isCardFrame(frame) ? frame : null))
+              : null;
+            return ctx.cardSemaphore.acquire(() => link.drawCard('live_status', data, arg));
+          },
+        } : {}),
+      });
       await sc.init().catch(err => log(`status card failed: ${errText(err)}`));
       if (ctx.stopping) { sc.stop(); return; }
       ctx.card = sc;

@@ -89,6 +89,12 @@ describe('card tab', () => {
     // The view is 334 CSS pixels high, plus its frame.
     expect(size.height - without.height).toBeGreaterThanOrEqual(340 * CARD_DEVICE_SCALE);
     expect(size.height).toBeLessThanOrEqual(CARD_SIZES.instruction_receipt.height * CARD_DEVICE_SCALE);
+    // live_status also renders with or without a live game frame at width 548.
+    const liveWithout = pngSize(await tab!.draw('live_status', SAMPLE_CARDS.live_status));
+    const liveWith = pngSize(await tab!.draw('live_status', SAMPLE_CARDS.live_status, frame));
+    expect(liveWith.width).toBe(CARD_SIZES.live_status.width * CARD_DEVICE_SCALE);
+    expect(liveWith.height - liveWithout.height).toBeGreaterThanOrEqual(340 * CARD_DEVICE_SCALE);
+    expect(liveWith.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height * CARD_DEVICE_SCALE);
     // Other cards ignore a frame.
     const level = await tab!.draw('level_up', SAMPLE_CARDS.level_up, frame);
     expect(pngSize(level)).toEqual(pngSize(await tab!.draw('level_up', SAMPLE_CARDS.level_up)));

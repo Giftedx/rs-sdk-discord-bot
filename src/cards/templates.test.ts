@@ -99,8 +99,28 @@ describe('validateCardData', () => {
   test('rejects an unknown kind', () => {
     expect(() => validateCardData('nope' as never, {})).toThrow(/unknown card kind/);
     expect(isCardKind('status')).toBe(true);
+    expect(isCardKind('live_status')).toBe(true);
     expect(isCardKind('quests')).toBe(true);
     expect(isCardKind('nope')).toBe(false);
+  });
+
+  test('live_status card validates minimal, full, and invalid payloads', () => {
+    expect(validateCardData('live_status', { state: 'idle', headline: 'Ready.', queueLength: 0 })).toEqual({
+      state: 'idle',
+      headline: 'Ready.',
+      queueLength: 0,
+    });
+    const full = validateCardData('live_status', {
+      ...SAMPLE_CARDS.live_status,
+      note: 'Allowance reached.',
+      noteTone: 'warn',
+      spend: { usedUsd: 5.54, capUsd: 10 },
+    });
+    expect(full.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
+    expect(full.noteTone).toBe('warn');
+    expect(() => validateCardData('live_status', { state: 'bogus', headline: 'x', queueLength: 0 })).toThrow(/state/);
+    expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, hp: { hp: 300, maxHp: 99 } })).toThrow(/hp/);
+    expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: { title: 'g', pct: 101 } })).toThrow(/pct/);
   });
 
   test('quests card allows empty completed list and rejects invalid qp', () => {

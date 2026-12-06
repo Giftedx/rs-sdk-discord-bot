@@ -179,7 +179,7 @@ describe('cardChannel', () => {
       { id: 'b15', label: 'Fifteen' },
       { id: 'b16', label: 'Sixteen (ignored)' },
     ];
-    expect(await cc.send({ content: 'many buttons', frame: new Uint8Array([1, 2]), buttons })).toBe('id-2');
+    expect(await cc.send({ content: 'many buttons', frame: new Uint8Array([1, 2]), attachmentName: 'status.png', buttons })).toBe('id-2');
     const rows = sent[1]!.components as { components: { data: Record<string, unknown> }[] }[];
     expect(rows).toHaveLength(3);
     expect(rows[0]!.components).toHaveLength(5);
@@ -188,7 +188,7 @@ describe('cardChannel', () => {
     expect(rows[0]!.components[0]!.data.style).toBe(ButtonStyle.Secondary);
     expect(rows[0]!.components[1]!.data.style).toBe(ButtonStyle.Danger);
     expect(rows[0]!.components[2]!.data.style).toBe(ButtonStyle.Link);
-    expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
+    expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('status.png');
   });
 
   test('edit omits the attachments and files keys when keepAttachment is true, and clears attachments otherwise', async () => {
@@ -210,6 +210,7 @@ describe('cardChannel', () => {
     await cc.edit('m1', { content: 'c1', frame, buttons: [] });
     expect(edits[0]!.payload.attachments).toEqual([]);
     expect(edits[0]!.payload.files).toHaveLength(1);
+    expect((edits[0]!.payload.files as AttachmentBuilder[])[0]!.name).toBe('frame.png');
 
     await cc.edit('m1', { content: 'c2', frame, buttons: [] }, { keepAttachment: true });
     expect('attachments' in edits[1]!.payload).toBe(false);

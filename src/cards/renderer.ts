@@ -87,6 +87,26 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .qt{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;background:#2e2820;border:1px solid #1a1611;min-width:0}
 .qt .qn{flex:1;min-width:0;font-size:13px;color:#00ff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .qt .qp{font-size:12px;color:#ffff00;white-space:nowrap;flex:none}
+.head-left{display:flex;align-items:center;gap:8px;min-width:0}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid #000;font-size:11px;letter-spacing:.4px;flex:none;text-shadow:none}
+.pdot{width:6px;height:6px;border-radius:50%;flex:none}
+.pill.live{background:#183318;color:#00ff00;border-color:#0b1a0b}.pill.live .pdot{background:#00ff00}
+.pill.idle{background:#2b2418;color:#ff981f;border-color:#14110d}.pill.idle .pdot{background:#ff981f}
+.pill.resting{background:#26221c;color:#c9b98f;border-color:#14110d}.pill.resting .pdot{background:#c9b98f}
+.pill.paused{background:#332b14;color:#ffff00;border-color:#1a1508}.pill.paused .pdot{background:#ffff00}
+.pill.offline{background:#361816;color:#ff5244;border-color:#1a0b0a}.pill.offline .pdot{background:#ff3a2a}
+.live-stat .stat{padding:6px 8px}.live-stat .stat .v{font-size:17px}.live-stat .stat .l{font-size:11.5px}
+.train{flex-direction:row;align-items:center;gap:8px;padding:6px 10px}
+.train .tn{flex:1;min-width:0;font-size:13.5px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.train .tr{font-size:13.5px;color:#00ff00;white-space:nowrap;flex:none}
+.qlist{display:flex;flex-direction:column;gap:4px}
+.qitem{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.qitem .qi{color:#ff981f;flex:none}.qitem .qt-tx{flex:1;min-width:0;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qitem .qu{color:#c9b98f;font-size:12px;flex:none}.qitem .qv{color:#ffff00;font-size:12px;flex:none}
+.notice{background:#2b251e;border:1px solid #14110d;border-left:3px solid #ff981f;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:6px 10px;font-size:13px;line-height:1.32;color:#f5e6c4}
+.notice.error{border-left-color:#ff3a2a;color:#ffd4cf}.notice.info{border-left-color:#c9b98f;color:#e6dcc4}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 4px;font-size:12px;color:#c9b98f}
+.foot .fm{color:#ff981f;white-space:nowrap;flex:none}
 svg text{fill:#ff981f;font-size:11px;font-family:inherit;font-weight:bold}
 `;
 
@@ -640,6 +660,112 @@ export const CARD_PAGE_SCRIPT = `
     }
     c.appendChild(p);
     c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
+  };
+
+  var STATE_LABELS = { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' };
+  R.live_status = function(c, d, _icons, frame){
+    var h = el('div','head');
+    var hl = el('div','head-left');
+    var pill = el('span','pill ' + (STATE_LABELS[d.state] ? d.state : 'idle'));
+    pill.appendChild(el('span','pdot'));
+    pill.appendChild(el('span','',STATE_LABELS[d.state] || 'STATUS'));
+    hl.appendChild(pill);
+    hl.appendChild(el('div','kicker','Adventurer Status'));
+    h.appendChild(hl);
+    if (d.place) h.appendChild(el('div','meta',d.place));
+    c.appendChild(h);
+
+    if (frame) {
+      var vw = el('div','view');
+      vw.appendChild(img(frame, 'Game view'));
+      c.appendChild(vw);
+    }
+
+    var chat = el('div','chat');
+    if (d.state === 'live') {
+      chat.appendChild(line('clamp clamp2', [['Active: ', 'who'], [d.headline, 'said']]));
+    } else {
+      chat.appendChild(el('div','who clamp clamp2',d.headline));
+    }
+    if (d.detail) {
+      var det = el('div','game clamp clamp2');
+      if (d.detailLabel) det.appendChild(css(el('span','',d.detailLabel + ': '), 'font-weight:bold;color:#000'));
+      det.appendChild(document.createTextNode(d.detail));
+      chat.appendChild(det);
+    }
+    c.appendChild(chat);
+
+    if (d.goal) {
+      var gp = d.goal;
+      var metaParts = [];
+      if (gp.pct !== undefined) metaParts.push(Math.round(gp.pct) + '%');
+      if (gp.current !== undefined && gp.target !== undefined) metaParts.push(fmt(gp.current) + ' / ' + fmt(gp.target));
+      if (gp.met) metaParts.push('Reached');
+      else if (gp.eta) metaParts.push('~' + gp.eta + ' left');
+      if (gp.autopilot) metaParts.push('Autopilot');
+      var gw = well('Goal: ' + gp.title, metaParts.length ? metaParts.join(DOT) : undefined);
+      if (gp.pct !== undefined) {
+        var barFill = gp.met ? '#00d400' : gp.autopilot ? '#e0a800' : '#00b400';
+        gw.appendChild(bar(gp.pct, barFill, 'thin'));
+      }
+      c.appendChild(gw);
+    }
+
+    if (d.hp) {
+      var hp = css(el('div'), 'display:flex;align-items:center;gap:10px;padding:0 4px');
+      hp.appendChild(badge('Hitpoints', 22));
+      hp.appendChild(bar(d.hp.hp / Math.max(1, d.hp.maxHp) * 100, '#00b400', 'hp'));
+      hp.appendChild(css(el('span','',d.hp.hp + ' / ' + d.hp.maxHp), 'color:' + (d.hp.hp * 4 <= d.hp.maxHp ? '#ff3a2a' : '#ffff00') + ';min-width:54px;text-align:right'));
+      c.appendChild(hp);
+    }
+
+    var statTiles = [];
+    if (d.inventory) statTiles.push([d.inventory.used + ' / ' + d.inventory.max, 'Bag']);
+    if (d.quests) statTiles.push([d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests']);
+    statTiles.push([d.queueLength === 0 ? 'Empty' : fmt(d.queueLength) + ' waiting', 'Queue']);
+    if (d.totalLevel !== undefined) statTiles.push([fmt(d.totalLevel), 'Total Level']);
+    var grid = stats(statTiles, Math.min(4, Math.max(1, statTiles.length)));
+    grid.classList.add('live-stat');
+    c.appendChild(grid);
+
+    if (d.training) {
+      var tr = css(well(), 'flex-direction:row;align-items:center;gap:8px;padding:6px 10px');
+      tr.classList.add('train');
+      tr.appendChild(badge(d.training.name, 20));
+      tr.appendChild(el('span','tn',d.training.name + ' ' + d.training.level));
+      tr.appendChild(el('span','tr','+' + fmt(d.training.xpPerHour) + ' xp/h'));
+      c.appendChild(tr);
+    }
+
+    if (d.queue && d.queue.length) {
+      var qw = well('Up Next', fmt(d.queueLength) + ' waiting');
+      var ql = el('div','qlist');
+      d.queue.slice(0, 3).forEach(function(item, idx){
+        var row = el('div','qitem');
+        row.appendChild(el('span','qi',(idx + 1) + '.'));
+        row.appendChild(el('span','qt-tx',item.text));
+        if (item.user) row.appendChild(el('span','qu','(' + item.user + ')'));
+        if (item.votes && item.votes > 0) row.appendChild(el('span','qv','+' + item.votes));
+        ql.appendChild(row);
+      });
+      qw.appendChild(ql);
+      c.appendChild(qw);
+    }
+
+    if (d.note) {
+      var tone = d.noteTone === 'error' || d.noteTone === 'info' ? ' ' + d.noteTone : '';
+      c.appendChild(el('div','notice' + tone + ' clamp clamp3',d.note));
+    }
+
+    var footMeta = [];
+    if (d.combatLevel !== undefined) footMeta.push('Combat ' + d.combatLevel);
+    if (d.spend) footMeta.push('$' + Number(d.spend.usedUsd).toFixed(2) + ' / $' + Number(d.spend.capUsd).toFixed(2));
+    if (d.hint || footMeta.length) {
+      var ft = el('div','foot');
+      ft.appendChild(css(el('span','',d.hint || ''), 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'));
+      if (footMeta.length) ft.appendChild(el('span','fm',footMeta.join(DOT)));
+      c.appendChild(ft);
+    }
   };
 
   // Cuts one icon per skill out of the sprite sheets (data: URLs) and makes magenta transparent.

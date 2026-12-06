@@ -131,7 +131,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
       lastViewport.set(activePage, { width, height: maxHeight });
     }
-    const view = frame && kind === 'instruction_receipt'
+    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status')
       ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
       : null;
     const content = await activePage.evaluate(

@@ -55,7 +55,7 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
   // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
   // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.
   if (keepAttachment) return base;
-  return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: 'frame.png' })] : [] };
+  return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: msg.attachmentName ?? 'frame.png' })] : [] };
 }
 
 /** The custom ids of the buttons in the action rows of a message. Link buttons have none. */
