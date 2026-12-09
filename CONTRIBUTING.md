@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your help. Before a large change, open an issue so that we can agree on the approach.
+Thank you for your help. Before a large change, open an issue using the templates in [.github/ISSUE_TEMPLATE/](.github/ISSUE_TEMPLATE/) so that we can agree on the approach.
 
 [docs/development.md](docs/development.md) has the tools, the local stack and the scripts.
 
@@ -14,6 +14,18 @@ git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
 
 If you already cloned without submodules, run `git submodule update --init`.
 
+Install dependencies:
+
+```bash
+bun install
+```
+
+Before running tests or scripts that launch Chromium, install Chrome for Testing once:
+
+```bash
+bunx puppeteer browsers install chrome
+```
+
 Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space indentation, and no trailing whitespace outside Markdown files.
 
 ## Checks
@@ -23,6 +35,8 @@ Run `bun run check` before each commit (shorthand for `bun run typecheck && bun 
 ```bash
 bun run check
 ```
+
+- If Chromium stops with `No usable sandbox!` on your machine, read [docs/development.md#tests-that-launch-chromium](docs/development.md#tests-that-launch-chromium) or run `RS_SKIP_BROWSER_TESTS=1 bun test` instead of disabling the sandbox.
 
 - If you change a shell script, also run `shellcheck scripts/*.sh`. It must pass with shellcheck 0.9.0 (the Ubuntu 24.04 package) or later, with no check disabled in a `.shellcheckrc` or on the command line. An inline `# shellcheck disable=` gives its reason after a second `#` on the same line. CI uses the shellcheck of the GitHub runner, whose version is not pinned.
 - If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.

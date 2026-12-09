@@ -101,7 +101,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
-| `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-receipt.png`, `card-daily-recap.png`, `card-xp-chart.png`, `card-level-up.png`). |
+| `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-*.png`). |
 
 ## Configuration
 
@@ -123,10 +123,17 @@ The scripts and the tests also read these variables:
 | Variable | Meaning |
 |---|---|
 | `RS_ALLOW_DEMO` | `1` allows mode `demo` of the scripts. |
-| `DEV_STACK_TIMEOUT_S` | Seconds that `dev-stack.sh` waits for each part. Default 1800. |
+| `DEV_STACK_SERVER` | Path to the rs-sdk server directory for `scripts/dev-stack.sh`. Default `vendor/rs-sdk/server`. |
+| `DEV_STACK_RAW` | Output/log directory for `scripts/dev-stack.sh`. Default `measurements/raw`. |
+| `DEV_STACK_ENGINE_PORT` | HTTP port of the local engine in `scripts/dev-stack.sh`. Default `8888`. |
+| `DEV_STACK_GATEWAY_PORT` | WebSocket port of the local gateway in `scripts/dev-stack.sh`. Default `7780`. |
+| `DEV_STACK_TIMEOUT_S` | Seconds that `dev-stack.sh` waits for each part. Default `1800`. |
 | `RS_SKIP_BROWSER_TESTS` | `1` skips the tests that launch Chromium. |
+| `PUPPETEER_SKIP_DOWNLOAD` | `1` disables Chrome downloads in puppeteer and install helpers. |
 | `RS_GIT_COMMIT` | Optional 40-hex commit SHA override for measurement provenance when `.git` is absent. |
+| `AI_CHECK_FULL` | `1` sends the full SDK reference in `scripts/ai-check.ts` and prints cache token counts. |
 | `ASK_STATE` | Optional path to a text file with a fixed game state for `scripts/ask-check.ts`. |
+| `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR` | Optional timeout (ms, default `60000`), script filter, and directory for `scripts/seed-check.ts`. |
 
 The scripts have two modes:
 

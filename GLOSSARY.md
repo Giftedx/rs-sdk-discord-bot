@@ -14,6 +14,10 @@ _Avoid_: client, daemon, server
 A single Discord community configured with the bot, a dedicated channel, and its own game account.
 _Avoid_: server, tenant, workspace
 
+**Operator**:
+A member with `DISCORD_OPERATOR_ROLE_ID` (or `operatorRoleId`), or an allowed member with `ManageGuild` or `Administrator` when unset, who can pause, cancel others' waiting requests, and remove pending timers.
+_Avoid_: admin, moderator
+
 **Account**:
 The single shared game login, with its name, password, and saved progress, that one guild controls.
 _Avoid_: player, user, character, profile
@@ -29,6 +33,10 @@ _Avoid_: prompt, command, task, order
 **Wake**:
 One queued pass of the agent loop, started by an instruction, a continuation, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts are part of it, and it ends when the AI finishes, reaches a limit, or is stopped.
 _Avoid_: turn, run, tick, invocation
+
+**Model turn**:
+One Anthropic API request-and-response exchange inside a wake, as counted on receipt and recap cards.
+_Avoid_: step, pass
 
 **Goal**:
 The aim that the AI sets with `set_goal`: a short text, and optionally a metric, a key and a target that the bot measures from the game state, the last seen bank, or the events it recorded since the goal was set.
@@ -129,7 +137,7 @@ A second headless Chromium tab dedicated to rendering drawn cards from structure
 _Avoid_: renderer tab, template page
 
 **Drawn card**:
-A retro-styled status or summary image that the card tab draws from game data and icons; an instruction receipt card can also hold one captured image of the game canvas inside its drawing.
+A retro-styled status or summary image that the card tab draws from game data and icons; an instruction receipt or live status card can also hold one captured image of the game canvas inside its drawing.
 _Avoid_: screenshot, embed image, frame
 
 **Status card**:
@@ -147,6 +155,10 @@ _Avoid_: media thread, screenshot channel
 **Event**:
 A typed progress milestone detected by comparing consecutive state snapshots, such as a level-up or death.
 _Avoid_: notification, alert, diff
+
+**How to Play**:
+The ephemeral beginner guide opened by `/help` or the **How to Play** status-card button, with level-scaled request examples.
+_Avoid_: manual, tutorial
 
 ### AI Memory & Scripts
 
@@ -174,12 +186,20 @@ _Avoid_: long-term memory, main notes
 The part of the notes (`task.md`) that keeps the steps of the current task, which the AI replaces freely and clears when the task ends.
 _Avoid_: scratchpad, todo list, plan file
 
+**Diary**:
+The chronological log (`diary.md`) where the AI appends dated one-line entries (keeping the last 200 lines).
+_Avoid_: journal, changelog
+
+**Personality**:
+The optional guild file (`personality.md`) prepended to each wake context to set the adventurer's voice.
+_Avoid_: persona, system prompt
+
 **Item ledger**:
 The record of item gains that the bot saw, added up per item, 8x8-tile region and source, which answers where and how the account got an item.
 _Avoid_: loot log, drop table, item history
 
 **Finished quests**:
-The list of quests that the AI recorded as complete for a guild, shown in the wake context.
+The list of in-game RuneScape quests that the AI recorded as complete for a guild (distinct from a bot **goal**), shown in the wake context and on the `quests` card.
 _Avoid_: quest log, quest journal
 
 **Knowledge pack**:

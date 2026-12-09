@@ -182,7 +182,7 @@ On a host without `/dev/shm`, a killed run can leave a directory `rs-chrome-*` i
 
 ## Test suite time
 
-`bun test` runs the 89 test files one after another in one process. `bun test --parallel` runs them in one worker process per CPU core, and each worker gives each file a fresh global object (`--isolate`).
+At the time of that measurement, `bun test` ran the 89 test files one after another in one process. `bun test --parallel` runs them in one worker process per CPU core, and each worker gives each file a fresh global object (`--isolate`).
 
 | Command | Wall time | Result |
 |---|---|---|

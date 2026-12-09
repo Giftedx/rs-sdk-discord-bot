@@ -1,17 +1,24 @@
 {
   "name": "rs-sdk-discord-bot",
-  "description": "A Discord bot that lets a channel play one shared rs-sdk game account together, in plain words, through an AI agent.",
+  "description": "Channel Plays: a Discord bot that lets a channel play one shared rs-sdk game account together, in plain words, through an AI agent.",
   "license": "MIT",
   "private": true,
   "keywords": [
+    "channel-plays",
     "discord-bot",
     "osrs",
     "runescape",
     "rs-sdk",
     "ai-agent",
+    "autonomous-agent",
+    "anthropic",
+    "claude",
     "bun",
     "typescript",
-    "puppeteer"
+    "puppeteer",
+    "chromium",
+    "sqlite",
+    "self-hosted"
   ],
   "engines": {
     "bun": ">=1.4.5"
