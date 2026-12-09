@@ -941,6 +941,9 @@ describe('gamelink lock file', () => {
 });
 
 describe('gamelink client timeouts and abort', () => {
+  // requestTimeoutMs also limits each ordinary request of the client. With the test files in
+  // parallel, such a request can take longer than 25 ms, so the limit is 250 ms here. The slow
+  // call takes 500 ms, which is longer than the limit, so it passes only with the override.
   test('logout() uses a 45_000 ms timeout override instead of requestTimeoutMs', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gamelink-client-logout-'));
     const sock = join(dir, 'gl.sock');
@@ -948,14 +951,14 @@ describe('gamelink client timeouts and abort', () => {
     const slowLogout: ServedGuildLink = {
       ...g,
       logout: async () => {
-        await Bun.sleep(60);
+        await Bun.sleep(500);
         return true;
       },
     };
     const service = serveGameLink({ link: { guilds: new Map([['main', slowLogout]]), close: async () => {} }, socketPath: sock, token: TOKEN });
     let client: GameLink | undefined;
     try {
-      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 25, pollMs: 5_000 });
+      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 250, pollMs: 5_000 });
       expect(await client.guilds.get('main')!.logout()).toBe(true);
     } finally {
       await client?.close();
@@ -971,14 +974,14 @@ describe('gamelink client timeouts and abort', () => {
     const slowCard: ServedGuildLink = {
       ...g,
       drawCard: async () => {
-        await Bun.sleep(60);
+        await Bun.sleep(500);
         return PNG;
       },
     };
     const service = serveGameLink({ link: { guilds: new Map([['main', slowCard]]), close: async () => {} }, socketPath: sock, token: TOKEN });
     let client: GameLink | undefined;
     try {
-      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 25, pollMs: 5_000 });
+      client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], requestTimeoutMs: 250, pollMs: 5_000 });
       const png = await client.guilds.get('main')!.drawCard('death', {} as never);
       expect([...png!]).toEqual([...PNG]);
     } finally {

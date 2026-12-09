@@ -331,7 +331,8 @@ describe('createShutdownLifecycle', () => {
       exit: code => { capEvents.push(`exit:${code}`); },
     });
     void lc.shutdown(1);
-    await new Promise(r => setTimeout(r, 60));
+    // capMs and onCap take 25 ms together on an idle machine, and longer with the test files in parallel.
+    for (const end = Date.now() + 5_000; capEvents.length < 2 && Date.now() < end;) await new Promise(r => setTimeout(r, 5));
     expect(capEvents).toEqual(['onCap:done', 'exit:1']);
   });
 

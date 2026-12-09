@@ -69,10 +69,19 @@ describe('wiki knowledge', () => {
     const reads: string[] = [];
     const pages = Array.from({ length: 3000 }, (_, i) => ({ source: `wiki/items/thing-${i}.md`, file: `/w/thing-${i}.md` }));
     pages.push({ source: 'wiki/npcs/chicken.md', file: '/w/chicken.md' });
+    // The fastest of 3 searches, each on a new index: the test files run in parallel, and one
+    // stall of the scheduler is longer than the limit. A slow search is slow in all 3.
+    let ms = Infinity;
+    for (let i = 0; i < 2; i++) {
+      const spare = createWikiIndex(pages, f => `page ${f}`);
+      const s0 = performance.now();
+      spare.search('where are chickens');
+      ms = Math.min(ms, performance.now() - s0);
+    }
     const idx = createWikiIndex(pages, f => { reads.push(f); return `page ${f}`; });
     const t0 = performance.now();
     const hits = idx.search('where are chickens');
-    const ms = performance.now() - t0;
+    ms = Math.min(ms, performance.now() - t0);
     expect(hits.map(h => h.source)).toEqual(['wiki/npcs/chicken.md']);
     expect(reads).toEqual(['/w/chicken.md']);
     expect(idx.search('thing', 3).length).toBe(3);

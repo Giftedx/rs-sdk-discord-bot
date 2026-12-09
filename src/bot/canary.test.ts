@@ -693,7 +693,11 @@ describe('E5 local-stack multi-feature canary', () => {
     bot.tick();
     nowMs += 6 * 60_000;
     bot.tick();
-    await new Promise(r => setTimeout(r, 80));
+    // The /dev/shm and PSS alerts need an answer of /health on the Unix socket first.
+    const wanted = ['Game login refused', 'Gateway disconnected for >5 minutes', '/dev/shm', 'PSS'];
+    for (const end = Date.now() + 5_000; Date.now() < end && !wanted.every(w => alertMessages.some(m => m.includes(w)));) {
+      await new Promise(r => setTimeout(r, 10));
+    }
 
     expect(alertMessages.some(m => m.includes('Game login refused'))).toBe(true);
     expect(alertMessages.some(m => m.includes('Gateway disconnected for >5 minutes'))).toBe(true);

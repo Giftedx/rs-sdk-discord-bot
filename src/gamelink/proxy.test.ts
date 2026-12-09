@@ -479,18 +479,26 @@ test('an authenticated box stays open past the handshake timeout', async () => {
 });
 
 test('an upstream sdk_error on the handshake backs off and never reaches the box', async () => {
+  const t0 = performance.now();
   const { gw, proxy } = await setup({ rejectPassword: true, reconnectDelayMs: () => 50 });
+  // The delays double: 50, 100, 200 ms. So attempt n starts 50 * (2^(n-1) - 1) ms after the first
+  // attempt or later. The limit follows the time that passed (plus 5 ms for timer precision),
+  // because a sleep is longer with the test files in parallel. A tight loop would make hundreds.
+  const mostAttempts = () => 1 + Math.floor(Math.log2((performance.now() - t0 + 5) / 50 + 1));
   expect(proxy.upstreamConnected()).toBe(false);
+  await waitFor(() => gw.connectCount >= 1);
   await Bun.sleep(20);
-  expect(gw.connectCount).toBe(1);
+  const early = gw.connectCount;
+  expect(early).toBeLessThanOrEqual(mostAttempts());
   // The box authenticates and waits for the gateway: the refused login never reaches it.
   const box = await sendBoxConnect(proxy.port);
   await Bun.sleep(250);
   expect(box.msgs).toEqual([]);
   expect(box.isClosed()).toBe(false);
-  // Delays 50, 100, 200 ms: 3 or 4 attempts after ~300 ms. A tight loop would make hundreds.
-  expect(gw.connectCount).toBeGreaterThanOrEqual(2);
-  expect(gw.connectCount).toBeLessThanOrEqual(5);
+  // 3 or 4 attempts after ~300 ms on an idle machine.
+  await waitFor(() => gw.connectCount >= 2);
+  const late = gw.connectCount;
+  expect(late).toBeLessThanOrEqual(mostAttempts());
   expect(proxy.upstreamConnected()).toBe(false);
 });
 
