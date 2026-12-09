@@ -132,6 +132,24 @@ describe('card tab', () => {
     // The tab still draws after a rejected card.
     expect((await tab!.draw('level_up', SAMPLE_CARDS.level_up)).length).toBeGreaterThan(100);
   }, T);
+
+  // The game tab opens a new page when it starts and each time it parks. That page takes the
+  // front. On Linux, a card tab that is not at the front makes no new picture, so its
+  // screenshot never finishes.
+  browserTest('draws again after another tab takes the front', async () => {
+    for (let round = 0; round < 2; round++) {
+      const other = await browser!.newPage();
+      try {
+        await other.goto('about:blank');
+        for (let i = 0; i < 3; i++) {
+          const png = await tab!.draw('live_status', SAMPLE_CARDS.live_status, new Uint8Array(ONE_PIXEL_PNG));
+          expect(png[0]).toBe(0x89);
+        }
+      } finally {
+        await other.close();
+      }
+    }
+  }, T);
 });
 
 describe('cardHeight', () => {
@@ -192,6 +210,79 @@ describe('card tab timeout recovery', () => {
     expect(png[0]).toBe(0x89);
     await ct.close();
     expect(closedPages).toEqual([1, 2]);
+  });
+
+  test('brings the card page to the front before it renders a card', async () => {
+    const calls: string[] = [];
+    const evaluate = stubCardEvaluate();
+    const browser = {
+      async newPage() {
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async bringToFront() { calls.push('front'); },
+          async evaluate(fn: (...args: unknown[]) => unknown) {
+            if (fn.toString().includes('renderCard(')) calls.push('render');
+            return evaluate(fn);
+          },
+          async screenshot() { calls.push('screenshot'); return new Uint8Array(ONE_PIXEL_PNG); },
+          async close() {},
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { skillSheets: sheets });
+    await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(calls).toEqual(['front', 'render', 'screenshot', 'front', 'render', 'screenshot']);
+    await ct.close();
+  });
+
+  test('a hung screenshot does not block the replacement page', async () => {
+    // puppeteer holds one lock for the whole browser while page.screenshot() runs.
+    // browser.newPage() and page.close() wait for that lock. This fake has the same lock.
+    // Only the CDP command Page.close ends the hung screenshot.
+    let created = 0;
+    let lock: Promise<void> = Promise.resolve();
+    const browser = {
+      async newPage() {
+        await lock;
+        const idx = ++created;
+        let failShot: ((err: Error) => void) | null = null;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async bringToFront() {},
+          evaluate: stubCardEvaluate(),
+          screenshot() {
+            if (idx !== 1) return Promise.resolve(new Uint8Array(ONE_PIXEL_PNG));
+            const shot = new Promise<Uint8Array>((_, reject) => { failShot = reject; });
+            lock = shot.then(() => {}, () => {});
+            return shot;
+          },
+          async createCDPSession() {
+            return {
+              async send(method: string) { if (method === 'Page.close') failShot?.(new Error('Target closed')); },
+              async detach() {},
+            };
+          },
+          async close() { await lock; },
+        };
+      },
+    } as unknown as Browser;
+    const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(png[0]).toBe(0x89);
+    expect(created).toBe(2);
+    await ct.close();
   });
 
   test('queued draws get their own full timeout window', async () => {

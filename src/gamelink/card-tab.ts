@@ -43,6 +43,20 @@ export function cardHeight(content: unknown, max: number): number {
 
 class CardDrawTimeoutError extends Error {}
 
+// puppeteer holds one lock for the whole browser while page.screenshot() runs. page.close() and
+// browser.newPage() wait for that lock, so a hung screenshot also blocks the replacement page
+// and each new page of the game tab. The CDP command Page.close takes no lock. It closes the
+// page, the hung screenshot rejects, and the lock is free again.
+function discardStuckPage(p: Page): void {
+  void (async () => {
+    try {
+      const session = await p.createCDPSession();
+      await session.send('Page.close');
+    } catch { /* close() below is the fallback */ }
+    await p.close().catch(() => {});
+  })();
+}
+
 export const MAX_PENDING_DRAWS = 16;
 export const DEFAULT_CARD_DRAW_TIMEOUT_MS = 15_000;
 export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
@@ -134,6 +148,11 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   ): Promise<Uint8Array> {
     if (closed) throw new Error('card tab is closed');
     const activePage = await ensurePage(isStale);
+    // The game tab opens a new page when it starts and each time it parks, and that page takes
+    // the front. On Linux, a tab that is not at the front makes no new picture after its
+    // content changes, so Page.captureScreenshot never returns. The game tab does not need the
+    // front: it has no requestAnimationFrame loop and the launch flags disable throttling.
+    await activePage.bringToFront?.();
     const { width, height: maxHeight } = CARD_SIZES[kind];
     const prevViewport = lastViewport.get(activePage);
     if (!prevViewport || prevViewport.width !== width || prevViewport.height !== maxHeight) {
@@ -214,7 +233,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
                 const stuck = page;
                 page = null;
                 drawsOnPage = 0;
-                void stuck?.close().catch(() => {});
+                if (stuck) discardStuckPage(stuck);
                 let recoveryStale = false;
                 const recoveryInit = initPage(() => recoveryStale);
                 recoveryInit.then(fresh => {
