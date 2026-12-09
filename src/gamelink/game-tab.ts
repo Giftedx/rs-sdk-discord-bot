@@ -200,6 +200,10 @@ export async function blockScreenshotUpload(session: CdpSender): Promise<void> {
 const FRAME_DEADLINE_MS = 5_000;
 const EVAL_DEADLINE_MS = 5_000;
 const GOTO_DEADLINE_MS = 15_000;
+// The wait for the client checks on a timer. The default of puppeteer checks in
+// requestAnimationFrame, and a page that is not at the front gets no such call. The card tab
+// moves its own page to the front before each draw.
+export const CLIENT_POLL_MS = 100;
 const AUTO_LOGIN_DEADLINE_MS = 30_000;
 
 const withDeadline = <T>(work: Promise<T>, ms: number, errorMessage: string): Promise<T> =>
@@ -294,7 +298,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       await withDeadline(
         page.waitForFunction(
           () => typeof (window as unknown as { gameClient?: { autoLogin?: unknown } }).gameClient?.autoLogin === 'function',
-          { timeout: gotoTimeoutMs },
+          { timeout: gotoTimeoutMs, polling: CLIENT_POLL_MS },
         ),
         gotoTimeoutMs,
         `client autoLogin on ${safeUrl} did not become ready`,

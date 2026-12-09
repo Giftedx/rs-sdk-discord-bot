@@ -70,10 +70,10 @@ beforeAll(async () => {
     async fetch(req) {
       const url = new URL(req.url);
       seen.push(`${req.method} ${url.pathname}`);
-      // /bad and /nocanvas redirect to the fixture with its flag in the query.
-      if (url.pathname === '/bad' || url.pathname === '/nocanvas') {
+      // /bad, /nocanvas and /lateclient redirect to the fixture with its flag in the query.
+      if (url.pathname === '/bad' || url.pathname === '/nocanvas' || url.pathname === '/lateclient') {
         const flag = url.pathname.slice(1);
-        return Response.redirect(`${base}/bot?${flag === 'bad' ? 'bad' : 'nocanvas'}=1&${url.searchParams}`, 302);
+        return Response.redirect(`${base}/bot?${flag}=1&${url.searchParams}`, 302);
       }
       if (url.pathname === '/bot') {
         return new Response(Bun.file(FIXTURE), { headers: { 'content-type': 'text/html' } });
@@ -259,6 +259,24 @@ describe('game tab', () => {
     expect((await browser.pages()).some(p => p.url().includes('bot=abc124'))).toBe(false);
     await t.reload();
     expect((await browser.pages()).some(p => p.url().includes('bot=abc124'))).toBe(true);
+  }, T);
+
+  // The card tab moves its page to the front before each draw. A page that is not at the front
+  // gets no requestAnimationFrame call, so a wait that polls with it never checks again.
+  browserTest('reload logs in on a page that is not at the front and gets its client late', async () => {
+    const t = await openGameTab({ browser, botPageUrl: `${base}/lateclient`, account: 'abc125', password: PASSWORD, fps: 15, deferLogin: true, gotoTimeoutMs: 8_000 });
+    tabs.push(t);
+    const front = await browser.newPage();
+    try {
+      await front.goto('about:blank');
+      await front.bringToFront();
+      await t.reload();
+      const found = (await browser.pages()).find(p => p.url().includes('bot=abc125'))!;
+      const calls = await found.evaluate(() => (window as unknown as { gameClient: { autoLoginCalls: unknown[] } }).gameClient.autoLoginCalls.length);
+      expect(calls).toBe(1);
+    } finally {
+      await front.close();
+    }
   }, T);
 
   browserTest('keepAlive raises gameClient.idleTimer', async () => {
@@ -463,6 +481,17 @@ describe('game tab', () => {
       const loginErr = await rejection(t2.reload());
       expect(loginErr).toBeInstanceOf(TabNotReadyError);
       expect((loginErr as Error).message).toBe(`client autoLogin on ${safe} failed`);
+    });
+
+    test('the wait for the client polls on a timer, not with requestAnimationFrame', async () => {
+      let waitOpts: { polling?: unknown } | undefined;
+      const m = mockBrowser({
+        url: () => 'about:blank',
+        waitForFunction: async (_fn: unknown, o?: { polling?: unknown }) => { waitOpts = o; },
+      });
+      const t = await openGameTab({ browser: m.browser, botPageUrl: 'http://127.0.0.1:7780/bot', account: 'abc', password: 'pw', fps: 15, deferLogin: true });
+      await t.reload();
+      expect(typeof waitOpts?.polling).toBe('number');
     });
 
     test('navigation, reload and login timeouts name the bot page without its userinfo, query or fragment', async () => {

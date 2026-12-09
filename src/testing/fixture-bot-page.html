@@ -17,7 +17,7 @@
     ctx.fillRect(4, 4, 512, 334);
   }
   const loggedOut = params.has('loggedout');
-  window.gameClient = {
+  const client = {
     ingame: !loggedOut,
     sceneState: loggedOut ? 0 : 2,
     idleTimer: 0,
@@ -45,6 +45,9 @@
       }
     },
   };
+  // lateclient: the client is not there at the first check of a wait.
+  if (params.has('lateclient')) setTimeout(() => { window.gameClient = client; }, 400);
+  else window.gameClient = client;
 </script>
 </body>
 </html>

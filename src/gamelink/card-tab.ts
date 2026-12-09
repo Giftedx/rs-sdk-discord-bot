@@ -151,7 +151,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     // The game tab opens a new page when it starts and each time it parks, and that page takes
     // the front. On Linux, a tab that is not at the front makes no new picture after its
     // content changes, so Page.captureScreenshot never returns. The game tab does not need the
-    // front: it has no requestAnimationFrame loop and the launch flags disable throttling.
+    // front: the client has no requestAnimationFrame loop, the launch flags disable throttling,
+    // and the wait for the client polls on a timer (CLIENT_POLL_MS in game-tab.ts).
     await activePage.bringToFront?.();
     const { width, height: maxHeight } = CARD_SIZES[kind];
     const prevViewport = lastViewport.get(activePage);
