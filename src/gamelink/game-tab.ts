@@ -412,12 +412,43 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
 
     async park() {
       fpsApplied = false;
-      if (page.isClosed() || opts.browser.connected === false || page.url() === 'about:blank') return;
-      await withDeadline(
-        page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: gotoTimeoutMs }),
-        Math.min(5_000, gotoTimeoutMs),
-        'park to about:blank timed out',
-      ).catch(() => {});
+      const browserGone = () => opts.browser.connected === false;
+      if (page.isClosed() || browserGone() || page.url() === 'about:blank') return;
+      const parkTimeoutMs = Math.min(5_000, gotoTimeoutMs);
+      let timedOut = false;
+      const replacePage = async () => {
+        const fresh = await opts.browser.newPage();
+        try {
+          if (timedOut || browserGone()) {
+            await fresh.close().catch(() => {});
+            return;
+          }
+          await attachPage(fresh);
+          await fresh.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: parkTimeoutMs });
+          if (timedOut || browserGone()) {
+            await fresh.close().catch(() => {});
+            return;
+          }
+          const oldPage = page;
+          page = fresh;
+          if (!oldPage.isClosed()) await oldPage.close().catch(() => {});
+        } catch (err) {
+          await fresh.close().catch(() => {});
+          throw err;
+        }
+      };
+      try {
+        await withDeadline(replacePage(), parkTimeoutMs, 'park to about:blank timed out');
+      } catch {
+        timedOut = true;
+        if (!page.isClosed() && !browserGone() && page.url() !== 'about:blank') {
+          await withDeadline(
+            page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: gotoTimeoutMs }),
+            parkTimeoutMs,
+            'park to about:blank timed out',
+          ).catch(() => {});
+        }
+      }
     },
 
     async logout(deadlineMs = 15_000) {

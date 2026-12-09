@@ -609,7 +609,13 @@ export class StatusCard {
         keepAttachment = true;
       } else {
         try {
-          const rendered = await this.o.renderImage(cardData, rawView.frame ?? null);
+          let rendered: Uint8Array | null;
+          try {
+            rendered = await this.o.renderImage(cardData, rawView.frame ?? null);
+          } catch (firstErr) {
+            if (this.stopped) throw firstErr;
+            rendered = await this.o.renderImage(cardData, rawView.frame ?? null);
+          }
           this.warned.delete('render-image');
           if (rendered) {
             msg = {

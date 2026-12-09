@@ -238,6 +238,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
 
   opts.deps?.onBrowser?.(pb);
   opts.log(pb.profile.onTmpfs ? 'browser profile on tmpfs' : (pb.profile.shmWarning ?? 'WARNING: /dev/shm is missing; the browser profile is on disk'));
+  const initialPages = typeof pb.browser.pages === 'function' ? await pb.browser.pages().catch(() => []) : [];
   let started = false;
   let browserGone = false;
   pb.onGone(() => {
@@ -294,6 +295,11 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
     }
     if (browserGone || pb.browser.connected === false) {
       throw new Error('browser exited during startup');
+    }
+    for (const p of initialPages) {
+      if (!p.isClosed?.() && p.url?.() === 'about:blank') {
+        await p.close().catch(() => {});
+      }
     }
     started = true;
     let closing: Promise<void> | null = null;

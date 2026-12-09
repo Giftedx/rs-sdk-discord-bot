@@ -48,6 +48,8 @@ describe('prompt', () => {
     expect(sys).toContain('status "blocked"');
     expect(sys).toContain('metric quests');
     expect(sys).toContain('<untrusted_last_step>');
+    expect(sys).toContain('NOT `useItemOnGroundItem`');
+    expect(sys).toContain('never set status "more" after only reading state or looking up data without acting');
   });
 
   test('systemPrompt is static across calls, includes Runtime Rails, Members guidance, and new tool/diary docs', () => {

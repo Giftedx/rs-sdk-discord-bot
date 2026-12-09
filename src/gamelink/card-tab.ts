@@ -17,6 +17,8 @@ import {
 
 export interface CardTabOptions extends IconCacheOptions {
   drawTimeoutMs?: number;
+  /** Recycle the card tab Page after this many successful draws (0 disables). Default: DEFAULT_RECYCLE_AFTER_DRAWS. */
+  recycleAfterDraws?: number;
   /** The skill icon sheets. Default: read from the vendor submodule. */
   skillSheets?: SkillSheets;
 }
@@ -42,13 +44,17 @@ export function cardHeight(content: unknown, max: number): number {
 class CardDrawTimeoutError extends Error {}
 
 export const MAX_PENDING_DRAWS = 16;
+export const DEFAULT_CARD_DRAW_TIMEOUT_MS = 15_000;
+export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
 
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
-  const drawTimeoutMs = opts.drawTimeoutMs ?? 10_000;
+  const drawTimeoutMs = opts.drawTimeoutMs ?? DEFAULT_CARD_DRAW_TIMEOUT_MS;
+  const recycleAfterDraws = opts.recycleAfterDraws ?? DEFAULT_RECYCLE_AFTER_DRAWS;
   const sheets = opts.skillSheets ?? loadSkillSheets();
   let closed = false;
   let closing: Promise<void> | null = null;
+  let drawsOnPage = 0;
 
   const withTimeout = <T>(p: Promise<T>): Promise<T> =>
     withDeadline(p, drawTimeoutMs, () => new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`));
@@ -63,8 +69,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         if (allowCardRequest(req.url())) void req.continue().catch(() => {});
         else void req.abort('blockedbyclient').catch(() => {});
       });
-      p.on('close', () => { if (page === p) page = null; });
-      p.on('error', () => { if (page === p) { page = null; void p.close().catch(() => {}); } });
+      p.on('close', () => { if (page === p) { page = null; drawsOnPage = 0; } });
+      p.on('error', () => { if (page === p) { page = null; drawsOnPage = 0; void p.close().catch(() => {}); } });
       await p.goto('about:blank');
       await p.setContent(CARD_PAGE_HTML, { waitUntil: 'load' });
       const ready = await p.evaluate(() => typeof (window as unknown as { renderCard?: unknown }).renderCard === 'function');
@@ -91,6 +97,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     initP.then(p => { if (closed || initStale) void p.close().catch(() => {}); }, () => {});
     try {
       page = await withTimeout(initP);
+      drawsOnPage = 0;
     } catch (err) {
       initStale = true;
       throw err;
@@ -100,6 +107,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   async function ensurePage(isStale: () => boolean): Promise<Page> {
     if (page && !page.isClosed?.()) return page;
     page = null;
+    drawsOnPage = 0;
     const pInit = initPage(isStale);
     pInit.then(p => { if (closed || isStale()) void p.close().catch(() => {}); }, () => {});
     const p = await pInit;
@@ -108,6 +116,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       throw new Error('card tab draw cancelled');
     }
     page = p;
+    drawsOnPage = 0;
     return p;
   }
 
@@ -144,6 +153,9 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     // The picture is as high as the card content, between the minimum and the largest height.
     const height = cardHeight(content, maxHeight);
     const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
+    await activePage.evaluate(() => {
+      (window as unknown as { clearCard?: () => void }).clearCard?.();
+    }).catch(() => {});
     return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
   }
 
@@ -167,13 +179,41 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
           if (closed) throw new Error('card tab is closed');
           let timedOut = false;
           try {
-            return await withTimeout(drawNow(kind, validData, iconMap, frame, () => timedOut));
+            const png = await withTimeout(drawNow(kind, validData, iconMap, frame, () => timedOut));
+            drawsOnPage++;
+            if (recycleAfterDraws > 0 && drawsOnPage >= recycleAfterDraws && !closed && page) {
+              const old = page;
+              const canClose = typeof browser.pages === 'function'
+                ? (await browser.pages().catch(() => [])).length > 1
+                : true;
+              if (canClose) {
+                page = null;
+                drawsOnPage = 0;
+                await old.close().catch(() => {});
+              } else {
+                let recycleStale = false;
+                try {
+                  const fresh = await withTimeout(initPage(() => recycleStale));
+                  if (closed || recycleStale) {
+                    void fresh.close().catch(() => {});
+                  } else {
+                    page = fresh;
+                    drawsOnPage = 0;
+                    await old.close().catch(() => {});
+                  }
+                } catch {
+                  recycleStale = true;
+                }
+              }
+            }
+            return png;
           } catch (err) {
             if (err instanceof CardDrawTimeoutError) {
               timedOut = true;
               if (!closed) {
                 const stuck = page;
                 page = null;
+                drawsOnPage = 0;
                 void stuck?.close().catch(() => {});
                 let recoveryStale = false;
                 const recoveryInit = initPage(() => recoveryStale);
@@ -183,7 +223,10 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
                 try {
                   const fresh = await withTimeout(recoveryInit);
                   if (closed || recoveryStale) void fresh.close().catch(() => {});
-                  else page = fresh;
+                  else {
+                    page = fresh;
+                    drawsOnPage = 0;
+                  }
                 } catch {
                   recoveryStale = true;
                   /* next draw will retry initPage */
@@ -192,6 +235,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
             } else if (!(err instanceof CardDataError)) {
               const broken = page;
               page = null;
+              drawsOnPage = 0;
               void broken?.close().catch(() => {});
             }
             throw err;

@@ -813,6 +813,14 @@ export const CARD_PAGE_SCRIPT = `
       return Math.ceil(card.getBoundingClientRect().height);
     });
   };
+
+  window.clearCard = function(){
+    var root = document.getElementById('root');
+    if (!root) return;
+    var imgs = root.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) imgs[i].removeAttribute('src');
+    root.replaceChildren();
+  };
 })();
 `;
 

@@ -151,6 +151,7 @@ describe('card tab timeout recovery', () => {
       if (src.includes('typeof')) return true;
       if (src.includes('loadSkillIcons')) return 19;
       if (src.includes('renderCard')) return renderHeight;
+      if (src.includes('clearCard')) return undefined;
       throw new Error(`unexpected evaluate fn: ${src}`);
     };
   }
@@ -504,5 +505,69 @@ describe('card tab timeout recovery', () => {
     } finally {
       await iconServer.stop(true);
     }
+  });
+
+  test('recycles page after recycleAfterDraws, skips recycling when 0, and calls clearCard after screenshot', async () => {
+    const events: string[] = [];
+    let created = 0;
+    const closedPages: number[] = [];
+    const browser = {
+      async pages() {
+        return [{ url: 'https://example.com/bot' }, { url: 'about:blank' }];
+      },
+      async newPage() {
+        const idx = ++created;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          isClosed: () => false,
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async evaluate(fn: (...args: unknown[]) => unknown) {
+            const src = fn.toString();
+            if (src.includes('typeof')) return true;
+            if (src.includes('loadSkillIcons')) return 19;
+            if (src.includes('renderCard')) { events.push(`render:${idx}`); return 120; }
+            if (src.includes('clearCard')) { events.push(`clear:${idx}`); return undefined; }
+            throw new Error(`unexpected evaluate fn: ${src}`);
+          },
+          async screenshot() {
+            events.push(`shot:${idx}`);
+            return new Uint8Array(ONE_PIXEL_PNG);
+          },
+          async close() { closedPages.push(idx); },
+        };
+      },
+    } as unknown as Browser;
+
+    const ct = await openCardTab(browser, { drawTimeoutMs: 5_000, recycleAfterDraws: 2, skillSheets: sheets });
+    await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(closedPages).toEqual([]);
+    await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(closedPages).toEqual([1]);
+    expect(created).toBe(1);
+    await ct.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(created).toBe(2);
+    expect(events).toEqual([
+      'render:1', 'shot:1', 'clear:1',
+      'render:1', 'shot:1', 'clear:1',
+      'render:2', 'shot:2', 'clear:2',
+    ]);
+    await ct.close();
+    expect(closedPages).toEqual([1, 2]);
+
+    // recycleAfterDraws: 0 reuses the same page across multiple draws.
+    created = 0;
+    closedPages.length = 0;
+    const ctNoRecycle = await openCardTab(browser, { drawTimeoutMs: 5_000, recycleAfterDraws: 0, skillSheets: sheets });
+    await ctNoRecycle.draw('level_up', SAMPLE_CARDS.level_up);
+    await ctNoRecycle.draw('level_up', SAMPLE_CARDS.level_up);
+    await ctNoRecycle.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(created).toBe(1);
+    expect(closedPages).toEqual([]);
+    await ctNoRecycle.close();
+    expect(closedPages).toEqual([1]);
   });
 });

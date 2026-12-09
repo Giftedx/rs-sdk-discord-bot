@@ -233,7 +233,9 @@ describe('game tab', () => {
   browserTest('park() moves the tab to about:blank and reload() logs back in', async () => {
     const t = await tab();
     expect(await t.inGame()).toBe(true);
+    const beforeGamePage = await gamePage();
     await t.park!();
+    expect(beforeGamePage.isClosed()).toBe(true);
     expect((await browser.pages()).some(p => p.url() === 'about:blank')).toBe(true);
     expect(await t.inGame()).toBe(false);
     expect(await t.loginMessage()).toBeNull();

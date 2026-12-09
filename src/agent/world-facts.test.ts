@@ -33,6 +33,9 @@ describe('lookupWorldFacts', () => {
     expect(imp).toContain('BEADS 1470/1472/1474/1476');
     expect(lookupWorldFacts('quest', "witch's potion")).toContain('HETTY (2968, 3206)');
     expect(lookupWorldFacts('quest', "Doric's Quest")).toContain('DORIC (2952, 3451)');
+    const cog = lookupWorldFacts('quest', 'Clock Tower');
+    expect(cog).toContain('useItemOnGroundItem');
+    expect(cog).toContain('Ice Gloves');
     expect(lookupWorldFacts('quest', 'no such quest')).toContain('No quest matches');
   });
 

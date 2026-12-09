@@ -4845,4 +4845,45 @@ describe('idle logout and the login before work', () => {
       fx.db.close();
     }
   });
+
+  test('resting StatusCard preserves last known HP, bag, totalLevel, combatLevel, and place even when state is stale', async () => {
+    const tab = restingLink();
+    const cardPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+    const liveDraws: Record<string, unknown>[] = [];
+    const staleTime = Date.now() - 30 * 60_000;
+    const fx = makeFixture({
+      ...tab.opts,
+      cards: true,
+      stateSnapshot: {
+        at: staleTime,
+        state: {
+          ...SAMPLE_STATE,
+          player: { ...SAMPLE_STATE.player, hp: 7, maxHp: 10, combatLevel: 42, worldX: 3222, worldZ: 3218, level: 0 },
+          inventory: [{ id: 1511, name: 'Logs', count: 1, slot: 0 }],
+          skills: [
+            { name: 'Attack', level: 10, baseLevel: 10, experience: 1154 },
+            { name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 },
+            { name: 'Woodcutting', level: 20, baseLevel: 20, experience: 4470 },
+          ],
+        },
+      },
+      drawCard: async (kind, data) => {
+        if (kind === 'live_status') liveDraws.push(data as Record<string, unknown>);
+        return cardPng;
+      },
+    });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    expect(liveDraws).toHaveLength(1);
+    const cardData = liveDraws[0]!;
+    expect(cardData.state).toBe('resting');
+    expect(cardData.hp).toEqual({ hp: 7, maxHp: 10 });
+    expect(cardData.inventory).toEqual({ used: 1, max: 28 });
+    expect(cardData.totalLevel).toBe(40);
+    expect(cardData.combatLevel).toBe(42);
+    expect(typeof cardData.place).toBe('string');
+    expect((cardData.place as string).length).toBeGreaterThan(0);
+    await guild.stop();
+    fx.db.close();
+  });
 });

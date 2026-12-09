@@ -1031,4 +1031,31 @@ describe('live_status graphical pinned card mode', () => {
     expect(ch.edits).toHaveLength(4);
     expect(ch.edits[3]!.msg.content).toContain('banking oaks');
   });
+
+  test('retries renderImage once on a transient error before falling back to text', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    const logs: string[] = [];
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 7]);
+    let calls = 0;
+    const card = new StatusCard({
+      channel: ch,
+      view: () => ({ ...view, updatedAt: 1_700_000_000_000 }),
+      secrets: [],
+      timers,
+      log: l => logs.push(l),
+      renderImage: async () => {
+        calls++;
+        if (calls === 1) throw new Error('card draw timed out');
+        return png;
+      },
+    });
+
+    await card.init();
+    expect(calls).toBe(2);
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.sent[0]!.attachmentName).toBe('status.png');
+    expect(ch.sent[0]!.frame).toBe(png);
+    expect(logs).toEqual([]);
+  });
 });

@@ -36,7 +36,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
-import { createIdleLogout, LOGIN_NOTE } from './idle-logout';
+import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import type { BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
@@ -423,7 +423,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   } catch { /* optional world knowledge pack */ }
 
   function view() {
-    const s = freshState();
+    const tabStatus = link.tabStatus();
+    const tabReason = link.tabReason();
+    const s = freshState() ?? (isResting(tabStatus, tabReason) ? (lastGame()?.state ?? null) : null);
     const p = s?.player;
     const b = budget.status();
     const cur = ctx.current;
@@ -484,8 +486,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       showSpend: cfg.showSpend,
       budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
-      tabStatus: link.tabStatus(),
-      tabReason: link.tabReason(),
+      tabStatus,
+      tabReason,
       frame,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
       xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now()),

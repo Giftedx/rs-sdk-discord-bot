@@ -170,10 +170,10 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     { name: 'look', description: 'See the newest picture of the game view.', input_schema: obj({}, []) },
     {
       name: 'finish',
-      description: 'End the instruction. Give a short summary for the Discord channel: what you did and the result. Set status "more" when work of the request is left and the next step needs no player input: the bot then wakes you again for the next step. Set status "blocked" when a player must decide or give something: the summary says what.',
+      description: 'End the instruction. Give a short summary for the Discord channel: what you did and the result. Set status "more" ONLY when this specific request still has work left, needs no player input, and you made concrete in-game progress in this step (never after read-only lookups or when the user request is already satisfied). Set status "blocked" when a player must decide or give something: the summary says what.',
       input_schema: obj({
         summary: { type: 'string' },
-        status: { type: 'string', enum: [...FINISH_STATUSES], description: 'done (default): the request is complete or cannot go on. more: work is left and you can go on alone. blocked: a player must decide first.' },
+        status: { type: 'string', enum: [...FINISH_STATUSES], description: 'done (default): the request is complete or cannot go on. more: this specific request has work left after concrete progress in this step. blocked: a player must decide first.' },
       }, ['summary']),
     },
   ];

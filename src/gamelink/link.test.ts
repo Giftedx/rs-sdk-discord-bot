@@ -1223,4 +1223,54 @@ describe('openLocalGameLink', () => {
     expect(order.indexOf('proxy:stop')).toBeLessThan(order.indexOf('browser:close'));
     expect(order.indexOf('tab:close')).toBeLessThan(order.indexOf('browser:close'));
   });
+
+  test('closes initial about:blank pages after managed tabs open', async () => {
+    const closedPages: string[] = [];
+    const pb: ProfiledBrowser = {
+      browser: {
+        connected: true,
+        async pages() {
+          return [
+            { isClosed: () => false, url: () => 'about:blank', close: async () => { closedPages.push('blank'); } },
+            { isClosed: () => false, url: () => 'https://example.com/other', close: async () => { closedPages.push('other'); } },
+          ];
+        },
+      } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    expect(closedPages).toEqual(['blank']);
+    await link.close();
+  });
 });
