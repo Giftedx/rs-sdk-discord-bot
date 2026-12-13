@@ -368,6 +368,85 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
     expect(clicked).toEqual([4899, 2462]);
   });
 
+  test('chooseDialog uses the server index and reports missing or rejected clicks', async () => {
+    const dialog = { isOpen: true, isWaiting: false, options: [{ index: 3, text: 'Enter' }] };
+    const sdk = { getState: () => null, getDialog: () => dialog, waitForTicks: async () => {} };
+    const clicks: number[] = [];
+    const rejected = {
+      ...sdk,
+      sendClickDialog: async (index = 0) => {
+        clicks.push(index);
+        return { success: false, message: 'Click rejected' };
+      },
+    };
+    expect(await chooseDialog({}, rejected, 1)).toEqual({ ok: false, reason: 'no_match' });
+    for (const choice of [3, 'Enter']) {
+      expect(await chooseDialog({}, sdk, choice)).toEqual({ ok: false, reason: 'no_click_method' });
+      expect(await chooseDialog({}, rejected, choice)).toEqual({ ok: false, reason: 'Click rejected' });
+    }
+    expect(clicks).toEqual([3, 3]);
+  });
+
+  test('chooseDialog stops on cancellation, expiry or a stale page without an unguarded retry', async () => {
+    const options = [{ index: 1, componentId: 10, text: 'Enter?' }, { index: 2, componentId: 11, text: 'Enter' }];
+    const clicks: number[] = [];
+    const sdk = {
+      getState: () => null,
+      getDialog: () => ({ isOpen: true, isWaiting: false, pageId: 'a', options }),
+      waitForTicks: async () => {},
+      clickDialogByText: async (pattern: string | RegExp) => {
+        const re = new RegExp(pattern);
+        if (pattern instanceof RegExp) re.lastIndex = pattern.lastIndex;
+        clicks.push(options.find(o => re.test(o.text))?.index ?? -1);
+        return { success: false, reason: 'stale_dialog', message: 'Changed' };
+      },
+      sendClickDialog: async () => { throw new Error('unguarded click'); },
+    };
+    expect(await chooseDialog({}, sdk, 'Enter', { signal: AbortSignal.abort() })).toEqual({ ok: false, reason: 'aborted' });
+    expect(await chooseDialog({}, sdk, 2, { deadline: 0 })).toEqual({ ok: false, reason: 'deadline' });
+    for (const choice of [2, /^Enter$/g]) {
+      expect(await chooseDialog({}, sdk, choice)).toEqual({ ok: false, reason: 'stale_dialog' });
+    }
+    expect(clicks).toEqual([2, 2]);
+  });
+
+  test('chooseDialog rejects a changed page, an ambiguous guarded index and a failed continue', async () => {
+    const options = [{ index: 1, componentId: 10, text: 'Yes' }, { index: 2, componentId: 11, text: 'Yes' }];
+    const page = { isOpen: true, isWaiting: false, pageId: 'a', options };
+    let reads = 0;
+    const sdk = {
+      getState: () => null,
+      getDialog: () => ({ ...page, pageId: reads++ ? 'b' : 'a' }),
+      clickDialogByText: async () => { throw new Error('unexpected click'); },
+    };
+    expect(await chooseDialog({}, sdk, 1)).toEqual({ ok: false, reason: 'stale_dialog' });
+    expect(await chooseDialog({}, sdk, 2)).toEqual({ ok: false, reason: 'ambiguous_reply' });
+    const failed = {
+      ...sdk,
+      getDialog: () => ({ ...page, options: [] }),
+      sendClickDialog: async () => ({ success: false, message: 'Disconnected' }),
+    };
+    expect(await chooseDialog({}, failed, 1)).toEqual({ ok: false, reason: 'Disconnected' });
+  });
+
+  test('sail stops on an unknown reply or a failed click', async () => {
+    const clicks: number[] = [];
+    const options = [{ index: 1, text: 'No' }];
+    const sdk = {
+      getState: () => ({ player: alivePlayer(), nearbyNpcs: [{ name: 'Captain Tobias', index: 7 }] }),
+      getDialog: () => ({ isOpen: true, isWaiting: false, options }),
+      sendTalkToNpc: async () => ({ success: true, message: 'ok' }),
+      sendClickDialog: async (index = 0) => {
+        clicks.push(index);
+        return { success: false, message: 'Disconnected' };
+      },
+    } as unknown as HelperSdk;
+    expect(await sail({}, sdk, 'karamja')).toMatchObject({ ok: false, message: 'No matching sailing reply' });
+    options.push({ index: 2, text: 'Yes' });
+    expect(await sail({}, sdk, 'karamja')).toMatchObject({ ok: false, message: 'Sailing reply failed: Disconnected' });
+    expect(clicks).toEqual([2]);
+  });
+
   test('openNearbyDoor, climbStairs, sail, and disembark interact cleanly with locs and NPCs', async () => {
     const locs: any[] = [
       { id: 1530, name: 'Door', x: 3210, z: 3210, level: 0, distance: 2, options: ['Open'], optionsWithIndex: [{ text: 'Open', opIndex: 1 }], reachable: true },

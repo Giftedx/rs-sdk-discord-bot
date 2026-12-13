@@ -148,6 +148,18 @@ function tollWorld(opts: { coins: number; waived?: boolean }) {
 }
 
 describe('toll gate crossing', () => {
+  test('a rejected reply does not pay the toll or repeat the click', async () => {
+    const w = tollWorld({ coins: 25 });
+    w.sdk.sendClickDialog = async (index = 0) => {
+      w.clicks.push(index);
+      return { success: false, reason: 'stale_dialog', message: 'Changed' };
+    };
+    const res = await crossTollGate(w.bot, w.sdk);
+    expect(res).toMatchObject({ ok: false, paid: false });
+    expect(res.message).toContain('stale_dialog');
+    expect(w.clicks).toEqual([1]);
+  });
+
   test('safeWalkTo pays the Al Kharid toll on the way to the Al Kharid bank', async () => {
     const w = tollWorld({ coins: 25 });
     const logs: string[] = [];

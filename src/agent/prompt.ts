@@ -136,6 +136,10 @@ export const RUNTIME_RAILS_REFERENCE = `## Runtime Rails (globals in job scope)
 | \`helpers.nearestSite(sdk, kind, opts?)\` / \`nearestSites\` | Nearest sites by path from knowledge/world: \`'bank'\`, \`'fishing shark'\`, \`'willow trees'\`, \`'iron rocks'\`, \`'furnace'\`, or an NPC such as \`'imp'\`; returns stand tile, area, f2p, req. |
 | \`helpers.nearestBank(sdk)\` / \`ensureBank(bot, sdk, { bank? })\` | Nearest of all 24 banks by path (toll and requirements counted); \`bank: 'Falador East'\` uses exactly that bank. |
 | \`helpers.walkRoute(bot, sdk, points, opts?)\` | Walks a waypoint list checking deadline, lifeId, and optional combat interruption. |
+| \`helpers.advanceDialog(bot, sdk, opts?)\` | Clicks continue pages until choices appear or the dialogue closes. Check \`ok\`, \`hasOptions\`, \`options\` and \`closed\`. |
+| \`helpers.chooseDialog(bot, sdk, choice, opts?)\` | Advances continue pages, then clicks the first matching text or RegExp, or an exact server option index. Check \`ok\` and \`reason\`. Read fresh state after a stale reply. |
+| \`helpers.openNearbyDoor(bot, sdk, opts?)\` | Opens a reachable door or gate. Select by \`name\`, \`maxDist\` or proximity to \`toward: { x, z }\`. Check \`opened\` before walking through. |
+| \`helpers.climbStairs(bot, sdk, direction, opts?)\` | Use 'up' or 'down' with optional \`name\` and \`maxDist\`. Check \`ok\`, \`fromPlane\`, \`toPlane\` and the new coordinates. |
 | \`helpers.isAlive(sdk, startLifeId?)\` | True when player exists, is not dead, and matches \`startLifeId\`. |
 | \`helpers.depositAllExcept(bot, sdk, keep, opts?)\` | Deposits every inventory item not matching \`keep\` (\`RegExp\` or predicate). |
 | \`helpers.timeLeftMs()\` | Remaining milliseconds before the job hits \`timeout_s\`. |
@@ -166,6 +170,8 @@ interface FindOptions {
 \`\`\``;
 
 const COMPACT_RUNTIME_RAILS = `Runtime Rails (in job scope alongside \`bot\`, \`sdk\`, \`args\`):
+- For doors and stairs, use \`helpers.openNearbyDoor(bot, sdk, opts)\` or \`helpers.climbStairs(bot, sdk, direction)\`. For a specific object, select the verb from \`loc.optionsWithIndex\` and call \`await sdk.sendInteractLoc(loc.x, loc.z, loc.id, op.opIndex)\`. Use its 1–5 index, never the array position.
+- Await \`helpers.advanceDialog(bot, sdk)\` to inspect replies or \`helpers.chooseDialog(bot, sdk, /reply/i)\` to advance and choose. Check \`ok\` and verify the effect in game state.
 - \`helpers\`: \`walkRoute\`, \`safeWalkTo\`, \`safeWaypoints\`, \`SAFE_DESTINATIONS\`, \`resolvePlace\`, \`nearestSite\`, \`nearestBank\`, \`ensureBank\`, \`isAlive\`, \`depositAllExcept\`, \`timeLeftMs()\`, \`shouldWrapUp(bufferMs?)\`, \`fail(reason)\`.
 - \`protections\`: \`off()\`, \`on()\`, \`status()\`, \`fleeing\`, \`signal\`, \`onFlee(fn)\`.
 - \`Spells\`: \`WIND_STRIKE\`..\`FIRE_WAVE\`, \`CONFUSE\`, \`WEAKEN\`, \`CURSE\`, \`BIND\`, \`LOW_ALCHEMY\`, \`HIGH_ALCHEMY\`, \`SUPERHEAT\`, \`ENCHANT_LVL1..5\`, \`VARROCK_TELEPORT\`, \`LUMBRIDGE_TELEPORT\`, \`FALADOR_TELEPORT\`, \`CAMELOT_TELEPORT\`, \`CHARGE_*_ORB\` (full IDs via \`lookup_api("Spells")\`).

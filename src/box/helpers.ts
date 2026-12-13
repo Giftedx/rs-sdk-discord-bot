@@ -519,7 +519,8 @@ export async function crossTollGate(
         if (no) await chooseDialog(bot, sdk, no.index, opts);
         return { ok: false, paid, message: `the ${toll.label} costs ${fee} coins and only ${coins} are carried (Prince Ali Rescue waives it)` };
       }
-      await chooseDialog(bot, sdk, pay.index, opts);
+      const reply = await chooseDialog(bot, sdk, pay.index, opts);
+      if (!reply.ok) return { ok: false, paid, message: `Toll reply failed: ${reply.reason}` };
       paid = true;
       continue;
     }
@@ -791,6 +792,8 @@ export async function checked<T>(
 
 export interface DialogAdvanceResult {
   ok: boolean;
+  reason?: string;
+  pageId?: string;
   pages: number;
   hasOptions: boolean;
   options: DialogOption[];
@@ -826,7 +829,7 @@ export async function advanceDialog(
       return { ok: true, pages, hasOptions: false, options: [], closed: true };
     }
     if (!dialog.isWaiting && hasDialogChoices(dialog)) {
-      return { ok: true, pages, hasOptions: true, options: dialog.options, closed: false };
+      return { ok: true, pages, hasOptions: true, pageId: dialog.pageId, options: dialog.options, closed: false };
     }
     if (dialog.isWaiting || (dialog.pageId !== undefined && dialog.pageId === lastClickedPageId)) {
       await waitTicks(sdk, 1, opts);
@@ -838,7 +841,12 @@ export async function advanceDialog(
     const clicked = button?.componentId !== undefined && dialog.pageId && sdk.clickDialogByText
       ? await sdk.clickDialogByText(CONTINUE_BUTTON)
       : await sdk.sendClickDialog?.(button?.index ?? 0);
-    if (!clicked?.success) break;
+    if (!clicked?.success) {
+      return {
+        ok: false, pages, hasOptions: false, options: [], closed: false,
+        reason: clicked?.reason ?? clicked?.message ?? 'no_click_method',
+      };
+    }
     pages++;
     await waitTicks(sdk, 1, opts);
   }
@@ -849,6 +857,7 @@ export async function advanceDialog(
     ok: !finalDialog?.isOpen || hasOptions,
     pages,
     hasOptions,
+    pageId: hasOptions ? finalDialog?.pageId : undefined,
     options: hasOptions ? finalDialog!.options : [],
     closed: !finalDialog?.isOpen,
   };
@@ -869,6 +878,9 @@ export async function chooseDialog(
     deadline: opts.deadline,
     signal: opts.signal,
   });
+  if (opts.signal?.aborted) return { ok: false, reason: 'aborted' };
+  if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, reason: 'deadline' };
+  if (!adv.ok) return { ok: false, reason: adv.reason ?? 'no_options' };
   const dialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
   if (!dialog?.isOpen) {
     return { ok: false, reason: 'no_dialog' };
@@ -876,38 +888,29 @@ export async function chooseDialog(
   if (!adv.hasOptions || dialog.isWaiting || !hasDialogChoices(dialog)) {
     return { ok: false, reason: 'no_options' };
   }
+  if (dialog.pageId !== adv.pageId) return { ok: false, reason: 'stale_dialog' };
 
-  if (typeof choice === 'number') {
-    const match = dialog.options.find(o => o.index === choice)
-      ?? (choice >= 1 && choice <= dialog.options.length ? dialog.options[choice - 1] : undefined);
-    if (!match) {
-      return { ok: false, reason: 'no_match' };
-    }
-    if (typeof sdk.sendClickDialog === 'function') {
-      await sdk.sendClickDialog(match.index);
-    }
-    await waitTicks(sdk, 1, opts);
-    return { ok: true, chosen: match.text };
-  }
-
-  const re = typeof choice === 'string' ? new RegExp(choice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : choice;
-  re.lastIndex = 0;
+  // An index belongs to the server. A missing index must never select a different reply by position.
   const match = dialog.options.find(o => {
-    re.lastIndex = 0;
-    return re.test(o.text);
+    if (typeof choice === 'number') return o.index === choice;
+    if (typeof choice === 'string') return o.text.toLowerCase().includes(choice.toLowerCase());
+    choice.lastIndex = 0;
+    return choice.test(o.text);
   });
-  if (!match) {
-    return { ok: false, reason: 'no_match' };
-  }
+  if (!match) return { ok: false, reason: 'no_match' };
 
-  if (typeof sdk.clickDialogByText === 'function' && dialog.pageId && match.componentId !== undefined) {
-    const res = await sdk.clickDialogByText(re);
-    if (!res.success) {
-      return { ok: false, reason: res.reason ?? res.message };
-    }
-  } else if (typeof sdk.sendClickDialog === 'function') {
-    await sdk.sendClickDialog(match.index);
+  let result: ActionResult;
+  if (sdk.clickDialogByText && dialog.pageId && match.componentId !== undefined) {
+    // Bind even numeric choices to this page. The SDK clicks the first matching label.
+    if (dialog.options.find(o => o.text === match.text) !== match) return { ok: false, reason: 'ambiguous_reply' };
+    const label = match.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = await sdk.clickDialogByText(new RegExp(`^${label}$`));
+  } else if (sdk.sendClickDialog) {
+    result = await sdk.sendClickDialog(match.index);
+  } else {
+    return { ok: false, reason: 'no_click_method' };
   }
+  if (!result.success) return { ok: false, reason: result.reason ?? result.message };
   await waitTicks(sdk, 1, opts);
   return { ok: true, chosen: match.text };
 }
@@ -1215,11 +1218,9 @@ export async function sail(
     if (d?.isOpen && !d.isWaiting) {
       if (hasDialogChoices(d)) {
         const match = d.options.find(o => route.choices.some(re => { re.lastIndex = 0; return re.test(o.text); }));
-        if (match) {
-          await chooseDialog(bot, sdk, match.index, opts);
-        } else {
-          await chooseDialog(bot, sdk, d.options[0]!.index, opts);
-        }
+        if (!match) return { ok: false, destination: destLabel, message: 'No matching sailing reply' };
+        const reply = await chooseDialog(bot, sdk, match.index, opts);
+        if (!reply.ok) return { ok: false, destination: destLabel, message: `Sailing reply failed: ${reply.reason}` };
         continue;
       }
       await advanceDialog(bot, sdk, { maxPages: 1, deadline: opts.deadline, signal: opts.signal });
