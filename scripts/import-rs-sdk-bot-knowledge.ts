@@ -346,7 +346,31 @@ function questHints(): Map<string, QuestHints> {
       for (let j = i + 1; j < lines.length && /^\s*\/\/\s*(?!\d+[a-z]?\.\s)/.test(lines[j]!); j++) {
         step += ` ${lines[j]!.trim().replace(/^\/\/\s*/, '')}`;
       }
-      steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
+      // The fortress run puts its ladder coordinates in opLoc/climb calls, outside the
+      // numbered comments. Keep both crossings in the lookup, including the door-side check.
+      if (f === 'quest-blackknight.ts' && step.startsWith('4. ')) {
+        steps.push(
+          "4. From the entrance push the wall from (3016,3516). "
+          + "Climb up at (3015,3519), up at (3016,3519), then down at (3017,3516). "
+          + "Open the level 1 doors at (3019,3515) and (3021,3515). Climb up at (3023,3513), then down at (3025,3513). "
+          + "Cross the sturdy door (3025,3511) west. Climb down at (3021,3510) into the ground-floor grill corridor. "
+          + "Listen at (3025,3507)."
+        );
+      } else if (f === 'quest-blackknight.ts' && step.startsWith('6. ')) {
+        steps.push(
+          "6. To leave the grill corridor, climb up at (3021,3510). Cross the sturdy door (3025,3511) east. "
+          + "Check x >= 3026 before continuing. "
+          + "Climb up at (3025,3513) to level 2, then down at (3023,3513) to level 1. "
+          + "Pass the two level 1 doors as needed. "
+          + "Climb up at (3017,3516), down at (3016,3519), then down at (3015,3519). "
+          + "Push the wall (3016,3517) south into the entrance room. "
+          + "To leave the fortress, use the guards' door south at (3016,3514). "
+          + "For the cabbage hole, go east through the banquet hall door (3020,3515) and choose \"I don't care. "
+          + "I'm going in anyway.\""
+        );
+      } else {
+        steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
+      }
     }
     const tiles: Record<string, [number, number]> = {};
     for (const m of text.matchAll(/const ([A-Z][A-Z0-9_]*)\s*=\s*\{\s*(?:id:\s*\d+,\s*)?x:\s*(\d+),\s*z:\s*(\d+)/g)) {

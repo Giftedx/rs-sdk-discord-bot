@@ -39,6 +39,15 @@ describe('lookupWorldFacts', () => {
     expect(lookupWorldFacts('quest', 'no such quest')).toContain('No quest matches');
   });
 
+  test('Black Knights fortress lookup gives both ladder crossings and the route out', () => {
+    const route = lookupWorldFacts('quest', "Black Knights' Fortress");
+    expect(route).toMatch(/up at \(3023,3513\).*down at \(3025,3513\)/);
+    expect(route).toMatch(/east.*x >= 3026.*up at \(3025,3513\).*down at \(3023,3513\)/);
+    expect(route).toContain('grill corridor');
+    expect(route).toContain('guards\' door south');
+    expect(route).not.toContain('(more; narrow the query)');
+  });
+
   test('skill: shark level and how burnt meat is made', () => {
     const shark = lookupWorldFacts('skill', 'shark');
     expect(shark).toContain('fishing 76: Raw shark');

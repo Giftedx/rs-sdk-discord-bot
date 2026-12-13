@@ -49,6 +49,7 @@ describe('prompt', () => {
     expect(sys).toContain('metric quests');
     expect(sys).toContain('<untrusted_last_step>');
     expect(sys).toContain('NOT `useItemOnGroundItem`');
+    expect(sys).toContain('look up the named quest with `lookup_game_data` before retrying the route');
     expect(sys).toContain('never set status "more" after only reading state or looking up data without acting');
   });
 
