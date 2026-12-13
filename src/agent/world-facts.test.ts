@@ -48,6 +48,14 @@ describe('lookupWorldFacts', () => {
     expect(route).not.toContain('(more; narrow the query)');
   });
 
+  test('Fight Arena lookup covers entry, the cells, both final fights and the return', () => {
+    const route = lookupWorldFacts('quest', 'Fight Arena');
+    expect(route).toContain('west door from (2584,3141)');
+    expect(route).toMatch(/ogre[\s\S]*Talk to Hengrad[\s\S]*scorpion[\s\S]*Bouncer[\s\S]*Return to Lady Servil/);
+    expect(route).toContain('ARENA_DOOR (2606, 3152)');
+    expect(route).not.toContain('(more; narrow the query)');
+  });
+
   test('skill: shark level and how burnt meat is made', () => {
     const shark = lookupWorldFacts('skill', 'shark');
     expect(shark).toContain('fishing 76: Raw shark');

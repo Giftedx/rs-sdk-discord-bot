@@ -338,9 +338,31 @@ function questHints(): Map<string, QuestHints> {
       if (!line.startsWith('//')) break;
       summary.push(line.replace(/^\/\/\s?/, ''));
     }
-    // A step comment is "// 2. ..." plus the comment lines that continue it.
+    // The arena run uses a range ("10-11.") and an unnumbered exit. Keep its route
+    // together and use the west entrance that worked on the live server.
     const steps: string[] = [];
-    for (let i = 0; i < lines.length; i++) {
+    const isArena = f === 'quest-arena.ts';
+    if (isArena) {
+      steps.push(
+        '1. Ask Lady Servil "Can I help you?"',
+        '2. Open the chest from the north. Search it. Wear the Khazard helmet and armour.',
+        '3. In disguise, open the west door from (2584,3141) with a guard nearby. '
+        + 'Continue past the locked door message. Check that you cross to (2585,3141). '
+        + 'Go east through (2609,3143). Talk to guard 254 until he mentions Khali brew.',
+        '4. Leave through the west door. Buy Khali brew from the Khazard barman.',
+        '5. Return through the west door. Give the brew to guard 254 for the cell keys.',
+        "6. Open the door at (2616,3147). Walk north along x=2617. Use the keys on Jeremy's cell door at (2617,3167).",
+        '7. Defeat the Khazard ogre. Continue the dialogue with General Khazard until you reach the cells.',
+        '8. In the cells, stop the combat loop. Talk to Hengrad until the guard takes you to the arena.',
+        '9. Defeat the Khazard scorpion. Then defeat Bouncer. If a cage stays shut, talk to Jeremy. '
+        + 'Stop the combat loop when the General speaks.',
+        '10. Finish the dialogue with General Khazard to free the Servils. You can leave without defeating the General.',
+        '11. Leave through ARENA_DOOR. Go east through (2613,3150). Follow x=2617 north to DOOR_N. '
+        + 'Open it from inside. Return to Lady Servil for the reward.'
+      );
+    }
+    // A step comment is "// 2. ..." plus the comment lines that continue it.
+    for (let i = 0; !isArena && i < lines.length; i++) {
       if (!/^\s*\/\/\s*\d+[a-z]?\.\s/.test(lines[i]!)) continue;
       let step = lines[i]!.trim().replace(/^\/\/\s*/, '');
       for (let j = i + 1; j < lines.length && /^\s*\/\/\s*(?!\d+[a-z]?\.\s)/.test(lines[j]!); j++) {
@@ -388,7 +410,9 @@ function questHints(): Map<string, QuestHints> {
     out.set(folder, {
       name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
       file: `scripts/generated/${f}`,
-      summary: summaryText.slice(0, 700).split(/(?<=\.)\s+(?=[A-Z])/),
+      summary: isArena
+        ? ['Start beside Lady Servil. Wear both pieces of the Khazard disguise. Use Protect from Melee in the arena.']
+        : summaryText.slice(0, 700).split(/(?<=\.)\s+(?=[A-Z])/),
       steps,
       tiles,
       ...(Object.keys(itemIds).length ? { itemIds } : {}),
