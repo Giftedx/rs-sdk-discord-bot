@@ -511,7 +511,7 @@ export async function crossTollGate(
     if (opts.signal?.aborted) return { ok: false, paid, message: 'Aborted at the toll gate' };
     if (opts.deadline !== undefined && Date.now() >= opts.deadline) return { ok: false, paid, message: 'Deadline reached at the toll gate' };
     const d = sdk.getDialog?.() ?? sdk.getState()?.dialog;
-    if (d?.isOpen && !d.isWaiting && d.options.length > 0) {
+    if (d?.isOpen && !d.isWaiting && hasDialogChoices(d)) {
       const pay = d.options.find(o => answers.includes(normalizeDestKey(o.text)));
       if (!pay) return { ok: false, paid, message: `unexpected toll dialog options: ${d.options.map(o => o.text).join(' | ')}` };
       if (coins < fee) {
@@ -797,6 +797,13 @@ export interface DialogAdvanceResult {
   closed: boolean;
 }
 
+const CONTINUE_BUTTON = /^click here to continue$/i;
+
+function hasDialogChoices(dialog: DialogState): boolean {
+  return dialog.options.length > 0
+    && !(dialog.options.length === 1 && CONTINUE_BUTTON.test(dialog.options[0]!.text));
+}
+
 /**
  * Advances click-to-continue dialog pages with a single clean click per page/tick,
  * respecting `dialog.isWaiting` and `dialog.pageId` so it never double-clicks.
@@ -804,7 +811,7 @@ export interface DialogAdvanceResult {
  */
 export async function advanceDialog(
   _bot: Partial<HelperBot>,
-  sdk: Pick<HelperSdk, 'getState' | 'getDialog' | 'sendClickDialog' | 'waitForTicks'>,
+  sdk: Pick<HelperSdk, 'getState' | 'getDialog' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
   opts: { maxPages?: number; deadline?: number; signal?: AbortSignal } = {},
 ): Promise<DialogAdvanceResult> {
   const maxPages = Math.max(1, opts.maxPages ?? 15);
@@ -818,7 +825,7 @@ export async function advanceDialog(
     if (!dialog?.isOpen) {
       return { ok: true, pages, hasOptions: false, options: [], closed: true };
     }
-    if (dialog.options.length > 0) {
+    if (!dialog.isWaiting && hasDialogChoices(dialog)) {
       return { ok: true, pages, hasOptions: true, options: dialog.options, closed: false };
     }
     if (dialog.isWaiting || (dialog.pageId !== undefined && dialog.pageId === lastClickedPageId)) {
@@ -827,19 +834,22 @@ export async function advanceDialog(
     }
     if (pages >= maxPages) break;
     lastClickedPageId = dialog.pageId;
-    if (typeof sdk.sendClickDialog === 'function') {
-      await sdk.sendClickDialog(0);
-    }
+    const button = dialog.options[0];
+    const clicked = button?.componentId !== undefined && dialog.pageId && sdk.clickDialogByText
+      ? await sdk.clickDialogByText(CONTINUE_BUTTON)
+      : await sdk.sendClickDialog?.(button?.index ?? 0);
+    if (!clicked?.success) break;
     pages++;
     await waitTicks(sdk, 1, opts);
   }
 
   const finalDialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+  const hasOptions = Boolean(finalDialog?.isOpen && !finalDialog.isWaiting && hasDialogChoices(finalDialog));
   return {
-    ok: !finalDialog?.isOpen || finalDialog.options.length > 0,
+    ok: !finalDialog?.isOpen || hasOptions,
     pages,
-    hasOptions: Boolean(finalDialog?.isOpen && finalDialog.options.length > 0),
-    options: finalDialog?.isOpen ? finalDialog.options : [],
+    hasOptions,
+    options: hasOptions ? finalDialog!.options : [],
     closed: !finalDialog?.isOpen,
   };
 }
@@ -863,7 +873,7 @@ export async function chooseDialog(
   if (!dialog?.isOpen) {
     return { ok: false, reason: 'no_dialog' };
   }
-  if (!adv.hasOptions && dialog.options.length === 0) {
+  if (!adv.hasOptions || dialog.isWaiting || !hasDialogChoices(dialog)) {
     return { ok: false, reason: 'no_options' };
   }
 
@@ -1203,7 +1213,7 @@ export async function sail(
     }
     const d = sdk.getDialog?.() ?? sdk.getState()?.dialog;
     if (d?.isOpen && !d.isWaiting) {
-      if (d.options.length > 0) {
+      if (hasDialogChoices(d)) {
         const match = d.options.find(o => route.choices.some(re => { re.lastIndex = 0; return re.test(o.text); }));
         if (match) {
           await chooseDialog(bot, sdk, match.index, opts);

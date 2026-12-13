@@ -342,6 +342,32 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
     expect(clicks).toEqual([0, 1]);
   });
 
+  test('the fortress guard continue button advances to the choice without taking the refusal', async () => {
+    const pages = [
+      { pageId: 'warning', options: [{ index: 1, componentId: 4899, text: 'Click here to continue' }] },
+      { pageId: 'choice', options: [
+        { index: 1, componentId: 2461, text: "Ok I won't." },
+        { index: 2, componentId: 2462, text: "I don't care. I'm going in anyway." },
+      ] },
+    ];
+    let page = 0;
+    const clicked: number[] = [];
+    const sdk = {
+      getState: () => null,
+      getDialog: () => ({ isOpen: true, isWaiting: false, ...pages[page]! }),
+      waitForTicks: async () => {},
+      clickDialogByText: async (pattern: RegExp) => {
+        const option = pages[page]!.options.find(o => pattern.test(o.text));
+        if (!option) return { success: false, message: 'no match' };
+        clicked.push(option.componentId);
+        page++;
+        return { success: true, message: 'ok' };
+      },
+    } as unknown as HelperSdk;
+    expect(await chooseDialog({}, sdk, /going in anyway/i)).toEqual({ ok: true, chosen: pages[1]!.options[1]!.text });
+    expect(clicked).toEqual([4899, 2462]);
+  });
+
   test('openNearbyDoor, climbStairs, sail, and disembark interact cleanly with locs and NPCs', async () => {
     const locs: any[] = [
       { id: 1530, name: 'Door', x: 3210, z: 3210, level: 0, distance: 2, options: ['Open'], optionsWithIndex: [{ text: 'Open', opIndex: 1 }], reachable: true },
