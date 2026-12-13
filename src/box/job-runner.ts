@@ -299,8 +299,8 @@ function buildWrappedJob(
     ? [`import * as helpers from ${JSON.stringify(opts.helpersPath.replace(/\\/g, '/'))};`]
     : [];
   const argsDecl = `  const args: Record<string, any> = Object.freeze(${serializeJobArgs(opts.args)});`;
-  const deadlineSetup = opts.helpersPath
-    ? [`  helpers.setJobDeadline(Date.now() + ${Math.floor(timeoutMs)});`]
+  const helperSetup = opts.helpersPath
+    ? [`  helpers.setJobDeadline(Date.now() + ${Math.floor(timeoutMs)});`, '  helpers.checkLocationCalls(sdk);']
     : [];
 
   if (!protectionsPath) {
@@ -312,7 +312,7 @@ function buildWrappedJob(
       `await runScript(async (ctx) => {`,
       `  const { bot, sdk } = ctx;`,
       argsDecl,
-      ...deadlineSetup,
+      ...helperSetup,
     ];
     return {
       code: [
@@ -335,7 +335,7 @@ function buildWrappedJob(
     `await runScript(async (ctx) => {`,
     `  const { bot, sdk } = ctx;`,
     argsDecl,
-    ...deadlineSetup,
+    ...helperSetup,
     `  const protections = startProtections(bot, sdk);`,
     `  try {`,
   ];

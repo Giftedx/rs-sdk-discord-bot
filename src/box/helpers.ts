@@ -533,6 +533,41 @@ export async function crossTollGate(
   return { ok: false, paid, message: `did not pass the ${toll.label}` };
 }
 
+/**
+ * BotActions and job code share this SDK instance. Catch bad calls at their common
+ * dispatch point so the job sees the field to fix. The proxy still checks every action.
+ */
+export function checkLocationCalls(sdk: Pick<HelperSdk, 'getState' | 'sendInteractLoc'>): void {
+  const send = sdk.sendInteractLoc?.bind(sdk);
+  if (!send) return;
+  const invalid = (field: string): ActionResult => ({
+    success: false, phase: 'validation', reason: 'malformed',
+    message: `interactLoc: invalid ${field}. Use sdk.sendInteractLoc(loc.x, loc.z, loc.id, op.opIndex) with op from loc.optionsWithIndex (1-5).`,
+  });
+  const uint16 = (v: number) => Number.isInteger(v) && v >= 0 && v <= 65535;
+  sdk.sendInteractLoc = async (x, z, locId, option: number | string = 1) => {
+    if (!uint16(x)) return invalid('x');
+    if (!uint16(z)) return invalid('z');
+    if (!uint16(locId)) return invalid('locId');
+    // A job may pass the text accepted by bot.interactLoc to the numeric SDK method.
+    // Only translate it when one live option on this exact object and floor matches.
+    if (typeof option === 'string') {
+      const state = sdk.getState();
+      const label = option.trim().toLowerCase();
+      const level = state?.player?.level;
+      if (!state || level === undefined || !label) return invalid('optionIndex');
+      const matches = (state.nearbyLocs ?? [])
+        .filter(loc => loc.x === x && loc.z === z && loc.id === locId && loc.level === level)
+        .flatMap(loc => loc.optionsWithIndex ?? [])
+        .filter(op => op.text.toLowerCase() === label);
+      if (matches.length !== 1) return invalid('optionIndex');
+      option = matches[0]!.opIndex;
+    }
+    if (!Number.isInteger(option) || option < 1 || option > 5) return invalid('optionIndex');
+    return send(x, z, locId, option);
+  };
+}
+
 // ============ Job Budget Rails ============
 
 let jobDeadlineMs: number | null = null;

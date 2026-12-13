@@ -370,6 +370,47 @@ describe('job runner hardening (C6, C12, E2)', () => {
     return root;
   }
 
+  test('jobs validate location arguments and resolve only exact live options before dispatch', async () => {
+    const root = fakeRootWithHelpers();
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'), `
+      export async function runScript(fn) {
+        const sent = [];
+        const sdk = {
+          getState: () => ({ player: { level: 1 }, nearbyLocs: [
+            { x: 3200, z: 3201, id: 123, level: 0, optionsWithIndex: [{ text: 'Search', opIndex: 5 }] },
+            { x: 3200, z: 3201, id: 123, level: 1, optionsWithIndex: [{ text: 'Search', opIndex: 3 }] },
+            { x: 3200, z: 3201, id: 124, level: 1, optionsWithIndex: [{ text: 'Open', opIndex: 1 }, { text: 'Open', opIndex: 2 }] },
+          ] }),
+          async sendInteractLoc(x, z, id, op = 1) {
+            if (this !== sdk) throw Error('lost SDK receiver');
+            sent.push([x, z, id, op]);
+            return { success: true, message: 'ok' };
+          },
+        };
+        await fn({ sdk, bot: { click: (...args) => sdk.sendInteractLoc(...args) } });
+        console.log('sent=' + JSON.stringify(sent));
+      }
+    `);
+    const runner = createJobRunner({
+      rootDir: root, scratchDir: join(root, 'scratch'), account: 'prooflocal', bootToken: 'x',
+      secrets: [], proxy: { port: 1, setJobActive: () => {} },
+    });
+    const result = await runner.run(`
+      for (const args of [[-1,3201,123],[3200,0.5,123],[3200,3201,undefined],[3200,3201,65536],
+        [3200,3201,123,0],[3200,3201,123,6],[3200,3201,123,'Sea'],[3200,3201,999,'Search'],[3200,3201,124,'Open']]) {
+        const r = await sdk.sendInteractLoc(...args);
+        if (r.success || r.phase !== 'validation') throw Error('bad action sent');
+        console.log(r.message);
+      }
+      await bot.click(3200,3201,123,'Search');
+      await sdk.sendInteractLoc(3200,3201,123);
+      await sdk.sendInteractLoc(3200,3201,123,5);
+    `, 10_000);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('sent=[[3200,3201,123,3],[3200,3201,123,1],[3200,3201,123,5]]');
+    for (const field of ['x', 'z', 'locId', 'optionIndex']) expect(result.output).toContain(`interactLoc: invalid ${field}`);
+  });
+
   test('uses refreshed bootToken returned by setJobActive(true), injects args/helpers, and isolates TMPDIR', async () => {
     const root = fakeRootWithHelpers();
     const scratch = join(root, 'scratch');
