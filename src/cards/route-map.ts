@@ -18,7 +18,7 @@ export function bannerView(points: MapPoint[]) {
   const mid = (west + east) / 2;
   const maxScale = Math.min(18, 848 / (east - west), 270 / (north - south), 229 / (end.z - south));
   // Reduce the zoom only if the trail cannot slide clear of both profile overlays.
-  // At half scale even the widest trail fits between them (424 of 442 pixels).
+  // At half scale even the widest trail fits between them (424 of 426 pixels).
   for (let percent = 100; percent >= 50; percent -= 2) {
     const scale = maxScale * percent / 100;
     const top = Math.min(-13, (north - end.z) * scale - 54);
@@ -29,7 +29,8 @@ export function bannerView(points: MapPoint[]) {
       const dx = (p.x - mid) * scale;
       const py = y + (north - p.z) * scale;
       left = Math.max(left, (py > 164 ? 360 : 56) - dx);
-      right = Math.min(right, (py < (p === end ? 206 : 165) ? 802 : 904) - dx);
+      const menuEdge = p === end && py < 206 ? 786 : py < 165 ? 802 : 904;
+      right = Math.min(right, menuEdge - dx);
     }
     if (left <= right) {
       const x = Math.max(left, Math.min(right, 480));
