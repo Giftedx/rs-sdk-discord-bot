@@ -102,20 +102,57 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence
   return frames;
 }
 
-export function raster(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number) {
-  // Fit the model before projecting it, then crop only the visible pixels.
+type Model = ReturnType<Scene['assemble']>;
+
+function bounds(poses: Model[]) {
   let radius = 0, top = Infinity, bottom = -Infinity;
-  for (let i = 0; i < m.numPoints; i++) {
+  for (const m of poses) for (let i = 0; i < m.numPoints; i++) {
     radius = Math.max(radius, Math.hypot(m.pointX[i], m.pointZ[i]));
     top = Math.min(top, m.pointY[i]);
     bottom = Math.max(bottom, m.pointY[i]);
   }
+  return { radius, top, bottom };
+}
+
+export function project(scene: Scene, m: Model, pitch: number, yaw: number) {
+  const { radius, top, bottom } = bounds([m]);
   const distance = Math.ceil(Math.max(radius * 4, (bottom - top) * 1.8, 80));
+  const view = draw(scene, () => m.objRender(pitch, yaw, 0, 0, 0, Math.round(-(top + bottom) / 2), distance));
+  return toPng(view, 96);
+}
+
+// One level, orthographic view for the whole turn. Keep depth for the client's
+// face sorting, but cancel its perspective divide so both boots meet the floor.
+export function outfitViews(scene: Scene, poses: Model[]) {
+  const { radius, top, bottom } = bounds(poses);
+  const scale = 480 / Math.max(2 * radius, bottom - top);
+  const centre = (top + bottom) / 2;
+  return poses.map((m, index) => {
+    const yaw = 2 * Math.PI * (145 / 2048 + index / poses.length);
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const distance = 2048;
+    for (let i = 0; i < m.numPoints; i++) {
+      const x = m.pointX[i], z = m.pointZ[i];
+      const depth = Math.round(z * cos - x * sin);
+      // objRender projects each coordinate as (coordinate << 9) / (distance + depth).
+      // Aim at pixel centres because the client truncates towards zero.
+      const units = (distance + depth) / 512;
+      const px = Math.round((x * cos + z * sin) * scale);
+      const py = Math.round((m.pointY[i] - centre) * scale);
+      m.pointX[i] = Math.round((px + Math.sign(px) / 2) * units);
+      m.pointY[i] = Math.round((py + Math.sign(py) / 2) * units);
+      m.pointZ[i] = depth;
+    }
+    return draw(scene, () => m.objRender(0, 0, 0, 0, 0, 0, distance));
+  });
+}
+
+function draw(scene: Scene, render: () => void) {
   const w = 512;
   const pixels = new Int32Array(w * w);
   scene.Pix2D.setPixels(pixels, w, w);
   scene.Pix3D.setRenderClipping();
-  m.objRender(pitch, yaw, 0, 0, 0, Math.round(-(top + bottom) / 2), distance);
+  render();
   let x0 = w, y0 = w, x1 = -1, y1 = -1;
   for (let i = 0; i < pixels.length; i++) if (pixels[i]) {
     const x = i % w, y = Math.floor(i / w);
@@ -126,8 +163,7 @@ export function raster(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: nu
   return { pixels, w, x0, x1, y0, y1 };
 }
 
-export function project(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number, size: number | null = 96) {
-  const { pixels, w, x0, x1, y0, y1 } = raster(scene, m, pitch, yaw);
+export function toPng({ pixels, w, x0, x1, y0, y1 }: ReturnType<typeof draw>, size: number | null) {
   const step = size === null ? 1 : Math.max(x1 - x0 + 1, y1 - y0 + 1) / (size - 2);
   const width = size ?? (x1 - x0 + 1), height = size ?? (y1 - y0 + 1);
   const png = new PNG({ width, height, fill: true });
