@@ -272,7 +272,7 @@ export interface CardDataMap {
 /** The width of each card and its largest height. The picture is as high as its content. */
 export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
   dialogue: { width: 560, height: 1100 },
-  level_up: { width: 560, height: 280 },
+  level_up: { width: 560, height: 460 },
   death: { width: 560, height: 400 },
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
   instruction_receipt: { width: 548, height: 1060 },
@@ -284,7 +284,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   equipment: { width: 560, height: 440 },
   inventory: { width: 560, height: 900 },
   bank: { width: 560, height: 520 },
-  skills: { width: 560, height: 460 },
+  skills: { width: 560, height: 720 },
   ge: { width: 560, height: 600 },
   shop: { width: 560, height: 560 },
   prayer: { width: 560, height: 480 },

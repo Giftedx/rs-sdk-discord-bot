@@ -39,7 +39,14 @@ The bars show XP toward the next base level. A temporary boost or drain changes 
 
 <img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Herblore needs 28 XP to reach level 17.">
 
-A milestone post shows the new level and XP to the next one.
+**Closest unlocks** ranks up to three trained skills by the XP still needed for their next unlock.
+The card reads the game's level-up messages and uses the same item pictures, spellbook icons and prayers.
+For example, Fishing 40 shows a lobster and a lobster pot. The pictures show what the level allows.
+Check **Inventory** for what the player actually carries. Some activities also need a quest or membership.
+
+A milestone post shows the new level and XP to the next one. If the player crossed a skill requirement,
+the milestone and request receipt can show up to two unlocks. Otherwise the milestone looks ahead to the next unlock.
+Missing game files leave the usual skill numbers and XP bars in place.
 
 <img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 570 XP left to level 32.">
 
