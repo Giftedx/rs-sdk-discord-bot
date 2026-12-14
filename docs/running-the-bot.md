@@ -51,6 +51,10 @@ Use [split mode on Ubuntu](deploy-server.md#before-you-start) for a shared chann
 
 At startup the bot creates missing [application emojis](https://docs.discord.com/developers/resources/emoji#application-owned-emoji) with the prefix `cp_`. It reuses existing names and checks again every 30 minutes. The bot uses these emojis on buttons, in the adventure log and for milestone reactions. Members can still use 👍 and ❌.
 
+In **Working on**, a map marks a walk and a backpack marks an inventory check. An exact item lookup can show its sprite. When the request ends, the bot highlights up to three changes with matching emojis. It favours a level gain, then XP and item changes. The numbers come from the game.
+
+Short replies on the receipt can show the character's face beside the text. The bot checks the helmet against the equipment snapshot. If the helmet changed or the portrait is unavailable, the receipt keeps the full text area.
+
 The [server avatar](https://docs.discord.com/developers/resources/guild#modify-current-member) shows the character's quest portrait. It can replace an existing server avatar. The global avatar stays unchanged. If several channels share one server, the first attached channel in configuration order controls the portrait.
 
 While the player is online, the bot checks the appearance every 15 seconds. It waits for two matching checks and at least 90 seconds between uploads. Discord can limit updates or show only the first frame. The bot keeps its last portrait during logout and temporary transformations.
@@ -248,7 +252,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `DISCORD_GALLERY_THREAD` | | `gallery` | Thread name for the gallery. Must differ from `DISCORD_LOG_THREAD`. |
 | `DISCORD_SILENT` | | unset | By default the log and gallery are silent. Main event posts can notify. Use `1` to silence all three or `0` to allow notifications for all three. |
 | `DISCORD_CARDS` | | `1` | `0` disables drawn cards. |
-| `DISCORD_GAME_AVATAR` | | `1` | `0` stops server avatar updates. The current picture stays in Discord. |
+| `DISCORD_GAME_AVATAR` | | `1` | `0` stops server avatar updates and hides portraits on cards. The current avatar stays in Discord. |
 | `DISCORD_GAME_BANNER` | | `1` | `0` stops route maps in messages and on the server profile. The current banner stays in Discord. |
 | `DISCORD_GAME_EMOJIS` | | `1` | `0` stops emoji creation and use. Existing application emojis stay in Discord. |
 

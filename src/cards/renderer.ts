@@ -29,6 +29,9 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .chat{background:linear-gradient(#e2d5b3,#d3c39b);border:2px solid #000;box-shadow:inset 0 0 0 2px #a8946a;color:#000;text-shadow:none;padding:7px 11px 8px;font-size:14px;line-height:1.38;display:flex;flex-direction:column;gap:3px}
 .chat .said{color:#0000e0}.chat .who{color:#000}.chat .game{color:#000;font-weight:normal}
 .chat .big{color:#000080;font-size:16px;text-align:center}.chat .mid{text-align:center}
+.reply{display:flex;align-items:center;gap:10px;border-top:1px solid #b29e74;padding-top:5px;margin-top:3px}
+.reply img{width:78px;height:78px;flex:none;image-rendering:pixelated}
+.reply .game{flex:1;min-width:0;text-align:center;font-size:15px;line-height:1.28}
 .drops{display:flex;flex-wrap:wrap;gap:5px}
 .drop{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px 0 5px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;font-size:13.5px;white-space:nowrap;max-width:100%}
 .drop .nm{color:#fff;overflow:hidden;text-overflow:ellipsis}
@@ -290,9 +293,16 @@ export const CARD_PAGE_SCRIPT = `
       if (frame) { var v = el('div','view'); v.appendChild(img(frame, 'Game view')); c.appendChild(v); }
       var chat = el('div','chat');
       chat.appendChild(line('clamp clamp3', [[(d.by || 'Request') + ': ', 'who'], [d.instruction, 'said']]));
-      // 11 lines hold the 600 characters that the summary may have.
-      chat.appendChild(el('div','game clamp clamp11',d.summary));
+      var summary = el('div','game clamp clamp11',d.summary);
+      var reply = el('div','reply');
+      if (icons.portrait) {
+        reply.appendChild(img(icons.portrait,'Player portrait'));
+        reply.appendChild(summary);
+        chat.appendChild(reply);
+      } else chat.appendChild(summary);
       c.appendChild(chat);
+      // Keep the full width for long replies. Never let optional art hide the outcome.
+      if (icons.portrait && summary.scrollHeight > 116) reply.replaceWith(summary);
       var MAX = 8;
       var list = [];
       (d.skills || []).forEach(function(x){

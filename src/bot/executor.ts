@@ -20,14 +20,14 @@ import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regi
 import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
-import { asBuffer, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints, wrapXmlData } from '../shared/sanitize';
+import { asBuffer, bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
+import { capCodePoints, DISCORD_MAX, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind } from './info-cards';
-import { drawInspection } from './inspection-art';
+import { drawInspection, equippedHead } from './inspection-art';
 import { progressText } from './progress-text';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
@@ -760,7 +760,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const from = wakeLabel(wake, row.user);
       const safeRowText = capHeaderText(clean(rowDisplayText(row)));
       const header = `**Working on** (${from}): ${safeRowText}`;
-      const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
+      const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${ctx.art?.progress(l) ?? l}`).join('\n')}`);
       const stopComponents = [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
@@ -917,6 +917,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         changes: receiptChanges(startState, endState, bankedItems),
       }, clean);
 
+      if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
+        const hat = fresh.equipment.find(item => item.slot === 0);
+        const head = await bounded(equippedHead(ctx, hat?.id), 750);
+        if (head) ctx.lastReceipt.chathead = head;
+      }
       if (ctx.stopping) return;
 
       // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
@@ -976,7 +981,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const text = (fullOnCard
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
-      const done = { content: cleanUntrusted(text), components: [], files, allowedMentions: { parse: [] as [] } };
+      const highlights = ctx.art?.highlights(ctx.lastReceipt);
+      const content = cleanUntrusted(text);
+      const extra = highlights ? cleanUntrusted(highlights) : '';
+      const done = {
+        content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
+        components: [], files, allowedMentions: { parse: [] as [] },
+      };
       await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);

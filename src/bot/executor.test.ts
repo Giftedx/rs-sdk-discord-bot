@@ -257,6 +257,40 @@ describe('createGuildExecutor', () => {
     }
   });
 
+  test('the completed request uses the equipped portrait and only measured, available game emojis', async () => {
+    const art = new GameArt();
+    await art.sync({
+      async list() { return [{ name: 'cp_oak_logs', id: '123456789012345678' }]; },
+      async create() { return { id: '99' }; },
+    }, { get: async () => null }, () => false, () => {});
+    const head = { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    const state = {
+      tick: 10, inGame: true, player: { worldX: 3208, worldZ: 3220, level: 0, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Woodcutting', level: 30, baseLevel: 30, experience: 14000 }],
+      equipment: [{ slot: 0, id: 74, name: 'Helmet', count: 1 }], inventory: [],
+    } as unknown as BotWorldState;
+    const { ctx, db, channelMessages } = makeContext(async () => {
+      state.inventory = [{ slot: 0, id: 1521, name: 'Oak logs', count: 4 }] as BotWorldState['inventory'];
+      return { content: [{ type: 'text', text: 'I collected four oak logs.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    Object.assign(ctx, { art, freshState: () => state });
+    Object.assign(ctx.link, { tabStatus: () => 'in_game', chathead: async () => head });
+    ctx.cfg.cards = true;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Get oak logs and coins');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3000);
+      expect(ctx.lastReceipt?.chathead).toEqual(head);
+      expect(channelMessages.at(-1)).toEndWith('<:cp_oak_logs:123456789012345678> Oak logs +4');
+      expect(channelMessages.at(-1)).not.toContain('cp_coins');
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('appends State summary on timed-out run_script, uses jobWentWell for telemetry, and exposes wakeContext', async () => {
     const sampleState = {
       tick: 5, inGame: true,

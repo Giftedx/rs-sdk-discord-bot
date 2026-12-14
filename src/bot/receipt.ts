@@ -1,5 +1,5 @@
 // Card view, receipt, item-id book, and event-card formatting for one guild.
-import type { CardDataMap, CardKind, LiveStatusState, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
+import type { CardDataMap, CardKind, InstructionReceiptCard, LiveStatusState, ReceiptItem, ReceiptSkill, SkillSample } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
@@ -132,6 +132,7 @@ export function cardView(v: ViewInput): CardView {
 }
 
 export interface Receipt {
+  chathead?: InstructionReceiptCard['chathead'];
   by?: string;
   ended?: 'stopped' | 'failed';
   instruction: string;

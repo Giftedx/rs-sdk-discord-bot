@@ -1,4 +1,5 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
+import { readChathead, type Chathead } from '../shared/chathead';
 
 export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
 
@@ -142,6 +143,7 @@ export interface ReceiptItem {
 }
 
 export interface InstructionReceiptCard {
+  chathead?: Chathead;
   /** Who asked, or the kind of wake. The card shows it as the speaker of the instruction. */
   by?: string;
   /** How the instruction ended. Absent means done. */
@@ -444,6 +446,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         turns: num(o, 'turns', w, 0, 10_000),
         costUsd: num(o, 'costUsd', w, 0, 10_000, false),
       };
+      const head = readChathead(o.chathead);
+      if (head) r.chathead = head;
       const by = optStr(o, 'by', LIMITS.name, w);
       if (by) r.by = by;
       if (o.ended !== undefined) {

@@ -28,15 +28,21 @@ function cachedPicture() {
   };
 }
 
+export async function equippedHead(ctx: GuildContext, headId: number | undefined) {
+  if (!ctx.cfg.gameAvatar || ctx.stopping || !ctx.link.chathead) return;
+  const head = await ctx.link.chathead();
+  // The equipment snapshot and the client portrait can span a helmet swap.
+  if (!head || head.hat !== (headId === undefined ? 0 : 512 + headId) || ctx.stopping) return;
+  return head;
+}
+
 export function inspectionArt(ctx: GuildContext) {
   const portrait = cachedPicture();
   const map = cachedPicture();
   return {
     equipment: async (headId: number | undefined) => {
-      if (!ctx.cfg.gameAvatar || ctx.stopping || !ctx.link.chathead) return;
-      const head = await ctx.link.chathead();
-      // The equipment snapshot and the client portrait can span a helmet swap.
-      if (!head || head.hat !== (headId === undefined ? 0 : 512 + headId) || ctx.stopping) return;
+      const head = await equippedHead(ctx, headId);
+      if (!head) return;
       return portrait(JSON.stringify(head), async () => (await renderChathead(head)).png);
     },
     nearby: (point: MapPoint) => {
