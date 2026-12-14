@@ -108,6 +108,22 @@ describe('card data from the state', () => {
     expect(() => validateCardData('skills', sk)).not.toThrow();
   });
 
+  test('skill progress follows base XP through boosts, drains, missing data and level 99', () => {
+    const payload = skillsData(state({ skills: [
+      { name: 'Fishing', level: 4, baseLevel: 1, experience: 79 },
+      { name: 'Mining', level: 1, baseLevel: 2, experience: 80 },
+      { name: 'Magic', level: 99, baseLevel: 99, experience: 13_034_431 },
+      { name: 'Cooking', level: 10, baseLevel: 10, experience: 2 },
+      { name: 'Woodcutting', level: 1, baseLevel: 1, experience: NaN },
+    ] }));
+    const card = validateCardData('skills', payload);
+    expect(card.skills.map(s => s.progress)).toEqual([
+      { toNext: 1, pct: 98 }, { toNext: 87, pct: 0 }, undefined, undefined, undefined,
+    ]);
+    expect(validateCardData('skills', card)).toEqual(card);
+    expect(() => validateCardData('skills', { skills: [{ ...card.skills[0], xp: -1 }] })).toThrow(CardDataError);
+  });
+
   test('the skills card leaves out the unused slots Stat18 and Stat19', () => {
     const skills = [{ name: 'Attack', level: 56, baseLevel: 56 }, { name: 'Stat18', level: 1, baseLevel: 1 }, { name: 'Stat19', level: 1, baseLevel: 1 }, { name: 'Runecraft', level: 1, baseLevel: 1 }];
     expect(skillsData(state({ skills })).skills.map(k => k.name)).toEqual(['Attack', 'Runecraft']);
@@ -186,11 +202,30 @@ describe('shop, prayer, nearby and trade cards', () => {
 
   test('nearby keeps the 8 nearest of each and the NPC health', () => {
     const npcs = Array.from({ length: 10 }, (_, i) => ({ name: `Npc ${i}`, combatLevel: 2, distance: 10 - i, healthPercent: i === 9 ? 50 : null }));
-    const n = nearbyData(state({ nearbyNpcs: npcs, nearbyPlayers: [], groundItems: [{ id: 526, name: 'Bones', count: 1, distance: 2.4 }] }));
+    const { data: n, markers } = nearbyData(state({ nearbyNpcs: npcs, nearbyPlayers: [], groundItems: [{ id: 526, name: 'Bones', count: 1, distance: 2.4 }] }));
+    expect(markers).toEqual([]);
     expect(n.npcs.length).toBe(8);
     expect(n.npcs[0]).toEqual({ name: 'Npc 9', level: 2, distance: 1, hpPct: 50 });
     expect(n.items[0]).toEqual({ id: 526, name: 'Bones', count: 1, distance: 2 });
     expect(() => validateCardData('nearby', n)).not.toThrow();
+  });
+
+  test('only listed rows get dots, bearings point north up and raw coordinates stay off the card', () => {
+    const npc = { name: 'Man', combatLevel: 2, distance: 3, x: 10, z: 13, healthPercent: null };
+    const { data, markers } = nearbyData(state({
+      player: { combatLevel: 20, worldX: 10, worldZ: 10 },
+      nearbyNpcs: [{ ...npc, name: ' ' }, { ...npc, distance: 20, z: 30 }, npc,
+        ...Array(7).fill({ ...npc, x: NaN })],
+      nearbyPlayers: [{ name: 'Robin', combatLevel: 3, distance: 2, x: 12, z: 8 }],
+      groundItems: [{ name: 'Coins', count: 1, id: 995, distance: 0, x: 10, z: 10 },
+        { name: 'Logs', count: 1, id: 1511, distance: 2, x: 8, z: 10 }],
+    }));
+    expect(markers).toEqual([{ kind: 'npc', x: 10, z: 13 }, { kind: 'player', x: 12, z: 8 }, { kind: 'item', x: 8, z: 10 }]);
+    expect(data.npcs[0].bearing).toBe(0);
+    expect(data.players[0].bearing).toBe(135);
+    expect(data.items.map(i => i.bearing)).toEqual([undefined, 270]);
+    expect(validateCardData('nearby', data)).toEqual(data);
+    expect(() => validateCardData('nearby', { ...data, players: [{ ...data.players[0], bearing: 360 }] })).toThrow(CardDataError);
   });
 
   test('the trade is kept only while it is open', () => {

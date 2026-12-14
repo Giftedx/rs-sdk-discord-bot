@@ -1,6 +1,7 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
 import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
+import type { NearbyMarker } from '../cards/route-map';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from '../shared/sanitize';
@@ -42,9 +43,11 @@ export function showCardKind(instruction: string): InfoKind | null {
   return SHOW.test(instruction) ? pickInfoCard(instruction) : null;
 }
 
+type NearbyTile = { x?: number; z?: number; distance: number };
+
 /** The parts of the game state that the cards read. */
 export interface InfoState {
-  player: { combatLevel: number; hp?: number; maxHp?: number } | null;
+  player: { combatLevel: number; hp?: number; maxHp?: number; worldX?: number; worldZ?: number } | null;
   skills: { name: string; level: number; baseLevel: number; experience?: number }[];
   inventory: { slot: number; id: number; name: string; count: number }[];
   equipment: { slot: number; id: number; name: string; count: number }[];
@@ -53,9 +56,9 @@ export interface InfoState {
   combatStyle?: { currentStyle: number; known: boolean; styles: { index: number; name: string; type: string }[] };
   shop?: { isOpen: boolean; title: string; shopItems: { id: number; name: string; count: number; buyPrice: number }[] };
   prayers?: { activePrayers: boolean[]; prayerPoints: number; prayerLevel: number };
-  nearbyNpcs?: { name: string; combatLevel: number; distance: number; healthPercent: number | null }[];
-  nearbyPlayers?: { name: string; combatLevel: number; distance: number }[];
-  groundItems?: { id: number; name: string; count: number; distance: number }[];
+  nearbyNpcs?: (NearbyTile & { name: string; combatLevel: number; healthPercent: number | null })[];
+  nearbyPlayers?: (NearbyTile & { name: string; combatLevel: number })[];
+  groundItems?: (NearbyTile & { id: number; name: string; count: number })[];
   trade?: { isOpen: boolean; screen: 'offer' | 'confirm' | null; partner: string | null; myOffer: { id: number; name: string; count: number }[]; theirOffer: { id: number; name: string; count: number }[]; myAccepted: boolean; partnerAccepted: boolean };
 }
 
@@ -107,6 +110,9 @@ export function skillsData(s: InfoState): SkillsCard {
       name: k.name,
       level: clampInt(k.level, 0, 126, 0),
       base: clampInt(k.baseLevel, 1, 126, 1),
+      ...(Number.isInteger(k.baseLevel) && k.baseLevel > 0 && k.experience !== undefined &&
+        Number.isInteger(k.experience) && k.experience >= 0 && k.experience <= 200_000_000
+        ? { xp: k.experience } : {}),
     })),
   };
   if (s.player && Number.isFinite(s.player.combatLevel) && s.player.combatLevel >= 3) {
@@ -233,18 +239,31 @@ export function prayerData(s: InfoState): PrayerCard | null {
 }
 
 const NEARBY = 8;
-const nearest = <T extends { distance: number }>(list: T[] | undefined) => [...(list ?? [])].sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
-const tiles = (d: number) => clampInt(d, 0, 200, 0);
+const nearest = <T extends NearbyTile & { name: string }>(list?: T[]) =>
+  (list ?? []).filter(r => hasVisible(r.name)).sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
+const validTile = (n?: number): n is number => n !== undefined && Number.isInteger(n) && n > 0 && n < 16384;
 
-export function nearbyData(s: InfoState): NearbyCard {
-  return {
-    npcs: nearest(s.nearbyNpcs?.filter(n => hasVisible(n.name))).map(n => ({
-      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), distance: tiles(n.distance),
+export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMarker[] } {
+  const markers: NearbyMarker[] = [];
+  const { worldX, worldZ } = s.player ?? {};
+  function position(kind: NearbyMarker['kind'], { x, z, distance }: NearbyTile) {
+    const range = { distance: clampInt(distance, 0, 200, 0) };
+    if (!validTile(x) || !validTile(z) || !validTile(worldX) || !validTile(worldZ)) return range;
+    if (x === worldX && z === worldZ) return { distance: 0 };
+    markers.push({ kind, x, z });
+    const bearing = (Math.round(Math.atan2(x - worldX, z - worldZ) * 180 / Math.PI) + 360) % 360;
+    return { ...range, bearing };
+  }
+  // Coordinates stay in the map worker input, separate from the text shared with the agent.
+  const data = {
+    npcs: nearest(s.nearbyNpcs).map(n => ({
+      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), ...position('npc', n),
       ...(n.healthPercent === null || n.healthPercent === undefined || !Number.isFinite(n.healthPercent) ? {} : { hpPct: clampInt(n.healthPercent, 0, 100, 0) }),
     })),
-    players: nearest(s.nearbyPlayers?.filter(p => hasVisible(p.name))).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), distance: tiles(p.distance) })),
-    items: nearest(s.groundItems?.filter(it => hasVisible(it.name))).map(it => ({ ...item(it), distance: tiles(it.distance) })),
+    players: nearest(s.nearbyPlayers).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), ...position('player', p) })),
+    items: nearest(s.groundItems).map(it => ({ ...item(it), ...position('item', it) })),
   };
+  return { data, markers };
 }
 
 /** Builds a StatusCard payload from live game state, or null when player/skills are not ready. */

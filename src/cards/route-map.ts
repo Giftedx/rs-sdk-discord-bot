@@ -5,6 +5,10 @@ export interface MapPoint {
   gap?: boolean;
 }
 
+// The client's minimap draws ground items first, then NPCs, then other players.
+export const MAP_DOTS = { item: 0, npc: 1, player: 2 } as const;
+export type NearbyMarker = { kind: keyof typeof MAP_DOTS; x: number; z: number };
+
 // Discord crops the top and bottom of the banner. Its avatar and menu cover opposite corners.
 export function bannerView(points: MapPoint[]) {
   const end = points.at(-1)!;
@@ -40,7 +44,7 @@ export function bannerView(points: MapPoint[]) {
   throw new Error('Cannot frame the route');
 }
 
-export function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = 'banner'): Promise<Uint8Array> {
+export function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = 'banner', markers: NearbyMarker[] = []): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./route-map-worker.ts', import.meta.url).href);
     const timer = setTimeout(fail, 20_000);
@@ -58,6 +62,6 @@ export function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = '
       stop();
       resolve(e.data);
     };
-    worker.postMessage({ points, view });
+    worker.postMessage({ points, view, markers });
   });
 }

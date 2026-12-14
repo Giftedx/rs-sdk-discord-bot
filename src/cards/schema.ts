@@ -1,5 +1,6 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
 import { readChathead, type Chathead } from '../shared/chathead';
+import { xpForLevel } from '../shared/goal';
 
 export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
 
@@ -33,7 +34,7 @@ export interface BankCard {
 
 export interface SkillsCard {
   /** level: the current level (boosted or drained). base: the real level. */
-  skills: { name: string; level: number; base: number }[];
+  skills: { name: string; level: number; base: number; xp?: number; progress?: { toNext: number; pct: number } }[];
   combatLevel?: number;
 }
 
@@ -65,10 +66,12 @@ export interface PrayerCard {
   prayers: { name: string; level: number; active: boolean }[];
 }
 
+/** Bearing in degrees clockwise from north. */
+type Proximity = { distance: number; bearing?: number };
 export interface NearbyCard {
-  npcs: { name: string; level: number; distance: number; hpPct?: number }[];
-  players: { name: string; level: number; distance: number }[];
-  items: (CardItem & { distance: number })[];
+  npcs: (Proximity & { name: string; level: number; hpPct?: number })[];
+  players: (Proximity & { name: string; level: number })[];
+  items: (CardItem & Proximity)[];
 }
 
 export interface TradeCard {
@@ -271,7 +274,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   equipment: { width: 560, height: 440 },
   inventory: { width: 560, height: 900 },
   bank: { width: 560, height: 520 },
-  skills: { width: 560, height: 400 },
+  skills: { width: 560, height: 460 },
   ge: { width: 560, height: 600 },
   shop: { width: 560, height: 560 },
   prayer: { width: 560, height: 480 },
@@ -331,13 +334,7 @@ const LIMITS = {
 
 export const MAX_LEVEL = 99;
 
-/** The standard RuneScape XP table: the XP at which a level starts. Levels 1 to 126. */
-export function xpForLevel(level: number): number {
-  if (!Number.isInteger(level) || level < 1 || level > 126) throw new RangeError(`level out of range: ${level}`);
-  let points = 0;
-  for (let l = 1; l < level; l++) points += Math.floor(l + 300 * 2 ** (l / 7));
-  return Math.floor(points / 4);
-}
+export { xpForLevel };
 
 /** XP to the next level and the percent done in this level, or null at level 99 and above. */
 export function levelProgress(level: number, xp: number): { toNext: number; pct: number } | null {
@@ -559,7 +556,11 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const skills = arr(o, 'skills', LIMITS.skills, w, false)!.map((e, i) => {
         const kw = `${w}.skills[${i}]`;
         const k = obj(e, kw);
-        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 255), base: num(k, 'base', kw, 1, 126) };
+        const base = num(k, 'base', kw, 1, 126);
+        const xp = optNum(k, 'xp', kw, 0, 200_000_000);
+        const progress = xp === undefined ? null : levelProgress(base, xp);
+        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 255), base,
+          ...(xp === undefined ? {} : { xp }), ...(progress ? { progress } : {}) };
       });
       const s: SkillsCard = { skills };
       const cl = optNum(o, 'combatLevel', w, 3, 200);
@@ -588,15 +589,19 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       break;
     }
     case 'nearby': {
+      const proximity = (k: Obj, kw: string): Proximity => {
+        const bearing = optNum(k, 'bearing', kw, 0, 359);
+        return { distance: num(k, 'distance', kw, 0, 200), ...(bearing === undefined ? {} : { bearing }) };
+      };
       const npcs = rows(o, 'npcs', LIMITS.nearby, w, (k, kw) => {
-        const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), distance: num(k, 'distance', kw, 0, 200) };
+        const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), ...proximity(k, kw) };
         const hp = optNum(k, 'hpPct', kw, 0, 100);
         if (hp !== undefined) n.hpPct = hp;
         return n;
       }) ?? [];
-      const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), distance: num(k, 'distance', kw, 0, 200) })) ?? [];
+      const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), ...proximity(k, kw) })) ?? [];
       const list = rows(o, 'items', LIMITS.nearby, w, (k, kw) => {
-        const it: CardItem & { distance: number } = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647), distance: num(k, 'distance', kw, 0, 200) };
+        const it: CardItem & Proximity = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647), ...proximity(k, kw) };
         if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
         return it;
       }) ?? [];

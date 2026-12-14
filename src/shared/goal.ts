@@ -81,10 +81,11 @@ export function skillName(raw: string): string | null {
   return SKILL_NAMES.find(s => s.toLowerCase() === k) ?? null;
 }
 
-/** The XP at the start of a level (the 2004 table). Level 99 is 13,034,431 XP. */
+/** rs-sdk Client.levelExperience in displayed XP. Player.ts stores ten times this amount. */
 export function xpForLevel(level: number): number {
+  if (!Number.isInteger(level) || level < 1 || level > 126) throw new RangeError(`level out of range: ${level}`);
   let points = 0;
-  for (let l = 1; l < level; l++) points += Math.floor(l + 300 * 2 ** (l / 7));
+  for (let l = 1; l < level; l++) points += Math.floor(l + 300 * 2 ** (l / 10));
   return Math.floor(points / 4);
 }
 

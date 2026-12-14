@@ -116,6 +116,32 @@ describe('card tab', () => {
     if (PNG_DIR) writeFileSync(join(PNG_DIR, 'instruction_receipt-frame.png'), png);
   }, T);
 
+  browserTest('Skills shows the least XP left among trained skills and fits 24 rows of data', async () => {
+    const sample = validateCardData('skills', { skills: [
+      { name: 'Attack', level: 1, base: 1, xp: 0 },
+      { name: 'Fishing', level: 5, base: 2, xp: 84 },
+      { name: 'Mining', level: 99, base: 99, xp: 14_000_000 },
+      ...Array(21).fill({ name: 'Cooking', level: 10, base: 10, xp: 1010 }),
+    ] });
+    await tab!.draw('skills', sample);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async data => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('skills', data, {});
+      const goal = document.querySelector('.next')?.textContent;
+      const bars = document.querySelectorAll('.skt .bar').length;
+      await w.renderCard('skills', { skills: [data.skills[0], data.skills[2]] }, {});
+      const hidden = !document.querySelector('.next');
+      w.clearCard();
+      return { height, goal, bars, hidden };
+    }, sample);
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.skills.height);
+    expect(check.goal).toContain('Fishing 3');
+    expect(check.goal).toContain('83 XP left');
+    expect(check.bars).toBe(23);
+    expect(check.hidden).toBeTrue();
+  }, T);
+
   browserTest('equipment, prayer and nearby cards show the matching game art and keep all rows visible', async () => {
     const frame = new Uint8Array(ONE_PIXEL_PNG);
     const plain = await tab!.draw('equipment', SAMPLE_CARDS.equipment);
@@ -136,6 +162,9 @@ describe('card tab', () => {
         clearCard(): void;
       };
       const nearbyHeight = await w.renderCard('nearby', sample, {}, png);
+      const dots = document.querySelectorAll('.nearby .label img').length;
+      await w.renderCard('nearby', sample, {});
+      const noMap = document.querySelectorAll('.nearby .label img').length;
       await w.renderCard('equipment', { worn: [] }, {}, png);
       const empty = document.querySelectorAll('.slot.empty img').length;
       const portrait = document.querySelectorAll('.portrait').length;
@@ -146,9 +175,10 @@ describe('card tab', () => {
       const locked = document.querySelector('.pt.lock')?.textContent;
       const active = document.querySelector('.pt.on')?.textContent;
       w.clearCard();
-      return { nearbyHeight, empty, portrait, icons, locked, active };
+      return { nearbyHeight, dots, noMap, empty, portrait, icons, locked, active };
     }, full, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
     expect(check.nearbyHeight).toBeLessThanOrEqual(CARD_SIZES.nearby.height);
+    expect(check).toMatchObject({ dots: 3, noMap: 0 });
     expect(check).toMatchObject({ empty: 11, portrait: 1, icons: ['Protect from Melee', 'Thick Skin', 'Rapid Heal'] });
     expect(check.locked).toContain('Unlock at 43');
     expect(check.active).toContain('Thick SkinActive');

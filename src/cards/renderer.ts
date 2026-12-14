@@ -70,6 +70,12 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .skt{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 4px;background:#2e2820;border:1px solid #1a1611;min-width:0}
 .skt .nm{flex:1;min-width:0;font-size:12.5px;color:#ff981f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skt .lv{font-size:14px;color:#ffff00}
+.skt.training{position:relative;height:34px;padding-bottom:4px}
+.skt .bar{position:absolute;bottom:0;left:0;right:0;height:4px;border:0}
+.skills .next{display:flex;gap:11px;align-items:center}
+.skills .next .well{flex:1;gap:4px}
+.skills .next .label{font-size:15px}
+.skills .next .v{white-space:nowrap}
 .doll{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(5,38px);gap:4px 10px}
 .shopgrid{display:grid;grid-template-columns:repeat(8,58px);gap:6px 4px}
 .shopcell{display:flex;flex-direction:column;align-items:center;gap:2px}
@@ -89,12 +95,14 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .nearby .spread>.well .rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
 .nearby .spread .others{display:contents}
 .nearby .well{padding:5px 7px;gap:4px}
+.nearby .label img{width:12px;height:15px;vertical-align:middle;margin-right:6px;image-rendering:pixelated}
 .nearby .rows{gap:2px}
 .nearby .label,.nearby .r,.nearby .meta{font-size:15px}
 .nearby .r{height:20px;gap:5px}
 .nearby .r img{height:18px}
 .nearby .r .bar{flex:none;width:32px}
 .nearby .r .d{color:#c9b98f;min-width:51px}
+.nearby .bearing{display:inline-block;width:12px;height:12px;background:#f8d788;margin-left:7px;clip-path:polygon(50% 0,100% 100%,50% 75%,0 100%)}
 .nearby .level{color:#ffff00;white-space:nowrap}
 .pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
@@ -482,6 +490,18 @@ export const CARD_PAGE_SCRIPT = `
   R.skills = function(c, d){
     var total = d.skills.reduce(function(a, s){ return a + s.base; }, 0);
     head(c, 'Skills', d.combatLevel ? 'Combat level ' + d.combatLevel : null);
+    var closest = null;
+    d.skills.forEach(function(s){
+      if (s.progress && s.xp > 0 && (!closest || s.progress.toNext < closest.progress.toNext)) closest = s;
+    });
+    if (closest) {
+      var next = el('div','next');
+      next.appendChild(badge(closest.name, 38));
+      var goal = well('Closest level' + DOT + closest.name + ' ' + (closest.base + 1), fmt(closest.progress.toNext) + ' XP left');
+      goal.appendChild(bar(closest.progress.pct, skillColor(closest.name), 'thin'));
+      next.appendChild(goal);
+      c.appendChild(next);
+    }
     var p = well();
     var g = el('div','sk');
     d.skills.forEach(function(s){
@@ -493,6 +513,10 @@ export const CARD_PAGE_SCRIPT = `
       if (s.level > s.base) cur.className = 'up'; else if (s.level < s.base) cur.className = 'down';
       lv.appendChild(cur); lv.appendChild(document.createTextNode('/' + s.base));
       t.appendChild(lv);
+      if (s.progress) {
+        t.classList.add('training');
+        t.appendChild(bar(s.progress.pct, skillColor(s.name)));
+      }
       g.appendChild(t);
     });
     p.appendChild(g);
@@ -590,8 +614,10 @@ export const CARD_PAGE_SCRIPT = `
     var groups = el('div','groups'), others = el('div','others');
     if (d.npcs.length >= 6 && d.players.length + d.items.length <= 2) groups.classList.add('spread');
     c.appendChild(groups);
-    function list(parent, label, rowsIn, draw){
+    function list(parent, kind, label, rowsIn, draw){
       var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
+      var dot = frame && SKILL_IMG['dot:' + kind];
+      if (dot) p.querySelector('.label span').prepend(img(dot, ''));
       if (rowsIn.length) {
         var rs = el('div','rows');
         rowsIn.forEach(function(x){ rs.appendChild(draw(x)); });
@@ -599,24 +625,33 @@ export const CARD_PAGE_SCRIPT = `
       }
       parent.appendChild(p);
     }
-    function tiles(n){ return n + (n === 1 ? ' tile' : ' tiles'); }
+    function range(row){
+      var n = row.distance;
+      var label = el('span','d',n === 0 ? 'Here' : n + (n === 1 ? ' tile' : ' tiles'));
+      if (row.bearing !== undefined) {
+        var arrow = el('span','bearing');
+        arrow.style.transform = 'rotate(' + row.bearing + 'deg)';
+        label.appendChild(arrow);
+      }
+      return label;
+    }
     function character(n){
       var r = el('div','r');
       r.appendChild(el('span','nm',n.name));
       if (n.level > 0) r.appendChild(el('span','level','Lv ' + n.level));
       if (n.hpPct !== undefined) r.appendChild(bar(n.hpPct, '#00b400', 'hp thin'));
-      r.appendChild(el('span','d',tiles(n.distance)));
+      r.appendChild(range(n));
       return r;
     }
-    list(groups, 'NPCs', d.npcs, character);
+    list(groups, 'npc', 'NPCs', d.npcs, character);
     groups.appendChild(others);
-    list(others, 'Players', d.players, character);
-    list(others, 'On the ground', d.items, function(it){
+    list(others, 'player', 'Players', d.players, character);
+    list(others, 'item', 'On the ground', d.items, function(it){
       var r = el('div','r');
       var src = iconSrc(icons, it.id);
       r.appendChild(src ? img(src, it.name) : el('span','ph'));
       r.appendChild(el('span','nm',it.name + (it.count > 1 ? ' x' + fmt(it.count) : '')));
-      r.appendChild(el('span','d',tiles(it.distance)));
+      r.appendChild(range(it));
       return r;
     });
   };
@@ -816,7 +851,7 @@ export const CARD_PAGE_SCRIPT = `
     }
   };
 
-  // Cut the skill, prayer and equipment icons once per card tab. Magenta is transparent.
+  // Cut the skill, prayer, equipment and map icons once per card tab. Magenta is transparent.
   // Returns the number of icons. Runs once, when the card tab opens.
   window.loadSkillIcons = function(sheets, cells, defaultSize, defaultCols){
     var cache = {};
@@ -827,14 +862,15 @@ export const CARD_PAGE_SCRIPT = `
     return Promise.all(Object.keys(cells).map(function(name){
       var c = cells[name];
       var size = c.size || defaultSize, cols = c.cols || defaultCols;
+      var height = c.height || size;
       var src = sheets[c.sheet];
       if (typeof src !== 'string' || src.indexOf('data:image/png;base64,') !== 0) return null;
       return load(src).then(function(im){
         if (!im) return;
-        var cv = document.createElement('canvas'); cv.width = size; cv.height = size;
+        var cv = document.createElement('canvas'); cv.width = size; cv.height = height;
         var g = cv.getContext('2d');
-        g.drawImage(im, (c.index % cols) * size, Math.floor(c.index / cols) * size, size, size, 0, 0, size, size);
-        var px = g.getImageData(0, 0, size, size), d = px.data, seen = 0;
+        g.drawImage(im, (c.index % cols) * size, Math.floor(c.index / cols) * height, size, height, 0, 0, size, height);
+        var px = g.getImageData(0, 0, size, height), d = px.data, seen = 0;
         for (var k = 0; k < d.length; k += 4) {
           if (d[k] === 255 && d[k + 1] === 0 && d[k + 2] === 255) d[k + 3] = 0;
           else if (d[k + 3]) seen++;
