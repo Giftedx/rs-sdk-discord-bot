@@ -16,7 +16,7 @@ import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -367,6 +367,65 @@ describe('createGuildRouter', () => {
     expect(btnReplies[0]!.components?.[0]?.components.map(c => c.data.custom_id)).toEqual([CHECK_BANK_BTN_ID]);
 
     fx.db.close();
+  });
+
+  test('operator report uses the available space, keeps complete lines and closes the code block', () => {
+    const { ctx, router, db } = makeRouterFixture();
+    const lines = Array.from({ length: 160 }, (_, i) => 'Fishing ' + i + ' 🐟 (3,287,875 xp)');
+    ctx.gameState = () => lines.join('\n');
+    const status = router.statusText(true);
+    expect(status.length).toBeLessThanOrEqual(2000);
+    expect(status.endsWith('\n```\n[... cut ...]')).toBe(true);
+    const report = status.split('```')[1]!.trim();
+    expect(report.length).toBeGreaterThan(900);
+    expect(report.split('\n')).toEqual(lines.slice(0, report.split('\n').length));
+    ctx.gameState = () => 'x'.repeat(3000);
+    expect(router.statusText(true)).not.toContain('```');
+    db.close();
+  });
+
+  test('operator clicks update both private panels, retain cancel buttons and never invert stale actions', async () => {
+    const role = '323456789012345678';
+    const { router, db, ctx } = makeRouterFixture({ operatorRoleId: role });
+    let stops = 0;
+    ctx.stopAutopilot = () => { stops++; return true; };
+    db.addTimer(ctx.guildCfg.name, Date.now() + 60_000, 'check');
+    type Panel = { content: string; components: { components: { data: { label: string; custom_id: string } }[] }[] };
+    const visible = new Map<string, Panel>();
+    const click = async (id: string, customId: string) => {
+      await router.onButton({
+        customId, user: { id }, member: { roles: [role] },
+        message: { id, flags: { has: (flag: number) => flag === MessageFlags.Ephemeral } },
+        deferReply: async () => {},
+        editReply: async (p: Panel) => { visible.set(id, p); return { id }; },
+        update: async (p: Panel) => { visible.set(id, p); },
+        webhook: { editMessage: async (key: string, p: Panel) => { visible.set(key, p); } },
+      } as unknown as ButtonInteraction);
+    };
+    const check = (paused: boolean) => {
+      expect(db.isPaused(ctx.guildCfg.name)).toBe(paused);
+      expect(visible.size).toBe(2);
+      for (const panel of visible.values()) {
+        expect(panel.content.includes('[PAUSED]')).toBe(paused);
+        expect(panel.components[0]!.components[0]!.data).toMatchObject({
+          label: paused ? 'Resume' : 'Pause', custom_id: paused ? RESUME_BTN_ID : PAUSE_BTN_ID,
+        });
+        expect(panel.components[1]!.components[0]!.data.label).toStartWith('Cancel timer');
+      }
+    };
+    await click('one', 'status');
+    await click('two', 'status');
+    check(false);
+    await click('one', PAUSE_BTN_ID);
+    check(true);
+    await click('two', PAUSE_BTN_ID);
+    check(true);
+    expect(stops).toBe(1);
+    await click('two', RESUME_BTN_ID);
+    check(false);
+    await click('one', 'pause_toggle');
+    check(false);
+    db.close();
   });
 
   test('statusText hides raw SDK/gateway/script telemetry from players while keeping it for operators, and /queue posts votable public notice', async () => {

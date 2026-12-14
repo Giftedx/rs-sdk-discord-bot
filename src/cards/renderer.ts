@@ -79,11 +79,20 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .slot.empty img{margin:0;filter:brightness(3)}
 .portrait{align-self:center;width:95px;height:95px;image-rendering:pixelated}
 .nearby .area{width:100%;aspect-ratio:8/3;object-fit:contain;display:block;border:2px solid #15120d;image-rendering:pixelated}
-.nearby.dense{gap:6px}
-.nearby.dense .well{padding:5px 10px;gap:4px}
-.nearby.dense .rows{gap:2px}
-.nearby.dense .r{height:19px}
-.nearby.dense .r img{height:18px}
+.nearby,.quests{gap:6px;padding:8px}
+.nearby .groups{display:grid;grid-template-columns:1.08fr 1fr;gap:6px}
+.nearby .others{display:flex;flex-direction:column;gap:6px;min-width:0}
+.nearby .spread>.well{grid-column:1/-1}
+.nearby .spread>.well .rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+.nearby .spread .others{display:contents}
+.nearby .well{padding:5px 7px;gap:4px}
+.nearby .rows{gap:2px}
+.nearby .label,.nearby .r,.nearby .meta{font-size:15px}
+.nearby .r{height:20px;gap:5px}
+.nearby .r img{height:18px}
+.nearby .r .bar{flex:none;width:32px}
+.nearby .r .d{color:#c9b98f;min-width:51px}
+.nearby .level{color:#ffff00;white-space:nowrap}
 .pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
 .pt.on{background:#4a4220;border-color:#ffff00;box-shadow:0 0 6px rgba(255,255,0,.5)}
@@ -95,10 +104,13 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 4px;font-size:13px}
 .legend span{display:inline-flex;align-items:center;gap:6px;color:#fff;white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border:1px solid #000}
-.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:4px}
-.qt{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;background:#2e2820;border:1px solid #1a1611;min-width:0}
-.qt .qn{flex:1;min-width:0;font-size:13px;color:#00ff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.qt .qp{font-size:12px;color:#ffff00;white-space:nowrap;flex:none}
+.quests .meta{color:#ffff00;font-size:16px}
+.quests .bar{flex:none;height:6px}
+.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:1px 6px}
+.quests.dense .qgrid{grid-template-columns:repeat(3,1fr)}
+.qt{display:flex;align-items:center;gap:4px;padding:0 5px;background:#2b251e;min-width:0;height:21px}
+.qt .qn{flex:1;min-width:0;font-size:15px;color:#78ff64;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qt .qp{font-size:14px;color:#ffff00;white-space:nowrap;flex:none}
 .head-left{display:flex;align-items:center;gap:8px;min-width:0}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid #000;font-size:11px;letter-spacing:.4px;flex:none;text-shadow:none}
 .pdot{width:6px;height:6px;border-radius:50%;flex:none}
@@ -561,41 +573,40 @@ export const CARD_PAGE_SCRIPT = `
   R.nearby = function(c, d, icons, frame){
     head(c, 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
     if (frame) {
-      if (d.npcs.length + d.players.length + d.items.length >= 16) c.classList.add('dense');
       var area = img(frame, 'Map of the current area');
       area.className = 'area';
       c.appendChild(area);
     }
-    function list(label, rowsIn, draw){
+    var groups = el('div','groups'), others = el('div','others');
+    if (d.npcs.length >= 6 && d.players.length + d.items.length <= 2) groups.classList.add('spread');
+    c.appendChild(groups);
+    function list(parent, label, rowsIn, draw){
       var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
-      var rs = el('div','rows');
-      rowsIn.forEach(function(x){ rs.appendChild(draw(x)); });
-      if (!rowsIn.length) rs.appendChild(el('div','more','Nothing in view.'));
-      p.appendChild(rs);
-      c.appendChild(p);
+      if (rowsIn.length) {
+        var rs = el('div','rows');
+        rowsIn.forEach(function(x){ rs.appendChild(draw(x)); });
+        p.appendChild(rs);
+      }
+      parent.appendChild(p);
     }
     function tiles(n){ return n + (n === 1 ? ' tile' : ' tiles'); }
-    list('NPCs', d.npcs, function(n){
+    function character(n){
       var r = el('div','r');
       r.appendChild(el('span','nm',n.name));
-      if (n.level > 0) r.appendChild(css(el('span','','Level ' + n.level), 'color:#ffff00;white-space:nowrap'));
-      if (n.hpPct !== undefined) { var hb = bar(n.hpPct, '#00b400', 'hp thin'); hb.style.flex = 'none'; hb.style.width = '60px'; r.appendChild(hb); }
-      r.appendChild(css(el('span','d',tiles(n.distance)), 'color:#c9b98f;min-width:64px'));
+      if (n.level > 0) r.appendChild(el('span','level','Lv ' + n.level));
+      if (n.hpPct !== undefined) r.appendChild(bar(n.hpPct, '#00b400', 'hp thin'));
+      r.appendChild(el('span','d',tiles(n.distance)));
       return r;
-    });
-    list('Players', d.players, function(n){
-      var r = el('div','r');
-      r.appendChild(el('span','nm',n.name));
-      r.appendChild(css(el('span','','Level ' + n.level), 'color:#ffff00;white-space:nowrap'));
-      r.appendChild(css(el('span','d',tiles(n.distance)), 'color:#c9b98f;min-width:64px'));
-      return r;
-    });
-    list('On the ground', d.items, function(it){
+    }
+    list(groups, 'NPCs', d.npcs, character);
+    groups.appendChild(others);
+    list(others, 'Players', d.players, character);
+    list(others, 'On the ground', d.items, function(it){
       var r = el('div','r');
       var src = iconSrc(icons, it.id);
       r.appendChild(src ? img(src, it.name) : el('span','ph'));
       r.appendChild(el('span','nm',it.name + (it.count > 1 ? ' x' + fmt(it.count) : '')));
-      r.appendChild(css(el('span','d',tiles(it.distance)), 'color:#c9b98f;min-width:64px'));
+      r.appendChild(el('span','d',tiles(it.distance)));
       return r;
     });
   };
@@ -666,18 +677,16 @@ export const CARD_PAGE_SCRIPT = `
   R.quests = function(c, d){
     var count = d.completed.length;
     var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' completed' : count + ' completed';
-    head(c, 'Quests', right);
-    var statList = [[d.totalQuests ? count + ' / ' + d.totalQuests : fmt(count), 'Completed']];
     if (d.questPoints !== undefined) {
-      statList.push([d.totalQp ? fmt(d.questPoints) + ' / ' + fmt(d.totalQp) : fmt(d.questPoints), 'Quest Points']);
+      right += DOT + fmt(d.questPoints) + (d.totalQp ? ' / ' + fmt(d.totalQp) : '') + ' QP';
     }
-    c.appendChild(stats(statList, statList.length));
+    head(c, 'Quests', right);
+    if (count > 72) c.classList.add('dense');
     if (d.totalQuests) {
       c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
     }
-    var p = well('Completed quests');
     if (!count) {
-      p.appendChild(el('div','more','No completed quests recorded yet.'));
+      c.appendChild(el('div','more','No completed quests recorded yet.'));
     } else {
       var g = el('div','qgrid');
       d.completed.forEach(function(q){
@@ -686,9 +695,8 @@ export const CARD_PAGE_SCRIPT = `
         if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + ' QP'));
         g.appendChild(t);
       });
-      p.appendChild(g);
+      c.appendChild(g);
     }
-    c.appendChild(p);
     c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
   };
 

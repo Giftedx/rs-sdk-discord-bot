@@ -22,7 +22,7 @@ import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
-  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
+  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, RESUME_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -647,9 +647,9 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(guild.isPaused()).toBe(true);
     expect(btnReplies.at(-1)!.content).toContain('permission');
 
-    // Operator with ManageGuild permission toggles resume.
+    // Operator with ManageGuild permission explicitly resumes.
     await guild.onButton({
-      customId: PAUSE_BTN_ID,
+      customId: RESUME_BTN_ID,
       member: { roles: ['223456789012345678'], permissions: { has: (b: bigint) => b === PermissionFlagsBits.ManageGuild } },
       user: { id: 'u1' },
       reply: async (p: { content: string }) => { btnReplies.push(p); },
