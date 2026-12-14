@@ -323,6 +323,9 @@ describe('item gains and quest completions for the item ledger and the finished 
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toContain('Quest complete!');
     expect(alerts[0]).toContain('record_quest');
+    expect(fx.ctx.current?.unrecordedQuests).toBe(1);
+    fx.poller.tick();
+    expect(fx.ctx.current?.unrecordedQuests).toBe(1);
     fx.db.close();
   });
 });

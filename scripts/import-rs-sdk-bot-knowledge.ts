@@ -390,6 +390,24 @@ function questHints(): Map<string, QuestHints> {
           + "For the cabbage hole, go east through the banquet hall door (3020,3515) and choose \"I don't care. "
           + "I'm going in anyway.\""
         );
+      } else if (f === 'quest-ball.ts' && step.startsWith('7. ')) {
+        steps.push(
+          '7. The experiment alone does not finish the quest. After all four forms, open the shed normally. '
+          + 'Pick up Ball 2407. Run back via (2933,3460) to (2901,3460), using short direct runs between hedges. '
+          + 'Avoid the witch. Check for the Ball after leaving through the house. Give it to the boy at (2928,3456) and wait for Quest complete!'
+        );
+      } else if (f === 'quest-death.ts' && step.startsWith('5. ')) {
+        steps.push(
+          '5. Ask Saba about another way up Death Plateau. Continue until you ask where the sherpa lives. '
+          + 'Stand at (2823,3555). Knock on door 3745 at (2822,3555). Continue past "No milk today" and choose '
+          + '"I\'m not the milkman". Wait until x <= 2822. Talk to Tenzing and agree to get the supplies.'
+        );
+      } else if (f === 'quest-death.ts' && step.startsWith('7. ')) {
+        steps.push(
+          '7. Bring 10 bread, 10 cooked trout and the spiked boots to Tenzing. Get his map. Cross the back door and stile. '
+          + 'Scout via (2817,3586), (2830,3595), (2843,3606), (2864,3609) until the game reports no trolls on the secret path. '
+          + 'Return over the stile through the hut.'
+        );
       } else {
         steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
       }

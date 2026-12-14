@@ -487,9 +487,27 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
     // Item ledger and finished quests.
     itemLedger: item => db.itemLedger(guildCfg.name, item),
-    recordQuest: name => {
-      const r = db.recordQuest(guildCfg.name, name, ctx.current?.row.id ?? null);
-      if (r.added) log('quest recorded');
+    recordQuest: (name, priorDialogue) => {
+      const cur = ctx.current;
+      const old = db.finishedQuests(guildCfg.name).find(q => q.name.toLowerCase() === name.toLowerCase());
+      if (old) return { added: false, at: old.at };
+      if (!cur) throw new Error('No running instruction.');
+      if (priorDialogue) {
+        const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
+        // npcchat1..4 in interface.pack. The first line is the speaker. Player replies
+        // and menus also appear in recentDialogs and cannot confirm an earlier quest.
+        const matched = ctx.freshState()?.recentDialogs?.some(d =>
+          [4882, 4887, 4893, 4900].includes(d.interfaceId)
+          && normalize(d.text.slice(1).join(' ')) === normalize(priorDialogue));
+        if (!matched) throw new Error('The quote does not match recent game dialogue. Leave this quest unrecorded.');
+      } else if (!cur.unrecordedQuests) {
+        throw new Error('No new "Quest complete!" alert. Check the final quest steps and hand-in before claiming completion.');
+      }
+      const r = db.recordQuest(guildCfg.name, name, cur.row.id);
+      if (r.added) {
+        if (!priorDialogue && cur.unrecordedQuests) cur.unrecordedQuests--;
+        log('quest recorded');
+      }
       return r;
     },
   });

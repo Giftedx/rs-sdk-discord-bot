@@ -95,7 +95,7 @@ export interface AgentDeps {
   /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */
   itemLedger?(item: string): ItemLedgerEntry[] | Promise<ItemLedgerEntry[]>;
   /** When set, the AI gets record_quest. `added` is false when the quest was already recorded at `at`. */
-  recordQuest?(name: string): { added: boolean; at: number } | Promise<{ added: boolean; at: number }>;
+  recordQuest?(name: string, priorDialogue?: string): { added: boolean; at: number } | Promise<{ added: boolean; at: number }>;
 }
 
 export interface RunOptions {

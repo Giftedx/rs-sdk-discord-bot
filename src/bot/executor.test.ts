@@ -452,7 +452,10 @@ describe('the item ledger and finished quests in the executor', () => {
         stop_reason: 'tool_use',
         model: 'claude-sonnet-5-5',
       });
-      if (turn === 1) return use('record_quest', { name: 'restless ghost' });
+      if (turn === 1) {
+        ctx.current!.unrecordedQuests = 1;
+        return use('record_quest', { name: 'restless ghost' });
+      }
       if (turn === 2) return use('item_ledger', { item: 'shark' });
       return { content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
     });
@@ -474,6 +477,64 @@ describe('the item ledger and finished quests in the executor', () => {
     ]);
     expect(seen[2]).toContain('Raw shark: 7 in all');
     expect(seen[2]).toContain('by script shark-catherby');
+  });
+
+  test('each game completion allows one new quest name, even across duplicate tool calls', async () => {
+    let turn = 0;
+    const names = ["Witch's House", 'Imp Catcher', 'Tree Gnome Village', "Witch's House"];
+    const { ctx, db } = makeContext(async () => {
+      if (turn === 1) ctx.current!.unrecordedQuests = 1;
+      const name = names[turn++];
+      return {
+        content: name ? [{ type: 'tool_use', id: `q${turn}`, name: 'record_quest', input: { name } }] : [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: name ? 'tool_use' : 'end_turn', model: 'claude-sonnet-5-5',
+      };
+    });
+    const g = ctx.guildCfg.name;
+    db.recordQuest(g, 'Imp Catcher', null);
+    const id = db.enqueueInstruction(g, 'alice', 'finish quests');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
+      expect(turn).toBe(5);
+      expect(db.finishedQuests(g).map(q => q.name).sort()).toEqual(['Imp Catcher', 'Tree Gnome Village']);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('an older completion requires real dialogue and never advances the goal', async () => {
+    const line = 'You have already completed Imp Catcher.';
+    let turn = 0;
+    const { ctx, db } = makeContext(async () => {
+      const input = [
+        { name: "Witch's House", prior_dialogue: 'Thank you for my ball!' },
+        { name: 'Imp Catcher', prior_dialogue: line },
+      ][turn++];
+      return {
+        content: input ? [{ type: 'tool_use', id: `old${turn}`, name: 'record_quest', input }] : [{ type: 'text', text: 'Done.' }],
+        usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: input ? 'tool_use' : 'end_turn', model: 'claude-sonnet-5-5',
+      };
+    });
+    ctx.freshState = () => ({
+      player: null, inventory: [], skills: [],
+      recentDialogs: [
+        { interfaceId: 973, text: ['Player', 'Thank you for my ball!'] },
+        { interfaceId: 4887, text: ['Wizard', 'You have already', 'completed Imp Catcher.'] },
+      ],
+    } as unknown as BotWorldState);
+    const g = ctx.guildCfg.name;
+    const id = db.enqueueInstruction(g, 'alice', 'check old quests');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
+      expect(db.finishedQuests(g).map(q => q.name)).toEqual(['Imp Catcher']);
+      expect(db.countEventsSince(g, 'quest', 0)).toBe(0);
+    } finally {
+      await executor.stopRunning();
+    }
   });
 });
 

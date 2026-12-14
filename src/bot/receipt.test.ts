@@ -11,6 +11,14 @@ const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutt
 
 describe('cardView', () => {
   const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };
+  test('the login frame can arrive before Hitpoints load', () => {
+    for (const [hp, maxHp] of [[0, 0], [1, NaN], [-1, 99], [0, 256], [1.5, 99]] as const) {
+      expect(cardView({ ...base, hp: { hp, maxHp } }).hp).toBeNull();
+    }
+    for (const hp of [0, 99, 112]) {
+      expect(cardView({ ...base, hp: { hp, maxHp: 99 } }).hp).toEqual({ hp, maxHp: 99 });
+    }
+  });
   test('idle', () => {
     const v = cardView(base);
     expect(v.running).toBe(false);

@@ -268,6 +268,7 @@ export function createGuildPoller(ctx: GuildContext) {
       }
       // The state has no quest name, so the AI of the running instruction records it (finished quests).
       if (finished > 0 && ctx.current?.agent) {
+        ctx.current.unrecordedQuests = (ctx.current.unrecordedQuests ?? 0) + finished;
         ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
       }
       prevEvents = cs;

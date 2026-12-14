@@ -254,8 +254,11 @@ const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTo
   },
   record_quest: {
     name: 'record_quest',
-    description: 'Record a finished quest by its name, both when the game says "Quest complete!" and whenever an NPC or the game shows the quest was already completed earlier. It updates only the finished-quests list and does not add credit to a quests goal. The wake context lists the finished quests.',
-    input_schema: obj({ name: { type: 'string', description: 'The quest name, for example "The Restless Ghost".' } }, ['name']),
+    description: 'Name one quest after the orchestrator reports "Quest complete!". This updates the finished-quests list only. Only server events advance a quests goal.',
+    input_schema: obj({
+      name: { type: 'string', description: 'The quest name, for example "The Restless Ghost".' },
+      prior_dialogue: { type: 'string', description: 'Only for an older completion. Quote the full recent NPC dialogue (omit speaker name) confirming the quest was already finished before this wake.' },
+    }, ['name']),
   },
 };
 
@@ -321,7 +324,8 @@ async function executeMemoryTool(name: 'item_ledger' | 'record_quest', input: Re
   const given = cleanText(str(input.name).replace(/\s+/g, ' '), 'The quest name', MAX_QUEST_NAME);
   const known = knownQuestName(given);
   const quest = known ?? given;
-  const r = await deps.recordQuest(quest);
+  const prior = input.prior_dialogue === undefined ? undefined : cleanText(input.prior_dialogue, 'The prior dialogue', 600);
+  const r = await deps.recordQuest(quest, prior);
   if (!r.added) return `"${quest}" was already recorded as finished on ${stamp(r.at)} UTC.`;
   deps.onProgress(`Recorded the quest ${quest}.`);
   return `Recorded "${quest}" as a finished quest.${known ? '' : ' The name is not in the quest list of the knowledge pack: check the spelling with lookup_game_data kind "quest".'}`;

@@ -81,6 +81,9 @@ export function friendlyTabNote(status: string, reason?: string | null): string 
 }
 
 export function cardView(v: ViewInput): CardView {
+  // The game tab can be in game before the first Hitpoints update.
+  const hp = v.hp && Number.isInteger(v.hp.hp) && v.hp.hp >= 0 && v.hp.hp <= 255
+    && Number.isInteger(v.hp.maxHp) && v.hp.maxHp >= 1 && v.hp.maxHp <= 255 ? v.hp : null;
   let stateKind: LiveStatusState;
   let note: string | undefined;
   let noteTone: 'warn' | 'error' | 'info' | undefined;
@@ -101,7 +104,7 @@ export function cardView(v: ViewInput): CardView {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
-    hp: v.hp,
+    hp,
     queueLength: v.queueLength,
     spend: v.spend,
     ...(v.showSpend ? { showSpend: true } : {}),

@@ -40,6 +40,8 @@ export interface RunningInstruction {
   requeuedByShutdown: boolean;
   startedAt: number;
   gainedItems?: Record<string, number>;
+  /** Server completions in this wake that still need a name. */
+  unrecordedQuests?: number;
 }
 
 export interface GuildContext {

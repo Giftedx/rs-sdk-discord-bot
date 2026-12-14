@@ -56,6 +56,14 @@ describe('lookupWorldFacts', () => {
     expect(route).not.toContain('(more; narrow the query)');
   });
 
+  test('quest lookups include the final ball hand-in and the sherpa door dialogue', () => {
+    const house = lookupWorldFacts('quest', "Witch's House");
+    expect(house).toMatch(/Ball 2407[\s\S]*boy at \(2928,3456\)[\s\S]*Quest complete!/);
+    const death = lookupWorldFacts('quest', 'Death Plateau');
+    expect(death).toMatch(/Saba[\s\S]*No milk today[\s\S]*I'm not the milkman[\s\S]*10 bread[\s\S]*2864,3609/);
+    expect(death).not.toContain('(more; narrow the query)');
+  });
+
   test('skill: shark level and how burnt meat is made', () => {
     const shark = lookupWorldFacts('skill', 'shark');
     expect(shark).toContain('fishing 76: Raw shark');
