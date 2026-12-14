@@ -206,7 +206,7 @@ Tools of the AI:
 | Tool | Effect |
 |---|---|
 | `run_code`, `run_script` | Start a job in the box, from new code or from a saved script. |
-| `walk_route` | For a direct walk to coordinates, use one box job per leg. The pinned web client sets the run flag on every move, so each click targets an adjacent tile and waits for arrival. The orchestrator checks the position after each leg. |
+| `walk_route` | Ends a standalone coordinate walk. Each box job checks the full path against the time available, then clicks one adjacent tile at a time because the client sets the run flag on every move. The orchestrator verifies each leg. An approach or a walk followed by another task stays in the agent loop. Explicit no-running instructions keep ordinary movement jobs disabled. |
 | `save_script`, `edit_script`, `restore_script`, `list_scripts`, `read_script`, `delete_script`, `archive_script` | Manage, patch, restore and archive saved scripts. |
 | `mark_reviewed` | Review wakes only: record that the AI checked these scripts and kept them. |
 | `search_knowledge`, `read_knowledge` | Search the knowledge pack (`knowledge/`, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/` titles, and generated item/weapon/armour/food pages from `src/agent/knowledge.ts`, `src/agent/catalog.ts`, and `src/agent/wield.ts`), and read a full knowledge or wiki page or heading section. |

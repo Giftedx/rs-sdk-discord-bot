@@ -12,7 +12,7 @@ import {
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
-import { requestedWalk, walkRoute } from './walk';
+import { requestedWalk, requiresWalkMode, walkRoute } from './walk';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
@@ -73,7 +73,7 @@ export async function runInstruction(
   const fromStart = !!((options.escalateFromStart || wake === 'review') && deps.escalationModel);
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const route = wake === 'instruction' && deps.playerPos ? requestedWalk(instruction) : null;
-  const walkOnly = route && /\b(?:walk(?:ing)? only|no running|without running|don['’]t run|do not run)\b/i.test(instruction);
+  const walkOnly = (wake === 'instruction' || wake === 'continue') && requiresWalkMode(instruction);
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
     if (walkOnly && (t.name === 'run_code' || t.name === 'run_script')) return false;
@@ -83,7 +83,7 @@ export async function runInstruction(
     tools.push({
       name: 'walk_route',
       description: 'Use for a standalone walk. Walk without running, verify each exact tile in order, then end the request. No other actions. Only use when this route matches all instructions: ' +
-        route.map(p => `(${p.x}, ${p.z})`).join(' then ') + '. Each leg up to 48 tiles. If unsafe or unsuitable, finish blocked.',
+        route.map(p => `(${p.x}, ${p.z})`).join(' then ') + '. Each leg must fit the job time limit. If unsafe or unsuitable, finish blocked.',
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     });
   }

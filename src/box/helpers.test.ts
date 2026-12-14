@@ -64,6 +64,46 @@ const alivePlayer = () => ({
 });
 
 describe('walkExact', () => {
+  const route = async (waypoints: { x: number; z: number; level?: number }[], reachedDestination = true) => {
+    const player = alivePlayer();
+    const calls: number[] = [];
+    const result = await walkExact({
+      getState: () => ({ player: { ...player } }),
+      findPath: () => ({ success: true, waypoints, reachedDestination }),
+      sendClickComponent: async id => { calls.push(id); return { success: true, message: '' }; },
+      sendWalk: async (x, z, running) => {
+        expect(running).toBe(false);
+        expect(Math.max(Math.abs(x - player.worldX), Math.abs(z - player.worldZ))).toBe(1);
+        calls.push(x);
+        player.worldX = x;
+        player.worldZ = z;
+        return { success: true, message: '' };
+      },
+      waitForTicks: async () => {},
+    }, waypoints.at(-1)!);
+    return { result, calls };
+  };
+
+  test('follows a long path around an obstacle without asking for intermediate coordinates', async () => {
+    const walked = await route([{ x: 3092, z: 3263 }, { x: 3160, z: 3263 }, { x: 3160, z: 3243 }]);
+    expect(walked.result).toBe('Reached exact tile');
+    expect(walked.calls).toHaveLength(109); // Walk mode plus 108 single steps.
+  });
+
+  test('preflights the entire path before changing mode or sending a step', async () => {
+    const end = { x: 3160, z: 3243 };
+    expect((await route([end], false)).calls).toEqual([]);
+    expect((await route([{ ...end, level: 1 }])).calls).toEqual([]);
+    expect((await route([{ x: 3092, z: 3530 }, { x: 3160, z: 3530 }, end])).calls).toEqual([]);
+    expect((await route([{ x: 3092, z: 3244 }, end])).calls).toEqual([]);
+    try {
+      setJobDeadline(Date.now() + 15_000);
+      expect((await route([end])).calls).toEqual([]);
+    } finally {
+      setJobDeadline(NaN);
+    }
+  });
+
   const leg = async (stop: number, mode = true, drift = false, partial = false) => {
     const calls: unknown[] = [];
     let tick = 0, dest = 3092;
