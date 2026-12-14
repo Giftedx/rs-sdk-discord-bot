@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator } from '../box/job-runner';
 import { RECENT_CARD_LOOKUP, STATUS_ID } from '../discord/status-card';
+import { GameArt } from '../discord/game-art';
 import { LOGGED_OUT_REASON, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
@@ -21,7 +22,7 @@ import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
-  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
+  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -1296,7 +1297,37 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     db.close();
   });
 
-  test('D-04 + D-08: filters threads by parentId, supports 2-row buttons ([Bank],[GE],[Nearby]), [Stop] button, pause reaction, and isCancelEmoji', async () => {
+  test('the pinned card keeps one Status button and uses the leading XP gain on Skills', async () => {
+    const { sh, gCfg, db, discord, channelSent } = makeFixture({
+      cards: true, stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
+    });
+    const art = new GameArt();
+    const list = ['hitpoints','skills','mining','bank','prayer'].map((key,i) =>
+      ({name: 'cp_' + key, id: '12345678901234567' + i}));
+    await art.sync({ list: async () => list, create: async () => { throw Error('no uploads'); } },
+      {get: async () => null}, () => false, () => {});
+    for (const [ago,xp] of [[160_000,50],[70_000,100]]) {
+      db.addSnapshot(gCfg.name, { skills: { Mining: { level: 2, xp } } }, Date.now()-ago);
+    }
+    const guild = await startGuild({ ...sh, art }, gCfg);
+    try {
+      await guild.attach(discord, () => {});
+      const card = channelSent.find(m => m.content.includes('Adventurer Status'))!;
+      const rows = card.components as {components:{data:{custom_id?:string;emoji?:{id:string}}}[]}[];
+      const buttons = rows.flatMap(r=>r.components.map(b=>b.data));
+      expect(buttons.filter(b=>b.custom_id===STATUS_ID)).toHaveLength(1);
+      const icon = (id:string) => buttons.find(b=>b.custom_id===id)?.emoji?.id;
+      expect(icon(STATUS_ID)).toBe(list[0].id);
+      expect(icon(SKILLS_BTN_ID)).toBe(list[2].id);
+      expect(icon(BANK_BTN_ID)).toBe(list[3].id);
+      expect(icon(PRAYER_BTN_ID)).toBe(list[4].id);
+    } finally {
+      await guild.stop();
+      db.close();
+    }
+  });
+
+  test('D-04 + D-08: filters threads by parentId, supports inspection buttons, Stop, pause reaction and isCancelEmoji', async () => {
     const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
     expect(isCancelEmoji('❌')).toBe(true);
     expect(isCancelEmoji('✖')).toBe(true);
@@ -1313,6 +1344,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
         state: {
           ...SAMPLE_STATE,
           bank: { isOpen: true, items: [{ id: 995, name: 'Coins', count: 500 }] },
+          prayers: { prayerPoints: 9, prayerLevel: 12, activePrayers: [true] },
           ge: { isOpen: true, offers: [{ item: 1521, name: 'Oak logs', side: 'buy', quantity: 10, price: 20, filled: 5, state: 'open' }] },
         },
       },
@@ -1334,7 +1366,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
 
-    // Check 3-row StatusCard buttons (Row 1: Status,Skills,Inventory,Equipment,Bank; Row 2: Quests,Market (GE),Nearby,Adventure Log,Gallery; Row 3: How to Play).
+    // Check all three button rows.
     const statusCardSend = channelSent.find(m => m.content.includes('🧭 **Adventurer Status**'));
     expect(statusCardSend?.components).toHaveLength(3);
     const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
@@ -1342,11 +1374,11 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(allBtnIds).toEqual([
       STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
       QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
-      HELP_BTN_ID,
+      PRAYER_BTN_ID, HELP_BTN_ID,
     ]);
 
-    // [Quests], [Bank], [GE], [Nearby] render cards with flags: MessageFlags.Ephemeral.
-    for (const id of [QUESTS_BTN_ID, BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID]) {
+    // Inspection cards are private to the member who clicked.
+    for (const id of [QUESTS_BTN_ID, BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID]) {
       const btnOut: { flags?: number }[] = [];
       await guild.onButton({
         customId: id,
@@ -1357,7 +1389,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       expect(btnOut[0]!.flags).toBe(MessageFlags.Ephemeral);
     }
     expect(drawnKinds).toContain('live_status');
-    expect(drawnKinds.filter(k => k !== 'live_status')).toEqual(['quests', 'bank', 'ge', 'nearby']);
+    expect(drawnKinds.filter(k => k !== 'live_status')).toEqual(['quests', 'bank', 'ge', 'nearby', 'prayer']);
 
     // Queue & run an instruction to verify [Stop] button on Working on, scoped to requester/operator, cleared on Done.
     const rowId = db.enqueueInstruction(gCfg.name, 'alice', 'chop oaks', 'instruction', { userId: 'u-owner' });

@@ -26,6 +26,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind } from './info-cards';
+import { drawInspection } from './inspection-art';
 import { progressText } from './progress-text';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
@@ -920,8 +921,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
       if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
-        const infoPng = await ctx.cardSemaphore.acquire(() => link.drawCard(shown.req.kind, shown.req.data as never))
-          .catch(err => { log(`${shown.req.kind} card not drawn: ${errText(err)}`); return null; });
+        const infoPng = await drawInspection(ctx, shown);
         if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: `${shown.req.kind}.png` }));
       }
 

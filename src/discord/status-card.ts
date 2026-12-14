@@ -231,7 +231,7 @@ function collectButtons(
     const label = cap(b.label, 80);
     if (!label) continue;
     if (!b.url && b.id === STATUS_ID) {
-      buttons[0] = { id: STATUS_ID, label, ...(b.danger ? { danger: true } : {}) };
+      buttons[0] = { id: STATUS_ID, label, ...(b.danger ? { danger: true } : {}), ...(b.emojiId ? { emojiId: b.emojiId } : {}) };
       continue;
     }
     if (seenIds.has(b.id)) continue;

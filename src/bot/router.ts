@@ -21,12 +21,13 @@ import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
-import type { GuildContext } from './guild-context';
+import type { GuildContext, Inspection } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
+import { drawInspection, inspectionArt } from './inspection-art';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
@@ -126,6 +127,7 @@ export const BANK_BTN_ID = 'bank';
 export const QUESTS_BTN_ID = 'quests';
 export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
+export const PRAYER_BTN_ID = 'prayer';
 export const HELP_BTN_ID = 'how_to_play';
 /** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
 export const CHECK_BANK_BTN_ID = 'check_bank';
@@ -170,6 +172,7 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   QUESTS_BTN_ID,
   GE_BTN_ID,
   NEARBY_BTN_ID,
+  PRAYER_BTN_ID,
 ]);
 
 const ROLE_REFUSAL_MSG = 'You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!';
@@ -178,6 +181,7 @@ const PERSONAL_STATE_RE = /\b(?:you|your|yours|you're|you've|we|our|ours|we're|w
 const isPersonalStateQuestion = (text: string): boolean => PERSONAL_STATE_RE.test(text);
 
 const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
+  prayer: 'I need current prayer data to show this card.',
   bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank** and I'll walk to the nearest one and open it!",
   ge: "I haven't opened the Grand Exchange yet — tell me to check the GE and I'll walk over and take a look!",
   shop: "I haven't opened a shop yet — tell me to visit a shop and I'll check its stock!",
@@ -382,16 +386,18 @@ export function createGuildRouter(ctx: GuildContext) {
 
   type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
 
-  function infoCard(kind: InfoKind): { req: CardRequest; facts: string } | null {
+  const pictures = inspectionArt(ctx);
+  function infoCard(kind: InfoKind): Inspection | null {
     try { return infoCardOf(kind); } catch (err) { log(`${kind} card data failed: ${errText(err)}`); return null; }
   }
 
-  function infoCardOf(kind: InfoKind): { req: CardRequest; facts: string } | null {
+  function infoCardOf(kind: InfoKind): Inspection | null {
     const now = Date.now();
     const cur = ctx.freshState();
     if (cur) ctx.rememberSeen(cur);
     const saved = <T,>(key: SeenKey) => db.getSeen<T>(guildCfg.name, key);
     let req: CardRequest | null = null;
+    let art: Inspection['art'];
     let facts = '';
     if (kind === 'frame') return null;
     if (kind === 'quests') {
@@ -433,11 +439,16 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     } else {
       if (!cur) return null;
-      if (kind === 'equipment') req = { kind, data: equipmentData(cur) };
-      else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
+      if (kind === 'equipment') {
+        const data = equipmentData(cur);
+        const head = data.worn.find(it => it.slot === 'head');
+        req = { kind, data };
+        if (!head || head.id !== undefined) art = () => pictures.equipment(head?.id);
+      } else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
       else if (kind === 'skills') req = { kind, data: skillsData(cur) };
       else if (kind === 'nearby') {
         const d = nearbyData(cur);
+        if (cur.player) art = pictures.nearby({ x: cur.player.worldX, z: cur.player.worldZ, level: cur.player.level });
         req = {
           kind,
           data: {
@@ -454,7 +465,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     }
     if (!req) return null;
-    return { req, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
+    return { req, art, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
   }
 
   /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
@@ -1075,10 +1086,7 @@ export function createGuildRouter(ctx: GuildContext) {
       Promise.all([
         answerQuestion(author, text, history, extraFacts),
         cfg.cards && info && !budget.overCap()
-          ? ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
-              log(`${info.req.kind} card not drawn: ${errText(err)}`);
-              return null;
-            })
+          ? drawInspection(ctx, info)
           : Promise.resolve(null),
       ]),
     );
@@ -1154,10 +1162,7 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
     }
-    const png = await ctx.cardSemaphore.acquire(() => link.drawCard(info.req.kind, info.req.data as never)).catch(err => {
-      log(`${info.req.kind} card not drawn: ${errText(err)}`);
-      return null;
-    });
+    const png = await drawInspection(ctx, info);
     if (ctx.stopping) return;
     const payload = png
       ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }

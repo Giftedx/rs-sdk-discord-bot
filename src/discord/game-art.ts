@@ -4,6 +4,7 @@ import { PNG } from 'pngjs';
 import { IconCache } from '../cards/icons';
 import { SKILL_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS, SKILL_SPRITE_DIR } from '../cards/skill-icons';
 import type { CardSubject } from './posts';
+import type { Route } from './banner';
 
 const tabs = { skills: 1, quests: 2, inventory: 3, equipment: 4 };
 const items = new Map([
@@ -44,6 +45,7 @@ interface EmojiApi {
 }
 
 export class GameArt {
+  readonly routes = new Map<string, Route>();
   private readonly ids = new Map<string,string>();
   private syncing = false;
   revision = 0;
@@ -83,6 +85,7 @@ export class GameArt {
         return emoji(sheet, index, size, cols);
       };
       const sources = new Map<string, () => string | null | Promise<string | null>>();
+      sources.set('bank', () => cell('mapfunction',5,15,7));
       for (const [key,index] of Object.entries(tabs)) sources.set(key, () => cell('sideicons',index,30,13));
       for (const [key,c] of Object.entries(SKILL_CELLS)) sources.set(key, () => cell(c.sheet,c.index,SKILL_CELL,SKILL_SHEET_COLUMNS));
       for (const [key,id] of items) sources.set(key, async () => {

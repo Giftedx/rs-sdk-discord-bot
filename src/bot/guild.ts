@@ -18,7 +18,7 @@ import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
 import type { GameArt } from '../discord/game-art';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
-import { StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
+import { currentSkill, STATUS_ID, StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
 import { eventText, isRealSkill, type GameEvent } from '../events/diff';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
@@ -42,7 +42,7 @@ import type { BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -267,6 +267,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     wakes: sh.wakes,
     withLock: sh.withLock,
     cardSemaphore,
+    art: sh.art,
     itemIds: createItemIdBook(),
     worldData,
     seedDir,
@@ -364,6 +365,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         }
       } else {
         const tag = e.kind === 'level_up' ? sh.art?.tag(e.skill)
+          : e.kind === 'total_level' ? sh.art?.tag('skills')
+          : e.kind === 'death' ? sh.art?.tag('bones')
           : e.kind === 'quest' ? sh.art?.tag('quests') : undefined;
         const line = logLine(e, requester);
         ctx.advLog?.add(tag ? tag + line.slice(line.indexOf(' ')) : line);
@@ -438,20 +441,24 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const waiting = db.listQueue(g.name).filter(r => r.status === 'waiting');
     const lastVisibleEvent = db.lastVisibleEvent(g.name, ['item_gain', 'wake_skipped']);
     const gp = ctx.goalProgress();
-    // Row 1 (with Status prepended): [Status] [Skills] [Inventory] [Equipment] [Bank]
+    const xpSamples = skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now());
+    const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
+    // Row 1: [Status] [Skills] [Inventory] [Equipment] [Bank]
     // Row 2: [Quests] [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗]
-    // Row 3: [How to Play]
+    // Row 3: [Prayer] [How to Play]
     const buttons: CardButton[] = [
-      { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id('skills') },
+      { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
+      { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
       { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
       { id: EQUIPMENT_BTN_ID, label: 'Equipment', emojiId: sh.art?.id('equipment') },
-      { id: BANK_BTN_ID, label: 'Bank' },
+      { id: BANK_BTN_ID, label: 'Bank', emojiId: sh.art?.id('bank') },
       { id: QUESTS_BTN_ID, label: 'Quests', emojiId: sh.art?.id('quests') },
       { id: GE_BTN_ID, label: 'Market (GE)', emojiId: sh.art?.id('coins') },
       { id: NEARBY_BTN_ID, label: 'Nearby', emojiId: sh.art?.id('map') },
     ];
     if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
     if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
+    buttons.push({ id: PRAYER_BTN_ID, label: 'Prayer', emojiId: sh.art?.id('prayer') });
     buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
 
     const queueItems = waiting.slice(0, 3).map(r => ({
@@ -496,7 +503,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       tabReason,
       frame,
       inventory: s ? { used: s.inventory.length, max: 28 } : null,
-      xpSamples: skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now()),
+      xpSamples,
       lastEvent: cardLastEvent(lastVisibleEvent ? [lastVisibleEvent] : [], secretList, 90, allAccounts, true),
       lastEventAt: lastVisibleEvent?.time,
       startedAt: cur?.startedAt,
