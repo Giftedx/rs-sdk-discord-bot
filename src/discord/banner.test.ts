@@ -29,7 +29,7 @@ function fixture() {
     },
     upload: async () => {
       if (f.fail) throw { status: 429, message: 'private' };
-      return 'banner';
+      return { banner: 'banner' };
     },
     save: (r: BannerRecord) => f.saves.push(r),
     checkpoint: (r: Route) => {
@@ -39,6 +39,79 @@ function fixture() {
   };
   return { f, opts, tick: bannerSync(opts) };
 }
+
+function limits(left: number, seconds: number) {
+  return new Headers({ 'X-RateLimit-Remaining': String(left), 'X-RateLimit-Reset-After': String(seconds) });
+}
+
+test('available capacity allows repeated previews during a walk and a prompt finish', async () => {
+  const { f, opts } = fixture();
+  const tick = bannerSync({ ...opts, upload: async () => ({ banner: 'ok', headers: limits(4, 5) }) });
+  f.id = 1;
+  await tick();
+  for (let i = 0; i < 80; i++) {
+    f.now += 1000;
+    f.player.worldX++;
+    await tick();
+  }
+  expect(f.views.map(v => v.length)).toEqual([16, 36, 56, 76]);
+  f.id = null;
+  await tick();
+  expect(f.saves).toHaveLength(4);
+  f.now += 3000;
+  await tick();
+  expect(f.views.at(-1)).toHaveLength(81);
+  f.now += 30_000;
+  await tick();
+  expect(f.saves).toHaveLength(5);
+});
+
+test('reserve the last upload for the finish and respect an exhausted window after restart', async () => {
+  for (const left of [0, 1]) {
+    const { f, opts } = fixture();
+    const upload = async () => ({ banner: 'ok', headers: limits(left, 90.5) });
+    const tick = bannerSync({ ...opts, upload });
+    f.id = 1;
+    await tick();
+    for (let i = 0; i < 60; i++) {
+      f.now += 1000;
+      f.player.worldX++;
+      await tick();
+    }
+    expect(f.saves).toHaveLength(1);
+    const restart = bannerSync({ ...opts, saved: f.saves[0], route: f.route, upload });
+    f.id = null;
+    await restart();
+    expect(f.saves).toHaveLength(1 + left);
+    f.now += 46_500;
+    await restart();
+    expect(f.saves).toHaveLength(2);
+  }
+});
+
+test('a long retry delay survives a restart and applies to the finish', async () => {
+  const { f, opts } = fixture();
+  const tick = bannerSync({ ...opts, upload: async () => {
+    if (f.saves.length) throw { status: 429, retryAfter: 125_000 };
+    return { banner: 'ok', headers: limits(3, 5) };
+  } });
+  f.id = 1;
+  await tick();
+  for (let i = 0; i < 35; i++) {
+    f.now += 1000;
+    f.player.worldX++;
+    await tick();
+  }
+  expect(f.logs.at(-1)).toContain('429');
+  f.id = null;
+  const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
+  f.now += 124_999;
+  await restart();
+  expect(f.views).toHaveLength(2);
+  f.now++;
+  await restart();
+  expect(f.views).toHaveLength(3);
+});
 
 test('Nearby can read movement before the banner cooldown or next database checkpoint', async () => {
   const { f, opts } = fixture();

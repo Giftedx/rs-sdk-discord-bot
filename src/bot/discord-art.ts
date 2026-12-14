@@ -1,4 +1,4 @@
-import type { Client } from 'discord.js';
+import { type Client, RateLimitError, RequestMethod, Routes } from 'discord.js';
 import { IconCache } from '../cards/icons';
 import { renderChathead } from '../cards/chathead';
 import { renderRouteMap } from '../cards/route-map';
@@ -9,6 +9,26 @@ import { GameArt } from '../discord/game-art';
 import type { GameLink } from '../gamelink/link';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { BotConfig } from './config';
+
+// Avatar and banner edits share this route. Observe the server's retry time for both.
+export function profileEditor(client: Pick<Client, 'rest'>, guildId: string) {
+  let retryAt = 0;
+  return async (body: { banner: string } | { avatar: string }) => {
+    const limited = () => ({ status: 429, retryAfter: retryAt - Date.now() });
+    if (Date.now() < retryAt) throw limited();
+    try {
+      const response = await client.rest.queueRequest({
+        fullRoute: Routes.guildMember(guildId, '@me'), method: RequestMethod.Patch, body,
+      });
+      const member = await response.json() as { banner: string | null; avatar: string | null };
+      return { banner: member.banner, avatar: member.avatar, headers: response.headers };
+    } catch (error) {
+      if (!(error instanceof RateLimitError)) throw error;
+      retryAt = Date.now() + Math.max(error.retryAfter, error.timeToReset, error.sublimitTimeout, 1000) + 1000;
+      throw limited();
+    }
+  };
+}
 
 // Discord gives the bot one avatar per server, even if several channels share that server.
 export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameArt,
@@ -28,6 +48,7 @@ export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameA
       continue;
     }
     servers.add(guild.id);
+    const edit = profileEditor(client, guild.id);
     if (cfg.gameBanner) {
       const key = 'banner:' + client.user.id + ':' + guild.id;
       const saved = db.getSeen<BannerRecord>(name, key)?.value;
@@ -36,12 +57,12 @@ export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameA
         instruction: currentInstruction,
         read: () => game.tabStatus() === 'in_game' ? game.state() : null,
         render: points => renders.acquire(() => renderRouteMap(points)),
-        upload: async image => (await guild.members.editMe({ banner: Buffer.from(image) })).banner,
+        upload: image => edit({ banner: 'data:image/png;base64,' + Buffer.from(image).toString('base64') }),
         saved: guild.members.me && guild.members.me.banner !== saved?.banner ? undefined : saved,
         save: record => db.setSeen(name, key, record),
         route: db.getSeen<Route>(name, 'route')?.value,
         checkpoint: route => db.setSeen(name, 'route', route),
-        observe: route => art.routes.set(name, route),
+        observe: route => art.observeRoute(name, route),
       }));
     }
     if (!cfg.gameAvatar || !game.chathead) continue;
@@ -53,7 +74,7 @@ export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameA
         return renderChathead(head);
       }),
       read: () => game.tabStatus() === 'in_game' ? game.chathead!() : Promise.resolve(null),
-      upload: async avatar => (await guild.members.editMe({ avatar })).avatar,
+      upload: async avatar => (await edit({ avatar })).avatar,
       load: () => {
         const saved = db.getSeen<AvatarRecord>(name, key)?.value;
         return saved && (!guild.members.me || guild.members.me.avatar === saved.avatar) ? saved : null;

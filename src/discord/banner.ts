@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { type MapPoint, renderRouteMap } from '../cards/route-map';
 
 const MAX_POINTS = 512;
-const COOLDOWN = 6 * 60_000;
+const FALLBACK_WINDOW = 6 * 60_000;
+const PREVIEW_SPACING = 20_000;
 const FINISH_SPACING = 8_000;
 const MAX_AGE = 10_000;
 
@@ -16,6 +17,21 @@ export interface BannerRecord {
   banner: string;
   at: number;
   previousAt?: number;
+  previewAt?: number;
+  finishAt?: number;
+}
+
+// Leave the last request in the current Discord window for the finished trail.
+// A missing header means we cannot tell whether faster previews are safe.
+function bannerTiming(headers: Pick<Headers, 'get'>, now: number) {
+  const left = headers.get('x-ratelimit-remaining');
+  const reset = Number(headers.get('x-ratelimit-reset-after'));
+  if (!left || !/^\d+$/.test(left) || !Number.isFinite(reset) || reset <= 0) return;
+  const resetAt = now + Math.ceil(reset * 1000) + 1000;
+  return {
+    previewAt: Math.max(now + PREVIEW_SPACING, Number(left) <= 1 ? resetAt : 0),
+    finishAt: Math.max(now + FINISH_SPACING, Number(left) === 0 ? resetAt : 0),
+  };
 }
 
 interface Options {
@@ -23,7 +39,7 @@ interface Options {
   instruction(): number | null;
   stopped(): boolean;
   render?(points: MapPoint[]): Promise<Uint8Array>;
-  upload(image: Uint8Array): Promise<string | null>;
+  upload(image: Uint8Array): Promise<{ banner: string | null; headers?: Pick<Headers, 'get'> }>;
   saved?: BannerRecord;
   route?: Route;
   save(record: BannerRecord): void;
@@ -116,12 +132,10 @@ export function bannerSync(o: Options) {
         checkpointAt = now + 30_000;
         unsaved = false;
       }
-      // Reserve a second upload for a completed trail. Never bypass a failed
-      // upload's backoff, including when the instruction ends during a retry.
       const finished = request === null && points.length > 1;
       const next = !last ? 0 : finished
-        ? Math.max(last.at + FINISH_SPACING, (last.previousAt ?? -Infinity) + COOLDOWN)
-        : last.at + COOLDOWN;
+        ? last.finishAt ?? Math.max(last.at + FINISH_SPACING, (last.previousAt ?? -Infinity) + FALLBACK_WINDOW)
+        : last.previewAt ?? last.at + FALLBACK_WINDOW;
       if (!dirty || busy || now < next || now < retryAt || (request !== null && now < collectUntil)) return;
       busy = true;
       dirty = false;
@@ -142,9 +156,10 @@ export function bannerSync(o: Options) {
         const digest = createHash('sha256').update(image).digest('hex');
         if (last?.image === digest) return;
         stage = 'upload';
-        const banner = await o.upload(image);
+        const { banner, headers } = await o.upload(image);
         if (!banner || o.stopped()) throw new Error('No banner');
-        last = { image: digest, banner, at: clock(), previousAt: last?.at };
+        const at = clock();
+        last = { image: digest, banner, at, previousAt: last?.at, ...(headers && bannerTiming(headers, at)) };
         retryAt = 0;
         failures = 0;
         o.save(last);
@@ -154,9 +169,16 @@ export function bannerSync(o: Options) {
       }
     } catch (error) {
       dirty = true;
-      const status = (error as { status?: number } | null)?.status;
+      const failure = error as { status?: number; retryAfter?: number } | null;
+      const status = failure?.status;
       if (clock() >= retryAt) {
-        retryAt = clock() + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(failures++, 5));
+        const delay = failure?.retryAfter;
+        retryAt = clock() + Math.max(delay && Number.isFinite(delay) ? delay : 0,
+          Math.min(30 * 60_000, 60_000 * 2 ** Math.min(failures++, 5)));
+        if (status === 429 && last) {
+          last = { ...last, previewAt: Math.max(last.previewAt ?? 0, retryAt), finishAt: Math.max(last.finishAt ?? 0, retryAt) };
+          o.save(last);
+        }
         o.log(
           'Cannot ' +
             stage +

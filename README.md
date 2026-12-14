@@ -16,7 +16,7 @@ The bot drew this card from [sample data](src/cards/samples.ts) without game art
 
 - **Shared queue.** A 👍 can move another member’s waiting request up one place. Use `/cancel` for your waiting request or `/stop` for active work.
 - **Character portrait.** Change your haircut or put on a helm and the bot's animated server avatar follows. [Game icons](docs/running-the-bot.md#automatic-avatars-and-emojis) appear on buttons and in the adventure log.
-- **Route map.** Open the bot's server profile to see the player on the map. The banner traces the current request in gold and [updates every few minutes](docs/running-the-bot.md#automatic-avatars-and-emojis) as the player travels.
+- **Route map.** Follow the gold trail in the **Working on** message as the player moves. The [server profile banner](docs/running-the-bot.md#automatic-avatars-and-emojis) shows the route and keeps the finished trail.
 - **Slash commands and buttons.** On the normally pinned status card, choose **Nearby** for a fresh map, **Equipment** for your portrait or **Prayer** for active prayers. The **Skills** icon shows which skill gained the most XP recently. Use `/help` for examples at your level.
 - **Autopilot.** For a measurable goal, the AI can save a script. The bot can repeat it without a model call on each run. Use `/goal` to check progress or `/goal clear:true` to end autopilot.
 

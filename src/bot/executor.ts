@@ -6,6 +6,7 @@ import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionRe
 import { inferCategory } from '../agent/script-similarity';
 import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
 import { classifyJob, summarizeJobFailure } from '../agent/tools';
+import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
@@ -100,14 +101,14 @@ async function deliverDoneMessage(
     await sendFallback();
     return;
   }
-  await msg.edit(done).catch(async err => {
+  await msg.edit({ ...done, attachments: [] }).catch(async err => {
     if (cardIsGone(err)) {
       await sendFallback();
       return;
     }
     log(`edit failed: ${errText(err)}`);
     if (done.files.length > 0) {
-      const editedWithoutFiles = await msg.edit({ ...done, files: [] }).then(() => true, () => false);
+      const editedWithoutFiles = await msg.edit({ ...done, files: [], attachments: [] }).then(() => true, () => false);
       if (editedWithoutFiles) return;
     }
     await sendFallback();
@@ -743,6 +744,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopMap: (() => void) | undefined;
     let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
@@ -791,6 +793,40 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
 
       let pendingEdit: Promise<unknown> = Promise.resolve();
+      let pendingMap: Promise<unknown> = Promise.resolve();
+      if (msg && cfg.cards && cfg.gameBanner && ctx.art) {
+        const listeners = ctx.art.routeListeners;
+        const clock = ctx.now ?? Date.now;
+        let next = clock() + 10_000;
+        let busy = false;
+        let shown = '';
+        const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
+        listeners.set(guildCfg.name, async route => {
+          if (!active() || busy || route.instruction !== row.id || clock() < next) return;
+          const end = route.points.at(-1);
+          const key = JSON.stringify(route.points);
+          if (!end || key === shown || (route.points.length < 2 && !shown)) return;
+          busy = true;
+          next = clock() + 10_000;
+          try {
+            const png = route.points.length > 1 ? await renderRouteMap(route.points.slice()) : null;
+            const latest = ctx.art?.routes.get(guildCfg.name);
+            const player = ctx.freshState()?.player;
+            if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
+              Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
+            // Only change the attachment. The progress text and Stop button stay in place.
+            const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'route.png' })] : [];
+            pendingMap = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
+            await pendingMap;
+            shown = png ? key : '';
+          } catch {
+            log('Cannot update the map on the progress message.');
+          } finally {
+            busy = false;
+          }
+        });
+        stopMap = () => listeners.delete(guildCfg.name);
+      }
       const scheduleEdit = () => {
         if (editTimer || !msg || ctx.stopping) return;
         editTimer = setTimeout(() => {
@@ -941,7 +977,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
       const done = { content: cleanUntrusted(text), components: [], files, allowedMentions: { parse: [] as [] } };
-      await pendingEdit;
+      await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
       ctx.emit(receiptEvent(rowDisplayText(row), `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
@@ -957,6 +993,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
       }
     } finally {
+      stopMap?.();
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();

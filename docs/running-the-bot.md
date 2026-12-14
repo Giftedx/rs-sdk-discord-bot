@@ -61,7 +61,11 @@ A new request, a large jump, a floor change or a gap in observations starts a ne
 
 The same channel controls the portrait and the banner. The bot can replace an existing server profile banner. It leaves the global banner unchanged. Anyone who can see the server profile can see the map. Set `DISCORD_GAME_BANNER=0` before startup to keep the current banner.
 
-The bot collects 15 seconds of movement before posting a route in progress. It can post the finished trail as soon as eight seconds after the previous upload. The bot allows two uploads per six minutes and saves the second for a finished trail. Discord can delay updates further. If the player logs out or the map is missing, the last banner stays in place.
+Follow the map in the **Working on** message. The bot updates the map about every 10 seconds while the player moves. The **Stop** button stays available. The receipt replaces the map when the request ends. Set `DISCORD_CARDS=0` to turn off drawn cards and the map in this message.
+
+The bot waits 15 seconds before the first banner preview. It can update the banner every 20 seconds when Discord has room for more uploads. It saves the last available upload for the finished trail. The finish can appear as soon as eight seconds after the previous upload. If Discord omits the limits, the bot allows two uploads per six minutes. Discord can delay updates further.
+
+If the open profile still shows an older map, close it and open it again. If the player logs out or the map is missing, the last banner stays in place.
 
 **Nearby** draws its map from the current game state. **Equipment** checks the helmet before it adds a portrait. Both cards can update before the server profile does. The banner and avatar settings also control the map and portrait on these cards. If the art is unavailable, the bot still shows the lists.
 
@@ -245,7 +249,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `DISCORD_SILENT` | | unset | By default the log and gallery are silent. Main event posts can notify. Use `1` to silence all three or `0` to allow notifications for all three. |
 | `DISCORD_CARDS` | | `1` | `0` disables drawn cards. |
 | `DISCORD_GAME_AVATAR` | | `1` | `0` stops server avatar updates. The current picture stays in Discord. |
-| `DISCORD_GAME_BANNER` | | `1` | `0` stops map updates on the bot's server profile. The current banner stays in Discord. |
+| `DISCORD_GAME_BANNER` | | `1` | `0` stops route maps in messages and on the server profile. The current banner stays in Discord. |
 | `DISCORD_GAME_EMOJIS` | | `1` | `0` stops emoji creation and use. Existing application emojis stay in Discord. |
 
 ### Proxy and split mode

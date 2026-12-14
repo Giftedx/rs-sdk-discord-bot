@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import Anthropic, { APIUserAbortError } from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { GameArt } from '../discord/game-art';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
@@ -111,6 +112,62 @@ async function until(done: () => boolean, ms: number): Promise<void> {
 }
 
 describe('createGuildExecutor', () => {
+  test('movement replaces the map on one Working on message until the receipt takes over', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+    const art = new GameArt();
+    let now = 100, sent = 0;
+    const edits: { files?: { name: string }[]; attachments?: unknown[]; content?: string; components?: unknown[] }[] = [];
+    const model = Promise.withResolvers<void>();
+    const { ctx, db } = makeContext(async () => {
+      await model.promise;
+      return { content: [{ type: 'text', text: 'Arrived.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    Object.assign(ctx.cfg, { cards: true });
+    Object.assign(ctx, { art, now: () => now, draw: async () => new Uint8Array([1]),
+      channel: { send: async () => {
+        sent++;
+        return { edit: async (payload: typeof edits[number]) => { edits.push(payload); } };
+      } },
+    });
+    const guild = ctx.guildCfg.name;
+    const instruction = db.enqueueInstruction(guild, 'alice', 'Walk west');
+    const points = [{ x: 2802, z: 3155, level: 0 }, { x: 2801, z: 3155, level: 0 }];
+    try {
+      createGuildExecutor(ctx).runNext();
+      await until(() => art.routeListeners.has(guild), 3000);
+      expect(art.routeListeners.has(guild)).toBe(true);
+      ctx.freshState = () => ({ player: { worldX: points.at(-1)!.x, worldZ: 3155, level: 0 } } as BotWorldState);
+      art.observeRoute(guild, { instruction, points });
+      now += 10_000;
+      art.observeRoute(guild, { instruction: instruction + 1, points });
+      art.observeRoute(guild, { instruction, points });
+      await until(() => edits.length > 0, 3000);
+      expect(edits[0]?.files?.[0]?.name).toBe('route.png');
+      expect(edits[0]?.components).toBeUndefined();
+      expect(edits[0]?.content).toBeUndefined();
+      now += 10_000;
+      art.observeRoute(guild, { instruction, points });
+      points.push({ x: 2800, z: 3155, level: 0 });
+      art.observeRoute(guild, { instruction, points });
+      await until(() => edits.length > 1, 3000);
+      expect(edits[1]?.files?.[0]?.name).toBe('route.png');
+      expect(edits[1]?.attachments).toEqual([]);
+      ctx.freshState = () => null;
+      model.resolve();
+      await until(() => ctx.current === null, 3000);
+      expect(art.routeListeners.has(guild)).toBe(false);
+      expect(sent).toBe(1);
+      expect(edits).toHaveLength(3);
+      expect(edits[2]?.attachments).toEqual([]);
+      expect(edits[2]?.files?.[0]?.name).toBe('receipt.png');
+    } finally {
+      model.resolve();
+      await until(() => ctx.current === null, 3000);
+      db.close();
+    }
+  }, 15_000);
+
   test('a model call past the per-turn time limit is aborted and the instruction ends as a turn timeout', async () => {
     const calls: { signal?: AbortSignal; maxRetries?: number }[] = [];
     // Like the SDK, the request settles only when its signal aborts, and then fails with APIUserAbortError.
