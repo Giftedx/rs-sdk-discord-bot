@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { CardDataError, validateCardData } from '../cards/schema';
+import { CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -208,6 +208,40 @@ describe('shop, prayer, nearby and trade cards', () => {
     expect(n.npcs[0]).toEqual({ name: 'Npc 9', level: 2, distance: 1, hpPct: 50 });
     expect(n.items[0]).toEqual({ id: 526, name: 'Bones', count: 1, distance: 2 });
     expect(() => validateCardData('nearby', n)).not.toThrow();
+  });
+
+  test('NPC services come from live options, including different tools at identically named fishing spots', () => {
+    const spot = { name: 'Fishing spot', combatLevel: 0, distance: 4, healthPercent: null };
+    const { data } = nearbyData(state({ nearbyNpcs: [
+      { ...spot, id: 331, options: ['Lure', 'Bait', 'hidden'] },
+      { ...spot, id: 332, options: ['Net', 'Bait'] },
+      { ...spot, id: 333, options: ['Cage', 'Harpoon'] },
+      { ...spot, id: 334, options: ['Net', 'Harpoon'] },
+      { ...spot, id: 494, name: 'Banker', options: ['Talk-to', 'Bank'] },
+      { ...spot, id: 0, name: 'Hans', options: ['Talk-to'] },
+      { ...spot, id: -1, options: ['Bait'] },
+    ] }));
+    const card = validateCardData('nearby', data);
+    expect(card.npcs.map(n => n.tackle)).toEqual([[309, 307], [303, 307], [301, 311], [305, 311], undefined, undefined, undefined]);
+    expect(cardIconIds('nearby', card)).toEqual([309, 307, 303, 301, 311, 305]);
+    expect(card.npcs[4].service).toBe('Bank');
+    expect(card.npcs[5].npcId).toBe(0);
+    expect(card.npcs[6].npcId).toBeUndefined();
+    expect(validateCardData('nearby', { ...card, npcs: [{ ...card.npcs[0], tackle: [111] }] }).npcs[0].tackle).toEqual([309, 307]);
+    expect(() => validateCardData('nearby', { npcs: [{ ...card.npcs[0], npcId: '../x' }] })).toThrow(CardDataError);
+  });
+
+  test('opponents match the NPC slot, require current health and never use a player with the same index', () => {
+    const combat = { inCombat: true, targetType: 'npc' as const, targetIndex: 7, lastDamageTick: 100 };
+    const spider = { name: 'Jungle spider', id: 62, index: 7, inCombat: true, combatLevel: 44, distance: 3, healthPercent: 65, hp: 13 };
+    expect(npcOpponent(combat, [{ ...spider, index: 62, healthPercent: 80 }, spider])).toEqual({
+      name: 'Jungle spider', npcId: 62, level: 44, hpPct: 65,
+    });
+    expect(npcOpponent({ ...combat, targetType: 'player' }, [spider])).toBeUndefined();
+    expect(npcOpponent({ ...combat, inCombat: false }, [spider])).toBeUndefined();
+    for (const change of [{ index: 8 }, { healthPercent: null }, { inCombat: false }, { hp: 0 }, { id: -1 }]) {
+      expect(npcOpponent(combat, [{ ...spider, ...change }])).toBeUndefined();
+    }
   });
 
   test('only listed rows get dots, bearings point north up and raw coordinates stay off the card', () => {

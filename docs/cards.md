@@ -10,6 +10,12 @@ Each example stands alone. The times, costs and XP are examples. The samples omi
 The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
 The game icons identify the meters, active prayers, bag, quests, total level and combat level.
 The card hides prayer and run energy when the account logs out.
+When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
+
+On **Nearby**, the bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
+Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
+If the game art is unavailable, the names and distances still appear.
+
 When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
 Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
 

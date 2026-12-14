@@ -104,6 +104,26 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .nearby .r .d{color:#c9b98f;min-width:51px}
 .nearby .bearing{display:inline-block;width:12px;height:12px;background:#f8d788;margin-left:7px;clip-path:polygon(50% 0,100% 100%,50% 75%,0 100%)}
 .nearby .level{color:#ffff00;white-space:nowrap}
+.nearby .r.npc{height:36px;gap:7px}
+.r.npc .nm{line-height:1.15}
+.r.npc .npc-meta{display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;color:#dfcca6}
+.r.npc .npc-meta .bar{width:50px;height:7px}
+.r.npc img,.opponent img{width:34px;height:34px;image-rendering:pixelated;object-fit:contain;flex:none;filter:drop-shadow(1px 1px 0 #000) drop-shadow(0 0 2px #ad906988)}
+.npc .tackle{width:34px;height:34px;position:relative;flex:none}
+.npc .tackle img{position:absolute;width:24px;height:24px;left:0;top:0}
+.npc .tackle img+img{left:11px;top:10px}
+.nearby .spread .r.npc{height:26px;font-size:14px}
+.spread .npc .nm{line-height:1}
+.spread .npc .npc-meta{font-size:11px;margin-top:1px}
+.spread .npc>img{width:26px;height:26px}
+.spread .npc .tackle{transform:scale(.76)}
+.nearby .spread>.well{padding-block:3px}
+.nearby .spread .rows{row-gap:1px}
+.opponent{display:flex;align-items:center;gap:9px;padding:4px 8px;background:#2b251e;border:1px solid #14110d}
+.opponent img{width:44px;height:44px}
+.opponent .target{flex:1;min-width:0}
+.opponent .label{font-size:15px;margin-bottom:4px}
+.opponent .v{white-space:nowrap}
 .pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
 .pt.on{background:#4a4220;border-color:#ffff00;box-shadow:0 0 6px rgba(255,255,0,.5)}
@@ -619,6 +639,11 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(css(el('div','more', summary), 'padding:0 4px' + (d.points ? '' : ';color:#ffb456')));
   };
 
+  function npcPortrait(icons, n){
+    var src = n.npcId === undefined ? null : iconSrc(icons, 'npc:' + n.npcId);
+    return src ? img(src, n.name) : null;
+  }
+
   R.nearby = function(c, d, icons, frame){
     head(c, 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
     if (frame) {
@@ -627,7 +652,7 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(area);
     }
     var groups = el('div','groups'), others = el('div','others');
-    if (d.npcs.length >= 6 && d.players.length + d.items.length <= 2) groups.classList.add('spread');
+    if (d.npcs.length >= 6 && d.players.length + d.items.length <= 4) groups.classList.add('spread');
     c.appendChild(groups);
     function list(parent, kind, label, rowsIn, draw){
       var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
@@ -658,7 +683,28 @@ export const CARD_PAGE_SCRIPT = `
       r.appendChild(range(n));
       return r;
     }
-    list(groups, 'npc', 'NPCs', d.npcs, character);
+    list(groups, 'npc', 'NPCs', d.npcs, function(n){
+      var face = npcPortrait(icons, n);
+      if (n.tackle) {
+        var tools = n.tackle.map(function(id){ return iconSrc(icons, id); });
+        if (tools.every(Boolean)) {
+          face = el('span','tackle');
+          tools.forEach(function(src){ face.appendChild(img(src, '')); });
+        } else face = badge('Fishing', 34);
+      }
+      if (!face && !n.service) return character(n);
+      var row = el('div','r npc');
+      if (face) row.appendChild(face);
+      var name = el('div','nm',n.name);
+      var meta = el('div','npc-meta');
+      if (n.level > 0) meta.appendChild(el('span','level','Lv ' + n.level));
+      if (n.service) meta.appendChild(el('span','',n.service));
+      if (n.hpPct !== undefined) meta.appendChild(bar(n.hpPct, '#00b400', 'hp thin'));
+      if (meta.childElementCount) name.appendChild(meta);
+      row.appendChild(name);
+      row.appendChild(range(n));
+      return row;
+    });
     groups.appendChild(others);
     list(others, 'player', 'Players', d.players, character);
     list(others, 'item', 'On the ground', d.items, function(it){
@@ -761,7 +807,7 @@ export const CARD_PAGE_SCRIPT = `
   };
 
   var STATE_LABELS = { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' };
-  R.live_status = function(c, d, _icons, frame){
+  R.live_status = function(c, d, icons, frame){
     var h = el('div','head');
     var hl = el('div','head-left');
     var pill = el('span','pill ' + (STATE_LABELS[d.state] ? d.state : 'idle'));
@@ -828,6 +874,21 @@ export const CARD_PAGE_SCRIPT = `
     if (d.prayer) meter('prayer', 'Prayer', d.prayer.points, d.prayer.level, '#5fb0ff', !d.prayer.points);
     if (d.runEnergy !== undefined) meter('tab:run', 'Run energy', d.runEnergy, 100, '#f4bc39', !d.runEnergy);
     if (meters.childElementCount) c.appendChild(meters);
+
+    if (d.opponent) {
+      var npc = d.opponent;
+      var opponent = el('div','opponent');
+      var face = npcPortrait(icons, npc);
+      if (face) opponent.appendChild(face);
+      var target = el('div','target');
+      var title = el('div','label');
+      title.appendChild(el('span','','Opponent' + DOT + npc.name + (npc.level ? ' (Lv ' + npc.level + ')' : '')));
+      title.appendChild(el('span','v',npc.hpPct + '% HP'));
+      target.appendChild(title);
+      target.appendChild(bar(npc.hpPct, '#00b400', 'hp thin'));
+      opponent.appendChild(target);
+      c.appendChild(opponent);
+    }
 
     if (d.prayer && d.prayer.points && d.prayer.active.length) {
       var active = el('div','active-prayers','Active');
