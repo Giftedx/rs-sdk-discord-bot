@@ -22,7 +22,7 @@ import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
-  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, RESUME_BTN_ID, SKILLS_BTN_ID,
+  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, DIALOGUE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, RESUME_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -1374,11 +1374,11 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(allBtnIds).toEqual([
       STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
       QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
-      PRAYER_BTN_ID, HELP_BTN_ID,
+      PRAYER_BTN_ID, DIALOGUE_BTN_ID, HELP_BTN_ID,
     ]);
 
     // Inspection cards are private to the member who clicked.
-    for (const id of [QUESTS_BTN_ID, BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID]) {
+    for (const id of [QUESTS_BTN_ID, BANK_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, DIALOGUE_BTN_ID]) {
       const btnOut: { flags?: number }[] = [];
       await guild.onButton({
         customId: id,

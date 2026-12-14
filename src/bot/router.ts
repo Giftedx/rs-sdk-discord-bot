@@ -27,7 +27,8 @@ import {
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
-import { drawInspection, inspectionArt } from './inspection-art';
+import { dialogueData } from './dialogue';
+import { drawInspection, inspectionArt, inspectionFilename } from './inspection-art';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
@@ -127,6 +128,7 @@ export const BANK_BTN_ID = 'bank';
 export const QUESTS_BTN_ID = 'quests';
 export const GE_BTN_ID = 'ge';
 export const NEARBY_BTN_ID = 'nearby';
+export const DIALOGUE_BTN_ID = 'dialogue';
 export const PRAYER_BTN_ID = 'prayer';
 export const HELP_BTN_ID = 'how_to_play';
 /** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
@@ -175,6 +177,7 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   GE_BTN_ID,
   NEARBY_BTN_ID,
   PRAYER_BTN_ID,
+  DIALOGUE_BTN_ID,
 ]);
 
 const ROLE_REFUSAL_MSG = 'You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!';
@@ -183,6 +186,7 @@ const PERSONAL_STATE_RE = /\b(?:you|your|yours|you're|you've|we|our|ours|we're|w
 const isPersonalStateQuestion = (text: string): boolean => PERSONAL_STATE_RE.test(text);
 
 const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
+  dialogue: 'No recent dialogue yet. This card shows the last six spoken pages from conversations with NPCs.',
   prayer: 'I need current prayer data to show this card.',
   bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank** and I'll walk to the nearest one and open it!",
   ge: "I haven't opened the Grand Exchange yet — tell me to check the GE and I'll walk over and take a look!",
@@ -402,6 +406,10 @@ export function createGuildRouter(ctx: GuildContext) {
     let art: Inspection['art'];
     let facts = '';
     if (kind === 'frame') return null;
+    if (kind === 'dialogue') {
+      const data = cur && dialogueData(cur, clean);
+      return data ? { req: { kind, data }, facts: 'Recent NPC dialogue is on the attached card.' } : null;
+    }
     if (kind === 'quests') {
       const rows = db.finishedQuests(guildCfg.name);
       return { req: { kind: 'quests', data: questsData(rows) }, facts: questsText(rows) };
@@ -445,7 +453,7 @@ export function createGuildRouter(ctx: GuildContext) {
         const data = equipmentData(cur);
         req = { kind, data };
         const gear = cur.equipment.map(({ slot, id }) => ({ slot, id }));
-        if (data.worn.length === gear.length && data.worn.every(it => it.id !== undefined)) art = () => pictures.equipment(gear);
+        if (data.worn.length === gear.length && data.worn.every(it => it.id !== undefined)) art = () => pictures.equipment(gear, data);
       } else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
       else if (kind === 'skills') req = { kind, data: skillsData(cur) };
       else if (kind === 'nearby') {
@@ -1129,7 +1137,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ]),
     );
     if (ctx.stopping) return;
-    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: `${info!.req.kind}.png` })] : [], true, bankUnseen ? [checkBankRow()] : []);
+    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info!.req.kind, png) })] : [], true, bankUnseen ? [checkBankRow()] : []);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -1203,7 +1211,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const png = await drawInspection(ctx, info);
     if (ctx.stopping) return;
     const payload = png
-      ? { files: [new AttachmentBuilder(asBuffer(png), { name: `${info.req.kind}.png` })], allowedMentions: { parse: [] as [] } }
+      ? { files: [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info.req.kind, png) })], allowedMentions: { parse: [] as [] } }
       : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
     if (deferred) await interaction.editReply(payload).catch(() => {});
     else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});

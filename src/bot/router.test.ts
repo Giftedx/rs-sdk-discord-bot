@@ -202,6 +202,22 @@ describe('createGuildRouter', () => {
     db.close();
   });
 
+  test('Dialogue replies privately with speech only and gives an empty state before the first conversation', async () => {
+    const state = makeWorldState([]);
+    const { ctx, db, router, drawnCards } = makeRouterFixture({ state });
+    try {
+      expect(ctx.infoCard('dialogue')).toBeNull();
+      state.recentDialogs = [{ tick: 41, text: ['Guide', 'Hello!'], interfaceId: 4882 }];
+      const replies: { flags?: number; files?: { name: string }[] }[] = [];
+      await router.onButton({ customId: 'dialogue', member: { roles: [] }, user: { id: 'reader' },
+        reply: async (p: typeof replies[number]) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
+      expect(replies[0].files?.[0].name).toBe('dialogue.png');
+      expect(drawnCards).toEqual(['dialogue']);
+    } finally { db.close(); }
+  });
+
   test('equipment checks the whole visible outfit and shares renders across repeated requests', async () => {
     const { ctx, db } = makeRouterFixture();
     const outfit = { gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],

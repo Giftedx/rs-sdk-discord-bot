@@ -42,7 +42,7 @@ import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -445,7 +445,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
     // Row 1: [Status] [Skills] [Inventory] [Equipment] [Bank]
     // Row 2: [Quests] [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗]
-    // Row 3: [Prayer] [How to Play]
+    // Row 3: [Prayer] [Dialogue] [How to Play]
     const buttons: CardButton[] = [
       { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
       { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
@@ -459,6 +459,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
     if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
     buttons.push({ id: PRAYER_BTN_ID, label: 'Prayer', emojiId: sh.art?.id('prayer') });
+    buttons.push({ id: DIALOGUE_BTN_ID, label: 'Dialogue', emojiId: sh.art?.id('quests') });
     buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
 
     const queueItems = waiting.slice(0, 3).map(r => ({

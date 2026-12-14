@@ -1,10 +1,17 @@
-import { renderOutfit } from '../cards/outfit';
+import { isOutfitGif, renderOutfit } from '../cards/outfit';
 import { renderChathead } from '../cards/chathead';
 import { renderRouteMap, type MapPoint, type NearbyMarker } from '../cards/route-map';
-import { isCardFrame } from '../cards/schema';
+import { isCardFrame, type EquipmentCard } from '../cards/schema';
 import type { Route } from '../discord/banner';
 import { bounded, errText } from '../shared/runtime';
 import type { GuildContext, Inspection } from './guild-context';
+
+// Transparent pixel reserves the figure area in the normal equipment layout.
+const emptyFigure = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=', 'base64');
+
+export function inspectionFilename(kind: string, bytes: Uint8Array) {
+  return kind + (kind === 'equipment' && isOutfitGif(bytes) ? '.gif' : '.png');
+}
 
 // Only show a trail from this instruction and this exact game position.
 export function nearbyPoints(point: MapPoint, id: number | null, route?: Route): MapPoint[] {
@@ -40,8 +47,9 @@ export async function equippedHead(ctx: GuildContext, headId: number | undefined
 export function inspectionArt(ctx: GuildContext) {
   const portrait = cachedPicture();
   const map = cachedPicture();
+  const animation = cachedPicture();
   return {
-    equipment: async (gear: readonly { slot: number; id: number }[]) => {
+    equipment: async (gear: readonly { slot: number; id: number }[], data?: EquipmentCard) => {
       if (!ctx.cfg.gameAvatar || ctx.stopping) return;
       const outfit = await ctx.link.outfit?.().catch(() => null);
       if (ctx.stopping) return;
@@ -52,6 +60,14 @@ export function inspectionArt(ctx: GuildContext) {
           return item ? code === item.id + 512 : code < 512;
         });
         if (!matches) return;
+        if (data) {
+          const gif = await animation(JSON.stringify([outfit, data]), async () => {
+            const background = await ctx.link.drawCard('equipment', data, emptyFigure);
+            if (!background || ctx.stopping) throw new Error('Missing equipment background');
+            return renderOutfit(outfit, background);
+          }).catch(() => undefined);
+          if (gif || ctx.stopping) return gif;
+        }
         return portrait(JSON.stringify(outfit), () => renderOutfit(outfit));
       }
       const headId = gear.find(it => it.slot === 0)?.id;
@@ -81,8 +97,13 @@ export function drawInspection(ctx: GuildContext, { req, art }: Inspection) {
   return ctx.cardSemaphore
     .acquire(async () => {
       if (ctx.stopping) return null;
-      const png = art ? await bounded(Promise.resolve().then(art), 3000) : undefined;
+      const png = art ? await bounded(Promise.resolve().then(art), req.kind === 'equipment' ? 10000 : 3000) : undefined;
       if (ctx.stopping) return null;
+      if (req.kind === 'equipment' && png && isOutfitGif(png)) return png;
+      if (req.kind === 'dialogue' && req.data.lines.some(l => l.player) && !req.data.chathead && ctx.cfg.gameAvatar && ctx.link.chathead) {
+        const face = await bounded(ctx.link.chathead(), 750);
+        if (face) req.data.chathead = face;
+      }
       return ctx.link.drawCard(req.kind, req.data as never, png && isCardFrame(png) ? png : undefined);
     })
     .catch((err) => {

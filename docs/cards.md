@@ -12,8 +12,13 @@ The game icons identify the meters, active prayers, bag, quests, total level and
 The card hides prayer and run energy when the account logs out.
 When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
 
-**Equipment** shows the character in a standing pose between the gear slots. The bot uses the game's models and colours.
+**Equipment** shows a full turn of the character in a looping GIF. The bot uses the game's models, colours and idle poses.
+If the animation fails, the bot tries a still picture.
 The ring and ammunition appear only in their slots. If the gear changes during the check, the card omits the model.
+
+**Dialogue** shows recent speech in reading order. NPC portraits appear on the left and the adventurer appears on the right.
+The bot omits the NPC portrait if the name does not identify one nearby NPC type.
+The player portrait shows the current appearance. Long conversations show the last six available pages.
 
 On **Nearby**, the bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
 Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
@@ -72,7 +77,7 @@ Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    Remove-Item Env:CARD_PNG_DIR
    ```
 
-3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 17 card types. A repeat run replaces files with the same names.
+3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 18 card types. A repeat run replaces files with the same names.
 
 If you see a skip or a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
@@ -85,7 +90,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Private `/status` or **Status** | `status` |
-| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer` |
+| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

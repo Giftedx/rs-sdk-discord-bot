@@ -17,7 +17,7 @@ The bot drew this card from [sample data](src/cards/samples.ts) without game art
 - **Shared queue.** A 👍 can move another member’s waiting request up one place. Use `/cancel` for your waiting request or `/stop` for active work.
 - **Character portrait.** Change your haircut or put on a helm and the bot's animated server avatar follows. [Game icons](docs/running-the-bot.md#automatic-avatars-and-emojis) appear on buttons and in the adventure log.
 - **Route map.** Follow each walk in the **Working on** message. The [server profile banner](docs/running-the-bot.md#automatic-avatars-and-emojis) shows where the player travelled since the last banner update, even across requests.
-- **Slash commands and buttons.** On the normally pinned status card, choose **Nearby** for a fresh map, **Equipment** for your portrait or **Prayer** for active prayers. The **Skills** icon shows which skill gained the most XP recently. Use `/help` for examples at your level.
+- **Slash commands and buttons.** On the normally pinned status card, choose **Nearby** for a fresh map, **Equipment** for a rotating outfit, **Dialogue** for NPC conversations or **Prayer** for active prayers. The **Skills** icon shows which skill gained the most XP recently. Use `/help` for examples at your level.
 - **Autopilot.** For a measurable goal, the AI can save a script. The bot can repeat it without a model call on each run. Use `/goal` to check progress or `/goal clear:true` to end autopilot.
 
 ## Try it
@@ -39,7 +39,7 @@ The result is `[ 1, 3, 2 ]`. Request 3 moved ahead of request 2. This runs the q
 
 ### 2. Render the cards or run a local game
 
-- **Windows or Linux** · [Render all 17 cards](docs/cards.md#render-the-cards) with sandboxed Chrome and sample data. The same ZIP works.
+- **Windows or Linux** · [Render all 18 cards](docs/cards.md#render-the-cards) with sandboxed Chrome and sample data. The same ZIP works.
 - **Linux or WSL2** · [Prepare the game files](docs/development.md#game-files) and [run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model runs jobs through the proxy and draws a receipt. You need no Discord token or paid AI call.
 
 ### 3. Host a guild (Discord server)

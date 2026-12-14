@@ -83,7 +83,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
         '**Status**: private details, and buttons to cancel your requests',
         '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and completed quests',
         '**Market (GE)**: the last market offers I saw · **Nearby**: local map, monsters, players and loot',
-        '**Prayer** shows points, active prayers and unlock levels. **Equipment** shows my gear and how it looks on me.',
+        '**Prayer** shows points, active prayers and unlock levels. **Equipment** shows my outfit turning. **Dialogue** shows recent NPC conversations.',
         '**Adventure Log · Gallery**: a feed of events, and pictures of big moments',
         '**Stop** (on my work message): stop what I am doing now',
         'React 👍 on a waiting request to move it up, or ❌ on your own request to cancel it.',
