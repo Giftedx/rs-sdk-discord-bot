@@ -17,8 +17,10 @@ If the animation fails, the bot tries a still picture.
 The ring and ammunition appear only in their slots. If the gear changes during the check, the card omits the model.
 
 **Dialogue** shows recent speech in reading order. NPC portraits appear on the left and the adventurer appears on the right.
-The bot omits the NPC portrait if the name does not identify one nearby NPC type.
-The player portrait shows the current appearance. Long conversations show the last six available pages.
+When the game supplies a supported expression, the portraits take turns speaking in a looping GIF.
+Each portrait uses the game's head and mouth movements. The player portrait shows the current appearance.
+If the client omits the NPC model, the bot uses a name only when it matches one nearby NPC type.
+If the animation is unavailable, the card keeps the still portrait or text. Long conversations show the last six available pages.
 
 On **Nearby**, the bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
 Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.

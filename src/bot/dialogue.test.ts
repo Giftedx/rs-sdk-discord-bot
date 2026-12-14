@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { dialogueData } from './dialogue';
 import { validateCardData } from '../cards/schema';
+import { inspectionFilename } from './inspection-art';
 
 const guard = { name: 'Pirate Guard', id: 799 };
 const recentDialogs = [
@@ -11,6 +12,25 @@ const recentDialogs = [
 ];
 const clean = (s: string) => s.replaceAll('mybot1', 'Adventurer');
 const state = { tick: 13, revision: 25, recentDialogs, nearbyNpcs: [guard, guard] };
+
+test('the captured speaker takes precedence and only validated animation IDs reach the card', () => {
+  const data = dialogueData({ ...state, recentDialogs: [
+    { ...recentDialogs[0], speechNpc: 380, speechSeq: 588 },
+    { ...recentDialogs[1], speechNpc: 799, speechSeq: 554 },
+    { ...recentDialogs[3], speechNpc: -1, speechSeq: 65535 },
+  ] }, clean)!;
+  expect(data.lines).toEqual([
+    { player: false, speaker: 'Guide', text: 'Earlier conversation' },
+    { player: true, speaker: 'Adventurer', text: 'Hello, Adventurer', sequence: 554 },
+    { player: false, speaker: guard.name, text: 'Hello there!', npcId: 380, sequence: 588 },
+  ]);
+  expect(validateCardData('dialogue', data)).toEqual(data);
+  for (const sequence of [-1, 1.5, 65535, 'chatneu1']) {
+    expect(() => validateCardData('dialogue', { lines: [{ ...data.lines[0], sequence }] })).toThrow();
+  }
+  expect(inspectionFilename('dialogue', Buffer.from('GIF89a1234567;'))).toBe('dialogue.gif');
+  expect(inspectionFilename('dialogue', Buffer.from('GIF89a'))).toBe('dialogue.png');
+});
 
 test('speech pages are chronological, cleaned and scoped to the running request', () => {
   const card = dialogueData(state, clean, { tick: 10, revision: 21 });

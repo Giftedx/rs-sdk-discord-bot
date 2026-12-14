@@ -8,7 +8,7 @@ const playerPages = new Set([968, 973, 979, 986]);
 const npcPages = new Set([4882, 4887, 4893, 4900]);
 
 interface Source {
-  recentDialogs?: DialogEntry[];
+  recentDialogs?: (DialogEntry & { speechSeq?: number; speechNpc?: number })[];
   nearbyNpcs?: { name: string; id: number }[];
   revision?: number;
   tick: number;
@@ -32,16 +32,21 @@ export function dialogueData(state: Source, clean: (s: string) => string, start?
     const text = clean(words.join(' ').replace(/\s+/g, ' ').trim()).slice(0, 260);
     const speaker = player ? 'Adventurer' : clean(rawName).trim().slice(0, 40);
     if (!hasVisible(text) || !hasVisible(speaker)) continue;
-    // The page contains a name only. Several NPCs of the same type can share it.
+    // Older clients only supply a name. Prefer the model on the original page.
     const types = new Set<number>();
     if (!player && Array.isArray(state.nearbyNpcs)) {
       for (const npc of state.nearbyNpcs) {
         if (npc?.name === rawName && Number.isInteger(npc.id) && npc.id >= 0 && npc.id < 65536) types.add(npc.id);
       }
     }
-    const npcId = types.size === 1 ? [...types][0] : undefined;
-    lines.push({ player, speaker, text, ...(npcId === undefined ? {} : { npcId }) });
+    const npcId = !player && validId(page.speechNpc) ? page.speechNpc : types.size === 1 ? [...types][0] : undefined;
+    lines.push({ player, speaker, text, ...(npcId === undefined ? {} : { npcId }),
+      ...(validId(page.speechSeq) ? { sequence: page.speechSeq } : {}) });
     if (lines.length === 6) break;
   }
   return lines.length ? { lines: lines.reverse() } : null;
+}
+
+function validId(value: number | undefined): value is number {
+  return value !== undefined && Number.isInteger(value) && value >= 0 && value < 65535;
 }

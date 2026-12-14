@@ -17,7 +17,15 @@
     ctx.fillRect(4, 4, 512, 334);
   }
   const loggedOut = params.has('loggedout');
-  const client = {
+    class DialogClient {
+      chatInterface = new (class { static list = []; })();
+      history = [];
+      getDialogHistory() { return this.history; }
+      captureDialogToHistory() {
+        if (this.chatModalId !== this.history[0]?.interfaceId) this.history.unshift({ interfaceId: this.chatModalId });
+      }
+    }
+    const client = Object.assign(new DialogClient(), {
     ingame: !loggedOut,
     sceneState: loggedOut ? 0 : 2,
     idleTimer: 0,
@@ -44,7 +52,7 @@
         this.sceneState = 0;
       }
     },
-  };
+    });
   // lateclient: the client is not there at the first check of a wait.
   if (params.has('lateclient')) setTimeout(() => { window.gameClient = client; }, 400);
   else window.gameClient = client;

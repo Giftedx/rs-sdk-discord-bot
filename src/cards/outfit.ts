@@ -1,10 +1,5 @@
 import { readOutfit, type Outfit } from '../shared/outfit';
-import { isCardFrame } from './schema';
-
-export function isOutfitGif(bytes: Uint8Array) {
-  return bytes.length > 12 && bytes.length <= 6_000_000 && bytes.at(-1) === 0x3b
-    && Buffer.from(bytes.subarray(0, 6)).toString() === 'GIF89a';
-}
+import { isCardFrame, isCardGif } from './schema';
 
 export function renderOutfit(outfit: Outfit, background?: Uint8Array): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
@@ -15,7 +10,7 @@ export function renderOutfit(outfit: Outfit, background?: Uint8Array): Promise<U
     function finish(png?: Uint8Array) {
       clearTimeout(timer);
       worker.terminate();
-      if (png && (background ? isOutfitGif(png) : isCardFrame(png))) resolve(png);
+      if (png && (background ? isCardGif(png) : isCardFrame(png))) resolve(png);
       else reject(new Error('Cannot render the outfit'));
     }
     worker.onerror = () => finish();

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import { renderOutfit, isOutfitGif } from '../cards/outfit';
+import { renderOutfit } from '../cards/outfit';
+import { isCardGif } from '../cards/schema';
 import { SAMPLE_CARDS } from '../cards/samples';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
@@ -189,8 +190,8 @@ describe('card tab', () => {
     const bg = await tab!.draw('equipment', { worn: [] }, ONE_PIXEL_PNG);
     const gif = Buffer.from(await renderOutfit({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
       colours: [54193,38430,12,4626,8076,38802], ready: 808 }, bg));
-    expect(isOutfitGif(gif)).toBeTrue();
-    expect(isOutfitGif(bg)).toBeFalse();
+    expect(isCardGif(gif)).toBeTrue();
+    expect(isCardGif(bg)).toBeFalse();
     expect(gif.includes('NETSCAPE2.0')).toBeTrue();
     expect({ width: gif.readUInt16LE(6), height: gif.readUInt16LE(8) }).toEqual(pngSize(bg));
     const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
@@ -211,6 +212,38 @@ describe('card tab', () => {
     const plain = await tab!.draw('dialogue', { lines: data.lines.map(({ player, speaker, text }) => ({ player, speaker, text })) });
     expect(withArt.length).toBeGreaterThan(plain.length);
     expect(pngSize(withArt).height).toBeGreaterThan(pngSize(plain).height);
+  }, T);
+
+  browserTest('the two speakers animate in their own rectangles and unknown sequences keep the PNG', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const lines = [{ player: false, speaker: 'Customs officer', npcId: 380, text: 'Hello', sequence: 588 },
+      { player: true, speaker: 'Adventurer', text: 'What?', sequence: 554 }];
+    const chathead = { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    const still = await tab!.draw('dialogue', { lines: lines.map(l => ({ ...l, sequence: 808 })), chathead });
+    expect(isCardGif(still)).toBeFalse();
+    const gif = Buffer.from(await tab!.draw('dialogue', { lines, chathead }));
+    expect(isCardGif(gif)).toBeTrue();
+    expect({ width: gif.readUInt16LE(6), height: gif.readUInt16LE(8) }).toEqual(pngSize(still));
+    // Subsequent image descriptors must only cover the active speaker.
+    const positions: string[] = [];
+    let pos = 13 + 3 * (2 << (gif[10] & 7));
+    while (pos < gif.length && gif[pos] !== 0x3b) {
+      if (gif[pos] === 0x21) pos += 2;
+      else {
+        expect(gif[pos]).toBe(0x2c);
+        const x = gif.readUInt16LE(pos + 1), y = gif.readUInt16LE(pos + 3);
+        if (x || y) {
+          expect(gif.readUInt16LE(pos + 5)).toBe(78 * CARD_DEVICE_SCALE);
+          expect(gif.readUInt16LE(pos + 7)).toBe(78 * CARD_DEVICE_SCALE);
+          positions.push(x < pngSize(still).width / 2 ? 'npc' : 'player');
+        }
+        pos += 11; // image descriptor and LZW code size, no local palette
+      }
+      while (gif[pos]) pos += 1 + gif[pos];
+      pos++;
+    }
+    expect(positions).toEqual([...Array(40).fill('npc'), ...Array(40).fill('player')]);
+    expect(gif[pos]).toBe(0x3b);
   }, T);
 
   browserTest('the player model leaves room for all eleven slots, names and stack counts', async () => {

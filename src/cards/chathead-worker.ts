@@ -4,14 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import type { Chathead } from '../shared/chathead';
-import { content, modelScene, playerParts } from './model-scene';
-
-function parts(head: Chathead) {
-  return playerParts([head.hat, head.cape, head.hair, head.jaw]).map(({ def }) => {
-    const key = head.gender === 1 ? 'womanhead' : 'manhead';
-    return { def, models: [def.head1, def[key], def[key + '2']].filter(Boolean) };
-  });
-}
+import { content, modelScene, playerHead } from './model-scene';
 
 const SIZE = 256;
 const W = 512;
@@ -22,11 +15,9 @@ const poses = [
 ];
 
 async function render(head: Chathead) {
-  const { Model, Pix2D, Pix3D, Frames, assemble } = await modelScene();
-  const model = assemble(parts(head));
-  // ClientPlayer.recol1d, hair and skin rows in revision 289.
-  model.recolour(6798, [6798,107,10283,16,4797,7744,5799,4634,33697,22433,2983,54193][head.hairColour]);
-  model.recolour(4574, [4574,4550,4537,5681,5673,5790,6806,8076][head.skinColour]);
+  const scene = await modelScene();
+  const { Model, Pix2D, Pix3D, Frames } = scene;
+  const model = playerHead(scene, head);
   Frames.init(356);
   Frames.unpack(new Uint8Array(readFileSync(join(content, 'models/_animset/anim_166.anim'))));
   let x0 = W, y0 = W, x1 = 0, y1 = 0;

@@ -244,7 +244,7 @@ export interface XpChartCard {
 }
 
 export interface DialogueCard {
-  lines: { player: boolean; speaker: string; text: string; npcId?: number }[];
+  lines: { player: boolean; speaker: string; text: string; npcId?: number; sequence?: number }[];
   chathead?: Chathead;
 }
 
@@ -307,6 +307,11 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 /** True for a PNG byte buffer (starts with the 8-byte PNG signature). */
 export function isPng(b: Uint8Array): boolean {
   return b.length >= PNG_SIGNATURE.length && PNG_SIGNATURE.every((v, i) => b[i] === v);
+}
+
+export function isCardGif(bytes: Uint8Array) {
+  return bytes.length > 12 && bytes.length <= 6_000_000 && bytes.at(-1) === 0x3b
+    && Buffer.from(bytes.subarray(0, 6)).toString() === 'GIF89a';
 }
 
 /** True for a PNG of at most CARD_FRAME_MAX_BYTES. */
@@ -436,7 +441,9 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const lines = rows(o, 'lines', 6, w, (r, rw) => {
         if (typeof r.player !== 'boolean') throw new CardDataError(`${rw}.player: not a boolean`);
         const npcId = r.player ? undefined : optNum(r, 'npcId', rw, 0, 65535);
+        const sequence = optNum(r, 'sequence', rw, 0, 65534);
         return { player: r.player, speaker: r.player ? 'Adventurer' : str(r, 'speaker', 40, rw).replace(/\n/g, ' '),
+          ...(sequence === undefined ? {} : { sequence }),
           text: str(r, 'text', 260, rw).replace(/\n/g, ' '), ...(npcId === undefined ? {} : { npcId }) };
       });
       if (!lines?.length) throw new CardDataError('Missing dialogue');

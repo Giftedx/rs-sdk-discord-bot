@@ -104,6 +104,8 @@ The proxy protects nothing on the local stack. The gateway of the local stack ac
 The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. The chathead request returns seven numbers for the head models and colours. The equipment card can request 12 visible parts, six colours, gender and a standing pose. The bot validates these numbers and renders the models from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
 
 The dialogue card accepts only the eight game interfaces for NPC and player speech. It excludes private messages, public chat and menus.
+For each new speech page, the game tab records the numeric animation ID and the NPC model ID if present. It omits the player model ID.
+The renderer accepts only chat sequences from the pinned game files. A missing sequence leaves the portrait still.
 The bot redacts the text and labels the player as Adventurer. A completion message can include up to six new pages.
 
 

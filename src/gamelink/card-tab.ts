@@ -1,6 +1,7 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { asBuffer, bounded, withDeadline } from '../shared/runtime';
 import { renderChathead } from '../cards/chathead';
+import { animateDialogue } from '../cards/dialogue-animation';
 import { npcPortraits } from '../cards/npc-portraits';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
@@ -186,10 +187,19 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     // The picture is as high as the card content, between the minimum and the largest height.
     const height = cardHeight(content, maxHeight);
     const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
+    const card = kind === 'dialogue' ? data as CardDataMap['dialogue'] : undefined;
+    const portraits = card?.lines.some(line => line.sequence !== undefined)
+      ? await activePage.evaluate(() => Array.from(document.querySelectorAll('.dialogue .chat'), row => {
+        const box = row.querySelector('img')?.getBoundingClientRect();
+        const px = (n: number) => Math.round(n * window.devicePixelRatio);
+        return box ? { x: px(box.left), y: px(box.top), size: px(box.width) } : null;
+      })).catch(() => null) : null;
     await activePage.evaluate(() => {
       (window as unknown as { clearCard?: () => void }).clearCard?.();
     }).catch(() => {});
-    return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+    const still = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+    if (card && portraits?.some(Boolean)) return animateDialogue({ card, png: still, portraits }).catch(() => still);
+    return still;
   }
 
   return {

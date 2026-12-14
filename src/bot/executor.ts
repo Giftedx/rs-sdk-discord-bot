@@ -977,7 +977,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (data && !ctx.stopping) {
           if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
           const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
-          if (page) files.push(new AttachmentBuilder(asBuffer(page), { name: 'dialogue.png' }));
+          if (page) files.push(new AttachmentBuilder(asBuffer(page), { name: inspectionFilename('dialogue', page) }));
         }
       }
       if (ctx.stopping) return;
