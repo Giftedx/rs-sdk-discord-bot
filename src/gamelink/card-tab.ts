@@ -1,5 +1,6 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
-import { asBuffer, withDeadline } from '../shared/runtime';
+import { asBuffer, bounded, withDeadline } from '../shared/runtime';
+import { renderChathead } from '../cards/chathead';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
@@ -69,6 +70,16 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   let closed = false;
   let closing: Promise<void> | null = null;
   let drawsOnPage = 0;
+  // One local portrait per tab. A change in equipment or appearance invalidates it.
+  let portrait: { key: string; png: Promise<string> } | undefined;
+  function receiptPortrait(head: NonNullable<CardDataMap['instruction_receipt']['chathead']>) {
+    const key = JSON.stringify(head);
+    if (portrait?.key === key) return portrait.png;
+    const png = renderChathead(head).then(images => 'data:image/png;base64,' + asBuffer(images.png).toString('base64'));
+    portrait = { key, png };
+    void png.catch(() => { if (portrait?.png === png) portrait = undefined; });
+    return png;
+  }
 
   const withTimeout = <T>(p: Promise<T>): Promise<T> =>
     withDeadline(p, drawTimeoutMs, () => new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`));
@@ -191,7 +202,12 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       try {
         // Fetch icons before entering the serialized Chromium draw chain so slow icon hosts
         // neither stall other queued draws nor eat into drawTimeoutMs.
-        const iconMap = await icons.getMany(cardIconIds(kind, validData));
+        const head = kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).chathead : undefined;
+        const [iconMap, face] = await Promise.all([
+          icons.getMany(cardIconIds(kind, validData)),
+          head && bounded(receiptPortrait(head), 2500),
+        ]);
+        if (face) iconMap.portrait = face;
         if (closed) throw new Error('card tab is closed');
         // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
         // timeout the stuck page is discarded and replaced so later draws cannot wedge.

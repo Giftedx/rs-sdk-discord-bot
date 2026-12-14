@@ -80,6 +80,21 @@ describe('card tab', () => {
     }
   }, T);
 
+  browserTest('receipts match the current chathead and keep long replies full width', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/obj.pack', import.meta.url))) return;
+    const data = { ...SAMPLE_CARDS.instruction_receipt, summary: 'Banked 27 oak logs.' };
+    const head = { gender: 0, hat: 0, cape: 0, hair: 263, jaw: 268, hairColour: 11, skinColour: 0 };
+    const draw = (chathead?: typeof head, summary = data.summary) =>
+      tab!.draw('instruction_receipt', { ...data, chathead, summary }, ONE_PIXEL_PNG);
+    const plain = await draw();
+    const face = await draw(head);
+    expect(pngSize(face).height).toBeGreaterThan(pngSize(plain).height);
+    expect(Buffer.compare(face, await draw({ ...head, hat: 512 + 3751, hair: 0 }))).not.toBe(0);
+    expect(Buffer.compare(plain, await draw({ ...head, hat: -1 }))).toBe(0);
+    const long = 'I walked back to the bank. '.repeat(20);
+    expect(Buffer.compare(await draw(head, long), await draw(undefined, long))).toBe(0);
+  }, T);
+
   browserTest('the receipt card shows the game view at its own size', async () => {
     // CARD_FRAME, when set, is a real game frame for the PNG in CARD_PNG_DIR. Any PNG fills the view.
     const frame = new Uint8Array(process.env.CARD_FRAME ? readFileSync(process.env.CARD_FRAME) : ONE_PIXEL_PNG);

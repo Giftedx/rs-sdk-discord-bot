@@ -9,6 +9,7 @@ Each example stands alone. The times, costs and XP are examples. The samples omi
 
 The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
 When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
+Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
 
 <img src="assets/card-receipt.png" width="548" alt="Sample receipt for chopping and banking oak logs near Draynor. It shows 14 model turns, $0.37 and a Woodcutting gain from level 30 to 31.">
 
