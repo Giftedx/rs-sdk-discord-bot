@@ -4,29 +4,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import type { Chathead } from '../shared/chathead';
-import { content, modelScene, pack, read } from './model-scene';
+import { content, modelScene, playerParts } from './model-scene';
 
 function parts(head: Chathead) {
-  const kits = pack('idk');
-  const items = pack('obj');
-  const names = [head.hat, head.cape, head.hair, head.jaw].filter(Boolean).map(code => {
-    const name = code >= 512 ? items.get(code - 512) : kits.get(code - 256);
-    if (!name) throw new Error('Unknown appearance code');
-    return name;
-  });
-  const defs = new Map<string, Record<string,string>>();
-  for (const path of new Bun.Glob('scripts/**/*.{idk,obj}').scanSync({ cwd: content })) {
-    const text = read(path);
-    if (!names.some(name => text.includes('[' + name + ']'))) continue;
-    for (const block of text.split(/^\[/m)) {
-      const name = block.split(']', 1)[0];
-      if (!names.includes(name)) continue;
-      defs.set(name, Object.fromEntries([...block.matchAll(/^(\w+)=([\w-]+)\s*$/gm)].map(m => [m[1], m[2]])));
-    }
-  }
-  return names.map(name => {
-    const def = defs.get(name);
-    if (!def) throw new Error('Missing appearance definition');
+  return playerParts([head.hat, head.cape, head.hair, head.jaw]).map(({ def }) => {
     const key = head.gender === 1 ? 'womanhead' : 'manhead';
     return { def, models: [def.head1, def[key], def[key + '2']].filter(Boolean) };
   });

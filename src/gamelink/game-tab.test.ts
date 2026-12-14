@@ -161,6 +161,28 @@ describe('game tab', () => {
     expect(await t.chathead!()).toEqual({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 2 });
   }, T);
 
+  browserTest('outfit reads visible slots and both torso colours and ignores transformations', async () => {
+    const t = await tab();
+    const page = await gamePage();
+    expect(await t.outfit!()).toBeNull();
+    await page.evaluate(() => {
+      class Player {
+        static recol1d = [[6798], [8741, 12], [25238], [4626], [4574]];
+        static recol2d = [9104, 10275];
+        gender = 0;
+        ready = true;
+        readyanim = 808;
+        appearance = Uint16Array.of(0,0,0,0,274,0,282,292,263,290,298,268);
+        colour = Uint16Array.of(0,1,0,0,0);
+      }
+      (window as any).gameClient.localPlayer = new Player();
+    });
+    expect(await t.outfit!()).toEqual({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 });
+    await page.evaluate(() => { (window as any).gameClient.localPlayer.transmog = {}; });
+    expect(await t.outfit!()).toBeNull();
+  }, T);
+
   browserTest("frame('portrait') returns a PNG at 2x the portrait size", async () => {
     const t = await tab();
     expect(pngSize(await t.frame('portrait'))).toEqual([PORTRAIT_SIZE * 2, PORTRAIT_SIZE * 2]);

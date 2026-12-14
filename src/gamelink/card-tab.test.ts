@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { SAMPLE_CARDS } from '../cards/samples';
-import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
+import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
 
@@ -181,6 +181,29 @@ describe('card tab', () => {
     expect(check.goal).toContain('83 XP left');
     expect(check.bars).toBe(23);
     expect(check.hidden).toBeTrue();
+  }, T);
+
+  browserTest('the player model leaves room for all eleven slots, names and stack counts', async () => {
+    await tab!.draw('equipment', SAMPLE_CARDS.equipment, ONE_PIXEL_PNG);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const layout = await page.evaluate(async (slots, png) => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object, v: string): Promise<number>; clearCard(): void };
+      const worn = slots.map(slot => ({ slot, name: 'W'.repeat(40), count: slot === 'ammo' ? 1234567 : 1 }));
+      const height = await w.renderCard('equipment', { worn, style: 'Accurate (Slash)' }, {}, png);
+      const model = document.querySelector('.figure')!.getBoundingClientRect();
+      const rows = Array.from(document.querySelectorAll('.gear'));
+      const rects = rows.map(row => row.getBoundingClientRect());
+      const ok = rows.every((row, i) => {
+        const item = row.querySelector('.item')!.getBoundingClientRect();
+        const r = rects[i];
+        return item.left >= r.left - 1 && item.right <= r.right + 1 && (r.right <= model.left || r.left >= model.right);
+      });
+      const count = document.querySelector('.rack.right')!.textContent!.includes('1,234,567');
+      w.clearCard();
+      return { height, ok, count, slots: rows.length };
+    }, EQUIP_SLOTS, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(layout.height).toBeLessThanOrEqual(CARD_SIZES.equipment.height);
+    expect(layout).toMatchObject({ ok: true, count: true, slots: 11 });
   }, T);
 
   browserTest('equipment, prayer and nearby cards show the matching game art and keep all rows visible', async () => {

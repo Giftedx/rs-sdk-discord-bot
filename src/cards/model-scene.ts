@@ -1,6 +1,7 @@
 // Import only inside an isolated card worker. Model, Pix2D and Pix3D use global buffers.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PNG } from 'pngjs';
 
 const server = join(import.meta.dir, '../../vendor/rs-sdk/server');
 export const content = join(server, 'content');
@@ -16,6 +17,7 @@ async function client(name: string) {
 }
 
 export async function modelScene() {
+  const colours = (await import(join(server, 'engine/src/util/ColorConversion.ts'))).default;
   const Model = await client('dash3d/Model');
   const Pix2D = await client('graphics/Pix2D');
   const Pix3D = await client('dash3d/Pix3D');
@@ -31,21 +33,116 @@ export async function modelScene() {
     Pix3D.initColourTable(0.8);
   } finally { Math.random = random; }
   Pix3D.lowDetail = false;
-  function assemble(parts: { def: Record<string, string>; models: string[] }[]) {
+  function assemble(parts: { def: Record<string, string>; models: string[]; offset?: number }[]) {
     let id = 0;
     Model.init(parts.reduce((n, p) => n + p.models.length, 0), {});
-    const pieces = parts.flatMap(({ def, models }) => models.map(name => {
+    const pieces = parts.flatMap(({ def, models, offset }) => models.map(name => {
       const path = paths.get(name);
       if (!path) throw new Error('Missing model');
       Model.unpack(id, new Uint8Array(readFileSync(join(content, path))));
       const piece = Model.load(id++);
       for (let i = 1; def['recol' + i + 's']; i++) {
-        piece.recolour(Number(def['recol' + i + 's']), Number(def['recol' + i + 'd']));
+        // Match ObjConfig and NpcConfig. Small pairs are texture IDs, not RGB15.
+        const from = Number(def['recol' + i + 's']), to = Number(def['recol' + i + 'd']);
+        if (from >= 100 || to >= 100) piece.recolour(colours.rgb15toHsl16(from), colours.rgb15toHsl16(to));
+        else piece.recolour(from, to);
       }
+      if (offset) piece.translate(offset, 0, 0);
       return piece;
     }));
     if (!pieces.length) throw new Error('No model');
     return Model.combineForAnim(pieces, pieces.length);
   }
   return { Model, Pix2D, Pix3D, Frames, assemble };
+}
+
+type Definition = Record<string, string>;
+type Scene = Awaited<ReturnType<typeof modelScene>>;
+
+export function definitions(kind: 'npc' | 'seq' | 'idk' | 'obj', names: Set<string>) {
+  const found = new Map<string, Definition>();
+  if (!names.size) return found;
+  for (const path of new Bun.Glob('scripts/**/*.' + kind).scanSync({ cwd: content })) {
+    for (const block of read(path).split(/^\[/m)) {
+      const key = block.split(']', 1)[0];
+      if (!names.has(key)) continue;
+      found.set(key, Object.fromEntries([...block.matchAll(/^(\w+)=([\w-]+(?:,-?\d+)?)\s*$/gm)].map(m => [m[1], m[2]])));
+    }
+    if (found.size === names.size) break;
+  }
+  return found;
+}
+
+// The client assigns frame numbers independently of the files that contain them.
+// Only load animations when a creature needs a standing pose.
+export function idleFrames(scene: Scene, defs: Map<string, Definition>) {
+  const ready = new Set([...defs.values()].filter(d => !d.head1 && d.readyanim).map(d => d.readyanim));
+  const frames = new Map<string, number>();
+  const byName = new Map([...pack('anim')].map(([id, name]) => [name, id]));
+  scene.Frames.init(byName.size);
+  if ([...defs.values()].some(d => d.head1)) {
+    scene.Frames.unpack(new Uint8Array(readFileSync(join(content, 'models/_animset/anim_166.anim'))));
+  }
+  if (!ready.size) return frames;
+  for (const [name, seq] of definitions('seq', ready)) {
+    const frame = byName.get(seq.frame1);
+    if (frame !== undefined) frames.set(name, frame);
+  }
+  const wanted = [...frames.values()];
+  for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) {
+    if (wanted.every(id => scene.Frames.list[id])) break;
+    scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
+  }
+  return frames;
+}
+
+export function project(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number, size: number | null = 96) {
+  // Fit the model before projecting it, then crop only the visible pixels.
+  let radius = 0, top = Infinity, bottom = -Infinity;
+  for (let i = 0; i < m.numPoints; i++) {
+    radius = Math.max(radius, Math.hypot(m.pointX[i], m.pointZ[i]));
+    top = Math.min(top, m.pointY[i]);
+    bottom = Math.max(bottom, m.pointY[i]);
+  }
+  const distance = Math.ceil(Math.max(radius * 4, (bottom - top) * 1.8, 80));
+  const w = 512;
+  const pixels = new Int32Array(w * w);
+  scene.Pix2D.setPixels(pixels, w, w);
+  scene.Pix3D.setRenderClipping();
+  m.objRender(pitch, yaw, 0, 0, 0, Math.round(-(top + bottom) / 2), distance);
+  let x0 = w, y0 = w, x1 = -1, y1 = -1;
+  for (let i = 0; i < pixels.length; i++) if (pixels[i]) {
+    const x = i % w, y = Math.floor(i / w);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (x1 < x0 || x0 === 0 || y0 === 0 || x1 === w - 1 || y1 === w - 1) throw new Error('Missing or clipped model');
+  const step = size === null ? 1 : Math.max(x1 - x0 + 1, y1 - y0 + 1) / (size - 2);
+  const width = size ?? (x1 - x0 + 1), height = size ?? (y1 - y0 + 1);
+  const png = new PNG({ width, height, fill: true });
+  for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+    const x = Math.round((x0 + x1) / 2 + (i - (width - 1) / 2) * step);
+    const y = Math.round((y0 + y1) / 2 + (j - (height - 1) / 2) * step);
+    const c = pixels[y * w + x];
+    if (c) png.data.writeUInt32BE(((c << 8) | 255) >>> 0, 4 * (j * width + i));
+  }
+  return PNG.sync.write(png);
+}
+
+export function playerParts(parts: number[]) {
+  const kits = pack('idk'), items = pack('obj');
+  const pieces = parts.filter(Boolean).map(code => {
+    const item = code >= 512;
+    const name = item ? items.get(code - 512) : kits.get(code - 256);
+    if (!name) throw new Error('Unknown outfit part');
+    return { item, name };
+  });
+  const defs = (item: boolean) => definitions(item ? 'obj' : 'idk',
+    new Set(pieces.filter(p => p.item === item).map(p => p.name)));
+  const worn = defs(true), body = defs(false);
+  return pieces.map(({ item, name }) => {
+    const def = (item ? worn : body).get(name);
+    if (!def) throw new Error('Missing appearance definition');
+    return { def, item };
+  });
 }

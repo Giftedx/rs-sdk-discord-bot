@@ -3,6 +3,7 @@
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
 import { sleep } from '../shared/concurrency';
+import { readOutfit } from '../shared/outfit';
 import { readChathead } from '../shared/chathead';
 import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
@@ -253,6 +254,10 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     async chathead() {
       const res = await req('GET', `${base}/chathead`, undefined, undefined, closeCtrl.signal);
       return readChathead((await res.json() as { head: unknown }).head);
+    },
+    async outfit() {
+      const res = await req('GET', `${base}/outfit`, undefined, undefined, closeCtrl.signal);
+      return readOutfit((await res.json() as { outfit: unknown }).outfit);
     },
     async portrait() {
       try {

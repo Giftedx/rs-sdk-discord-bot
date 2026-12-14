@@ -12,6 +12,9 @@ The game icons identify the meters, active prayers, bag, quests, total level and
 The card hides prayer and run energy when the account logs out.
 When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
 
+**Equipment** shows the character in a standing pose between the gear slots. The bot uses the game's models and colours.
+The ring and ammunition appear only in their slots. If the gear changes during the check, the card omits the model.
+
 On **Nearby**, the bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
 Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
 If the game art is unavailable, the names and distances still appear.

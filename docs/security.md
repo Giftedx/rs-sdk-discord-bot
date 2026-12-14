@@ -101,7 +101,7 @@ The proxy protects nothing on the local stack. The gateway of the local stack ac
 
 ## Stored Discord data and retention
 
-The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. A dedicated gamelink request returns only seven numbers for the head models and colours. The bot renders them from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
+The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. The chathead request returns seven numbers for the head models and colours. The equipment card can request 12 visible parts, six colours, gender and a standing pose. The bot validates these numbers and renders the models from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
 
 The bot shows the player's location in the **Working on** message and on its server profile by default. Members outside the play channel can see the banner. The map contains no request text or user names. The bot reads map files locally.
 

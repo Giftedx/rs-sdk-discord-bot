@@ -24,7 +24,7 @@ export function avatarSync(o: AvatarOptions) {
   let busy = false;
   let failures = 0;
   const key = (h: Chathead) => createHash('sha256').update(JSON.stringify([
-    'v1', h.gender, h.hat, h.cape === 4553 || h.cape === 4554 ? h.cape : 0,
+    'v2', h.gender, h.hat, h.cape === 4553 || h.cape === 4554 ? h.cape : 0,
     h.hair, h.jaw, h.hairColour, h.skinColour,
   ])).digest('hex');
   return async function check(): Promise<void> {
