@@ -423,7 +423,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const byChannel = new Map<string, Guild>();
   const detachedStops: Promise<void>[] = [];
   const detachedNames = new Set<string>();
-  const gamelinkLinks: { socketPath: string; link: GameLink }[] = [];
+  const gamelinkLinks: { socketPath: string; link: GameLink; counterGuild: string }[] = [];
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
@@ -531,10 +531,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   // E4: Deduplicated health & disconnect monitoring alerts to ALERT_CHANNEL_ID or main channel.
   const alertSentAt = new Map<string, number>();
   const disconnectedSince = new Map<string, number>();
-  const lastCardErrors = new Map<string, number>();
-  const lastAuthFailures = new Map<string, number>();
-  const lastProxyAuthFailures = new Map<string, number>();
-  const lastProxySlotEvents = new Map<string, number>();
+  const healthCounters = new Map<string, { value: number; time: number }>();
   const prevPssBySocket = new Map<string, number>();
   let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
   let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
@@ -611,11 +608,6 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     alertInFlight.set(key, attempt);
     attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now);
     return attempt.result;
-  };
-  // Edge-triggered alerts compare a counter with its last value. The last value advances only once
-  // the alert went out (or was deduplicated), so a lost post is retried at the next poll.
-  const noticeCounterRise = (last: Map<string, number>, k: string, value: number, notice: Promise<boolean>) => {
-    void notice.then(ok => { if (ok && (last.get(k) ?? 0) < value) last.set(k, value); });
   };
 
   // Stops a guild whose channel the bot cannot use and removes it from routing, ticks and slash
@@ -872,7 +864,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         if (bySocket.size === 1) {
           const [socketPath, socketGuilds] = [...bySocket.entries()][0]!;
           link = await connectSocket(socketPath, socketGuilds);
-          gamelinkLinks.push({ socketPath, link });
+          gamelinkLinks.push({ socketPath, link, counterGuild: socketGuilds[0]!.name });
         } else {
           const entries = [...bySocket.entries()];
           const opened: GameLink[] = [];
@@ -885,7 +877,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
             const mergedGuilds = new Map<string, GuildLink>();
             for (let i = 0; i < entries.length; i++) {
               const sub = links[i]!;
-              gamelinkLinks.push({ socketPath: entries[i]![0], link: sub });
+              const [socketPath, socketGuilds] = entries[i]!;
+              gamelinkLinks.push({ socketPath, link: sub, counterGuild: socketGuilds[0]!.name });
               for (const [k, v] of sub.guilds) mergedGuilds.set(k, v);
             }
             link = {
@@ -1049,7 +1042,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     healthPollInFlight = true;
     const healthNotice = (key: string, text: string, guildChannelId?: string) => sendNotice(key, text, guildChannelId, pollAt);
     try {
-      for (const { socketPath: sock, link: subLink } of gamelinkLinks) {
+      for (const { socketPath: sock, link: subLink, counterGuild } of gamelinkLinks) {
         let h: Awaited<ReturnType<NonNullable<GameLink['health']>>> | undefined;
         try {
           h = await subLink.health?.();
@@ -1063,15 +1056,34 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         } else if (h.browser?.connected === true) {
           clearNotice(`browser:${sock}`);
         }
-        if (typeof h.authFailures === 'number' && Number.isFinite(h.authFailures)) {
-          const prevAuth = lastAuthFailures.get(sock) ?? 0;
-          if (h.authFailures > prevAuth) {
-            noticeCounterRise(lastAuthFailures, sock, h.authFailures,
-              healthNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prevAuth} -> ${h.authFailures}) on ${sock}`));
-          } else {
-            lastAuthFailures.set(sock, h.authFailures);
+        // A bot restart can leave gamelink running. Only restore acknowledged
+        // counts from this gamelink lifetime. A failed alert must still retry.
+        const since = typeof h.uptimeMs === 'number' && Number.isFinite(h.uptimeMs)
+          ? pollAt - h.uptimeMs : null;
+        const counter = (key: string, guild: string, value: number | undefined, notify: (prev: number) => Promise<boolean>) => {
+          if (value === undefined || !Number.isFinite(value)) return;
+          const seenKey = `health:${key}`;
+          let last = healthCounters.get(key);
+          if (!last && since !== null) {
+            try {
+              const saved = db.getSeen<number>(guild, seenKey);
+              if (saved && Number.isFinite(saved.value)) last = saved;
+            } catch (err) { log(`health counter read failed: ${errText(err)}`); }
           }
-        }
+          if (!last || (since !== null && last.time < since)) last = { value: 0, time: pollAt };
+          healthCounters.set(key, last);
+          const acknowledge = () => {
+            if (healthCounters.get(key) !== last) return;
+            healthCounters.set(key, { value, time: pollAt });
+            if (since === null || lifecycle.isShuttingDown()) return;
+            try { db.setSeen(guild, seenKey, value, pollAt); }
+            catch (err) { log(`health counter write failed: ${errText(err)}`); }
+          };
+          if (value < last.value) acknowledge();
+          if (value > last.value) void notify(last.value).then(ok => { if (ok) acknowledge(); });
+        };
+        counter(`authFail:${sock}`, counterGuild, h.authFailures, prev =>
+          healthNotice(`authFail:${sock}`, `Gamelink auth failures increased (${prev} -> ${h.authFailures}) on ${sock}`));
         if (h.shm && h.shm.totalBytes > 0) {
           const ratio = h.shm.usedBytes / h.shm.totalBytes;
           if (ratio > SHM_ALERT_RATIO) {
@@ -1116,31 +1128,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           const slotText = `refused ${refused}, evicted ${evicted}, handshake timeouts ${timeouts}`;
           if (slotEvents > 0) parts.push(`proxy ${slotText}`);
           healthSummaryByGuild.set(gName, parts.length > 0 ? parts.join(' · ') : 'ok');
-          if (typeof gh.cardErrors === 'number') {
-            const prevErrs = lastCardErrors.get(gName) ?? 0;
-            if (gh.cardErrors > prevErrs) {
-              noticeCounterRise(lastCardErrors, gName, gh.cardErrors,
-                healthNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prevErrs} -> ${gh.cardErrors})`, g.channelId));
-            } else {
-              lastCardErrors.set(gName, gh.cardErrors);
-            }
-          }
-          if (typeof gh.proxyAuthFailures === 'number' && Number.isFinite(gh.proxyAuthFailures)) {
-            const prevProxyAuth = lastProxyAuthFailures.get(gName) ?? 0;
-            if (gh.proxyAuthFailures > prevProxyAuth) {
-              noticeCounterRise(lastProxyAuthFailures, gName, gh.proxyAuthFailures,
-                healthNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prevProxyAuth} -> ${gh.proxyAuthFailures})`, g.channelId));
-            } else {
-              lastProxyAuthFailures.set(gName, gh.proxyAuthFailures);
-            }
-          }
-          const prevSlotEvents = lastProxySlotEvents.get(gName) ?? 0;
-          if (slotEvents > prevSlotEvents) {
-            noticeCounterRise(lastProxySlotEvents, gName, slotEvents,
-              healthNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prevSlotEvents} -> ${slotEvents}: ${slotText})`, g.channelId));
-          } else {
-            lastProxySlotEvents.set(gName, slotEvents);
-          }
+          counter(`cardErr:${gName}`, gName, gh.cardErrors, prev =>
+            healthNotice(`cardErr:${gName}`, `[${gName}] Card rendering errors increased (${prev} -> ${gh.cardErrors})`, g.channelId));
+          counter(`proxyAuthFail:${gName}`, gName, gh.proxyAuthFailures, prev =>
+            healthNotice(`proxyAuthFail:${gName}`, `[${gName}] Proxy auth failures increased (${prev} -> ${gh.proxyAuthFailures})`, g.channelId));
+          counter(`proxySlots:${gName}`, gName, slotEvents, prev =>
+            healthNotice(`proxySlots:${gName}`, `[${gName}] Proxy slot counters increased (${prev} -> ${slotEvents}: ${slotText})`, g.channelId));
         }
       }
     } catch (err) {

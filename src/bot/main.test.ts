@@ -184,7 +184,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
   };
 
   return {
-    deps, logs, exits, notifications, clients,
+    deps, logs, exits, notifications, clients, link,
     isAttached: () => attached,
     isStopped: () => stopped,
     isWatchdogStopped: () => watchdogStopped,
@@ -193,6 +193,50 @@ function makeDeps(over: Partial<BotMainDeps> & {
 }
 
 describe('runBot lifecycle, routing, and resilience', () => {
+  test('a bot restart remembers delivered alerts only for the same gamelink lifetime', async () => {
+    let now = 10_000_000;
+    let started = now - 60_000;
+    let failures = 1;
+    let rejectCard = true;
+    const ctx = makeDeps({
+      now: () => now,
+      readTokenFile: () => 'x'.repeat(32),
+      loginFn: async client => {
+        const send = async () => { if (rejectCard) throw new Error('temporary send failure'); };
+        Object.assign(client, { channels: { cache: new Map([['123456789012345678', { send }]]) } });
+        client.emit(Events.ClientReady, client);
+      },
+    });
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (env, root) => ({
+      ...config(env, root),
+      gamelink: { socketPath: '/run/rs-gamelink/gamelink.sock', tokenFile: '/etc/gl/token' },
+    });
+    ctx.deps.connectGameLink = async () => ({
+      ...ctx.link,
+      health: async () => ({ uptimeMs: now - started, authFailures: failures, guilds: { main: { cardErrors: 2 } } }),
+    });
+    const boot = async () => {
+      ctx.logs.length = 0;
+      const h = await runBot(ctx.deps);
+      h.tick();
+      await Bun.sleep(20);
+      await h.shutdown(0);
+      now += 30_000;
+      return ctx.logs.filter(line => line.includes('Gamelink auth failures increased'));
+    };
+    expect(await boot()).toHaveLength(1);
+    expect(ctx.logs.some(l => l.includes('temporary send failure'))).toBe(true);
+    rejectCard = false;
+    expect(await boot()).toHaveLength(0);
+    expect(ctx.logs.some(l => l.includes('Card rendering errors increased'))).toBe(true);
+    failures = 2;
+    expect((await boot())[0]).toContain('(1 -> 2)');
+    expect(ctx.logs.some(l => l.includes('Card rendering errors increased'))).toBe(false);
+    started = now - 1000;
+    expect((await boot())[0]).toContain('(0 -> 2)');
+  });
+
   test('E6 + C11 + I11: emits READY=1, logs recoverable shard closes and shard errors without stopping, and logs sanitized stack on uncaughtException', async () => {
     const ctx = makeDeps();
     const handle = await runBot(ctx.deps);

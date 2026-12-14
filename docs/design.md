@@ -280,6 +280,8 @@ Events come from a comparison of state snapshots in the orchestrator, not from t
 
 Rule for all pictures: this repository holds no game art. The bot gets item icons from the game host at run time. The skill icons are the client sprite sheets `staticons` and `staticons2` of the rs-sdk submodule, read from `vendor/` at run time. A font must have an open licence. The cards look like the game interface of 2004: brown stone panels, square corners, orange titles and yellow numbers. The card page uses the system font Arial, else Liberation Sans, and loads no font file.
 
+The bot saves acknowledged health counters in `seen`. A restart restores them only if gamelink was already running when the bot observed them. Socket counters use the first configured guild on that socket. A failed Discord post leaves the counter available for retry.
+
 ## 9. Operations
 
 **Built.** `scripts/server-bootstrap.sh` prepares a server ([deploy-server.md](deploy-server.md)), which also documents the systemd units, split mode, firewalls, and root deploy scripts. [running-the-bot.md](running-the-bot.md) covers Discord setup, local runs, channel usage, and bot settings. The units are in `deploy/systemd/`. [roadmap.md](roadmap.md) records which parts have run live. These units run live on the server:
