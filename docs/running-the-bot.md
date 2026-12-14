@@ -55,6 +55,12 @@ The [server avatar](https://docs.discord.com/developers/resources/guild#modify-c
 
 While the player is online, the bot checks the appearance every 15 seconds. It waits for two matching checks and at least 90 seconds between uploads. Discord can limit updates or show only the first frame. The bot keeps its last portrait during logout and temporary transformations.
 
+The banner on the bot's server profile shows a north-up map. The red pin marks the player. A gold line connects positions from the current request. A new request, a large jump, a floor change or a gap in observations starts a new trail. The map follows the player, so older sections can move out of view. The last route stays visible while the player stays put.
+
+The same channel controls the portrait and the banner. The bot can replace an existing server profile banner. It leaves the global banner unchanged. Anyone who can see the server profile can see the map. Set `DISCORD_GAME_BANNER=0` before startup to keep the current banner.
+
+The bot collects up to 15 seconds of movement at the start of a request. It waits at least six minutes between successful banner uploads. Discord can delay updates further. If the player logs out or the map is missing, the last banner stays in place.
+
 The bot needs the [game files](development.md#game-files) for the models and sprites. The application owns the emojis. They do not use server emoji slots. If a sprite is missing, the text labels still work.
 
 ## Run locally
@@ -235,6 +241,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `DISCORD_SILENT` | | unset | By default the log and gallery are silent. Main event posts can notify. Use `1` to silence all three or `0` to allow notifications for all three. |
 | `DISCORD_CARDS` | | `1` | `0` disables drawn cards. |
 | `DISCORD_GAME_AVATAR` | | `1` | `0` stops server avatar updates. The current picture stays in Discord. |
+| `DISCORD_GAME_BANNER` | | `1` | `0` stops map updates on the bot's server profile. The current banner stays in Discord. |
 | `DISCORD_GAME_EMOJIS` | | `1` | `0` stops emoji creation and use. Existing application emojis stay in Discord. |
 
 ### Proxy and split mode

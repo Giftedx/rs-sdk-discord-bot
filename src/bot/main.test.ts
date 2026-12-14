@@ -91,6 +91,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
     name: 'main',
     channelId: '123456789012345678',
     account: 'hero1',
+    currentInstruction: () => null,
     tabStatus: () => 'in_game',
     tabReason: () => null,
     proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
@@ -512,6 +513,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       readTokenFile: () => 'x'.repeat(32),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => tabStatusVal,
         tabReason: () => 'bad pass',
         proxyStatus: () => ({ connected: proxyConn, gateway: 'direct', lastError: 'dropped', reconnects: 0 }),
@@ -659,6 +661,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const ctxFail = makeDeps({
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => { throw new Error('boom attach'); },
@@ -702,6 +705,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         }),
         startGuild: async (_sh, g) => ({
           name: g.name, channelId: g.channelId, account: g.game.account.name,
+          currentInstruction: () => null,
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           attach: async (_c, onFatal) => attachFor(g.name, onFatal),
@@ -961,6 +965,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const ctx = makeDeps({
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async (_c, onFatal) => { onFatal('channel is not a text channel'); },
@@ -1018,6 +1023,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const ctx = makeDeps({
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1166,6 +1172,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       openDb: () => openDb(':memory:'),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1235,6 +1242,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         getHealth = sh.getHealthSummary;
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
+          currentInstruction: () => null,
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1518,6 +1526,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       },
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1573,6 +1582,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       loadConfig: (e, r) => ({ ...makeDeps().deps.loadConfig!(e, r), alertChannelId: '999999999999999999' }),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => tab, tabReason: () => 'bad pass',
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1654,6 +1664,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         getHealth = sh.getHealthSummary;
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
+          currentInstruction: () => null,
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -1782,6 +1793,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       }),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'login_refused',
         tabReason: () => 'x'.repeat(2_500),
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
@@ -2132,6 +2144,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       }),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -2184,6 +2197,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
       openLocalGameLink: async () => ({ guilds: new Map([['g1', mkGuildLink('g1')]]), close: async () => {} }),
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
@@ -2288,6 +2302,7 @@ describe('the gateway alert during an idle logout', () => {
       now: () => nowMs,
       startGuild: async (_sh, g) => ({
         name: g.name, channelId: g.channelId, account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => tab,
         tabReason: () => reason,
         proxyStatus: () => ({ connected: false, gateway: 'direct', lastError: 'dropped', reconnects: 0 }),

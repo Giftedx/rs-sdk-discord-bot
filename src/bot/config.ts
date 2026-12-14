@@ -69,6 +69,7 @@ export interface BotConfig {
   showSpend: boolean;
   gameEmojis?: boolean;
   gameAvatar?: boolean;
+  gameBanner?: boolean;
   /** DISCORD_WELCOME: greet each member once, on their first message in the channel. */
   welcome: boolean;
   logThreadName: string;
@@ -225,6 +226,7 @@ export function loadBotConfig(
     showSpend,
     gameEmojis: parseBoolFlag(env, 'DISCORD_GAME_EMOJIS', true),
     gameAvatar: parseBoolFlag(env, 'DISCORD_GAME_AVATAR', true),
+    gameBanner: parseBoolFlag(env, 'DISCORD_GAME_BANNER', true),
     welcome,
     logThreadName,
     galleryThreadName,

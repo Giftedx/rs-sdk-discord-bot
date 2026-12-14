@@ -513,6 +513,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     name: g.name,
     channelId: g.channelId,
     account: g.game.account.name,
+    currentInstruction: () => ctx.current?.row.id ?? null,
     tabStatus: () => link.tabStatus(),
     tabReason: () => link.tabReason(),
     proxyStatus: () => link.proxyStatus(),

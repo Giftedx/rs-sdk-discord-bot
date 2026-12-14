@@ -666,6 +666,7 @@ describe('E5 local-stack multi-feature canary', () => {
         name: g.name,
         channelId: g.channelId,
         account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => tabStatusVal,
         tabReason: () => (tabStatusVal === 'login_refused' ? 'Invalid username or password' : null),
         proxyStatus: () => ({ connected: proxyConn, lastError: proxyConn ? null : 'socket closed', reconnects: 0, gateway: 'direct' }),
