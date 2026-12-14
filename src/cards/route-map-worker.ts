@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import type { MapPoint } from './route-map';
+import { bannerView, type MapPoint } from './route-map';
 
 const content = join(import.meta.dir, '../../vendor/rs-sdk/server/content');
 const width = 960,
@@ -58,16 +58,19 @@ function colour(id: number) {
   }
 }
 
-function draw(points: MapPoint[]) {
+function nearbyView(points: MapPoint[]) {
   const end = points.at(-1)!;
-  const plane = end.level;
-  // Fit nearby travel. Keep the pin away from the avatar in the bottom left.
   const span = Math.max(...points.map((p) => Math.max(Math.abs(p.x - end.x) / 340, Math.abs(p.z - end.z) / 126)));
   const scale = Math.max(3, Math.min(9, Math.floor(1 / span)));
-  const cx = 520,
-    cy = 180;
-  const px = (x: number) => cx + (x - end.x) * scale;
-  const py = (z: number) => cy - (z - end.z) * scale;
+  return { scale, cx: 520, cy: 180 };
+}
+
+function draw(points: MapPoint[], view: 'banner' | 'nearby') {
+  const end = points.at(-1)!;
+  const plane = end.level;
+  const { scale, cx, cy } = view === 'nearby' ? nearbyView(points) : bannerView(points);
+  const px = (x: number) => Math.round(cx + (x - end.x) * scale);
+  const py = (z: number) => Math.round(cy - (z - end.z) * scale);
   const png = new PNG({ width, height });
   const rect = (x: number, y: number, w: number, h: number, c: number) => {
     for (let j = Math.max(y, 0); j < Math.min(height, y + h); j++)
@@ -120,7 +123,8 @@ function draw(points: MapPoint[]) {
     mx <= Math.floor((end.x + (width - cx) / scale + 1) / 64);
     mx++
   ) {
-    for (let mz = Math.floor((end.z - cy / scale - 1) / 64); mz <= Math.floor((end.z + cy / scale + 1) / 64); mz++) {
+    const south = end.z - (height - cy) / scale;
+    for (let mz = Math.floor((south - 1) / 64); mz <= Math.floor((end.z + cy / scale + 1) / 64); mz++) {
       const file = join(content, 'maps', 'm' + mx + '_' + mz + '.jm2');
       if (!existsSync(file)) continue;
       const [, floors, locs] = readFileSync(file, 'utf8').split(/==== \w+ ====/);
@@ -130,9 +134,10 @@ function draw(points: MapPoint[]) {
         if (!tile || (+tile[1] !== plane && +tile[1] !== 0)) continue;
         const x = 64 * mx + Number(tile[2]),
           z = 64 * mz + Number(tile[3]);
-        const i = px(x) - half,
-          j = py(z) - half;
-        if (i >= width || j >= height || i + scale <= 0 || j + scale <= 0) continue;
+        // Adjacent tiles share rounded edges even at fractional zoom.
+        const i = px(x - 0.5), j = py(z + 0.5);
+        const w = px(x + 0.5) - i, h = py(z - 0.5) - j;
+        if (i >= width || j >= height || i + w <= 0 || j + h <= 0) continue;
         const top = Number(/o(\d+)/.exec(tile[4])?.[1]);
         const base = Number(/u(\d+)/.exec(tile[4])?.[1]);
         const id = top && top !== 42 && top !== 43 ? top : base;
@@ -140,26 +145,29 @@ function draw(points: MapPoint[]) {
         if (end.x === x && end.z === z) mapped = true;
         const shade = (Math.imul(x, 73856093) ^ Math.imul(z, 19349663)) >>> 0;
         const c = colour(id) + ((shade % 9) - 4) * 0x010101;
-        rect(i, j, scale, scale, c);
-        if (id === 6 && shade % 17 === 0) rect(i, j + half, scale, 1, 0x5499a7);
-        if (+tile[1] !== plane) rect(i, j, scale, scale, Math.floor((c & 0xfefefe) / 2));
+        rect(i, j, w, h, c);
+        if (id === 6 && shade % 17 === 0 && h) rect(i, j + half, w, 1, 0x5499a7);
+        if (+tile[1] !== plane) rect(i, j, w, h, Math.floor((c & 0xfefefe) / 2));
       }
+      if (scale < 1.5) continue;
       for (const line of (locs ?? '').split('\n')) {
         const loc = /^(\d) (\d+) (\d+): (\d+) (\d+)(?: (\d))?/.exec(line);
         if (!loc || +loc[1] !== plane) continue;
-        const x = px(64 * mx + Number(loc[2])),
-          y = py(64 * mz + Number(loc[3]));
+        const tx = 64 * mx + Number(loc[2]), tz = 64 * mz + Number(loc[3]);
+        const x = px(tx), y = py(tz);
         if (x < -16 || x > width + 16 || y < -16 || y > height + 16) continue;
         const shape = Number(loc[5]),
           rotation = Number(loc[6] ?? 0);
         if (shape === 0 || shape === 2) {
           const wall = (side: number) => {
             const w = Math.ceil(scale / 4);
+            const left = px(tx - 0.5), right = px(tx + 0.5);
+            const top = py(tz + 0.5), bottom = py(tz - 0.5);
             rect(
-              x - half + (side === 2 ? scale - w : 0),
-              y - half + (side === 3 ? scale - w : 0),
-              side % 2 ? scale : w,
-              side % 2 ? w : scale,
+              side === 2 ? right - w : left,
+              side === 3 ? bottom - w : top,
+              side % 2 ? right - left : w,
+              side % 2 ? w : bottom - top,
               0x362e28,
             );
           };
@@ -222,9 +230,9 @@ function draw(points: MapPoint[]) {
   return PNG.sync.write(png);
 }
 
-self.onmessage = (e: MessageEvent<MapPoint[]>) => {
+self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby' }>) => {
   try {
-    postMessage(draw(e.data));
+    postMessage(draw(e.data.points, e.data.view));
   } catch {
     postMessage(null);
   }

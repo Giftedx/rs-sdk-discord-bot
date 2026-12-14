@@ -52,7 +52,7 @@ export function inspectionArt(ctx: GuildContext) {
       )
         return;
       const points = nearbyPoints(point, ctx.current?.row.id ?? null, ctx.art?.routes.get(ctx.guildCfg.name));
-      return () => map(JSON.stringify(points), () => renderRouteMap(points));
+      return () => map(JSON.stringify(points), () => renderRouteMap(points, 'nearby'));
     },
   };
 }
