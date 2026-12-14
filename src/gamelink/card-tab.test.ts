@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
+import { renderOutfit, isOutfitGif } from '../cards/outfit';
 import { SAMPLE_CARDS } from '../cards/samples';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
@@ -181,6 +182,35 @@ describe('card tab', () => {
     expect(check.goal).toContain('83 XP left');
     expect(check.bars).toBe(23);
     expect(check.hidden).toBeTrue();
+  }, T);
+
+  browserTest('a full equipment turn keeps the card dimensions and loops in Discord', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const bg = await tab!.draw('equipment', { worn: [] }, ONE_PIXEL_PNG);
+    const gif = Buffer.from(await renderOutfit({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [54193,38430,12,4626,8076,38802], ready: 808 }, bg));
+    expect(isOutfitGif(gif)).toBeTrue();
+    expect(isOutfitGif(bg)).toBeFalse();
+    expect(gif.includes('NETSCAPE2.0')).toBeTrue();
+    expect({ width: gif.readUInt16LE(6), height: gif.readUInt16LE(8) }).toEqual(pngSize(bg));
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    expect(await page.evaluate(async src => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      return img.naturalWidth;
+    }, 'data:image/gif;base64,' + gif.toString('base64'))).toBe(pngSize(bg).width);
+  }, T);
+
+  browserTest('dialogue renders the speaker and adventurer portraits with literal game text', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const data = { lines: [{ player: false, speaker: 'Customs officer', npcId: 380, text: 'Can I help you?' },
+      { player: true, speaker: 'Adventurer', text: '<b>Thank you</b>' }] };
+    const withArt = await tab!.draw('dialogue', { ...data,
+      chathead: { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 } });
+    const plain = await tab!.draw('dialogue', { lines: data.lines.map(({ player, speaker, text }) => ({ player, speaker, text })) });
+    expect(withArt.length).toBeGreaterThan(plain.length);
+    expect(pngSize(withArt).height).toBeGreaterThan(pngSize(plain).height);
   }, T);
 
   browserTest('the player model leaves room for all eleven slots, names and stack counts', async () => {

@@ -257,6 +257,32 @@ describe('createGuildExecutor', () => {
     }
   });
 
+  test('the existing completion post gets a dialogue card only for new spoken pages', async () => {
+    const state = { tick: 3, revision: 3, inGame: true, player: null, inventory: [], skills: [], equipment: [],
+      recentDialogs: [{ tick: 1, observationId: 1, interfaceId: 4882, text: ['Guide', 'Old'] }],
+    } as unknown as BotWorldState;
+    const { ctx, db } = makeContext(async () => {
+      state.revision = 4;
+      state.recentDialogs.unshift({ tick: 4, observationId: 4, interfaceId: 4882, text: ['Guide', 'New'] });
+      return { content: [{ type: 'text', text: 'I spoke to the guide.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    const cards: unknown[] = [], names: string[] = [];
+    ctx.freshState = () => state;
+    ctx.cfg.cards = true;
+    ctx.link.drawCard = async (kind, data) => { if (kind === 'dialogue') cards.push(data); return new Uint8Array([1]); };
+    const record = async (p: { files?: { name: string }[] }) => { names.push(...(p.files ?? []).map(f => f.name)); };
+    ctx.channel = { send: async (p: Parameters<typeof record>[0]) => { await record(p); return { edit: record }; } } as unknown as TextChannel;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Talk to the guide');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3000);
+      expect(cards).toEqual([{ lines: [{ player: false, speaker: 'Guide', text: 'New' }] }]);
+      expect(names).toContain('dialogue.png');
+    } finally { await executor.stopRunning(); db.close(); }
+  });
+
   test('the completed request uses the equipped portrait and only measured, available game emojis', async () => {
     const art = new GameArt();
     await art.sync({

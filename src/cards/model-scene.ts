@@ -74,8 +74,8 @@ export function definitions(kind: 'npc' | 'seq' | 'idk' | 'obj', names: Set<stri
 }
 
 // The client assigns frame numbers independently of the files that contain them.
-// Only load animations when a creature needs a standing pose.
-export function idleFrames(scene: Scene, defs: Map<string, Definition>) {
+// Load the standing poses and optional player sequence in one pass.
+export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence?: number[]) {
   const ready = new Set([...defs.values()].filter(d => !d.head1 && d.readyanim).map(d => d.readyanim));
   const frames = new Map<string, number>();
   const byName = new Map([...pack('anim')].map(([id, name]) => [name, id]));
@@ -87,8 +87,14 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>) {
   for (const [name, seq] of definitions('seq', ready)) {
     const frame = byName.get(seq.frame1);
     if (frame !== undefined) frames.set(name, frame);
+    if (sequence) {
+      for (let i = 1; i <= 48 && seq['frame' + i]; i++) {
+        const id = byName.get(seq['frame' + i]);
+        if (id !== undefined) sequence.push(id);
+      }
+    }
   }
-  const wanted = [...frames.values()];
+  const wanted = [...frames.values(), ...(sequence ?? [])];
   for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) {
     if (wanted.every(id => scene.Frames.list[id])) break;
     scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
@@ -96,7 +102,7 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>) {
   return frames;
 }
 
-export function project(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number, size: number | null = 96) {
+export function raster(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number) {
   // Fit the model before projecting it, then crop only the visible pixels.
   let radius = 0, top = Infinity, bottom = -Infinity;
   for (let i = 0; i < m.numPoints; i++) {
@@ -117,6 +123,11 @@ export function project(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: n
     y0 = Math.min(y0, y); y1 = Math.max(y1, y);
   }
   if (x1 < x0 || x0 === 0 || y0 === 0 || x1 === w - 1 || y1 === w - 1) throw new Error('Missing or clipped model');
+  return { pixels, w, x0, x1, y0, y1 };
+}
+
+export function project(scene: Scene, m: ReturnType<Scene['assemble']>, pitch: number, yaw: number, size: number | null = 96) {
+  const { pixels, w, x0, x1, y0, y1 } = raster(scene, m, pitch, yaw);
   const step = size === null ? 1 : Math.max(x1 - x0 + 1, y1 - y0 + 1) / (size - 2);
   const width = size ?? (x1 - x0 + 1), height = size ?? (y1 - y0 + 1);
   const png = new PNG({ width, height, fill: true });

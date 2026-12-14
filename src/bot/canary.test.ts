@@ -272,7 +272,7 @@ function makeCanaryHarness(opts: {
 }
 
 describe('E5 local-stack multi-feature canary', () => {
-  test('queue votes, 2-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
+  test('queue votes, 3-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
     const root = makeTmpDir();
     const roleAllowed = '223456789012345678';
     const roleOp = '323456789012345678';
@@ -316,7 +316,7 @@ describe('E5 local-stack multi-feature canary', () => {
     expect(rows).toHaveLength(3);
     expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Skills', 'Inventory', 'Equipment', 'Bank']);
     expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Quests', 'Market (GE)', 'Nearby', 'Adventure Log ↗', 'Gallery ↗']);
-    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Prayer', 'How to Play']);
+    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Prayer', 'Dialogue', 'How to Play']);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
     expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);

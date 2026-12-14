@@ -2,9 +2,9 @@
 import { readChathead, type Chathead } from '../shared/chathead';
 import { xpForLevel } from '../shared/goal';
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -243,7 +243,13 @@ export interface XpChartCard {
   series: { name: string; values: number[] }[];
 }
 
+export interface DialogueCard {
+  lines: { player: boolean; speaker: string; text: string; npcId?: number }[];
+  chathead?: Chathead;
+}
+
 export interface CardDataMap {
+  dialogue: DialogueCard;
   level_up: LevelUpCard;
   death: DeathCard;
   instruction_receipt: InstructionReceiptCard;
@@ -265,6 +271,7 @@ export interface CardDataMap {
 
 /** The width of each card and its largest height. The picture is as high as its content. */
 export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
+  dialogue: { width: 560, height: 1100 },
   level_up: { width: 560, height: 280 },
   death: { width: 560, height: 400 },
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
@@ -425,6 +432,18 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
   const o = obj(data, w);
   let out: CardDataMap[CardKind];
   switch (kind) {
+    case 'dialogue': {
+      const lines = rows(o, 'lines', 6, w, (r, rw) => {
+        if (typeof r.player !== 'boolean') throw new CardDataError(`${rw}.player: not a boolean`);
+        const npcId = r.player ? undefined : optNum(r, 'npcId', rw, 0, 65535);
+        return { player: r.player, speaker: r.player ? 'Adventurer' : str(r, 'speaker', 40, rw).replace(/\n/g, ' '),
+          text: str(r, 'text', 260, rw).replace(/\n/g, ' '), ...(npcId === undefined ? {} : { npcId }) };
+      });
+      if (!lines?.length) throw new CardDataError('Missing dialogue');
+      const chathead = readChathead(o.chathead);
+      out = { lines, ...(chathead ? { chathead } : {}) };
+      break;
+    }
     case 'level_up': {
       const l: LevelUpCard = { skill: str(o, 'skill', LIMITS.name, w), level: num(o, 'level', w, 1, 126), xp: num(o, 'xp', w, 0, 200_000_000) };
       const from = optNum(o, 'from', w, 1, 126);

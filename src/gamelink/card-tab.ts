@@ -204,9 +204,10 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       try {
         // Fetch icons before entering the serialized Chromium draw chain so slow icon hosts
         // neither stall other queued draws nor eat into drawTimeoutMs.
-        const head = kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).chathead : undefined;
+        const dialogue = kind === 'dialogue' ? validData as CardDataMap['dialogue'] : undefined;
+        const head = kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).chathead : dialogue?.chathead;
         const opponent = kind === 'live_status' ? (validData as CardDataMap['live_status']).opponent : undefined;
-        const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : [];
+        const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : dialogue?.lines.filter(l => l.npcId !== undefined) ?? [];
         const [iconMap, face, npcIcons] = await Promise.all([
           icons.getMany(cardIconIds(kind, validData)),
           head && bounded(receiptPortrait(head), 2500),

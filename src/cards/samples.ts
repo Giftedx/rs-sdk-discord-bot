@@ -140,6 +140,10 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { name: 'Firemaking', values: Array.from({ length: 24 }, (_, i) => (i % 4 === 0 ? 300 : 0)) },
     ],
   },
+  dialogue: { lines: [
+    { player: false, speaker: 'Guide', text: 'Have you found the missing page?' },
+    { player: true, speaker: 'Adventurer', text: 'Yes. It was in the library.' },
+  ] },
   quests: {
     completed: [
       { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },

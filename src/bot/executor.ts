@@ -27,7 +27,8 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
 import { showCardKind } from './info-cards';
-import { drawInspection, equippedHead } from './inspection-art';
+import { dialogueData } from './dialogue';
+import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
@@ -837,7 +838,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
 
       const models = modelsFor(budget.status(), cfg);
-      const startState = !isReview ? (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })() : null;
+      const initial = !isReview ? ctx.freshState() : null;
+      const startState = initial ? eventState(initial) : null;
+      const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
       const startGoal = !isReview ? ctx.goalProgress() : null;
       const startGoalMet = startGoal?.progress?.met === true;
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
@@ -964,11 +967,20 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
         const infoPng = await drawInspection(ctx, shown);
-        if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: `${shown.req.kind}.png` }));
+        if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: inspectionFilename(shown.req.kind, infoPng) }));
       }
 
       if (ctx.stopping) return;
 
+      if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
+        const data = dialogueData(fresh, clean, dialogueStart);
+        if (data && !ctx.stopping) {
+          if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
+          const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
+          if (page) files.push(new AttachmentBuilder(asBuffer(page), { name: 'dialogue.png' }));
+        }
+      }
+      if (ctx.stopping) return;
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);

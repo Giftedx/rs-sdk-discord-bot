@@ -103,6 +103,10 @@ The proxy protects nothing on the local stack. The gateway of the local stack ac
 
 The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. The chathead request returns seven numbers for the head models and colours. The equipment card can request 12 visible parts, six colours, gender and a standing pose. The bot validates these numbers and renders the models from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
 
+The dialogue card accepts only the eight game interfaces for NPC and player speech. It excludes private messages, public chat and menus.
+The bot redacts the text and labels the player as Adventurer. A completion message can include up to six new pages.
+
+
 The bot shows the player's location in the **Working on** message and on its server profile by default. Members outside the play channel can see the banner. The map contains no request text or user names. The bot reads map files locally.
 
 In `seen` the bot keeps the current request's route and the travel since the last banner update. Each trail holds up to 512 positions per guild. The bot also stores the instruction ID, banner and image hashes, upload time and retry times. Set `DISCORD_GAME_BANNER=0` to stop collection and uploads. This leaves the last banner on Discord.

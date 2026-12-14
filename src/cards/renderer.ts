@@ -26,6 +26,14 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .clamp2{-webkit-line-clamp:2}.clamp3{-webkit-line-clamp:3}.clamp11{-webkit-line-clamp:11}
 .view{line-height:0;border:2px solid #000;box-shadow:0 0 0 2px #6e6352,0 0 0 3px #14110d;margin:3px 3px 1px;align-self:center}
 .view img{width:512px;height:334px;object-fit:contain;image-rendering:pixelated;display:block}
+.dialogue{gap:5px}
+.dialogue .chat{flex-direction:row;align-items:center;gap:12px;min-height:88px;padding:6px 14px}
+.dialogue .chat.player{flex-direction:row-reverse}
+.dialogue .chat img{width:78px;height:78px;image-rendering:pixelated;object-fit:contain;flex:none}
+.dialogue .words{flex:1;min-width:0;text-align:center;overflow-wrap:anywhere;line-height:1.25}
+.dialogue .speaker{color:#850d08;font-size:16px;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dialogue .long{font-size:12px}
+.dialogue .player .speaker{color:#192f88}
 .chat{background:linear-gradient(#e2d5b3,#d3c39b);border:2px solid #000;box-shadow:inset 0 0 0 2px #a8946a;color:#000;text-shadow:none;padding:7px 11px 8px;font-size:14px;line-height:1.38;display:flex;flex-direction:column;gap:3px}
 .chat .said{color:#0000e0}.chat .who{color:#000}.chat .game{color:#000;font-weight:normal}
 .chat .big{color:#000080;font-size:16px;text-align:center}.chat .mid{text-align:center}
@@ -512,6 +520,20 @@ export const CARD_PAGE_SCRIPT = `
     face.className = 'portrait';
     return face;
   }
+
+  R.dialogue = function(c, d, icons){
+    head(c, 'Recent dialogue', d.lines.length + (d.lines.length === 1 ? ' page' : ' pages'));
+    d.lines.forEach(function(line){
+      var row = el('div', line.player ? 'chat player' : 'chat');
+      var src = line.player ? icons.portrait : icons['npc:' + line.npcId];
+      if (src) row.appendChild(img(src,line.speaker));
+      var words = el('div','words');
+      words.appendChild(el('div','speaker',line.speaker));
+      words.appendChild(el('div',line.text.length > 200 ? 'speech long' : 'speech',line.text));
+      row.appendChild(words);
+      c.appendChild(row);
+    });
+  };
 
   R.inventory = function(c, d, icons){
     head(c, 'Inventory', d.items.length + ' / 28');
