@@ -40,6 +40,41 @@ function deps(replies: unknown[], over: Partial<AgentDeps> = {}) {
 }
 
 describe('runInstruction', () => {
+  test('walk-only jobs visit the via tile first and report each verified leg', async () => {
+    const progress: string[] = [];
+    const visits: unknown[] = [];
+    const { d, calls } = deps([reply([{ type: 'tool_use', id: 't', name: 'walk_route', input: {} }])], {
+      onProgress: line => progress.push(line),
+      playerPos: () => visits.at(-1) as { x: number; z: number },
+      runJob: async (code, _, __, opts) => {
+        expect(code).toContain('helpers.walkExact');
+        visits.push(opts?.args);
+        return { exitCode: 0, output: 'Reached exact tile', timedOut: false, aborted: false, durationMs: 1000 };
+      },
+    });
+    const r = await runInstruction(d, 'Walk to docks (2775, 3234) via cart (2779, 3211). Walk only.', 'alice', new AbortController().signal);
+    const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+    expect(tools).toContain('walk_route');
+    expect(tools).not.toContain('run_code');
+    expect(tools).not.toContain('run_script');
+    expect(visits).toEqual([{ x: 2779, z: 3211 }, { x: 2775, z: 3234 }]);
+    expect(progress).toEqual(['🚶 Walking to (2779, 3211) · 1/2', '📍 Reached (2779, 3211) · 1/2',
+      '🚶 Walking to (2775, 3234) · 2/2', '📍 Reached (2775, 3234) · 2/2']);
+    expect(r.summary).toContain('Reached (2775, 3234)');
+  });
+
+  test('a nearby tile stops the route and a model claim cannot complete a walk-only request', async () => {
+    for (const name of ['walk_route', 'finish']) {
+      const { d, jobs } = deps([reply([{ type: 'tool_use', id: 't', name, input: { summary: 'Arrived.' } }])], {
+        playerPos: () => ({ x: 2772, z: 3230 }),
+      });
+      const r = await runInstruction(d, 'Walk to (2775, 3234) then (2779, 3211). No running.', 'alice', new AbortController().signal);
+      expect(r.stopReason).toBe('error');
+      expect(jobs.length).toBe(name === 'walk_route' ? 1 : 0);
+      if (name === 'walk_route') expect(r.summary).toContain('(2772, 3230)');
+    }
+  });
+
   test('runs code, then finishes with a summary', async () => {
     const { d, calls, jobs } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'run_code', input: { code: 'await bot.chopTree();' } }]),

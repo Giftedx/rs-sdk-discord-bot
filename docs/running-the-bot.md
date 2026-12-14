@@ -59,7 +59,7 @@ The banner on the bot's server profile shows a north-up map. The red pin marks t
 
 The same channel controls the portrait and the banner. The bot can replace an existing server profile banner. It leaves the global banner unchanged. Anyone who can see the server profile can see the map. Set `DISCORD_GAME_BANNER=0` before startup to keep the current banner.
 
-The bot collects up to 15 seconds of movement at the start of a request. It waits at least six minutes between successful banner uploads. Discord can delay updates further. If the player logs out or the map is missing, the last banner stays in place.
+The bot collects 15 seconds of movement before posting a route in progress. It can post the finished trail as soon as eight seconds after the previous upload. The bot allows two uploads per six minutes and saves the second for a finished trail. Discord can delay updates further. If the player logs out or the map is missing, the last banner stays in place.
 
 **Nearby** draws its map from the current game state. **Equipment** checks the helmet before it adds a portrait. Both cards can update before the server profile does. The banner and avatar settings also control the map and portrait on these cards. If the art is unavailable, the bot still shows the lists.
 

@@ -1618,6 +1618,52 @@ async function raceWalkWithSignal(
   }
 }
 
+/** One exact local leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
+export async function walkExact(
+  sdk: Pick<HelperSdk, 'getState'> & {
+    sendClickComponent(id: number): Promise<ActionResult>;
+    sendWalk(x: number, z: number, running: boolean): Promise<ActionResult>;
+    waitForTicks(n: number): Promise<unknown>;
+  },
+  target: HelperPoint,
+  protections?: WalkOptions['protections'],
+) {
+  const { x, z } = target;
+  const start = sdk.getState()?.player;
+  if (!start || !isAlive(sdk) || start.combat?.inCombat || isFleeing(protections)) return fail('Unsafe to walk');
+  if (![x, z].every(Number.isInteger) || Math.max(Math.abs(x - start.worldX), Math.abs(z - start.worldZ)) > 48 ||
+    wildernessLevel(x, z) > 0) return fail('Invalid or distant waypoint');
+  if (start.worldX === x && start.worldZ === z) return 'Already there';
+
+  // controls:com_4 turns off persistent run. The false flag also disables
+  // running for this click. Either setting alone can still make the player run.
+  if (!(await sdk.sendClickComponent(152)).success) return fail('Cannot select walk mode');
+  await sdk.waitForTicks(2);
+  const ready = sdk.getState();
+  const safe = (p: PlayerState | null | undefined) => p && !p.isDead && p.lifeId === start.lifeId &&
+    p.level === start.level && !p.combat?.inCombat && !isFleeing(protections);
+  if (!ready?.player || !safe(ready.player) || ready.tick === undefined) return fail('Cannot verify walk mode');
+  if (!(await sdk.sendWalk(x, z, false)).success) return fail('Walk rejected');
+
+  let prev = ready.player;
+  let travel = 0, still = 0;
+  for (let i = 0; i < 180; i++) {
+    await sdk.waitForTicks(1);
+    const state = sdk.getState();
+    const p = state?.player;
+    if (!p || !safe(p) || state?.tick === undefined) return fail('Walk interrupted');
+    const step = Math.max(Math.abs(p.worldX - prev.worldX), Math.abs(p.worldZ - prev.worldZ));
+    travel += step;
+    // Client interpolation can shift a step across the observation boundary.
+    if (travel > state.tick - ready.tick + 1) return fail('Movement exceeded walking pace');
+    still = step ? 0 : still + 1;
+    if (p.worldX === x && p.worldZ === z && still >= 2) return 'Reached exact tile';
+    if (still >= 8) break;
+    prev = p;
+  }
+  return fail('Did not reach exact tile');
+}
+
 /**
  * Walks a sequence of waypoints, checking deadline, death, Wilderness guard (`allowWilderness` default false),
  * protections fleeing signal, and optional combat interruption.
