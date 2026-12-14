@@ -60,8 +60,15 @@ describe('lookupWorldFacts', () => {
     const house = lookupWorldFacts('quest', "Witch's House");
     expect(house).toMatch(/Ball 2407[\s\S]*boy at \(2928,3456\)[\s\S]*Quest complete!/);
     const death = lookupWorldFacts('quest', 'Death Plateau');
-    expect(death).toMatch(/Saba[\s\S]*No milk today[\s\S]*I'm not the milkman[\s\S]*10 bread[\s\S]*2864,3609/);
+    expect(death).toMatch(/3110 \(2894,3562\)[\s\S]*Saba[\s\S]*No milk today[\s\S]*automatic "I'm not the milkman[\s\S]*10 bread[\s\S]*2864,3609/);
     expect(death).not.toContain('(more; narrow the query)');
+  });
+
+  test('Sea Slug and Tribal Totem cover the return trips and quest interfaces', () => {
+    const slug = lookupWorldFacts('quest', 'Sea Slug');
+    expect(slug).toMatch(/swamp paste[\s\S]*Kent[\s\S]*Bailey[\s\S]*rub the dry sticks[\s\S]*crane 2520[\s\S]*Caroline for the reward/);
+    const totem = lookupWorldFacts('quest', 'Tribal Totem');
+    expect(totem).toMatch(/customs officer[\s\S]*K U R T[\s\S]*Submit with 774/);
   });
 
   test('skill: shark level and how burnt meat is made', () => {

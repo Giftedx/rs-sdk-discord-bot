@@ -342,7 +342,21 @@ function questHints(): Map<string, QuestHints> {
     // together and use the west entrance that worked on the live server.
     const steps: string[] = [];
     const isArena = f === 'quest-arena.ts';
-    if (isArena) {
+    const isSeaSlug = f === 'quest-seaslug.ts';
+    if (isSeaSlug) {
+      // Only two comments in this route have step numbers.
+      steps.push(
+        '1. Buy one swamp paste at the Port Khazard general store. Tell Caroline "I suppose so".',
+        '2. Talk to Holgart twice. Give him the paste and agree to sail to the platform.',
+        '3. Take damp sticks at (2784,3289). Open the door at (2765,3287). Take broken glass at (2765,3289). Use it on the sticks.',
+        '4. Climb the ladder at (2784,3286). From (2764,3286), shout across wall 2519 to Kennith. Go downstairs.',
+        '5. Sail with Holgart to the island. Talk to Kent at (2793,3321). Wait through the pause. Finish the dialogue and sail back.',
+        '6. Get an unlit torch from Bailey at (2763,3276). Only then rub the dry sticks until the torch lights (594).',
+        '7. Climb the ladder. Shout across the wall again. Kick loose panel 2518. Shout a third time.',
+        '8. From (2769,3289), rotate crane 2520. Check that the game reports lowering Kennith. Go downstairs.',
+        '9. Return to shore with Holgart. Talk to Caroline for the reward.'
+      );
+    } else if (isArena) {
       steps.push(
         '1. Ask Lady Servil "Can I help you?"',
         '2. Open the chest from the north. Search it. Wear the Khazard helmet and armour.',
@@ -362,7 +376,7 @@ function questHints(): Map<string, QuestHints> {
       );
     }
     // A step comment is "// 2. ..." plus the comment lines that continue it.
-    for (let i = 0; !isArena && i < lines.length; i++) {
+    for (let i = 0; !isArena && !isSeaSlug && i < lines.length; i++) {
       if (!/^\s*\/\/\s*\d+[a-z]?\.\s/.test(lines[i]!)) continue;
       let step = lines[i]!.trim().replace(/^\/\/\s*/, '');
       for (let j = i + 1; j < lines.length && /^\s*\/\/\s*(?!\d+[a-z]?\.\s)/.test(lines[j]!); j++) {
@@ -396,17 +410,35 @@ function questHints(): Map<string, QuestHints> {
           + 'Pick up Ball 2407. Run back via (2933,3460) to (2901,3460), using short direct runs between hedges. '
           + 'Avoid the witch. Check for the Ball after leaving through the house. Give it to the boy at (2928,3456) and wait for Quest complete!'
         );
+      } else if (f === 'quest-death.ts' && step.startsWith('4. ')) {
+        steps.push(
+          '4. Read the combination. Use each stone ball on its tile. Check IDs because all five names match. '
+          + 'Blue 3110 (2894,3562), yellow 3111 (2895,3562), red 3109 (2894,3563), purple 3112 (2895,3563), green 3113 (2895,3564). '
+          + 'Wait for the equipment room unlock message.'
+        );
       } else if (f === 'quest-death.ts' && step.startsWith('5. ')) {
         steps.push(
           '5. Ask Saba about another way up Death Plateau. Continue until you ask where the sherpa lives. '
-          + 'Stand at (2823,3555). Knock on door 3745 at (2822,3555). Continue past "No milk today" and choose '
-          + '"I\'m not the milkman". Wait until x <= 2822. Talk to Tenzing and agree to get the supplies.'
+          + 'Stand at (2823,3555). Knock on door 3745 at (2822,3555). Continue past "No milk today" through the automatic '
+          + '"I\'m not the milkman" reply. If the dialogue ends early, finish the conversation with Saba. Wait until x <= 2822.'
         );
       } else if (f === 'quest-death.ts' && step.startsWith('7. ')) {
         steps.push(
           '7. Bring 10 bread, 10 cooked trout and the spiked boots to Tenzing. Get his map. Cross the back door and stile. '
           + 'Scout via (2817,3586), (2830,3595), (2843,3606), (2864,3609) until the game reports no trolls on the secret path. '
           + 'Return over the stile through the hut.'
+        );
+      } else if (f === 'quest-totem.ts' && step.startsWith('1. ')) {
+        steps.push(step.replace('1. ', '1. Sail with Captain Barnaby (2679,3275) to Brimhaven. '));
+      } else if (f === 'quest-totem.ts' && step.startsWith('2. ')) {
+        steps.push(
+          '2. Return with the customs officer (2772,3231). '
+          + 'Search crate 2707 at (2650,3273). Use the label on crate 2708 at (2650,3271). Ask the RPDT employee when they will deliver it.'
+        );
+      } else if (f === 'quest-totem.ts' && step.startsWith('4. ')) {
+        steps.push(
+          '4. Open the crate room door at (2636,3323). Open the lock at (2634,3323). Set K U R T from A A A A. '
+          + 'Click component 765 ten times, 766 six times, 768 nine times and 770 seven times. Submit with 774.'
         );
       } else {
         steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
@@ -428,7 +460,9 @@ function questHints(): Map<string, QuestHints> {
     out.set(folder, {
       name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
       file: `scripts/generated/${f}`,
-      summary: isArena
+      summary: isSeaSlug
+        ? ['Requires Firemaking 30. Light the torch after the island trip. Sailing puts it out.']
+        : isArena
         ? ['Start beside Lady Servil. Wear both pieces of the Khazard disguise. Use Protect from Melee in the arena.']
         : summaryText.slice(0, 700).split(/(?<=\.)\s+(?=[A-Z])/),
       steps,
