@@ -1,0 +1,163 @@
+import { expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import { renderRouteMap, type MapPoint } from '../cards/route-map';
+import { bannerSync, type BannerRecord, type Route } from './banner';
+
+function fixture() {
+  const f = {
+    now: 1_000_000,
+    id: null as number | null,
+    age: 0,
+    online: true,
+    stopped: false,
+    player: { worldX: 2791, worldZ: 3182, level: 0 },
+    views: [] as MapPoint[][],
+    logs: [] as string[],
+    saves: [] as BannerRecord[],
+    route: undefined as Route | undefined,
+    fail: false,
+  };
+  const opts = {
+    now: () => f.now,
+    stopped: () => f.stopped,
+    instruction: () => f.id,
+    read: () => (f.online ? { state: { player: f.player }, at: f.now - f.age } : null),
+    render: async (points: MapPoint[]) => {
+      f.views.push(points);
+      return new TextEncoder().encode(JSON.stringify(points));
+    },
+    upload: async () => {
+      if (f.fail) throw { status: 429, message: 'private' };
+      return 'banner';
+    },
+    save: (r: BannerRecord) => f.saves.push(r),
+    checkpoint: (r: Route) => {
+      f.route = structuredClone(r);
+    },
+    log: (s: string) => f.logs.push(s),
+  };
+  return { f, opts, tick: bannerSync(opts) };
+}
+
+test('walks during cooldown, retains the finish, resets at the next instruction and skips duplicate uploads', async () => {
+  const { f, tick, opts } = fixture();
+  await tick();
+  f.id = 10;
+  await tick();
+  for (let i = 0; i < 5; i++) {
+    f.now += 1000;
+    f.player.worldX++;
+    await tick();
+  }
+  f.id = null;
+  await tick();
+  expect(f.route?.points.map((p) => p.x)).toEqual([2791, 2792, 2793, 2794, 2795, 2796]);
+  expect(f.views.length).toBe(1);
+  f.now += 360_000;
+  await tick();
+  expect(f.views[1]).toEqual(f.route!.points);
+  const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
+  f.now += 360_000;
+  await restart();
+  expect(f.saves).toHaveLength(2);
+  f.id = 11;
+  await restart();
+  expect(f.route?.points).toHaveLength(1);
+  f.now += 2000;
+  f.player.worldZ++;
+  await restart();
+  f.now += 15_000;
+  await restart();
+  expect(f.views.at(-1)?.map((p) => p.z)).toEqual([3182, 3183]);
+  expect(f.saves).toHaveLength(3);
+});
+
+test('no line across a jump, change of floor or missing state', async () => {
+  for (const change of ['jump', 'floor', 'delay']) {
+    const { f, tick } = fixture();
+    f.id = 1;
+    await tick();
+    f.now += change === 'delay' ? 12_000 : 1000;
+    f.player.worldX += change === 'jump' ? 14 : 2;
+    if (change === 'floor') f.player.level++;
+    await tick();
+    f.id = null;
+    await tick();
+    expect(f.route?.points).toHaveLength(1);
+    expect(f.views[0][0].x).toBe(f.player.worldX);
+  }
+});
+
+test('ignores stale or invalid data and retries a failed upload with the latest position', async () => {
+  const { f, tick } = fixture();
+  f.age = 15_000;
+  await tick();
+  f.age = 0;
+  f.player.level = 4;
+  await tick();
+  f.player.level = 0;
+  f.online = false;
+  await tick();
+  expect(f.views).toHaveLength(0);
+  f.online = true;
+  f.fail = true;
+  await tick();
+  f.fail = false;
+  f.player.worldX++;
+  await tick();
+  expect(f.saves).toHaveLength(0);
+  expect(f.logs).toEqual(['Cannot upload the route banner (HTTP 429). The bot will retry.']);
+  f.now += 60_000;
+  await tick();
+  expect(f.saves).toHaveLength(1);
+  expect(f.views.at(-1)).toEqual([{ x: 2792, z: 3182, level: 0 }]);
+});
+
+test('drops a render from a different instruction, after logout or at shutdown', async () => {
+  for (const action of ['request', 'logout', 'stop']) {
+    const { f, opts } = fixture();
+    const tick = bannerSync({
+      ...opts,
+      render: async (points) => {
+        if (action === 'request') f.id = 3;
+        if (action === 'logout') f.online = false;
+        if (action === 'stop') f.stopped = true;
+        return opts.render(points);
+      },
+    });
+    await tick();
+    expect(f.saves).toHaveLength(0);
+  }
+});
+
+test('limits the stored trail on a long walk', async () => {
+  const { f, tick } = fixture();
+  f.id = 5;
+  for (let i = 0; i < 550; i++) {
+    f.now += 600;
+    f.player.worldX++;
+    await tick();
+  }
+  f.id = null;
+  await tick();
+  expect(f.route?.points).toHaveLength(512);
+  expect(f.route?.points[0].gap).toBe(true);
+  expect(f.route?.points.at(-1)?.x).toBe(f.player.worldX);
+});
+
+test('the pinned map has a player pin and a north-up trail only on observed movement', async () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+  const end = { x: 2791, z: 3182, level: 0 };
+  const read = async (points: MapPoint[]) => PNG.sync.read(Buffer.from(await renderRouteMap(points)));
+  const idle = await read([end]);
+  const path = await read([{ ...end, x: 2781, z: 3172 }, end]);
+  const pixel = (img: PNG, x: number, y: number) => img.data.readUInt32BE(4 * (y * img.width + x)) >>> 8;
+  expect([idle.width, idle.height]).toEqual([960, 360]);
+  expect(pixel(idle, 520, 160)).toBe(0xc32f22);
+  expect(pixel(path, 430, 270)).toBe(0x49341e);
+  expect(pixel(path, 430, 90)).toBe(pixel(idle, 430, 90));
+  expect(pixel(path, 450, 250)).toBe(0xffdb51);
+  expect(pixel(idle, 450, 250)).not.toBe(0xffdb51);
+  await expect(renderRouteMap([{ ...end, x: 1, z: 1 }])).rejects.toThrow('Cannot draw');
+}, 30_000);

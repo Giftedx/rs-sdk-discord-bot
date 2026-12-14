@@ -103,6 +103,8 @@ The proxy protects nothing on the local stack. The gateway of the local stack ac
 
 The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. A dedicated gamelink request returns only seven numbers for the head models and colours. The bot renders them from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
 
+By default the bot also publishes a map of the character's location on its server profile. Members outside the play channel can see it. The map contains no request text or user names. The bot reads map files locally. In `seen` it keeps one route per guild with the instruction ID and up to 512 positions. Each new route replaces the previous one. A separate entry stores the banner and image hashes and the upload time. Set `DISCORD_GAME_BANNER=0` to stop collection and uploads. This leaves the last banner on Discord.
+
 The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` only). The hourly maintenance of `src/bot/main.ts` deletes old rows (its first run is at the first tick after start):
 
 | Table and columns | Discord data | Kept for |

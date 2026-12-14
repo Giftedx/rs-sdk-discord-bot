@@ -1,6 +1,8 @@
 import type { Client } from 'discord.js';
 import { IconCache } from '../cards/icons';
 import { renderChathead } from '../cards/chathead';
+import { renderRouteMap } from '../cards/route-map';
+import { bannerSync, type BannerRecord, type Route } from '../discord/banner';
 import { createSemaphore } from '../shared/concurrency';
 import { avatarSync, type AvatarRecord } from '../discord/avatar';
 import { GameArt } from '../discord/game-art';
@@ -10,21 +12,38 @@ import type { BotConfig } from './config';
 
 // Discord gives the bot one avatar per server, even if several channels share that server.
 export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameArt,
-  attached: readonly { name: string; channelId: string }[], link: GameLink,
+  attached: readonly { name: string; channelId: string; currentInstruction(): number | null }[], link: GameLink,
   db: Pick<OrchestratorDb, 'getSeen' | 'setSeen'>, stopped: () => boolean, log: (s: string) => void) {
   const servers = new Set<string>();
   const renders = createSemaphore(1);
   const checks: Array<() => Promise<void>> = [];
-  if (cfg.gameAvatar) for (const { name, channelId } of attached) {
+  const banners = new Map<string, () => Promise<void>>();
+  if (cfg.gameAvatar || cfg.gameBanner) for (const { name, channelId, currentInstruction } of attached) {
     const channel = client.channels?.cache?.get(channelId);
     const game = link.guilds.get(name);
-    if (!game?.chathead || !channel || !('guild' in channel) || !channel.guild) continue;
+    if (!game || !channel || !('guild' in channel) || !channel.guild) continue;
     const guild = channel.guild;
     if (servers.has(guild.id)) {
-      log('Another channel already controls this server avatar. The first configured channel keeps it.');
+      log('The first configured channel controls this server profile.');
       continue;
     }
     servers.add(guild.id);
+    if (cfg.gameBanner) {
+      const key = 'banner:' + client.user.id + ':' + guild.id;
+      const saved = db.getSeen<BannerRecord>(name, key)?.value;
+      banners.set(name, bannerSync({
+        stopped, log,
+        instruction: currentInstruction,
+        read: () => game.tabStatus() === 'in_game' ? game.state() : null,
+        render: points => renders.acquire(() => renderRouteMap(points)),
+        upload: async image => (await guild.members.editMe({ banner: Buffer.from(image) })).banner,
+        saved: guild.members.me && guild.members.me.banner !== saved?.banner ? undefined : saved,
+        save: record => db.setSeen(name, key, record),
+        route: db.getSeen<Route>(name, 'route')?.value,
+        checkpoint: route => db.setSeen(name, 'route', route),
+      }));
+    }
+    if (!cfg.gameAvatar || !game.chathead) continue;
     const key = 'chathead:' + client.user.id + ':' + guild.id;
     checks.push(avatarSync({
       stopped, log,
@@ -45,8 +64,13 @@ export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameA
   const icons = manager ? new IconCache({ iconHost: cfg.game.botPageUrl, maxBytes: 65536 }) : undefined;
   let nextSync = 0;
   let nextLook = 0;
-  return (now: number) => {
+  return (now: number, eventGuild?: string) => {
     if (stopped()) return;
+    if (eventGuild !== undefined) {
+      void banners.get(eventGuild)?.();
+      return;
+    }
+    for (const check of banners.values()) void check();
     if (manager && icons && now >= nextSync) {
       nextSync = now + 30 * 60_000;
       void art.sync({
