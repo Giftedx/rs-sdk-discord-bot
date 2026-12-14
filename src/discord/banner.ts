@@ -47,6 +47,23 @@ function distance(a: MapPoint, b: MapPoint) {
   return Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z));
 }
 
+// Keep both endpoints. Remove a straight section's middle tile first, then the smallest bend.
+function trimTrail(points: MapPoint[]) {
+  let remove = 1, best = Infinity;
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const dx = c.x - a.x, dz = c.z - a.z;
+    const t = Math.max(0, Math.min(1, ((b.x - a.x) * dx + (b.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+    const error = Math.hypot(b.x - a.x - t * dx, b.z - a.z - t * dz);
+    if (error < best) {
+      best = error;
+      remove = i;
+      if (!error) break;
+    }
+  }
+  points.splice(remove, 1);
+}
+
 export function bannerSync(o: Options) {
   const clock = o.now ?? Date.now;
   let last = o.saved;
@@ -87,10 +104,7 @@ export function bannerSync(o: Options) {
           points = [point];
         } else {
           points.push(point);
-          if (points.length > MAX_POINTS) {
-            points.shift();
-            points[0].gap = true;
-          }
+          if (points.length > MAX_POINTS) trimTrail(points);
         }
         dirty = unsaved = true;
       }

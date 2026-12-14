@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { PNG } from 'pngjs';
-import { renderRouteMap, type MapPoint } from '../cards/route-map';
+import { bannerView, renderRouteMap, type MapPoint } from '../cards/route-map';
 import { bannerSync, type BannerRecord, type Route } from './banner';
 
 function fixture() {
@@ -196,25 +196,61 @@ test('drops a render from a different instruction, after logout or at shutdown',
   }
 });
 
-test('limits the stored trail on a long walk', async () => {
+test('limits a long trail to 512 points and keeps the start, turn and finish', async () => {
   const { f, tick } = fixture();
   f.id = 5;
   for (let i = 0; i < 550; i++) {
     f.now += 600;
-    f.player.worldX++;
+    if (i < 275) f.player.worldX++;
+    else f.player.worldZ++;
     await tick();
   }
   f.id = null;
   await tick();
   expect(f.route?.points).toHaveLength(512);
-  expect(f.route?.points[0].gap).toBe(true);
-  expect(f.route?.points.at(-1)?.x).toBe(f.player.worldX);
+  expect(f.route?.points[0]).toEqual({ x: 2792, z: 3182, level: 0 });
+  expect(f.route?.points).toContainEqual({ x: 3066, z: 3182, level: 0 });
+  expect(f.route?.points.at(-1)).toEqual({ x: 3066, z: 3457, level: 0 });
 });
 
-test('the pinned map has a player pin and a north-up trail only on observed movement', async () => {
+test('banner zooms out for a long detour even when the finish is near the start', () => {
+  const start = { x: 2802, z: 3155, level: 0 };
+  const end = { ...start, x: 2812 };
+  const short = bannerView([start, end]);
+  expect(short.scale).toBeGreaterThan(9);
+  expect(short.cx - 5 * short.scale).toBe(480);
+  const route = [start, { ...start, x: 2500, z: 3080 }, { ...start, x: 3200, z: 3350 }, end];
+  const { scale, cx, cy } = bannerView(route);
+  expect(scale).toBeLessThan(1);
+  expect(scale).toBeGreaterThan(0.6);
+  for (const p of route) {
+    const x = cx + (p.x - end.x) * scale;
+    const y = cy - (p.z - end.z) * scale;
+    expect(x).toBeGreaterThanOrEqual(y > 164 ? 359 : 55);
+    expect(x).toBeLessThanOrEqual(y < 165 ? 803 : 905);
+    expect(y).toBeWithin(44, 316);
+  }
+});
+
+test('banner centres the shop walk and keeps the northbound pin clear of the crop', async () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+  const shop = { x: 2802, z: 3155, level: 0 };
+  const road = { x: 2801, z: 3194, level: 0 };
+  const cart = { x: 2779, z: 3211, level: 0 };
+  const south = PNG.sync.read(Buffer.from(await renderRouteMap([cart, road, shop])));
+  const north = PNG.sync.read(Buffer.from(await renderRouteMap([shop, road, cart])));
+  const pixel = (img: PNG, x: number, y: number) => img.data.readUInt32BE(4 * (y * img.width + x)) >>> 8;
+  expect(pixel(south, 424, 45)).toBe(0x49341e);
+  expect(pixel(south, 535, 295)).toBe(0xc32f22);
+  expect(pixel(north, 433, 32)).toBe(0x291915);
+  expect(pixel(north, 527, 315)).toBe(0x49341e);
+  expect(pixel(north, 480, 300)).not.toBe(0x273b40);
+}, 30_000);
+
+test('the Nearby map keeps the player centred and draws a north-up trail only on observed movement', async () => {
   if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
   const end = { x: 2791, z: 3182, level: 0 };
-  const read = async (points: MapPoint[]) => PNG.sync.read(Buffer.from(await renderRouteMap(points)));
+  const read = async (points: MapPoint[]) => PNG.sync.read(Buffer.from(await renderRouteMap(points, 'nearby')));
   const idle = await read([end]);
   const path = await read([{ ...end, x: 2781, z: 3172 }, end]);
   const pixel = (img: PNG, x: number, y: number) => img.data.readUInt32BE(4 * (y * img.width + x)) >>> 8;

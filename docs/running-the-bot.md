@@ -55,7 +55,9 @@ The [server avatar](https://docs.discord.com/developers/resources/guild#modify-c
 
 While the player is online, the bot checks the appearance every 15 seconds. It waits for two matching checks and at least 90 seconds between uploads. Discord can limit updates or show only the first frame. The bot keeps its last portrait during logout and temporary transformations.
 
-The banner on the bot's server profile shows a north-up map. The red pin marks the player. A gold line connects positions from the current request. A new request, a large jump, a floor change or a gap in observations starts a new trail. The map follows the player, so older sections can move out of view. The last route stays visible while the player stays put.
+The banner on the bot's server profile shows a north-up map. The map automatically centres and zooms to fit the whole trail. A gold line connects the start to the red pin at the player's position. The map leaves room for the avatar and the profile menu.
+
+A new request, a large jump, a floor change or a gap in observations starts a new trail. After 512 positions, the bot simplifies the trail and keeps both ends. The last route stays visible while the player stays put.
 
 The same channel controls the portrait and the banner. The bot can replace an existing server profile banner. It leaves the global banner unchanged. Anyone who can see the server profile can see the map. Set `DISCORD_GAME_BANNER=0` before startup to keep the current banner.
 
