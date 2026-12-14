@@ -21,7 +21,7 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Commands, inputs, or actions that trigger the bug.
+      description: Give the command or action. For a guide, link the section and name the first step that failed.
     validations:
       required: true
   - type: textarea
@@ -37,6 +37,8 @@ body:
       label: Run mode
       description: Which setup or mode produced the bug?
       options:
+        - installation or documentation
+        - Discord commands or cards
         - split-mode
         - single-process
         - local-stack
@@ -56,14 +58,14 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OS or WSL2 distro and local stack or own server (or Discord channel context if reporting bot behaviour).
+      description: Give the OS and type of setup. For Discord, include the role type and whether the issue affects a public or private reply. Omit names and IDs.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Relevant log lines or test output. Redact all secrets and URLs with query parameters.
+      description: Paste only relevant lines. Remove secrets, addresses, URL queries, account names, IDs and private chat.
       render: text
     validations:
       required: false
