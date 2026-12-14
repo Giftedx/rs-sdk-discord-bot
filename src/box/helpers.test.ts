@@ -64,31 +64,38 @@ const alivePlayer = () => ({
 });
 
 describe('walkExact', () => {
-  const leg = async (speed: number, stop: number, mode = true) => {
+  const leg = async (stop: number, mode = true, drift = false, partial = false) => {
     const calls: unknown[] = [];
-    let tick = 0, moving = false;
+    let tick = 0, dest = 3092;
     const player = alivePlayer();
     const result = await walkExact({
       getState: () => ({ tick, player: { ...player } }),
+      findPath: () => ({ success: true, waypoints: [{ x: partial ? 3099 : 3100, z: 3243 }] }),
       sendClickComponent: async id => { calls.push(id); return { success: mode, message: '' }; },
-      sendWalk: async (...args) => { calls.push(args); moving = true; return { success: true, message: '' }; },
+      sendWalk: async (...args) => { calls.push(args); dest = args[0]; return { success: true, message: '' }; },
       waitForTicks: async n => {
         tick += n;
-        if (moving) player.worldX = Math.min(stop, player.worldX + speed * n);
+        // The client always runs up to two tiles, ignoring the false flag.
+        player.worldX = Math.min(stop, dest, player.worldX + 2 * n);
+        if (drift && player.worldX === 3100 && n === 2) player.worldX++;
       },
     }, { x: 3100, z: 3243 });
     return { result, calls };
   };
 
-  test('disables both forms of running and waits at the exact tile', async () => {
-    expect(await leg(1, 3100)).toEqual({ result: 'Reached exact tile', calls: [152, [3100, 3243, false]] });
-    expect((await leg(1, 3100, false)).calls).toEqual([152]);
+  test('an always-running client gets only the adjacent tile, even on a long straight segment', async () => {
+    expect(await leg(3100)).toEqual({
+      result: 'Reached exact tile', calls: [152, ...Array.from({ length: 8 }, (_, i) => [3093 + i, 3243, false])],
+    });
+    expect((await leg(3100, false)).calls).toEqual([152]);
   });
 
-  test('near misses, passing through the tile and running cannot count as arrival', async () => {
-    for (const [speed, stop] of [[1, 3096], [1, 3101], [2, 3100]]) {
-      expect((await leg(speed, stop)).result).toMatchObject({ ok: false });
-    }
+  test('rejects a partial path before moving and stops on a blocked step or drift', async () => {
+    expect((await leg(3100, true, false, true)).calls).toEqual([]);
+    const blocked = await leg(3096);
+    expect(blocked.result).toMatchObject({ ok: false });
+    expect(blocked.calls.at(-1)).toEqual([3097, 3243, false]);
+    expect((await leg(3100, true, true)).result).toMatchObject({ ok: false });
   });
 });
 
