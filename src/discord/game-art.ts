@@ -46,6 +46,13 @@ interface EmojiApi {
 
 export class GameArt {
   readonly routes = new Map<string, Route>();
+  readonly routeListeners = new Map<string, (route: Route) => void>();
+
+  observeRoute(guild: string, route: Route) {
+    this.routes.set(guild, route);
+    this.routeListeners.get(guild)?.(route);
+  }
+
   private readonly ids = new Map<string,string>();
   private syncing = false;
   revision = 0;
