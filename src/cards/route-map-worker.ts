@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { bannerView, type MapPoint } from './route-map';
+import { bannerView, MAP_DOTS, type MapPoint, type NearbyMarker } from './route-map';
 
 const content = join(import.meta.dir, '../../vendor/rs-sdk/server/content');
 const width = 960,
@@ -58,17 +58,18 @@ function colour(id: number) {
   }
 }
 
-function nearbyView(points: MapPoint[]) {
+function nearbyView(points: MapPoint[], markers: NearbyMarker[]) {
   const end = points.at(-1)!;
-  const span = Math.max(...points.map((p) => Math.max(Math.abs(p.x - end.x) / 340, Math.abs(p.z - end.z) / 126)));
-  const scale = Math.max(3, Math.min(9, Math.floor(1 / span)));
+  const trail = points.map(p => Math.max(Math.abs(p.x - end.x) / 340, Math.abs(p.z - end.z) / 126));
+  const dots = markers.map(p => Math.max(Math.abs(p.x - end.x) / 420, Math.abs(p.z - end.z) / 166));
+  const scale = Math.max(3, Math.min(markers.length ? 20 : 9, Math.floor(1 / Math.max(...trail, ...dots))));
   return { scale, cx: 520, cy: 180 };
 }
 
-function draw(points: MapPoint[], view: 'banner' | 'nearby') {
+function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[]) {
   const end = points.at(-1)!;
   const plane = end.level;
-  const { scale, cx, cy } = view === 'nearby' ? nearbyView(points) : bannerView(points);
+  const { scale, cx, cy } = view === 'nearby' ? nearbyView(points, markers) : bannerView(points);
   const px = (x: number) => Math.round(cx + (x - end.x) * scale);
   const py = (z: number) => Math.round(cy - (z - end.z) * scale);
   const png = new PNG({ width, height });
@@ -102,14 +103,14 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby') {
   }
   const scene = PNG.sync.read(readFileSync(join(content, 'sprites/mapscene.png')));
   const icon = PNG.sync.read(readFileSync(join(content, 'sprites/mapfunction.png')));
-  function sprite(sheet: PNG, index: number, size: number, zoom: number, x: number, y: number) {
+  function sprite(sheet: PNG, index: number, size: number, zoom: number, x: number, y: number, h = size) {
     const cols = sheet.width / size;
     const left = x - Math.floor((size * zoom) / 2),
-      top = y - Math.floor((size * zoom) / 2);
-    for (let j = 0; j < size; j++)
+      top = y - Math.floor((h * zoom) / 2);
+    for (let j = 0; j < h; j++)
       for (let i = 0; i < size; i++) {
         const pixel = sheet.data.readUInt32BE(
-          4 * ((Math.floor(index / cols) * size + j) * sheet.width + (index % cols) * size + i),
+          4 * ((Math.floor(index / cols) * h + j) * sheet.width + (index % cols) * size + i),
         );
         if (pixel & 255 && pixel >>> 8 !== 0xff00ff) rect(left + i * zoom, top + j * zoom, zoom, zoom, pixel >>> 8);
       }
@@ -227,12 +228,28 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby') {
     }
   }
   disk(cx, cy - 32, 8, 0xffedbb);
+  if (view === 'nearby' && markers.length) {
+    const file = join(content, 'sprites/mapdots.png');
+    if (existsSync(file)) {
+      const dots = PNG.sync.read(readFileSync(file));
+      if (dots.width === 16 && dots.height === 5) {
+        // Use the client draw order for overlapping tiles. Keep the player's own tile clear.
+        for (const { kind, x, z } of markers.sort((a, b) => MAP_DOTS[a.kind] - MAP_DOTS[b.kind])) {
+          if (x === end.x && z === end.z) continue;
+          const i = px(x), j = py(z);
+          if (i < 10 || i >= width - 10 || j < 10 || j >= height - 10) continue;
+          disk(i, j, 9, 0x191610);
+          sprite(dots, MAP_DOTS[kind], 4, 4, i, j, 5);
+        }
+      }
+    }
+  }
   return PNG.sync.write(png);
 }
 
-self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby' }>) => {
+self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby'; markers: NearbyMarker[] }>) => {
   try {
-    postMessage(draw(e.data.points, e.data.view));
+    postMessage(draw(e.data.points, e.data.view, e.data.markers));
   } catch {
     postMessage(null);
   }

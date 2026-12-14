@@ -449,8 +449,8 @@ export function createGuildRouter(ctx: GuildContext) {
       } else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
       else if (kind === 'skills') req = { kind, data: skillsData(cur) };
       else if (kind === 'nearby') {
-        const d = nearbyData(cur);
-        if (cur.player) art = pictures.nearby({ x: cur.player.worldX, z: cur.player.worldZ, level: cur.player.level });
+        const { data: d, markers } = nearbyData(cur);
+        if (cur.player) art = pictures.nearby({ x: cur.player.worldX, z: cur.player.worldZ, level: cur.player.level }, markers);
         req = {
           kind,
           data: {

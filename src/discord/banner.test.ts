@@ -383,5 +383,16 @@ test('the Nearby map keeps the player centred and draws a north-up trail only on
   expect(pixel(path, 430, 90)).toBe(pixel(idle, 430, 90));
   expect(pixel(path, 450, 250)).toBe(0xffdb51);
   expect(pixel(idle, 450, 250)).not.toBe(0xffdb51);
+  const dots = PNG.sync.read(Buffer.from(await renderRouteMap([end], 'nearby', [
+    { kind: 'player', x: 2795, z: 3182 },
+    { kind: 'npc', x: 2795, z: 3182 },
+    { kind: 'npc', x: 2787, z: 3186 },
+    { kind: 'item', x: 2791, z: 3178 },
+    { kind: 'item', x: 2791, z: 3182 },
+  ])));
+  expect(pixel(dots, 600, 180)).toBe(0xececec); // White player above the NPC.
+  expect(pixel(dots, 440, 100)).toBe(0xeded00);
+  expect(pixel(dots, 520, 260)).toBe(0xf10000);
+  expect(pixel(dots, 520, 180)).toBe(0x291915);
   await expect(renderRouteMap([{ ...end, x: 1, z: 1 }])).rejects.toThrow('Cannot draw');
 }, 30_000);

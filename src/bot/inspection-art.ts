@@ -1,5 +1,5 @@
 import { renderChathead } from '../cards/chathead';
-import { renderRouteMap, type MapPoint } from '../cards/route-map';
+import { renderRouteMap, type MapPoint, type NearbyMarker } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import type { Route } from '../discord/banner';
 import { bounded, errText } from '../shared/runtime';
@@ -45,7 +45,7 @@ export function inspectionArt(ctx: GuildContext) {
       if (!head) return;
       return portrait(JSON.stringify(head), async () => (await renderChathead(head)).png);
     },
-    nearby: (point: MapPoint) => {
+    nearby: (point: MapPoint, markers: NearbyMarker[] = []) => {
       if (
         !ctx.cfg.gameBanner ||
         ![point.x, point.z, point.level].every(Number.isInteger) ||
@@ -58,7 +58,7 @@ export function inspectionArt(ctx: GuildContext) {
       )
         return;
       const points = nearbyPoints(point, ctx.current?.row.id ?? null, ctx.art?.routes.get(ctx.guildCfg.name));
-      return () => map(JSON.stringify(points), () => renderRouteMap(points, 'nearby'));
+      return () => map(JSON.stringify([points, markers]), () => renderRouteMap(points, 'nearby', markers));
     },
   };
 }

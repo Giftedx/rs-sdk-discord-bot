@@ -16,12 +16,14 @@ Short replies can include the player's portrait in the chat box. The bot uses th
 ## Check progress
 
 Choose **Skills** on the status card for a private view. A pair of numbers shows the current and base levels.
+The bars show XP toward the next base level. A temporary boost or drain changes only the first number.
+**Closest level** skips skills with no XP and skills at level 99. The bot uses the XP table from the rs-sdk game client.
 
-<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Defence is above its base at 11 of 8. Hitpoints show 18 of 22.">
+<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Herblore needs 28 XP to reach level 17.">
 
 A milestone post shows the new level and XP to the next one.
 
-<img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 1,623 XP left to level 32.">
+<img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 570 XP left to level 32.">
 
 ## Catch up on the day
 
