@@ -232,6 +232,14 @@ test('banner zooms out for a long detour even when the finish is near the start'
   }
 });
 
+test('a northeast finish leaves the entire pin clear of the Discord menu', () => {
+  const points = [[2787, 3155], [2795, 3147], [2821, 3147], [2833, 3158], [2843, 3168]]
+    .map(([x, z]) => ({ x, z, level: 0 }));
+  const { cx, cy } = bannerView(points);
+  // The desktop menu has a 51 px radius on the source image. The pin has a 22 px radius.
+  expect(Math.hypot(cx - 870, cy - 32 - 89)).toBeGreaterThan(73);
+});
+
 test('banner centres the shop walk and keeps the northbound pin clear of the crop', async () => {
   if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
   const shop = { x: 2802, z: 3155, level: 0 };
