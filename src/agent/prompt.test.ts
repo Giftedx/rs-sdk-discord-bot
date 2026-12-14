@@ -83,6 +83,8 @@ describe('prompt', () => {
       'cancel_timer',
       'helpers.timeLeftMs()',
       'helpers.shouldWrapUp()',
+      'Stop gathering when the inventory fills',
+      'Bank tools, spare supplies and gems',
       'helpers.fail(',
       'Runtime Rails',
       'protections',
