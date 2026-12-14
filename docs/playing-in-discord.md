@@ -60,7 +60,7 @@ During combat the card can show the opponent's portrait, level and health. The g
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
-- **Skills** shows your levels and XP bars. The card highlights the trained skill that needs the least XP for its next level. The button shows the skill with the most XP gained in the last 15 minutes.
+- **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows the contents of your bag. **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
 - **Dialogue** shows up to six recent pages of NPC and player speech from this game session. The portraits take turns speaking when the game supplies their animations. The card excludes menus and player chat. The completion message can also show new dialogue from that request.
 - **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.

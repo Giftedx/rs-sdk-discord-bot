@@ -84,6 +84,16 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .skills .next .well{flex:1;gap:4px}
 .skills .next .label{font-size:15px}
 .skills .next .v{white-space:nowrap}
+.unlocks{gap:5px;padding:7px 9px}
+.unlocks>.label{font-size:15px}
+.unlock{display:flex;align-items:center;gap:10px;border-top:1px solid #524634;padding-top:6px}
+.unlock .art{display:flex;justify-content:center;align-items:center;width:80px;flex:none;min-height:43px;background:#40392f;border:1px solid #15120e;box-shadow:inset 1px 1px #62594b}
+.unlock .art>img{width:37px;height:36px;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px #15120e)}
+.unlock .detail{flex:1;min-width:0}
+.unlock .label{align-items:center;margin-bottom:2px;color:#f1ce83}
+.unlock .label .v{flex:none}
+.unlock .label .badge{vertical-align:middle;margin-right:5px}
+.unlock .action{font-size:15px;line-height:1.23;overflow-wrap:anywhere}
 .doll{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(5,38px);gap:4px 10px}
 .shopgrid{display:grid;grid-template-columns:repeat(8,58px);gap:6px 4px}
 .shopcell{display:flex;flex-direction:column;align-items:center;gap:2px}
@@ -270,6 +280,38 @@ export const CARD_PAGE_SCRIPT = `
     return typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0 ? src : null;
   }
   function img(src, alt){ var i = document.createElement('img'); i.alt = alt; i.src = src; return i; }
+  function unlockRows(c, d, icons){
+    if (!d.unlocks || !d.unlocks.length) return;
+    var future = d.unlocks[0].remaining !== undefined;
+    var box = well(future ? (d.unlocks.length > 1 ? 'Closest unlocks' : 'Next unlock') : 'Unlocked');
+    box.classList.add('unlocks');
+    d.unlocks.forEach(function(u){
+      var r = el('div','unlock');
+      var art = el('div','art');
+      var sources = u.symbols.map(function(key){ return SKILL_IMG[key]; })
+        .concat(u.items.map(function(id){ return iconSrc(icons, id); })).filter(Boolean);
+      sources.forEach(function(src){ art.appendChild(img(src, u.label)); });
+      if (!sources.length) art.appendChild(badge(u.name, 30));
+      r.appendChild(art);
+      var detail = el('div','detail');
+      var title = el('div','label');
+      var skill = el('span');
+      if (sources.length) skill.appendChild(badge(u.name, 17));
+      skill.appendChild(document.createTextNode(u.name + ' ' + u.level));
+      title.appendChild(skill);
+      if (future) title.appendChild(el('span','v',fmt(u.remaining) + ' XP left'));
+      detail.appendChild(title);
+      detail.appendChild(el('div','action',u.label));
+      r.appendChild(detail);
+      box.appendChild(r);
+    });
+    c.appendChild(box);
+    // A long reply or many drops take priority over optional unlocks.
+    while (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) {
+      if (box.children.length <= 2) { box.remove(); break; }
+      box.lastElementChild.remove();
+    }
+  }
   // The stack sizes of the game: yellow below 100K, white in K, green in M.
   function stack(n){
     if (n >= 10000000) return { t: Math.floor(n / 1000000) + 'M', c: 'c m' };
@@ -304,7 +346,7 @@ export const CARD_PAGE_SCRIPT = `
   }
 
   var R = Object.assign(Object.create(null), {
-    level_up: function(c, d){
+    level_up: function(c, d, icons){
       head(c, 'Level up', d.totalLevel ? 'Total level ' + fmt(d.totalLevel) : null);
       var chat = el('div','chat');
       var top = css(el('div'), 'display:flex;align-items:center;gap:12px');
@@ -316,6 +358,7 @@ export const CARD_PAGE_SCRIPT = `
       top.appendChild(words);
       chat.appendChild(top);
       c.appendChild(chat);
+      unlockRows(c, d, icons);
       // No progress below the maximum level: the XP is not known, so the card shows no bar.
       if (!d.progress && d.level < 99) return;
       var p = well();
@@ -385,6 +428,7 @@ export const CARD_PAGE_SCRIPT = `
         if (list.length > MAX) box.appendChild(css(el('span','drop more','and ' + (list.length - MAX) + ' more'), 'padding:0 9px'));
         c.appendChild(box);
       }
+      unlockRows(c, d, icons);
     },
     daily_recap: function(c, d){
       var when = new Date(d.date + 'T00:00:00Z');
@@ -584,7 +628,7 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(p);
   };
 
-  R.skills = function(c, d){
+  R.skills = function(c, d, icons){
     var total = d.skills.reduce(function(a, s){ return a + s.base; }, 0);
     head(c, 'Skills', d.combatLevel ? 'Combat level ' + d.combatLevel : null);
     var closest = null;
@@ -623,6 +667,7 @@ export const CARD_PAGE_SCRIPT = `
     foot.appendChild(el('span','','Total level'));
     foot.appendChild(el('span','v',fmt(total)));
     c.appendChild(foot);
+    unlockRows(c, d, icons);
   };
 
   R.ge = function(c, d, icons){

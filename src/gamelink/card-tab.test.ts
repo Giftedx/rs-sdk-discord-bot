@@ -5,6 +5,7 @@ import type { Browser } from 'puppeteer';
 import { renderOutfit } from '../cards/outfit';
 import { isCardGif } from '../cards/schema';
 import { SAMPLE_CARDS } from '../cards/samples';
+import { cardUnlocks } from '../cards/skill-unlocks';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
@@ -77,7 +78,10 @@ describe('card tab', () => {
       if (PNG_DIR) writeFileSync(join(PNG_DIR, `${kind}.png`), png);
     }
     if (!LIVE_ICON_HOST) {
-      const want = new Set(CARD_KINDS.flatMap(k => cardIconIds(k, validateCardData(k, SAMPLE_CARDS[k]))));
+      const want = new Set(CARD_KINDS.flatMap(k => {
+        const data = validateCardData(k, SAMPLE_CARDS[k]);
+        return [...cardIconIds(k, data), ...cardUnlocks(k, data).flatMap(u => u.items)];
+      }));
       expect(seen.filter(p => p.startsWith('/sprite/item/')).sort()).toEqual([...want].map(id => `/sprite/item/${id}.png`).sort());
     }
   }, T);
@@ -157,6 +161,33 @@ describe('card tab', () => {
     expect(check.meters).toEqual(['Health', 'Prayer', 'Run energy']);
     expect(check.tabs).toEqual(['Bag full', 'Quests', 'Total level', 'Combat']);
     expect(check.prayers).toEqual(data.prayer!.active);
+  }, T);
+
+  browserTest('unlock rows use the spellbook and prayer sheets, and keep the caption when item art is missing', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/magicon2.png', import.meta.url))) return;
+    const data = validateCardData('skills', { skills: [
+      { name: 'Magic', level: 49, base: 49, xp: 32600 },
+      { name: 'Prayer', level: 0, base: 42, xp: 19650 },
+      { name: 'Fishing', level: 39, base: 39, xp: 15730 },
+    ] });
+    await tab!.draw('skills', data);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async payload => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('skills', payload, {});
+      const rows = Array.from(document.querySelectorAll('.unlock'), r => ({
+        text: r.textContent, art: r.querySelector<HTMLImageElement>('.art img')?.naturalWidth,
+      }));
+      w.clearCard();
+      return { height, rows };
+    }, { ...data, unlocks: cardUnlocks('skills', data) });
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.skills.height);
+    expect(check.rows).toHaveLength(3);
+    expect(check.rows.map(r => r.art)).toEqual([20, 30, 25]);
+    expect(check.rows[0].text).toContain('19 XP left');
+    expect(check.rows[0].text).toContain('Snare');
+    expect(check.rows[1].text).toContain('Protect From Melee');
+    expect(check.rows[2].text).toContain('Catch Lobsters');
   }, T);
 
   browserTest('Skills shows the least XP left among trained skills and fits 24 rows of data', async () => {
