@@ -38,7 +38,7 @@ import type { BotConfig } from './config';
 import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
-import type { BankSeen } from './info-cards';
+import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
@@ -483,6 +483,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       runEnergy: p?.runEnergy,
       prayers: p ? s?.prayers : undefined,
+      opponent: p && p.hp > 0 ? npcOpponent(p.combat, s?.nearbyNpcs) : undefined,
       queueLength: waiting.length,
       queuePreview: waiting.slice(0, 3).map(r => {
         const safeText = clean(r.text);

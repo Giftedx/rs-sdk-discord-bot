@@ -121,6 +121,7 @@ describe('card tab', () => {
       ...SAMPLE_CARDS.live_status,
       headline: 'long request '.repeat(18), detail: 'Starting a step. '.repeat(15),
       inventory: { used: 28, max: 28 }, hp: { hp: 15, maxHp: 99 }, runEnergy: 0,
+      opponent: { name: 'Jungle spider', level: 44, npcId: 62, hpPct: 65 },
       prayer: { points: 10, level: 87, active: ['Rapid Heal', 'Protect Items', 'Protect from Melee'] },
       queueLength: 3, queue: Array(3).fill({ text: 'Next request' }), note: 'A long note. '.repeat(22),
     });
@@ -133,14 +134,17 @@ describe('card tab', () => {
       const meters = icons('.meters');
       const tabs = icons('.live-stat');
       const prayers = icons('.active-prayers');
+      const opponent = document.querySelector('.opponent')?.textContent;
       const warnings = Array.from(document.querySelectorAll('.warning'), t => t.textContent);
       await w.renderCard('live_status', { ...payload, prayer: undefined, runEnergy: undefined, inventory: { used: 6, max: 28 }, queue: [], queueLength: 0 }, {});
       const text = document.querySelector('.live_status')!.textContent;
       const cropped = Array.from(document.querySelectorAll('.live-stat .l')).some(el => el.scrollWidth > el.clientWidth);
       w.clearCard();
-      return { height, meters, tabs, prayers, warnings, text, cropped };
+      return { height, meters, tabs, prayers, warnings, text, cropped, opponent };
     }, data, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
     expect(check.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height);
+    expect(check.opponent).toContain('Jungle spider (Lv 44)');
+    expect(check.opponent).toContain('65% HP');
     expect(check.warnings).toEqual(['Health15/99', 'Run energy0%', '28 / 28Bag full']);
     expect(check.text).toContain('Bag · 22 free');
     expect(check.text).toContain('Queue empty');
@@ -225,6 +229,9 @@ describe('card tab', () => {
     const npcs = Array(8).fill(SAMPLE_CARDS.nearby.npcs[0]);
     const nearby = await tab!.draw('nearby', { ...SAMPLE_CARDS.nearby, npcs }, ONE_PIXEL_PNG);
     expect(pngSize(nearby).height).toBeLessThanOrEqual(480 * CARD_DEVICE_SCALE);
+    const withFaces = npcs.map(n => ({ ...n, name: 'Hajedy', service: 'Talk-to', npcId: 510 }));
+    const pictured = await tab!.draw('nearby', { ...SAMPLE_CARDS.nearby, npcs: withFaces }, ONE_PIXEL_PNG);
+    expect(pngSize(pictured).height).toBeLessThanOrEqual(480 * CARD_DEVICE_SCALE);
     const quest = { name: 'The Rescue Of Prince Ali', qp: 3 };
     const quests = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, completed: Array(27).fill(quest) });
     expect(pngSize(quests).height).toBeLessThanOrEqual(410 * CARD_DEVICE_SCALE);

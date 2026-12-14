@@ -55,6 +55,7 @@ For votes and cancellations, react to the original message or the bot's public q
 The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction.
 The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
 When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
+During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
 
 Players and operators can use these buttons for a private reply.
 
@@ -62,7 +63,7 @@ Players and operators can use these buttons for a private reply.
 - **Skills** shows your levels and XP bars. The card highlights the trained skill that needs the least XP for its next level. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows the contents of your bag. **Equipment** shows worn items, empty slots and a portrait when available.
 - **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
-- **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Arrows point from your tile toward each entry. **Here** means the same tile. On the map, the red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
+- **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there. Arrows point from your tile toward each entry. **Here** means the same tile. On the map, the red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
 - **Quests** lists the quests that the bot recorded as complete.
 - **Bank** and **Market (GE)** show the last bank contents and Grand Exchange offers the bot saw. These can be out of date.
 

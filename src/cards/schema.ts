@@ -69,7 +69,7 @@ export interface PrayerCard {
 /** Bearing in degrees clockwise from north. */
 type Proximity = { distance: number; bearing?: number };
 export interface NearbyCard {
-  npcs: (Proximity & { name: string; level: number; hpPct?: number })[];
+  npcs: (Proximity & { name: string; level: number; hpPct?: number; npcId?: number; service?: string; tackle?: number[] })[];
   players: (Proximity & { name: string; level: number })[];
   items: (CardItem & Proximity)[];
 }
@@ -195,6 +195,7 @@ export interface LiveStatusCard {
   detailLabel?: string;
   goal?: LiveStatusGoal;
   hp?: { hp: number; maxHp: number };
+  opponent?: { npcId: number; name: string; level: number; hpPct: number };
   prayer?: { points: number; level: number; active: string[] };
   runEnergy?: number;
   inventory?: { used: number; max: number };
@@ -412,6 +413,12 @@ function rows<T>(o: Obj, key: string, max: number, where: string, one: (r: Obj, 
   return arr(o, key, max, where, true)?.map((e, i) => one(obj(e, `${where}.${key}[${i}]`), `${where}.${key}[${i}]`));
 }
 
+// rs-sdk skill_fishing/scripts/fishing_spots. A single Net or Bait can be a quest spot.
+const fishingTools = new Map([
+  ['Net / Bait', [303, 307]], ['Net / Harpoon', [305, 311]],
+  ['Lure / Bait', [309, 307]], ['Cage / Harpoon', [301, 311]],
+]);
+
 // Returns a clean copy of the data, or throws CardDataError. Strings are trimmed and clamped.
 export function validateCardData<K extends CardKind>(kind: K, data: unknown): CardDataMap[K] {
   const w = kind;
@@ -599,6 +606,11 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), ...proximity(k, kw) };
         const hp = optNum(k, 'hpPct', kw, 0, 100);
         if (hp !== undefined) n.hpPct = hp;
+        if (k.npcId !== undefined) n.npcId = num(k, 'npcId', kw, 0, 65535);
+        const service = optStr(k, 'service', 32, kw);
+        if (service) n.service = service;
+        const tools = service && n.name.toLowerCase() === 'fishing spot' && fishingTools.get(service);
+        if (tools) n.tackle = tools.slice();
         return n;
       }) ?? [];
       const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), ...proximity(k, kw) })) ?? [];
@@ -710,6 +722,14 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         ls.hp = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
       }
       if (o.runEnergy !== undefined) ls.runEnergy = num(o, 'runEnergy', w, 0, 100);
+      if (o.opponent !== undefined) {
+        const nw = `${w}.opponent`;
+        const n = obj(o.opponent, nw);
+        ls.opponent = {
+          npcId: num(n, 'npcId', nw, 0, 65535), name: str(n, 'name', LIMITS.name, nw),
+          level: num(n, 'level', nw, 0, 2000), hpPct: num(n, 'hpPct', nw, 0, 100),
+        };
+      }
       if (o.prayer !== undefined) {
         const pw = `${w}.prayer`;
         const p = obj(o.prayer, pw);
@@ -775,7 +795,10 @@ export function cardIconIds(kind: CardKind, data: CardDataMap[CardKind]): number
   else if (kind === 'equipment') list = (data as EquipmentCard).worn;
   else if (kind === 'ge') list = (data as GeCard).offers;
   else if (kind === 'shop') list = (data as ShopCard).items;
-  else if (kind === 'nearby') list = (data as NearbyCard).items;
+  else if (kind === 'nearby') {
+    const nearby = data as NearbyCard;
+    list = [...nearby.items, ...nearby.npcs.flatMap(n => (n.tackle ?? []).map(id => ({ id })))];
+  }
   else if (kind === 'trade') list = [...(data as TradeCard).mine, ...(data as TradeCard).theirs];
   return [...new Set(list.flatMap((i) => (i.id === undefined ? [] : [i.id])))];
 }

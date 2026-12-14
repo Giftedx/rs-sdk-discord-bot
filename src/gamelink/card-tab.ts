@@ -1,6 +1,7 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { asBuffer, bounded, withDeadline } from '../shared/runtime';
 import { renderChathead } from '../cards/chathead';
+import { npcPortraits } from '../cards/npc-portraits';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
@@ -64,6 +65,7 @@ export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
 
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
+  const portraits = npcPortraits();
   const drawTimeoutMs = opts.drawTimeoutMs ?? DEFAULT_CARD_DRAW_TIMEOUT_MS;
   const recycleAfterDraws = opts.recycleAfterDraws ?? DEFAULT_RECYCLE_AFTER_DRAWS;
   const sheets = opts.skillSheets ?? loadSkillSheets();
@@ -203,10 +205,14 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         // Fetch icons before entering the serialized Chromium draw chain so slow icon hosts
         // neither stall other queued draws nor eat into drawTimeoutMs.
         const head = kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).chathead : undefined;
-        const [iconMap, face] = await Promise.all([
+        const opponent = kind === 'live_status' ? (validData as CardDataMap['live_status']).opponent : undefined;
+        const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : [];
+        const [iconMap, face, npcIcons] = await Promise.all([
           icons.getMany(cardIconIds(kind, validData)),
           head && bounded(receiptPortrait(head), 2500),
+          npcs.length ? bounded(portraits(npcs), 2500) : undefined,
         ]);
+        if (npcIcons) Object.assign(iconMap, npcIcons);
         if (face) iconMap.portrait = face;
         if (closed) throw new Error('card tab is closed');
         // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a

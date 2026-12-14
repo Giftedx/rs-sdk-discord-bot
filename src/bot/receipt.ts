@@ -34,6 +34,7 @@ export interface ViewInput {
   hp: { hp: number; maxHp: number } | null;
   runEnergy?: number;
   prayers?: InfoState['prayers'];
+  opponent?: CardView['opponent'];
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
   budgetNote: string | null;
@@ -115,6 +116,7 @@ export function cardView(v: ViewInput): CardView {
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp,
+    ...(live && v.opponent ? { opponent: v.opponent } : {}),
     ...(energy !== undefined && Number.isInteger(energy) && energy >= 0 && energy <= 100 ? { runEnergy: energy } : {}),
     ...(prayer ? { prayer: {
       points: prayer.points, level: prayer.level,

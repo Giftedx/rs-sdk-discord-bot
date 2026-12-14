@@ -1,8 +1,8 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
 import type { NearbyMarker } from '../cards/route-map';
-import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
+import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from '../shared/sanitize';
 import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
@@ -56,7 +56,10 @@ export interface InfoState {
   combatStyle?: { currentStyle: number; known: boolean; styles: { index: number; name: string; type: string }[] };
   shop?: { isOpen: boolean; title: string; shopItems: { id: number; name: string; count: number; buyPrice: number }[] };
   prayers?: { activePrayers: boolean[]; prayerPoints: number; prayerLevel: number };
-  nearbyNpcs?: (NearbyTile & { name: string; combatLevel: number; healthPercent: number | null })[];
+  nearbyNpcs?: (NearbyTile & {
+    name: string; combatLevel: number; healthPercent: number | null;
+    id?: number; index?: number; options?: string[]; inCombat?: boolean; hp?: number | null;
+  })[];
   nearbyPlayers?: (NearbyTile & { name: string; combatLevel: number })[];
   groundItems?: (NearbyTile & { id: number; name: string; count: number })[];
   trade?: { isOpen: boolean; screen: 'offer' | 'confirm' | null; partner: string | null; myOffer: { id: number; name: string; count: number }[]; theirOffer: { id: number; name: string; count: number }[]; myAccepted: boolean; partnerAccepted: boolean };
@@ -242,6 +245,26 @@ const NEARBY = 8;
 const nearest = <T extends NearbyTile & { name: string }>(list?: T[]) =>
   (list ?? []).filter(r => hasVisible(r.name)).sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
 const validTile = (n?: number): n is number => n !== undefined && Number.isInteger(n) && n > 0 && n < 16384;
+const validNpc = (id?: number): id is number => id !== undefined && Number.isInteger(id) && id >= 0 && id < 65536;
+
+// Prefer a specific service over the generic Talk-to option. Fishing spots share a name
+// but their available methods vary, so keep both options in the order the client reports.
+function npcDetails(n: NonNullable<InfoState['nearbyNpcs']>[number]) {
+  const options = Array.isArray(n.options) ? n.options : [];
+  const fishing = options.filter(o => ['Net', 'Bait', 'Harpoon', 'Lure', 'Cage', 'Fish'].includes(o));
+  const service = fishing.slice(0, 2).join(' / ') ||
+    ['Bank', 'Trade', 'Heal', 'Teleport', 'Pay', 'Talk-to', 'Talk'].find(o => options.includes(o));
+  return { ...(validNpc(n.id) ? { npcId: n.id } : {}), ...(service ? { service } : {}) };
+}
+
+// A facing target alone can be a conversation. Require the client's visible hit bar too.
+export function npcOpponent(combat: PlayerCombatState | undefined, npcs: InfoState['nearbyNpcs']): LiveStatusCard['opponent'] {
+  if (!combat?.inCombat || combat.targetType !== 'npc' || !Number.isInteger(combat.targetIndex) || combat.targetIndex < 0) return;
+  const n = npcs?.find(row => row.index === combat.targetIndex);
+  if (!n?.inCombat || !validNpc(n.id) || !hasVisible(n.name) || n.hp === 0 || n.healthPercent === null ||
+      !Number.isInteger(n.healthPercent) || n.healthPercent < 0 || n.healthPercent > 100) return;
+  return { npcId: n.id, name: n.name, level: clampInt(n.combatLevel, 0, 2000, 0), hpPct: n.healthPercent };
+}
 
 export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMarker[] } {
   const markers: NearbyMarker[] = [];
@@ -257,7 +280,7 @@ export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMar
   // Coordinates stay in the map worker input, separate from the text shared with the agent.
   const data = {
     npcs: nearest(s.nearbyNpcs).map(n => ({
-      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), ...position('npc', n),
+      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), ...position('npc', n), ...npcDetails(n),
       ...(n.healthPercent === null || n.healthPercent === undefined || !Number.isFinite(n.healthPercent) ? {} : { hpPct: clampInt(n.healthPercent, 0, 100, 0) }),
     })),
     players: nearest(s.nearbyPlayers).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), ...position('player', p) })),
