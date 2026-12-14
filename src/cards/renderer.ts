@@ -165,13 +165,34 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 4px;font-size:13px}
 .legend span{display:inline-flex;align-items:center;gap:6px;color:#fff;white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border:1px solid #000}
+.quests .head{align-items:center}
 .quests .meta{color:#ffff00;font-size:16px}
 .quests .bar{flex:none;height:6px}
 .qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:1px 6px}
 .quests.dense .qgrid{grid-template-columns:repeat(3,1fr)}
+.quests.dense .qt{gap:2px;padding:0 3px}
+.quests.dense .qt .qn,.quests.dense .qt .qp{font-size:12px}
 .qt{display:flex;align-items:center;gap:4px;padding:0 5px;background:#2b251e;min-width:0;height:21px}
 .qt .qn{flex:1;min-width:0;font-size:15px;color:#78ff64;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .qt .qp{font-size:14px;color:#ffff00;white-space:nowrap;flex:none}
+.quests .kicker,.quests .recorded{display:flex;align-items:center;gap:6px}
+.quests img,.quest-win img{object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px 0 #130f0b)}
+.quests .kicker img{width:19px;height:21px}
+.quests .qt img{flex:none;width:19px;height:19px}
+.quests .qt.recent{background:#423724;box-shadow:inset 2px 0 #ffb340}
+.quests .recorded{justify-content:center;font-size:13px;color:#f4ce80;gap:7px}
+.quests .recorded:before{content:'';width:3px;height:13px;background:#ffb340}
+.quest-win{display:flex;align-items:center;gap:10px;padding:5px 10px;border:1px solid #16100a;background:linear-gradient(100deg,#433525,#292118 72%);box-shadow:inset 0 0 0 1px #a5803f}
+.quest-win img{width:45px;height:45px;flex:none}
+.quest-win .title{font-size:18px;line-height:1.2;color:#86f872;overflow-wrap:anywhere}
+.quest-win .caption{color:#ffb544;font-size:13px}
+.quest-win .value{flex:none;color:#ffff00;font-size:17px}
+.quest-wins{display:flex;flex-direction:column;gap:4px}
+.quest-wins.compact .quest-win{padding:2px 7px;gap:7px}
+.quest-wins.compact .quest-win img{width:26px;height:26px}
+.quest-wins.compact .caption{display:inline;margin-right:8px}
+.quest-wins.compact .title{display:inline;font-size:14px}
+.quest-wins.compact .value{font-size:14px}
 .head-left{display:flex;align-items:center;gap:8px;min-width:0}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid #000;font-size:11px;letter-spacing:.4px;flex:none;text-shadow:none}
 .pdot{width:6px;height:6px;border-radius:50%;flex:none}
@@ -427,6 +448,24 @@ export const CARD_PAGE_SCRIPT = `
         list.slice(0, MAX).forEach(function(x){ box.appendChild(x); });
         if (list.length > MAX) box.appendChild(css(el('span','drop more','and ' + (list.length - MAX) + ' more'), 'padding:0 9px'));
         c.appendChild(box);
+      }
+      var wins = el('div','quest-wins');
+      (d.questCompletions || []).forEach(function(q){
+        var row = el('div','quest-win');
+        var src = icons['quest:' + q.name];
+        if (src) row.appendChild(img(src, q.name));
+        var words = css(el('div'), 'flex:1;min-width:0');
+        words.appendChild(el('div','caption','Quest complete'));
+        words.appendChild(el('div','title',q.name));
+        row.appendChild(words);
+        if (q.qp) row.appendChild(el('span','value','+' + q.qp + ' QP'));
+        if (icons.rosette) row.appendChild(img(icons.rosette, 'Quest seal'));
+        wins.appendChild(row);
+      });
+      if (wins.children.length) {
+        c.appendChild(wins);
+        if (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) wins.classList.add('compact');
+        if (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) wins.remove();
       }
       unlockRows(c, d, icons);
     },
@@ -887,30 +926,40 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(box);
   };
 
-  R.quests = function(c, d){
+  R.quests = function(c, d, icons){
     var count = d.completed.length;
     var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' completed' : count + ' completed';
     if (d.questPoints !== undefined) {
       right += DOT + fmt(d.questPoints) + (d.totalQp ? ' / ' + fmt(d.totalQp) : '') + ' QP';
     }
-    head(c, 'Quests', right);
+    head(c, 'Quest journal', right);
+    if (icons.rosette) c.firstChild.firstChild.prepend(img(icons.rosette, 'Quest seal'));
     if (count > 72) c.classList.add('dense');
     if (d.totalQuests) {
       c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
     }
+    var latest = d.completed.map(function(q){ return q.date; }).filter(function(s){ return /^\\d{4}-\\d{2}-\\d{2}$/.test(s); }).sort().pop();
     if (!count) {
       c.appendChild(el('div','more','No completed quests recorded yet.'));
     } else {
       var g = el('div','qgrid');
       d.completed.forEach(function(q){
-        var t = el('div','qt');
+        var t = el('div',latest && q.date === latest ? 'qt recent' : 'qt');
+        var src = icons['quest:' + q.name];
+        if (src && count <= 72) t.appendChild(img(src, q.name));
         t.appendChild(el('span','qn',q.name));
-        if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + ' QP'));
+        if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + (count > 72 ? '' : ' QP')));
         g.appendChild(t);
       });
       c.appendChild(g);
+      // Keep the complete name in preference to a decorative icon.
+      Array.prototype.forEach.call(g.querySelectorAll('.qt'), function(t){
+        var label = t.querySelector('.qn'), art = t.querySelector('img');
+        if (art && label.scrollWidth > label.clientWidth) art.remove();
+      });
     }
-    c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
+    if (latest) c.appendChild(el('div','recorded','Last recorded ' + latest + ' UTC' + DOT + 'Includes confirmed quest checks'));
+    else c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
   };
 
   var STATE_LABELS = { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' };

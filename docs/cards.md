@@ -29,6 +29,11 @@ If the game art is unavailable, the names and distances still appear.
 When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
 Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
 
+**Quests** pairs each recorded quest with the object from its completion scroll. The journal keeps names and points visible when space is tight or a model is missing.
+Gold marks show the latest recording date in UTC. This can include quests that the bot confirmed later through dialogue.
+The receipt can show up to three new quest completions with their points and the game's red rosette.
+It needs a fresh completion alert and a new name that matches the quest list. Confirming an older quest adds it to the journal only.
+
 <img src="assets/card-receipt.png" width="548" alt="Sample receipt for chopping and banking oak logs near Draynor. It shows 14 model turns, $0.37 and a Woodcutting gain from level 30 to 31.">
 
 ## Check progress

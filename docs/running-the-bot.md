@@ -51,7 +51,7 @@ Use [split mode on Ubuntu](deploy-server.md#before-you-start) for a shared chann
 
 At startup the bot creates missing [application emojis](https://docs.discord.com/developers/resources/emoji#application-owned-emoji) with the prefix `cp_`. It reuses existing names and checks again every 30 minutes. The bot uses these emojis on buttons, in the adventure log and for milestone reactions. Members can still use 👍 and ❌.
 
-In **Working on**, a map marks a walk and a backpack marks an inventory check. An exact item lookup can show its sprite. When the request ends, the bot highlights up to three changes with matching emojis. It favours a level gain, then XP and item changes. The numbers come from the game.
+In **Working on**, a map marks a walk and a backpack marks an inventory check. An exact item lookup can show its sprite. When the request ends, the bot highlights up to three changes with matching emojis. New quests come first, followed by a level or XP gain and item changes. The bot uses the completion rosette for quest celebrations and falls back to the quest tab icon if the rosette is unavailable.
 
 Short replies on the receipt can show the character's face beside the text. The bot checks the helmet against the equipment snapshot. If the helmet changed or the portrait is unavailable, the receipt keeps the full text area.
 

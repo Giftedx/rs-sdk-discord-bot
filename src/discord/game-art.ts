@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { IconCache } from '../cards/icons';
-import type { ReceiptItem, ReceiptSkill } from '../cards/schema';
+import { questSeal } from '../cards/quest-art';
+import type { InstructionReceiptCard } from '../cards/schema';
 import { SKILL_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS, SKILL_SPRITE_DIR, TAB_ICONS } from '../cards/skill-icons';
 import type { CardSubject } from './posts';
 import type { Route } from './banner';
@@ -85,8 +86,14 @@ export class GameArt {
 
   // Highlight one level-up (otherwise the largest XP gain) and the largest item changes.
   // The receipt already sorts by XP and absolute quantity, including banked items.
-  highlights({ skills = [], inventory = [] }: { skills?: ReceiptSkill[]; inventory?: ReceiptItem[] }) {
+  highlights({ skills = [], inventory = [], questCompletions }: Pick<InstructionReceiptCard, 'skills' | 'inventory' | 'questCompletions'>) {
     const parts: string[] = [];
+    const seal = this.reaction({ kind: 'quest' });
+    if (seal && questCompletions?.length) {
+      const points = questCompletions.reduce((n, q) => n + (q.qp ?? 0), 0);
+      parts.push(seal + ' ' + (questCompletions.length === 1 ? 'Quest complete' : questCompletions.length + ' quests complete') +
+        (points ? ' +' + points + ' QP' : ''));
+    }
     const gains = skills.filter(s => s.xp > 0 && Object.hasOwn(SKILL_CELLS, s.name.toLowerCase()) && this.id(s.name));
     const skill = gains.find(s => s.after > s.before) ?? gains[0];
     if (skill) {
@@ -107,7 +114,7 @@ export class GameArt {
   reaction(subject?: CardSubject) {
     switch (subject?.kind) {
       case 'level_up': return this.tag(subject.skill);
-      case 'quest': return this.tag('quests');
+      case 'quest': return this.tag('quest_complete') || this.tag('quests');
       case 'total_level': return this.tag('skills');
       case 'death': return this.tag('bones');
       case 'recap': return this.tag(subject.recap.xpBySkill?.[0]?.skill ?? '');
@@ -134,6 +141,10 @@ export class GameArt {
       sources.set('bank', () => cell('mapfunction',5,15,7));
       for (const [key,index] of Object.entries(TAB_ICONS)) sources.set(key, () => cell('sideicons',index,30,13));
       for (const [key,c] of Object.entries(SKILL_CELLS)) sources.set(key, () => cell(c.sheet,c.index,SKILL_CELL,SKILL_SHEET_COLUMNS));
+      sources.set('quest_complete', async () => {
+        const seal = await questSeal();
+        return seal ? emoji(PNG.sync.read(seal), 0, 64, 1) : null;
+      });
       for (const [key,id] of items) sources.set(key, async () => {
         const uri = await icons.get(id);
         if (!uri) return null;

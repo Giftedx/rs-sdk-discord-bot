@@ -367,7 +367,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         const tag = e.kind === 'level_up' ? sh.art?.tag(e.skill)
           : e.kind === 'total_level' ? sh.art?.tag('skills')
           : e.kind === 'death' ? sh.art?.tag('bones')
-          : e.kind === 'quest' ? sh.art?.tag('quests') : undefined;
+          : e.kind === 'quest' ? sh.art?.reaction({ kind: 'quest' }) : undefined;
         const line = logLine(e, requester);
         ctx.advLog?.add(tag ? tag + line.slice(line.indexOf(' ')) : line);
       }

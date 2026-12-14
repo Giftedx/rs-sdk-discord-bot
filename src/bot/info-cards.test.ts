@@ -58,6 +58,11 @@ describe('pickInfoCard', () => {
     expect(pickInfoCard('are the bankers nice')).toBeNull();
   });
 
+  test('old internal quest names resolve to the titles in the game quest list', () => {
+    const data = questsData([{ name: 'hero', at: 0 }, { name: 'itexam', at: 0 }]);
+    expect(data.completed.map(q => q.name)).toEqual(['Digsite Quest', "Hero's Quest"]);
+  });
+
   test('questsData and questsText resolve quest points, sort A-Z, and validate as a quests card', () => {
     const catalog = [
       { name: "The Cook's Quest", alias: "Cook's Assistant", qp: 1 },

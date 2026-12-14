@@ -147,6 +147,8 @@ export interface ReceiptItem {
 
 export interface InstructionReceiptCard {
   chathead?: Chathead;
+  /** Up to three newly recorded completions, separate from item and XP changes. */
+  questCompletions?: QuestEntry[];
   /** Who asked, or the kind of wake. The card shows it as the speaker of the instruction. */
   by?: string;
   /** How the instruction ended. Absent means done. */
@@ -425,6 +427,15 @@ function rows<T>(o: Obj, key: string, max: number, where: string, one: (r: Obj, 
   return arr(o, key, max, where, true)?.map((e, i) => one(obj(e, `${where}.${key}[${i}]`), `${where}.${key}[${i}]`));
 }
 
+function questEntry(k: Obj, kw: string): QuestEntry {
+  const entry: QuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
+  const qp = optNum(k, 'qp', kw, 0, 50);
+  if (qp !== undefined) entry.qp = qp;
+  const date = optStr(k, 'date', LIMITS.time, kw);
+  if (date) entry.date = date;
+  return entry;
+}
+
 // rs-sdk skill_fishing/scripts/fishing_spots. A single Net or Bait can be a quest spot.
 const fishingTools = new Map([
   ['Net / Bait', [303, 307]], ['Net / Harpoon', [305, 311]],
@@ -492,6 +503,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 1, 126), after: num(k, 'after', kw, 1, 126), xp: num(k, 'xp', kw, 0, 200_000_000),
       }));
       if (sk) r.skills = sk;
+      const quests = rows(o, 'questCompletions', 3, w, questEntry);
+      if (quests?.length) r.questCompletions = quests;
       const inv = rows(o, 'inventory', LIMITS.receiptRows, w, (k, kw) => {
         const row: ReceiptItem = { name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 0, 2_147_483_647), after: num(k, 'after', kw, 0, 2_147_483_647) };
         if (k.id !== undefined) row.id = num(k, 'id', kw, 0, 999_999);
@@ -677,14 +690,7 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       break;
     }
     case 'quests': {
-      const completed = rows(o, 'completed', LIMITS.quests, w, (k, kw) => {
-        const entry: QuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
-        const qp = optNum(k, 'qp', kw, 0, 50);
-        if (qp !== undefined) entry.qp = qp;
-        const date = optStr(k, 'date', LIMITS.time, kw);
-        if (date) entry.date = date;
-        return entry;
-      }) ?? [];
+      const completed = rows(o, 'completed', LIMITS.quests, w, questEntry) ?? [];
       const q: QuestsCard = { completed };
       const questPoints = optNum(o, 'questPoints', w, 0, 500);
       if (questPoints !== undefined) q.questPoints = questPoints;
