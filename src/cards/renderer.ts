@@ -73,12 +73,24 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .shopcell .gp{font-size:11.5px;color:#ffff00;white-space:nowrap}
 .slot.out img{opacity:.45}
 .pray{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
-.pt{height:50px;padding:4px 6px;background:#2e2820;border:1px solid #1a1611;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0}
-.pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.pt{height:94px;padding:3px;background:#2e2820;border:1px solid #1a1611;display:flex;flex-direction:column;align-items:center;text-align:center;justify-content:center;gap:3px;min-width:0}
+.pt img{width:30px;height:30px;image-rendering:pixelated}
+.pt.on img{filter:drop-shadow(0 0 4px #fa4)}
+.slot.empty img{margin:0;filter:brightness(3)}
+.portrait{align-self:center;width:95px;height:95px;image-rendering:pixelated}
+.nearby .area{width:100%;aspect-ratio:8/3;object-fit:contain;display:block;border:2px solid #15120d;image-rendering:pixelated}
+.nearby.dense{gap:6px}
+.nearby.dense .well{padding:5px 10px;gap:4px}
+.nearby.dense .rows{gap:2px}
+.nearby.dense .r{height:19px}
+.nearby.dense .r img{height:18px}
+.pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
 .pt.on{background:#4a4220;border-color:#ffff00;box-shadow:0 0 6px rgba(255,255,0,.5)}
 .pt.on .pn{color:#ffff00}.pt.on .pl{color:#00ff00}
-.pt.lock{opacity:.45}
+.pt.lock{background:#251f19}
+.pt.lock .pn{color:#b9a98e}
+.pt.lock img{filter:brightness(2.2)}
 .ghost{font-size:9.5px;color:#a3947a;text-shadow:none}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 4px;font-size:13px}
 .legend span{display:inline-flex;align-items:center;gap:6px;color:#fff;white-space:nowrap}
@@ -352,7 +364,7 @@ export const CARD_PAGE_SCRIPT = `
   var EQUIP_ORDER = ['head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring'];
   function cap(s){ return s.charAt(0).toUpperCase() + s.slice(1); }
 
-  R.equipment = function(c, d, icons){
+  R.equipment = function(c, d, icons, frame){
     var right = [];
     if (d.combatLevel) right.push('Combat level ' + d.combatLevel);
     head(c, 'Worn equipment', right.join(DOT));
@@ -360,11 +372,13 @@ export const CARD_PAGE_SCRIPT = `
     d.worn.forEach(function(it){ by[it.slot] = it; });
     var cols = el('div','cols');
     var doll = css(well(), 'flex:none');
+    if (frame) doll.appendChild(elPortrait(frame));
     var g = el('div','doll');
     EQUIP_ORDER.forEach(function(s){
       var it = by[s];
       var cell = it ? slot(it, icons) : el('div','slot empty');
-      if (!it) cell.appendChild(el('div','ghost',cap(s)));
+      var ghost = SKILL_IMG['slot:' + s];
+      if (!it) cell.appendChild(ghost ? img(ghost, cap(s)) : el('div','ghost',cap(s)));
       cell.style.gridColumn = String(EQUIP_POS[s][0]); cell.style.gridRow = String(EQUIP_POS[s][1]);
       g.appendChild(cell);
     });
@@ -387,6 +401,12 @@ export const CARD_PAGE_SCRIPT = `
     cols.appendChild(list);
     c.appendChild(cols);
   };
+
+  function elPortrait(src) {
+    var face = img(src, 'Player portrait');
+    face.className = 'portrait';
+    return face;
+  }
 
   R.inventory = function(c, d, icons){
     head(c, 'Inventory', d.items.length + ' / 28');
@@ -524,18 +544,28 @@ export const CARD_PAGE_SCRIPT = `
     var g = el('div','pray');
     d.prayers.forEach(function(x){
       var t = el('div','pt' + (x.active ? ' on' : x.level > d.level ? ' lock' : ''));
+      var symbol = SKILL_IMG[(x.active || x.level <= d.level ? 'prayeron:' : 'prayeroff:') + skillKey(x.name)];
+      if (symbol) t.appendChild(img(symbol, x.name));
       t.appendChild(el('div','pn',x.name));
-      t.appendChild(el('div','pl', x.active ? 'Active' : 'Level ' + x.level));
+      t.appendChild(el('div','pl', x.active ? 'Active' : x.level > d.level ? 'Unlock at ' + x.level : 'Level ' + x.level));
       g.appendChild(t);
     });
     p.appendChild(g);
     c.appendChild(p);
     var on = d.prayers.filter(function(x){ return x.active; }).length;
-    c.appendChild(css(el('div','more', on ? on + (on === 1 ? ' prayer is on.' : ' prayers are on.') : 'No prayer is on.'), 'padding:0 4px'));
+    var summary = on ? on + (on === 1 ? ' prayer is on.' : ' prayers are on.') : 'No prayer is on.';
+    if (!d.points) summary = 'Out of Prayer points. Recharge at an altar.';
+    c.appendChild(css(el('div','more', summary), 'padding:0 4px' + (d.points ? '' : ';color:#ffb456')));
   };
 
-  R.nearby = function(c, d, icons){
-    head(c, 'Nearby', null);
+  R.nearby = function(c, d, icons, frame){
+    head(c, 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
+    if (frame) {
+      if (d.npcs.length + d.players.length + d.items.length >= 16) c.classList.add('dense');
+      var area = img(frame, 'Map of the current area');
+      area.className = 'area';
+      c.appendChild(area);
+    }
     function list(label, rowsIn, draw){
       var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
       var rs = el('div','rows');
@@ -768,9 +798,9 @@ export const CARD_PAGE_SCRIPT = `
     }
   };
 
-  // Cuts one icon per skill out of the sprite sheets (data: URLs) and makes magenta transparent.
+  // Cut the skill, prayer and equipment icons once per card tab. Magenta is transparent.
   // Returns the number of icons. Runs once, when the card tab opens.
-  window.loadSkillIcons = function(sheets, cells, size, cols){
+  window.loadSkillIcons = function(sheets, cells, defaultSize, defaultCols){
     var cache = {};
     function load(src){
       if (!cache[src]) cache[src] = new Promise(function(res){ var i = new Image(); i.onload = function(){ res(i); }; i.onerror = function(){ res(null); }; i.src = src; });
@@ -778,6 +808,7 @@ export const CARD_PAGE_SCRIPT = `
     }
     return Promise.all(Object.keys(cells).map(function(name){
       var c = cells[name];
+      var size = c.size || defaultSize, cols = c.cols || defaultCols;
       var src = sheets[c.sheet];
       if (typeof src !== 'string' || src.indexOf('data:image/png;base64,') !== 0) return null;
       return load(src).then(function(im){
@@ -798,7 +829,7 @@ export const CARD_PAGE_SCRIPT = `
   };
 
   // Draws the card and returns the height of its content in CSS pixels.
-  // frame: a PNG data: URL of the game view, for the receipt card. Other cards ignore it.
+  // Optional PNG data URL for the game view, equipment portrait or nearby map.
   window.renderCard = function(kind, data, icons, frame){
     var draw = R[kind];
     if (!draw) throw new Error('unknown card kind');

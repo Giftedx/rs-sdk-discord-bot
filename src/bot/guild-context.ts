@@ -8,6 +8,7 @@ import type { WorldData } from '../agent/world-data';
 import type { JobRunner } from '../box/job-runner';
 import type { AdventureLog } from '../discord/adventure-log';
 import type { Gallery } from '../discord/gallery';
+import type { GameArt } from '../discord/game-art';
 import type { CardSubject, MainPosts } from '../discord/posts';
 import type { StatusCard } from '../discord/status-card';
 import type { CompactState as EventState, GameEvent } from '../events/diff';
@@ -23,6 +24,12 @@ import type { BotConfig } from './config';
 import type { IdleLogout } from './idle-logout';
 import type { InfoKind, InfoState } from './info-cards';
 import type { CardRequest, createItemIdBook, Receipt } from './receipt';
+
+export interface Inspection {
+  req: CardRequest;
+  facts: string;
+  art?: () => Promise<Uint8Array | undefined>;
+}
 
 export interface JobSignal {
   signal: AbortSignal;
@@ -59,6 +66,7 @@ export interface GuildContext {
   readonly wakes: WakeCoordinator;
   readonly withLock: ReturnType<typeof createKeyedLock>;
   readonly cardSemaphore: ReturnType<typeof createSemaphore>;
+  readonly art?: GameArt;
   readonly itemIds: ReturnType<typeof createItemIdBook>;
   readonly worldData?: WorldData;
   readonly seedDir?: string;
@@ -111,7 +119,7 @@ export interface GuildContext {
 
   prevEvents(): EventState | null;
   rememberSeen(s: InfoState): void;
-  infoCard(kind: InfoKind): { req: CardRequest; facts: string } | null;
+  infoCard(kind: InfoKind): Inspection | null;
   runTick(): void;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

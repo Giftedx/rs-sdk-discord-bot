@@ -77,7 +77,7 @@ export interface GuildLink {
   // True when no action is in flight within timeoutMs (capped at 30 s). For the end of a job.
   waitIdle(timeoutMs: number): Promise<boolean>;
   // Null when there is no card tab.
-  // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
+  // Optional game view, portrait or map PNG up to CARD_FRAME_MAX_BYTES. 'latest' uses latestFrame.
   drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
   // True when the tab left the game: it then stays out, with no relogin, until login() or a relog
   // (SIGHUP), and tabReason() is LOGGED_OUT_REASON. False when the logout did not finish: the tab

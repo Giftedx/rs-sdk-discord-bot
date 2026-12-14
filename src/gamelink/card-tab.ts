@@ -1,7 +1,7 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { asBuffer, withDeadline } from '../shared/runtime';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
-import { loadSkillSheets, SKILL_CELL, SKILL_CELLS, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
+import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
 import {
   CARD_DEVICE_SCALE,
@@ -24,7 +24,7 @@ export interface CardTabOptions extends IconCacheOptions {
 }
 
 export interface CardTab {
-  /** frame: a PNG of the game view. Only the receipt card shows it. */
+  /** Optional PNG of the game view, equipment portrait or nearby map. */
   draw<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | null): Promise<Uint8Array>;
   close(): Promise<void>;
 }
@@ -91,7 +91,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       if (!ready) throw new Error('card page script did not load');
       await p.evaluate(
         (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
-        sheets as Record<string, string>, SKILL_CELLS as unknown as Record<string, unknown>, SKILL_CELL, SKILL_SHEET_COLUMNS,
+        sheets as Record<string, string>, CARD_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS,
       );
       if (closed || isStale?.()) {
         await p.close().catch(() => {});
@@ -160,7 +160,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
       lastViewport.set(activePage, { width, height: maxHeight });
     }
-    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status')
+    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status' || kind === 'nearby' || kind === 'equipment')
       ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
       : null;
     const content = await activePage.evaluate(

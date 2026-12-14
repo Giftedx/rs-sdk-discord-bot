@@ -26,6 +26,7 @@ interface Options {
   route?: Route;
   save(record: BannerRecord): void;
   checkpoint(route: Route): void;
+  observe?(route: Route): void;
   log(line: string): void;
   now?(): number;
 }
@@ -93,6 +94,7 @@ export function bannerSync(o: Options) {
       }
       previousAt = sample.at;
       instruction = request;
+      if (changed || moved || dirty) o.observe?.({ instruction, points });
       if (changed || (unsaved && now >= checkpointAt)) {
         o.checkpoint({ instruction, points });
         checkpointAt = now + 30_000;

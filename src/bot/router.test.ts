@@ -13,6 +13,7 @@ import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
+import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, SORT_FAILED_NOTICE,
@@ -186,6 +187,38 @@ function makeRouterFixture(opts: {
 }
 
 describe('createGuildRouter', () => {
+  test('Nearby draws only the matching request trail, with no line to stale positions', () => {
+    const end = { x: 2791, z: 3182, level: 0 };
+    const route = { instruction: 5, points: [{ ...end, x: 2790 }, end] };
+    expect(nearbyPoints(end, 5, route)).toEqual(route.points);
+    expect(nearbyPoints(end, 6, route)).toEqual([end]);
+    expect(nearbyPoints({ ...end, level: 1 }, 5, route)).toHaveLength(1);
+    expect(nearbyPoints({ ...end, z: 3200 }, 5, route)).toHaveLength(1);
+    const { ctx, db } = makeRouterFixture();
+    const art = inspectionArt(ctx);
+    expect(art.nearby({ ...end, x: Infinity })).toBeUndefined();
+    ctx.cfg.gameBanner = false;
+    expect(art.nearby(end)).toBeUndefined();
+    db.close();
+  });
+
+  test('equipment omits a mismatched helmet and art failures still return the requested card', async () => {
+    const { ctx, db, drawnCards } = makeRouterFixture();
+    let reads = 0;
+    ctx.link.chathead = async () => {
+      reads++;
+      return { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    };
+    const info = ctx.infoCard('equipment')!;
+    expect(await info.art!()).toBeUndefined();
+    ctx.cfg.gameAvatar = false;
+    expect(await inspectionArt(ctx).equipment(74)).toBeUndefined();
+    expect(reads).toBe(1);
+    expect(await drawInspection(ctx, { ...info, art: async () => { throw new Error('missing sprite'); } })).toEqual(PNG);
+    expect(drawnCards).toEqual(['equipment']);
+    db.close();
+  });
+
   test('/help and How to Play button return beginner guide with dynamic level-based starter ideas', async () => {
     const fx = makeRouterFixture({ readAll: true });
     const replies: { embeds: HelpEmbed[]; flags?: number }[] = [];

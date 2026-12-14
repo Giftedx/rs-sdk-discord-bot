@@ -22,14 +22,15 @@ test('reuse existing app emoji, import only missing sprites, skip failed items, 
   item.data.fill(255);
   const icons = { get: async (id: number) => id === 995 ? 'data:image/png;base64,' + PNG.sync.write(item).toString('base64') : null };
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(25);
+  expect(entries.length).toBe(26);
+  expect(art.tag('Bank')).toStartWith('<:cp_bank:');
   expect(art.id('unrelated')).toBeUndefined();
   expect(art.reaction({ kind: 'level_up', skill: 'Mining', from: 9, level: 10 })).toBe('<:cp_mining:123456789012345678>');
   expect(art.tag('Coins')).toStartWith('<:cp_coins:');
   expect(art.tag('Logs')).toBe('');
   expect(art.id('skills')).toBeDefined();
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(25);
+  expect(entries.length).toBe(26);
 });
 
 test('a deleted emoji cannot block the card or remove its action', async () => {

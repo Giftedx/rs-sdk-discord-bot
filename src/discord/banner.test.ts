@@ -40,6 +40,20 @@ function fixture() {
   return { f, opts, tick: bannerSync(opts) };
 }
 
+test('Nearby can read movement before the banner cooldown or next database checkpoint', async () => {
+  const { f, opts } = fixture();
+  const lengths: number[] = [];
+  const tick = bannerSync({ ...opts, observe: r => lengths.push(r.points.length) });
+  f.id = 15;
+  await tick();
+  f.now += 600;
+  f.player.worldX++;
+  await tick();
+  expect(lengths).toEqual([1, 2]);
+  expect(f.saves).toHaveLength(0);
+  expect(f.route?.points).toHaveLength(1);
+});
+
 test('walks during cooldown, retains the finish, resets at the next instruction and skips duplicate uploads', async () => {
   const { f, tick, opts } = fixture();
   await tick();

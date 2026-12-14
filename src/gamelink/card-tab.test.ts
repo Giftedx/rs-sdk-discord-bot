@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
 import { SAMPLE_CARDS } from '../cards/samples';
@@ -95,10 +95,48 @@ describe('card tab', () => {
     expect(liveWith.width).toBe(CARD_SIZES.live_status.width * CARD_DEVICE_SCALE);
     expect(liveWith.height - liveWithout.height).toBeGreaterThanOrEqual(340 * CARD_DEVICE_SCALE);
     expect(liveWith.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height * CARD_DEVICE_SCALE);
-    // Other cards ignore a frame.
+    // A level card has no frame.
     const level = await tab!.draw('level_up', SAMPLE_CARDS.level_up, frame);
     expect(pngSize(level)).toEqual(pngSize(await tab!.draw('level_up', SAMPLE_CARDS.level_up)));
     if (PNG_DIR) writeFileSync(join(PNG_DIR, 'instruction_receipt-frame.png'), png);
+  }, T);
+
+  browserTest('equipment, prayer and nearby cards show the matching game art and keep all rows visible', async () => {
+    const frame = new Uint8Array(ONE_PIXEL_PNG);
+    const plain = await tab!.draw('equipment', SAMPLE_CARDS.equipment);
+    const face = await tab!.draw('equipment', SAMPLE_CARDS.equipment, frame);
+    expect(pngSize(face).height).toBeGreaterThan(pngSize(plain).height);
+    const full = {
+      npcs: Array(8).fill(SAMPLE_CARDS.nearby.npcs[0]),
+      players: Array(8).fill(SAMPLE_CARDS.nearby.players[0]),
+      items: Array(8).fill(SAMPLE_CARDS.nearby.items[0]),
+    };
+    const area = await tab!.draw('nearby', full, frame);
+    expect(pngSize(area).height).toBeGreaterThan(pngSize(await tab!.draw('nearby', full)).height);
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/prayeron.png', import.meta.url))) return;
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async (sample, png) => {
+      const w = window as unknown as {
+        renderCard(k: string, d: unknown, i: object, v?: string): Promise<number>;
+        clearCard(): void;
+      };
+      const nearbyHeight = await w.renderCard('nearby', sample, {}, png);
+      await w.renderCard('equipment', { worn: [] }, {}, png);
+      const empty = document.querySelectorAll('.slot.empty img').length;
+      const portrait = document.querySelectorAll('.portrait').length;
+      const prayers = ['Protect from Melee', 'Thick Skin', 'Rapid Heal'].map((name,i) =>
+        ({ name, active: i === 1, level: [43,1,22][i] }));
+      await w.renderCard('prayer', { points: 15, level: 25, prayers }, {});
+      const icons = Array.from(document.querySelectorAll<HTMLImageElement>('.pt img'), im => im.alt);
+      const locked = document.querySelector('.pt.lock')?.textContent;
+      const active = document.querySelector('.pt.on')?.textContent;
+      w.clearCard();
+      return { nearbyHeight, empty, portrait, icons, locked, active };
+    }, full, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(check.nearbyHeight).toBeLessThanOrEqual(CARD_SIZES.nearby.height);
+    expect(check).toMatchObject({ empty: 11, portrait: 1, icons: ['Protect from Melee', 'Thick Skin', 'Rapid Heal'] });
+    expect(check.locked).toContain('Unlock at 43');
+    expect(check.active).toContain('Thick SkinActive');
   }, T);
 
   browserTest('draws markup in names as text and loads nothing it names', async () => {

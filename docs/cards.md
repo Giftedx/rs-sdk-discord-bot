@@ -71,7 +71,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Private `/status` or **Status** | `status` |
-| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby` |
+| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

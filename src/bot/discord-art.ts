@@ -41,6 +41,7 @@ export function startDiscordArt(client: Client<true>, cfg: BotConfig, art: GameA
         save: record => db.setSeen(name, key, record),
         route: db.getSeen<Route>(name, 'route')?.value,
         checkpoint: route => db.setSeen(name, 'route', route),
+        observe: route => art.routes.set(name, route),
       }));
     }
     if (!cfg.gameAvatar || !game.chathead) continue;

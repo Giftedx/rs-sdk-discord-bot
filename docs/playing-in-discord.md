@@ -56,7 +56,10 @@ The bot normally pins the public status card. It checks for changes every 15 sec
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
-- **Skills**, **Inventory**, **Equipment** and **Nearby** need current game data.
+- **Skills** shows your levels. Its button uses the icon of the skill with the most XP gained in the last 15 minutes.
+- **Inventory** shows the contents of your bag. **Equipment** shows worn items, empty slots and a portrait when available.
+- **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
+- **Nearby** shows nearby characters and loot. When maps are on, the red pin marks your position. A gold line shows recent movement when available. You can check this map between profile updates.
 - **Quests** lists the quests that the bot recorded as complete.
 - **Bank** and **Market (GE)** show the last bank contents and Grand Exchange offers the bot saw. These can be out of date.
 
