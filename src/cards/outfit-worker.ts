@@ -2,7 +2,7 @@ import { PNG } from 'pngjs';
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { CARD_DEVICE_SCALE, CARD_SIZES } from './schema';
 import type { Outfit } from '../shared/outfit';
-import { idleFrames, modelScene, pack, playerParts, project, raster } from './model-scene';
+import { idleFrames, modelScene, outfitViews, pack, playerParts, toPng } from './model-scene';
 
 async function render({ gender, parts, colours, ready }: Outfit, background?: Uint8Array) {
   const scene = await modelScene();
@@ -22,26 +22,30 @@ async function render({ gender, parts, colours, ready }: Outfit, background?: Ui
   const sequence: number[] = [];
   const frame = idleFrames(scene, new Map([['player', { readyanim: seq }]]), background ? sequence : undefined).get(seq);
   if (frame === undefined || !scene.Frames.list[frame]) throw new Error('Missing standing pose');
-  if (background) {
-    const poses = sequence.filter(id => scene.Frames.list[id]);
-    const views = Array.from({ length: 40 }, (_, i) => {
-      const copy = scene.Model.copyForAnim(m, false, false, false);
-      copy.prepareAnim();
-      copy.calculateNormals(64, 850, -30, -50, -30, true);
-      copy.animate(poses[Math.floor(i * poses.length * 2 / 40) % poses.length]);
-      return raster(scene, copy, 28, (145 + Math.round(i * 2048 / 40)) % 2048);
-    });
-    return turntable(background, views);
-  }
-  m.prepareAnim();
-  m.calculateNormals(64, 850, -30, -50, -30, true);
-  m.animate(frame);
-  return project(scene, m, 28, 145, null);
+  const poses = background ? sequence.filter(id => scene.Frames.list[id]) : [frame];
+  const count = background ? 40 : 1;
+  const models = Array.from({ length: count }, (_, i) => {
+    const copy = scene.Model.copyForAnim(m, false, false, false);
+    copy.prepareAnim();
+    copy.calculateNormals(64, 850, -30, -50, -30, true);
+    copy.animate(poses[Math.floor(i * poses.length * 2 / count) % poses.length]);
+    // Revision 289 labels 1–4 are toes and heels, 5–6 the lower legs. The
+    // standing pose lifts one boot. Keep the bind height at the soles and
+    // blend back to the animated pose up the shins, preserving the stance.
+    for (let v = 0; v < m.numPoints; v++) {
+      if (m.vertexLabel[v] < 1 || m.vertexLabel[v] > 6) continue;
+      const weight = Math.min(1, Math.max(0, (m.pointY[v] + 40) / 30));
+      copy.pointY[v] += Math.round((m.pointY[v] - copy.pointY[v]) * weight);
+    }
+    return copy;
+  });
+  const views = outfitViews(scene, models);
+  return background ? turntable(background, views) : toPng(views[0], null);
 }
 
 // Use a single camera scale and palette for the whole turn. Only the model area
 // changes after the first frame. The rest of the card stays sharp and still.
-function turntable(background: Uint8Array, views: ReturnType<typeof raster>[]) {
+function turntable(background: Uint8Array, views: ReturnType<typeof outfitViews>) {
   const scale = CARD_DEVICE_SCALE;
   const bytes = Buffer.from(background);
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
@@ -50,11 +54,23 @@ function turntable(background: Uint8Array, views: ReturnType<typeof raster>[]) {
   }
   const { data } = PNG.sync.read(bytes);
   const w = views[0].w;
-  const widest = Math.max(...views.map(v => v.x1 - v.x0 + 1));
+  const centre = w / 2;
+  const radius = Math.max(...views.map(v => Math.max(centre - v.x0, v.x1 + 1 - centre)));
   const top = Math.min(...views.map(v => v.y0)), bottom = Math.max(...views.map(v => v.y1));
   const span = 150 * scale, tall = 280 * scale;
-  const step = Math.max(widest / span, (bottom - top + 1) / tall);
+  const step = Math.max(2 * radius / span, (bottom - top + 1) / (tall - 12 * scale));
   const origin = Math.floor((height - tall) / 2 + 16 * scale) * width + (width - span) / 2;
+  // A soft, stationary contact shadow gives the boots a visible ground plane.
+  const floor = (tall - 1) / 2 + (bottom - top) / (2 * step);
+  const shadowWidth = Math.min(span / 2, (bottom - top) / (3 * step));
+  for (let y = Math.floor(floor - 5 * scale); y <= floor + 5 * scale; y++) {
+    for (let x = 0; x < span; x++) {
+      const r2 = ((x - span / 2) / shadowWidth) ** 2 + ((y - floor) / (5 * scale)) ** 2;
+      if (r2 >= 1) continue;
+      const at = (origin + y * width + x) * 4;
+      for (let c = 0; c < 3; c++) data[at+c] *= 1 - 0.55 * (1 - r2) ** 2;
+    }
+  }
   const samples = new Uint8Array(data.length + views.length * w * w / 4);
   samples.set(data);
   let n = data.length;
@@ -69,8 +85,7 @@ function turntable(background: Uint8Array, views: ReturnType<typeof raster>[]) {
   const table = [...palette, [0,0,0]];
   const gif = GIFEncoder();
   const patch = new Uint8Array(span * tall * 4);
-  for (const [index, { pixels, x0, x1 }] of views.entries()) {
-    const centre = Math.max(x1 + 1 - span * step / 2, Math.min(w/2, x0 + span * step / 2));
+  for (const [index, { pixels }] of views.entries()) {
     for (let y = 0; y < tall; y++) {
       const sy = Math.round((top + bottom)/2 + (y - (tall-1)/2) * step);
       for (let x = 0; x < span; x++) {
