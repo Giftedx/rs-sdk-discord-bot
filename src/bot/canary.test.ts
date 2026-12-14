@@ -28,7 +28,7 @@ import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
 import { runBot } from './main';
-import { PAUSE_BTN_ID } from './router';
+import { RESUME_BTN_ID } from './router';
 
 const REPO_ROOT = resolve(dirname(import.meta.path), '..', '..');
 const PNG_1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 1, 1]);
@@ -387,7 +387,7 @@ describe('E5 local-stack multi-feature canary', () => {
 
     await g1.onCommand(mkCmd('status', { roles: [roleAllowed, roleOp] }, 'op1'));
     const statusComponents = (cmdReplies.at(-1)!.components ?? []) as { components: { data: { custom_id?: string; label?: string } }[] }[];
-    expect(statusComponents[0]?.components.some(b => b.data.custom_id === PAUSE_BTN_ID && b.data.label === 'Resume')).toBe(true);
+    expect(statusComponents[0]?.components.some(b => b.data.custom_id === RESUME_BTN_ID && b.data.label === 'Resume')).toBe(true);
 
     // Non-operator cannot cancel u2's row via /cancel; operator can cancel u2's row; u1 can cancel own row.
     await g1.onCommand(mkCmd('cancel', { roles: [roleAllowed] }, 'u1', { int: idB }));

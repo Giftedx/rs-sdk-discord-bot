@@ -135,7 +135,9 @@ export const CHECK_BANK_INSTRUCTION = 'walk to the nearest bank and open it';
 /** At most this many welcome replies per guild and minute, so a raid of new members cannot flood the channel. */
 const WELCOMES_PER_GUILD_MINUTE = 5;
 const welcomeKey = (userId: string): string => `welcomed:${userId}`;
-export const PAUSE_BTN_ID = 'pause_toggle';
+export const PAUSE_BTN_ID = 'pause_bot';
+export const RESUME_BTN_ID = 'resume_bot';
+const PAUSED_PREFIX = '**[PAUSED]**\n';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
 export const CANCEL_TIMER_BTN_PREFIX = 'cancel_timer:';
 export const CONFIRM_INST_PREFIX = 'confirm_inst:';
@@ -469,11 +471,10 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
-  function statusText(includeOperatorInfo = false): string {
+  function statusText(includeOperatorInfo = false, paused = db.isPaused(guildCfg.name)): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(guildCfg.name);
     const b = budget.status();
-    const paused = db.isPaused(guildCfg.name);
     const current = ctx.current;
     const goal = ctx.getGoal();
     const capLine = (s: string, n: number) => capCodePoints(s, n);
@@ -503,7 +504,6 @@ export function createGuildRouter(ctx: GuildContext) {
       ? `**Location:** ${formatPlace(p.worldX, p.worldZ, p.level)} · **HP:** ${p.hp}/${p.maxHp}${p.combat?.inCombat ? ' (in combat)' : ''} · **Combat:** lvl ${p.combatLevel}`
       : `**Game:** ${tabNote ?? 'Connecting to the game...'}`;
 
-    const safeGameState = includeOperatorInfo ? clean(ctx.gameState()).replace(/```/g, '`\u200b``').slice(0, 900) : '';
     const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
     let scriptLine: string | null = null;
     if (includeOperatorInfo) {
@@ -527,11 +527,22 @@ export function createGuildRouter(ctx: GuildContext) {
       ...(healthLine ? [`**Health:** ${healthLine}`] : []),
       // Players see the spend only with DISCORD_SHOW_SPEND; operators always see it.
       ...(includeOperatorInfo || cfg.showSpend ? [`**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`] : []),
-      ...(includeOperatorInfo ? ['```', safeGameState, '```'] : []),
     ].join('\n'));
     const out = [head, ...(threads ? [threads] : []), tail].join('\n');
-    // The same cut as clean() makes at Discord's message limit.
-    return capDiscordText(out);
+    if (!includeOperatorInfo) return capDiscordText(out);
+    // Reserve space for the pause indicator, closing fence and omission notice. Clean before
+    // measuring so a redacted name, a broken mention or an emoji cannot change the cut.
+    const limit = DISCORD_MAX - PAUSED_PREFIX.length;
+    const report = clean(ctx.gameState()).replace(/```/g, '`\u200b``');
+    const fence = '\n```\n', end = '\n```', cut = '\n[... cut ...]';
+    const room = limit - out.length - fence.length - end.length;
+    if (report.length <= room) return out + fence + report + end;
+    const lines = report.slice(0, Math.max(0, room - cut.length + 1));
+    const last = lines.lastIndexOf('\n');
+    if (last > 0) return out + fence + lines.slice(0, last).trimEnd() + end + cut;
+    const summary = out.split('\n');
+    while (summary.length && summary.join('\n').length + cut.length > limit) summary.pop();
+    return summary.join('\n') + cut;
   }
 
   /**
@@ -706,13 +717,22 @@ export function createGuildRouter(ctx: GuildContext) {
     return id;
   }
 
-  function applyPaused(paused: boolean, reason?: string): string {
+  // Ephemeral replies cannot be edited through the channel. Keep only recent, private
+  // edit handles, never persist them, and never send new operator data to a past viewer.
+  const panels = new Map<string, { refresh(): Promise<void>; timer: ReturnType<typeof setTimeout> }>();
+  function forgetPanel(id: string) {
+    clearTimeout(panels.get(id)?.timer);
+    panels.delete(id);
+  }
+
+  function applyPaused(paused: boolean, reason?: string, sourceId?: string): string {
     db.setPaused(guildCfg.name, paused);
     if (paused) {
       ctx.stopAutopilot('the bot was paused');
       db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the bot was paused.');
     }
     if (!paused) ctx.runNext();
+    for (const [id, panel] of panels) if (id !== sourceId) void panel.refresh();
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
     return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
@@ -784,7 +804,8 @@ export function createGuildRouter(ctx: GuildContext) {
     const goal = ctx.getGoal() ?? ctx.current?.row.text ?? 'Waiting for an instruction.';
     const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, clean(goal)) : null;
     let deferred = false;
-    if (statusData && canDefer) {
+    const operator = canOperate(member);
+    if ((statusData || operator) && canDefer) {
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         deferred = true;
@@ -800,21 +821,23 @@ export function createGuildRouter(ctx: GuildContext) {
       : null;
     if (ctx.stopping) return;
     const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'status.png' })] : [];
-    const operator = canOperate(member);
-    const rowButtons: ButtonBuilder[] = [];
-    if (operator) {
-      const paused = db.isPaused(guildCfg.name);
-      rowButtons.push(
-        new ButtonBuilder()
-          .setCustomId(PAUSE_BTN_ID)
-          .setLabel(paused ? 'Resume' : 'Pause')
-          .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
-      );
+    const panel = statusPanel(operator, userId);
+    const paused = db.isPaused(guildCfg.name);
+    const payload = { ...panel(paused), ...(files.length > 0 ? { files } : {}) };
+    if (deferred) {
+      const message = await interaction.editReply(payload).catch(() => null);
+      if (operator && message) watchPanel(message.id, interaction.webhook, panel, paused);
+    } else {
+      await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
     }
+  }
+
+  function statusPanel(operator: boolean, userId: string | undefined) {
+    const rowButtons: ButtonBuilder[] = [];
     const waiting = db.listQueue(guildCfg.name)
       .filter(r => r.status === 'waiting' && (r.wake === 'instruction' || (operator && r.wake === 'timer')));
     for (const w of waiting) {
-      if (rowButtons.length >= 5) break;
+      if (rowButtons.length >= (operator ? 4 : 5)) break;
       if (!operator && w.userId !== userId) continue;
       const label = buttonLabel('Cancel: ', clean(w.text).replace(/\s+/g, ' '));
       rowButtons.push(
@@ -835,21 +858,36 @@ export function createGuildRouter(ctx: GuildContext) {
     // Discord takes at most 5 buttons per row and 5 rows: one control row plus up to two timer rows.
     const timerRows: ButtonBuilder[][] = [];
     for (let i = 0; i < timerButtons.length; i += 5) timerRows.push(timerButtons.slice(i, i + 5));
-    const components = [rowButtons, ...timerRows]
-      .filter(b => b.length > 0)
-      .map(b => new ActionRowBuilder<ButtonBuilder>().addComponents(b));
-    const payload = {
-      // statusText() is already clean: a second clean() would break its thread mentions.
-      content: statusText(operator),
-      ...(files.length > 0 ? { files } : {}),
-      ...(components.length > 0 ? { components } : {}),
-      allowedMentions: { parse: [] as [] },
+    const snapshot = statusText(operator, !operator && db.isPaused(guildCfg.name));
+    return (paused: boolean) => {
+      const actions = operator ? [new ButtonBuilder()
+        .setCustomId(paused ? RESUME_BTN_ID : PAUSE_BTN_ID)
+        .setLabel(paused ? 'Resume' : 'Pause')
+        .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary), ...rowButtons] : rowButtons;
+      const components = [actions, ...timerRows]
+        .filter(b => b.length > 0)
+        .map(b => new ActionRowBuilder<ButtonBuilder>().addComponents(b));
+      return {
+        content: (operator && paused ? PAUSED_PREFIX : '') + snapshot,
+        ...(components.length ? { components } : {}),
+        allowedMentions: { parse: [] as [] },
+      };
     };
-    if (deferred) {
-      await interaction.editReply(payload).catch(() => {});
-    } else {
-      await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
-    }
+  }
+
+  function watchPanel(id: string, webhook: ButtonInteraction['webhook'], panel: ReturnType<typeof statusPanel>, shown: boolean) {
+    forgetPanel(id);
+    if (panels.size >= 16) forgetPanel(panels.keys().next().value!);
+    let edits = Promise.resolve();
+    const entry = {
+      timer: setTimeout(() => forgetPanel(id), 14 * 60_000).unref(),
+      refresh: () => edits = edits.then(async () => {
+        if (panels.get(id) !== entry || ctx.stopping) return;
+        await webhook.editMessage(id, panel(db.isPaused(guildCfg.name)));
+      }).catch(() => { if (panels.get(id) === entry) forgetPanel(id); }),
+    };
+    panels.set(id, entry);
+    if (shown !== db.isPaused(guildCfg.name)) void entry.refresh();
   }
 
   /** Remembers a plain message that the bot did not take, so that its author can send it with 🤖. */
@@ -1296,13 +1334,26 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    if (interaction.customId === PAUSE_BTN_ID) {
+    if ([PAUSE_BTN_ID, RESUME_BTN_ID, 'pause_toggle'].includes(interaction.customId)) {
       if (!canOperate(member)) {
         await interaction.reply({ content: 'You do not have permission to pause or resume the bot.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      const msg = applyPaused(!db.isPaused(guildCfg.name), 'button');
-      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
+      // Never invert the current state on a stale click. Old toggle buttons only refresh.
+      const paused = db.isPaused(guildCfg.name);
+      const target = interaction.customId === 'pause_toggle' ? paused : interaction.customId === PAUSE_BTN_ID;
+      const id = interaction.message?.id;
+      if (target !== paused) applyPaused(target, 'button', id);
+      if (interaction.message?.flags.has(MessageFlags.Ephemeral)) {
+        const panel = statusPanel(true, userId);
+        forgetPanel(id);
+        try {
+          await interaction.update(panel(target));
+          watchPanel(id, interaction.webhook, panel, target);
+          return;
+        } catch { /* The old panel may have expired. Give the operator the actual state. */ }
+      }
+      await interaction.reply({ content: db.isPaused(guildCfg.name) ? 'Bot paused.' : 'Bot resumed.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
 
