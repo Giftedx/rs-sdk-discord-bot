@@ -1618,10 +1618,12 @@ async function raceWalkWithSignal(
   }
 }
 
-/** One exact local leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
+/** One exact leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
 export async function walkExact(
   sdk: Pick<HelperSdk, 'getState'> & {
-    findPath(x: number, z: number): { success: boolean; waypoints: HelperPoint[] };
+    findPath(x: number, z: number): {
+      success: boolean; reachedDestination?: boolean; waypoints: (HelperPoint & { level?: number })[];
+    };
     sendClickComponent(id: number): Promise<ActionResult>;
     sendWalk(x: number, z: number, running: boolean): Promise<ActionResult>;
     waitForTicks(n: number): Promise<unknown>;
@@ -1632,8 +1634,9 @@ export async function walkExact(
   const { x, z } = target;
   const start = sdk.getState()?.player;
   if (!start || !isAlive(sdk) || start.combat?.inCombat || isFleeing(protections)) return fail('Unsafe to walk');
-  if (![x, z].every(Number.isInteger) || Math.max(Math.abs(x - start.worldX), Math.abs(z - start.worldZ)) > 48 ||
-    wildernessLevel(x, z) > 0) return fail('Invalid or distant waypoint');
+  const valid = (v: number) => Number.isInteger(v) && v > 0 && v < 16384;
+  if (!valid(x) || !valid(z)) return fail('Invalid waypoint');
+  if (wildernessLevel(x, z) > 0) return fail('Path enters the Wilderness');
   if (start.worldX === x && start.worldZ === z) return 'Already there';
 
   // The pinned Client.tryMove always writes a run flag, even for sendWalk(false).
@@ -1641,14 +1644,21 @@ export async function walkExact(
   // queue a second step until the server has reported the first one.
   const path = sdk.findPath(x, z);
   const end = path.waypoints.at(-1);
-  if (!path.success || end?.x !== x || end.z !== z) return fail('No path to the exact tile');
+  if (!path.success || path.reachedDestination === false || end?.x !== x || end.z !== z) return fail('No path to the exact tile');
+  // Allow three game ticks per click/observation and reserve time for mode
+  // selection and settling. Count the real detour, not straight-line distance.
+  const reserveMs = 8_000;
+  const maxSteps = Math.floor((timeLeftMs() - reserveMs) / 1_800);
   const steps: HelperPoint[] = [];
   let sx = start.worldX, sz = start.worldZ;
   for (const corner of path.waypoints) {
+    if (!valid(corner.x) || !valid(corner.z) || (corner.level !== undefined && corner.level !== start.level)) {
+      return fail('Invalid path segment');
+    }
     const dx = corner.x - sx, dz = corner.z - sz;
     if (dx && dz && Math.abs(dx) !== Math.abs(dz)) return fail('Invalid path segment');
     const length = Math.max(Math.abs(dx), Math.abs(dz));
-    if (!Number.isInteger(length) || length + steps.length > 96) return fail('Invalid or long path');
+    if (length + steps.length > maxSteps) return fail('Path exceeds job time');
     for (let n = 0; n < length; n++) {
       sx += Math.sign(dx);
       sz += Math.sign(dz);
@@ -1663,6 +1673,7 @@ export async function walkExact(
     p.level === start.level && !p.combat?.inCombat && !isFleeing(protections);
   let prev = start;
   for (const step of steps) {
+    if (shouldWrapUp(reserveMs)) return fail('Path exceeds job time');
     const ready = sdk.getState()?.player;
     if (!safe(ready) || ready?.worldX !== prev.worldX || ready.worldZ !== prev.worldZ) return fail('Walk interrupted');
     if (!(await sdk.sendWalk(step.x, step.z, false)).success) return fail('Walk rejected');
@@ -1671,8 +1682,7 @@ export async function walkExact(
       const p = sdk.getState()?.player;
       if (!p || !safe(p)) return fail('Walk interrupted');
       if (p.worldX === step.x && p.worldZ === step.z) { prev = p; break; }
-      if ((p.worldX !== prev.worldX && p.worldX !== step.x) ||
-        (p.worldZ !== prev.worldZ && p.worldZ !== step.z)) return fail('Left the walking path');
+      if (p.worldX !== prev.worldX || p.worldZ !== prev.worldZ) return fail('Left the walking path');
     }
     if (prev.worldX !== step.x || prev.worldZ !== step.z) return fail('Step blocked');
   }
