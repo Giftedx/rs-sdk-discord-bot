@@ -44,73 +44,147 @@ function limits(left: number, seconds: number) {
   return new Headers({ 'X-RateLimit-Remaining': String(left), 'X-RateLimit-Reset-After': String(seconds) });
 }
 
-test('available capacity allows repeated previews during a walk and a prompt finish', async () => {
+test('profile collects movement across requests and starts the next trail at the last published tile', async () => {
   const { f, opts } = fixture();
   const tick = bannerSync({ ...opts, upload: async () => ({ banner: 'ok', headers: limits(4, 5) }) });
-  f.id = 1;
   await tick();
-  for (let i = 0; i < 80; i++) {
-    f.now += 1000;
-    f.player.worldX++;
+  for (const id of [1, 2]) {
+    f.id = id;
     await tick();
-  }
-  expect(f.views.map(v => v.length)).toEqual([16, 36, 56, 76]);
-  f.id = null;
-  await tick();
-  expect(f.saves).toHaveLength(4);
-  f.now += 3000;
-  await tick();
-  expect(f.views.at(-1)).toHaveLength(81);
-  f.now += 30_000;
-  await tick();
-  expect(f.saves).toHaveLength(5);
-});
-
-test('reserve the last upload for the finish and respect an exhausted window after restart', async () => {
-  for (const left of [0, 1]) {
-    const { f, opts } = fixture();
-    const upload = async () => ({ banner: 'ok', headers: limits(left, 90.5) });
-    const tick = bannerSync({ ...opts, upload });
-    f.id = 1;
-    await tick();
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 30; i++) {
       f.now += 1000;
       f.player.worldX++;
       await tick();
     }
-    expect(f.saves).toHaveLength(1);
-    const restart = bannerSync({ ...opts, saved: f.saves[0], route: f.route, upload });
     f.id = null;
-    await restart();
-    expect(f.saves).toHaveLength(1 + left);
-    f.now += 46_500;
-    await restart();
-    expect(f.saves).toHaveLength(2);
+    await tick();
+    expect(f.route!.points).toHaveLength(31);
   }
+  expect(f.saves).toHaveLength(1);
+  const restart = bannerSync({ ...opts, saved: f.saves[0], route: f.route });
+  f.now = f.saves[0].at + 599_999;
+  await restart();
+  expect(f.saves).toHaveLength(1);
+  f.now++;
+  await restart();
+  expect(f.views[1]).toHaveLength(61);
+  expect(f.route?.travel?.points).toEqual(f.views[1].slice(-1));
+  f.now += 1000;
+  f.player.worldX++;
+  await restart();
+  f.now += 600_000;
+  await restart();
+  expect(f.views[2].map(p => p.x)).toEqual([2851, 2852]);
+  f.now += 600_000;
+  await restart();
+  expect(f.saves).toHaveLength(3);
 });
 
-test('a long retry delay survives a restart and applies to the finish', async () => {
+test('an exhausted Discord window delays even a scheduled banner across restarts', async () => {
   const { f, opts } = fixture();
-  const tick = bannerSync({ ...opts, upload: async () => {
-    if (f.saves.length) throw { status: 429, retryAfter: 125_000 };
-    return { banner: 'ok', headers: limits(3, 5) };
-  } });
+  const tick = bannerSync({ ...opts, upload: async () => ({ banner: 'ok', headers: limits(0, 720.5) }) });
+  await tick();
+  f.now += 1000;
+  f.player.worldX++;
   f.id = 1;
   await tick();
-  for (let i = 0; i < 35; i++) {
+  f.id = null;
+  await tick();
+  const restart = bannerSync({ ...opts, saved: f.saves[0], route: f.route });
+  f.now = f.saves[0].at + 721_499;
+  await restart();
+  expect(f.saves).toHaveLength(1);
+  f.now++;
+  await restart();
+  expect(f.saves).toHaveLength(2);
+});
+
+test('HTTP 400 and long rate delays keep unpublished steps through restart and log no private text', async () => {
+  for (const status of [400, 429]) {
+    const { f, opts } = fixture();
+    const tick = bannerSync({ ...opts, upload: async () => {
+      if (f.saves.length) throw { status, retryAfter: 125_000, code: 50035, message: 'private' };
+      return { banner: 'ok', headers: limits(3, 5) };
+    } });
+    await tick();
     f.now += 1000;
     f.player.worldX++;
     await tick();
+    f.now += 599_000;
+    await tick();
+    expect(f.logs.at(-1)).toBe('Cannot upload the route banner (HTTP ' + status + ') Discord 50035. The bot will retry.');
+    const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
+    await restart();
+    f.now += 1000;
+    f.player.worldX++;
+    await restart();
+    f.now += 123_999;
+    await restart();
+    expect(f.views).toHaveLength(2);
+    f.now++;
+    await restart();
+    expect(f.views.at(-1)?.map(p => p.x)).toEqual([2791, 2792, 2793]);
   }
-  expect(f.logs.at(-1)).toContain('429');
+});
+
+test('upgrade recognises a published legacy trail during cooldown and begins at its endpoint', async () => {
+  const { f, opts, tick } = fixture();
+  f.id = 1;
+  await tick();
+  f.player.worldX++;
+  f.now += 1000;
   f.id = null;
-  const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
-  f.now += 124_999;
+  await tick();
+  const route = { instruction: null, points: f.route!.points };
+  const restart = bannerSync({ ...opts, route, saved: f.saves[0] });
   await restart();
-  expect(f.views).toHaveLength(2);
-  f.now++;
+  expect(f.saves).toHaveLength(1);
+  expect(f.route!.travel?.points).toEqual(route.points.slice(-1));
+  f.now += 1000;
+  f.player.worldX++;
   await restart();
-  expect(f.views).toHaveLength(3);
+  f.now += 600_000;
+  await restart();
+  expect(f.views.at(-1)?.map(p => p.x)).toEqual([2792, 2793]);
+});
+
+test('movement during upload belongs to the following profile update', async () => {
+  const { f, opts } = fixture();
+  const tick = bannerSync({ ...opts, upload: async () => {
+    if (!f.saves.length) {
+      f.now += 1000;
+      f.player.worldX++;
+      await tick();
+    }
+    return { banner: 'ok' };
+  } });
+  await tick();
+  f.now += 600_000;
+  await tick();
+  expect(f.views[1].map(p => p.x)).toEqual([2791, 2792]);
+});
+
+test('an instruction without movement preserves the finished route and its upload budget', async () => {
+  const { f, opts } = fixture();
+  const tick = bannerSync({ ...opts, upload: async () => ({ banner: 'ok', headers: limits(3, 5) }) });
+  f.id = 1;
+  await tick();
+  f.now += 1000;
+  f.player.worldX++;
+  f.id = null;
+  await tick();
+  const trail = f.route!.points;
+  expect(trail).toHaveLength(2);
+  f.now += 640_000;
+  f.id = 2;
+  await tick();
+  expect(f.route!.points).toHaveLength(1);
+  f.now += 16_000;
+  await tick();
+  f.id = null;
+  await tick();
+  expect(f.route!.travel!.points).toEqual(trail.slice(-1));
+  expect(f.saves).toHaveLength(1);
 });
 
 test('Nearby can read movement before the banner cooldown or next database checkpoint', async () => {
@@ -141,11 +215,11 @@ test('walks during cooldown, retains the finish, resets at the next instruction 
   await tick();
   expect(f.route?.points.map((p) => p.x)).toEqual([2791, 2792, 2793, 2794, 2795, 2796]);
   expect(f.views.length).toBe(1);
-  f.now += 360_000;
+  f.now += 600_000;
   await tick();
   expect(f.views[1]).toEqual(f.route!.points);
   const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
-  f.now += 360_000;
+  f.now += 600_000;
   await restart();
   expect(f.saves).toHaveLength(2);
   f.id = 11;
@@ -157,38 +231,6 @@ test('walks during cooldown, retains the finish, resets at the next instruction 
   f.now += 15_000;
   await restart();
   expect(f.views.at(-1)?.map((p) => p.z)).toEqual([3182, 3183]);
-  expect(f.saves).toHaveLength(3);
-});
-
-test('a live preview leaves room for the finish and the two-upload limit survives restart', async () => {
-  const { f, tick, opts } = fixture();
-  f.id = 1;
-  await tick();
-  for (let i = 0; i < 20; i++) {
-    f.now += 1000;
-    f.player.worldZ++;
-    await tick();
-  }
-  expect(f.saves).toHaveLength(1);
-  f.id = null;
-  await tick();
-  expect(f.saves).toHaveLength(1);
-  f.now += 3000;
-  await tick();
-  expect(f.saves).toHaveLength(2);
-  expect(f.views.at(-1)).toEqual(f.route!.points);
-  const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
-  f.id = 2;
-  await restart();
-  f.now += 1000;
-  f.player.worldZ++;
-  await restart();
-  f.id = null;
-  f.now += 9000;
-  await restart();
-  expect(f.saves).toHaveLength(2);
-  f.now = f.saves[0].at + 360_000;
-  await restart();
   expect(f.saves).toHaveLength(3);
 });
 
@@ -249,7 +291,7 @@ test('ignores stale or invalid data and retries a failed upload with the latest 
   f.now += 60_000;
   await tick();
   expect(f.saves).toHaveLength(1);
-  expect(f.views.at(-1)).toEqual([{ x: 2792, z: 3182, level: 0 }]);
+  expect(f.views.at(-1)).toEqual([{ x: 2791, z: 3182, level: 0 }, { x: 2792, z: 3182, level: 0 }]);
 });
 
 test('drops a render from a different instruction, after logout or at shutdown', async () => {
