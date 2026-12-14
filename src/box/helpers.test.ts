@@ -29,6 +29,7 @@ import {
   waitTicks,
   waitUntil,
   walkRoute,
+  walkExact,
   withdrawItems,
   type HelperSdk,
 } from './helpers';
@@ -60,6 +61,35 @@ const alivePlayer = () => ({
   respawnCount: 0,
   lastDeathTick: null,
   combat: { inCombat: false, targetIndex: -1, targetType: 'none' as const, lastDamageTick: -1 },
+});
+
+describe('walkExact', () => {
+  const leg = async (speed: number, stop: number, mode = true) => {
+    const calls: unknown[] = [];
+    let tick = 0, moving = false;
+    const player = alivePlayer();
+    const result = await walkExact({
+      getState: () => ({ tick, player: { ...player } }),
+      sendClickComponent: async id => { calls.push(id); return { success: mode, message: '' }; },
+      sendWalk: async (...args) => { calls.push(args); moving = true; return { success: true, message: '' }; },
+      waitForTicks: async n => {
+        tick += n;
+        if (moving) player.worldX = Math.min(stop, player.worldX + speed * n);
+      },
+    }, { x: 3100, z: 3243 });
+    return { result, calls };
+  };
+
+  test('disables both forms of running and waits at the exact tile', async () => {
+    expect(await leg(1, 3100)).toEqual({ result: 'Reached exact tile', calls: [152, [3100, 3243, false]] });
+    expect((await leg(1, 3100, false)).calls).toEqual([152]);
+  });
+
+  test('near misses, passing through the tile and running cannot count as arrival', async () => {
+    for (const [speed, stop] of [[1, 3096], [1, 3101], [2, 3100]]) {
+      expect((await leg(speed, stop)).result).toMatchObject({ ok: false });
+    }
+  });
 });
 
 describe('depositAllExcept', () => {

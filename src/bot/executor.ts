@@ -813,6 +813,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const onProgress = (raw: string) => {
         log(`instruction ${row.id} step: ${raw}`);
         const line = progressText(raw);
+        if (lines.at(-1) === line) return;
         lines.push(line);
         ctx.step = line;
         if (!isReview) scheduleEdit();

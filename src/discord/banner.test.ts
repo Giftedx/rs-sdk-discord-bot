@@ -87,6 +87,57 @@ test('walks during cooldown, retains the finish, resets at the next instruction 
   expect(f.saves).toHaveLength(3);
 });
 
+test('a live preview leaves room for the finish and the two-upload limit survives restart', async () => {
+  const { f, tick, opts } = fixture();
+  f.id = 1;
+  await tick();
+  for (let i = 0; i < 20; i++) {
+    f.now += 1000;
+    f.player.worldZ++;
+    await tick();
+  }
+  expect(f.saves).toHaveLength(1);
+  f.id = null;
+  await tick();
+  expect(f.saves).toHaveLength(1);
+  f.now += 3000;
+  await tick();
+  expect(f.saves).toHaveLength(2);
+  expect(f.views.at(-1)).toEqual(f.route!.points);
+  const restart = bannerSync({ ...opts, route: f.route, saved: f.saves.at(-1) });
+  f.id = 2;
+  await restart();
+  f.now += 1000;
+  f.player.worldZ++;
+  await restart();
+  f.id = null;
+  f.now += 9000;
+  await restart();
+  expect(f.saves).toHaveLength(2);
+  f.now = f.saves[0].at + 360_000;
+  await restart();
+  expect(f.saves).toHaveLength(3);
+});
+
+test('finishing during a rate limit waits for the retry and sends the last tile', async () => {
+  const { f, tick } = fixture();
+  f.id = 5;
+  await tick();
+  f.now += 15000;
+  f.fail = true;
+  await tick();
+  f.fail = false;
+  f.now += 1000;
+  f.player.worldZ++;
+  f.id = null;
+  await tick();
+  expect(f.views).toHaveLength(1);
+  f.now += 59000;
+  await tick();
+  expect(f.saves).toHaveLength(1);
+  expect(f.views.at(-1)?.at(-1)?.z).toBe(f.player.worldZ);
+});
+
 test('no line across a jump, change of floor or missing state', async () => {
   for (const change of ['jump', 'floor', 'delay']) {
     const { f, tick } = fixture();

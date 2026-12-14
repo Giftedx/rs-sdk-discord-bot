@@ -3,6 +3,7 @@ import { type MapPoint, renderRouteMap } from '../cards/route-map';
 
 const MAX_POINTS = 512;
 const COOLDOWN = 6 * 60_000;
+const FINISH_SPACING = 8_000;
 const MAX_AGE = 10_000;
 
 export interface Route {
@@ -14,6 +15,7 @@ export interface BannerRecord {
   image: string;
   banner: string;
   at: number;
+  previousAt?: number;
 }
 
 interface Options {
@@ -48,7 +50,7 @@ function distance(a: MapPoint, b: MapPoint) {
 export function bannerSync(o: Options) {
   const clock = o.now ?? Date.now;
   let last = o.saved;
-  let next = last ? last.at + COOLDOWN : 0;
+  let retryAt = 0;
   let busy = false,
     dirty = true,
     unsaved = false;
@@ -100,7 +102,13 @@ export function bannerSync(o: Options) {
         checkpointAt = now + 30_000;
         unsaved = false;
       }
-      if (!dirty || busy || now < next || (request !== null && now < collectUntil)) return;
+      // Reserve a second upload for a completed trail. Never bypass a failed
+      // upload's backoff, including when the instruction ends during a retry.
+      const finished = request === null && points.length > 1;
+      const next = !last ? 0 : finished
+        ? Math.max(last.at + FINISH_SPACING, (last.previousAt ?? -Infinity) + COOLDOWN)
+        : last.at + COOLDOWN;
+      if (!dirty || busy || now < next || now < retryAt || (request !== null && now < collectUntil)) return;
       busy = true;
       dirty = false;
       try {
@@ -122,8 +130,8 @@ export function bannerSync(o: Options) {
         stage = 'upload';
         const banner = await o.upload(image);
         if (!banner || o.stopped()) throw new Error('No banner');
-        last = { image: digest, banner, at: clock() };
-        next = last.at + COOLDOWN;
+        last = { image: digest, banner, at: clock(), previousAt: last?.at };
+        retryAt = 0;
         failures = 0;
         o.save(last);
         o.log('Discord saved the route banner');
@@ -133,8 +141,8 @@ export function bannerSync(o: Options) {
     } catch (error) {
       dirty = true;
       const status = (error as { status?: number } | null)?.status;
-      if (clock() >= next) {
-        next = clock() + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(failures++, 5));
+      if (clock() >= retryAt) {
+        retryAt = clock() + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(failures++, 5));
         o.log(
           'Cannot ' +
             stage +
