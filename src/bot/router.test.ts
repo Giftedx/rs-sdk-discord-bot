@@ -202,6 +202,32 @@ describe('createGuildRouter', () => {
     db.close();
   });
 
+  test('equipment checks the whole visible outfit and shares renders across repeated requests', async () => {
+    const { ctx, db } = makeRouterFixture();
+    const outfit = { gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 };
+    ctx.link.outfit = async () => outfit;
+    const art = inspectionArt(ctx);
+    try {
+      expect(await art.equipment([{ slot: 4, id: 75 }])).toBeUndefined();
+      outfit.parts[3] = 2914;
+      expect(await art.equipment([])).toBeUndefined();
+      outfit.parts[3] = 0;
+      if (await Bun.file(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url)).exists()) {
+        const [first, second] = await Promise.all([art.equipment([]), art.equipment([{ slot: 13, id: 882 }])]);
+        expect(first?.length).toBeGreaterThan(1000);
+        expect(second).toBe(first);
+        outfit.colours[0] = 54193;
+        expect(await art.equipment([])).not.toEqual(first);
+      }
+      ctx.cfg.gameAvatar = false;
+      let read = false;
+      ctx.link.outfit = async () => { read = true; return outfit; };
+      expect(await art.equipment([])).toBeUndefined();
+      expect(read).toBeFalse();
+    } finally { db.close(); }
+  }, 15_000);
+
   test('equipment omits a mismatched helmet and art failures still return the requested card', async () => {
     const { ctx, db, drawnCards } = makeRouterFixture();
     let reads = 0;
@@ -212,7 +238,7 @@ describe('createGuildRouter', () => {
     const info = ctx.infoCard('equipment')!;
     expect(await info.art!()).toBeUndefined();
     ctx.cfg.gameAvatar = false;
-    expect(await inspectionArt(ctx).equipment(74)).toBeUndefined();
+    expect(await inspectionArt(ctx).equipment([{ slot: 0, id: 74 }])).toBeUndefined();
     expect(reads).toBe(1);
     expect(await drawInspection(ctx, { ...info, art: async () => { throw new Error('missing sprite'); } })).toEqual(PNG);
     expect(drawnCards).toEqual(['equipment']);

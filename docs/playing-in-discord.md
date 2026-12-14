@@ -61,7 +61,7 @@ Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
 - **Skills** shows your levels and XP bars. The card highlights the trained skill that needs the least XP for its next level. The button shows the skill with the most XP gained in the last 15 minutes.
-- **Inventory** shows the contents of your bag. **Equipment** shows worn items, empty slots and a portrait when available.
+- **Inventory** shows the contents of your bag. **Equipment** shows worn items and empty slots. Open it after a gear change to see the character in the new outfit.
 - **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
 - **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there. Arrows point from your tile toward each entry. **Here** means the same tile. On the map, the red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
 - **Quests** lists the quests that the bot recorded as complete.

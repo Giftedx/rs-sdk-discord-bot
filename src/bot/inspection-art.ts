@@ -1,3 +1,4 @@
+import { renderOutfit } from '../cards/outfit';
 import { renderChathead } from '../cards/chathead';
 import { renderRouteMap, type MapPoint, type NearbyMarker } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
@@ -40,7 +41,20 @@ export function inspectionArt(ctx: GuildContext) {
   const portrait = cachedPicture();
   const map = cachedPicture();
   return {
-    equipment: async (headId: number | undefined) => {
+    equipment: async (gear: readonly { slot: number; id: number }[]) => {
+      if (!ctx.cfg.gameAvatar || ctx.stopping) return;
+      const outfit = await ctx.link.outfit?.().catch(() => null);
+      if (ctx.stopping) return;
+      if (outfit) {
+        // Keep the list during a swap. Ring and ammo have no visible model.
+        const matches = outfit.parts.every((code, slot) => {
+          const item = gear.find(it => it.slot === slot);
+          return item ? code === item.id + 512 : code < 512;
+        });
+        if (!matches) return;
+        return portrait(JSON.stringify(outfit), () => renderOutfit(outfit));
+      }
+      const headId = gear.find(it => it.slot === 0)?.id;
       const head = await equippedHead(ctx, headId);
       if (!head) return;
       return portrait(JSON.stringify(head), async () => (await renderChathead(head)).png);

@@ -443,9 +443,9 @@ export function createGuildRouter(ctx: GuildContext) {
       if (!cur) return null;
       if (kind === 'equipment') {
         const data = equipmentData(cur);
-        const head = data.worn.find(it => it.slot === 'head');
         req = { kind, data };
-        if (!head || head.id !== undefined) art = () => pictures.equipment(head?.id);
+        const gear = cur.equipment.map(({ slot, id }) => ({ slot, id }));
+        if (data.worn.length === gear.length && data.worn.every(it => it.id !== undefined)) art = () => pictures.equipment(gear);
       } else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
       else if (kind === 'skills') req = { kind, data: skillsData(cur) };
       else if (kind === 'nearby') {

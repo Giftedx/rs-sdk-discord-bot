@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import puppeteer, { type Browser, type LaunchOptions, type Page } from 'puppeteer';
 import { parseChromePath } from '../shared/config';
+import { readOutfit, type Outfit } from '../shared/outfit';
 import { readChathead, type Chathead } from '../shared/chathead';
 import { errText, withDeadline as runtimeWithDeadline } from '../shared/runtime';
 import { LOGOUT_COMPONENT } from './policy';
@@ -53,6 +54,7 @@ export interface GameTabOptions {
 
 export interface GameTab {
   chathead?(): Promise<Chathead | null>;
+  outfit?(): Promise<Outfit | null>;
   selfCheck(): Promise<void>;
   inGame(): Promise<boolean>;
   // True while the client is logged in, including brief map/floor loads (sceneState !== 2).
@@ -344,6 +346,27 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     }
   }
 
+  async function appearance(body: boolean) {
+    return withDeadline(page.evaluate((body) => {
+      const client = (window as unknown as { gameClient?: {
+        ingame: boolean; sceneState: number;
+        localPlayer?: { ready: boolean; transmog?: unknown; gender: number; appearance: Uint16Array;
+          colour: Uint16Array; readyanim: number };
+      } }).gameClient;
+      const p = client?.localPlayer;
+      if (!client?.ingame || client.sceneState !== 2 || !p?.ready || p.transmog) return null;
+      const a = p.appearance;
+      if (!body) return { gender: p.gender, hat: a[0], cape: a[1], hair: a[8], jaw: a[11],
+        hairColour: p.colour[0], skinColour: p.colour[4] };
+      // Resolve the palette in the client. Torso and trim share one selection.
+      const palette = p.constructor as unknown as { recol1d?: number[][]; recol2d?: number[] };
+      if (!palette.recol1d || !palette.recol2d || a.length !== 12 || p.colour.length !== 5) return null;
+      const colours = Array.from(p.colour, (index, part) => palette.recol1d![part]?.[index]);
+      colours.push(palette.recol2d[p.colour[1]]);
+      return { gender: p.gender, parts: Array.from(a), colours, ready: p.readyanim };
+    }, body), evalDeadlineMs, 'appearance timed out');
+  }
+
   return {
     async selfCheck() {
       const size = await withDeadline(page.evaluate(() => {
@@ -368,18 +391,11 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async chathead() {
-      const raw = await withDeadline(page.evaluate(() => {
-        const client = (window as unknown as { gameClient?: {
-          ingame: boolean; sceneState: number;
-          localPlayer?: { ready: boolean; transmog?: unknown; gender: number; appearance: Uint16Array; colour: Uint16Array };
-        } }).gameClient;
-        const p = client?.localPlayer;
-        if (!client?.ingame || client.sceneState !== 2 || !p?.ready || p.transmog) return null;
-        const a = p.appearance;
-        return { gender: p.gender, hat: a[0], cape: a[1], hair: a[8], jaw: a[11],
-          hairColour: p.colour[0], skinColour: p.colour[4] };
-      }), evalDeadlineMs, 'chathead timed out');
-      return readChathead(raw);
+      return readChathead(await appearance(false));
+    },
+
+    async outfit() {
+      return readOutfit(await appearance(true));
     },
 
     async loggedIn() {

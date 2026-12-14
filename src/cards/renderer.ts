@@ -85,8 +85,20 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .pt{height:94px;padding:3px;background:#2e2820;border:1px solid #1a1611;display:flex;flex-direction:column;align-items:center;text-align:center;justify-content:center;gap:3px;min-width:0}
 .pt img{width:30px;height:30px;image-rendering:pixelated}
 .pt.on img{filter:drop-shadow(0 0 4px #fa4)}
-.slot.empty img{margin:0;filter:brightness(3)}
-.portrait{align-self:center;width:95px;height:95px;image-rendering:pixelated}
+.slot.empty img,.slot.unavailable img{margin:0;filter:brightness(3)}
+.outfit{display:grid;grid-template-columns:1fr 154px 1fr;gap:5px;padding:6px}
+.outfit .portrait{width:100%;height:282px;object-fit:contain;align-self:center;image-rendering:pixelated;filter:drop-shadow(2px 3px 2px #110e0b)}
+.outfit .figure{display:flex;background:radial-gradient(ellipse,#574b39,#2b251e 75%)}
+.outfit .rack{display:flex;flex-direction:column;gap:4px;min-width:0;justify-content:space-between}
+.outfit .gear{display:flex;gap:6px;align-items:center;min-height:48px;line-height:1.12;font-size:13px}
+.gear .slot{flex:none}
+.gear .pos{font-size:12px;overflow-wrap:anywhere;color:#ff981f}
+.gear .free{color:#b5a688}
+.gear .item{overflow-wrap:anywhere}
+.gear .small{font-size:11px;line-height:1.03}
+.gear .tiny{font-size:10px;line-height:1}
+.rack.left .gear{flex-direction:row-reverse;text-align:right}
+.rack .style{color:#ffff00;font-size:12px;overflow-wrap:anywhere;line-height:1.2;text-align:center;min-height:48px;display:grid;align-items:center}
 .nearby .area{width:100%;aspect-ratio:8/3;object-fit:contain;display:block;border:2px solid #15120d;image-rendering:pixelated}
 .nearby,.quests{gap:6px;padding:8px}
 .nearby .groups{display:grid;grid-template-columns:1.08fr 1fr;gap:6px}
@@ -435,15 +447,43 @@ export const CARD_PAGE_SCRIPT = `
     head(c, 'Worn equipment', right.join(DOT));
     var by = {};
     d.worn.forEach(function(it){ by[it.slot] = it; });
+    function cellFor(s){
+      var it = by[s];
+      if (it && (!frame || iconSrc(icons, it.id))) return slot(it, icons);
+      var cell = el('div',it ? 'slot unavailable' : 'slot empty'), ghost = SKILL_IMG['slot:' + s];
+      cell.appendChild(ghost ? img(ghost, cap(s)) : el('div','ghost',cap(s)));
+      return cell;
+    }
+    if (frame) {
+      var outfit = well();
+      outfit.classList.add('outfit');
+      function rack(side, slots){
+        var column = el('div','rack ' + side);
+        slots.forEach(function(s){
+          var row = el('div','gear'), detail = el('div'), it = by[s];
+          row.appendChild(cellFor(s));
+          detail.appendChild(el('div', it ? 'pos' : 'free', cap(s) + (it && it.count > 1 ? ' x' + fmt(it.count) : '')));
+          if (it) detail.appendChild(el('div',it.name.length > 32 ? 'item tiny' : it.name.length > 24 ? 'item small' : 'item',it.name));
+          row.appendChild(detail);
+          column.appendChild(row);
+        });
+        outfit.appendChild(column);
+        return column;
+      }
+      rack('left',['head','neck','body','hands','legs','feet']);
+      var figure = el('div','figure');
+      figure.appendChild(elPortrait(frame));
+      outfit.appendChild(figure);
+      var other = rack('right',['cape','ammo','weapon','shield','ring']);
+      if (d.style) other.appendChild(el('div','style',d.style));
+      c.appendChild(outfit);
+      return;
+    }
     var cols = el('div','cols');
     var doll = css(well(), 'flex:none');
-    if (frame) doll.appendChild(elPortrait(frame));
     var g = el('div','doll');
     EQUIP_ORDER.forEach(function(s){
-      var it = by[s];
-      var cell = it ? slot(it, icons) : el('div','slot empty');
-      var ghost = SKILL_IMG['slot:' + s];
-      if (!it) cell.appendChild(ghost ? img(ghost, cap(s)) : el('div','ghost',cap(s)));
+      var cell = cellFor(s);
       cell.style.gridColumn = String(EQUIP_POS[s][0]); cell.style.gridRow = String(EQUIP_POS[s][1]);
       g.appendChild(cell);
     });

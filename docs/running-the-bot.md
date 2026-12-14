@@ -71,7 +71,7 @@ Follow the map in the **Working on** message. The bot updates the map about ever
 
 If the open profile still shows an older map, close it and open it again. If the player logs out or the map is missing, the last banner stays in place.
 
-**Nearby** draws its map from the current game state. **Equipment** checks the helmet before it adds a portrait. Both cards can update before the server profile does. The banner and avatar settings also control the map and portrait on these cards. If the art is unavailable, the bot still shows the lists.
+**Nearby** draws its map from the current game state. **Equipment** checks each visible item before it shows the full character. If the client lacks outfit data, the card can show the face instead. Both cards can update before the server profile does. The banner and avatar settings also control the map and portrait on these cards. If the art is unavailable, the bot still shows the lists.
 
 The bot needs the [game files](development.md#game-files) for the models and sprites. The application owns the emojis. They do not use server emoji slots. If a sprite is missing, the text labels still work.
 

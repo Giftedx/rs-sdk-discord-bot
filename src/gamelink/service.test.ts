@@ -35,6 +35,8 @@ function fakeGuild() {
     latestFrame: () => ({ at: 1234, png: PNG }),
     frame: async () => PNG,
     chathead: async () => ({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 0 }),
+    outfit: async () => ({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 }),
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
     framesActive: () => framesOn,
     startFrames: () => { framesOn = true; calls.push('frames:start'); },
@@ -170,6 +172,8 @@ describe('gamelink socket', () => {
     const c = client.guilds.get('main')!;
     expect([...(await c.portrait())!]).toEqual([...PORTRAIT]);
     expect(await c.chathead!()).toMatchObject({ hat: 4263, hair: 0, jaw: 268 });
+    expect(await c.outfit!()).toEqual({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 });
     expect(calls).toContain('portrait');
     expect(c.proxyStatus().gateway).toBe('direct');
   });
