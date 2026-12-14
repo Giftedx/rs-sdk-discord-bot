@@ -26,7 +26,7 @@ import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
-import { showCardKind } from './info-cards';
+import { questsData, showCardKind } from './info-cards';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
@@ -508,7 +508,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
       const r = db.recordQuest(guildCfg.name, name, cur.row.id);
       if (r.added) {
-        if (!priorDialogue && cur.unrecordedQuests) cur.unrecordedQuests--;
+        if (!priorDialogue && cur.unrecordedQuests) {
+          cur.unrecordedQuests--;
+          (cur.questCompletions ??= []).push(name);
+        }
         log('quest recorded');
       }
       return r;
@@ -919,6 +922,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         durationMs: Date.now() - startedAt,
         changes: receiptChanges(startState, endState, bankedItems),
       }, clean);
+
+      if (cur.questCompletions?.length) {
+        // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
+        const entries = questsData(cur.questCompletions.map(name => ({ name, at: 0 }))).completed;
+        const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
+        if (known.length) ctx.lastReceipt.questCompletions = known;
+      }
 
       if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
         const hat = fresh.equipment.find(item => item.slot === 0);

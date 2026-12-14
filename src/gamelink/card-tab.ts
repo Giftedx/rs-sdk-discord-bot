@@ -3,6 +3,7 @@ import { asBuffer, bounded, withDeadline } from '../shared/runtime';
 import { renderChathead } from '../cards/chathead';
 import { animateDialogue } from '../cards/dialogue-animation';
 import { npcPortraits } from '../cards/npc-portraits';
+import { questArt } from '../cards/quest-art';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
@@ -68,6 +69,7 @@ export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
   const portraits = npcPortraits();
+  const journal = questArt();
   const drawTimeoutMs = opts.drawTimeoutMs ?? DEFAULT_CARD_DRAW_TIMEOUT_MS;
   const recycleAfterDraws = opts.recycleAfterDraws ?? DEFAULT_RECYCLE_AFTER_DRAWS;
   const sheets = opts.skillSheets ?? loadSkillSheets();
@@ -221,11 +223,15 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : dialogue?.lines.filter(l => l.npcId !== undefined) ?? [];
         const unlocks = cardUnlocks(kind, validData);
         const ids = [...new Set([...cardIconIds(kind, validData), ...unlocks.flatMap(u => u.items)])];
-        const [iconMap, face, npcIcons] = await Promise.all([
+        const quests = kind === 'quests' ? (validData as CardDataMap['quests']).completed
+          : kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).questCompletions : undefined;
+        const [iconMap, face, npcIcons, questIcons] = await Promise.all([
           icons.getMany(ids),
           head && bounded(receiptPortrait(head), 2500),
           npcs.length ? bounded(portraits(npcs), 2500) : undefined,
+          quests?.length ? journal(quests) : undefined,
         ]);
+        if (questIcons) Object.assign(iconMap, questIcons);
         if (npcIcons) Object.assign(iconMap, npcIcons);
         if (face) iconMap.portrait = face;
         if (closed) throw new Error('card tab is closed');

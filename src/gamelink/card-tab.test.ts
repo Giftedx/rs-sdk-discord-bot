@@ -367,6 +367,7 @@ describe('card tab', () => {
     }, quest);
     expect(sizes.map(s => s.rows)).toEqual([27, 68, 100]);
     expect(sizes[0]!.clipped).toBe(false);
+    expect(sizes[2]!.clipped).toBe(false);
     expect(sizes[0]!.font).toBeGreaterThanOrEqual(15);
     expect(sizes.every(s => s.height <= CARD_SIZES.quests.height)).toBe(true);
   }, T);

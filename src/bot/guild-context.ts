@@ -49,6 +49,8 @@ export interface RunningInstruction {
   gainedItems?: Record<string, number>;
   /** Server completions in this wake that still need a name. */
   unrecordedQuests?: number;
+  /** Newly named server alerts in this instruction. Excludes checks on old quests. */
+  questCompletions?: string[];
 }
 
 export interface GuildContext {

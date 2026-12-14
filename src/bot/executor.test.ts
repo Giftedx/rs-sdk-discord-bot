@@ -588,6 +588,7 @@ describe('the item ledger and finished quests in the executor', () => {
       await executor.stopRunning();
     }
     expect(seen[0]).toContain('Finished quests (1): Imp Catcher.');
+    expect(ctx.lastReceipt?.questCompletions).toEqual([{ name: 'The Restless Ghost', qp: 1 }]);
     expect(db.finishedQuests(ctx.guildCfg.name)).toEqual([
       { name: 'The Restless Ghost', at: expect.any(Number), instructionId: id },
       { name: 'Imp Catcher', at: expect.any(Number), instructionId: null },
@@ -616,6 +617,7 @@ describe('the item ledger and finished quests in the executor', () => {
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(turn).toBe(5);
       expect(db.finishedQuests(g).map(q => q.name).sort()).toEqual(['Imp Catcher', 'Tree Gnome Village']);
+      expect(ctx.lastReceipt?.questCompletions).toEqual([{ name: 'Tree Gnome Village', qp: 2 }]);
     } finally {
       await executor.stopRunning();
     }
@@ -648,6 +650,7 @@ describe('the item ledger and finished quests in the executor', () => {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(db.finishedQuests(g).map(q => q.name)).toEqual(['Imp Catcher']);
+      expect(ctx.lastReceipt?.questCompletions).toBeUndefined();
       expect(db.countEventsSince(g, 'quest', 0)).toBe(0);
     } finally {
       await executor.stopRunning();

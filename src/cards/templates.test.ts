@@ -128,6 +128,16 @@ describe('validateCardData', () => {
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: { title: 'g', pct: 101 } })).toThrow(/pct/);
   });
 
+  test('a receipt keeps only bounded quest completion data and never accepts art from the caller', () => {
+    const entry = { name: 'Demon Slayer', qp: 3, src: 'https://example.org/icon' };
+    const receipt = (questCompletions: unknown[]) => validateCardData('instruction_receipt', {
+      ...SAMPLE_CARDS.instruction_receipt, questCompletions,
+    });
+    expect(receipt([entry]).questCompletions).toEqual([{ name: 'Demon Slayer', qp: 3 }]);
+    expect(() => receipt([{ ...entry, qp: -1 }])).toThrow(/qp/);
+    expect(() => receipt(Array(4).fill(entry))).toThrow(/more than 3/);
+  });
+
   test('quests card allows empty completed list and rejects invalid qp', () => {
     expect(validateCardData('quests', { completed: [] })).toEqual({ completed: [] });
     const q = validateCardData('quests', {

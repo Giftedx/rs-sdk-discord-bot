@@ -45,7 +45,10 @@ test('reuse existing app emoji, import only missing sprites, skip failed items, 
   item.data.fill(255);
   const icons = { get: async (id: number) => id === 995 ? 'data:image/png;base64,' + PNG.sync.write(item).toString('base64') : null };
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(26);
+  expect(entries.length).toBe(27);
+  expect(art.reaction({ kind: 'quest' })).toStartWith('<:cp_quest_complete:');
+  expect(art.highlights({ questCompletions: [{ name: 'Imp Catcher', qp: 1 }, { name: 'Sea Slug', qp: 1 }] }))
+    .toBe(art.tag('quest_complete') + ' 2 quests complete +2 QP');
   expect(art.tag('Bank')).toStartWith('<:cp_bank:');
   expect(art.id('unrelated')).toBeUndefined();
   expect(art.reaction({ kind: 'level_up', skill: 'Mining', from: 9, level: 10 })).toBe('<:cp_mining:123456789012345678>');
@@ -53,7 +56,16 @@ test('reuse existing app emoji, import only missing sprites, skip failed items, 
   expect(art.tag('Logs')).toBe('');
   expect(art.id('skills')).toBeDefined();
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(26);
+  expect(entries.length).toBe(27);
+});
+
+test('an unavailable rosette falls back to the quest tab for reactions', async () => {
+  const art = new GameArt();
+  await art.sync({
+    async list() { return [{ name: 'cp_quests', id: '8' }]; },
+    async create() { throw new Error('unavailable'); },
+  }, { get: async () => null }, () => false, () => {});
+  expect(art.reaction({ kind: 'quest' })).toBe('<:cp_quests:8>');
 });
 
 test('a deleted emoji cannot block the card or remove its action', async () => {

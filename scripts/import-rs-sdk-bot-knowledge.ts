@@ -8,6 +8,7 @@
 // - <rs-sdk-bot>/knowledge/{npc-travel,banks,quests,skills,skill-tools}.json (generated from the server content)
 // - <rs-sdk-bot>/scripts/generated/quest-*.ts header and step comments (quest step hints only, no code)
 // - <content>/scripts/quests/*/scripts/*.rs2 (quest display names from ~quest_journal calls)
+// - <content>/scripts/player/interfaces/questlist.if (fallback display names)
 //
 // The output is deterministic (sorted, no timestamps): run it again after an rs-sdk-bot knowledge rebuild and
 // commit the diff. The files hold facts with source references, not game art.
@@ -322,6 +323,14 @@ function questNames(): Map<string, string> {
   return out;
 }
 const names = questNames();
+const questTabNames = new Map<string, string>();
+const questTab = join(contentDir, 'scripts/player/interfaces/questlist.if');
+if (existsSync(questTab)) {
+  for (const block of readFileSync(questTab, 'utf8').split(/^\[/m)) {
+    const title = block.match(/^text=(.+)$/m)?.[1];
+    if (title) questTabNames.set(block.split(']')[0]!, title);
+  }
+}
 
 interface QuestHints { name?: string; file: string; summary: string[]; steps: string[]; tiles: Record<string, [number, number]>; itemIds?: Record<string, number[]> }
 function questHints(): Map<string, QuestHints> {
@@ -482,9 +491,12 @@ const questsOut = {
     .map(q => {
       const h = hints.get(q.folder);
       const hintName = h?.name;
+      const id = q.folder.replace(/^quest_/, '');
+      const title = names.get(q.folder) ?? hintName;
       return {
-        id: q.folder.replace(/^quest_/, ''),
-        name: names.get(q.folder) ?? hintName ?? q.folder.replace(/^quest_/, ''),
+        id,
+        name: title ?? questTabNames.get(id) ?? id,
+        ...(!title && questTabNames.has(id) ? { alias: id } : {}),
         ...(hintName && names.get(q.folder) && hintName !== names.get(q.folder) ? { alias: hintName } : {}),
         varp: q.varp,
         complete: q.complete,
