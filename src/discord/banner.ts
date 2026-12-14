@@ -2,36 +2,27 @@ import { createHash } from 'node:crypto';
 import { type MapPoint, renderRouteMap } from '../cards/route-map';
 
 const MAX_POINTS = 512;
-const FALLBACK_WINDOW = 6 * 60_000;
-const PREVIEW_SPACING = 20_000;
-const FINISH_SPACING = 8_000;
+// The member PATCH budget does not describe how often Discord will accept a banner.
+const BANNER_INTERVAL = 10 * 60_000;
 const MAX_AGE = 10_000;
 
 export interface Route {
   instruction: number | null;
   points: MapPoint[];
+  travel?: { points: MapPoint[]; pending: boolean; retryAt: number };
 }
 
 export interface BannerRecord {
   image: string;
   banner: string;
   at: number;
-  previousAt?: number;
-  previewAt?: number;
   finishAt?: number;
 }
 
-// Leave the last request in the current Discord window for the finished trail.
-// A missing header means we cannot tell whether faster previews are safe.
-function bannerTiming(headers: Pick<Headers, 'get'>, now: number) {
-  const left = headers.get('x-ratelimit-remaining');
-  const reset = Number(headers.get('x-ratelimit-reset-after'));
-  if (!left || !/^\d+$/.test(left) || !Number.isFinite(reset) || reset <= 0) return;
-  const resetAt = now + Math.ceil(reset * 1000) + 1000;
-  return {
-    previewAt: Math.max(now + PREVIEW_SPACING, Number(left) <= 1 ? resetAt : 0),
-    finishAt: Math.max(now + FINISH_SPACING, Number(left) === 0 ? resetAt : 0),
-  };
+function resetAfter(headers: Pick<Headers, 'get'>, now: number) {
+  if (headers.get('x-ratelimit-remaining') !== '0') return;
+  const seconds = Number(headers.get('x-ratelimit-reset-after'));
+  if (Number.isFinite(seconds) && seconds > 0) return now + Math.ceil(seconds * 1000) + 1000;
 }
 
 interface Options {
@@ -83,16 +74,22 @@ function trimTrail(points: MapPoint[]) {
 export function bannerSync(o: Options) {
   const clock = o.now ?? Date.now;
   let last = o.saved;
-  let retryAt = 0;
-  let busy = false,
-    dirty = true,
-    unsaved = false;
-  let failures = 0,
-    checkpointAt = 0,
-    previousAt = 0,
-    collectUntil = 0;
+  let retryAt = o.route?.travel?.retryAt ?? 0;
+  let busy = false, unsaved = false;
+  let failures = 0, checkpointAt = 0, previousAt = 0, collectUntil = 0;
   let instruction = o.route?.instruction ?? null;
   let points = o.route?.points.slice(-MAX_POINTS) ?? [];
+  // The channel follows one instruction. The profile follows travel across instructions.
+  // On upgrade, compare the saved route with the last image before spending an upload.
+  let trail = (o.route?.travel?.points ?? points).slice(-MAX_POINTS);
+  let pending = !last || (o.route?.travel?.pending ?? true);
+  let compareSaved = !!last && !o.route?.travel && trail.length > 0;
+
+  function checkpoint() {
+    o.checkpoint({ instruction, points, travel: { points: trail, pending, retryAt } });
+    checkpointAt = clock() + 30_000;
+    unsaved = false;
+  }
 
   return async function check() {
     const now = clock();
@@ -107,83 +104,83 @@ export function bannerSync(o: Options) {
       const changed = request !== instruction;
       const moved = !prev || prev.level !== point.level || distance(prev, point) > 0;
       const started = changed && request !== null;
-      if (started) collectUntil = now + 15_000;
-      // Preserve the last route while parked. Do not join separate requests or idle movement.
-      if (!prev || started || (moved && request === null && !changed)) {
-        points = [point];
-        dirty = unsaved = true;
-      } else if (moved) {
-        const elapsed = sample.at - previousAt;
-        // A player can run two tiles per game tick. Allow a tick of sampling jitter.
-        const reach = Math.min(20, 2 * (1 + Math.ceil(elapsed / 600)));
-        if (prev.level !== point.level || elapsed > MAX_AGE || distance(prev, point) > reach) {
-          points = [point];
-        } else {
-          points.push(point);
-          if (points.length > MAX_POINTS) trimTrail(points);
-        }
-        dirty = unsaved = true;
+      const elapsed = sample.at - previousAt;
+      // A player can run two tiles per game tick. Allow a tick of sampling jitter.
+      const reach = Math.min(20, 2 * (1 + Math.ceil(elapsed / 600)));
+      const gap = !prev || prev.level !== point.level || elapsed > MAX_AGE || distance(prev, point) > reach;
+      if (started && (!pending || !last)) collectUntil = now + 15_000;
+      if (started || (moved && (gap || (request === null && !changed)))) points = [point];
+      else if (moved) {
+        points.push(point);
+        if (points.length > MAX_POINTS) trimTrail(points);
       }
+      if (moved) {
+        if (gap) trail = [point];
+        else {
+          trail.push(point);
+          if (trail.length > MAX_POINTS) trimTrail(trail);
+        }
+        pending = unsaved = true;
+      }
+      const first = !previousAt;
       previousAt = sample.at;
       instruction = request;
-      if (changed || moved || dirty) o.observe?.({ instruction, points });
-      if (changed || (unsaved && now >= checkpointAt)) {
-        o.checkpoint({ instruction, points });
-        checkpointAt = now + 30_000;
-        unsaved = false;
-      }
-      const finished = request === null && points.length > 1;
-      const next = !last ? 0 : finished
-        ? last.finishAt ?? Math.max(last.at + FINISH_SPACING, (last.previousAt ?? -Infinity) + FALLBACK_WINDOW)
-        : last.previewAt ?? last.at + FALLBACK_WINDOW;
-      if (!dirty || busy || now < next || now < retryAt || (request !== null && now < collectUntil)) return;
+      if (changed || moved || request !== null || first) o.observe?.({ instruction, points });
+      if (changed || (unsaved && now >= checkpointAt)) checkpoint();
+
+      const next = last ? Math.max(last.at + BANNER_INTERVAL, last.finishAt ?? 0) : 0;
+      if (!pending || busy || (!compareSaved && now < next) || now < retryAt ||
+        (request !== null && now < collectUntil)) return;
       busy = true;
-      dirty = false;
       try {
         stage = 'draw';
-        const image = await (o.render ?? renderRouteMap)(points.slice());
+        const endpoint = trail.at(-1)!;
+        const image = await (o.render ?? renderRouteMap)(trail.slice());
+        compareSaved = false;
         const fresh = position(o.read(), clock());
-        if (
-          o.stopped() ||
-          !fresh ||
-          o.instruction() !== request ||
-          fresh.level !== point.level ||
-          distance(point, fresh) > 4
-        ) {
-          dirty = true;
-          return;
-        }
+        if (o.stopped() || !fresh || o.instruction() !== request || fresh.level !== point.level ||
+          distance(point, fresh) > 4) return;
         const digest = createHash('sha256').update(image).digest('hex');
-        if (last?.image === digest) return;
-        stage = 'upload';
-        const { banner, headers } = await o.upload(image);
-        if (!banner || o.stopped()) throw new Error('No banner');
-        const at = clock();
-        last = { image: digest, banner, at, previousAt: last?.at, ...(headers && bannerTiming(headers, at)) };
-        retryAt = 0;
-        failures = 0;
-        o.save(last);
-        o.log('Discord saved the route banner');
+        if (last?.image !== digest) {
+          if (now < next) return;
+          stage = 'upload';
+          const { banner, headers } = await o.upload(image);
+          if (!banner || o.stopped()) throw new Error('No banner');
+          const at = clock();
+          last = { image: digest, banner, at, finishAt: headers && resetAfter(headers, at) };
+          o.save(last);
+          o.log('Discord saved the route banner');
+        }
+        retryAt = failures = 0;
+        // Samples can arrive while rendering or uploading. Retain every step after
+        // the published endpoint, even if the player has since changed floors.
+        const index = trail.indexOf(endpoint);
+        if (index >= 0) trail = trail.slice(index);
+        pending = index < 0 || trail.length > 1;
+        checkpoint();
       } finally {
         busy = false;
       }
     } catch (error) {
-      dirty = true;
-      const failure = error as { status?: number; retryAfter?: number } | null;
+      const failure = error as { status?: number; retryAfter?: number; code?: number;
+        rawError?: { errors?: { banner?: { _errors?: { code?: string }[] } } } } | null;
       const status = failure?.status;
       if (clock() >= retryAt) {
         const delay = failure?.retryAfter;
         retryAt = clock() + Math.max(delay && Number.isFinite(delay) ? delay : 0,
           Math.min(30 * 60_000, 60_000 * 2 ** Math.min(failures++, 5)));
-        if (status === 429 && last) {
-          last = { ...last, previewAt: Math.max(last.previewAt ?? 0, retryAt), finishAt: Math.max(last.finishAt ?? 0, retryAt) };
-          o.save(last);
+        if (stage === 'upload') {
+          // Leave a refused image pending even if the checkpoint store is unavailable.
+          try { checkpoint(); } catch { unsaved = true; }
         }
+        const field = failure?.rawError?.errors?.banner?._errors?.[0]?.code;
         o.log(
           'Cannot ' +
             stage +
             ' the route banner' +
             (Number.isInteger(status) ? ' (HTTP ' + status + ')' : '') +
+            (Number.isInteger(failure?.code) ? ' Discord ' + failure?.code : '') +
+            (field && /^[A-Z0-9_]{1,64}$/.test(field) ? ' ' + field : '') +
             '. The bot will retry.',
         );
       }

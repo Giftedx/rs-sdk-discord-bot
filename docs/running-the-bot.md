@@ -57,13 +57,13 @@ While the player is online, the bot checks the appearance every 15 seconds. It w
 
 The banner on the bot's server profile shows a north-up map. The map automatically centres and zooms to fit the whole trail. A gold line connects the start to the red pin at the player's position. The map leaves room for the avatar and the profile menu.
 
-A new request, a large jump, a floor change or a gap in observations starts a new trail. After 512 positions, the bot simplifies the trail and keeps both ends. The last route stays visible while the player stays put.
+The banner shows the path since the last successful upload, even across requests. The bot waits at least 10 minutes between banner uploads. If the player stays put, the last map stays visible. If Discord rejects an upload, the bot keeps the trail for the next attempt.
+
+A large jump, a floor change or a gap in observations starts a new trail. After 512 positions, the bot simplifies the trail and keeps both ends.
 
 The same channel controls the portrait and the banner. The bot can replace an existing server profile banner. It leaves the global banner unchanged. Anyone who can see the server profile can see the map. Set `DISCORD_GAME_BANNER=0` before startup to keep the current banner.
 
 Follow the map in the **Working on** message. The bot updates the map about every 10 seconds while the player moves. The **Stop** button stays available. The receipt replaces the map when the request ends. Set `DISCORD_CARDS=0` to turn off drawn cards and the map in this message.
-
-The bot waits 15 seconds before the first banner preview. It can update the banner every 20 seconds when Discord has room for more uploads. It saves the last available upload for the finished trail. The finish can appear as soon as eight seconds after the previous upload. If Discord omits the limits, the bot allows two uploads per six minutes. Discord can delay updates further.
 
 If the open profile still shows an older map, close it and open it again. If the player logs out or the map is missing, the last banner stays in place.
 
