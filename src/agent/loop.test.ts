@@ -60,7 +60,7 @@ describe('runInstruction', () => {
     expect(visits).toEqual([{ x: 2779, z: 3211 }, { x: 2775, z: 3234 }]);
     expect(progress).toEqual(['🚶 Walking to (2779, 3211) · 1/2', '📍 Reached (2779, 3211) · 1/2',
       '🚶 Walking to (2775, 3234) · 2/2', '📍 Reached (2775, 3234) · 2/2']);
-    expect(r.summary).toContain('Reached (2775, 3234)');
+    expect(r.summary).toContain('Reached (2775, 3234) one tile at a time.');
   });
 
   test('a nearby tile stops the route and a model claim cannot complete a walk-only request', async () => {

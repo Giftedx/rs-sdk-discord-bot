@@ -28,7 +28,7 @@ export async function walkRoute(
     deps.onProgress(`🚶 Walking to ${dest} · ${leg}`);
     const result = await deps.runJob(
       'return await helpers.walkExact(sdk, args, typeof protections === "undefined" ? undefined : protections);',
-      Math.min(90_000, maxS * 1000, leftMs()), signal, { args: point },
+      Math.min(180_000, maxS * 1000, leftMs()), signal, { args: point },
     );
     const actual = deps.playerPos?.();
     if (!jobWentWell(result) || !actual || actual.x !== point.x || actual.z !== point.z) {
@@ -38,6 +38,6 @@ export async function walkRoute(
     reached.push(dest);
     deps.onProgress(`📍 Reached ${dest} · ${leg}`);
   }
-  return { ok: true, summary: `Reached ${reached.at(-1)} in walk mode.` +
+  return { ok: true, summary: `Reached ${reached.at(-1)} one tile at a time.` +
     (reached.length > 1 ? ` Passed through ${reached.slice(0, -1).join(' → ')}.` : '') };
 }

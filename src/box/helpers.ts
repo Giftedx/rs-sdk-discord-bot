@@ -1621,6 +1621,7 @@ async function raceWalkWithSignal(
 /** One exact local leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
 export async function walkExact(
   sdk: Pick<HelperSdk, 'getState'> & {
+    findPath(x: number, z: number): { success: boolean; waypoints: HelperPoint[] };
     sendClickComponent(id: number): Promise<ActionResult>;
     sendWalk(x: number, z: number, running: boolean): Promise<ActionResult>;
     waitForTicks(n: number): Promise<unknown>;
@@ -1635,33 +1636,50 @@ export async function walkExact(
     wildernessLevel(x, z) > 0) return fail('Invalid or distant waypoint');
   if (start.worldX === x && start.worldZ === z) return 'Already there';
 
-  // controls:com_4 turns off persistent run. The false flag also disables
-  // running for this click. Either setting alone can still make the player run.
+  // The pinned Client.tryMove always writes a run flag, even for sendWalk(false).
+  // Expand the SDK's straight/diagonal segments into adjacent clicks. Never
+  // queue a second step until the server has reported the first one.
+  const path = sdk.findPath(x, z);
+  const end = path.waypoints.at(-1);
+  if (!path.success || end?.x !== x || end.z !== z) return fail('No path to the exact tile');
+  const steps: HelperPoint[] = [];
+  let sx = start.worldX, sz = start.worldZ;
+  for (const corner of path.waypoints) {
+    const dx = corner.x - sx, dz = corner.z - sz;
+    if (dx && dz && Math.abs(dx) !== Math.abs(dz)) return fail('Invalid path segment');
+    const length = Math.max(Math.abs(dx), Math.abs(dz));
+    if (!Number.isInteger(length) || length + steps.length > 96) return fail('Invalid or long path');
+    for (let n = 0; n < length; n++) {
+      sx += Math.sign(dx);
+      sz += Math.sign(dz);
+      if (wildernessLevel(sx, sz) > 0) return fail('Path enters the Wilderness');
+      steps.push({ x: sx, z: sz });
+    }
+  }
+  // controls:com_4 also switches off persistent run.
   if (!(await sdk.sendClickComponent(152)).success) return fail('Cannot select walk mode');
   await sdk.waitForTicks(2);
-  const ready = sdk.getState();
   const safe = (p: PlayerState | null | undefined) => p && !p.isDead && p.lifeId === start.lifeId &&
     p.level === start.level && !p.combat?.inCombat && !isFleeing(protections);
-  if (!ready?.player || !safe(ready.player) || ready.tick === undefined) return fail('Cannot verify walk mode');
-  if (!(await sdk.sendWalk(x, z, false)).success) return fail('Walk rejected');
-
-  let prev = ready.player;
-  let travel = 0, still = 0;
-  for (let i = 0; i < 180; i++) {
-    await sdk.waitForTicks(1);
-    const state = sdk.getState();
-    const p = state?.player;
-    if (!p || !safe(p) || state?.tick === undefined) return fail('Walk interrupted');
-    const step = Math.max(Math.abs(p.worldX - prev.worldX), Math.abs(p.worldZ - prev.worldZ));
-    travel += step;
-    // Client interpolation can shift a step across the observation boundary.
-    if (travel > state.tick - ready.tick + 1) return fail('Movement exceeded walking pace');
-    still = step ? 0 : still + 1;
-    if (p.worldX === x && p.worldZ === z && still >= 2) return 'Reached exact tile';
-    if (still >= 8) break;
-    prev = p;
+  let prev = start;
+  for (const step of steps) {
+    const ready = sdk.getState()?.player;
+    if (!safe(ready) || ready?.worldX !== prev.worldX || ready.worldZ !== prev.worldZ) return fail('Walk interrupted');
+    if (!(await sdk.sendWalk(step.x, step.z, false)).success) return fail('Walk rejected');
+    for (let i = 0; i < 8; i++) {
+      await sdk.waitForTicks(1);
+      const p = sdk.getState()?.player;
+      if (!p || !safe(p)) return fail('Walk interrupted');
+      if (p.worldX === step.x && p.worldZ === step.z) { prev = p; break; }
+      if ((p.worldX !== prev.worldX && p.worldX !== step.x) ||
+        (p.worldZ !== prev.worldZ && p.worldZ !== step.z)) return fail('Left the walking path');
+    }
+    if (prev.worldX !== step.x || prev.worldZ !== step.z) return fail('Step blocked');
   }
-  return fail('Did not reach exact tile');
+  await sdk.waitForTicks(2);
+  const arrived = sdk.getState()?.player;
+  if (!safe(arrived) || arrived?.worldX !== x || arrived.worldZ !== z) return fail('Did not stay at destination');
+  return 'Reached exact tile';
 }
 
 /**
