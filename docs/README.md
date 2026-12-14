@@ -1,41 +1,45 @@
-# Documentation
+# Channel Plays documentation
 
-This directory holds the guides, references, and design documents for Channel Plays (`rs-sdk-discord-bot`). See [GLOSSARY.md](../GLOSSARY.md) for canonical project terms.
+[Project overview](../README.md) · [Play in Discord](playing-in-discord.md) · [Card examples](cards.md) · [Troubleshooting](#troubleshooting)
 
-## Documentation Map (Diátaxis)
+<img src="assets/banner.svg" width="820" alt="Three channel members suggest chopping trees, training Fishing and banking logs for one shared account.">
 
-### Tutorials and Getting Started
+## Start here
 
-- [development.md](development.md): Install Bun 1.4.5, run `bun run check`, start the local stack, and run local scripts.
-- [running-the-bot.md](running-the-bot.md#run-locally): Create the Discord application, configure `secrets/bot.env`, run `bot-smoke.ts` for $0, and start the bot locally.
+- **My guild already has the bot.** [Send your first request](playing-in-discord.md#try-your-first-request). Learn who can vote, cancel or stop work.
+- **I want to see the output.** [Render the cards](cards.md#render-the-cards) on Windows or Linux with sample data. You need no keys or game files.
+- **I want to test the bot.** [Prepare the game files](development.md#game-files). Run the [local checks](development.md#choose-a-check) or the [scripted game session](running-the-bot.md#smoke-test-without-discord) on Linux or WSL2.
 
-### How-to Guides
+## Host and operate the bot
 
-- [deploy-server.md](deploy-server.md): Deploy 24/7 on Ubuntu 26.04 LTS with `BOX_USER` isolation, split mode, optional `rs-boxd`, `systemd` units, firewalls, and backups.
-- [running-the-bot.md#multi-guild-configuration-guilds_file](running-the-bot.md#multi-guild-configuration-guilds_file): Serve up to 20 Discord channels from one bot process with `GUILDS_FILE`.
+1. Review the [trust boundaries](security.md#trust-boundary), [known gaps](security.md#known-gaps-in-the-current-code) and [resource measurements](measurements.md).
+2. [Create the Discord application](running-the-bot.md#make-the-discord-application). Choose [roles](running-the-bot.md#discord-access) and [spend limits](running-the-bot.md#ai-and-spend-limits).
+3. [Prepare a dedicated Ubuntu host](deploy-server.md). Follow the [split mode instructions](deploy-server.md#split-mode) to keep the game password in gamelink.
 
-### Reference
+| Task | Guide |
+| --- | --- |
+| Change a setting | [Settings reference](running-the-bot.md#settings-reference) and [example environment](../.env.example) |
+| Add another channel | [Guild configuration](running-the-bot.md#multi-guild-configuration-guilds_file) and [service layout](deploy-server.md#several-channels) |
+| Check where messages go | [Status card, threads and post limits](running-the-bot.md#output-channels-and-status-card) |
+| Review saved data | [Storage and upgrades](running-the-bot.md#stored-data-and-upgrades) and [Discord data retention](security.md#stored-discord-data-and-retention) |
+| Maintain the host | [Update](deploy-server.md#update-a-running-server), [back up](deploy-server.md#timers-and-backups) or [restore](deploy-server.md#restore-a-backup) |
 
-- [running-the-bot.md#playing-in-discord](running-the-bot.md#playing-in-discord): Plain-language requests, 7 slash commands, status-card buttons, queue votes, `🤖` rescue, threads, and autonomous wakes.
-- [running-the-bot.md#settings-reference](running-the-bot.md#settings-reference): Every environment variable read by the bot, `gamelink`, `rs-boxd`, and backup scripts (see also [.env.example](../.env.example)).
-- [roadmap.md](roadmap.md): Live-verified vs unit-tested status across all 7 milestones.
-- [measurements.md](measurements.md): Server CPU, RAM (PSS), idle/relogin, proxy-proof, and Bun microbenchmark results.
-- [../src/README.md](../src/README.md): Flat `src/` domain layout and `dependency-cruiser` boundary rules.
-- [../GLOSSARY.md](../GLOSSARY.md): Canonical vocabulary and terms to avoid.
+## Understand or change the code
 
-### Explanation and Decisions
+- [Architecture](design.md#5-architecture) explains the path from Discord to the game. The [agent loop](design.md#6-the-agent-loop) explains when the AI runs.
+- [Design decisions](adr/) cover [split mode](adr/0001-split-mode-gamelink-seam.md), [box isolation](adr/0002-box-user-isolation-and-boxd.md), the [Chromium sandbox](adr/0003-chromium-sandbox-invariant.md) and the [card tab](adr/0004-card-tab-in-gamelink.md).
+- [Roadmap](roadmap.md) records earlier live checks and their limits. The [glossary](../GLOSSARY.md) defines project terms.
+- [Contributing](../CONTRIBUTING.md) covers checks and rules. Use the [module map](../src/README.md) and [script reference](development.md#scripts) to find the code.
 
-- [design.md](design.md): System architecture, `rs-sdk` assumptions, agent loop (`continue` mode, `autopilot`, notes, script store), action policy, and Discord behaviour.
-- [security.md](security.md): Trust boundaries, proxy enforcement, stored Discord data and erasure, residual risks, and known gaps.
-- [adr/](adr/): Architecture Decision Records covering [split-mode gamelink](adr/0001-split-mode-gamelink-seam.md), [box isolation and rs-boxd](adr/0002-box-user-isolation-and-boxd.md), [mandatory Chromium sandbox](adr/0003-chromium-sandbox-invariant.md), and [card-tab placement](adr/0004-card-tab-in-gamelink.md).
+## Troubleshooting
 
-## Troubleshooting Index
+| Symptom | First check |
+| --- | --- |
+| Missing `vendor/rs-sdk/sdk/formatter` | [Check the game files](development.md#game-files). The project ZIP omits the SDK. |
+| No PNGs or `No usable sandbox!` | [Check the browser setup](development.md#tests-that-launch-chromium) and [preview variables](cards.md#render-the-cards). |
+| Port busy or stack already started | [Inspect the stack logs and ports](development.md#local-stack). |
+| Bot ignores a message or a command is missing | [Check access and retry a missed message](playing-in-discord.md#if-nothing-happens). |
+| Login refused, another bot runs or a guild detaches | [Check the bot and gamelink settings](running-the-bot.md#troubleshooting). |
+| Deployment check reports `DRIFT` or `TMPDIR` errors | [Check installed files](deploy-server.md#deploy-scripts) and [box permissions](deploy-server.md#the-box-user). |
 
-| Symptom | Where to look |
-|---|---|
-| `No usable sandbox!` when launching Chromium | [development.md#tests-that-launch-chromium](development.md#tests-that-launch-chromium) |
-| `dev-stack.sh` fails to start or reports port conflict | [development.md#local-stack](development.md#local-stack) |
-| `start refused: another bot runs` (`bot.lock` exit code 2) | [running-the-bot.md#run-locally](running-the-bot.md#run-locally) |
-| `The game did not log in within 90 s` or `login_refused` | [running-the-bot.md#autonomous-wakes-and-protections](running-the-bot.md#autonomous-wakes-and-protections), [deploy-server.md#split-mode](deploy-server.md#split-mode) |
-| `gamelinkSocket` mismatch (exit code 2) or detached guild | [running-the-bot.md#multi-guild-configuration-guilds_file](running-the-bot.md#multi-guild-configuration-guilds_file), [deploy-server.md#several-channels](deploy-server.md#several-channels) |
-| `server-deploy-check.sh` `DRIFT` report or `TMPDIR` `01777` error | [deploy-server.md#deploy-scripts](deploy-server.md#deploy-scripts), [deploy-server.md#the-box-user](deploy-server.md#the-box-user) |
+If the problem persists, [report a bug](https://github.com/Giftedx/rs-sdk-discord-bot/issues/new/choose). For a security issue, follow the [private reporting instructions](../SECURITY.md).

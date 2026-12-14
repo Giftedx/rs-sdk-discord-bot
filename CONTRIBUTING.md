@@ -1,51 +1,57 @@
 # Contributing
 
-Thank you for your help. Before a large change, open an issue using the templates in [.github/ISSUE_TEMPLATE/](.github/ISSUE_TEMPLATE/) so that we can agree on the approach.
-
-[docs/development.md](docs/development.md) has the tools, the local stack and the scripts.
+For a bug or a large change, [open an issue](https://github.com/Giftedx/rs-sdk-discord-bot/issues/new/choose) so we can agree on an approach. For vulnerabilities, [report privately](SECURITY.md). Follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Setup
 
-Clone with submodules so git fetches `vendor/rs-sdk`:
+1. Use Bun 1.4.5. Follow the [Linux or WSL2 instructions](docs/development.md#prepare-linux-or-wsl2-ubuntu) for the local game.
+2. Check the [game files](docs/development.md#game-files). A source ZIP alone supports the [card preview](docs/cards.md#render-the-cards) and queue tests.
+3. From the project root, install the dependencies and Chrome for Testing.
 
-```bash
-git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
-```
-
-If you already cloned without submodules, run `git submodule update --init`.
-
-Install dependencies:
-
-```bash
-bun install
-```
-
-Before running tests or scripts that launch Chromium, install Chrome for Testing once:
-
-```bash
+```sh
+bun install --frozen-lockfile
 bunx puppeteer browsers install chrome
 ```
+
+## Find a starting point
+
+- For a command, start with [registration](src/bot/main.ts), [routing](src/bot/router.ts) and the [player guide](docs/playing-in-discord.md).
+- For a card, compare the [samples](src/cards/samples.ts) with the [schema](src/cards/schema.ts). Check the [rendered output](docs/cards.md).
+- For a documentation change, follow each edited link. Run the example from the stated folder. Label sample data and identify any steps you could not test.
+
+Check the [module boundaries](src/README.md) before you add imports. [Choose a focused check](docs/development.md#choose-a-check) while you work. In the pull request, distinguish local tests from live observations.
 
 Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space indentation, and no trailing whitespace outside Markdown files.
 
 ## Checks
 
-Run `bun run check` before each commit (shorthand for `bun run typecheck && bun run lint:boundaries && bun test --parallel`, which runs `tsc --noEmit`, `depcruise src`, and the tests in `src/` with one worker process per CPU core). All three must pass.
+Before each commit, run the full check. It runs the type check, boundary lint and tests in sequence. All three must pass.
 
-```bash
+```sh
 bun run check
 ```
 
-- If Chromium stops with `No usable sandbox!` on your machine, read [docs/development.md#tests-that-launch-chromium](docs/development.md#tests-that-launch-chromium) or run `RS_SKIP_BROWSER_TESTS=1 bun test` instead of disabling the sandbox.
+If Chromium reports `No usable sandbox!`, see the [browser test guide](docs/development.md#tests-that-launch-chromium).
+For a partial check, use `RS_SKIP_BROWSER_TESTS=1 bun test`. Report the skipped tests and keep the sandbox on.
 
-- If you change a shell script, also run `shellcheck scripts/*.sh`. It must pass with shellcheck 0.9.0 (the Ubuntu 24.04 package) or later, with no check disabled in a `.shellcheckrc` or on the command line. An inline `# shellcheck disable=` gives its reason after a second `#` on the same line. CI uses the shellcheck of the GitHub runner, whose version is not pinned.
-- If you change `scripts/backup-pull.ps1`, also run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
-- A change in behaviour needs a test.
-- Test on the local stack rather than against the demo world or another operator's game server.
-- If you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine and say so in the pull request.
-- The server-script tests in `src/deploy/` stub `id`, `runuser` and `chown`, so they pass as root and as a normal user. Root ignores file modes, so a test that removes a permission to provoke a failure can behave differently as root: run it as a normal user, or as root with the DAC capabilities dropped (`setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search env RS_SKIP_BROWSER_TESTS=1 bun test <files>`).
+- If you change behaviour, add a test. Use the local stack for game tests.
+- If you change `src/gamelink/game-tab.ts`, run the full `bun test` locally. Include the result in the pull request.
+- If you change a shell script, also run `shellcheck scripts/*.sh` with shellcheck 0.9.0 or later. Disable no check in a `.shellcheckrc` or on the command line. Each inline `# shellcheck disable=` needs a reason after a second `#` on the same line.
+- If you change `scripts/backup-pull.ps1`, run `Invoke-ScriptAnalyzer -Path scripts/backup-pull.ps1 -EnableExit` in PowerShell.
+- For a change to a systemd unit, see the [CI verification steps](.github/workflows/ci.yml). CI prepares the paths and checks the units and drop-ins together.
 
-CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck`, `systemd-analyze verify`, an `apparmor_parser` check of the Chrome AppArmor profile, and the tests that do not launch Chromium (`bun test --parallel` with `RS_SKIP_BROWSER_TESTS=1`), after it generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales that the game-host, user-name, alert and revision-check tests also run under. `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (`RS_SKIP_BROWSER_TESTS=1`), and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer`) on `scripts/backup-pull.ps1`. `browser-tests` runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` on Ubuntu with the Chromium sandbox on; no CI job launches Chromium on Windows. A separate workflow, `.github/workflows/audit.yml`, runs `bun audit --audit-level=high` weekly and on demand.
+See [CI jobs and platform differences](docs/development.md#ci) for the Linux, Windows and browser checks.
+
+<details>
+<summary>Running server-script tests as root</summary>
+
+The tests in `src/deploy/` stub `id`, `runuser` and `chown`. Root can bypass file permissions. If a test depends on denied access, use a normal user or drop the DAC capabilities for the test.
+
+```sh
+setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search env RS_SKIP_BROWSER_TESTS=1 bun test src/deploy/server-scripts.test.ts
+```
+
+</details>
 
 ## Rules
 
@@ -59,7 +65,7 @@ CI has three jobs. `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, 
 3. **Launch Chromium with its sandbox enabled.** Keep `--no-sandbox` and `--disable-setuid-sandbox` out of code, tests, and CI.
 4. **Load game assets at runtime.** Fetch item icons and read `vendor/` skill sprite sheets at runtime rather than committing game art, sprites, screenshots, recordings, or game fonts. Include an open licence file beside any bundled font or original asset.
 5. **Keep deployment details generic.** Use placeholders (`<server>`, `<user>`, `<account>`) instead of real server addresses, host names, account names, or local paths.
-6. **Keep the documents true.** Match docs to built code and verified behaviour; when your change closes a known gap, remove that gap from [docs/security.md](docs/security.md).
+6. **Keep the documents true.** Match docs to built code and verified behaviour. If your change closes a known gap, update [docs/security.md](docs/security.md).
 7. **Write invisible characters as escapes.** A format character or another default-ignorable code point shows as nothing in a diff, yet it changes what a string holds or what a regular expression matches.
    - Write it as an escape such as `\u{200b}` in code, and by its number such as `U+200B` in prose.
    - Only U+FE0F right after an emoji and U+200D between two emoji stay literal, as in the emoji of the status card.

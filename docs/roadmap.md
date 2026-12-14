@@ -1,21 +1,49 @@
 # Roadmap
 
-The work has seven milestones. Each one builds on the one before. All seven are built. [design.md](design.md) describes the parts.
+All seven milestones have implementations. This page records earlier checks. It does not describe the current state of any deployment.
 
-"Live" means the part ran on the real server or in a real guild. "Not yet live" means the code and its tests are in this repository, but the part has not run on the server yet. A change made after the last deploy is not live until it runs there, even in a row whose part is live; [security.md](security.md) lists the paths that no live run has checked, and section 9 of [design.md](design.md) splits the systemd units the same way as this table.
+## What you can verify locally
 
-| Milestone | Delivers | Live | Not yet live |
-|---|---|---|---|
-| 1. Base | Configuration, action policy, proxy, game tab, local stack, proxy proof, measurement tool, server bootstrap. | All of it. | Nothing. |
-| 2. Gamelink | A service that keeps the game tab logged in, stores a frame every 5 s, and serves a token-checked Unix socket (`GET /health`, `GET /events` SSE, `GAMELINK_GUILD` per-guild filter). | Supervisor, logout, frame store, split mode as user `rsgame`. | Login back-off and `login_refused`, the direct gateway port, a lock file against a second gamelink, re-login on SIGHUP, the 256x256 portrait, `/health` and `/events` SSE, `rs-gamelink@.service`. |
-| 3. Box | The job runner, the built-in protections (eat at low HP, leave combat), the knowledge pack and 9 seed scripts. | Jobs ran as the box user, with no access to secrets or the network. | The eat and run-away protections, `rs-boxd` socket-activated runner, and per-job sub-cgroups have unit tests only. |
-| 4. Orchestrator | Plain-language intake, 7 slash commands (`/help`, `/status`, `/queue`, `/stop`, `/goal`, `/pause`, `/cancel`), the queue, the agent loop, continue mode, autopilot, the tools, notes (`notes.md`, `task.md`, `diary.md`), item ledger, finished quests, `🤖` missed-message rescue, and spend control. | A question got an answer. An instruction ran 4 turns for $0.20 with the prompt cache in use. | `/goal`, `/help`, `continue` mode, `autopilot`, `item_ledger`, `finished_quests`, `record_quest`, `🤖` promote reaction, `DISCORD_DEDICATED_CHANNEL`, `DISCORD_WELCOME`, `DISCORD_SHOW_SPEND`, `DISCORD_REGISTER_SLASH_COMMANDS`, wiki search, `read_knowledge`, `lookup_api`, `list_timers`/`cancel_timer`, `task.md`, the diary, per-guild spend shares, job time limits, the full-inventory wake, the daily notes review, persisted queue votes and goals, script stats telemetry. |
-| 5. Discord output | Events, the 3-row status card (9 to 11 buttons: `Status`..`How to Play`), the adventure log, posts (including quest celebrations), and the daily recap. | The status card, the adventure log and milestone posts. | The `Quests` and `How to Play` buttons, `Market (GE)` label, quest celebration posts (`QUEST_MAX_PER_HOUR`), the daily recap, the XP chart, the gallery thread (including 3-frame death strips), silent posts, operator pause/cancel/`[Stop]` controls, `DISCORD_CONFIRM_DESTRUCTIVE`. |
-| 6. Drawn cards | A card tab that draws 17 card kinds (`level_up`, `death`, `instruction_receipt`, `daily_recap`, `status`, `live_status`, `xp_chart`, `equipment`, `inventory`, `bank`, `skills`, `ge`, `shop`, `prayer`, `nearby`, `trade`, `quests`) with item icons. | Receipt and milestone cards. | The level bar, the receipt tables, the killer line, `live_status`, `quests`, the `xp_chart` card, and the remaining inspection/status cards. |
-| 7. Deployment | systemd units, firewall, daily backup (with optional `age` encryption), weekly restore test timer, revision check, Discord alerts. | All of these run on the server, with the `rsgame` egress rules and a manual `scripts/server-restore-test.sh` run on 2026-11-27 (`rs-revision-check.timer` is active; its live restart on a client revision change has not yet occurred on the host). | The single-process unit, the Chrome prune script, `rs-boxd`, `rs-gamelink@.service`, the recurring `rs-restore-test.timer` schedule, and `ufw-rs-egress.conf`. |
+- [Render the cards](cards.md#render-the-cards) with sample data to inspect the PNGs without a guild.
+- [Run the integration tests](development.md#choose-a-check) to exercise commands, restart recovery and alerts with fake endpoints.
+- [Run the scripted session](running-the-bot.md#smoke-test-without-discord) to test jobs against a local game. A scripted model cannot show how a paid model will respond.
 
-No milestone has a date.
+## Live evidence by milestone
+
+"Live" means the feature ran on a real host or in a real guild at least once. An earlier result does not cover later changes.
+
+| Milestone | Recorded live result |
+| --- | --- |
+| 1. [Base](development.md#proxy-proof) | Configuration, the action policy, proxy, game tab, local stack, proxy proof, measurement tool and server bootstrap ran. |
+| 2. [Gamelink](design.md#52-gamelink) | The supervisor, logout and frame store ran in split mode as `rsgame`. |
+| 3. [Box](design.md#53-box) | Jobs ran under a separate box user with file and network restrictions. |
+| 4. [Orchestrator](design.md#51-orchestrator) | The bot answered a question. One instruction took four model turns at a recorded cost of $0.20 with prompt caching. |
+| 5. [Discord output](running-the-bot.md#output-channels-and-status-card) | The guild received a status card, adventure log entries and milestone posts. |
+| 6. [Drawn cards](cards.md) | The bot posted receipt and milestone cards. |
+| 7. [Deployment](deploy-server.md) | Split-mode services, firewalls, backups, revision checks and alerts ran. A manual [restore test](../scripts/server-restore-test.sh) passed on 2026-11-27. |
+
+## Paths without a recorded live check here
+
+### Game connection and jobs
+
+- **Gamelink** · Login back-off, `login_refused`, the direct gateway port, the second-process lock, login on SIGHUP and the 256 × 256 portrait.
+- **Service interface** · The authenticated [health and event endpoints](../src/gamelink/service.ts), the `GAMELINK_GUILD` filter and `rs-gamelink@.service`.
+- **Box** · [Eating and escape checks](../src/box/protections.ts), the socket-activated [rs-boxd launcher](../src/box/boxd.ts) and per-job cgroups.
+
+### Agent and channel controls
+
+- **Work** · [Continuations and autopilot](design.md#6-the-agent-loop), job time limits, the full-inventory wake and per-guild spend shares.
+- **State** · Saved votes and goals, script statistics, the item ledger, `finished_quests`, `record_quest`, `task.md`, the diary and the daily notes review.
+- **Tools** · Wiki search, `read_knowledge`, `lookup_api`, `list_timers` and `cancel_timer`.
+- **Controls** · [`/help`, `/goal`, pause, cancel, Stop and 🤖](playing-in-discord.md), the **Quests** and **How to Play** buttons and the **Market (GE)** label.
+- **Settings** · `DISCORD_DEDICATED_CHANNEL`, `DISCORD_WELCOME`, `DISCORD_SHOW_SPEND`, `DISCORD_REGISTER_SLASH_COMMANDS` and `DISCORD_CONFIRM_DESTRUCTIVE`.
+
+### Output and operations
+
+- **Discord** · Quest celebrations and their hourly limit, silent posts, the daily recap, the XP chart and gallery posts with three-frame death strips.
+- **Cards** · The level bar, receipt tables, suspected killer, graphical `live_status`, quests and other [inspection cards](cards.md#all-card-types).
+- **Operations** · An automatic restart on a client revision change, the single-process unit, Chrome pruning, the recurring `rs-restore-test.timer` and `ufw-rs-egress.conf`.
 
 ## Known gaps
 
-[security.md](security.md) lists the limits that remain, under "Known gaps in the current code".
+Read [unverified live paths](security.md#unverified-live-paths-and-remaining-gaps) and [design goals that are not built](security.md#design-goals-that-are-not-built) before you rely on a control. See [operations](design.md#9-operations) for the service layout.

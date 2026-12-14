@@ -1,45 +1,75 @@
 # Development
 
-This page tells you how to build, test and run this project on your own machine. [GLOSSARY.md](../GLOSSARY.md) defines the canonical terms.
+[Docs](README.md) · [Game files](#game-files) · [Checks](#choose-a-check) · [Local stack](#local-stack) · [Scripts](#scripts)
+
+For a first look, [render the cards](cards.md#render-the-cards) without the game files. For changes to the bot, use the full project below.
+
+## Game files
+
+Start in the project folder that contains `package.json`. The project ZIP from GitHub omits the rs-sdk submodule.
+
+- If `vendor/rs-sdk/sdk/formatter.ts` and `vendor/rs-sdk/server/engine/package.json` exist, check that your copy matches the [pinned revision](../THIRD_PARTY_NOTICES.md#rs-sdk).
+- For a fresh ZIP, download the [matching rs-sdk archive](https://github.com/MaxBittker/rs-sdk/archive/3506b20cc767c6284375fb30390cb47b098d2c12.zip). Extract the contents of its top folder into the empty `vendor/rs-sdk/` folder. Create the folder if needed.
+- Check the two paths above. If you see an extra `rs-sdk-…` folder between `rs-sdk/` and `sdk/`, the files are one level too deep.
+
+Use the matching SDK for the bot, the local game and the full checks. Its code runs in jobs. Its reference pages form part of the AI's trusted knowledge.
 
 ## Tools
 
-- You need git and Bun 1.4.5. CI uses that version. Other versions are not tested.
+- Use Bun 1.4.5 to match CI. For a dedicated host, see [server prerequisites](deploy-server.md#before-you-start).
 - The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
 - On Windows, the tests that need bash, Linux, or Unix sockets skip: the bash-gated server-script tests in `src/deploy/`, the Linux-only tests in `src/measure/proc.test.ts` and `src/shared/sd-notify.test.ts`, and individual Unix-only tests such as the socket-mode test in `src/gamelink/service.test.ts`.
-- When Chrome is installed on Windows, `bun test` also tries the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`). No CI job runs them on Windows: job `windows` sets `RS_SKIP_BROWSER_TESTS=1`. So CI never launches Chromium on Windows, and the Windows launch path (DevTools over a loopback port instead of a pipe) has only a unit test of the launch options (`src/gamelink/launch-options.test.ts`).
+- When Chrome is installed on Windows, `bun test` also tries the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`). No CI job runs them on Windows: job `windows` sets `RS_SKIP_BROWSER_TESTS=1`. The [launch options test](../src/gamelink/launch-options.test.ts) checks the Windows loopback port. Run the [card preview](cards.md#render-the-cards) to check the browser itself.
 - The local stack, the proxy proof, and the other operational scripts need Linux. On Windows, use WSL2. We tested this guide with WSL2 Ubuntu 24.04.
 - Run the local stack, the browser, and the scripts as a non-root user. Chromium does not start as root with its sandbox enabled. Do not use `--no-sandbox`.
 
 ## Prepare Linux or WSL2 Ubuntu
 
 1. Use a non-root user. The default user of a WSL2 distribution is correct. If you have none (for example in a container that starts as root), create one: `useradd -m -s /bin/bash rsdev`.
-2. As root or with `sudo`, install git and the system libraries that Chrome needs:
+2. As root or with `sudo`, install the Ubuntu packages for Bun and Chrome.
 
    ```bash
    apt-get update
-   apt-get install -y git curl unzip libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 libdrm2 \
+   apt-get install -y curl unzip libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 libdrm2 \
      libgbm1 libgtk-3-0t64 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 \
      libxrandr2 libpango-1.0-0 libcairo2 libxshmfence1 fonts-liberation
    ```
 
    The package names with `t64` exist on Ubuntu 24.04 and later. On an older release, use the same names without `t64`.
-3. As your non-root user:
+3. As your non-root user, install Bun. If you already have Bun 1.4.5, skip this step.
 
    ```bash
    curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh && bash /tmp/bun-install.sh bun-v1.4.5
    export PATH="$HOME/.bun/bin:$PATH"
-   git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
-   cd rs-sdk-discord-bot
-   bun install
+   ```
+
+4. From the project root, install the dependencies and Chrome for Testing.
+
+   ```bash
+   bun install --frozen-lockfile
+   bunx puppeteer browsers install chrome
    ```
 
 Notes:
 
-- The first command saves the Bun installer to `/tmp/bun-install.sh` before it runs it. You can read the file first. Nothing verifies its content.
-- `bun install` skips `puppeteer`'s postinstall browser download by default because `package.json` has no `trustedDependencies`. Before running browser tests or operational scripts, run `bunx puppeteer browsers install chrome` once to download Chrome for Testing to `~/.cache/puppeteer` (unless `RS_CHROME_PATH` is set).
-- In WSL2, keep the clone in the Linux file system. `bun install` and the game engine are slow on `/mnt/<drive>`.
-- The clone can be in any directory. The scripts find the repository root from their own location.
+- Step 3 downloads and runs an installer. To inspect it first, run the download and installation separately.
+- The second command in step 4 installs Chrome for Testing in `~/.cache/puppeteer`. If `RS_CHROME_PATH` points to a suitable Chrome binary, skip that command.
+- In WSL2, keep the project in the Linux file system. `bun install` and the game engine are slow on `/mnt/<drive>`.
+- The project can be in any directory. The scripts find the repository root from their own location.
+
+## Choose a check
+
+From the project root, select the smallest check that reaches your change.
+
+| What to check | Command or guide | What it proves |
+| --- | --- | --- |
+| Queue votes and card templates | `bun --no-env-file test src/discord/queue-votes.test.ts src/cards/templates.test.ts src/cards/renderer.test.ts` | Voting rules, sample data and template logic. No game files or browser needed. |
+| PNG output | [Render the cards](cards.md#render-the-cards) | The sandboxed browser draws each sample within its size limits. |
+| Queue, restart and event handling | `bun --no-env-file test src/bot/canary.test.ts` | Bot components work together with fake Discord and gateway endpoints. Requires the SDK. |
+| Documentation | `bun --no-env-file test src/deploy/docs-facts.test.ts src/deploy/source-text.test.ts` | Selected claims match the code. The text check detects invisible characters. |
+| Jobs in the local game | [Smoke test](running-the-bot.md#smoke-test-without-discord) | A scripted model runs the agent loop, jobs and receipt renderer. |
+
+A local check cannot confirm live Discord permissions, paid model behaviour or access to a remote game server.
 
 ## Checks before each commit
 
@@ -49,7 +79,7 @@ Run the type check, boundary lint, and tests before each commit. All three must 
 bun run check
 ```
 
-`bun run check` runs `bun run typecheck` (`tsc --noEmit`), `bun run lint:boundaries` (`depcruise src`), and `bun test --parallel`, which runs the test files in one worker process per CPU core. You can also run `bun run typecheck`, `bun run lint:boundaries`, or `bun test` on its own; plain `bun test` runs the files one after another in one process, which is slower but easier to debug. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
+`bun run check` runs `bun run typecheck` (`tsc --noEmit`), `bun run lint:boundaries` (`depcruise src`), and `bun test --parallel`, which runs the test files in one worker process per CPU core. You can also run `bun run typecheck`, `bun run lint:boundaries`, or `bun test` on its own. Plain `bun test` runs the files in sequence in one process. `bun run typecheck` prints nothing on success and covers `src/` and `scripts/`. `bun test` runs the tests in `src/` and ends with `0 fail`.
 
 `package.json` also defines `stack:start` (`bash scripts/dev-stack.sh start`), `stack:stop` (`bash scripts/dev-stack.sh stop`), `bot` (`bun --no-env-file src/bot/main.ts`), and `gamelink` (`bun --no-env-file src/gamelink/main.ts`).
 
@@ -68,11 +98,15 @@ Never add `--no-sandbox` to make a test pass. Gamelink refuses to launch Chromiu
 
 ### CI
 
-The CI workflow (`.github/workflows/ci.yml`) has three jobs:
+The [CI workflow](../.github/workflows/ci.yml) has three jobs. Both platform jobs run the type check, boundary lint and tests with `RS_SKIP_BROWSER_TESTS=1`.
 
-- Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh` (the shellcheck of the runner, whose version CI does not pin; the scripts also pass shellcheck 0.9.0), `systemd-analyze verify --man=no` on all `.service`/`.timer`/`.socket` units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`) and on `rs-discord-bot.service` with the `rs-boxd` drop-in, `apparmor_parser` on the AppArmor profile, and the tests with `bun test --parallel` and `RS_SKIP_BROWSER_TESTS=1`. GitHub's Ubuntu runners restrict user namespaces as Ubuntu 23.10 does, so this job skips the tests that launch Chromium.
-- Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` (one process; parallel workers are not verified on Windows) with `RS_SKIP_BROWSER_TESTS=1`, and `PSScriptAnalyzer` (`Invoke-ScriptAnalyzer -EnableExit`) on `scripts/backup-pull.ps1`.
-- Job `browser-tests` runs on Ubuntu. It installs Chrome for Testing, sets `kernel.apparmor_restrict_unprivileged_userns` to 0 on the runner, and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` (since `check` runs the full non-browser suite). Chromium keeps its own sandbox. The runner is a temporary machine. Do not change that sysctl on a server.
+| Job | Extra checks |
+| --- | --- |
+| `check` on Ubuntu | Runs tests in parallel. Checks high-severity advisories, shell scripts, systemd units and the Chrome AppArmor profile. Generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales for tests. |
+| `windows` | Runs tests in one process. Checks `scripts/backup-pull.ps1` with PSScriptAnalyzer. |
+| `browser-tests` on Ubuntu | Installs Chrome for Testing and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the sandbox on. |
+
+The browser job relaxes the AppArmor restriction on user namespaces on a temporary runner. Keep the restriction on a server. Use the [dedicated AppArmor profile](deploy-server.md#the-apparmor-profile).
 
 A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity.
 
@@ -96,7 +130,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `src/testing/` | A fake gateway, a fixture page and the test preload. |
 | `scripts/` | The local stack, the proxy proof, the idle test, the measurement tool, the server bootstrap and the other server scripts. |
 | `seed/` | The 9 seed scripts that each guild gets at the start. |
-| `knowledge/` | Read-only game reference pages (`knowledge/*.md`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
+| `knowledge/` | Game reference pages (`knowledge/*.md`) and structured quest, travel and skill data (`knowledge/world/`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
@@ -162,9 +196,10 @@ Run from the repository root, as your non-root user:
 
 ```bash
 bun run stack:start                        # start (skips webclient bun install if node_modules exists)
-bash scripts/dev-stack.sh start --install  # start and run bun install in webclient
 bun run stack:stop                         # stop all parts
 ```
+
+To reinstall web client dependencies at startup, use `bash scripts/dev-stack.sh start --install` **instead of** `bun run stack:start`.
 
 The script pre-checks that ports 8888 and 7780 are free, automatically cleans stale `measurements/raw/dev-stack.pids` if no recorded PID is alive, and starts the three rs-sdk parts in the background. Each part writes a log in `measurements/raw/`:
 
@@ -187,7 +222,7 @@ The first start packs the game cache. This takes about a minute on a fast deskto
 If the start fails:
 
 - Read `measurements/raw/dev-stack-<part>.log` for the part that the error names.
-- If the script says "dev stack already started", run `bash scripts/dev-stack.sh stop`.
+- If the stack already runs, check who uses it. Stop only your own idle stack with `bun run stack:stop`.
 - If a slow machine needs more than 30 minutes, set `DEV_STACK_TIMEOUT_S`.
 
 ## Scripts
@@ -201,8 +236,8 @@ Scripts that you run:
 | `scripts/measure.ts` | Measures RAM and CPU of one account. | Linux (WSL2 included) | `local` or `demo`, `--quick` | A table, `measure-<mode>-<date>.json`, `measure-<mode>-<date>-box.log` |
 | `scripts/idle-test.ts` | Tests if an idle account stays logged in, and times a re-login. | Linux (WSL2 included) | `local` or `demo`, `idle` or `relogin`, `--quick` | JSON lines, a console log |
 | `scripts/server-bootstrap.sh` | Prepares an Ubuntu server. See [deploy-server.md](deploy-server.md). | Ubuntu 26.04 | a phase | Progress lines |
-| `scripts/ai-check.ts` | One real call chain to the Anthropic API through the agent loop, with a fake game. It costs a few cents. `AI_CHECK_FULL=1` sends the real SDK reference and prints the cache tokens (about $0.08). | any | none. Load `secrets/bot.env` in a subshell first. | Lines on stdout |
-| `scripts/ask-check.ts` | Runs channel lines through the real message sorter and quick-answer prompt with the small model. | any | optional `[lines.json]` | Sort and answer lines on stdout |
+| `scripts/ai-check.ts` | One real call chain to the Anthropic API through the agent loop, with a fake game. It incurs API charges. `AI_CHECK_FULL=1` sends the SDK reference and prints cache token counts. | any | none. Load `secrets/bot.env` in a subshell first. | Lines on stdout |
+| `scripts/ask-check.ts` | Runs channel lines through the real message sorter and quick-answer prompt with the small model. It incurs API charges. | any | optional `[lines.json]` | Sort and answer lines on stdout |
 | `scripts/backup-pull.ps1` | Copies the newest server backup to a Windows machine over SSH (PowerShell 7). | Windows | `-Server`, `-KeyPath`, `-Destination`, optional `-Keep` | Backup `.tar.gz` or `.tar.gz.age` in `-Destination` |
 | `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. With `BOXD_SOCKET` set, the jobs go through `rs-boxd`, and it also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status`. | Linux | none. Run as the bot user with `BOX_USER=<user>`, plus `BOXD_SOCKET=<socket>` for `rs-boxd`, while the bot is stopped (a job of the bot and a job of the check break each other). | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |

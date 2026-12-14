@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/Giftedx/rs-sdk-discord-bot/security/advisories/new
+    url: https://github.com/Giftedx/rs-sdk-discord-bot/security/policy
     about: Report vulnerabilities in private. Do not open a public issue.
   - name: Documentation
     url: https://github.com/Giftedx/rs-sdk-discord-bot/blob/main/docs/README.md
-    about: Navigation hub for setup, local stack, server deployment, design, and security guides.
+    about: Find player controls, local examples, hosting instructions and fixes for common problems.

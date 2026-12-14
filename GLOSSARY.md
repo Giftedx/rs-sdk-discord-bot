@@ -1,6 +1,6 @@
 # Channel Plays
 
-A self-hosted Discord bot that lets a Discord channel play one shared rs-sdk game account together through an AI agent, with game credentials isolated from both the bot and AI-written code.
+A self-hosted Discord bot that lets a Discord channel play one shared rs-sdk game account together through an AI agent, with the game password held by gamelink in split mode.
 
 ## Language
 
@@ -141,7 +141,7 @@ A retro-styled status or summary image that the card tab draws from game data an
 _Avoid_: screenshot, embed image, frame
 
 **Status card**:
-The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue, and budget.
+The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue and optional budget.
 _Avoid_: dashboard, pinned post, embed
 
 **Adventure log**:

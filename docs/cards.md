@@ -1,0 +1,78 @@
+# Discord cards
+
+[Play in Discord](playing-in-discord.md) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
+
+These PNGs come from the [card tab](../src/gamelink/card-tab.ts) and [sample data](../src/cards/samples.ts).
+Each example stands alone. The times, costs and XP are examples. The samples omit game frames and sprites, so skill badges show letters and item slots can look empty.
+
+## Follow a request
+
+The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
+When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
+
+<img src="assets/card-receipt.png" width="548" alt="Sample receipt for chopping and banking oak logs near Draynor. It shows 14 model turns, $0.37 and a Woodcutting gain from level 30 to 31.">
+
+## Check progress
+
+Choose **Skills** on the status card for a private view. A pair of numbers shows the current and base levels.
+
+<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Defence is above its base at 11 of 8. Hitpoints show 18 of 22.">
+
+A milestone post shows the new level and XP to the next one.
+
+<img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 1,623 XP left to level 32.">
+
+## Catch up on the day
+
+The daily recap counts events. The chart shows when the account earned XP.
+The [operator settings](running-the-bot.md#settings-reference) control the recap time in UTC.
+
+<img src="assets/card-daily-recap.png" width="600" alt="Daily recap. Six instructions, three level ups, one death and 48,210 XP.">
+
+<img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Lines show total XP, Woodcutting and Firemaking.">
+
+## Render the cards
+
+Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is enough. On Ubuntu, install the [Chrome libraries](development.md#prepare-linux-or-wsl2-ubuntu) first.
+
+1. From the project root, install the dependencies and Chrome for Testing.
+
+   ```sh
+   bun install --frozen-lockfile
+   bunx puppeteer browsers install chrome
+   ```
+
+2. Open a fresh terminal in the same folder. Leave `CARD_ICON_HOST` and `RS_SKIP_BROWSER_TESTS` unset. The test uses a local server for placeholder icons. It needs no game login or Discord access.
+
+   **Bash**
+
+   ```bash
+   CARD_PNG_DIR=measurements/cards bun --no-env-file test src/gamelink/card-tab.test.ts -t 'draws each card at its width'
+   ```
+
+   **PowerShell**
+
+   ```powershell
+   $env:CARD_PNG_DIR = 'measurements/cards'
+   bun --no-env-file test src/gamelink/card-tab.test.ts -t 'draws each card at its width'
+   Remove-Item Env:CARD_PNG_DIR
+   ```
+
+3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 17 card types. A repeat run replaces files with the same names.
+
+If you see a skip or a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
+If the game files are present, the renderer can use skill sprites. Keep the generated files local.
+
+## All card types
+
+| Where to look | Card types |
+| --- | --- |
+| Public status and instruction results | `live_status`, `instruction_receipt` |
+| Milestones and deaths | `level_up`, `death` |
+| Daily recap | `daily_recap`, `xp_chart` |
+| Private `/status` or **Status** | `status` |
+| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby` |
+| Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
+
+Bank, market, shop and trade data can be stale. A trade card only shows information.
+See the [card schema](../src/cards/schema.ts) for dimensions and frame limits, or [how the bot builds a reply](../src/bot/info-cards.ts) for the data sources.
