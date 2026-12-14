@@ -47,6 +47,16 @@ One bot can serve [up to 20 channels](#multi-guild-configuration-guilds_file). E
 
 Use [split mode on Ubuntu](deploy-server.md#before-you-start) for a shared channel. The deployment guide separates the game password from the bot. The bot needs no **Manage Messages** permission. Its Guild Message Reactions intent needs no portal setting.
 
+### Automatic avatars and emojis
+
+At startup the bot creates missing [application emojis](https://docs.discord.com/developers/resources/emoji#application-owned-emoji) with the prefix `cp_`. It reuses existing names and checks again every 30 minutes. The bot uses these emojis on buttons, in the adventure log and for milestone reactions. Members can still use 👍 and ❌.
+
+The [server avatar](https://docs.discord.com/developers/resources/guild#modify-current-member) shows the character's quest portrait. It can replace an existing server avatar. The global avatar stays unchanged. If several channels share one server, the first attached channel in configuration order controls the portrait.
+
+While the player is online, the bot checks the appearance every 15 seconds. It waits for two matching checks and at least 90 seconds between uploads. Discord can limit updates or show only the first frame. The bot keeps its last portrait during logout and temporary transformations.
+
+The bot needs the [game files](development.md#game-files) for the models and sprites. The application owns the emojis. They do not use server emoji slots. If a sprite is missing, the text labels still work.
+
 ## Run locally
 
 This optional test connects a real Discord channel and can incur Anthropic charges. For a test without credentials, use the [smoke test](#smoke-test-without-discord).
@@ -224,6 +234,8 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `DISCORD_GALLERY_THREAD` | | `gallery` | Thread name for the gallery. Must differ from `DISCORD_LOG_THREAD`. |
 | `DISCORD_SILENT` | | unset | By default the log and gallery are silent. Main event posts can notify. Use `1` to silence all three or `0` to allow notifications for all three. |
 | `DISCORD_CARDS` | | `1` | `0` disables drawn cards. |
+| `DISCORD_GAME_AVATAR` | | `1` | `0` stops server avatar updates. The current picture stays in Discord. |
+| `DISCORD_GAME_EMOJIS` | | `1` | `0` stops emoji creation and use. Existing application emojis stay in Discord. |
 
 ### Proxy and split mode
 

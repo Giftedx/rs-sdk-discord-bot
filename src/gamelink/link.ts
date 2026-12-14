@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type CardDataMap, type CardKind, isCardFrame } from '../cards/schema';
 import type { Config } from '../shared/config';
+import type { Chathead } from '../shared/chathead';
 import { bounded, errText } from '../shared/runtime';
 import { launchBrowserWithProfile, sweepStaleProfiles, type ProfiledBrowser } from './browser-profile';
 import { openCardTab, type CardTab } from './card-tab';
@@ -43,6 +44,7 @@ export interface GameLinkEvent {
 }
 
 export interface GuildLink {
+  chathead?(): Promise<Chathead | null>;
   readonly name: string;
   readonly account: string;
   readonly serverHost?: string;
@@ -477,6 +479,10 @@ async function startLocalGuild(
     },
     latestFrame: () => store.latest(),
     frame,
+    async chathead() {
+      if (currentTabStatus() !== 'in_game' || !gameTab.chathead) return null;
+      return gameTab.chathead();
+    },
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;
       if (portraitInFlight) return portraitInFlight;

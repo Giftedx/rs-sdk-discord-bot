@@ -40,14 +40,15 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
   for (let i = 0; i < capped.length; i += 5) {
     components.push(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
-        capped.slice(i, i + 5).map((b) =>
-          b.url
+        capped.slice(i, i + 5).map((b) => {
+          const button = b.url
             ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
             : new ButtonBuilder()
                 .setCustomId(b.id)
                 .setLabel(b.label)
-                .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary),
-        ),
+                .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary);
+          return b.emojiId ? button.setEmoji({ id: b.emojiId }) : button;
+        }),
       ),
     );
   }
@@ -68,6 +69,16 @@ function buttonIds(m: Message): string[] {
     }
   }
   return ids;
+}
+
+// Retry only an explicit rejection. Retrying a network timeout could send a duplicate card.
+async function withButtonFallback<T>(msg: CardMessage, write: (value: CardMessage) => Promise<T>): Promise<T> {
+  try { return await write(msg); }
+  catch (err) {
+    const code = (err as { code?: number })?.code;
+    if ((code !== 50035 && code !== 10014) || !msg.buttons.some(b => b.emojiId)) throw err;
+    return write({ ...msg, buttons: msg.buttons.map(({ emojiId, ...button }) => button) });
+  }
 }
 
 export function cardChannel(channel: TextChannel): CardChannel {
@@ -97,14 +108,16 @@ export function cardChannel(channel: TextChannel): CardChannel {
       return out;
     },
     async send(msg) {
-      const m = await channel.send(cardPayload(msg) as MessageCreateOptions);
+      const m = await withButtonFallback(msg, value => channel.send(cardPayload(value) as MessageCreateOptions));
       return m.id;
     },
     async edit(id, msg, opts) {
-      const payload = cardPayload(msg, opts?.keepAttachment);
       // attachments: [] removes the old frame when replacing or clearing. With keepAttachment the payload has
       // neither `attachments` nor `files`, so Discord keeps the uploaded frame and nothing is re-uploaded.
-      await channel.messages.edit(id, opts?.keepAttachment ? payload : { ...payload, attachments: [] });
+      await withButtonFallback(msg, value => {
+        const payload = cardPayload(value, opts?.keepAttachment);
+        return channel.messages.edit(id, opts?.keepAttachment ? payload : { ...payload, attachments: [] });
+      });
     },
     async pin(id) {
       await channel.messages.pin(id);
@@ -155,7 +168,9 @@ export function postChannel(channel: TextChannel): PostChannel {
   return {
     async send(content, png, opts) {
       const files = pngFiles([png, ...(opts?.extra ?? [])], 'card');
-      await channel.send({ content, files, allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
+      const sent = await channel.send({ content, files, allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
+      // The main post already succeeded. A missing reaction permission cannot cause a second post.
+      if (opts?.reaction) void sent.react(opts.reaction).catch(() => {});
     },
   };
 }

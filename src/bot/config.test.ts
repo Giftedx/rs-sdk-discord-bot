@@ -18,6 +18,12 @@ function messageOf(fn: () => unknown): string | null {
   }
 }
 
+test('game art runs on startup with independent opt-outs', () => {
+  expect(loadBotConfig(base, '/r')).toMatchObject({ gameAvatar: true, gameEmojis: true });
+  expect(loadBotConfig({ ...base, DISCORD_GAME_AVATAR: '0' }, '/r')).toMatchObject({ gameAvatar: false, gameEmojis: true });
+  expect(loadBotConfig({ ...base, DISCORD_GAME_EMOJIS: '0' }, '/r')).toMatchObject({ gameAvatar: true, gameEmojis: false });
+});
+
 describe('DISCORD_DEDICATED_CHANNEL', () => {
   test('is off by default, takes 0 or 1, and refuses other values by name', () => {
     expect(loadBotConfig(base, '/r').dedicatedChannel).toBe(false);

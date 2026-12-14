@@ -20,6 +20,7 @@ export const XP_RATE_WINDOW_MS = 15 * 60_000;
 const MIN_RATE_SPAN_MS = 60_000;
 
 export interface CardButton {
+  emojiId?: string;
   id: string;
   label: string;
   danger?: boolean;
@@ -235,7 +236,9 @@ function collectButtons(
     }
     if (seenIds.has(b.id)) continue;
     seenIds.add(b.id);
-    buttons.push(b.url ? { id: b.id, label, url: b.url } : { id: b.id, label, ...(b.danger ? { danger: true } : {}) });
+    buttons.push(b.url ? { id: b.id, label, url: b.url } : {
+      id: b.id, label, ...(b.danger ? { danger: true } : {}), ...(b.emojiId ? { emojiId: b.emojiId } : {}),
+    });
   }
   return buttons;
 }

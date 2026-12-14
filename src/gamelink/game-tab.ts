@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import puppeteer, { type Browser, type LaunchOptions, type Page } from 'puppeteer';
 import { parseChromePath } from '../shared/config';
+import { readChathead, type Chathead } from '../shared/chathead';
 import { errText, withDeadline as runtimeWithDeadline } from '../shared/runtime';
 import { LOGOUT_COMPONENT } from './policy';
 
@@ -51,6 +52,7 @@ export interface GameTabOptions {
 }
 
 export interface GameTab {
+  chathead?(): Promise<Chathead | null>;
   selfCheck(): Promise<void>;
   inGame(): Promise<boolean>;
   // True while the client is logged in, including brief map/floor loads (sceneState !== 2).
@@ -363,6 +365,21 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
       }), evalDeadlineMs, 'inGame check timed out');
       if (ready && !fpsApplied) await applyFramerateIfInGame();
       return ready;
+    },
+
+    async chathead() {
+      const raw = await withDeadline(page.evaluate(() => {
+        const client = (window as unknown as { gameClient?: {
+          ingame: boolean; sceneState: number;
+          localPlayer?: { ready: boolean; transmog?: unknown; gender: number; appearance: Uint16Array; colour: Uint16Array };
+        } }).gameClient;
+        const p = client?.localPlayer;
+        if (!client?.ingame || client.sceneState !== 2 || !p?.ready || p.transmog) return null;
+        const a = p.appearance;
+        return { gender: p.gender, hat: a[0], cape: a[1], hair: a[8], jaw: a[11],
+          hairColour: p.colour[0], skinColour: p.colour[4] };
+      }), evalDeadlineMs, 'chathead timed out');
+      return readChathead(raw);
     },
 
     async loggedIn() {
