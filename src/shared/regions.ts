@@ -66,6 +66,8 @@ const SURFACE_REGIONS: readonly RegionBox[] = [
   { name: 'Draynor Village', minX: 3064, maxX: 3135, minZ: 3216, maxZ: 3280 },
   { name: 'Port Sarim', minX: 3008, maxX: 3063, minZ: 3180, maxZ: 3265 },
   { name: 'Rimmington', minX: 2925, maxX: 3007, minZ: 3185, maxZ: 3260 },
+  // Brimhaven town and the northern shore up to the Ardougne ferry.
+  { name: 'Brimhaven', minX: 2755, maxX: 2802, minZ: 3150, maxZ: 3234 },
   { name: 'Karamja', minX: 2750, maxX: 2960, minZ: 2880, maxZ: 3199 },
   { name: 'Falador', minX: 2930, maxX: 3068, minZ: 3300, maxZ: 3405 },
   { name: 'Barbarian Village', minX: 3069, maxX: 3118, minZ: 3390, maxZ: 3460 },

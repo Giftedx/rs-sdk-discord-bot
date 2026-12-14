@@ -195,6 +195,8 @@ export interface LiveStatusCard {
   detailLabel?: string;
   goal?: LiveStatusGoal;
   hp?: { hp: number; maxHp: number };
+  prayer?: { points: number; level: number; active: string[] };
+  runEnergy?: number;
   inventory?: { used: number; max: number };
   quests?: { done: number; total?: number };
   totalLevel?: number;
@@ -706,6 +708,13 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         const hw = `${w}.hp`;
         const h = obj(o.hp, hw);
         ls.hp = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
+      }
+      if (o.runEnergy !== undefined) ls.runEnergy = num(o, 'runEnergy', w, 0, 100);
+      if (o.prayer !== undefined) {
+        const pw = `${w}.prayer`;
+        const p = obj(o.prayer, pw);
+        const active = arr(p, 'active', 15, pw, false)!.map((name, i) => str({ name }, 'name', 32, `${pw}.active[${i}]`));
+        ls.prayer = { points: num(p, 'points', pw, 0, 255), level: num(p, 'level', pw, 1, 126), active };
       }
       if (o.inventory !== undefined) {
         const iw = `${w}.inventory`;

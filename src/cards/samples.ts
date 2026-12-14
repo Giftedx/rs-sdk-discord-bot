@@ -160,6 +160,8 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     detailLabel: 'Step',
     goal: { title: 'Reach 40 Woodcutting', current: 31, target: 40, pct: 68, eta: '18m', autopilot: true },
     hp: { hp: 28, maxHp: 31 },
+    prayer: { points: 12, level: 24, active: ['Rapid Heal'] },
+    runEnergy: 62,
     inventory: { used: 19, max: 28 },
     quests: { done: 14, total: 68 },
     totalLevel: 312,

@@ -130,7 +130,22 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .pill.resting{background:#26221c;color:#c9b98f;border-color:#14110d}.pill.resting .pdot{background:#c9b98f}
 .pill.paused{background:#332b14;color:#ffff00;border-color:#1a1508}.pill.paused .pdot{background:#ffff00}
 .pill.offline{background:#361816;color:#ff5244;border-color:#1a0b0a}.pill.offline .pdot{background:#ff3a2a}
-.live-stat .stat{padding:6px 8px}.live-stat .stat .v{font-size:17px}.live-stat .stat .l{font-size:11.5px}
+.meters,.live-stat{display:flex;gap:6px}
+.meters .well,.live-stat .stat{flex:1;min-width:0;padding:6px 8px;gap:5px}
+.meters .label{align-items:center;gap:5px;white-space:nowrap}
+.meters .label .v{margin-left:auto;font-size:14px}
+.meters .bar{height:8px}
+.live-stat .stat{position:relative;justify-content:center}
+.live-stat .stat .v{font-size:16px}
+.live-stat .stat .l{font-size:12px}
+.live-stat .stat:has(img){padding-left:41px}
+.live-stat img{position:absolute;left:6px;width:30px;height:30px}
+.live_status .panel-icon{image-rendering:pixelated;object-fit:contain;filter:drop-shadow(1px 1px 0 #000)}
+.meters .panel-icon{width:22px;height:22px}
+.live_status .warning .v{color:#ff7250}
+.active-prayers{display:flex;align-items:center;gap:8px;padding:0 5px;color:#ff981f;font-size:13px}
+.active-prayers .panel-icon{width:24px;height:24px;vertical-align:middle;margin-right:4px;filter:drop-shadow(0 0 3px #fa4)}
+.active-prayers span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff}
 .train{flex-direction:row;align-items:center;gap:8px;padding:6px 10px}
 .train .tn{flex:1;min-width:0;font-size:13.5px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .train .tr{font-size:13.5px;color:#00ff00;white-space:nowrap;flex:none}
@@ -794,22 +809,52 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(gw);
     }
 
-    if (d.hp) {
-      var hp = css(el('div'), 'display:flex;align-items:center;gap:10px;padding:0 4px');
-      hp.appendChild(badge('Hitpoints', 22));
-      hp.appendChild(bar(d.hp.hp / Math.max(1, d.hp.maxHp) * 100, '#00b400', 'hp'));
-      hp.appendChild(css(el('span','',d.hp.hp + ' / ' + d.hp.maxHp), 'color:' + (d.hp.hp * 4 <= d.hp.maxHp ? '#ff3a2a' : '#ffff00') + ';min-width:54px;text-align:right'));
-      c.appendChild(hp);
+    function panelIcon(parent, key, name){
+      var src = SKILL_IMG[key];
+      if (!src) return;
+      var icon = img(src, name);
+      icon.className = 'panel-icon';
+      parent.prepend(icon);
+    }
+    var meters = el('div','meters');
+    function meter(key, label, value, max, color, warn){
+      var tile = well(label, key === 'tab:run' ? value + '%' : value + '/' + max);
+      if (warn) tile.classList.add('warning');
+      panelIcon(tile.firstChild, key, label);
+      tile.appendChild(bar(100 * value / max, color, key === 'hitpoints' ? 'hp' : ''));
+      meters.appendChild(tile);
+    }
+    if (d.hp) meter('hitpoints', 'Health', d.hp.hp, d.hp.maxHp, '#00b400', d.hp.hp * 4 <= d.hp.maxHp);
+    if (d.prayer) meter('prayer', 'Prayer', d.prayer.points, d.prayer.level, '#5fb0ff', !d.prayer.points);
+    if (d.runEnergy !== undefined) meter('tab:run', 'Run energy', d.runEnergy, 100, '#f4bc39', !d.runEnergy);
+    if (meters.childElementCount) c.appendChild(meters);
+
+    if (d.prayer && d.prayer.points && d.prayer.active.length) {
+      var active = el('div','active-prayers','Active');
+      d.prayer.active.slice(0, 3).forEach(function(name){
+        var entry = el('span','',name);
+        panelIcon(entry, 'prayeron:' + skillKey(name), name);
+        active.appendChild(entry);
+      });
+      if (d.prayer.active.length > 3) active.appendChild(el('span','','+' + (d.prayer.active.length - 3)));
+      c.appendChild(active);
     }
 
-    var statTiles = [];
-    if (d.inventory) statTiles.push([d.inventory.used + ' / ' + d.inventory.max, 'Bag']);
-    if (d.quests) statTiles.push([d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests']);
-    statTiles.push([d.queueLength === 0 ? 'Empty' : fmt(d.queueLength) + ' waiting', 'Queue']);
-    if (d.totalLevel !== undefined) statTiles.push([fmt(d.totalLevel), 'Total Level']);
-    var grid = stats(statTiles, Math.min(4, Math.max(1, statTiles.length)));
-    grid.classList.add('live-stat');
-    c.appendChild(grid);
+    var grid = el('div','live-stat');
+    function tab(key, value, label, warn){
+      var tile = stat(value, label);
+      panelIcon(tile, 'tab:' + key, label);
+      if (warn) tile.classList.add('warning');
+      grid.appendChild(tile);
+    }
+    if (d.inventory) {
+      var free = d.inventory.max - d.inventory.used;
+      tab('inventory', d.inventory.used + ' / ' + d.inventory.max, free > 0 ? 'Bag' + DOT + free + ' free' : 'Bag full', free <= 0);
+    }
+    if (d.quests) tab('quests', d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests');
+    if (d.totalLevel !== undefined) tab('skills', fmt(d.totalLevel), 'Total level');
+    if (d.combatLevel !== undefined) tab('combat', fmt(d.combatLevel), 'Combat');
+    if (grid.childElementCount) c.appendChild(grid);
 
     if (d.training) {
       var tr = css(well(), 'flex-direction:row;align-items:center;gap:8px;padding:6px 10px');
@@ -841,7 +886,7 @@ export const CARD_PAGE_SCRIPT = `
     }
 
     var footMeta = [];
-    if (d.combatLevel !== undefined) footMeta.push('Combat ' + d.combatLevel);
+    if (!d.queue || !d.queue.length) footMeta.push(d.queueLength ? fmt(d.queueLength) + ' waiting' : 'Queue empty');
     if (d.spend) footMeta.push('$' + Number(d.spend.usedUsd).toFixed(2) + ' / $' + Number(d.spend.capUsd).toFixed(2));
     if (d.hint || footMeta.length) {
       var ft = el('div','foot');
