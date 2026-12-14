@@ -21,7 +21,7 @@ const DAY = 24 * HOUR;
 /** The adapter must send with allowedMentions { parse: [] }. */
 export interface PostChannel {
   /** extra: more PNGs after png. silent: send with MessageFlags.SuppressNotifications. */
-  send(content: string, png?: Uint8Array, opts?: { extra?: Uint8Array[]; silent?: boolean }): Promise<void>;
+  send(content: string, png?: Uint8Array, opts?: { extra?: Uint8Array[]; silent?: boolean; reaction?: string }): Promise<void>;
 }
 
 /** What a drawn card can show: one event, or the daily recap. */
@@ -37,6 +37,7 @@ export interface StoredEvent {
 type LevelUp = Extract<GameEvent, { kind: 'level_up' }>;
 
 export interface MainPostsOptions {
+  reaction?: (subject?: CardSubject) => string | undefined;
   channel: PostChannel;
   secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
@@ -543,7 +544,11 @@ export class MainPosts {
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
       const safe = sanitizeDiscordText(text, this.o.secrets, names, 'my character', undefined, embedNames, true);
-      await this.o.channel.send(safe, png ?? undefined, { ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? false });
+      const reaction = this.o.reaction?.(subject);
+      await this.o.channel.send(safe, png ?? undefined, {
+        ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? false,
+        ...(reaction ? { reaction } : {}),
+      });
       return true;
     } catch (err) {
       if (slot) {

@@ -12,6 +12,7 @@ import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import { reactionInput } from '../discord/adapters';
+import { GameArt } from '../discord/game-art';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
@@ -27,6 +28,7 @@ import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
+import { startDiscordArt } from './discord-art';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
@@ -447,6 +449,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
   const makeClient = deps.createClient ?? ((content: boolean) => new Client(discordClientOptions(content)));
   let discord = makeClient(cfg.readAll);
+  const art = new GameArt();
+  let tickArt: ((now: number) => void) | undefined;
 
   const lifecycle = createShutdownLifecycle({
     capMs: deps.shutdownCapMs ?? SHUTDOWN_CAP_MS,
@@ -800,6 +804,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         ),
       ).then(async () => {
         await Promise.all(detaching);
+        if (!lifecycle.isShuttingDown() && link) {
+          try {
+            tickArt = startDiscordArt(c, cfg, art, guilds, link, db, () => lifecycle.isShuttingDown(), log);
+            tickArt(nowFn());
+          } catch { log('Discord game art is unavailable. The bot will use text.'); }
+        }
         await registerGuildSlashCommands(c, guilds, cfg, env, log);
         resolveReady();
       });
@@ -930,6 +940,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         log('warning: neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; model calls will fail until configured');
       }
       const shared = {
+        art,
         cfg,
         root,
         link: link!,
@@ -1149,6 +1160,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
   const tick = () => {
     const now = nowFn();
+    tickArt?.(now);
     for (const g of guilds) {
       try { g.tick(); } catch (err) { log(`[${g.name}] tick failed: ${errText(err)}`); }
       const tab = g.tabStatus?.();

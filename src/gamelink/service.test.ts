@@ -34,6 +34,7 @@ function fakeGuild() {
     stateSeq: () => stateSeq,
     latestFrame: () => ({ at: 1234, png: PNG }),
     frame: async () => PNG,
+    chathead: async () => ({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 0 }),
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
     framesActive: () => framesOn,
     startFrames: () => { framesOn = true; calls.push('frames:start'); },
@@ -168,6 +169,7 @@ describe('gamelink socket', () => {
   test('portrait goes over the socket; the status carries the gateway route', async () => {
     const c = client.guilds.get('main')!;
     expect([...(await c.portrait())!]).toEqual([...PORTRAIT]);
+    expect(await c.chathead!()).toMatchObject({ hat: 4263, hair: 0, jaw: 268 });
     expect(calls).toContain('portrait');
     expect(c.proxyStatus().gateway).toBe('direct');
   });

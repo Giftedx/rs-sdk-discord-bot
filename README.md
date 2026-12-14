@@ -15,6 +15,7 @@ Try `Train Woodcutting to level 40 near Draynor`. While it banks a load of logs,
 The bot drew this card from [sample data](src/cards/samples.ts) without game art. [See the receipt, skills and daily recap](docs/cards.md).
 
 - **Shared queue.** A 👍 can move another member’s waiting request up one place. Use `/cancel` for your waiting request or `/stop` for active work.
+- **Character portrait.** Change your haircut or put on a helm and the bot's animated server avatar follows. [Game icons](docs/running-the-bot.md#automatic-avatars-and-emojis) appear on buttons and in the adventure log.
 - **Slash commands and buttons.** The normally pinned status card shows what the account is doing. Use **Skills** for a private view or `/help` for examples at your level.
 - **Autopilot.** For a measurable goal, the AI can save a script. The bot can repeat it without a model call on each run. Use `/goal` to check progress or `/goal clear:true` to end autopilot.
 

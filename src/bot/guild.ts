@@ -16,6 +16,7 @@ import { isCardFrame, type SkillSample, type XpChartCard } from '../cards/schema
 import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
+import type { GameArt } from '../discord/game-art';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
@@ -45,6 +46,7 @@ import {
 } from './router';
 
 export interface Shared {
+  art?: GameArt;
   cfg: BotConfig;
   root: string;
   link: GameLink;
@@ -108,6 +110,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const found = sh.link.guilds.get(g.name);
   if (!found) throw new Error('the game link has no such guild');
   const link = found;
+  let artRevision = sh.art?.revision;
 
   // I11: Verify serverHost parity against link.serverHost in split mode.
   if (cfg.gamelink && link.serverHost && link.serverHost.toLowerCase() !== g.game.serverHost.toLowerCase()) {
@@ -360,7 +363,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           }
         }
       } else {
-        ctx.advLog?.add(logLine(e, requester));
+        const tag = e.kind === 'level_up' ? sh.art?.tag(e.skill)
+          : e.kind === 'quest' ? sh.art?.tag('quests') : undefined;
+        const line = logLine(e, requester);
+        ctx.advLog?.add(tag ? tag + line.slice(line.indexOf(' ')) : line);
       }
       if (ctx.gallery && isGalleryEvent(e, cfg.milestoneLevels ?? undefined)) {
         const extraFrames = collectStripFrames(e.kind === 'death');
@@ -436,13 +442,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     // Row 2: [Quests] [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗]
     // Row 3: [How to Play]
     const buttons: CardButton[] = [
-      { id: SKILLS_BTN_ID, label: 'Skills' },
-      { id: INVENTORY_BTN_ID, label: 'Inventory' },
-      { id: EQUIPMENT_BTN_ID, label: 'Equipment' },
+      { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id('skills') },
+      { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
+      { id: EQUIPMENT_BTN_ID, label: 'Equipment', emojiId: sh.art?.id('equipment') },
       { id: BANK_BTN_ID, label: 'Bank' },
-      { id: QUESTS_BTN_ID, label: 'Quests' },
-      { id: GE_BTN_ID, label: 'Market (GE)' },
-      { id: NEARBY_BTN_ID, label: 'Nearby' },
+      { id: QUESTS_BTN_ID, label: 'Quests', emojiId: sh.art?.id('quests') },
+      { id: GE_BTN_ID, label: 'Market (GE)', emojiId: sh.art?.id('coins') },
+      { id: NEARBY_BTN_ID, label: 'Nearby', emojiId: sh.art?.id('map') },
     ];
     if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
     if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
@@ -576,6 +582,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       ctx.card = sc;
       const silent = cfg.suppressNotifications;
       ctx.advLog = new AdventureLog({
+        itemTag: name => sh.art?.tag(name) ?? '',
         host: logThreadHost(ch),
         ...dynamicSecrets,
         timers: realTimers,
@@ -603,6 +610,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         },
       });
       ctx.posts = new MainPosts({
+        reaction: subject => sh.art?.reaction(subject),
         channel: postChannel(ch),
         ...dynamicSecrets,
         timers: realTimers,
@@ -638,7 +646,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       executor.runNext();
     },
 
-    tick: poller.tick,
+    tick() {
+      poller.tick();
+      if (artRevision !== sh.art?.revision) {
+        artRevision = sh.art?.revision;
+        void ctx.card?.update();
+      }
+    },
     allowed: router.allowed,
     onMessage: router.onMessage,
     onReaction: router.onReaction,

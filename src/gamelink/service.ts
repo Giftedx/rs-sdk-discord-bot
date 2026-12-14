@@ -3,6 +3,7 @@
 // the gamelink user and the bot user can read. Routes, per guild name:
 //   GET  /guilds/:name/status         tab, tab reason, proxy, in game, frames, actions in flight, proxy port, boot token
 //   GET  /guilds/:name/state          newest raw state and its age in ms
+//   GET  /guilds/:name/chathead       Seven appearance numbers or null
 //   GET  /guilds/:name/frame          PNG: newest fresh frame or a new capture (?stored=1: stored only)
 //   GET  /guilds/:name/portrait       PNG: the game view around the player at 2x; 204 out of the game
 //   POST /guilds/:name/frames/start   POST /guilds/:name/frames/stop
@@ -378,6 +379,8 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
         headers: { 'content-type': 'application/json' },
       });
     }
+    case 'GET chathead':
+      return json({ head: await g.chathead?.() ?? null });
     case 'GET frame': {
       const bytes = url.searchParams.get('stored') === '1' ? g.latestFrame()?.png ?? null : await g.frame();
       if (bytes) {

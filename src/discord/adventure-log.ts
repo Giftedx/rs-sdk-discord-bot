@@ -41,6 +41,7 @@ export interface LogThreadHost {
 }
 
 export interface AdventureLogOptions {
+  itemTag?: (name: string) => string;
   host: LogThreadHost;
   secrets: SecretSource;
   /** Character/account names to redact as whole words (even when 3 characters). */
@@ -179,7 +180,10 @@ export class AdventureLog {
   private flushItems(): void {
     if (this.itemTimer !== null) { this.o.timers.clearTimeout(this.itemTimer); this.itemTimer = null; }
     if (this.items.size === 0) return;
-    const parts = [...this.items].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${n} x ${name}`);
+    const parts = [...this.items].sort((a, b) => b[1] - a[1]).map(([name, n]) => {
+      const tag = this.o.itemTag?.(name);
+      return `${tag ? tag + ' ' : ''}${n} x ${name}`;
+    });
     this.items.clear();
     // One line holds at most ITEM_LINE_MAX characters; more items go to the next line.
     let line: string[] = [];

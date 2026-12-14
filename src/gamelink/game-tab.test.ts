@@ -149,6 +149,18 @@ describe('game tab', () => {
     expect(r.y + r.h).toBeLessThanOrEqual(VIEW_RECT.y + VIEW_RECT.h);
   });
 
+  browserTest('chathead reads the current player without opening a dialogue', async () => {
+    const t = await tab();
+    const page = await gamePage();
+    expect(await t.chathead!()).toBeNull();
+    await page.evaluate(() => {
+      const client = (window as unknown as { gameClient: { localPlayer: unknown } }).gameClient;
+      client.localPlayer = { ready: true, gender: 0, appearance: Uint16Array.of(4263,0,0,0,0,0,0,0,0,0,0,268),
+        colour: Uint16Array.of(11,0,0,0,2) };
+    });
+    expect(await t.chathead!()).toEqual({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 2 });
+  }, T);
+
   browserTest("frame('portrait') returns a PNG at 2x the portrait size", async () => {
     const t = await tab();
     expect(pngSize(await t.frame('portrait'))).toEqual([PORTRAIT_SIZE * 2, PORTRAIT_SIZE * 2]);

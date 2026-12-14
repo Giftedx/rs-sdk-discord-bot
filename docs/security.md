@@ -101,6 +101,8 @@ The proxy protects nothing on the local stack. The gateway of the local stack ac
 
 ## Stored Discord data and retention
 
+The bot publishes its character's appearance as a server avatar and uploads game sprites as application emojis by default. See [automatic avatars and emojis](running-the-bot.md#automatic-avatars-and-emojis) for the opt-outs. A dedicated gamelink request returns only seven numbers for the head models and colours. The bot renders them from the pinned game files. The `seen` table stores the server and bot IDs, appearance and image hashes, the Discord avatar hash, the upload time and the fallback mode. The bot does not store portrait images on disk. Discord retains the uploaded art after the bot stops.
+
 The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` only). The hourly maintenance of `src/bot/main.ts` deletes old rows (its first run is at the first tick after start):
 
 | Table and columns | Discord data | Kept for |

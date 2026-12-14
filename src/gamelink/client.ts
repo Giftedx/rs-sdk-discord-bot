@@ -3,6 +3,7 @@
 // sync getters of GuildLink answer at once.
 import type { CardDataMap, CardKind } from '../cards/schema';
 import { sleep } from '../shared/concurrency';
+import { readChathead } from '../shared/chathead';
 import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
@@ -248,6 +249,10 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
         log(`frame failed: ${errText(err)}`);
         return stored?.png ?? null;
       }
+    },
+    async chathead() {
+      const res = await req('GET', `${base}/chathead`, undefined, undefined, closeCtrl.signal);
+      return readChathead((await res.json() as { head: unknown }).head);
     },
     async portrait() {
       try {

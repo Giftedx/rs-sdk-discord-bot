@@ -67,6 +67,8 @@ export interface BotConfig {
   recapHourUtc: number | undefined;
   /** DISCORD_SHOW_SPEND: show the month's spend on the public status card and to players in /status. */
   showSpend: boolean;
+  gameEmojis?: boolean;
+  gameAvatar?: boolean;
   /** DISCORD_WELCOME: greet each member once, on their first message in the channel. */
   welcome: boolean;
   logThreadName: string;
@@ -221,6 +223,8 @@ export function loadBotConfig(
     milestoneLevels: parseLevels(env.MILESTONE_LEVELS),
     recapHourUtc: parseRecapHour(env),
     showSpend,
+    gameEmojis: parseBoolFlag(env, 'DISCORD_GAME_EMOJIS', true),
+    gameAvatar: parseBoolFlag(env, 'DISCORD_GAME_AVATAR', true),
     welcome,
     logThreadName,
     galleryThreadName,
