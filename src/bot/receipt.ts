@@ -7,6 +7,7 @@ import { formatPlace } from '../shared/regions';
 import type { WakeKind } from '../shared/runtime';
 import { hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { isResting } from './idle-logout';
+import { prayerData, type InfoState } from './info-cards';
 
 export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
   trigger_urgent: 'Auto-safety check',
@@ -31,6 +32,8 @@ export interface ViewInput {
   running: string | null;
   step: string | null;
   hp: { hp: number; maxHp: number } | null;
+  runEnergy?: number;
+  prayers?: InfoState['prayers'];
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
   budgetNote: string | null;
@@ -84,6 +87,13 @@ export function cardView(v: ViewInput): CardView {
   // The game tab can be in game before the first Hitpoints update.
   const hp = v.hp && Number.isInteger(v.hp.hp) && v.hp.hp >= 0 && v.hp.hp <= 255
     && Number.isInteger(v.hp.maxHp) && v.hp.maxHp >= 1 && v.hp.maxHp <= 255 ? v.hp : null;
+  // The last saved frame can outlive the session. Only show current resources while logged in.
+  const live = v.tabStatus === 'in_game';
+  const energy = live ? v.runEnergy : undefined;
+  const p = live ? v.prayers : undefined;
+  const prayer = p && Number.isInteger(p.prayerLevel) && p.prayerLevel > 0 && p.prayerLevel <= 126
+    && Number.isInteger(p.prayerPoints) && p.prayerPoints >= 0 && p.prayerPoints <= 255
+    ? prayerData({ prayers: p }) : null;
   let stateKind: LiveStatusState;
   let note: string | undefined;
   let noteTone: 'warn' | 'error' | 'info' | undefined;
@@ -105,6 +115,11 @@ export function cardView(v: ViewInput): CardView {
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp,
+    ...(energy !== undefined && Number.isInteger(energy) && energy >= 0 && energy <= 100 ? { runEnergy: energy } : {}),
+    ...(prayer ? { prayer: {
+      points: prayer.points, level: prayer.level,
+      active: prayer.points ? prayer.prayers.filter(x => x.active).map(x => x.name) : [],
+    } } : {}),
     queueLength: v.queueLength,
     spend: v.spend,
     ...(v.showSpend ? { showSpend: true } : {}),

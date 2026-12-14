@@ -118,6 +118,11 @@ describe('validateCardData', () => {
     });
     expect(full.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
     expect(full.noteTone).toBe('warn');
+    expect(full.prayer).toEqual({ points: 12, level: 24, active: ['Rapid Heal'] });
+    expect(full.runEnergy).toBe(62);
+    expect(() => validateCardData('live_status', { ...full, runEnergy: 101 })).toThrow(/runEnergy/);
+    expect(() => validateCardData('live_status', { ...full, prayer: { ...full.prayer, level: 0 } })).toThrow(/level/);
+    expect(() => validateCardData('live_status', { ...full, prayer: { ...full.prayer, active: Array(16).fill('x') } })).toThrow(/active/);
     expect(() => validateCardData('live_status', { state: 'bogus', headline: 'x', queueLength: 0 })).toThrow(/state/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, hp: { hp: 300, maxHp: 99 } })).toThrow(/hp/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: { title: 'g', pct: 101 } })).toThrow(/pct/);

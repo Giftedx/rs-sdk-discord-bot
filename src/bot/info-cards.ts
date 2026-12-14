@@ -227,7 +227,7 @@ export function tradeData(seen: TradeSeen, ageMs: number): TradeCard {
 // "thick_skin" becomes "Thick Skin"; the short words stay small.
 const prayerTitle = (key: string) => key.split('_').map((w, i) => (i > 0 && (w === 'of' || w === 'from') ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
 
-export function prayerData(s: InfoState): PrayerCard | null {
+export function prayerData(s: Pick<InfoState, 'prayers'>): PrayerCard | null {
   const p = s.prayers;
   if (!p) return null;
   const level = clampInt(p.prayerLevel, 1, 126, 1);

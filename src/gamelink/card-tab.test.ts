@@ -116,6 +116,43 @@ describe('card tab', () => {
     if (PNG_DIR) writeFileSync(join(PNG_DIR, 'instruction_receipt-frame.png'), png);
   }, T);
 
+  browserTest('the pinned card fits the game meters, active prayers and a full queue with a frame', async () => {
+    const data = validateCardData('live_status', {
+      ...SAMPLE_CARDS.live_status,
+      headline: 'long request '.repeat(18), detail: 'Starting a step. '.repeat(15),
+      inventory: { used: 28, max: 28 }, hp: { hp: 15, maxHp: 99 }, runEnergy: 0,
+      prayer: { points: 10, level: 87, active: ['Rapid Heal', 'Protect Items', 'Protect from Melee'] },
+      queueLength: 3, queue: Array(3).fill({ text: 'Next request' }), note: 'A long note. '.repeat(22),
+    });
+    await tab!.draw('live_status', data, ONE_PIXEL_PNG);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async (payload, frame) => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object, v?: string): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('live_status', payload, {}, frame);
+      const icons = (selector: string) => Array.from(document.querySelectorAll<HTMLImageElement>(selector + ' img'), im => im.alt);
+      const meters = icons('.meters');
+      const tabs = icons('.live-stat');
+      const prayers = icons('.active-prayers');
+      const warnings = Array.from(document.querySelectorAll('.warning'), t => t.textContent);
+      await w.renderCard('live_status', { ...payload, prayer: undefined, runEnergy: undefined, inventory: { used: 6, max: 28 }, queue: [], queueLength: 0 }, {});
+      const text = document.querySelector('.live_status')!.textContent;
+      const cropped = Array.from(document.querySelectorAll('.live-stat .l')).some(el => el.scrollWidth > el.clientWidth);
+      w.clearCard();
+      return { height, meters, tabs, prayers, warnings, text, cropped };
+    }, data, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height);
+    expect(check.warnings).toEqual(['Health15/99', 'Run energy0%', '28 / 28Bag full']);
+    expect(check.text).toContain('Bag · 22 free');
+    expect(check.text).toContain('Queue empty');
+    expect(check.text).not.toContain('Rapid Heal');
+    expect(check.text).not.toContain('Run energy');
+    expect(check.cropped).toBeFalse();
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/sideicons.png', import.meta.url))) return;
+    expect(check.meters).toEqual(['Health', 'Prayer', 'Run energy']);
+    expect(check.tabs).toEqual(['Bag full', 'Quests', 'Total level', 'Combat']);
+    expect(check.prayers).toEqual(data.prayer!.active);
+  }, T);
+
   browserTest('Skills shows the least XP left among trained skills and fits 24 rows of data', async () => {
     const sample = validateCardData('skills', { skills: [
       { name: 'Attack', level: 1, base: 1, xp: 0 },

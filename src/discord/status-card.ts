@@ -37,6 +37,8 @@ export interface CardView {
   goalProgress?: { current: number; target: number; pct: number; met: boolean; etaMs?: number; autopilot: boolean };
   step: string;
   hp: { hp: number; maxHp: number } | null;
+  prayer?: LiveStatusCard['prayer'];
+  runEnergy?: number;
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
   /** Whether the public card shows the month's spend (DISCORD_SHOW_SPEND). Hidden when unset. */
@@ -343,6 +345,11 @@ export function buildLiveStatusData(
     ...(detailLabel ? { detailLabel } : {}),
     ...(goal ? { goal } : {}),
     ...(v.hp ? { hp: { hp: v.hp.hp, maxHp: v.hp.maxHp } } : {}),
+    ...(v.prayer ? { prayer: {
+      points: v.prayer.points, level: v.prayer.level,
+      active: v.prayer.active.map(name => cap(name, 32)).filter(name => name !== null),
+    } } : {}),
+    ...(v.runEnergy !== undefined ? { runEnergy: v.runEnergy } : {}),
     ...(v.inventory ? { inventory: { used: v.inventory.used, max: v.inventory.max } } : {}),
     ...(v.quests ? { quests: v.quests } : {}),
     ...(v.totalLevel !== undefined ? { totalLevel: v.totalLevel } : {}),
@@ -388,6 +395,8 @@ export function renderCard(
     lines.push(`🎯 ${v.running ? '' : `${cap(v.goal, 80)}: `}${progressBar(gp.pct)} (${tail.join(' · ')})`);
   }
   const stats = [`❤️ HP ${hp}`];
+  if (v.prayer) stats.push(`Prayer ${v.prayer.points}/${v.prayer.level}`);
+  if (v.runEnergy !== undefined) stats.push(`Run energy ${v.runEnergy}%`);
   if (v.inventory) stats.push(`🎒 ${v.inventory.used}/${v.inventory.max}`);
   const place = cap(v.place, 60);
   if (place) stats.push(`📍 ${place}`);

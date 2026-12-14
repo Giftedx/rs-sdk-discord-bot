@@ -53,6 +53,9 @@ For votes and cancellations, react to the original message or the bot's public q
 ## Read the status card
 
 The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction.
+The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
+When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
+
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.

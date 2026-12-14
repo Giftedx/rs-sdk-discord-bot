@@ -481,6 +481,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       running: cur?.row.text ?? null,
       step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
+      runEnergy: p?.runEnergy,
+      prayers: p ? s?.prayers : undefined,
       queueLength: waiting.length,
       queuePreview: waiting.slice(0, 3).map(r => {
         const safeText = clean(r.text);

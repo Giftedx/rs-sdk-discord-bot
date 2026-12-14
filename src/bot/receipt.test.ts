@@ -11,6 +11,21 @@ const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutt
 
 describe('cardView', () => {
   const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };
+  test('live meters use known prayer flags and distinguish empty resources from missing ones', () => {
+    const prayers = { prayerLevel: 87, prayerPoints: 23, activePrayers: Array.from({ length: 16 }, (_, i) => i === 7 || i >= 14) };
+    const live = cardView({ ...base, runEnergy: 0, prayers });
+    expect(live.runEnergy).toBe(0);
+    expect(live.prayer).toEqual({ points: 23, level: 87, active: ['Rapid Heal', 'Protect from Melee'] });
+    expect(cardView({ ...base, prayers: { ...prayers, prayerPoints: 0 } }).prayer).toEqual({ points: 0, level: 87, active: [] });
+    for (const v of [
+      cardView({ ...base, prayers, runEnergy: 90, tabStatus: 'out_of_game', tabReason: LOGGED_OUT_REASON }),
+      cardView({ ...base, prayers: { ...prayers, prayerLevel: 0 }, runEnergy: 101 }),
+      cardView({ ...base, prayers: { ...prayers, prayerPoints: NaN }, runEnergy: -1 }),
+    ]) {
+      expect(v.prayer).toBeUndefined();
+      expect(v.runEnergy).toBeUndefined();
+    }
+  });
   test('the login frame can arrive before Hitpoints load', () => {
     for (const [hp, maxHp] of [[0, 0], [1, NaN], [-1, 99], [0, 256], [1.5, 99]] as const) {
       expect(cardView({ ...base, hp: { hp, maxHp } }).hp).toBeNull();

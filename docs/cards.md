@@ -8,6 +8,8 @@ Each example stands alone. The times, costs and XP are examples. The samples omi
 ## Follow a request
 
 The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
+The game icons identify the meters, active prayers, bag, quests, total level and combat level.
+The card hides prayer and run energy when the account logs out.
 When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
 Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
 
