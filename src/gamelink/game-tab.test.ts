@@ -149,6 +149,32 @@ describe('game tab', () => {
     expect(r.y + r.h).toBeLessThanOrEqual(VIEW_RECT.y + VIEW_RECT.h);
   });
 
+  browserTest('speech keeps the expression and NPC type at capture time when the component is reused', async () => {
+    await tab();
+    const page = await gamePage();
+    const history = await page.evaluate(() => {
+      const gc = (window as any).gameClient;
+      const list = gc.chatInterface.constructor.list;
+      function show(id: number, model1Type: number, model1Id: number, modelAnim: number) {
+        gc.chatModalId = id;
+        list[id + 1] = { model1Type, model1Id, modelAnim };
+        gc.captureDialogToHistory();
+      }
+      show(4882, 2, 380, 588);
+      show(4882, 2, 123, 554); // The client declines to add a duplicate.
+      show(2459, 2, 380, 588); // A menu.
+      show(968, 3, 123456789, 554);
+      show(4882, 2, 380, 614);
+      return gc.getDialogHistory();
+    });
+    expect(history).toEqual([
+      { interfaceId: 4882, speechSeq: 614, speechNpc: 380 },
+      { interfaceId: 968, speechSeq: 554 },
+      { interfaceId: 2459 },
+      { interfaceId: 4882, speechSeq: 588, speechNpc: 380 },
+    ]);
+  }, T);
+
   browserTest('chathead reads the current player without opening a dialogue', async () => {
     const t = await tab();
     const page = await gamePage();

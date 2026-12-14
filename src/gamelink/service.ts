@@ -9,12 +9,12 @@
 //   GET  /guilds/:name/portrait       PNG: the game view around the player at 2x; 204 out of the game
 //   POST /guilds/:name/frames/start   POST /guilds/:name/frames/stop
 //   POST /guilds/:name/job            {"active": boolean}: the job flag of the proxy
-//   POST /guilds/:name/card           {"kind", "data"}: PNG of a drawn card
+//   POST /guilds/:name/card           {"kind", "data"}: PNG or animated dialogue GIF
 //   POST /guilds/:name/idle           {"timeoutMs": number}: {"idle": boolean} when no action is in flight (max 30 s)
 //   POST /guilds/:name/logout         {"ok": boolean}: the tab leaves the game and stays out until login
 //   POST /guilds/:name/login          {"ok": boolean}: after a logout, the tab logs in again (relogin delay first)
 import { chmodSync, existsSync, lstatSync, rmSync, statfsSync } from 'node:fs';
-import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
+import { CARD_FRAME_MAX_BYTES, CardDataError, isCardFrame, isCardGif, isCardKind, type CardDataMap, type CardKind } from '../cards/schema';
 import { browserCompanions, readTreesPss } from '../measure/proc';
 import {
   acquireLock as acquireSharedLock, defaultLockDeps as defaultSharedLockDeps, LockError, type DefaultLockRuntime, type LockDeps,
@@ -434,6 +434,9 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
         const bytes = await g.drawCard(body.kind as CardKind, body.data as CardDataMap[CardKind], frame);
         if (bytes !== null) {
           c.cardsDrawn++;
+          if (body.kind === 'dialogue' && isCardGif(bytes)) {
+            return new Response(bytes as unknown as BodyInit, { headers: { 'content-type': 'image/gif' } });
+          }
           return png(bytes);
         }
         return new Response(null, { status: 204 });

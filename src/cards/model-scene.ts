@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
+import type { Chathead } from '../shared/chathead';
 
 const server = join(import.meta.dir, '../../vendor/rs-sdk/server');
 export const content = join(server, 'content');
@@ -94,12 +95,15 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence
       }
     }
   }
-  const wanted = [...frames.values(), ...(sequence ?? [])];
+  loadFrames(scene, [...frames.values(), ...(sequence ?? [])]);
+  return frames;
+}
+
+export function loadFrames(scene: Scene, wanted: number[]) {
   for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) {
     if (wanted.every(id => scene.Frames.list[id])) break;
     scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
   }
-  return frames;
 }
 
 type Model = ReturnType<Scene['assemble']>;
@@ -147,7 +151,7 @@ export function outfitViews(scene: Scene, poses: Model[]) {
   });
 }
 
-function draw(scene: Scene, render: () => void) {
+export function draw(scene: Scene, render: () => void) {
   const w = 512;
   const pixels = new Int32Array(w * w);
   scene.Pix2D.setPixels(pixels, w, w);
@@ -161,6 +165,17 @@ function draw(scene: Scene, render: () => void) {
   }
   if (x1 < x0 || x0 === 0 || y0 === 0 || x1 === w - 1 || y1 === w - 1) throw new Error('Missing or clipped model');
   return { pixels, w, x0, x1, y0, y1 };
+}
+
+export function playerHead(scene: Scene, head: Chathead) {
+  const model = scene.assemble(playerParts([head.hat, head.cape, head.hair, head.jaw]).map(({ def }) => {
+    const key = head.gender === 1 ? 'womanhead' : 'manhead';
+    return { def, models: [def.head1, def[key], def[key + '2']].filter(Boolean) };
+  }));
+  // ClientPlayer.recol1d, hair and skin rows in revision 289.
+  model.recolour(6798, [6798,107,10283,16,4797,7744,5799,4634,33697,22433,2983,54193][head.hairColour]);
+  model.recolour(4574, [4574,4550,4537,5681,5673,5790,6806,8076][head.skinColour]);
+  return model;
 }
 
 export function toPng({ pixels, w, x0, x1, y0, y1 }: ReturnType<typeof draw>, size: number | null) {

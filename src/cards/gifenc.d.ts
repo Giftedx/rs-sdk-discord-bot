@@ -4,6 +4,7 @@ declare module 'gifenc' {
       palette?: number[][]; delay: number; transparent: boolean; transparentIndex: number; dispose: number; repeat: number;
     }): void;
     finish(): void;
+    bytesView(): Uint8Array;
     bytes(): Uint8Array;
   };
   export function quantize(rgba: Uint8Array, max: number): number[][];

@@ -280,11 +280,40 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     const applied = await withDeadline(
       page.evaluate((targetFps: number) => {
         const gc = (window as unknown as {
-          gameClient?: { ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown };
+          gameClient?: {
+            ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown;
+            captureDialogToHistory?(): void;
+            getDialogHistory?(): { interfaceId: number; speechSeq?: number; speechNpc?: number }[];
+            chatInterface?: { constructor: { list?: { model1Type: number; model1Id: number; modelAnim: number }[] } };
+          };
         }).gameClient;
         if (gc?.ingame === true && gc.sceneState === 2) {
           if (typeof gc.setTargetedFramerate === 'function') {
             (gc.setTargetedFramerate as (fps: number) => void)(targetFps);
+          }
+          // The client reuses chat components. Snapshot the two numeric IDs when it
+          // records a new page, before the next line can replace its expression.
+          // StateCollector copies these extra fields into recentDialogs.
+          const capture = gc.captureDialogToHistory;
+          if (capture && gc.getDialogHistory && gc.chatInterface && !Object.hasOwn(gc, 'captureDialogToHistory')) {
+            gc.captureDialogToHistory = function () {
+              const previous = this.getDialogHistory?.()[0];
+              capture.call(this);
+              const page = this.getDialogHistory?.()[0];
+              if (!page || page === previous) return;
+              const id = page.interfaceId;
+              const player = [968, 973, 979, 986].includes(id);
+              if (!player && ![4882, 4887, 4893, 4900].includes(id)) return;
+              // com_0 is the model in each of the eight speech interfaces.
+              const model = this.chatInterface?.constructor.list?.[id + 1];
+              if (!model || model.model1Type !== (player ? 3 : 2)) return;
+              if (Number.isInteger(model.modelAnim) && model.modelAnim >= 0 && model.modelAnim < 65535) {
+                page.speechSeq = model.modelAnim;
+              }
+              if (!player && Number.isInteger(model.model1Id) && model.model1Id >= 0 && model.model1Id < 65535) {
+                page.speechNpc = model.model1Id;
+              }
+            };
           }
           return true;
         }

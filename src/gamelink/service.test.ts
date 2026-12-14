@@ -208,6 +208,21 @@ describe('gamelink socket', () => {
     expect(c.framesActive()).toBe(false);
   });
 
+  test('dialogue preserves GIF bytes and content type across the socket', async () => {
+    const draw = g.drawCard;
+    const gif = Buffer.from('GIF89a1234567;');
+    g.drawCard = async () => gif;
+    try {
+      const res = await fetch('http://gamelink/guilds/main/card', {
+        unix: sock, method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'dialogue', data: { lines: [] } }),
+      } as RequestInit);
+      expect(res.headers.get('content-type')).toBe('image/gif');
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(gif);
+    } finally { g.drawCard = draw; }
+  });
+
   test('POST /card with frame: "latest" attaches latestFrame without base64 round-trip', async () => {
     const c = client.guilds.get('main')!;
     const before = calls.length;

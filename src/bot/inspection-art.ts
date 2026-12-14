@@ -1,7 +1,7 @@
-import { isOutfitGif, renderOutfit } from '../cards/outfit';
+import { renderOutfit } from '../cards/outfit';
 import { renderChathead } from '../cards/chathead';
 import { renderRouteMap, type MapPoint, type NearbyMarker } from '../cards/route-map';
-import { isCardFrame, type EquipmentCard } from '../cards/schema';
+import { isCardFrame, isCardGif, type EquipmentCard } from '../cards/schema';
 import type { Route } from '../discord/banner';
 import { bounded, errText } from '../shared/runtime';
 import type { GuildContext, Inspection } from './guild-context';
@@ -10,7 +10,7 @@ import type { GuildContext, Inspection } from './guild-context';
 const emptyFigure = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=', 'base64');
 
 export function inspectionFilename(kind: string, bytes: Uint8Array) {
-  return kind + (kind === 'equipment' && isOutfitGif(bytes) ? '.gif' : '.png');
+  return kind + ((kind === 'equipment' || kind === 'dialogue') && isCardGif(bytes) ? '.gif' : '.png');
 }
 
 // Only show a trail from this instruction and this exact game position.
@@ -99,7 +99,7 @@ export function drawInspection(ctx: GuildContext, { req, art }: Inspection) {
       if (ctx.stopping) return null;
       const png = art ? await bounded(Promise.resolve().then(art), req.kind === 'equipment' ? 10000 : 3000) : undefined;
       if (ctx.stopping) return null;
-      if (req.kind === 'equipment' && png && isOutfitGif(png)) return png;
+      if (req.kind === 'equipment' && png && isCardGif(png)) return png;
       if (req.kind === 'dialogue' && req.data.lines.some(l => l.player) && !req.data.chathead && ctx.cfg.gameAvatar && ctx.link.chathead) {
         const face = await bounded(ctx.link.chathead(), 750);
         if (face) req.data.chathead = face;
