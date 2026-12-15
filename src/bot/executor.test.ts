@@ -12,7 +12,7 @@ import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
-import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, wakeContextText } from './executor';
+import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 
@@ -249,7 +249,7 @@ describe('createGuildExecutor', () => {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(channelMessages.some(m => m.startsWith('**Working on** (Auto-check):'))).toBe(true);
-      expect(channelMessages.some(m => m.startsWith('**Done** (Auto-check):'))).toBe(true);
+      expect(channelMessages.some(m => m.startsWith('**Reply** (Auto-check):'))).toBe(true);
       expect(ctx.lastReceipt?.by).toBe('Auto-check');
       expect(ctx.lastReceipt?.inventory).toEqual([{ name: 'Oak logs', before: 0, after: 12 }]);
     } finally {
@@ -373,7 +373,11 @@ describe('createGuildExecutor', () => {
       isLockedOut: () => false,
       lockoutReason: () => null,
       prewarm: async () => true,
-      run: async () => ({ exitCode: 0, output: 'FAIL: bank closed', timedOut: true, aborted: false, durationMs: 420 }),
+      run: async () => {
+        sampleState.tick++;
+        sampleState.player!.worldX++;
+        return { exitCode: 0, output: 'FAIL: bank closed', timedOut: true, aborted: false, durationMs: 420 };
+      },
     };
 
     const executor = createGuildExecutor(ctx);
@@ -390,6 +394,11 @@ describe('createGuildExecutor', () => {
       expect(stats[0]?.name).toBe('bank-oaks');
       expect(stats[0]?.runs).toBe(1);
       expect(stats[0]?.successes).toBe(0);
+      expect(stats[0]?.effects).toEqual({ samples: 1, changed: 1, last: 'at (3223, 3218, floor 0)' });
+      db.recordScriptRun(ctx.guildCfg.name, 'bank-oaks', { ok: true, durationMs: 100, effect: null });
+      expect(db.listScriptStats(ctx.guildCfg.name)[0]?.effects).toEqual({ samples: 2, changed: 1, last: null });
+      db.resetScriptStats(ctx.guildCfg.name, 'bank-oaks');
+      expect(db.listScriptStats(ctx.guildCfg.name)[0]?.effects).toBeUndefined();
     } finally {
       await executor.stopRunning();
     }
@@ -460,6 +469,22 @@ describe('formatScriptsCatalog', () => {
   const base = (over: Partial<ListedScript> & { name: string }): ListedScript =>
     ({ description: '', lines: 2, hasGoodBackup: false, version: 1, ...over });
   const NOW = Date.UTC(2026, 11, 3, 12, 0);
+
+  test('state changes are separate from execution and no sample is different from no change', () => {
+    const before = { tick: 1, revision: 1, tile: '(10, 20, floor 0)', bank: '', dialogue: null, inventory: '', xp: 5 };
+    expect(scriptEffect(null, before)).toBeUndefined();
+    expect(scriptEffect(before, before)).toBeUndefined();
+    expect(scriptEffect(before, { ...before, tick: 2 })).toBeNull();
+    expect(scriptEffect(before, { ...before, bank: '1x2', dialogue: '10' })).toBe('dialogue, bank changed');
+    expect(scriptEffect(scriptSnapshot(null), null, true)).toBe('quest event');
+    const out = formatScriptsCatalog([
+      { ...base({ name: 'new', runs: 8, oks: 8, lastRunAt: NOW }), effects: { changed: 0, samples: 8, last: null } },
+      { ...base({ name: 'old', runs: 1, oks: 1, lastRunAt: NOW - 500 }), effects: { changed: 1, samples: 1, last: 'dialogue' } },
+    ], NOW)!;
+    expect(out).toContain('changes 1/1, last: dialogue');
+    expect(out).toContain('changes 0/8, last: none observed');
+    expect(out.indexOf('old |')).toBeLessThan(out.indexOf('new |'));
+  });
 
   test('groups by category (saved or inferred), orders by last use, and shows args, ok/runs, age and status', () => {
     const out = formatScriptsCatalog([
@@ -817,14 +842,99 @@ describe('continue mode', () => {
     await until(() => ctx.current === null && db.listQueue(ctx.guildCfg.name).length === 0, 3_000);
   }
 
+  // Give the model a job response before it claims progress in each simulated wake.
+  function stepContext(create: Parameters<typeof makeContext>[0]) {
+    const fixture = makeContext(async (params, options) => {
+      if ((params as { messages: unknown[] }).messages.length === 1) return {
+        ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'job', name: 'run_code', input: { code: 'await doStep()' } }],
+      };
+      return create(params, options);
+    });
+    fixture.ctx.runner.run = async () => ({ exitCode: 0, output: 'Step observed.', timedOut: false, aborted: false, durationMs: 1 });
+    return fixture;
+  }
+
+  test('every continuation receives the complete instruction, even past the preview limit', async () => {
+    for (const length of [599, 600, 601, 615, 751, 893, 1000]) {
+      const text = 'Collect logs. '.padEnd(length - 15, 'x') + ' Stop after 10.';
+      const prompts: string[] = [];
+      const { ctx, db } = stepContext(async p => {
+        prompts.push(firstText(p));
+        return finishReply({ summary: 'Collected logs.', status: prompts.length < 3 ? 'more' : 'done' });
+      });
+      const executor = createGuildExecutor(ctx);
+      const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', text, 'instruction', { userId: 'u1' });
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(prompts).toHaveLength(3);
+        for (const prompt of prompts) expect(prompt).toContain(text);
+        expect(db.getInstruction(root + 2)?.userId).toBe('u1');
+        expect(db.requestSpend(ctx.guildCfg.name, root)).toBeGreaterThan(0);
+      } finally {
+        await executor.stopRunning();
+        db.close();
+      }
+    }
+  });
+
+  test('a continuation with an unavailable or foreign root asks for the full request without playing', async () => {
+    let calls = 0;
+    const { ctx, db, channelMessages } = makeContext(async () => { calls++; return finishReply({ summary: 'unexpected' }); });
+    const executor = createGuildExecutor(ctx);
+    const id = db.enqueueInstruction('other', 'alice', 'private request');
+    for (const root of [id, 999]) db.enqueueInstruction(ctx.guildCfg.name, 'alice', `Continue request #${root} (step 1 of 6): fish…\nLast step: started`, 'continue');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(calls).toBe(0);
+      expect(channelMessages.filter(m => m.startsWith('**Needs your input**') && m.includes('full request'))).toHaveLength(2);
+    } finally { await executor.stopRunning(); db.close(); }
+  });
+
+  test('an attempt can succeed at a locked door without completing the request to get inside', async () => {
+    for (const [request, status, label] of [
+      ['Try the west door once, then stop', 'done', 'Done'],
+      ['Find a way inside', 'unsuccessful', 'Unsuccessful'],
+      ['Find a way inside', 'unknown', 'Unverified'],
+    ] as const) {
+      let attempts = 0;
+      const { ctx, db, channelMessages } = makeContext(async () => attempts
+        ? finishReply({ summary: 'Tried the door once. It stayed locked.', status })
+        : { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'door', name: 'run_code', input: { code: 'await tryDoor()' } }] });
+      ctx.runner.run = async () => {
+        attempts++;
+        return { exitCode: 0, output: 'The door is locked.', timedOut: false, aborted: false, durationMs: 1 };
+      };
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      const events: string[] = [];
+      ctx.emit = e => { if (e.kind === 'instruction_done') events.push(e.outcome); };
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(channelMessages.at(-1)).toStartWith('**' + label + '**');
+        expect(ctx.lastReceipt?.ended ?? 'done').toBe(label.toLowerCase());
+        expect(events[0]).toStartWith(label === 'Done' ? 'finished:' : label.toLowerCase() + ':');
+        expect(db.requestOutcome(id)).toBe(label.toLowerCase());
+        expect(attempts).toBe(1);
+        expect(lastInstructionText(db.lastFinishedInstruction(ctx.guildCfg.name))).toContain(label.toLowerCase() + ': Tried the door once.');
+        expect(rowCount(db)).toBe(1);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
   test('a player instruction that finishes with "more" gets continuation steps until "done"', async () => {
     const replies: Finish[] = [
       { summary: 'Finished quest 1.', status: 'more' },
       { summary: 'Finished quest 2.', status: 'more' },
-      { summary: 'All 3 quests done.' },
+      { summary: 'All 3 quests done.', status: 'done' },
     ];
     const prompts: string[] = [];
-    const { ctx, db, channelMessages } = makeContext(async params => { prompts.push(firstText(params)); return finishReply(replies.shift()!); });
+    const { ctx, db, channelMessages } = stepContext(async params => {
+      prompts.push(firstText(params));
+      return finishReply(replies.shift()!);
+    });
     const outcomes: string[] = [];
     ctx.emit = event => { if (event.kind === 'instruction_done') outcomes.push(event.outcome); };
     const executor = createGuildExecutor(ctx);
@@ -863,7 +973,7 @@ describe('continue mode', () => {
 
   test('the step limit ends the chain and says so in the last receipt', async () => {
     let calls = 0;
-    const { ctx, db, channelMessages } = makeContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: 'more' }); });
+    const { ctx, db, channelMessages } = stepContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: 'more' }); });
     ctx.cfg.continueMaxSteps = 2;
     const executor = createGuildExecutor(ctx);
     db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 9 quests');
@@ -882,7 +992,7 @@ describe('continue mode', () => {
   test('0 steps turns continue mode off, and the dollar limit ends the chain', async () => {
     for (const set of [(c: GuildContext) => { c.cfg.continueMaxSteps = 0; }, (c: GuildContext) => { c.cfg.continueMaxUsd = 0.000_001; }]) {
       let calls = 0;
-      const { ctx, db } = makeContext(async () => { calls++; return finishReply({ summary: 'Step.', status: 'more' }); });
+      const { ctx, db } = stepContext(async () => { calls++; return finishReply({ summary: 'Step.', status: 'more' }); });
       set(ctx);
       const executor = createGuildExecutor(ctx);
       db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 9 quests');
@@ -900,7 +1010,7 @@ describe('continue mode', () => {
   test('a continuation gets only the rest of the request dollar limit as its spend limit', async () => {
     // 150k input tokens of claude-sonnet-5-5 cost $0.30 per call.
     let calls = 0;
-    const { ctx, db } = makeContext(async () => {
+    const { ctx, db } = stepContext(async () => {
       calls++;
       if (calls === 1) return finishReply({ summary: 'Step 1.', status: 'more' }, 150_000);
       return { content: [{ type: 'tool_use', id: `gs-${calls}`, name: 'game_state', input: {} }], usage: { input_tokens: 150_000, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5' };
@@ -944,7 +1054,7 @@ describe('continue mode', () => {
   test('a waiting player instruction runs before the continuation', async () => {
     const order: string[] = [];
     let calls = 0;
-    const { ctx, db } = makeContext(async params => {
+    const { ctx, db } = stepContext(async params => {
       calls++;
       const text = firstText(params);
       order.push(text.includes('This wake is step') ? 'continue' : text.includes('chop a tree') ? 'bob' : 'alice');
@@ -978,7 +1088,7 @@ describe('continue mode', () => {
   });
 
   test('a pause during a step queues no continuation and the receipt says why', async () => {
-    const { ctx, db, channelMessages } = makeContext(async () => {
+    const { ctx, db, channelMessages } = stepContext(async () => {
       db.setPaused(ctx.guildCfg.name, true);
       return finishReply({ summary: 'Step 1.', status: 'more' });
     });

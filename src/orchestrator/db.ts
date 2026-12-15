@@ -77,6 +77,7 @@ export interface ScriptStatRow {
   totalMs: number;
   totalXp: number;
   lastRunAt: number | null;
+  effects?: { samples: number; changed: number; last: string | null };
 }
 
 /** One item ledger row: the gains of one item in one 8x8-tile region, plane and source. */
@@ -245,6 +246,30 @@ const MIGRATIONS: string[] = [
      instruction_id INTEGER,
      PRIMARY KEY (guild, name)
    );`,
+  // Receipt links have the same lifetime as the instruction. Old rows have no inferred outcome.
+  `CREATE TABLE IF NOT EXISTS request_results (
+     instruction_id INTEGER PRIMARY KEY,
+     root_id INTEGER NOT NULL,
+     outcome TEXT NOT NULL,
+     receipt_id TEXT,
+     resumed_by INTEGER
+   );
+   CREATE INDEX IF NOT EXISTS request_receipts ON request_results (receipt_id);
+   CREATE INDEX IF NOT EXISTS request_roots ON request_results (root_id);
+   CREATE INDEX IF NOT EXISTS request_resumes ON request_results (resumed_by);
+   CREATE TRIGGER IF NOT EXISTS forget_request AFTER DELETE ON instructions BEGIN
+     DELETE FROM request_results WHERE instruction_id = OLD.id OR root_id = OLD.id;
+   END;
+   CREATE TABLE IF NOT EXISTS script_effects (
+     guild TEXT NOT NULL, name TEXT NOT NULL, samples INTEGER NOT NULL,
+     changed INTEGER NOT NULL, last_effect TEXT, PRIMARY KEY (guild, name)
+   );
+   CREATE TRIGGER IF NOT EXISTS forget_effects AFTER DELETE ON script_stats BEGIN
+     DELETE FROM script_effects WHERE guild = OLD.guild AND name = OLD.name;
+   END;
+   CREATE TRIGGER IF NOT EXISTS reset_effects AFTER UPDATE OF runs ON script_stats WHEN NEW.runs = 0 BEGIN
+     DELETE FROM script_effects WHERE guild = OLD.guild AND name = OLD.name;
+   END;`,
 ];
 
 // Lower runs first. A continuation and an autopilot run come after every waiting instruction, so players
@@ -257,6 +282,14 @@ const wakePriority = (wake: WakeKind): number => (
 // instructions_guild_wake_created and reads every finished autopilot row of the guild.
 export const ACTIVE_WAKE_SQL = "SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1";
 const MAX_RESTARTS = 3;
+
+// Retain the whole spend chain while a queued or interrupted step can still run.
+const ACTIVE_CHAIN = `SELECT 1 FROM instructions AS active
+  WHERE active.guild = instructions.guild AND active.wake = 'continue'
+    AND active.status IN ('waiting', 'running')
+    AND (active.text GLOB 'Continue request #' || instructions.id || ' *'
+      OR (instructions.wake = 'continue' AND substr(active.text, 1, instr(active.text, ' (step ')) =
+          substr(instructions.text, 1, instr(instructions.text, ' (step '))))`;
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -437,10 +470,49 @@ export function openDb(path: string, now: () => number = Date.now) {
         WHERE guild = ? AND started_at IS NOT NULL AND wake <> 'review'`).get(guild) as { ended: number | null };
       return row.ended;
     },
+    saveRequestOutcome(id: number, root: number, outcome: string): void {
+      db.query('INSERT OR REPLACE INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?)').run(id, root, outcome);
+    },
+    linkReceipt(id: number, messageId: string): void {
+      db.query('UPDATE request_results SET receipt_id = ? WHERE instruction_id = ?').run(messageId, id);
+    },
+    isReceipt(guild: string, messageId: string): boolean {
+      return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
+        WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
+    },
+    requestOutcome(id: number): string | null {
+      const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
+      return row?.outcome as string ?? null;
+    },
+    // A personal, explicit new instruction may resume a recent choice. Never select by display name.
+    resumeCandidates(guild: string, target?: string): { id: number; userId: string; request: string; outcome: string }[] {
+      return db.query(`
+        SELECT step.id, root.user_id AS userId, root.text AS request, r.outcome
+        FROM request_results r JOIN instructions step ON step.id = r.instruction_id
+        JOIN instructions root ON root.id = r.root_id
+        WHERE step.guild = ? AND root.guild = step.guild AND root.wake = 'instruction'
+          AND step.user_id = root.user_id AND root.status = 'done' AND step.status = 'done'
+          AND r.outcome IN ('incomplete', 'blocked') AND r.resumed_by IS NULL AND step.ended_at >= ?
+          AND (? IS NULL OR ? IN (step.message_id, root.message_id, r.receipt_id))
+        ORDER BY step.ended_at DESC, step.id DESC LIMIT 2
+      `).all(guild, now() - 86_400_000, target ?? null, target ?? null) as { id: number; userId: string; request: string; outcome: string }[];
+    },
+    canResume(id: number, guild: string, userId: string): boolean {
+      return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
+        WHERE i.id = ? AND i.guild = ? AND i.user_id = ? AND i.ended_at >= ? AND r.resumed_by IS NULL`)
+        .get(id, guild, userId, now() - 86_400_000);
+    },
+    markResumed(step: number, id: number): void {
+      db.query('UPDATE request_results SET resumed_by = ? WHERE instruction_id = ? AND resumed_by IS NULL').run(id, step);
+    },
+    resumedFrom(id: number): (InstructionRow & { outcome: string }) | null {
+      const r = db.query('SELECT i.*, r.outcome FROM instructions i JOIN request_results r ON r.instruction_id = i.id WHERE r.resumed_by = ?').get(id) as Raw | null;
+      return r ? { ...toInstruction(r), outcome: r.outcome as string } : null;
+    },
     /** The newest player instruction (or continuation of one) of the guild that ended (done or stopped), or null. */
-    lastFinishedInstruction(guild: string): InstructionRow | null {
-      const r = db.query("SELECT * FROM instructions WHERE guild = ? AND wake IN ('instruction', 'continue') AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;
-      return r ? toInstruction(r) : null;
+    lastFinishedInstruction(guild: string): (InstructionRow & { outcome?: string }) | null {
+      const r = db.query("SELECT i.*, r.outcome FROM instructions i LEFT JOIN request_results r ON i.id = r.instruction_id WHERE guild = ? AND wake IN ('instruction', 'continue') AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;
+      return r ? { ...toInstruction(r), ...(r.outcome ? { outcome: r.outcome as string } : {}) } : null;
     },
     /** True when a row of this wake kind waits or runs. */
     hasActiveWake(guild: string, wake: WakeKind): boolean {
@@ -462,7 +534,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     countQueueVotes(instructionId: number): number {
       return (db.query('SELECT COUNT(*) AS n FROM queue_votes WHERE instruction_id = ?').get(instructionId) as { n: number }).n;
     },
-    recordScriptRun(guild: string, name: string, opts: { ok: boolean; durationMs: number; xpGained?: number; at?: number }): void {
+    recordScriptRun(guild: string, name: string, opts: { ok: boolean; durationMs: number; xpGained?: number; effect?: string | null; at?: number }): void {
       const ms = Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? Math.round(opts.durationMs) : 0;
       const xp = typeof opts.xpGained === 'number' && Number.isFinite(opts.xpGained) && opts.xpGained > 0 ? Math.round(opts.xpGained) : 0;
       const at = opts.at ?? now();
@@ -476,15 +548,22 @@ export function openDb(path: string, now: () => number = Date.now) {
           total_xp = script_stats.total_xp + excluded.total_xp,
           last_run_at = excluded.last_run_at
       `).run(guild, name, opts.ok ? 1 : 0, ms, xp, at);
+      // Undefined means no comparable snapshots. Null means comparable with no observed change.
+      if (opts.effect !== undefined) db.query(`
+        INSERT INTO script_effects (guild, name, samples, changed, last_effect) VALUES (?, ?, 1, ?, ?)
+        ON CONFLICT (guild, name) DO UPDATE SET samples = samples + 1,
+          changed = changed + excluded.changed, last_effect = excluded.last_effect
+      `).run(guild, name, opts.effect ? 1 : 0, opts.effect);
     },
     listScriptStats(guild: string): ScriptStatRow[] {
-      return (db.query('SELECT * FROM script_stats WHERE guild = ? ORDER BY runs DESC, name ASC').all(guild) as Raw[]).map(r => ({
+      return (db.query('SELECT * FROM script_stats LEFT JOIN script_effects USING (guild, name) WHERE guild = ? ORDER BY runs DESC, name ASC').all(guild) as Raw[]).map(r => ({
         guild: r.guild as string,
         name: r.name as string,
         runs: r.runs as number,
         successes: r.successes as number,
         totalMs: r.total_ms as number,
         totalXp: r.total_xp as number,
+        ...(r.samples ? { effects: { samples: Number(r.samples), changed: Number(r.changed), last: r.last_effect as string | null } } : {}),
         lastRunAt: (r.last_run_at as number | null) ?? null,
       }));
     },
@@ -647,6 +726,7 @@ export function openDb(path: string, now: () => number = Date.now) {
           DELETE FROM instructions
           WHERE status IN ('done', 'stopped')
             AND COALESCE(ended_at, created_at) < ?
+            AND NOT EXISTS (${ACTIVE_CHAIN})
             AND (
               wake != 'review'
               OR id != COALESCE((
@@ -770,7 +850,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
 
     pruneOldSpend(before: number): number {
-      const changes = db.query('DELETE FROM spend WHERE time < ?').run(before).changes;
+      const changes = db.query(`DELETE FROM spend WHERE time < ? AND NOT EXISTS (SELECT 1 FROM instructions WHERE id = spend.instruction_id AND EXISTS (${ACTIVE_CHAIN}))`).run(before).changes;
       if (changes > 0) spendVer++;
       return changes;
     },

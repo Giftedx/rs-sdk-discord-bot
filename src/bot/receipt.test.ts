@@ -138,7 +138,7 @@ describe('buildReceipt', () => {
     expect(buildReceipt({ ...base, ended: 'done' }, t => t).ended).toBeUndefined();
     expect(buildReceipt({ ...base, ended: 'failed' }, t => t).ended).toBe('failed');
     expect(endedOf('finished')).toBe('done');
-    expect(endedOf('no_tools')).toBe('done');
+    expect(endedOf('no_tools')).toBe('reply');
     expect(endedOf('error')).toBe('failed');
     expect(endedOf('refusal')).toBe('failed');
     expect(endedOf('aborted')).toBe('stopped');
@@ -233,7 +233,7 @@ describe('cardLastEvent', () => {
   test('labels an instruction Finished exactly when its Done message says Done', () => {
     const last = (outcome: string) =>
       cardLastEvent([{ type: 'instruction_done', text: 'x', data: receiptEvent('what is my combat level?', outcome) }]);
-    expect(last('no_tools: Your combat level is 50.')).toBe('Finished: what is my combat level?');
+    expect(last('no_tools: Your combat level is 50.')).toBe('Reply: what is my combat level?');
     expect(last('finished: Chopped 28 logs.')).toBe('Finished: what is my combat level?');
     expect(last('continuing: Making progress.')).toStartWith('Continuing:');
     expect(last('blocked: Which quest?')).toStartWith('Needs your input:');

@@ -185,8 +185,8 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       description: 'End the instruction. Give a short summary for the Discord channel: what you did and the result. Set status "more" ONLY when this specific request still has work left, needs no player input, and you made concrete in-game progress in this step (never after read-only lookups or when the user request is already satisfied). Set status "blocked" when a player must decide or give something: the summary says what.',
       input_schema: obj({
         summary: { type: 'string' },
-        status: { type: 'string', enum: [...FINISH_STATUSES], description: 'done (default): the request is complete or cannot go on. more: this specific request has work left after concrete progress in this step. blocked: a player must decide first.' },
-      }, ['summary']),
+        status: { type: 'string', enum: [...FINISH_STATUSES], description: 'done means the requested effect was checked. unsuccessful means the attempt ended without the requested effect. unverified means the result is unknown. more requires concrete progress and work left. blocked means a player must decide.' },
+      }, ['summary', 'status']),
     },
   ];
 }
@@ -544,6 +544,7 @@ export interface ToolRunOutcome {
   content: ToolResult['content'];
   isError: boolean;
   jobFailureDetail: string | null;
+  evidence?: 'action' | 'state' | 'timeout' | 'change';
   finished: string | null;
   /** The status argument of finish, when finish ran. */
   finishStatus?: FinishStatus;
@@ -567,6 +568,11 @@ export async function executeToolCall(
   let content: ToolResult['content'];
   let isError = false;
   let jobFailureDetail: string | null = null;
+  let evidence: ToolRunOutcome['evidence'];
+  function observeJob(r: AgentJobResult, outcome: ReturnType<typeof classifyJob>): void {
+    if (outcome === 'timeout') evidence = 'timeout';
+    if (outcome === 'ok' && (r.output.trim() || jobMadeProgress(r))) evidence = 'action';
+  }
   let finished: string | null = null;
   let finishStatus: FinishStatus | undefined;
 
@@ -584,7 +590,9 @@ export async function executeToolCall(
       }
       const warnings = collectWarnings(input.code, pfWarnings, wd);
       const r = await deps.runJob(input.code, jobTimeout(input.timeout_s), signal);
-      if (classifyJob(r) === 'fail') jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
+      const outcome = classifyJob(r);
+      observeJob(r, outcome);
+      if (outcome === 'fail') jobFailureDetail = `exit:${r.exitCode}:${r.output}`;
       content = formatJob(r, warnings);
       break;
     }
@@ -601,6 +609,7 @@ export async function executeToolCall(
       const runOpts = input.args !== undefined ? { args: input.args, scriptName } : { scriptName };
       const r = await deps.runJob(body, timeoutMs, signal, runOpts);
       const outcome = classifyJob(r);
+      observeJob(r, outcome);
       if (outcome === 'ok' || outcome === 'timeout') deps.store.markScriptRun(scriptName, outcome);
       else if (outcome === 'fail') {
         deps.store.markScriptRun(scriptName, 'fail', summarizeJobFailure(r));
@@ -790,14 +799,18 @@ export async function executeToolCall(
     case 'diary_append':
       content = `Added: ${deps.store.appendDiary(str(input.text))}`;
       break;
-    case 'game_state':
+    case 'game_state': {
       deps.onProgress('Checking game state.');
-      content = wrapXmlData('untrusted_game_state', deps.gameState());
+      const state = deps.gameState();
+      content = wrapXmlData('untrusted_game_state', state);
+      if (state.trim() && (deps.playerPos ? deps.playerPos() !== null : !/No game state( yet)?\.$/.test(state))) evidence = 'state';
       break;
+    }
     case 'look': {
       deps.onProgress('Looking at the game view.');
       const png = await deps.frame();
       if (!png) { content = 'No picture is available now.'; isError = true; break; }
+      evidence = 'state';
       ctx.onFrame(png);
       content = [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString('base64') } }];
       break;
@@ -823,6 +836,7 @@ export async function executeToolCall(
       if (!deps.cancelTimer) throw new Error('cancel_timer is not available.');
       if (typeof input.id !== 'string' && typeof input.id !== 'number') throw new Error('id must be a string or number.');
       const ok = await deps.cancelTimer(input.id);
+      if (ok !== false) evidence = 'change';
       content = ok === false ? `No timer found with id ${input.id}.` : `Cancelled timer ${input.id}.`;
       break;
     }
@@ -866,8 +880,8 @@ export async function executeToolCall(
       content = 'The next turns use the stronger model.';
       break;
     case 'finish':
-      finished = str(input.summary) || 'Done.';
-      finishStatus = parseFinishStatus(input.status);
+      finished = str(input.summary).trim() || 'I could not verify the outcome.';
+      finishStatus = str(input.summary).trim() ? parseFinishStatus(input.status) : 'unverified';
       content = 'Finished.';
       break;
     case 'item_ledger':
@@ -879,5 +893,7 @@ export async function executeToolCall(
       isError = true;
   }
 
-  return { content, isError, jobFailureDetail, finished, ...(finishStatus ? { finishStatus } : {}) };
+  if (!isError && name === 'record_quest') evidence = 'state';
+  if (!isError && ['set_timer', 'save_script', 'edit_script', 'restore_script'].includes(name)) evidence = 'change';
+  return { content, isError, jobFailureDetail, ...(evidence ? { evidence } : {}), finished, ...(finishStatus ? { finishStatus } : {}) };
 }

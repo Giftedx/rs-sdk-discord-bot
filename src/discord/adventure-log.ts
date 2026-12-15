@@ -75,7 +75,9 @@ function list(items: { name: string; count: number }[]): string {
 
 const STOP_REASON_META: Record<string, { emoji: string; verb: string; label: string }> = {
   finished: { emoji: '✅', verb: 'finished', label: 'done' },
-  no_tools: { emoji: '✅', verb: 'finished', label: 'done' },
+  no_tools: { emoji: '💬', verb: 'answered', label: 'reply' },
+  unsuccessful: { emoji: '📝', verb: 'tried', label: 'unsuccessful' },
+  unverified: { emoji: '❔', verb: 'could not verify', label: 'unverified' },
   done: { emoji: '✅', verb: 'finished', label: 'done' },
   continuing: { emoji: '⏳', verb: 'made progress on', label: 'next step queued' },
   blocked: { emoji: '❓', verb: 'paused', label: 'needs your input' },

@@ -83,6 +83,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
         'You can pick the goal, the method or both. I can write a new script to try your idea.',
         '“Find a way into the building” lets me pick a route. “Try the west door once, then stop” leaves the next move to you.',
         'If I ask “Shall I try the west door?”, reply to that message with **yes** within two minutes. Only the person who asked can accept my latest offer.',
+        'Reply to your **Unfinished** result with **continue** within 24 hours. For **Needs your input**, try **continue with the west gate**.',
       ].join('\n'),
     },
     {

@@ -6,8 +6,32 @@ import type { ChannelLine } from './addressee';
 /** Only a single, visible, plain-text proposal. Never turn the rest of the answer into an instruction. */
 export function offeredAction(answer: string): string | null {
   if (answer.indexOf('?') !== answer.length - 1) return null;
-  const action = /(?:^|[.!]\s+|\n)Shall I ([a-zA-Z][a-zA-Z0-9 ,'’-]{1,139})\?$/.exec(answer)?.[1];
+  const action = /(?:^|[.!]\s+|\n)(?:Shall I|Want me to) ([a-zA-Z][a-zA-Z0-9 (),'’-]{1,139})\?$/.exec(answer)?.[1];
   return action && !/\b(?:or|instead|if|unless)\b/i.test(action) ? action : null;
+}
+
+export interface QuickAnswer {
+  text: string;
+  action: string | null;
+}
+
+/** Keep legacy plain replies readable. A structured answer cannot smuggle an offer in its prose. */
+export function parseQuickAnswer(raw: string): QuickAnswer {
+  const plain = raw.trim();
+  if (!plain.startsWith('{') && !plain.startsWith('```')) return { text: plain, action: offeredAction(plain) };
+  try {
+    const value = JSON.parse(plain.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    if (typeof value.answer === 'string' && value.answer.trim()) {
+      const text = value.answer.trim();
+      const action = value.action;
+      if (typeof action === 'string' && action === action.trim() && !text.includes('?')) {
+        const rendered = text + '\nShall I ' + action + '?';
+        if (offeredAction(rendered) === action) return { text: rendered, action };
+      }
+      return { text, action: null };
+    }
+  } catch { /* Never display malformed fields as an offer. */ }
+  return { text: 'Sorry, I could not answer that.', action: null };
 }
 
 // A qualification like "yes but don't spend coins" must never be lost.
@@ -70,7 +94,7 @@ export function questionParts(q: QuestionInput): { system: string; user: string 
     ...(personality ? ['', 'Your personality (stay in character while keeping facts exact):', personality] : []),
     '',
     'Answer the question below in at most three short, friendly sentences, from the facts here. Do not invent facts or claim that answering starts a game action.',
-    'Only when a next action would help, offer one specific in-game action as the last sentence, like "Shall I try the nearby door?" Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can reply yes to request that exact action.',
+    'Return only JSON {"answer":"your answer","action":null}. Only when useful, set action to one specific in-game action like "try the nearby door". I append "Shall I …?" myself. Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can reply yes to request that exact action.',
     'If they ask for something on the limits list in <bot_guide> (such as trading with or following a player), say kindly that you cannot do it, give the reason in a few words, and offer something close that you can do.',
     'If the person is rude, swears or insults you, stay calm and friendly. Never insult them back and never repeat their words. Accept the complaint in a few light words, then offer a fix: say that they can type "stop", or tell you what they wanted instead.',
     'Explain things simply, for somebody who never played the game, and never talk down to them.',

@@ -13,6 +13,7 @@ import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from 
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
 import { requestedWalk, requiresWalkMode, walkRoute } from './walk';
+import { parseContinuation } from '../shared/continuation';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
@@ -64,7 +65,8 @@ export async function runInstruction(
   // A Discord instruction (and a continuation of one, whose text holds the request) always gets a
   // high-relevance knowledge search first. A wake (timer, trigger, review) has the AI's own note as its
   // text, so it gets none.
-  const facts = wake === 'instruction' || wake === 'continue' ? knowledgeBlock(deps.knowledge, instruction) : '';
+  const request = wake === 'continue' ? parseContinuation(instruction)?.request ?? instruction : instruction;
+  const facts = wake === 'instruction' || wake === 'continue' ? knowledgeBlock(deps.knowledge, request) : '';
   const context = [wakeContextBlock(deps, wake), facts].filter(Boolean).join('\n\n');
   const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context) }];
   const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
@@ -72,8 +74,9 @@ export async function runInstruction(
   ];
   const fromStart = !!((options.escalateFromStart || wake === 'review') && deps.escalationModel);
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
-  const route = wake === 'instruction' && deps.playerPos ? requestedWalk(instruction) : null;
-  const walkOnly = (wake === 'instruction' || wake === 'continue') && requiresWalkMode(instruction);
+  const playerRequest = wake === 'instruction' || wake === 'continue';
+  const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
+  const walkOnly = playerRequest && requiresWalkMode(request);
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
     if (walkOnly && (t.name === 'run_code' || t.name === 'run_script')) return false;
@@ -97,6 +100,11 @@ export async function runInstruction(
   let turns = 0;
   let contextCompactedOnce = false;
   let lastFrame: Uint8Array | null = null;
+  // A finish in the same response as a tool call cannot have seen that call's result.
+  let observedAt = 0;
+  let lastActionAt = 0;
+  let acted = false;
+  let repeatedFailure = false;
   let lastFailureHash: string | null = null;
   let lastFailureTool: string | null = null;
   let consecutiveFailures = 0;
@@ -214,7 +222,7 @@ export async function runInstruction(
       const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
       if (response.stop_reason === 'max_tokens') return done(text || 'I tried to say too much at once and had to stop here.', 'error');
       if (walkOnly) return done('I could not verify this walking route.', 'error');
-      return done(text || 'Done.', 'no_tools');
+      return done(text || 'I could not verify the outcome.', 'no_tools');
     }
 
     const results: Anthropic.Beta.BetaContentBlockParam[] = [];
@@ -230,6 +238,12 @@ export async function runInstruction(
       let content: ToolResult['content'];
       let isError = false;
       let jobFailureDetail: string | null = null;
+      const action = use.name === 'run_code' || use.name === 'run_script';
+      if (action) {
+        lastActionAt = turns;
+        observedAt = 0;
+        acted = false;
+      }
       try {
         if (finished !== null) throw new Error('Already finished in this turn.');
         if (use === cutOff) throw new Error(`Your reply was cut off at the output limit, so ${use.name} did not run. Send it again, shorter.`);
@@ -254,10 +268,18 @@ export async function runInstruction(
         content = out.content;
         isError = out.isError;
         jobFailureDetail = out.jobFailureDetail;
+        if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
+        if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) observedAt = turns;
         if (out.finished !== null) {
           if (walkOnly && out.finishStatus !== 'blocked') return done('I could not verify this walking route.', 'error');
           finished = out.finished;
           finishStatus = out.finishStatus;
+          const unsupported = finishStatus === 'done' && (!observedAt || observedAt === turns);
+          const noStep = finishStatus === 'more' && (!acted || lastActionAt === turns);
+          if (playerRequest && (unsupported || noStep)) {
+            finishStatus = 'unverified';
+            finished = 'I could not verify the result against a tool response.';
+          }
         }
       } catch (err) {
         content = err instanceof Error ? err.message : String(err);
@@ -267,11 +289,15 @@ export async function runInstruction(
       if (finished === null && use !== cutOff) {
         const failDetail = isError ? (typeof content === 'string' ? content : 'error') : jobFailureDetail;
         if (failDetail !== null) {
+          observedAt = 0;
+          acted = false;
           const h = hashFailure(use.name, input, failDetail);
           consecutiveFailures = h === lastFailureHash ? consecutiveFailures + 1 : 1;
           lastFailureHash = h;
           lastFailureTool = use.name;
           if (consecutiveFailures === 2) {
+            repeatedFailure = true;
+            deps.onProgress('That failed twice. I need to change my approach or stop here.');
             stuckHint = `Repeated identical failure (${consecutiveFailures}x on ${use.name}). Stop repeating the same call: inspect the error, check lookup_api or search_knowledge, and change approach or finish.`;
           } else if (consecutiveFailures >= 3) {
             if (!escalated && deps.escalationModel && (!deps.canEscalate || deps.canEscalate())) {
@@ -318,7 +344,12 @@ export async function runInstruction(
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
     pruneOldToolResults(messages);
-    if (finished !== null) return done(finished, 'finished', finishStatus);
+    if (finished !== null) {
+      if (repeatedFailure && finishStatus !== 'done' && finishStatus !== 'more') {
+        finished = 'That approach failed twice. I stopped to avoid another repeat. ' + finished;
+      }
+      return done(finished, 'finished', finishStatus);
+    }
     if (signal.aborted) return stopped();
   }
 }

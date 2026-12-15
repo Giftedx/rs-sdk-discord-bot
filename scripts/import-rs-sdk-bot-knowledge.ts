@@ -268,7 +268,12 @@ const tollGates = (world.gates as Any[])
   .map(g => ({ loc: g.loc, x: g.tile.x, z: g.tile.z, p: g.tile.level ?? 0, requires: g.requires, notes: g.notes, src: g.source }));
 const crossingsOut = {
   _about: about(`${special.source}; toll gate rows from ${WORLD_SOURCE}`, { licence: 'MIT (see THIRD_PARTY_NOTICES.md)', note: special.note }),
-  crossings: special.crossings.map((c: Any) => ({ ...c, src: special.source.split(' (')[0] })),
+  crossings: special.crossings.map((c: Any) => {
+    // Dropping a prerequisite can turn a useful hint into a loop of failed attempts.
+    if (c.item && (!c.item.item || !Number.isInteger(c.item.count) || c.item.count < 1)) throw new Error('Invalid crossing item for ' + c.label);
+    if (c.reopen !== undefined && typeof c.reopen !== 'boolean') throw new Error('Invalid reopen flag for ' + c.label);
+    return { ...c, src: special.source.split(' (')[0] };
+  }),
   tollGates,
 };
 

@@ -14,5 +14,7 @@ Record a new decision when a trade-off would be costly to reverse and hard to in
 For example, one player can ask for a new fishing routine. Another can ask about the catch while it runs.
 The question should leave the routine alone. A request to change the routine needs its own instruction.
 
+For a recurring failure, reproduce one missed behaviour in the closest fixture. Record the expected change, the action that must never happen and what a spectator should see. Review repository standards and the player’s request independently. For a live claim, give the commit, scenario and level of evidence next to the claim. A healthy service alone says nothing about a quest hand-in.
+
 Use the [player guide](../playing-in-discord.md) for player controls and the [design](../design.md) for the execution rules.
 Test the conversation through the guild and the result through the Discord output. Keep live game evidence separate from simulated results.

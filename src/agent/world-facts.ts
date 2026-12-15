@@ -121,7 +121,7 @@ function skillFacts(query: string, wk: WorldKnowledge): string {
 function travelFacts(query: string, wk: WorldKnowledge): string {
   const words = terms(query);
   const trips = wk.travel().filter(t => hasAll(`${t.kind} ${t.to} ${t.npc ?? ''} ${t.id}`, words));
-  const crossings = wk.crossings().filter(c => hasAll(`${c.label} ${c.locName} gate crossing toll`, words));
+  const crossings = wk.crossings().filter(c => hasAll(`${c.label} ${c.locName} ${c.item?.item ?? ''} gate crossing toll`, words));
   if (words.length === 0 || (trips.length === 0 && crossings.length === 0)) {
     const dests = [...new Set(wk.travel().map(t => t.to))].slice(0, 40);
     return `No trip matches "${query}". Destinations: ${dests.join('; ')}.`;
@@ -142,7 +142,7 @@ function travelFacts(query: string, wk: WorldKnowledge): string {
     lines.push(parts.join(' | '));
   }
   for (const c of crossings.slice(0, 4)) {
-    lines.push(`- crossing: ${c.label} at (${c.x}, ${c.z}): ${c.action} "${c.locName}"${c.choices.length ? `, answer ${c.choices.map(o => `"${o}"`).join(' then ')}` : ''}${c.coins ? `, ${c.coins} coins` : ''}${c.questWaives ? `, free after ${c.questWaives}` : ''}${c.skill ? `, needs ${c.skill.name} ${c.skill.level}` : ''} [${c.src ?? 'crossings.json'}]`);
+    lines.push(`- crossing: ${c.label} at (${c.x}, ${c.z}): ${c.action} "${c.locName}"${c.choices.length ? `, answer ${c.choices.map(o => `"${o}"`).join(' then ')}` : ''}${c.coins ? `, ${c.coins} coins` : ''}${c.questWaives ? `, free after ${c.questWaives}` : ''}${c.skill ? `, needs ${c.skill.name} ${c.skill.level}` : ''}${c.item ? `, needs ${c.item.count} × ${c.item.item}` : ''}${c.reopen ? ', may need reopening after dialogue (respect attempt limits)' : ''} [${c.src ?? 'crossings.json'}]`);
   }
   return clip(lines);
 }

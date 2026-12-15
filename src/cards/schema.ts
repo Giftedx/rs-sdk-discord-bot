@@ -151,7 +151,7 @@ export interface ReceiptItem {
   after: number;
 }
 
-const RECEIPT_STATES = ['done', 'stopped', 'failed', 'continuing', 'blocked', 'incomplete'] as const;
+const RECEIPT_STATES = ['done', 'stopped', 'failed', 'continuing', 'blocked', 'incomplete', 'unsuccessful', 'unverified', 'reply'] as const;
 
 export interface InstructionReceiptCard {
   chathead?: Chathead;

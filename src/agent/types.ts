@@ -120,7 +120,7 @@ export interface InstructionResult {
   model: string;
   escalated: boolean;
   stopReason: 'finished' | 'no_tools' | 'turn_cap' | 'spend_cap' | 'time_cap' | 'month_cap' | 'aborted' | 'refusal' | 'error';
-  /** The status that finish gave (stopReason 'finished' only): done, more or blocked. */
+  /** The status that finish gave (stopReason 'finished' only). */
   finishStatus?: FinishStatus;
   lastFrame: Uint8Array | null;
 }

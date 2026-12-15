@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createKnowledgePack, searchKnowledge } from '../src/agent/knowledge';
 import { addresseeParts, parseAddressee, type ChannelLine } from '../src/bot/addressee';
-import { questionParts } from '../src/bot/answer';
+import { parseQuickAnswer, questionParts } from '../src/bot/answer';
 
 const ROOT = join(import.meta.dir, '..');
 const model = process.env.SMALL_MODEL || 'claude-haiku-5-5';
@@ -64,7 +64,7 @@ for (const l of lines) {
   history.push({ author: l.author, isBot: false, text: l.text });
   if (addr.kind !== 'question') continue;
   const found = searchKnowledge(knowledge, l.text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 });
-  const answer = await small(questionParts({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }), 512);
+  const answer = parseQuickAnswer(await small(questionParts({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }), 512)).text;
   console.log(`  answer: ${answer.replace(/\s+/g, ' ')}`);
   history.push({ author: BOT, isBot: true, text: answer });
 }

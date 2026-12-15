@@ -58,6 +58,12 @@ _Avoid_: auto-run, loop mode, grind mode
 A wake that does the next step of an instruction, queued when the AI finishes the step before with status "more"; it waits behind player instructions, and its chain stops at a step limit, a dollar limit for the whole instruction, a stop, a pause, the monthly cap, or a finish with status "done" or "blocked".
 _Avoid_: follow-up, retry, auto-continue
 
+**Request outcome**:
+What the player can conclude after a wake. A wake can end while a request still needs another step or a player decision. The bot reports an unsuccessful attempt separately from an outcome it could not verify.
+
+**Resume**:
+A new instruction from the original player to carry on an unfinished request. It goes through admission and any required confirmation again.
+
 **Progress watchdog**:
 The orchestrator rule that stops a job when the account shows no game progress for a set time.
 _Avoid_: stall timer, timeout

@@ -57,6 +57,7 @@ export interface SpecialCrossing {
   choices: string[];
   coins: number;
   questWaives?: string;
+  reopen?: boolean;
   label: string;
   src?: string;
   item?: { item: string; count: number };

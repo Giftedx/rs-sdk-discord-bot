@@ -876,7 +876,7 @@ describe('the item ledger and the finished quests', () => {
   test('a file at the previous schema gets both tables, and the migration runs again without harm', () => {
     const file = tmpFile();
     const old = openDb(file);
-    old.raw.exec(`DROP TABLE item_ledger; DROP TABLE finished_quests; PRAGMA user_version = ${SCHEMA_VERSION - 1};`);
+    old.raw.exec(`DROP TABLE item_ledger; DROP TABLE finished_quests; PRAGMA user_version = 11;`);
     old.close();
     const d = openDb(file);
     expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
@@ -884,7 +884,7 @@ describe('the item ledger and the finished quests', () => {
     expect(d.itemLedger('g1', 'raw shark')).toHaveLength(1);
     expect(d.recordQuest('g1', 'Imp Catcher', 7).added).toBe(true);
     // The step creates only what is missing, so a reordered merge can run it on a file that has the tables.
-    d.raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1};`);
+    d.raw.exec(`PRAGMA user_version = 11;`);
     d.close();
     const again = openDb(file);
     expect(again.itemLedger('g1', 'raw shark')).toHaveLength(1);

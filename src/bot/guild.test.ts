@@ -60,6 +60,7 @@ const SAMPLE_STATE = {
 };
 
 function makeFixture(opts: {
+  dbPath?: string;
   secrets?: string[];
   account?: string;
   cards?: boolean;
@@ -113,7 +114,7 @@ function makeFixture(opts: {
     ...opts.env,
   }, root);
   const gCfg = cfg.guilds[0]!;
-  const db = openDb(':memory:');
+  const db = openDb(opts.dbPath ?? ':memory:');
 
   let currentState = opts.stateSnapshot ?? null;
   let framesOn = false;
@@ -295,6 +296,175 @@ async function waitFor(cond: () => boolean, what: string, ms = 2_000): Promise<v
     await new Promise(r => setTimeout(r, 5));
   }
 }
+
+describe('player conversations across restarts', () => {
+  test('continue selects a receipt after restart, never a namesake or the most recent unrelated instruction', async () => {
+    const dbPath = join(makeTmp(), 'follow.sqlite');
+    const a = makeFixture({ dbPath });
+    const g = a.gCfg.name;
+    for (const [userId, request, outcome, summary] of [
+      ['a', 'Find a way inside. Keep the key.', 'blocked', 'Which gate?'],
+      ['b', 'Catch more trout', 'incomplete', 'Caught two.'],
+      ['a', 'Dance once', 'done', 'Danced.'],
+    ] as const) {
+      const id = a.db.enqueueInstruction(g, 'sam', request, 'instruction', { userId });
+      a.db.startInstruction(id);
+      a.db.finishInstruction(id, 'done', summary, 0);
+      a.db.saveRequestOutcome(id, id, outcome);
+      a.db.linkReceipt(id, 'receipt' + id);
+    }
+    a.db.close();
+    const calls: string[] = [];
+    const response = (text: string) => ({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' });
+    const b = makeFixture({ dbPath, anthropicCreate: async () => response('{"to_bot":true,"kind":"instruction"}'),
+      betaCreate: async p => { calls.push(JSON.stringify(p.messages)); return response('Stopped at the gate.'); } });
+    const guild = await startGuild(b.sh, b.gCfg);
+    const replies: string[] = [];
+    let seq = 0;
+    const send = (id: string, text: string, target?: string) => guild.onMessage({
+      id: 'follow' + ++seq, channel: {}, author: { id, username: 'sam' }, member: { displayName: 'sam', roles: [] },
+      reference: { messageId: target }, react: async () => {},
+      reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Message, text, true, async () => [], 'bot');
+    try {
+      await guild.attach(b.discord, () => {});
+      await send('b', 'continue');
+      expect(replies.at(-1)).toContain('Which request');
+      await send('b', 'continue with the south gate', 'receipt1');
+      await send('a', 'continue', 'receipt1');
+      expect(replies.at(-1)).toContain('your choice');
+      expect(b.db.getInstruction(4)).toBeNull();
+      await send('a', 'continue with the west gate', 'receipt1');
+      await waitFor(() => calls.length === 1, 'clarified instruction');
+      expect(calls[0]).toContain('Find a way inside. Keep the key.');
+      expect(calls[0]).toContain('the west gate');
+      expect(calls[0]).toContain('blocked: Which gate?');
+      expect(calls[0]).not.toContain('Danced.');
+      expect(b.db.resumeCandidates(g, 'receipt1')).toEqual([]);
+      expect(b.db.resumeCandidates(g, 'receipt3')).toEqual([]);
+      expect(b.db.resumeCandidates(g)).toMatchObject([{ userId: 'b' }]);
+    } finally { await guild.stop(); b.db.close(); }
+  });
+
+  test('two missing hand-in alerts leave one visible decision, no quest credit and a replyable receipt', async () => {
+    let turns = 0;
+    const fx = makeFixture({ betaCreate: async () => {
+      const final = ++turns === 3;
+      return {
+        content: [{ type: 'tool_use', id: 'q' + turns, name: final ? 'finish' : 'record_quest',
+          input: final ? { status: 'blocked', summary: 'The hand-in is unconfirmed. Which NPC should I check?' } : { name: 'Imp Catcher' } }],
+        usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5',
+      };
+    } });
+    const g = fx.gCfg.name;
+    const id = fx.db.enqueueInstruction(g, 'sam', 'Check the bead hand-in', 'instruction', { userId: 'original' });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    try {
+      await guild.attach(fx.discord, () => {});
+      guild.tick();
+      await waitFor(() => fx.channelEdits.some(m => m.content.startsWith('**Needs your input**')), 'decision receipt');
+      const receipt = fx.channelEdits.find(m => m.content.startsWith('**Needs your input**'))!;
+      expect(receipt.content).toContain('Check the bead hand-in');
+      expect(receipt.content).toContain('failed twice');
+      expect(receipt.content).toContain('Which NPC');
+      expect(fx.db.finishedQuests(g)).toEqual([]);
+      expect(fx.db.resumeCandidates(g, receipt.id)).toMatchObject([{ id, userId: 'original', outcome: 'blocked' }]);
+      expect(fx.db.isReceipt('another-guild', receipt.id)).toBe(false);
+      expect(fx.db.listQueue(g)).toEqual([]);
+    } finally { await guild.stop(); fx.db.close(); }
+  });
+
+  test('a timer checks a reached quest goal without repeating the hand-in or starting another job', async () => {
+    let prompt = '';
+    const fx = makeFixture({ betaCreate: async p => {
+      prompt = JSON.stringify(p.messages);
+      return { content: [{ type: 'text', text: 'The quest is complete.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5' };
+    } });
+    const g = fx.gCfg.name;
+    fx.db.setGoal(g, 'Complete a quest');
+    fx.db.setGoalSpec(g, { metric: 'quests', key: 'Quests', target: 1, baseline: 0, startedAt: Date.now() - 60_000, autopilot: null });
+    fx.db.addEvent(g, 'quest', 'Quest complete!');
+    const id = fx.db.enqueueInstruction(g, 'timer', 'Check the last hand-in', 'timer');
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    try {
+      await guild.attach(fx.discord, () => {});
+      guild.tick();
+      await waitFor(() => fx.db.getInstruction(id)?.status === 'done', 'timer check');
+      expect(prompt).toContain('1/1 (100%) reached');
+      expect(prompt).toContain('without repeating the action');
+      expect(fx.db.listTimers(g)).toEqual([]);
+      expect(fx.db.listQueue(g)).toEqual([]);
+      expect(fx.db.listScriptStats(g)).toEqual([]);
+    } finally { await guild.stop(); fx.db.close(); }
+  });
+
+  test('a spectator can request a keepsake screenshot with no game instruction', async () => {
+    const replies: unknown[][] = [];
+    let calls = 0;
+    const answers = ['{"to_bot":true,"kind":"question","card":"frame"}', '{"answer":"Here is our view.","action":null}'];
+    const fx = makeFixture({
+      frame: async () => new Uint8Array([1, 2, 3]),
+      anthropicCreate: async () => ({ content: [{ type: 'text', text: answers.shift()! }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' }),
+      betaCreate: async () => { calls++; throw new Error('unexpected gameplay'); },
+    });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    try {
+      await guild.attach(fx.discord, () => {});
+      const msg = { id: 'm', channel: {}, author: { id: 'u', username: 'sam' }, member: { displayName: 'sam', roles: [] },
+        reply: async (p: { files: unknown[] }) => { replies.push(p.files); } } as unknown as Message;
+      await guild.onMessage(msg, 'Can I have a screenshot for our group?', true, async () => [], 'bot');
+      expect(replies[0]).toHaveLength(1);
+      expect(calls).toBe(0);
+      expect(fx.db.getInstruction(1)).toBeNull();
+    } finally { await guild.stop(); fx.db.close(); }
+  });
+
+  test('a spectator can ask about fishing while an old clipped step waits, then the full limits survive restart', async () => {
+    const dbPath = join(makeTmp(), 'restart.sqlite');
+    const request = 'Fish by the river. '.padEnd(599, 'x') + '🐟\nLast step: bank once, then stop.';
+    const response = (text: string) => ({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' });
+    const answers = ['{"to_bot":true,"kind":"question","card":null}', 'Two trout so far.', '{"to_bot":false,"kind":"none"}'];
+    const a = makeFixture({ dbPath, anthropicCreate: async () => response(answers.shift()!) });
+    const g = a.gCfg.name;
+    const root = a.db.enqueueInstruction(g, 'alex', request, 'instruction', { userId: 'author' });
+    a.db.startInstruction(root);
+    a.db.recordSpend({ instructionId: root, guild: g, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 0.25 });
+    a.db.finishInstruction(root, 'done', 'Two trout.', 0.25);
+    const next = a.db.enqueueInstruction(g, 'alex', `Continue request #${root} (step 1 of 6): ${request.slice(0, 599)}…\nLast step: Two trout.`, 'continue', { userId: 'author' });
+    a.db.setPaused(g, true);
+    const guild = await startGuild(a.sh, a.gCfg);
+    const replies: string[] = [];
+    try {
+      await guild.attach(a.discord, () => {});
+      const msg = { id: 'm', channel: {}, author: { id: 'spectator', username: 'alex' }, member: { displayName: 'alex', roles: [] },
+        reply: async (p: { content: string }) => { replies.push(p.content); } } as unknown as Message;
+      await guild.onMessage(msg, 'What did you catch?', true, async () => [], 'bot');
+      await guild.onMessage(msg, 'I think the bot likes trout.', false, async () => [], 'bot');
+      expect(replies).toEqual(['Two trout so far.']);
+      expect(a.db.listQueue(g).map(r => r.id)).toEqual([next]);
+      a.db.pruneOldInstructions(Date.now() + 1);
+      a.db.pruneOldSpend(Date.now() + 1);
+      expect(a.db.requestSpend(g, root)).toBe(0.25);
+    } finally { await guild.stop(); a.db.close(); }
+    const prompts: string[] = [];
+    const b = makeFixture({ dbPath, betaCreate: async params => {
+      prompts.push(JSON.stringify(params.messages));
+      return response('Banked once.');
+    } });
+    b.db.recoverAfterRestart();
+    b.db.setPaused(g, false);
+    const restarted = await startGuild(b.sh, b.gCfg);
+    try {
+      await restarted.attach(b.discord, () => {});
+      restarted.tick();
+      await waitFor(() => b.db.getInstruction(next)?.status === 'done', 'resumed step');
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(JSON.stringify(request).slice(1, -1));
+      expect(prompts[0]).not.toContain('I think the bot likes trout');
+      expect(b.db.getInstruction(next)?.userId).toBe('author');
+    } finally { await restarted.stop(); b.db.close(); }
+  });
+});
 
 describe('the item ledger in the guild', () => {
   test('the source of a gain is the saved script that runs, else the instruction, else manual', () => {
@@ -510,14 +680,15 @@ describe('Wave 2 bot behaviors in guild', () => {
     db.close();
   });
 
-  for (const action of ['try the nearby doors and climb the ladder', 'drop the logs', 'bank the ore']) {
+  for (const action of ['try the gate', 'fish once', 'try the nearby doors and climb the ladder', 'drop the logs', 'bank the ore', 'walk to (3210, 3201) and stop']) {
     test(`only the player who received the offer can accept it once: ${action}`, async () => {
       const response = (text: string) => ({
         content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 },
         stop_reason: 'end_turn', model: 'claude-haiku-5-5',
       });
-      const offer = `I have an idea. Shall I ${action}?`;
-      const answers = ['{"to_bot":true,"kind":"question","card":null}', offer];
+      const structured = action.startsWith('walk');
+      const offer = `I have an idea.${structured ? '\n' : ' '}Shall I ${action}?`;
+      const answers = ['{"to_bot":true,"kind":"question","card":null}', structured ? JSON.stringify({ answer: "I have an idea.", action }) : offer];
       const instructions: string[] = [];
       const replies: string[] = [];
       const { sh, gCfg, db, discord } = makeFixture({
@@ -550,6 +721,13 @@ describe('Wave 2 bot behaviors in guild', () => {
         await send('u1', 'okay', undefined, false);
         expect(replies).toEqual([offer]);
         expect(db.getInstruction(1)).toBeNull();
+        if (action === 'try the gate' || action === 'fish once') {
+          await send('u1', action === 'fish once' ? 'stop' : 'no thanks', 'r1');
+          await send('u1', 'yes', 'r1');
+          expect(replies.at(-1)).toContain('what you want me to do');
+          expect(db.getInstruction(1)).toBeNull();
+          return;
+        }
         if (action === 'bank the ore') {
           await send('u1', 'yes but walk only', 'r1');
           expect(replies.at(-1)).toContain('what you want me to do');
@@ -557,6 +735,7 @@ describe('Wave 2 bot behaviors in guild', () => {
           setSystemTime(new Date(Date.now() + 121_000));
           await send('u1', 'yes', 'r1');
           expect(replies).toHaveLength(3);
+          await send('u2', 'yes but walk only', 'r1');
           expect(db.getInstruction(1)).toBeNull();
           return;
         }
@@ -1238,7 +1417,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(gallerySent.map(g => g.content).join('\n')).not.toContain(rotated);
 
     const advLogOutputs = [...logSent, ...logEdits].map(l => l.content).join('\n');
-    expect(advLogOutputs).toContain('✅ I finished a request for alice (done: Finished with <secret>): test <secret>');
+    expect(advLogOutputs).toContain('💬 I answered a request for alice (reply: Finished with <secret>): test <secret>');
     expect(advLogOutputs).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(advLogOutputs).not.toContain(rotated);
 
@@ -1602,7 +1781,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     await new Promise(r => setTimeout(r, 30));
     resumeResolve();
     await inWrapUp;
-    expect(channelEdits.some(m => m.content.includes('**Done**') && m.content.includes('line\n'.repeat(12).trim()))).toBe(true);
+    expect(channelEdits.some(m => m.content.includes('**Reply**') && m.content.includes('line\n'.repeat(12).trim()))).toBe(true);
 
     await guild.stop();
     db.close();
@@ -2140,7 +2319,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       await new Promise(r => setTimeout(r, 10));
     }
     const workMsg = channelSent.find(m => m.content.startsWith('**Working on**'));
-    const doneEdit = channelEdits.find(e => e.content.startsWith('**Done**'));
+    const doneEdit = channelEdits.find(e => e.content.startsWith('**Reply**'));
     expect(workMsg).toBeDefined();
     expect(doneEdit).toBeDefined();
     expect(workMsg!.content).not.toContain('sk-secret');
@@ -2870,7 +3049,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     // Finish instruction -> poller clears ctx.recentFrames and remembers stale frame.
     releaseJob();
-    await waitFor(() => fSplit.channelEdits.some(m => m.content.startsWith('**Done**')), 'the Done message');
+    await waitFor(() => fSplit.channelEdits.some(m => m.content.startsWith('**Reply**')), 'the Reply message');
 
     // Idle death while link.latestFrame() still returns stale f3 -> attaches 0 stale extraFrames.
     gSplit.setPaused(true);
@@ -3122,7 +3301,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     fSplit.sh.cfg; // keep ref
     guild.setPaused(true);
     releaseJob();
-    await waitFor(() => fSplit.channelEdits.some(m => m.content.startsWith('**Done**')), 'the Done message');
+    await waitFor(() => fSplit.channelEdits.some(m => m.content.startsWith('**Reply**')), 'the Reply message');
 
     // Respawn arrives after instruction ended -> death strip must still include [f1, f2] (not wiped).
     fSplit.setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 10, maxHp: 10, worldX: 3222, worldZ: 3218 } } });
@@ -3238,7 +3417,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(editAttempts.length).toBeGreaterThanOrEqual(2);
     expect(editAttempts.at(-1)?.files).toEqual([]);
     expect(editAttempts.at(-1)?.components).toEqual([]);
-    expect(editAttempts.at(-1)?.content).toContain('**Done**');
+    expect(editAttempts.at(-1)?.content).toContain('**Reply**');
 
     // Now test when BOTH msg.edit(done) and msg.edit(no files) reject with non-10008: falls back to ch.send(done).
     const { sh: sh2, gCfg: gCfg2, db: db2, discord: discord2, channelSent: sent2 } = makeFixture({
@@ -3253,7 +3432,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     guild2.tick();
     await new Promise(r => setTimeout(r, 30));
 
-    expect(sent2.some(m => m.content.includes('**Done**'))).toBe(true);
+    expect(sent2.some(m => m.content.includes('**Reply**'))).toBe(true);
     expect(channelSent).toBeDefined();
 
     await guild.stop();
@@ -4169,7 +4348,7 @@ describe('the role check of reactions', () => {
 describe('links in AI- and game-derived bot messages', () => {
   const MASKED = '[your bank pin reset](https://evil.example/phish)';
 
-  test('an AI summary reaches the Done message with its masked link broken and its bare link wrapped', async () => {
+  test('an AI summary reaches the Reply message with its masked link broken and its bare link wrapped', async () => {
     const { sh, gCfg, db, discord, channelEdits } = makeFixture({
       betaCreate: async () => ({
         content: [{ type: 'text', text: `Done. Click ${MASKED} or https://evil.example/x now.` }],
@@ -4182,9 +4361,9 @@ describe('links in AI- and game-derived bot messages', () => {
     await guild.attach(discord, () => {});
     db.enqueueInstruction(gCfg.name, 'alice', 'chop oak trees', 'instruction', { userId: 'u1' });
     guild.tick();
-    await waitFor(() => channelEdits.some(m => m.content.startsWith('**Done**')), 'the Done message');
+    await waitFor(() => channelEdits.some(m => m.content.startsWith('**Reply**')), 'the Reply message');
 
-    const done = channelEdits.find(m => m.content.startsWith('**Done**'))!.content;
+    const done = channelEdits.find(m => m.content.startsWith('**Reply**'))!.content;
     expect(done).not.toContain('](https://evil.example');
     expect(done).toContain('[your bank pin reset]\u200b(<https://evil.example/phish>)');
     expect(done).toContain('<https://evil.example/x>');
@@ -4616,7 +4795,7 @@ describe('gallery strip Frames in one-process mode', () => {
       guild.tick();
     }
     releaseModel();
-    await waitFor(() => fx.channelEdits.some(m => m.content.startsWith('**Done**')), 'the Done message');
+    await waitFor(() => fx.channelEdits.some(m => m.content.startsWith('**Reply**')), 'the Reply message');
 
     guild.setPaused(true);
     fx.setState({ at: Date.now(), state: { ...SAMPLE_STATE, player: { ...SAMPLE_STATE.player, hp: 0, maxHp: 10 } } });
@@ -4741,6 +4920,7 @@ describe('/goal and the autopilot controls', () => {
     const a = cont();
     await t.guild.onCommand(t.cmd('stop', member));
     expect(t.db.getInstruction(a)!.status).toBe('stopped');
+    expect(t.replies.at(-1)?.content).toContain('cancelled the waiting continuation');
     const b = cont();
     t.guild.setPaused(true);
     expect(t.db.getInstruction(b)!.status).toBe('stopped');

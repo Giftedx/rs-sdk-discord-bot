@@ -4,6 +4,7 @@ import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
 } from 'discord.js';
+import { requestedWalk, requiresWalkMode } from '../agent/walk';
 import { searchKnowledge } from '../agent/knowledge';
 import { xpChartData } from '../cards/xp-chart';
 import { xpGains } from '../discord/posts';
@@ -19,8 +20,8 @@ import { parseContinuation } from '../shared/continuation';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
-import { offeredAction, offerReply, questionParts } from './answer';
-import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
+import { offeredAction, offerReply, parseQuickAnswer, questionParts, type QuickAnswer } from './answer';
+import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, statusCardData, tradeData,
@@ -260,8 +261,13 @@ export function createGuildRouter(ctx: GuildContext) {
   const cancelReactLimit = createRateLimit(5, 10_000);
   const promoteReactLimit = createRateLimit(5, 10_000);
   const dedicatedChannel = guildCfg.dedicatedChannel ?? cfg.dedicatedChannel ?? false;
-  // One shared account. A new proposal or instruction supersedes the previous offer.
-  let offer: { userId: string; messageId: string; content: string; action: string; expiresAt: number } | null = null;
+  const offers = new Map<string, { messageId: string; content: string; action: string; expiresAt: number }>();
+  let generation = 0;
+  function clearOffers(): void {
+    generation++;
+    offers.clear();
+  }
+  const resume = /^(?:continue|keep going|carry on)(?:[.!]| with (.+))?$/i;
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
     userId: string;
@@ -292,7 +298,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     return ADMIT_TEXT[reason];
   };
-  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; expiresAt: number }>();
+  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; resumeId?: number; expiresAt: number }>();
   let confirmSeq = 0;
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
 
@@ -526,9 +532,11 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     // clean() breaks every <#id> mention, so it runs on the lines before and after the Threads line,
     // and the bot's own thread mentions are joined after it.
+    const lastRequest = lastInstructionText(db.lastFinishedInstruction(guildCfg.name));
     const head = clean([
       `**Now:** ${nowText}${goalText}${pausedText}`,
       ...(!includeOperatorInfo ? [playerGameLine] : []),
+      ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest), 380)] : []),
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
     ].join('\n'));
@@ -564,8 +572,8 @@ export function createGuildRouter(ctx: GuildContext) {
     return ids.length > 0 ? `**Threads:** ${ids.map(id => `<#${id}>`).join(' · ')}` : null;
   }
 
-  async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<string> {
-    if (budget.overCap()) return capReachedMessage();
+  async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<QuickAnswer> {
+    if (budget.overCap()) return { text: capReachedMessage(), action: null };
     let knowledge = '';
     try { knowledge = searchKnowledge(ctx.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
     const summary = ctx.gameStateSummary?.() ?? null;
@@ -588,10 +596,10 @@ export function createGuildRouter(ctx: GuildContext) {
       readAll: cfg.readAll,
     });
     try {
-      return (await small(parts, 512)) || 'Sorry, I could not answer that.';
+      return parseQuickAnswer((await small(parts, 512)) || 'Sorry, I could not answer that.');
     } catch (err) {
       log(`answer failed: ${errText(err)}`);
-      return 'Sorry, I could not answer that right now.';
+      return { text: 'Sorry, I could not answer that right now.', action: null };
     }
   }
 
@@ -651,7 +659,7 @@ export function createGuildRouter(ctx: GuildContext) {
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
    */
   function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
-    offer = null;
+    clearOffers();
     // A stop of an autopilot run, or a stop while nothing else runs, also ends the autopilot. A stop of a
     // player's request that came between autopilot runs ends only that request.
     const runningRow = ctx.current?.row ?? null;
@@ -663,6 +671,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (continuations > 0) log(`stop: ${continuations} waiting continuation(s) cancelled`);
     const apText = autopilotOff ? ' The autopilot is off.' : '';
     if (target === null) {
+      if (continuations) return { stopped: true, replyText: `I cancelled the waiting continuation steps.${apText}` };
       return autopilotOff
         ? { stopped: true, replyText: 'Okay, I stopped the autopilot.' }
         : { stopped: false, replyText: 'I am not doing anything right now.' };
@@ -719,11 +728,15 @@ export function createGuildRouter(ctx: GuildContext) {
     await interaction.reply({ content: goalText(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
-  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
-    offer = null;
+  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number): number {
+    clearOffers();
     admit.commit(userId);
-    const id = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
-    if (messageId) db.setMessageId(id, messageId);
+    const id = db.raw.transaction(() => {
+      const next = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
+      if (messageId) db.setMessageId(next, messageId);
+      if (resumeId) db.markResumed(resumeId, next);
+      return next;
+    })();
     void ctx.card?.update();
     ctx.runNext();
     return id;
@@ -740,7 +753,7 @@ export function createGuildRouter(ctx: GuildContext) {
   function applyPaused(paused: boolean, reason?: string, sourceId?: string): string {
     db.setPaused(guildCfg.name, paused);
     if (paused) {
-      offer = null;
+      clearOffers();
       ctx.stopAutopilot('the bot was paused');
       db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the bot was paused.');
     }
@@ -760,6 +773,7 @@ export function createGuildRouter(ctx: GuildContext) {
     author: string;
     text: string;
     messageId?: string;
+    resumeId?: number;
   }): DestructiveConfirmOutcome | null {
     if (!cfg.confirmDestructive || guildCfg.allowedRoleId !== null || !DESTRUCTIVE_RE.test(req.text)) {
       return null;
@@ -786,6 +800,7 @@ export function createGuildRouter(ctx: GuildContext) {
       userId: req.userId,
       author: req.author,
       text: req.text,
+      ...(req.resumeId ? { resumeId: req.resumeId } : {}),
       ...(req.messageId ? { messageId: req.messageId } : {}),
       expiresAt: now + CONFIRM_TTL_MS,
     });
@@ -943,16 +958,18 @@ export function createGuildRouter(ctx: GuildContext) {
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
-    const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = []) => {
+    const beforeQuestion = generation;
+    const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = [], proposed?: string | null) => {
       const sent = await message.reply({
         content: untrusted ? cleanUntrusted(content) : clean(content),
         files,
         ...(components.length > 0 ? { components } : {}),
         allowedMentions: { parse: [], repliedUser: false },
       }).catch(() => {});
-      if (untrusted && sent?.content) {
-        const action = offeredAction(sent.content);
-        if (action) offer = { userId: message.author.id, messageId: sent.id, content: sent.content, action, expiresAt: Date.now() + 120_000 };
+      if (untrusted && proposed && sent?.content && beforeQuestion === generation && offeredAction(sent.content) === proposed) {
+        for (const [id, o] of offers) if (o.expiresAt <= Date.now()) offers.delete(id);
+        if (offers.size >= 100) offers.delete(offers.keys().next().value!);
+        offers.set(message.author.id, { messageId: sent.id, content: sent.content, action: proposed, expiresAt: Date.now() + 120_000 });
       }
     };
     // Past its bound, a refusal or limit reply stays silent.
@@ -1056,13 +1073,38 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    if (offer && Date.now() >= offer.expiresAt) offer = null;
+    const uid = message.author.id;
+    if ((offers.get(uid)?.expiresAt ?? 0) <= Date.now()) offers.delete(uid);
+    const offer = offers.get(uid);
+    let resumeId: number | undefined;
     const approval = offerReply(text);
     const target = message.reference?.messageId;
     const line = target ? history.find(l => l.id === target) : history.at(-1);
-    const matches = offer && offer.userId === message.author.id && line?.isBot &&
+    const matches = offer && line?.isBot &&
       line.id === offer.messageId && line.text === offer.content;
-    if (approval === 'accept' || (approval === 'clarify' && matches && addr.kind === 'instruction')) {
+    const follow = resume.exec(text.trim());
+    if (matches && /^(?:no|nope|no thanks|decline)[.!]?$/i.test(text.trim())) {
+      offers.delete(uid);
+      return;
+    }
+    if (follow && addr.kind === 'instruction') {
+      const candidates = db.resumeCandidates(guildCfg.name, target);
+      const candidate = candidates[0];
+      if (candidates.length !== 1 || !candidate || candidate.userId !== uid) {
+        await refuse('Which request? Reply to your unfinished result with “continue”, or send the full request with its limits.');
+        return;
+      }
+      if (candidate.outcome === 'blocked' && !follow[1]) {
+        await refuse('I still need your choice. Reply “continue with …” and include the missing detail.');
+        return;
+      }
+      resumeId = candidate.id;
+      text = candidate.request + (follow[1] ? '\nPlayer clarification: ' + follow[1] : '');
+      if (requiresWalkMode(text) && !requestedWalk(text)) {
+        await refuse('Please send the complete walk in order with each tile and the no-running limit.');
+        return;
+      }
+    } else if (approval === 'accept' || (approval === 'clarify' && addr.kind === 'instruction')) {
       // An acknowledgement in ambient conversation is not permission to play.
       if (!direct && addr.kind !== 'instruction') return;
       if (approval !== 'accept' || !offer || !matches) {
@@ -1089,8 +1131,8 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     // Consume only after admission, before any await. A cooldown can be retried.
-    offer = null;
-    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
+    offers.delete(uid);
+    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id, ...(resumeId ? { resumeId } : {}) });
     if (confirmOutcome) {
       if (confirmOutcome.kind === 'limit') {
         await refuse(confirmOutcome.content, 'limit');
@@ -1104,7 +1146,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     const wasBusy = ctx.current !== null;
-    const id = enqueueAndRun(author, ok.text, message.author.id, message.id);
+    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId);
     const startedNow = !wasBusy && ctx.current?.row.id === id;
     const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : startedNow ? '✅' : '⏳';
     await message.react(reactEmoji).catch(() => {});
@@ -1117,7 +1159,7 @@ export function createGuildRouter(ctx: GuildContext) {
     history: ChannelLine[],
     direct: boolean,
     cardHint: InfoKind | null | undefined,
-    reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean, components?: ActionRowBuilder<ButtonBuilder>[]) => Promise<unknown>,
+    reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean, components?: ActionRowBuilder<ButtonBuilder>[], proposed?: string | null) => Promise<unknown>,
     refuse: (content: string) => Promise<void>,
   ): Promise<void> {
     if (!questionLimit(message.author.id)) {
@@ -1145,7 +1187,7 @@ export function createGuildRouter(ctx: GuildContext) {
         ]),
       );
       if (ctx.stopping) return;
-      await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: 'frame.png' })] : [], true);
+      await reply(answer.text, png ? [new AttachmentBuilder(asBuffer(png), { name: 'frame.png' })] : [], true, [], answer.action);
       return;
     }
     const info = kind ? infoCard(kind) : null;
@@ -1163,7 +1205,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ]),
     );
     if (ctx.stopping) return;
-    await reply(answer, png ? [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info!.req.kind, png) })] : [], true, bankUnseen ? [checkBankRow()] : []);
+    await reply(answer.text, png ? [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info!.req.kind, png) })] : [], true, bankUnseen ? [checkBankRow()] : [], answer.action);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -1283,7 +1325,11 @@ export function createGuildRouter(ctx: GuildContext) {
       await clearConfirmButtons(admitMessage(ok.reason, pending.userId));
       return;
     }
-    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId);
+    if (pending.resumeId && !db.canResume(pending.resumeId, guildCfg.name, pending.userId)) {
+      await clearConfirmButtons('This request expired or was already resumed.');
+      return;
+    }
+    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId, pending.resumeId);
     await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
   }
 
@@ -1331,7 +1377,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
-    offer = null;
+    clearOffers();
     admit.commit(uid);
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
     const [pubMsg] = await Promise.all([
@@ -1402,12 +1448,15 @@ export function createGuildRouter(ctx: GuildContext) {
       // A step of a request in continue mode: the button also stops the later steps of that request.
       const target = cur && (cur.row.id === rowId || laterStepOf(cur.row, rowId)) ? cur : null;
       if (!target || !target.agent) {
-        const content = cancelNextSteps(rowId) > 0
+        const cancelled = cancelNextSteps(rowId) > 0;
+        if (cancelled) clearOffers();
+        const content = cancelled
           ? 'That step already ended. Its next step will not run.'
           : 'That instruction is no longer running.';
         await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
+      clearOffers();
       target.abort.abort('user');
       // The Stop button of an autopilot run ends the autopilot; on a player's request it ends only that request.
       const apOff = target.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
@@ -1491,6 +1540,10 @@ export function createGuildRouter(ctx: GuildContext) {
       await interaction.reply({ content: capReachedMessage(), flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
+    if (resume.test(raw.trim()) || offerReply(raw) === 'accept') {
+      await interaction.reply({ content: 'Reply to the original message in the channel or enter the full request.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
     const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
     if (!ok.ok) {
       await interaction.reply({ content: admitMessage(ok.reason, uid), flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -1505,7 +1558,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       return;
     }
-    offer = null;
+    clearOffers();
     admit.commit(uid);
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
     const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);

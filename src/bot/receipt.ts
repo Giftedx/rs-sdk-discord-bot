@@ -172,12 +172,15 @@ export type Ended = NonNullable<InstructionReceiptCard['ended']>;
 export const RECEIPT_LABELS: Record<Ended, string> = {
   done: 'Done', stopped: 'Stopped', failed: 'Failed',
   continuing: 'Continuing', blocked: 'Needs your input', incomplete: 'Unfinished',
+  unsuccessful: 'Unsuccessful', unverified: 'Unverified', reply: 'Reply',
 };
 
 /** How an instruction ended, for the receipt card and the Done message. */
 export function endedOf(stopReason: string): Ended {
   if (stopReason === 'continuing' || stopReason === 'blocked' || stopReason === 'incomplete') return stopReason;
-  if (stopReason === 'finished' || stopReason === 'no_tools') return 'done';
+  if (stopReason === 'unsuccessful' || stopReason === 'unverified') return stopReason;
+  if (stopReason === 'no_tools') return 'reply';
+  if (stopReason === 'finished') return 'done';
   if (stopReason === 'refusal' || stopReason === 'error') return 'failed';
   return 'stopped';
 }

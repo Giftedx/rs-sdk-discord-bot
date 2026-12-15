@@ -275,15 +275,30 @@ describe('optional tools and wake kinds', () => {
     expect(JSON.stringify(results.find(x => x.tool_use_id === 't4')!.content)).toContain('Goal cleared');
   });
 
-  test('finish carries its status: more, blocked, or done by default', async () => {
+  test('a missing observation, stopped or empty job, or absent timer cannot verify a result', async () => {
+    for (const name of ['game_state', 'cancel_timer', 'empty', 'stopped']) {
+      const job = name === 'empty' || name === 'stopped';
+      const { d } = deps([
+        reply([{ type: 'tool_use', id: 'x', name: job ? 'run_code' : name, input: job ? { code: 'return' } : { id: 1 } }]),
+        reply([{ type: 'tool_use', id: 'end', name: 'finish', input: { status: 'done', summary: 'All done.' } }]),
+      ], {
+        gameState: () => 'No game state yet.', cancelTimer: async () => false,
+        runJob: async () => ({ exitCode: 0, output: name === 'empty' ? '' : 'Stopped', aborted: name === 'stopped', timedOut: false, durationMs: 1 }),
+      });
+      expect((await runInstruction(d, 'check the door', 'sam', new AbortController().signal)).finishStatus).toBe('unverified');
+    }
+  });
+
+  test('finish carries its status: explicit outcomes only', async () => {
     const run = async (input: Record<string, unknown>) => {
       const { d } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input }])]);
       return runInstruction(d, 'do 5 quests', 'bob', new AbortController().signal);
     };
-    expect(await run({ summary: 'Quest 1 done.', status: 'more' })).toMatchObject({ stopReason: 'finished', summary: 'Quest 1 done.', finishStatus: 'more' });
+    expect(await run({ summary: 'Quest 1 done.', status: 'more' })).toMatchObject({ stopReason: 'finished', finishStatus: 'unverified' });
     expect((await run({ summary: 'Which quest?', status: 'blocked' })).finishStatus).toBe('blocked');
-    expect((await run({ summary: 'All done.' })).finishStatus).toBe('done');
-    expect((await run({ summary: 'x', status: 'soon' })).finishStatus).toBe('done');
+    expect((await run({ summary: 'All done.', status: 'done' })).finishStatus).toBe('unverified');
+    expect((await run({ summary: 'All done.' })).finishStatus).toBe('unverified');
+    expect((await run({ summary: 'x', status: 'soon' })).finishStatus).toBe('unverified');
     const { d } = deps([reply([{ type: 'text', text: 'ok' }], 'end_turn')]);
     expect((await runInstruction(d, 'x', 'bob', new AbortController().signal)).finishStatus).toBeUndefined();
   });
@@ -292,7 +307,7 @@ describe('optional tools and wake kinds', () => {
     const { d, calls } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input: { summary: 's' } }])], { setGoal: () => {} });
     await runInstruction(d, 'x', 'bob', new AbortController().signal);
     const tools = (calls[0] as { tools: { name: string; input_schema: { properties: Record<string, { enum?: string[] }> } }[] }).tools;
-    expect(tools.find(t => t.name === 'finish')!.input_schema.properties.status!.enum).toEqual(['done', 'more', 'blocked']);
+    expect(tools.find(t => t.name === 'finish')!.input_schema.properties.status!.enum).toEqual(['done', 'more', 'blocked', 'unsuccessful', 'unverified']);
     expect(tools.find(t => t.name === 'set_goal')!.input_schema.properties.metric!.enum).toContain('quests');
   });
 
@@ -1159,6 +1174,7 @@ describe('Wave 1 hardening (A-01, A-02, A-05, A-06, A-07)', () => {
     expect(capCalls.length).toBe(1);
 
     // 2. Stuck-loop breaker: 2nd identical failure injects nudge; 3rd auto-escalates; 3rd after escalation stops.
+    const progressLines: string[] = [];
     const { d: dStuck, calls: stuckCalls } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'run_code', input: { code: 'bad()' } }]),
       reply([{ type: 'tool_use', id: 't2', name: 'run_code', input: { code: 'bad()' } }]),
@@ -1167,12 +1183,14 @@ describe('Wave 1 hardening (A-01, A-02, A-05, A-06, A-07)', () => {
       reply([{ type: 'tool_use', id: 't5', name: 'run_code', input: { code: 'still_bad()' } }]),
       reply([{ type: 'tool_use', id: 't6', name: 'run_code', input: { code: 'still_bad()' } }]),
     ], {
+      onProgress: line => progressLines.push(line),
       escalationModel: 'claude-fable-5-2',
       runJob: async () => ({ exitCode: 1, output: 'Error: failed', timedOut: false, aborted: false, durationMs: 1 }),
     });
     const rStuck = await runInstruction(dStuck, 'x', 'alice', new AbortController().signal);
     expect(rStuck.stopReason).toBe('error');
     expect(rStuck.escalated).toBe(true);
+    expect(progressLines).toContain('That failed twice. I need to change my approach or stop here.');
     expect(rStuck.summary).toBe('I kept hitting the same snag and could not get past it, so I stopped here.');
     expect(rStuck.summary).not.toContain('run_code');
     const turn2Msg = JSON.stringify((stuckCalls[2] as { messages: unknown[] }).messages.at(-1));

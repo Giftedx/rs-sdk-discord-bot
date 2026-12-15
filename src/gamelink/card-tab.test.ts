@@ -120,14 +120,14 @@ describe('card tab', () => {
     const headings = await page.evaluate(async data => {
       const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
       const result = [];
-      for (const ended of ['continuing', 'blocked', 'incomplete', 'stopped', 'failed', undefined]) {
+      for (const ended of ['continuing', 'blocked', 'incomplete', 'unsuccessful', 'unverified', 'reply', 'stopped', 'failed', undefined]) {
         await w.renderCard('instruction_receipt', { ...data, ended }, {});
         result.push(document.querySelector('.head .kicker')?.textContent);
       }
       w.clearCard();
       return result;
     }, SAMPLE_CARDS.instruction_receipt);
-    expect(headings).toEqual(['Continuing', 'Needs your input', 'Unfinished', 'Request stopped', 'Request failed', 'Request complete']);
+    expect(headings).toEqual(['Continuing', 'Needs your input', 'Unfinished', 'Unsuccessful', 'Unverified', 'Reply', 'Request stopped', 'Request failed', 'Request complete']);
   }, T);
 
   browserTest('receipts match the current chathead and keep long replies full width', async () => {

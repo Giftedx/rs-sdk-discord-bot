@@ -75,6 +75,35 @@ const totalSkillXp = (s: BotWorldState | null): number | null => {
 const inventorySignature = (s: BotWorldState | null): string | null =>
   s?.inventory ? s.inventory.map(i => `${i.id}x${i.count}`).sort().join(',') : null;
 
+// Capture values, never references to mutable live state. Do not store chat, item names or code.
+export function scriptSnapshot(s: BotWorldState | null) {
+  if (!s?.player) return null;
+  return {
+    tick: s.tick, revision: s.revision,
+    tile: `(${s.player.worldX}, ${s.player.worldZ}, floor ${s.player.level})`,
+    bank: s.bank?.isOpen ? s.bank.items.map(i => `${i.id}x${i.count}`).sort().join(',') : null,
+    dialogue: s.dialog?.isOpen ? s.dialog.pageId ?? s.dialog.text ?? 'open' : null,
+    inventory: inventorySignature(s), xp: totalSkillXp(s),
+  };
+}
+
+export function scriptEffect(a: ReturnType<typeof scriptSnapshot>, b: ReturnType<typeof scriptSnapshot>, quest = false): string | null | undefined {
+  if (quest) return 'quest event';
+  if (!a || !b) return undefined;
+  const changes: string[] = [];
+  if (b.dialogue !== null && b.dialogue !== a.dialogue) changes.push('dialogue');
+  if (a.bank !== null && b.bank !== null && a.bank !== b.bank) changes.push('bank changed');
+  if (a.inventory !== null && b.inventory !== null && a.inventory !== b.inventory) changes.push('inventory changed');
+  if (a.tile !== b.tile) changes.push('at ' + b.tile);
+  if (a.xp !== null && b.xp !== null && b.xp > a.xp) changes.push('+' + (b.xp - a.xp) + ' XP');
+  if (changes.length) return changes.join(', ');
+  return a.tick === b.tick && a.revision === b.revision ? undefined : null;
+}
+
+type Effects = ReturnType<OrchestratorDb['listScriptStats']>[number]['effects'];
+const effectsText = (effects: Effects) => effects
+  ? ` | changes ${effects.changed}/${effects.samples}, last: ${effects.last ?? 'none observed'}` : '';
+
 /** Each job gets its own controller, so the orchestrator can stop the job and not the instruction. */
 export function jobSignal(instruction: AbortSignal): JobSignal {
   const ctl = new AbortController();
@@ -95,24 +124,18 @@ async function deliverDoneMessage(
   ch: TextChannel,
   done: { content: string; components: never[]; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
   log: (line: string) => void,
-): Promise<void> {
+): Promise<string | undefined> {
   const sendFallback = () =>
     ch.send(done).catch(() => (done.files.length > 0 ? ch.send({ ...done, files: [] }).catch(() => {}) : Promise.resolve()));
-  if (!msg) {
-    await sendFallback();
-    return;
-  }
-  await msg.edit({ ...done, attachments: [] }).catch(async err => {
-    if (cardIsGone(err)) {
-      await sendFallback();
-      return;
-    }
+  if (!msg) return (await sendFallback())?.id;
+  return msg.edit({ ...done, attachments: [] }).then(() => msg.id, async err => {
+    if (cardIsGone(err)) return (await sendFallback())?.id;
     log(`edit failed: ${errText(err)}`);
     if (done.files.length > 0) {
       const editedWithoutFiles = await msg.edit({ ...done, files: [], attachments: [] }).then(() => true, () => false);
-      if (editedWithoutFiles) return;
+      if (editedWithoutFiles) return msg.id;
     }
-    await sendFallback();
+    return (await sendFallback())?.id;
   });
 }
 
@@ -128,10 +151,10 @@ export function rowDisplayText(row: { wake?: string; text: string }): string {
 }
 
 /** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
-export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string } | null): string | null {
+export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string; outcome?: string } | null): string | null {
   if (!row) return null;
   const outcome = row.summary ? oneLine(row.summary, 200) : row.status;
-  return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
+  return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.outcome ? row.outcome + ': ' : row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
 const FINISHED_QUESTS_CHARS = 800;
@@ -219,13 +242,13 @@ const catalogStatus = (s: ListedScript): string =>
 
 /**
  * The script catalog in each wake: scripts grouped by category (saved or inferred), the most
- * recently used first, one line each: name, short description, args, ok/runs, last-run age and
- * status. Over the size cap, the scripts unused for the longest time drop out first.
+ * with observed changes first, then by recency, one line each: name, short description, args, ok/runs, last-run age and
+ * status and observed changes. The lowest ranked scripts drop out first.
  */
-export function formatScriptsCatalog(scripts: readonly ListedScript[], nowMs: number, maxChars = MAX_WAKE_SCRIPTS_CHARS): string | null {
+export function formatScriptsCatalog(scripts: readonly (ListedScript & { effects?: Effects })[], nowMs: number, maxChars = MAX_WAKE_SCRIPTS_CHARS): string | null {
   if (scripts.length === 0) return null;
   const lastUse = (s: ListedScript) => s.lastRunAt ?? -1;
-  const ordered = [...scripts].sort((a, b) => lastUse(b) - lastUse(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name));
+  const ordered = [...scripts].sort((a, b) => Number(!!b.effects?.changed) - Number(!!a.effects?.changed) || lastUse(b) - lastUse(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name));
   const entries = ordered.map(s => {
     const desc = s.description.replace(/\s+/g, ' ').trim();
     const shortDesc = desc.length > CATALOG_DESC_CHARS ? `${desc.slice(0, CATALOG_DESC_CHARS - 1).trimEnd()}…` : desc;
@@ -234,10 +257,10 @@ export function formatScriptsCatalog(scripts: readonly ListedScript[], nowMs: nu
     const age = s.lastRunAt !== undefined ? `ran ${catalogAge(nowMs - s.lastRunAt)} ago` : 'never ran';
     return {
       category: inferCategory(s.name, s.description, s.category),
-      text: `${s.name}${shortDesc ? ` — ${shortDesc}` : ''}${args} | ${runs} | ${age} | ${catalogStatus(s)}`,
+      text: `${s.name}${shortDesc ? ` — ${shortDesc}` : ''}${args} | ${runs} | ${age} | ${catalogStatus(s)}${effectsText(s.effects)}`,
     };
   });
-  // Keep the most recently used scripts that fit; each category header costs its own line.
+  // Keep the highest ranked scripts that fit; each category header costs its own line.
   const kept: typeof entries = [];
   const cats = new Set<string>();
   let len = 0;
@@ -288,7 +311,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         const avgS = Math.round(st.totalMs / st.runs / 1000);
         const xp = st.totalXp > 0 ? `, +${st.totalXp} xp` : '';
         // The store keeps its own run counts; then the suffix adds only what the store lacks.
-        const suffix = item.runs !== undefined ? `[avg ${avgS}s${xp}]` : `[${st.successes}/${st.runs} ok (${rate}%), avg ${avgS}s${xp}]`;
+        const execution = item.runs !== undefined ? `[avg ${avgS}s${xp}]` : `[${st.successes}/${st.runs} ok (${rate}%), avg ${avgS}s${xp}]`;
+        const suffix = execution + effectsText(st.effects);
         return { ...item, description: item.description ? `${item.description} ${suffix}` : suffix };
       });
     },
@@ -299,14 +323,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const p = s?.player;
     let scriptsIndex: string | null = null;
     try {
-      let stats = new Map<string, { runs: number; successes: number; lastRunAt: number | null }>();
+      let stats = new Map<string, ReturnType<OrchestratorDb['listScriptStats']>[number]>();
       try { stats = new Map(db.listScriptStats(guildCfg.name).map(st => [st.name, st])); } catch { /* catalog without telemetry */ }
       scriptsIndex = formatScriptsCatalog(ctx.store.listScripts().map(item => {
         const st = stats.get(item.name);
         // Older data dirs have run counts only in the telemetry table.
-        return st && st.runs > 0 && item.runs === undefined
+        const withCounts = st && st.runs > 0 && item.runs === undefined
           ? { ...item, runs: st.runs, oks: st.successes, ...(st.lastRunAt !== null && item.lastRunAt === undefined ? { lastRunAt: st.lastRunAt } : {}) }
           : item;
+        return { ...withCounts, effects: st?.effects };
       }), Date.now());
     } catch {
       scriptsIndex = null;
@@ -317,7 +342,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       goal: ctx.getGoal(),
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
-      lastInstruction: includeQueue ? lastInstructionText(db.lastFinishedInstruction(guildCfg.name)) : null,
+      lastInstruction: includeQueue ? lastInstructionText((ctx.current && db.resumedFrom(ctx.current.row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),
@@ -351,6 +376,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const startState = ctx.freshState();
     const startXp = totalSkillXp(startState);
     const startItems = inventorySignature(startState);
+    let effect: string | null | undefined;
     let result: AgentJobResult = { exitCode: -1, output: 'The job failed.', timedOut: false, aborted: false, durationMs: 0 };
     try {
       const lockKey = boxLockKey(cfg.boxdSocket, guildCfg);
@@ -362,7 +388,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             const why = js.reason();
             return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
           }
+          const before = scriptName ? scriptSnapshot(ctx.freshState()) : null;
+          const quests = ctx.current?.unrecordedQuests ?? 0;
           const r = await runner.run(code, timeoutMs, js.signal, options);
+          if (scriptName) effect = scriptEffect(before, scriptSnapshot(ctx.freshState()), (ctx.current?.unrecordedQuests ?? 0) > quests);
           const why = js.reason();
           return why ? { ...r, stopReason: why } : r;
         }, js.signal);
@@ -418,7 +447,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           xpGained = startXp !== null && endXp !== null ? Math.max(0, endXp - startXp) : 0;
         }
         try {
-          db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained });
+          db.recordScriptRun(guildCfg.name, scriptName, { ok, durationMs, xpGained, ...(effect !== undefined ? { effect } : {}) });
         } catch { /* ignore telemetry errors */ }
       }
     }
@@ -683,7 +712,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const d = continuationDecision({
       wake,
       rowId: row.id,
-      rowText: row.text,
+      rowText: chainIn ? continuationText(chainIn) : row.text,
       stopReason: result.stopReason,
       status: result.finishStatus,
       summary: result.summary,
@@ -752,6 +781,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
+      // Old queued rows can contain a 600-character preview. Never guess which limits were cut.
+      const chainIn = wake === 'continue' ? parseContinuation(row.text) : null;
+      const original = chainIn ? db.getInstruction(chainIn.rootId) : null;
+      const validRoot = original && original.guild === row.guild && original.wake === 'instruction'
+        && original.userId === row.userId && original.status === 'done';
+      if (chainIn && validRoot) {
+        chainIn.request = original.text;
+        row.text = continuationText(chainIn);
+      }
       isReview = wake === 'review';
       ctx.step = null;
       if (wake === 'autopilot') {
@@ -863,11 +901,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       backstop = setTimeout(() => { log(`instruction ${row.id} passed its time limit: stopped`); abort.abort('time_cap'); }, cfg.maxInstructionMs + TIME_CAP_GRACE_MS);
 
       // A continuation may spend only what is left of the dollar limit of its request.
-      const chainIn = wake === 'continue' ? parseContinuation(row.text) : null;
       const usdCap = chainIn
         ? Math.max(0, Math.min(cfg.maxInstructionUsd, cfg.continueMaxUsd - db.requestSpend(guildCfg.name, chainIn.rootId)))
         : cfg.maxInstructionUsd;
-      const result: InstructionResult = await runInstruction(makeDeps(onProgress, models, usdCap), row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
+      const result: InstructionResult = wake === 'continue' && !validRoot
+        ? { summary: 'I cannot recover the original limits. Please send the full request again.', turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'finished', finishStatus: 'blocked', lastFrame: null }
+        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
@@ -886,16 +925,18 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
-      db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
-      const cont = queueContinuation(row, wake, result, chainIn);
+      // A crash must not leave a finished step without its promised next step.
+      const { cont, outcome, ended } = db.raw.transaction(() => {
+        db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
+        const cont = queueContinuation(row, wake, result, chainIn);
+        const outcome = result.stopReason !== 'finished' ? result.stopReason
+          : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
+          : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
+        const ended = endedOf(outcome);
+        if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, chainIn?.rootId ?? row.id, ended);
+        return { cont, outcome, ended };
+      })();
       if (ctx.stopping) return;
-
-      // A successful step can leave the player's request unfinished. Keep the same state on every surface.
-      const outcome = result.stopReason !== 'finished' ? result.stopReason
-        : result.finishStatus === 'blocked' ? 'blocked'
-        : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
-        : result.stopReason;
-      const ended = endedOf(outcome);
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
@@ -977,7 +1018,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (receiptPng) files.push(new AttachmentBuilder(asBuffer(receiptPng), { name: 'receipt.png' }));
       if (!viewEmbedded && shot) files.push(new AttachmentBuilder(asBuffer(shot), { name: 'frame.png' }));
 
-      const showKind = cfg.cards && wake === 'instruction' && ended === 'done' ? showCardKind(row.text) : null;
+      const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
       const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
       if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
@@ -1001,7 +1042,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const cleanedSummary = cleanUntrusted(result.summary);
       const newlineCount = (cleanedSummary.match(/\n/g) ?? []).length;
       // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
+      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
       const head = `**${RECEIPT_LABELS[ended]}** (${from}): ${safeRowText}`;
       const contLine = continuationNote(cont);
       const text = (fullOnCard
@@ -1016,7 +1057,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
       await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
-      await deliverDoneMessage(msg, ch, done, log);
+      const receiptId = await deliverDoneMessage(msg, ch, done, log);
+      if (receiptId && (wake === 'instruction' || validRoot)) db.linkReceipt(row.id, receiptId);
       ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
       const endGoal = ctx.goalProgress();
       if (

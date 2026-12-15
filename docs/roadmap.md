@@ -8,6 +8,8 @@ All seven milestones have implementations. This page records earlier checks. It 
 - [Run the integration tests](development.md#choose-a-check) to exercise commands, restart recovery and alerts with fake endpoints.
 - [Run the scripted session](running-the-bot.md#smoke-test-without-discord) to test jobs against a local game. A scripted model cannot show how a paid model will respond.
 
+The [guild tests](../src/bot/guild.test.ts) use invented messages and a temporary database. They cover a fishing request across a restart, a spectator question, a receipt selected by its author, a screenshot and a timer after a goal. The [executor tests](../src/bot/executor.test.ts) compare one attempt at a locked door with a request to get inside. Run these as simulations with `bun test src/bot/guild.test.ts src/bot/executor.test.ts`.
+
 ## Live evidence by milestone
 
 "Live" means the feature ran on a real host or in a real guild at least once. An earlier result does not cover later changes.

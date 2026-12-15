@@ -362,7 +362,7 @@ describe('logLine', () => {
       '✅ I finished a request for Sam (done: Got 28 logs.): chop',
     );
     expect(logLine({ kind: 'instruction_done', instruction: 'ask', outcome: 'no_tools: Ready.' })).toBe(
-      '✅ I finished a request (done: Ready.): ask',
+      '💬 I answered a request (reply: Ready.): ask',
     );
     expect(logLine({ kind: 'instruction_done', instruction: 'quest', outcome: 'turn_cap: Ran out of turns.' }, 'Sam')).toBe(
       '📝 I wrapped up a request for Sam (hit turn limit: Ran out of turns.): quest',

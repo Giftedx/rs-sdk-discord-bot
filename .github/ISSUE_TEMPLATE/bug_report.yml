@@ -31,6 +31,25 @@ body:
       description: What you expected to happen and what happened instead.
     validations:
       required: true
+  - type: textarea
+    id: conversation
+    attributes:
+      label: Player conversation and evidence
+      description: Invent a short exchange. What should change, what must never happen, and what should another player see? Leave out real messages and names.
+      placeholder: |
+        Player A asks for one try at the door. Player B asks what happened.
+        The door stays locked. No second attempt. The receipt shows one try and the result.
+  - type: dropdown
+    id: evidence
+    attributes:
+      label: Where did you reproduce it?
+      options:
+        - code inspection
+        - simulation with fake messages or model
+        - local game
+        - deployed service check
+        - live Discord or game
+        - unknown
   - type: dropdown
     id: mode
     attributes:

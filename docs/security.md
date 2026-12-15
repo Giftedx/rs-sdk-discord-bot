@@ -25,9 +25,11 @@ The bot has three kinds of process. [design.md](design.md) describes them.
 
 ## Untrusted input
 
-An offer in a quick answer stays in memory for the guild. Only the player who received it can accept it within two minutes.
+Each player’s latest offer stays in memory for the guild. A restart, a stop or a new instruction clears outstanding offers. Only the player who received it can accept it within two minutes.
 The router checks the Discord user ID, the bot message ID and the exact delivered text in recent history. It checks the referenced message for a reply and the preceding line otherwise.
-It passes only the visible action from the final “Shall I …?” sentence through the usual admission and confirmation checks. The gameplay model receives it as an untrusted Discord instruction. A qualified yes needs a full request.
+It passes only the visible action from the final “Shall I …?” sentence through the usual admission and confirmation checks. The gameplay model receives it as an untrusted Discord instruction. A qualified yes needs a full request. The answer model returns optional action text separately. The router compares it with what Discord actually delivered. A legacy plain reply may end with a single “Shall I …?” or “Want me to …?” proposal.
+
+A resume uses the Discord user ID and guild on a finished step and its original instruction. Only unfinished or blocked results from the past 24 hours qualify. The player must supply a choice for a blocked result. Admission, budget and confirmation apply to the combined text. A receipt reference selects the work. It grants no permissions. Deleting the instruction removes its result and receipt link. Earlier instructions have no inferred result. Script observations store counts and short descriptions of game changes without raw dialogue.
 
 The design treats four sources as untrusted: Discord users, game chat, the output of the box, and the files that the box writes. The bot's nickname in each guild is untrusted too: anyone with Manage Nicknames there can set it. It reaches the small model only as JSON data inside data tags: for the classifier, as the JSON string in a `<bot_name>` tag and as the `from` of the bot's own lines in `<history>`; for the answer to a question, as the `from` of the bot's own lines in `<history>`.
 
@@ -121,12 +123,13 @@ The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` o
 
 | Table and columns | Discord data | Kept for |
 |---|---|---|
-| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the AI's summary | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. |
+| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the AI's summary | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. Earlier steps and their spend stay while a continuation waits or runs. |
+| `request_results` | Bot receipt message ID, outcome and links between steps, the original instruction and a resume | Deleted with the step or its original instruction. |
 | `queue_votes`: `user_id` | The user IDs of the voters | As long as the instruction that they voted on. |
 | `events`: `text` and `data` of `instruction_done` rows | Up to 200 characters of the cleaned instruction text, with no user ID, and the outcome: the stop reason and the AI's summary, up to 300 characters, which can quote Discord messages | 14 days (`item_gain` rows are pruned after 24 hours). |
 | `guild_state.goal`, `timers.note` | Text that the AI wrote, which can quote Discord messages | Until the AI changes the goal, and until the timer fires or is removed. A fired timer's note moves into an `instructions` row (wake `timer`), which is kept as above. |
 
-The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days), `item_ledger` (90 days after the last gain of a row), `seen`, `script_stats` and `finished_quests` (no age limit). Discord data also goes to these places:
+The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days, extended for active continuations as above), `item_ledger` (90 days after the last gain of a row), `seen`, `script_stats`, `script_effects` and `finished_quests` (no age limit). Discord data also goes to these places:
 
 - The AI's notes, diary and saved scripts (files under `DATA_DIR`) are written by the AI and can quote Discord text. They have no age limit; the diary keeps its last 200 lines.
 - The journal of `rs-discord-bot.service` logs the display name of each author whose message the bot sorts (`message from <name> sorted: ...`). The settings of journald decide how long that stays.

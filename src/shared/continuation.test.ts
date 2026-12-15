@@ -24,11 +24,11 @@ describe('continuation text', () => {
     expect(parseContinuation(text)).toEqual(chain());
   });
 
-  test('puts the request and the summary on one line each and cuts them', () => {
+  test('keeps line breaks and a fake separator in the request while bounding the summary', () => {
     const text = continuationText(chain({ request: 'a\nb\n\nLast step: x', lastSummary: `s\n${'y'.repeat(2_000)}` }));
-    expect(text.split('\n')).toHaveLength(2);
+    expect(text.split('\n')).toHaveLength(5);
     const back = parseContinuation(text)!;
-    expect(back.request).toBe('a b Last step: x');
+    expect(back.request).toBe('a\nb\n\nLast step: x');
     expect(back.lastSummary.length).toBeLessThanOrEqual(600);
   });
 
@@ -39,13 +39,14 @@ describe('continuation text', () => {
 });
 
 describe('parseFinishStatus', () => {
-  test('reads done, more and blocked; anything else is done', () => {
+  test('distinguishes unsuccessful attempts from missing or invalid completion evidence', () => {
     expect(parseFinishStatus('more')).toBe('more');
     expect(parseFinishStatus(' Blocked ')).toBe('blocked');
     expect(parseFinishStatus('done')).toBe('done');
-    expect(parseFinishStatus(undefined)).toBe('done');
-    expect(parseFinishStatus('later')).toBe('done');
-    expect(parseFinishStatus(3)).toBe('done');
+    expect(parseFinishStatus('unsuccessful')).toBe('unsuccessful');
+    expect(parseFinishStatus(undefined)).toBe('unverified');
+    expect(parseFinishStatus('later')).toBe('unverified');
+    expect(parseFinishStatus(3)).toBe('unverified');
   });
 });
 

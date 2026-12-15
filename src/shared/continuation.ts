@@ -7,8 +7,8 @@
 import type { WakeKind } from './runtime';
 import { capCodePoints } from './sanitize';
 
-export const FINISH_STATUSES = ['done', 'more', 'blocked'] as const;
-/** How the AI ended an instruction: done, more work is left, or blocked until a player decides. */
+export const FINISH_STATUSES = ['done', 'more', 'blocked', 'unsuccessful', 'unverified'] as const;
+/** The outcome the agent reports for this request, separate from the queue status. */
 export type FinishStatus = (typeof FINISH_STATUSES)[number];
 
 /** The default of AI_CONTINUE_MAX_STEPS and AI_CONTINUE_MAX_USD. */
@@ -17,7 +17,6 @@ export const CONTINUE_DEFAULT_MAX_USD = 1.5;
 /** The least of the request dollar limit that must be left for a next step: less stops at its first model call. */
 export const CONTINUE_MIN_STEP_USD = 0.1;
 
-const REQUEST_MAX = 600;
 const SUMMARY_MAX = 600;
 
 export interface ContinuationChain {
@@ -27,7 +26,7 @@ export interface ContinuationChain {
   step: number;
   /** The step limit when the row was queued. */
   maxSteps: number;
-  /** The text of the player instruction, on one line. */
+  /** The original player instruction, including line breaks and final limits. */
   request: string;
   /** The finish summary of the step before, on one line. */
   lastSummary: string;
@@ -42,10 +41,10 @@ export interface ContinueLimits {
 
 const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
-/** Reads the status argument of finish. Anything that is not "more" or "blocked" is "done". */
+/** Missing or unfamiliar output cannot certify a completed request. */
 export function parseFinishStatus(raw: unknown): FinishStatus {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return s === 'more' || s === 'blocked' ? s : 'done';
+  return FINISH_STATUSES.find(status => status === s) ?? 'unverified';
 }
 
 /** The start of the text of every continuation row of one request. The space ends the id: #12 is not #1. */
@@ -53,12 +52,12 @@ export function continuationPrefix(rootId: number): string {
   return `Continue request #${rootId} `;
 }
 
-/** The text of a continuation row: a header line with the request, then the summary of the last step. */
+/** Only the summary is flattened. The last newline always separates it from the exact request. */
 export function continuationText(c: ContinuationChain): string {
-  return `${continuationPrefix(c.rootId)}(step ${c.step} of ${c.maxSteps}): ${oneLine(c.request, REQUEST_MAX)}\nLast step: ${oneLine(c.lastSummary, SUMMARY_MAX)}`;
+  return `${continuationPrefix(c.rootId)}(step ${c.step} of ${c.maxSteps}): ${c.request}\nLast step: ${oneLine(c.lastSummary, SUMMARY_MAX)}`;
 }
 
-const HEADER_RE = /^Continue request #(\d+) \(step (\d+) of (\d+)\): ([^\n]*)\nLast step: ([^\n]*)$/;
+const HEADER_RE = /^Continue request #(\d+) \(step (\d+) of (\d+)\): ([\s\S]+)\nLast step: ([^\n]*)$/;
 
 /** The chain of a continuation row, or null when the text is not one. */
 export function parseContinuation(text: string): ContinuationChain | null {
@@ -110,7 +109,7 @@ export function continuationDecision(i: ContinueInput): ContinueDecision {
   return {
     next: {
       rootId: prev.rootId, step, maxSteps: i.limits.maxSteps,
-      request: oneLine(prev.request, REQUEST_MAX), lastSummary: oneLine(i.summary, SUMMARY_MAX),
+      request: prev.request, lastSummary: oneLine(i.summary, SUMMARY_MAX),
     },
   };
 }

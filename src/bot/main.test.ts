@@ -598,11 +598,21 @@ describe('runBot lifecycle, routing, and resilience', () => {
   test('D-03 + D-07 + D-08: @everyone fast-skips, MessageDelete/BulkDelete prune history, cold-start fetch deduplicates, and attach rejection triggers shutdown', async () => {
     let fetchCalls = 0;
     const seenHistories: unknown[][] = [];
+    const directReplies: string[] = [];
     let releaseFetch!: () => void;
     const fetchGate = new Promise<void>(r => { releaseFetch = r; });
 
     const ctx = makeDeps({
+      openDb: p => {
+        const db = openDb(p);
+        const root = db.enqueueInstruction('main', 'sam', 'Find the gate');
+        db.finishInstruction(root, 'done', 'Which one?', 0);
+        db.saveRequestOutcome(root, root, 'blocked');
+        db.linkReceipt(root, 'before-restart');
+        return db;
+      },
       onGuildMsg: async (_t, _d, loadHistory) => {
+        if (_d) directReplies.push(_t);
         seenHistories.push(await loadHistory());
       },
     });
@@ -655,6 +665,12 @@ describe('runBot lifecycle, routing, and resilience', () => {
     client.emit(Events.MessageCreate, mkMsg({ id: '5', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'msg 5' }));
     await new Promise(r => setTimeout(r, 15));
     expect(seenHistories[2]!.map((l: unknown) => (l as { text: string }).text)).toEqual(['@everyone hello', 'msg 4']);
+    client.emit(Events.MessageCreate, mkMsg({
+      id: '6', author: { id: 'u1', username: 'sam', bot: false }, member: { roles: ['role-ok'] },
+      reference: { messageId: 'before-restart' }, content: 'continue with the west gate',
+    }));
+    await new Promise(r => setTimeout(r, 15));
+    expect(directReplies).toEqual(['continue with the west gate']);
 
     await handle.shutdown(0);
 
@@ -1954,6 +1970,9 @@ describe('runBot lifecycle, routing, and resilience', () => {
       { id: '4', author: 'rsbot', isBot: true, otherBot: false, member: { ok: false }, text: 'hello' },
     ]);
     expect(buf.isSeeded('c1')).toBe(true);
+    expect(buf.isBotMessage('c1', '4')).toBe(true);
+    expect(buf.isBotMessage('c1', '2')).toBe(false);
+    expect(buf.isBotMessage('c2', '4')).toBe(false);
     buf.push('c1', { id: '5', author: 'bob', isBot: false, otherBot: false, member: { ok: true }, text: 'cur' });
     buf.update('c1', '4', 'hello edited');
     expect(buf.getBefore('c1', '5', m => m.ok)).toEqual([

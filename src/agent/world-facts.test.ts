@@ -95,5 +95,7 @@ describe('lookupWorldFacts', () => {
     expect(toll).toContain('Border Guard');
     expect(toll).toContain('"Yes, ok."');
     expect(toll).toContain('free after Prince Ali Rescue');
+    expect(lookupWorldFacts('travel', 'shiny key')).toContain('needs 1 × Shiny key');
+    expect(lookupWorldFacts('travel', 'Gnome Stronghold gate')).toContain('may need reopening after dialogue');
   });
 });

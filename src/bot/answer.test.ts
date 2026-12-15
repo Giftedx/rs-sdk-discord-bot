@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOT_LIMITS, offeredAction, offerReply, questionParts, questionPrompt } from './answer';
+import { BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, questionParts, questionPrompt } from './answer';
 
 test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
   expect(offeredAction("The bank is nearby. Shall I bank 10 logs and stop?")).toBe('bank 10 logs and stop');
@@ -11,6 +11,12 @@ test('only the final plain proposal is actionable and acceptance never drops a c
   for (const yes of ['yes', 'Yep!', 'go ahead', 'yes please', 'yes dumb ass', 'yes, please do it', 'yeah go for it']) expect(offerReply(yes)).toBe('accept');
   for (const other of ['yes?', 'yes but walk only', 'yes stop', 'sure if you bank first']) expect(offerReply(other)).toBe('clarify');
   expect(offerReply('no')).toBeNull();
+  expect(offeredAction('Want me to walk to (3200, 3120)?')).toBe('walk to (3200, 3120)');
+  for (const action of ['fish or cook', 'fish if safe', 'run **now**', 'click <@123>', 'fish?']) {
+    expect(parseQuickAnswer(JSON.stringify({ answer: 'Ready.', action }))).toEqual({ text: 'Ready.', action: null });
+  }
+  expect(parseQuickAnswer('{"answer":"Shall I fish?","action":null}').action).toBeNull();
+  expect(parseQuickAnswer('{"action":"drop the logs"}').action).toBeNull();
 });
 
 describe('questionPrompt', () => {

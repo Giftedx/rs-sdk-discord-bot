@@ -106,6 +106,8 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
     if (lines.length > maxRetained) lines.splice(0, lines.length - maxRetained);
   };
   return {
+    isBotMessage: (channelId: string, id: string) =>
+      channels.get(channelId)?.lines.some(m => m.id === id && m.isBot) ?? false,
     isSeeded: (channelId: string) => channels.get(channelId)?.seeded === true,
     push(channelId: string, msg: BufferedChannelMessage<TMember>): void {
       const entry = ensure(channelId);
@@ -664,7 +666,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const botRoleId = message.guild?.members.me?.roles.botRole?.id ?? null;
       const mentioned = mentionsBot(message.mentions.users.keys(), message.mentions.roles.keys(), botId, botRoleId);
       const repliedId = message.mentions.repliedUser?.id ?? null;
-      const direct = mentioned || repliedId === botId;
+      const target = message.reference?.messageId;
+      const direct = mentioned || repliedId === botId || (!!target && (historyBuffer.isBotMessage(message.channelId, target) || db.isReceipt(g.name, target)));
       if (!readAll && !direct) return;
 
       if (message.content === '' && message.attachments.size === 0) {

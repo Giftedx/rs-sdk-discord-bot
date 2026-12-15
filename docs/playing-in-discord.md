@@ -16,7 +16,9 @@ You can ask a question first. If the bot answers “Shall I try the nearby door?
 Only the player who asked can accept the latest offer, once. If the conversation moves on, say the full request with any limits you want.
 
 **Continuing** means the next step is queued behind other requests. **Unfinished** means the bot stopped with work left. Check the reason before asking it to continue.
-If the bot says **Needs your input**, reply with the missing detail.
+Reply to your own **Unfinished** result with `continue` within 24 hours to start a new request with the original limits. If the bot says **Needs your input**, reply with the missing detail, such as `continue with the west gate`. When several requests could match, use Discord’s Reply or write the full instruction. A shared goal has its own progress in `/goal`.
+
+**Reply** gives an answer. **Done** means the bot reports that it met your request. **Unsuccessful** means it tried and fell short. **Unverified** means it lacks evidence. If you asked for one try, a locked door can end the request. If you asked to get inside, the bot still needs to show that it got through.
 
 ## Commands and access
 
