@@ -113,6 +113,21 @@ describe('card data from the state', () => {
     expect(() => validateCardData('skills', sk)).not.toThrow();
   });
 
+  test('inventory uses current HP and Magic and only the equipped right hand from the same snapshot', () => {
+    const data = inventoryData(state({
+      player: { combatLevel: 21, hp: 14, maxHp: 12 },
+      skills: [{ name: 'Magic', level: 24, baseLevel: 25 }],
+      equipment: [{ slot: 5, id: 123, name: 'Shield', count: 1 }, { slot: 3, id: 1381, name: 'Staff of air', count: 1 }],
+    }));
+    expect(validateCardData('inventory', { ...data, supplies: { healing: 999 } })).toEqual({
+      items: data.items, health: { hp: 14, maxHp: 12 }, magic: 24, rightHandId: 1381,
+    });
+    expect(validateCardData('inventory', { items: [] })).toEqual({ items: [] });
+    for (const invalid of [{ magic: -1 }, { rightHandId: 1.5 }, { health: { hp: 10, maxHp: 0 } }]) {
+      expect(() => validateCardData('inventory', { items: [], ...invalid })).toThrow(CardDataError);
+    }
+  });
+
   test('skill progress follows base XP through boosts, drains, missing data and level 99', () => {
     const payload = skillsData(state({ skills: [
       { name: 'Fishing', level: 4, baseLevel: 1, experience: 79 },

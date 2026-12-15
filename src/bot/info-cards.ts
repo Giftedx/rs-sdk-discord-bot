@@ -105,7 +105,15 @@ export function inventoryData(s: InfoState): InventoryCard {
     seen.add(it.slot);
     items.push({ slot: it.slot, ...item(it) });
   }
-  return { items };
+  const bag: InventoryCard = { items };
+  const { hp, maxHp } = s.player ?? {};
+  if (hp !== undefined && maxHp !== undefined && Number.isInteger(hp) && Number.isInteger(maxHp) &&
+      hp >= 0 && hp <= 255 && maxHp > 0 && maxHp <= 255) bag.health = { hp, maxHp };
+  const magic = s.skills.find(k => k.name.toLowerCase() === 'magic')?.level;
+  if (magic !== undefined && Number.isInteger(magic) && magic >= 0 && magic <= 126) bag.magic = magic;
+  const held = validId(s.equipment.find(it => WEAR_POS[it.slot] === 'weapon')?.id);
+  if (held !== undefined) bag.rightHandId = held;
+  return bag;
 }
 
 export function skillsData(s: InfoState): SkillsCard {

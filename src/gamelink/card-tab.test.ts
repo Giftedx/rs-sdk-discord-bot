@@ -6,6 +6,7 @@ import { renderOutfit } from '../cards/outfit';
 import { isCardGif } from '../cards/schema';
 import { SAMPLE_CARDS } from '../cards/samples';
 import { cardUnlocks } from '../cards/skill-unlocks';
+import { inventorySupplies } from '../cards/inventory-supplies';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
@@ -84,6 +85,33 @@ describe('card tab', () => {
       }));
       expect(seen.filter(p => p.startsWith('/sprite/item/')).sort()).toEqual([...want].map(id => `/sprite/item/${id}.png`).sort());
     }
+  }, T);
+
+  browserTest('a full inventory keeps all food, spell icons and requirements inside the card', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/obj.pack', import.meta.url))) return;
+    const ids = [1891, 373, 554, 555, 556, 557, 563];
+    const items = Array.from({ length: 28 }, (_, slot) => ({
+      slot, id: ids[slot] ?? 600 + slot, name: 'Item ' + slot, count: slot >= 2 && slot <= 6 ? 2_147_483_647 : 1,
+    }));
+    const data = { items, magic: 61, health: { hp: 60, maxHp: 99 }, rightHandId: 3054 };
+    const png = await tab!.draw('inventory', data);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const layout = await page.evaluate(async payload => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('inventory', payload, {});
+      const icons = document.querySelectorAll('.teleports img').length;
+      const clipped = Array.from(document.querySelectorAll('.teleports .more,.supply-title,.r .nm')).some(e => e.scrollWidth > e.clientWidth);
+      const body = document.body.textContent;
+      w.clearCard();
+      return { height, icons, clipped, body };
+    }, { ...data, supplies: inventorySupplies(data) });
+    expect(layout.height).toBeLessThanOrEqual(CARD_SIZES.inventory.height);
+    expect(pngSize(png).height).toBe(layout.height * CARD_DEVICE_SCALE);
+    expect(layout.icons).toBe(7);
+    expect(layout.clipped).toBe(false);
+    expect(layout.body).toContain('4 bites');
+    expect(layout.body).toContain('26 HP');
+    expect(layout.body).toContain('39 HP missing');
   }, T);
 
   browserTest('receipts match the current chathead and keep long replies full width', async () => {

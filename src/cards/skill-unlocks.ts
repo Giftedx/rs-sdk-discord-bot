@@ -1,16 +1,11 @@
 // The level-up script chooses the item pair and message. Read only literal
 // cases enabled by the server's enum. Never execute script text or use an
 // incoming skill name as a file path.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readContent as read, objectIds } from './game-content';
 import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 
-const content = join(import.meta.dir, '../../vendor/rs-sdk/server/content');
 const levelup = 'scripts/levelup/';
-function read(path: string): string {
-  try { return readFileSync(join(content, path), 'utf8'); } catch { return ''; }
-}
 
 function spellCells() {
   const cells: Record<string, { sheet: string; index: number; size: number; cols: number }> = {};
@@ -48,8 +43,7 @@ function entries(skill: string): Unlock[] {
 
 function loadCatalog() {
   const result = new Map<string, Unlock[]>();
-  const items = new Map<string, number>();
-  for (const [, id, name] of read('pack/obj.pack').matchAll(/^(\d+)=(\w+)$/gm)) items.set(name, Number(id));
+  const items = objectIds();
   for (const section of read(levelup + 'configs/levelup_unlocks.enum').split(/^\[/m)) {
     const key = section.match(/^levelup_unlocks_([a-z]+)\]/)?.[1];
     if (!key) continue;
