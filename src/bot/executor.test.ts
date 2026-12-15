@@ -216,15 +216,16 @@ describe('createGuildExecutor', () => {
     }
   });
 
-  test('trigger wakes use humanized Auto-check label and bank-aware receipts include gainedItems', async () => {
+  test('trigger wakes use humanized Auto-check label and report observed bank deposits separately', async () => {
     const stateStart = {
       tick: 10, inGame: true,
       player: { name: 'hero', worldX: 3208, worldZ: 3220, level: 2, combatLevel: 3, hp: 10, maxHp: 10, runEnergy: 100, weight: 0, isDead: false, inCombat: false },
       skills: [{ name: 'Woodcutting', level: 1, baseLevel: 1, experience: 0 }],
       inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
+      bank: { isOpen: true, items: [] },
       equipment: [],
     } as unknown as BotWorldState;
-    const stateEnd = { ...stateStart, tick: 20 };
+    const stateEnd = { ...stateStart, tick: 20, bank: { isOpen: true, noteMode: false, items: [{ slot: 0, id: 1521, name: 'Oak logs', count: 12 }] } };
 
     let step = 0;
     const { ctx, db, channelMessages } = makeContext(async () => {
@@ -251,7 +252,7 @@ describe('createGuildExecutor', () => {
       expect(channelMessages.some(m => m.startsWith('**Working on** (Auto-check):'))).toBe(true);
       expect(channelMessages.some(m => m.startsWith('**Reply** (Auto-check):'))).toBe(true);
       expect(ctx.lastReceipt?.by).toBe('Auto-check');
-      expect(ctx.lastReceipt?.inventory).toEqual([{ name: 'Oak logs', before: 0, after: 12 }]);
+      expect(ctx.lastReceipt?.inventory).toEqual([{ name: 'Bank · Oak logs', before: 0, after: 12 }]);
     } finally {
       await executor.stopRunning();
     }
@@ -793,6 +794,44 @@ describe('autopilot runs', () => {
     }
   });
 
+  test('unrelated logs, XP and shrinking stocks cannot keep a shark autopilot running', async () => {
+    const t = autopilotContext(async () => {
+      skills[0]!.experience += 20;
+      t.state.inventory.push({ name: 'Logs', count: 1 });
+      if (t.spec()?.autopilot?.runs) t.state.inventory[0]!.count--;
+      return okJob;
+    });
+    const skills = [{ name: 'Fishing', baseLevel: 10, experience: 1200 }];
+    Object.assign(t.state, { skills });
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const first = await runOneAutopilot(t, executor);
+      expect(t.db.getInstruction(first)?.summary).toContain('made no progress');
+      expect(t.spec()?.autopilot?.failures).toBe(1);
+      expect(t.db.listScriptStats(t.ctx.guildCfg.name)[0]?.successes).toBe(0);
+      await runOneAutopilot(t, executor);
+      expect(t.spec()?.autopilot).toBeNull();
+      expect(t.db.raw.query("SELECT id FROM instructions WHERE wake = 'trigger'").all()).toHaveLength(1);
+    } finally { await executor.stopRunning(); t.db.close(); }
+  });
+
+  test('only XP in the target skill advances a level goal between levels', async () => {
+    const skills = ['Fishing', 'Cooking'].map(name => ({ name, baseLevel: 10, experience: 1200 }));
+    const t = autopilotContext(async () => {
+      skills[t.spec()?.autopilot?.runs ? 0 : 1]!.experience += 5;
+      return okJob;
+    });
+    Object.assign(t.state, { skills });
+    Object.assign(t.spec()!, { metric: 'skill_level', key: 'Fishing' });
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      await runOneAutopilot(t, executor);
+      expect(t.spec()?.autopilot?.failures).toBe(1);
+      await runOneAutopilot(t, executor);
+      expect(t.spec()?.autopilot).toMatchObject({ runs: 2, failures: 0 });
+    } finally { await executor.stopRunning(); t.db.close(); }
+  });
+
   test('a user stop during a run ends the autopilot and does not count as a failure', async () => {
     const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'stopped', timedOut: false, aborted: true, durationMs: 5 }), { once: true });
@@ -896,6 +935,7 @@ describe('continue mode', () => {
     for (const [request, status, label] of [
       ['Try the west door once, then stop', 'done', 'Done'],
       ['Find a way inside', 'unsuccessful', 'Unsuccessful'],
+      ['Find a way inside', 'done', 'Unsuccessful'],
       ['Find a way inside', 'unknown', 'Unverified'],
     ] as const) {
       let attempts = 0;
@@ -918,8 +958,95 @@ describe('continue mode', () => {
         expect(events[0]).toStartWith(label === 'Done' ? 'finished:' : label.toLowerCase() + ':');
         expect(db.requestOutcome(id)).toBe(label.toLowerCase());
         expect(attempts).toBe(1);
-        expect(lastInstructionText(db.lastFinishedInstruction(ctx.guildCfg.name))).toContain(label.toLowerCase() + ': Tried the door once.');
+        const reason = status === 'done' && label === 'Unsuccessful' ? 'The last attempt reported blocked access.' : 'Tried the door once.';
+        expect(lastInstructionText(db.lastFinishedInstruction(ctx.guildCfg.name))).toContain(label.toLowerCase() + ': ' + reason);
         expect(rowCount(db)).toBe(1);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('a printed success cannot prove entry, a skill target or a bank deposit', async () => {
+    for (const [request, level, expected] of [
+      ['Get inside', 39, 'unverified'],
+      ['Repair the bridge', 39, 'unverified'],
+      ['Complete Witch’s House', 39, 'unverified'],
+      ['Get 40 Fishing and bank everything', 39, 'unverified'],
+      ['Get 40 Fishing', 39, 'unsuccessful'],
+      ['Train Fishing to level 40', 40, 'done'],
+      ['Bank 20 oak logs', 40, 'unverified'],
+    ] as const) {
+      const { ctx, db, channelMessages } = stepContext(async () => finishReply({ summary: 'Done.', status: 'done' }));
+      let ran = false;
+      ctx.runner.run = async () => {
+        ran = true;
+        return { exitCode: 0, output: 'Success.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      ctx.freshState = () => ({
+        tick: ran ? 20 : 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+        skills: [{ name: 'Fishing', baseLevel: ran ? level : 38, experience: ran ? 40000 : 32000 }],
+        inventory: [], equipment: [],
+      } as unknown as BotWorldState);
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(db.requestOutcome(id)).toBe(expected);
+        expect(ctx.lastReceipt?.ended ?? 'done').toBe(expected);
+        if (expected !== 'done') expect(channelMessages.at(-1)).not.toContain('Done.');
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('a log collected then burned is not a net gain or a deposit', async () => {
+    const { ctx, db } = stepContext(async () => {
+      ctx.current!.gainedItems = { Logs: 1 };
+      return finishReply({ summary: 'Burned a log.', status: 'done' });
+    });
+    ctx.freshState = () => ({
+      tick: 20, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Firemaking', baseLevel: 1, experience: 0 }], inventory: [], equipment: [],
+    } as unknown as BotWorldState);
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Chop and burn one log');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(ctx.lastReceipt).not.toBeNull();
+      expect(ctx.lastReceipt?.inventory ?? []).toEqual([]);
+    } finally { await executor.stopRunning(); db.close(); }
+  });
+
+  test('only an observed deposit, a purchase within its cap or actual quest credit verifies the target', async () => {
+    for (const [request, deposited, price, expected] of [
+      ['Bank 20 oak logs', 19, 0, 'unsuccessful'],
+      ['Bank 20 oak logs', 20, 0, 'done'],
+      ['Buy a tinderbox for up to 5 coins', 0, 6, 'unsuccessful'],
+      ['Buy a tinderbox for up to 5 coins', 0, 5, 'done'],
+      ['Complete 2 quests', 20, 0, 'unverified'],
+      ['Collect 30 sharks', 20, 0, 'unverified'],
+      ['Repair the bridge', 0, 0, 'unverified'],
+    ] as const) {
+      let ran = false;
+      const { ctx, db } = stepContext(async () => finishReply({ summary: 'Finished.', status: 'done' }));
+      ctx.runner.run = async () => {
+        ran = true;
+        return { exitCode: 0, output: 'Success.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      ctx.freshState = () => ({
+        tick: ran ? 20 : 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+        skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }],
+        inventory: [{ id: 995, name: 'Coins', count: ran ? 100 - price : 100 },
+          ...(ran && price ? [{ id: 590, name: 'Tinderbox', count: 1 }] : [])],
+        bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: 50 + (ran ? deposited : 0) }] },
+        equipment: [],
+      } as unknown as BotWorldState);
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect([request, db.requestOutcome(id)]).toEqual([request, expected]);
       } finally { await executor.stopRunning(); db.close(); }
     }
   });
@@ -933,6 +1060,7 @@ describe('continue mode', () => {
     const prompts: string[] = [];
     const { ctx, db, channelMessages } = stepContext(async params => {
       prompts.push(firstText(params));
+      db.addEvent(ctx.guildCfg.name, 'quest', 'Quest complete!', { instructionId: ctx.current!.row.id });
       return finishReply(replies.shift()!);
     });
     const outcomes: string[] = [];

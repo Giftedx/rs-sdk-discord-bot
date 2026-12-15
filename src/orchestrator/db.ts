@@ -658,6 +658,16 @@ export function openDb(path: string, now: () => number = Date.now) {
           WHERE guild = ? AND wake = 'continue' AND substr(text, 1, ?) = ?)
       `).get(rootId, guild, guild, prefix.length, prefix) as { s: number }).s;
     },
+    /** Count server alerts from this request only. Another player can act between steps. */
+    requestQuests(guild: string, root: number, current: number): number {
+      return (db.query(`
+        SELECT COUNT(*) AS n FROM events
+        WHERE guild = ? AND type = 'quest' AND json_valid(data)
+          AND json_extract(data, '$.instructionId') IN (
+            SELECT ? UNION ALL SELECT instruction_id FROM request_results WHERE root_id = ?
+          )
+      `).get(guild, current, root) as { n: number }).n;
+    },
     /** The count of events of one type and guild at or after `since`. For the quests goal metric. */
     countEventsSince(guild: string, type: DbEventType, since: number): number {
       return (db.query('SELECT COUNT(*) AS n FROM events WHERE guild = ? AND type = ? AND time >= ?').get(guild, type, since) as { n: number }).n;

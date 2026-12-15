@@ -88,11 +88,13 @@ describe('receiptChanges', () => {
     const eqAfter = { ...state, inventory: { Logs: 2, 'Bronze axe': 1 }, equipment: {} };
     expect(receiptChanges(eqBefore, eqAfter).inventory).toEqual([]);
 
-    // Banked items gained during a script (via item_gain events) still appear as net positive gains.
-    const bankedBefore = { ...state, inventory: { 'Bronze axe': 1 } };
-    const bankedAfter = { ...state, inventory: { 'Bronze axe': 1, Logs: 4 } };
-    expect(receiptChanges(bankedBefore, bankedAfter, { Logs: 24, Coins: 0 }).inventory).toEqual([
-      { name: 'Logs', before: 0, after: 28 },
+    // Count deposits and withdrawals separately from the four logs still held.
+    expect(receiptChanges(eqBefore, { ...eqBefore, inventory: { Logs: 6 } }, {
+      first: new Map([['Logs', 3], ['Coins', 7]]), last: new Map([['Logs', 27]]),
+    }).inventory).toEqual([
+      { name: 'Bank · Logs', before: 3, after: 27 },
+      { name: 'Bank · Coins', before: 7, after: 0 },
+      { name: 'Logs', before: 2, after: 6 },
     ]);
   });
 

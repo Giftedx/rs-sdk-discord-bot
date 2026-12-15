@@ -13,7 +13,7 @@ import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from 
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
 import { requestedWalk, requiresWalkMode, walkRoute } from './walk';
-import { parseContinuation } from '../shared/continuation';
+import { parseContinuation, singleAttempt } from '../shared/continuation';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
@@ -103,6 +103,8 @@ export async function runInstruction(
   // A finish in the same response as a tool call cannot have seen that call's result.
   let observedAt = 0;
   let lastActionAt = 0;
+  let entryDenied = false;
+  let changedBy: string | undefined;
   let acted = false;
   let repeatedFailure = false;
   let lastFailureHash: string | null = null;
@@ -240,6 +242,7 @@ export async function runInstruction(
       let jobFailureDetail: string | null = null;
       const action = use.name === 'run_code' || use.name === 'run_script';
       if (action) {
+        entryDenied = false;
         lastActionAt = turns;
         observedAt = 0;
         acted = false;
@@ -258,7 +261,7 @@ export async function runInstruction(
           const walk = await walkRoute(deps, route, signal, leftMs, maxS)
             .catch(() => ({ ok: false, summary: 'I could not verify the walk after a game error.' }));
           if (signal.aborted) return stopped();
-          return walk.ok ? done(walk.summary, 'finished', 'done') : done(walk.summary, 'error');
+          return walk.ok ? { ...done(walk.summary, 'finished', 'done'), verifiedWalk: true } : done(walk.summary, 'error');
         }
         const out = await executeToolCall(use.name, input, {
           deps, signal, maxS, usd, leftMs, escalated,
@@ -268,6 +271,8 @@ export async function runInstruction(
         content = out.content;
         isError = out.isError;
         jobFailureDetail = out.jobFailureDetail;
+        if (out.entryDenied) entryDenied = true;
+        if (out.evidence === 'change') changedBy = use.name;
         if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
         if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) observedAt = turns;
         if (out.finished !== null) {
@@ -279,6 +284,11 @@ export async function runInstruction(
           if (playerRequest && (unsupported || noStep)) {
             finishStatus = 'unverified';
             finished = 'I could not verify the result against a tool response.';
+          } else if (playerRequest && finishStatus === 'done' && entryDenied &&
+            /\b(?:enter|inside|get in|way in|open|unlock|through)\b/i.test(request) &&
+            !singleAttempt(request)) {
+            finishStatus = 'unsuccessful';
+            finished = 'The last attempt reported blocked access. I could not confirm success.';
           }
         }
       } catch (err) {
@@ -348,7 +358,9 @@ export async function runInstruction(
       if (repeatedFailure && finishStatus !== 'done' && finishStatus !== 'more') {
         finished = 'That approach failed twice. I stopped to avoid another repeat. ' + finished;
       }
-      return done(finished, 'finished', finishStatus);
+      const result = done(finished, 'finished', finishStatus);
+      if (changedBy && finishStatus === 'done') result.changedBy = changedBy;
+      return result;
     }
     if (signal.aborted) return stopped();
   }

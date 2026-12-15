@@ -7,6 +7,7 @@ import { goalSummary } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
+import { bankCountMap, observeBank } from './receipt';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
 // A snapshot row is written when the compact state differs from the last row, at most one per
@@ -54,14 +55,6 @@ function buildActivityKey(s: BotWorldState): string {
   ].join('|');
 }
 
-function bankCountMap(items: readonly { name: string; count: number }[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const it of items) {
-    if (it.count > 0 && it.name) m.set(it.name, (m.get(it.name) ?? 0) + it.count);
-  }
-  return m;
-}
-
 export function createGuildPoller(ctx: GuildContext) {
   const { cfg, guildCfg, db, wakes, budget, runner, link, log } = ctx;
   const guildName = guildCfg.name;
@@ -89,6 +82,7 @@ export function createGuildPoller(ctx: GuildContext) {
    * closes so reopening unchanged refreshes seen.time.
    */
   function rememberSeen(s: InfoState): void {
+    observeBank(ctx.current?.bank, s);
     const parts: [SeenKey, unknown][] = [
       ['bank', bankSeen(s)],
       ['ge', geSeen(s)],

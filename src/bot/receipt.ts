@@ -209,11 +209,32 @@ export function buildReceipt(v: {
   };
 }
 
-/** The skills and items that changed between the start and the end of an instruction. */
+export function bankCountMap(items: readonly { name: string; count: number }[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const it of items) {
+    if (it.count > 0 && it.name) m.set(it.name, (m.get(it.name) ?? 0) + it.count);
+  }
+  return m;
+}
+
+/** Only compare open bank observations from this wake. The saved bank can predate the request. */
+export interface BankObservations {
+  first?: Map<string, number>;
+  last?: Map<string, number>;
+}
+
+export function observeBank(bank: BankObservations | undefined, state: InfoState | null): void {
+  if (!bank || !state?.bank?.isOpen) return;
+  const counts = bankCountMap(state.bank.items);
+  bank.first ??= counts;
+  bank.last = counts;
+}
+
+/** Held items and bank stock have separate deltas. A consumed gain is neither. */
 export function receiptChanges(
   before: EventState | null,
   after: EventState | null,
-  bankedItems?: Record<string, number>,
+  bank?: BankObservations,
 ): { skills: ReceiptSkill[]; inventory: ReceiptItem[] } {
   if (!before || !after) return { skills: [], inventory: [] };
   const skills: ReceiptSkill[] = [];
@@ -224,14 +245,18 @@ export function receiptChanges(
   const eq = before.equipment !== undefined && after.equipment !== undefined;
   const beforeHeld = held(before, eq);
   const afterHeld = held(after, eq);
-  const banked = bankedItems ?? {};
   const inventory: ReceiptItem[] = [];
-  for (const name of new Set([...Object.keys(beforeHeld), ...Object.keys(afterHeld), ...Object.keys(banked)])) {
+  for (const name of new Set([...Object.keys(beforeHeld), ...Object.keys(afterHeld)])) {
     const b = beforeHeld[name] ?? 0;
-    const rawExtra = banked[name];
-    const extra = typeof rawExtra === 'number' && Number.isFinite(rawExtra) && rawExtra > 0 ? Math.round(rawExtra) : 0;
-    const a = (afterHeld[name] ?? 0) + extra;
+    const a = afterHeld[name] ?? 0;
     if (a !== b) inventory.push({ name, before: b, after: a });
+  }
+  if (bank?.first && bank.last) {
+    for (const name of new Set([...bank.first.keys(), ...bank.last.keys()])) {
+      const b = bank.first.get(name) ?? 0;
+      const a = bank.last.get(name) ?? 0;
+      if (a !== b) inventory.push({ name: 'Bank · ' + name, before: b, after: a });
+    }
   }
   return {
     skills: skills.sort((x, y) => y.xp - x.xp).slice(0, RECEIPT_ROWS),
@@ -264,7 +289,7 @@ export function createItemIdBook(max = 2_000) {
 
 const withId = <T extends { name: string }>(list: T[], idOf?: (name: string) => number | undefined): (T & { id?: number })[] =>
   list.map(it => {
-    const id = idOf?.(it.name);
+    const id = idOf?.(it.name.replace(/^Bank · /, ''));
     return id === undefined ? it : { ...it, id };
   });
 

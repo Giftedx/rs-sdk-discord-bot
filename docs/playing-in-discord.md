@@ -41,6 +41,13 @@ Only the player who asked can accept the latest offer, once. To specify a limit,
 | **Unverified** | The bot lacks evidence. Check the account before you risk a repeat action. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
+For a result the bot can check, give one clear target. Examples include `Get 40 Fishing` and `Bank 20 oak logs`.
+The bot needs two open bank readings during the step to check a deposit.
+If it cannot verify a request, it can show the agent's report under **Unverified**. Check the account before you repeat the action.
+
+The receipt shows changes to items you carry or wear. **Bank ·** marks a separate change in bank stock.
+If you collect a log and burn it in the same step, the receipt shows no extra log.
+
 For **Unfinished** and **Needs your input**, use **Reply** on your own result within 24 hours. A resume starts a new request with your original limits. The usual queue and confirmation rules apply. If the result has expired, send the full instruction again.
 
 ## Commands and access
@@ -62,6 +69,8 @@ An operator can manage work without that role.
 
 **Autopilot** repeats a saved script without a model call. If another request runs between repeats, `/stop` can leave autopilot active.
 Use `/goal clear:true` to end it.
+Autopilot stops after two failed runs in a row. A run without verified progress toward its target counts as a failure.
+For a level goal, XP in that skill counts even before the next level.
 
 While paused, the bot accepts requests but starts no new work.
 **Pause** also ends autopilot and cancels queued continuations.

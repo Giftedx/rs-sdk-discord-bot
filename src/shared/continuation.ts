@@ -11,6 +11,12 @@ export const FINISH_STATUSES = ['done', 'more', 'blocked', 'unsuccessful', 'unve
 /** The outcome the agent reports for this request, separate from the queue status. */
 export type FinishStatus = (typeof FINISH_STATUSES)[number];
 
+/** A request for one attempt ends even if the attempted action did not succeed. */
+export function singleAttempt(request: string): boolean {
+  const text = request.trim().replace(/[.!?]+$/, '').replace(/,? (?:then|and) stop$/i, '');
+  return /^(?:please )?(?:try|attempt) [^.!?]+ once$/i.test(text) && !/\b(?:and|then|until)\b/i.test(text);
+}
+
 /** The default of AI_CONTINUE_MAX_STEPS and AI_CONTINUE_MAX_USD. */
 export const CONTINUE_DEFAULT_MAX_STEPS = 6;
 export const CONTINUE_DEFAULT_MAX_USD = 1.5;

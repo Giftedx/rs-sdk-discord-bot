@@ -289,6 +289,19 @@ describe('optional tools and wake kinds', () => {
     }
   });
 
+  test('a later state read and a success claim cannot erase a denied entry', async () => {
+    for (const request of ['Find a way inside', 'Open the gate', 'Try the gate once and stop']) {
+      const { d } = deps([
+        reply([{ type: 'tool_use', id: 'a', name: 'run_code', input: { code: 'await tryGate()' } }]),
+        reply([{ type: 'tool_use', id: 'b', name: 'game_state', input: {} }]),
+        reply([{ type: 'tool_use', id: 'c', name: 'finish', input: { status: 'done', summary: 'Done.' } }]),
+      ], { runJob: async () => ({ exitCode: 0, output: 'The gate is locked.', timedOut: false, aborted: false, durationMs: 1 }) });
+      const r = await runInstruction(d, request, 'sam', new AbortController().signal);
+      expect(r.finishStatus).toBe(request.startsWith('Try') ? 'done' : 'unsuccessful');
+      if (!request.startsWith('Try')) expect(r.summary).not.toBe('Done.');
+    }
+  });
+
   test('finish carries its status: explicit outcomes only', async () => {
     const run = async (input: Record<string, unknown>) => {
       const { d } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input }])]);

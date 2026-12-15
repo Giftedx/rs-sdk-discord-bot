@@ -298,6 +298,45 @@ async function waitFor(cond: () => boolean, what: string, ms = 2_000): Promise<v
 }
 
 describe('player conversations across restarts', () => {
+  for (const request of ['Bank 20 oak logs', 'Complete 1 quest', 'Complete 2 quests']) {
+    test('the poller credits only bank changes and quest alerts seen during ' + request, async () => {
+      let turns = 0;
+      const fx = makeFixture({
+        stateSnapshot: { state: SAMPLE_STATE, at: Date.now() },
+        betaCreate: async () => {
+          if (++turns === 1) {
+            for (const count of [10, 30]) {
+              fx.setState({ at: Date.now(), state: {
+                ...SAMPLE_STATE, tick: 100 + count,
+                bank: { isOpen: true, items: [{ slot: 0, id: 1521, name: 'Oak logs', count }] },
+                gameMessages: [{ tick: 110, type: 0, text: 'Congratulations! Quest complete!' }],
+              } });
+              guild.tick();
+            }
+            fx.setState({ at: Date.now(), state: { ...SAMPLE_STATE, tick: 140 } });
+            guild.tick();
+          }
+          return {
+            content: [{ type: 'tool_use', id: 't' + turns, name: turns === 1 ? 'game_state' : 'finish',
+              input: turns === 1 ? {} : { status: 'done', summary: 'Done.' } }],
+            usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5',
+          };
+        },
+      });
+      const g = fx.gCfg.name;
+      fx.db.addEvent(g, 'quest', 'Quest complete!', { instructionId: 500 });
+      const id = fx.db.enqueueInstruction(g, 'sam', request);
+      const guild = await startGuild(fx.sh, fx.gCfg);
+      try {
+        await guild.attach(fx.discord, () => {});
+        guild.tick();
+        await waitFor(() => fx.db.requestOutcome(id) !== null, 'verified outcome');
+        expect(fx.db.requestQuests(g, id, id)).toBe(1);
+        expect(fx.db.requestOutcome(id)).toBe(request === 'Complete 2 quests' ? 'unverified' : 'done');
+      } finally { await guild.stop(); fx.db.close(); }
+    });
+  }
+
   test('continue selects a receipt after restart, never a namesake or the most recent unrelated instruction', async () => {
     const dbPath = join(makeTmp(), 'follow.sqlite');
     const a = makeFixture({ dbPath });

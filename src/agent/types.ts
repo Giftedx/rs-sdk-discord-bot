@@ -122,5 +122,9 @@ export interface InstructionResult {
   stopReason: 'finished' | 'no_tools' | 'turn_cap' | 'spend_cap' | 'time_cap' | 'month_cap' | 'aborted' | 'refusal' | 'error';
   /** The status that finish gave (stopReason 'finished' only). */
   finishStatus?: FinishStatus;
+  /** The dedicated walk tool checked each requested tile against the live position. */
+  verifiedWalk?: boolean;
+  /** A successful change to a goal, script or timer observed before finish. */
+  changedBy?: string;
   lastFrame: Uint8Array | null;
 }

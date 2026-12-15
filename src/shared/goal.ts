@@ -56,6 +56,8 @@ export interface GoalCounters {
 export interface GoalProgress {
   /** The value to show: the level, the XP or the count. */
   current: number;
+  /** XP in the target skill when a level goal has an XP reading. */
+  skillXp?: number;
   target: number;
   /** 0..100, whole number. */
   pct: number;
@@ -191,7 +193,7 @@ const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 const countOf = (items: readonly { name: string; count: number }[], key: string): number =>
   items.reduce((n, it) => (sameName(it.name, key) && Number.isFinite(it.count) && it.count > 0 ? n + it.count : n), 0);
 
-interface Measure { shown: number; value: number; targetValue: number }
+interface Measure { shown: number; value: number; targetValue: number; skillXp?: number }
 
 /** The value to show, the value to rate, and the target in the same unit. Null when the state cannot tell. */
 function measure(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null, counters?: GoalCounters): Measure | null {
@@ -208,7 +210,7 @@ function measure(goal: GoalSpec, state: GoalState | null, bank: GoalBank | null,
     const xp = typeof k.experience === 'number' && Number.isFinite(k.experience) ? k.experience : null;
     if (goal.metric === 'skill_xp') return xp === null ? null : { shown: xp, value: xp, targetValue: goal.target };
     if (xp === null) return { shown: k.baseLevel, value: k.baseLevel, targetValue: goal.target };
-    return { shown: k.baseLevel, value: xp, targetValue: xpForLevel(goal.target) };
+    return { shown: k.baseLevel, value: xp, targetValue: xpForLevel(goal.target), skillXp: xp };
   }
   // An open bank in the state is newer than the last seen bank.
   const bankItems = state.bank?.isOpen ? state.bank.items : bank?.items ?? [];
@@ -233,6 +235,7 @@ export function goalProgress(
   const met = m.shown >= goal.target;
   const pct = met ? 100 : Math.max(0, Math.min(99, Math.floor((m.value / Math.max(1, m.targetValue)) * 100)));
   const out: GoalProgress = { current: m.shown, target: goal.target, pct, met };
+  if (m.skillXp !== undefined) out.skillXp = m.skillXp;
   const span = now - goal.startedAt;
   if (!met && goal.baseline !== null && span > 0 && m.value > goal.baseline) {
     const rate = (m.value - goal.baseline) / span;

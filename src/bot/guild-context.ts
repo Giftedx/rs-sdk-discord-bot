@@ -24,7 +24,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import type { IdleLogout } from './idle-logout';
 import type { InfoKind, InfoState } from './info-cards';
-import type { CardRequest, createItemIdBook, Receipt } from './receipt';
+import type { BankObservations, CardRequest, createItemIdBook, Receipt } from './receipt';
 
 export interface Inspection {
   req: CardRequest;
@@ -48,6 +48,8 @@ export interface RunningInstruction {
   requeuedByShutdown: boolean;
   startedAt: number;
   gainedItems?: Record<string, number>;
+  bank?: BankObservations;
+  jobs?: number;
   /** Server completions in this wake that still need a name. */
   unrecordedQuests?: number;
   /** Newly named server alerts in this instruction. Excludes checks on old quests. */

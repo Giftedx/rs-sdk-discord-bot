@@ -346,7 +346,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       if (ctx.pendingAlerts.length < 10) ctx.pendingAlerts.push(alert);
     },
     emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null, at?: { x: number; z: number; plane: number }): void {
-      db.addEvent(g.name, e.kind, eventText(e), e);
+      const data = e.kind === 'quest' && ctx.current ? { ...e, instructionId: ctx.current.row.id } : e;
+      db.addEvent(g.name, e.kind, eventText(e), data);
       if (e.kind === 'item_gain') {
         if (at) {
           try {

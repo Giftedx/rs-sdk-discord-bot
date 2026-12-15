@@ -10,7 +10,7 @@ import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
-import { compactState as eventState, held } from '../events/diff';
+import { compactState as eventState } from '../events/diff';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
@@ -30,8 +30,9 @@ import { questsData, showCardKind } from './info-cards';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
+import { checkCompletion } from './request-outcome';
 import {
-  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
+  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 export type { RunningInstruction };
@@ -367,7 +368,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   }
 
   /** Runs one job under the box lock, with the watchdog job signal, the progress measure and the script telemetry. */
-  async function runTrackedJob(code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown; scriptName?: string }): Promise<AgentJobResult> {
+  async function runTrackedJob(code: string, timeoutMs: number, signal: AbortSignal,
+    options?: { args?: unknown; scriptName?: string }, checkGoal?: () => boolean): Promise<AgentJobResult> {
     const js = jobSignal(signal);
     if (ctx.current) ctx.current.job = js;
     const scriptName = options?.scriptName ?? null;
@@ -390,6 +392,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           }
           const before = scriptName ? scriptSnapshot(ctx.freshState()) : null;
           const quests = ctx.current?.unrecordedQuests ?? 0;
+          if (ctx.current) ctx.current.jobs = (ctx.current.jobs ?? 0) + 1;
           const r = await runner.run(code, timeoutMs, js.signal, options);
           if (scriptName) effect = scriptEffect(before, scriptSnapshot(ctx.freshState()), (ctx.current?.unrecordedQuests ?? 0) > quests);
           const why = js.reason();
@@ -439,7 +442,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.script = null;
       if (scriptName) {
         const outcome = classifyJob(result);
-        const ok = outcome === 'ok' || outcome === 'timeout';
+        const advanced = checkGoal?.() ?? true;
+        const ok = advanced && (outcome === 'ok' || outcome === 'timeout');
         const durationMs = result.durationMs > 0 ? result.durationMs : Math.max(0, Date.now() - startMs);
         let xpGained = result.progress?.xpGained ?? 0;
         if (!result.progress) {
@@ -631,7 +635,19 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     void ctx.card?.instructionStarted();
     const timeoutMs = Math.min(ap0.timeoutS, Math.max(1, Math.round(cfg.maxJobMin)) * 60) * 1_000;
     const backstop = setTimeout(() => { log(`autopilot run ${row.id} passed its time limit: stopped`); cur.abort.abort('time_cap'); }, timeoutMs + TIME_CAP_GRACE_MS);
-    const r: AgentJobResult = await runTrackedJob(body, timeoutMs, cur.abort.signal, { scriptName: ap0.script, ...(ap0.args ? { args: ap0.args } : {}) })
+    // Measure once for script statistics, the failure counter and the public message.
+    // Only XP in the target skill counts between levels.
+    const start = before?.progress;
+    const measurement: { end: GoalProgress | null; advanced: boolean } = { end: null, advanced: false };
+    const checkGoal = () => {
+      const end = ctx.goalProgress()?.progress ?? null;
+      measurement.end = end;
+      measurement.advanced = !!(end?.met || (start && end && (end.current > start.current ||
+        (end.current === start.current && start.skillXp !== undefined && end.skillXp !== undefined && end.skillXp > start.skillXp))));
+      return measurement.advanced;
+    };
+    const r: AgentJobResult = await runTrackedJob(body, timeoutMs, cur.abort.signal,
+      { scriptName: ap0.script, ...(ap0.args ? { args: ap0.args } : {}) }, checkGoal)
       .catch(err => ({ exitCode: -1, output: `The job failed: ${errText(err)}`, timedOut: false, aborted: false, durationMs: 0 }))
       .finally(() => clearTimeout(backstop));
     cur.agent = false;
@@ -646,16 +662,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     // A productive time-out is a good run: a gather script usually runs until its time limit.
     const outcome = classifyJob(r);
     const ok = outcome === 'ok' || outcome === 'timeout';
-    if (ok) ctx.store.markScriptRun(ap0.script, outcome);
-    else if (outcome === 'fail') ctx.store.markScriptRun(ap0.script, 'fail', summarizeJobFailure(r));
     const userStopped = cur.abort.signal.aborted && cur.abort.signal.reason === 'user';
-    // A run with no XP, no item change and no goal change did nothing (for example a script that returns
-    // at once with "no harpoon"). It counts as a failed run, so such a script cannot loop for hours.
-    const goalBefore = before?.progress?.current;
-    const goalAfter = ctx.goalProgress()?.progress?.current;
-    const noProgress = r.progress !== undefined && r.progress.xpGained === 0 && !r.progress.itemsChanged
-      && (goalBefore === undefined || goalAfter === undefined || goalBefore === goalAfter);
+    const p = measurement.end;
+    const noProgress = ok && !measurement.advanced;
     const failed = !userStopped && (outcome === 'fail' || noProgress);
+    if (failed) ctx.store.markScriptRun(ap0.script, 'fail', noProgress ? 'No verified goal progress.' : summarizeJobFailure(r));
+    else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
     const mins = Math.max(1, Math.round(r.durationMs / 60_000));
     const how = userStopped ? 'stopped by a user' : noProgress ? `made no progress in ${mins} min` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${mins} min` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
 
@@ -663,8 +675,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const ap1 = spec1?.autopilot ?? null;
     // The goal changed during the run (cleared, replaced, or stopped): this run counts for nothing more.
     const same = spec1 !== null && ap1 !== null && ap1.startedAt === ap0.startedAt && ap1.script === ap0.script;
-    const after = ctx.goalProgress();
-    const p = after?.progress ?? null;
     let tail: string;
     let status: 'done' | 'stopped' = 'done';
     if (!same || !spec1 || !ap1) {
@@ -772,6 +782,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       requeuedByShutdown: false,
       startedAt,
       gainedItems: {},
+      bank: {},
     };
     ctx.current = cur;
     ctx.pendingAlerts.length = 0;
@@ -881,6 +892,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const models = modelsFor(budget.status(), cfg);
       const initial = !isReview ? ctx.freshState() : null;
       const startState = initial ? eventState(initial) : null;
+      observeBank(cur.bank, initial);
       const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
       const startGoal = !isReview ? ctx.goalProgress() : null;
       const startGoalMet = startGoal?.progress?.met === true;
@@ -925,6 +937,16 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
+      // One observation for the persisted outcome, channel reply, receipt and event.
+      const fresh = !isReview ? ctx.freshState() : null;
+      const endState = fresh ? eventState(fresh) : null;
+      observeBank(cur.bank, fresh);
+      if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && result.finishStatus === 'done') {
+        const correction = checkCompletion(chainIn?.request ?? row.text, cur, startState, endState,
+          () => db.requestQuests(guildCfg.name, chainIn?.rootId ?? row.id, row.id),
+          result);
+        if (correction) Object.assign(result, correction);
+      }
       // A crash must not leave a finished step without its promised next step.
       const { cont, outcome, ended } = db.raw.transaction(() => {
         db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
@@ -943,21 +965,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         return;
       }
 
-      const fresh = ctx.freshState();
       if (fresh) ctx.rememberSeen(fresh);
-      const endState = fresh ? eventState(fresh) : null;
-      const bankedItems: Record<string, number> = {};
-      if (startState && endState && cur.gainedItems) {
-        const eq = startState.equipment !== undefined && endState.equipment !== undefined;
-        const beforeHeld = held(startState, eq);
-        const afterHeld = held(endState, eq);
-        for (const [name, gained] of Object.entries(cur.gainedItems)) {
-          if (gained <= 0) continue;
-          const netHeldGain = Math.max(0, (afterHeld[name] ?? 0) - (beforeHeld[name] ?? 0));
-          const banked = gained - netHeldGain;
-          if (banked > 0) bankedItems[name] = banked;
-        }
-      }
       ctx.lastReceipt = buildReceipt({
         by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
         ended,
@@ -966,7 +974,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         turns: result.turns,
         costUsd: result.usd,
         durationMs: Date.now() - startedAt,
-        changes: receiptChanges(startState, endState, bankedItems),
+        changes: receiptChanges(startState, endState, cur.bank),
       }, clean);
 
       if (cur.questCompletions?.length) {

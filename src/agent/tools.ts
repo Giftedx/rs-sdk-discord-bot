@@ -545,6 +545,7 @@ export interface ToolRunOutcome {
   isError: boolean;
   jobFailureDetail: string | null;
   evidence?: 'action' | 'state' | 'timeout' | 'change';
+  entryDenied?: boolean;
   finished: string | null;
   /** The status argument of finish, when finish ran. */
   finishStatus?: FinishStatus;
@@ -569,7 +570,12 @@ export async function executeToolCall(
   let isError = false;
   let jobFailureDetail: string | null = null;
   let evidence: ToolRunOutcome['evidence'];
+  let entryDenied = false;
   function observeJob(r: AgentJobResult, outcome: ReturnType<typeof classifyJob>): void {
+    // The state appendix can list unrelated locked objects. Only use the job's own
+    // report as negative evidence. Never use printed text to certify entry.
+    const report = r.output.split('\n── State ──', 1)[0]!;
+    entryDenied = /\b(?:(?:door|gate|entrance|it) (?:is|was|remains?|stayed|still is) (?:still )?(?:locked|blocked|shut)|access denied|(?:could not|couldn't|cannot|can't) (?:enter|get (?:in|inside)))\b/i.test(report);
     if (outcome === 'timeout') evidence = 'timeout';
     if (outcome === 'ok' && (r.output.trim() || jobMadeProgress(r))) evidence = 'action';
   }
@@ -894,6 +900,6 @@ export async function executeToolCall(
   }
 
   if (!isError && name === 'record_quest') evidence = 'state';
-  if (!isError && ['set_timer', 'save_script', 'edit_script', 'restore_script'].includes(name)) evidence = 'change';
-  return { content, isError, jobFailureDetail, ...(evidence ? { evidence } : {}), finished, ...(finishStatus ? { finishStatus } : {}) };
+  if (!isError && ['set_goal', 'set_timer', 'save_script', 'edit_script', 'restore_script'].includes(name)) evidence = 'change';
+  return { content, isError, jobFailureDetail, ...(evidence ? { evidence } : {}), ...(entryDenied ? { entryDenied } : {}), finished, ...(finishStatus ? { finishStatus } : {}) };
 }
