@@ -1,4 +1,5 @@
 import { BANKS } from '../shared/regions';
+import { describeShop, shopCode, shopEvidence, shopReady, shopSteps, type ShopStep } from './shops';
 import type { AgentDeps } from './types';
 import { jobWentWell } from './tools';
 import { walkRoute } from './walk';
@@ -33,6 +34,7 @@ function recipeFor(clause: string) {
 }
 
 type Step =
+  | ShopStep
   | { kind: 'dialogue'; npc: string; choices: string[] }
   | { kind: 'craft'; recipe: Recipe }
   | { kind: 'walk'; x: number; z: number; bank?: string }
@@ -45,6 +47,8 @@ export function requestedSteps(request: string): Step[] | null {
   const text = request.toLowerCase().replaceAll('’', "'").trim().replace(/\s+/g, ' ')
     .replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
     .replace(/\(\s*(\d+)\s*,\s*(\d+)\s*\)/g, '($1,$2)');
+  const shopping = shopSteps(text);
+  if (shopping) return shopping;
   const limits = /\. no (?:transfers|teleports|trades|item use|combat|other actions)(?:(?:, | or | and )(?:transfers|teleports|trades|item use|combat|other actions))*[.!]?$/.exec(text);
   if (text.includes('#')) return null;
   const quotes: string[] = [];
@@ -115,6 +119,7 @@ export function requestedSteps(request: string): Step[] | null {
 }
 
 function label(s: Step): string {
+  if ('merchant' in s) return describeShop(s);
   if (s.kind === 'craft') return 'craft ' + s.recipe.name;
   if (s.kind === 'dialogue') return ['talk to ' + s.npc, ...s.choices.map(c => 'choose “' + c + '”'), 'finish the dialogue'].join(', ');
   if (s.kind === 'walk') return 'walk to ' + (s.bank ? s.bank + ' bank' : '(' + s.x + ', ' + s.z + ')');
@@ -159,6 +164,12 @@ function verified(s: Step, a: State, b: State, id?: number): boolean {
   const p = b.player;
   if (!p || !a.player || p.lifeId !== a.player.lifeId || p.level !== a.player.level ||
       p.isDead || p.combat?.inCombat || !b.inGame) return false;
+  if ('merchant' in s) {
+    if (!shopEvidence(s, a, b) || !matchesDelta(a.equipment, b.equipment)) return false;
+    if (s.kind !== 'buy') return matchesDelta(a.inventory, b.inventory);
+    const paid = count(a.inventory, 995) - count(b.inventory, 995);
+    return matchesDelta(a.inventory, b.inventory, s.product.id, 1, [995, -paid]);
+  }
   if (s.kind === 'craft' || s.kind === 'dialogue') {
     if (a.bank.isOpen || b.bank.isOpen || b.interface?.isOpen || b.shop?.isOpen ||
         !matchesDelta(a.equipment, b.equipment)) return false;
@@ -245,6 +256,7 @@ return "Conversation verified";`;
 
 export async function runSteps(deps: AgentDeps, steps: Step[], signal: AbortSignal, leftMs: () => number, maxS: number) {
   const completed: string[] = [];
+  let initialCoins = 0;
   const dialogueRoute = steps.some(s => s.kind === 'dialogue');
   let bank: Extract<Step, { kind: 'walk' }> | undefined;
   for (const [i, step] of steps.entries()) {
@@ -259,6 +271,11 @@ export async function runSteps(deps: AgentDeps, steps: Step[], signal: AbortSign
       if (a.bank.isOpen || (step.bank && a.player.level !== 0)) return stop();
       if (!(await walkRoute(deps, { steps: [step], dialogueRoute }, signal, leftMs, maxS)).ok) return stop();
       bank = step.bank ? step : undefined;
+    } else if ('merchant' in step) {
+      if (step.kind === 'trade') initialCoins = count(a.inventory, 995);
+      if (!shopReady(step, a, initialCoins)) return stop();
+      const result = await deps.runJob(shopCode, Math.min(maxS * 1000, leftMs()), signal, { args: step });
+      if (!jobWentWell(result)) return stop();
     } else {
       if ((step.kind === 'open' && a.bank.isOpen) || (step.kind === 'close' && !a.bank.isOpen)) return stop();
       if (step.kind === 'exit' && (a.player.level !== 0 || a.player.worldX !== 3264 || a.player.worldZ !== 3405)) return stop();

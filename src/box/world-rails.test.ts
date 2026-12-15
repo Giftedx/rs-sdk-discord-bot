@@ -96,6 +96,17 @@ describe('nearest sites and banks', () => {
 });
 
 describe('route rails', () => {
+  test('east Varrock shops and Al Kharid use the eastern road in both directions', () => {
+    const east = { x: 3280, z: 3324 };
+    for (const town of [{ x: 3253, z: 3402 }, { x: 3253, z: 3420 }]) {
+      for (const shop of [{ x: 3322, z: 3194 }, { x: 3288, z: 3212 }]) {
+        expect(safeWaypoints(town, shop)).toEqual([east, shop]);
+        expect(safeWaypoints(shop, town)).toEqual([east, town]);
+        expect(tollGateBetween(east, shop)).toBeNull();
+      }
+    }
+  });
+
   test('Rimmington to Falador walks directly instead of detouring through Draynor and Varrock', () => {
     expect(safeWaypoints({ x: 2956, z: 3214 }, { x: 2947, z: 3368 })).toEqual([{ x: 2947, z: 3368 }]);
     expect(safeWaypoints({ x: 2947, z: 3368 }, { x: 2956, z: 3214 })).toEqual([{ x: 2956, z: 3214 }]);

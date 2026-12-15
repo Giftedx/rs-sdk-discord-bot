@@ -1000,6 +1000,7 @@ describe('continue mode', () => {
   });
 
   const stock = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1,
+    npc: '', npcId: 0, reachable: true, distance: 2, shop: false, title: 'Fancy Clothes Store', price: 1, shelf: 3, chisel: 1,
     leather: 1, needle: 1, thread: 1, boots: 0, equipped: false, xp: 100, rough: 2, gems: 0, reply: false, dialogue: false };
   async function runSequence(text: string, initial: Partial<typeof stock>, actions: Partial<typeof stock>[]) {
     const observed: string[] = [];
@@ -1019,11 +1020,17 @@ describe('continue mode', () => {
       player: { worldX: s.x, worldZ: s.z, level: 0, lifeId: s.life, hp: 10, maxHp: 10 },
       skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }, { name: 'Crafting', baseLevel: 34, level: 34, experience: s.xp }],
       dialog: { isOpen: s.dialogue },
+      nearbyNpcs: [{ name: s.npc, id: s.npcId, index: 45, reachable: s.reachable, distance: s.distance,
+        optionsWithIndex: [{ text: 'Trade', opIndex: 3 }, { text: 'Talk-to', opIndex: 1 }] }],
+      shop: { isOpen: s.shop, title: s.title, shopItems: [
+        { name: 'Needle', id: 1733, count: s.shelf, buyPrice: s.price },
+        { name: 'Thread', id: 1734, count: 10, buyPrice: 1 },
+      ] },
       inventory: [{ ...coins, count: s.coins }, ...(s.worn ? [] : [gloves]),
         { id: 1741, name: 'Leather', count: s.leather }, { ...boots, count: s.boots },
         { id: 1733, name: 'Needle', count: s.needle }, { id: 1734, name: 'Thread', count: s.thread },
         { id: 1623, name: 'Uncut sapphire', count: s.rough }, { id: 1607, name: 'Sapphire', count: s.gems },
-        { id: 1755, name: 'Chisel', count: 1 }].filter(i => i.count),
+        { id: 1755, name: 'Chisel', count: s.chisel }].filter(i => i.count),
       equipment: [...(s.worn ? [gloves] : []), ...(s.equipped ? [boots] : [])],
       bank: { isOpen: s.open, items: s.open ? [{ ...coins, count: s.bank }] : [] },
     } as unknown as BotWorldState);
@@ -1080,6 +1087,56 @@ describe('continue mode', () => {
       .toMatchObject({ outcome: 'unverified', observed: ['walk', 'exit'] });
     for (const end of [{}, { open: true, x: 3185, z: 3436 }, { open: true, coins: 9, bank: 41 }]) {
       expect((await runSequence(text, initial, [...path, end])).outcome).toBe('unverified');
+    }
+  });
+
+  test('shop setup needs the actual interior tile and a nearby reachable Aubury with no interaction', async () => {
+    const text = "Walk to inside Aubury's rune shop in Varrock near 3253,3402. Walk there normally and open the door if needed. Stop close to Aubury with a clear path to talk to him. Do not talk, trade, teleport or use items.";
+    const arrived = { x: 3253, z: 3402, npc: 'Aubury', npcId: 553 };
+    const ok = await runSequence(text, {}, [arrived]);
+    expect(ok).toMatchObject({ outcome: 'done', observed: ['approach'] });
+    expect(ok.toolNames).not.toContain('run_code');
+    for (const change of [{ x: 3259 }, { reachable: false }, { distance: 7 }, { npc: 'Guard' }, { npcId: 554 },
+      { shop: true }, { dialogue: true }, { coins: 9 }, { life: 2 }]) {
+      expect((await runSequence(text, {}, [{ ...arrived, ...change }])).outcome).toBe('unverified');
+    }
+  });
+
+  test('shop setup verifies both purchases, aggregate spend and closure', async () => {
+    const text = "Walk to the Fancy dress shop owner near (3281,3398), open doors if needed. Buy exactly 1 Needle and 1 Thread from that NPC for at most 10 coins in total. Close the shop and stop. Do not buy any clothing, use items, trade players or do anything else.";
+    const arrived = { x: 3281, z: 3398, npc: 'Fancy dress shop owner', npcId: 554 };
+    const open = { shop: true };
+    const needle = { coins: 9, needle: 2 };
+    const thread = { coins: 8, thread: 2 };
+    const close = { shop: false };
+    const done = await runSequence(text, {}, [arrived, open, needle, thread, close]);
+    expect(done).toMatchObject({ outcome: 'done', observed: ['approach', 'trade', 'buy', 'buy', 'closeShop'] });
+    expect(done.toolNames).not.toContain('run_code');
+    for (const change of [{}, { coins: 9 }, { needle: 2 }, { coins: 9, needle: 3 }, { coins: 9, thread: 2 },
+      { ...needle, boots: 1 }, { ...needle, coins: 0 }, { ...needle, shop: false }]) {
+      const r = await runSequence(text, {}, [arrived, open, change, thread, close]);
+      expect(r).toMatchObject({ outcome: 'unverified', observed: ['approach', 'trade', 'buy'] });
+    }
+    for (const change of [{ title: 'Another shop' }, { price: 10 }, { shelf: 0 }]) {
+      const r = await runSequence(text, {}, [arrived, { ...open, ...change }, needle, thread, close]);
+      expect(r.outcome).toBe('unverified');
+      expect(r.observed).not.toContain('buy');
+    }
+    expect((await runSequence(text, {}, [arrived, open, needle, thread, {}])).outcome).toBe('unverified');
+    const capped = await runSequence(text.replace('10 coins', '1 coin'), {}, [arrived, open, needle, thread, close]);
+    expect(capped).toMatchObject({ outcome: 'unverified', observed: ['approach'] });
+    for (const extra of [' Also buy a hat.', ' Then cut a ruby.', ' Unless the shop is busy.']) {
+      expect((await runSequence(text + extra, {}, [])).toolNames).not.toContain('run_steps');
+    }
+  });
+
+  test('shop setup cuts a single uncut sapphire only with its chisel and Crafting XP', async () => {
+    const text = "Cut 1 uncut sapphire with a chisel.";
+    const result = { rough: 0, gems: 1, xp: 1350 };
+    expect(await runSequence(text, { rough: 1 }, [result])).toMatchObject({ outcome: 'done', observed: ['craft'] });
+    expect(await runSequence(text, { rough: 1, chisel: 0 }, [result])).toMatchObject({ outcome: 'unverified', observed: [] });
+    for (const change of [{ rough: 1 }, { xp: 100 }, { chisel: 0 }, { gems: 0 }]) {
+      expect((await runSequence(text, { rough: 1 }, [{ ...result, ...change }])).outcome).toBe('unverified');
     }
   });
 

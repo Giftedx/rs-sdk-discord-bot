@@ -92,7 +92,7 @@ export interface AgentDeps {
   /** Optional callback invoked when a saved script is deleted. */
   onScriptDeleted?(name: string): void;
   /** Fresh server-side evidence for ordered interactions. */
-  interactionState?(): Pick<BotWorldState, 'inGame' | 'player' | 'inventory' | 'equipment' | 'bank' | 'skills' | 'dialog' | 'interface' | 'shop'> | null;
+  interactionState?(): Pick<BotWorldState, 'inGame' | 'player' | 'inventory' | 'equipment' | 'bank' | 'skills' | 'dialog' | 'interface' | 'shop' | 'nearbyNpcs'> | null;
   /** Optional provider of the player's current world position and combat level. */
   playerPos?(): { x: number; z: number; level?: number; lifeId?: number; combatLevel?: number } | null;
   /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */

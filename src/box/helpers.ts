@@ -1670,6 +1670,14 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return dedupeWaypoints(waypoints);
   }
 
+  // The western detour via Lumbridge would put Al Kharid shoppers on the
+  // wrong side of the toll fence. Stay east of the south gate and the fence.
+  const eastVarrock = (p: HelperPoint) => p.x >= 3248 && p.x <= 3295 && p.z >= 3370 && p.z <= 3440;
+  const alKharid = (p: HelperPoint) => p.x >= 3268 && p.x <= 3340 && p.z >= 3136 && p.z <= 3290;
+  if ((eastVarrock(from) && alKharid(to)) || (alKharid(from) && eastVarrock(to))) {
+    return [{ x: 3280, z: 3324 }, to];
+  }
+
   // The north-south rules below avoid the Varrock south gate. When the northern end is Falador or further west
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
   const northEnd = from.z >= to.z ? from : to;
