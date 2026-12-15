@@ -3,7 +3,38 @@ import type { AgentDeps } from './types';
 import { jobWentWell } from './tools';
 import { walkRoute } from './walk';
 
+// Pinned obj.pack, interface.pack and skill_crafting. Only Make 1 buttons.
+// The SDK's generic leather action can fall back to another product.
+type Recipe = { name: string; input: number; output: number; level: number; button?: number };
+const recipes: Recipe[] = [
+  { name: 'leather gloves', input: 1741, output: 1059, level: 1, button: 8638 },
+  { name: 'leather boots', input: 1741, output: 1061, level: 7, button: 8641 },
+  { name: 'leather cowl', input: 1741, output: 1167, level: 9, button: 8653 },
+  { name: 'leather vambraces', input: 1741, output: 1063, level: 11, button: 8644 },
+  { name: 'leather body', input: 1741, output: 1129, level: 14, button: 8635 },
+  { name: 'leather chaps', input: 1741, output: 1095, level: 18, button: 8647 },
+  { name: 'coif', input: 1741, output: 1169, level: 38, button: 8650 },
+  { name: 'sapphire', input: 1623, output: 1607, level: 20 },
+  { name: 'emerald', input: 1621, output: 1605, level: 27 },
+  { name: 'ruby', input: 1619, output: 1603, level: 34 },
+  { name: 'diamond', input: 1617, output: 1601, level: 43 },
+  { name: 'dragonstone', input: 1631, output: 1615, level: 55 },
+];
+
+function recipeFor(clause: string) {
+  const leather = /^(?:craft|make|sew) (?:(a|one|[1-8]) )?(?:pairs? of )?(.+?)(?: with (?:a )?needle and thread)?$/.exec(clause);
+  const gem = /^cut (?:(a|one|[1-8]) )?(?:uncut )?(.+?)(?: with (?:a )?chisel)?$/.exec(clause);
+  const m = leather ?? gem;
+  if (!m) return null;
+  const name = m[2]!.replace(/^leather armour$/, 'leather body');
+  const recipe = recipes.find(r => !!r.button === !!leather &&
+    (name === r.name || name === (r.name === 'ruby' ? 'rubies' : r.name + 's')));
+  return recipe && { recipe, amount: Number(m[1]) || 1 };
+}
+
 type Step =
+  | { kind: 'dialogue'; npc: string; choices: string[] }
+  | { kind: 'craft'; recipe: Recipe }
   | { kind: 'walk'; x: number; z: number; bank?: string }
   | { kind: 'exit' | 'open' | 'close' }
   | { kind: 'deposit' | 'withdraw' | 'equip' | 'unequip'; item: string; amount: number };
@@ -15,14 +46,39 @@ export function requestedSteps(request: string): Step[] | null {
     .replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
     .replace(/\(\s*(\d+)\s*,\s*(\d+)\s*\)/g, '($1,$2)');
   const limits = /\. no (?:transfers|teleports|trades|item use|combat|other actions)(?:(?:, | or | and )(?:transfers|teleports|trades|item use|combat|other actions))*[.!]?$/.exec(text);
-  const clauses = text.slice(0, limits?.index).split(/[.!?;]+|,? (?:and )?then |, | and /).map(c => c.trim()).filter(Boolean);
+  if (text.includes('#')) return null;
+  const quotes: string[] = [];
+  const clauses = text.slice(0, limits?.index)
+    .replace(/["“]([^"“”]{1,200})["”]/g, (_, q: string) => { quotes.push(q.trim()); return '#'; })
+    .replace(/ with (a )?needle and thread/g, ' with $1needle & thread')
+    .split(/[.!?;]+|,? (?:and )?then |, | and /)
+    .map(c => c.trim().replace('needle & thread', 'needle and thread')).filter(Boolean);
   const steps: Step[] = [];
   let leaveOpen = false;
   let stop = false;
-  for (const clause of clauses) {
+  while (clauses.length) {
+    const clause = clauses.shift()!;
     if (clause === 'stop' || clause === 'stop there') { stop = true; continue; }
     if (stop || leaveOpen) return null;
     if (clause === 'leave it open' && steps.at(-1)?.kind === 'open') { leaveOpen = true; continue; }
+    const craft = recipeFor(clause);
+    if (craft) {
+      for (let n = 0; n < craft.amount; n++) steps.push({ kind: 'craft', recipe: craft.recipe });
+      continue;
+    }
+    const talk = /^(?:talk|speak) to ([a-z][a-z0-9 '-]{0,39})$/.exec(clause);
+    if (talk) {
+      const choices: string[] = [];
+      while (clauses[0] === 'choose #') {
+        clauses.shift();
+        const choice = quotes.shift();
+        if (!choice || choices.length >= 6) return null;
+        choices.push(choice);
+      }
+      if (!/^(?:finish|complete) (?:the )?dialog(?:ue)?$/.test(clauses.shift() ?? '')) return null;
+      steps.push({ kind: 'dialogue', npc: talk[1]!, choices });
+      continue;
+    }
     const walk = /^walk(?: on foot)? to (?:the )?(.+?) bank( using the westbound exit of the nearby varrock gate)?$/.exec(clause);
     if (walk) {
       const bank = BANKS.find(b => b.name.toLowerCase() === walk[1]);
@@ -51,12 +107,16 @@ export function requestedSteps(request: string): Step[] | null {
     if (transfer) steps.push({ kind: transfer[1] === 'withdraw' ? 'withdraw' : 'deposit', item, amount: Number(transfer[2]) });
     else steps.push({ kind: /^(equip|wear|put on)$/.test(gear![1]!) ? 'equip' : 'unequip', item, amount: 1 });
   }
-  if (steps.length < 2 || steps.length > 8 || !steps.some(s => s.kind !== 'walk' && s.kind !== 'exit')) return null;
+  const specialized = steps.some(s => s.kind === 'craft' || s.kind === 'dialogue');
+  if (quotes.length || (limits && specialized)) return null;
+  if ((!specialized && steps.length < 2) || steps.length > 8 || !steps.some(s => s.kind !== 'walk' && s.kind !== 'exit')) return null;
   if (limits && steps.some(s => 'item' in s)) return null;
   return steps;
 }
 
 function label(s: Step): string {
+  if (s.kind === 'craft') return 'craft ' + s.recipe.name;
+  if (s.kind === 'dialogue') return ['talk to ' + s.npc, ...s.choices.map(c => 'choose “' + c + '”'), 'finish the dialogue'].join(', ');
   if (s.kind === 'walk') return 'walk to ' + (s.bank ? s.bank + ' bank' : '(' + s.x + ', ' + s.z + ')');
   if (s.kind === 'exit') return 'exit the Varrock gate westward';
   if ('item' in s) return s.kind + ' ' + (s.kind === 'deposit' || s.kind === 'withdraw' ? s.amount + ' ' : '') + s.item;
@@ -84,18 +144,32 @@ function resolveItem(items: Stock, name: string, amount: number): number | null 
 
 // Require equal and opposite movements, including when later steps restore
 // the initial totals. No stale saved bank or model-generated text participates.
-function matchesDelta(before: Stock, after: Stock, id?: number, amount = 0): boolean {
+function matchesDelta(before: Stock, after: Stock, id?: number, amount = 0, ...other: [number, number][]): boolean {
   const delta = new Map<number, number>();
   for (const i of before) delta.set(i.id, (delta.get(i.id) ?? 0) - i.count);
   for (const i of after) delta.set(i.id, (delta.get(i.id) ?? 0) + i.count);
   if (id !== undefined) delta.set(id, (delta.get(id) ?? 0) - amount);
+  for (const [key, n] of other) delta.set(key, (delta.get(key) ?? 0) - n);
   return [...delta.values()].every(v => v === 0);
 }
+
+const crafting = (s: State) => s.skills.find(k => k.name === 'Crafting');
 
 function verified(s: Step, a: State, b: State, id?: number): boolean {
   const p = b.player;
   if (!p || !a.player || p.lifeId !== a.player.lifeId || p.level !== a.player.level ||
       p.isDead || p.combat?.inCombat || !b.inGame) return false;
+  if (s.kind === 'craft' || s.kind === 'dialogue') {
+    if (a.bank.isOpen || b.bank.isOpen || b.interface?.isOpen || b.shop?.isOpen ||
+        !matchesDelta(a.equipment, b.equipment)) return false;
+    if (s.kind === 'dialogue') return b.dialog?.isOpen === false && matchesDelta(a.inventory, b.inventory);
+    const before = crafting(a), after = crafting(b);
+    if (!before || !after || after.experience <= before.experience) return false;
+    const thread = count(b.inventory, 1734) - count(a.inventory, 1734);
+    // A reel is consumed on every fifth leather item.
+    return (thread === 0 || (!!s.recipe.button && thread === -1)) &&
+      matchesDelta(a.inventory, b.inventory, s.recipe.input, -1, [s.recipe.output, 1], [1734, thread]);
+  }
   if ('item' in s) {
     const n = s.kind === 'withdraw' || s.kind === 'unequip' ? s.amount : -s.amount;
     if (id === undefined || !matchesDelta(a.inventory, b.inventory, id, n)) return false;
@@ -138,8 +212,40 @@ const safety = protections.status();
 if (safety.eats || safety.flees) return helpers.fail("Account protection intervened");
 return "Step complete";`;
 
+
+// Check the slots again in the job. A dedicated Make 1 component avoids
+// selecting a batch or a different recipe by interface position.
+const craftCode = `
+const s = sdk.getState();
+if (!s?.player || s.player.isDead || s.player.combat?.inCombat || s.bank.isOpen || s.dialog.isOpen ||
+    s.interface?.isOpen || s.shop?.isOpen) return helpers.fail("Unsafe craft");
+const material = s.inventory.find(i => i.id === args.input);
+const tool = s.inventory.find(i => i.id === (args.button ? 1733 : 1755));
+if (!material || !tool || (args.button && !s.inventory.some(i => i.id === 1734))) return helpers.fail("Materials missing");
+const xp = sdk.getSkill("Crafting")?.experience;
+if (!(await sdk.sendUseItemOnItem(tool.slot, material.slot)).success) return helpers.fail("Craft rejected");
+if (args.button) {
+  await sdk.waitForCondition(s => s.interface?.isOpen || s.dialog.isOpen, 8000);
+  const panel = sdk.getState()?.interface;
+  if (!panel?.isOpen || panel.interfaceId !== 2311 ||
+      !panel.options.some(o => o.componentId === args.button)) return helpers.fail("Recipe unavailable");
+  if (!(await sdk.sendClickComponent(args.button)).success) return helpers.fail("Recipe rejected");
+}
+await sdk.waitForCondition(s => s.skills.some(k => k.name === "Crafting" && k.experience > xp), 10000);
+await sdk.waitForTicks(2);
+const safety = protections.status();
+if (safety.eats || safety.flees) return helpers.fail("Account protection intervened");
+return "Craft complete";`;
+
+const dialogueCode = `
+const r = await helpers.questDialogue(sdk, args);
+const safety = protections.status();
+if (!r.success || safety.eats || safety.flees) return helpers.fail("Dialogue not verified");
+return "Conversation verified";`;
+
 export async function runSteps(deps: AgentDeps, steps: Step[], signal: AbortSignal, leftMs: () => number, maxS: number) {
   const completed: string[] = [];
+  const dialogueRoute = steps.some(s => s.kind === 'dialogue');
   let bank: Extract<Step, { kind: 'walk' }> | undefined;
   for (const [i, step] of steps.entries()) {
     const stop = () => ({ ok: false, summary: 'Stopped at step ' + (i + 1) + ' of ' + steps.length +
@@ -151,7 +257,7 @@ export async function runSteps(deps: AgentDeps, steps: Step[], signal: AbortSign
     let id: number | undefined;
     if (step.kind === 'walk') {
       if (a.bank.isOpen || (step.bank && a.player.level !== 0)) return stop();
-      if (!(await walkRoute(deps, { steps: [step] }, signal, leftMs, maxS)).ok) return stop();
+      if (!(await walkRoute(deps, { steps: [step], dialogueRoute }, signal, leftMs, maxS)).ok) return stop();
       bank = step.bank ? step : undefined;
     } else {
       if ((step.kind === 'open' && a.bank.isOpen) || (step.kind === 'close' && !a.bank.isOpen)) return stop();
@@ -163,9 +269,20 @@ export async function runSteps(deps: AgentDeps, steps: Step[], signal: AbortSign
         id = resolveItem(items, step.item, step.amount) ?? undefined;
         if (id === undefined) return stop();
       }
-      const args = { kind: step.kind, id, amount: 'amount' in step ? step.amount : undefined };
-      const r = await deps.runJob(actionCode, Math.min(maxS * 1000, leftMs()), signal, { args });
+      if (step.kind === 'craft' || step.kind === 'dialogue') {
+        if (a.bank.isOpen || a.dialog?.isOpen !== false || a.interface?.isOpen || a.shop?.isOpen) return stop();
+        if (step.kind === 'craft') {
+          const { input, level, button } = step.recipe;
+          if ((crafting(a)?.level ?? 0) < level || !count(a.inventory, input) ||
+              !count(a.inventory, button ? 1733 : 1755) || (button && !count(a.inventory, 1734))) return stop();
+        }
+      }
+      const args = step.kind === 'craft' ? { kind: step.kind, ...step.recipe }
+        : step.kind === 'dialogue' ? step : { kind: step.kind, id, amount: 'amount' in step ? step.amount : undefined };
+      const code = step.kind === 'craft' ? craftCode : step.kind === 'dialogue' ? dialogueCode : actionCode;
+      const r = await deps.runJob(code, Math.min(maxS * 1000, leftMs()), signal, { args });
       if (!jobWentWell(r)) return stop();
+      if (step.kind === 'dialogue' && !/(?:^|\n)── Result ──\r?\nConversation verified\r?(?:\n|$)/.test(r.output)) return stop();
     }
     const b = deps.interactionState?.();
     if (!b || !verified(step, a, b, id)) return stop();

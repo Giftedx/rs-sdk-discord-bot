@@ -1,5 +1,5 @@
 // Read-only and reliability helper functions exposed inside sandboxed jobs as `helpers`.
-// Imports only ../shared modules and type-only rs-sdk types so the box user can load this standalone.
+// Loads the SDK door map only for exact dialogue walks that encounter a door.
 import {
   BANKS,
   formatPlace,
@@ -923,6 +923,62 @@ export interface DialogAdvanceResult {
 
 const CONTINUE_BUTTON = /^click here to continue$/i;
 
+/** Follow only a named conversation and the player's exact, ordered replies.
+ * A click acknowledgement alone proves neither a reply nor quest completion. */
+export async function questDialogue(
+  sdk: Pick<HelperSdk, 'getState' | 'sendInteractNpc' | 'clickDialogByText' | 'waitForTicks'>,
+  plan: { npc: string; choices: string[] },
+) {
+  const failed = { success: false };
+  const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
+  const start = sdk.getState();
+  const player = start?.player;
+  const targets = start?.nearbyNpcs?.filter(n => normalize(n.name) === plan.npc);
+  const target = targets?.length === 1 ? targets[0] : undefined;
+  const talk = target?.optionsWithIndex.find(o => /^talk[- ]to$/i.test(o.text));
+  const safe = (s: HelperWorldState | null) => s?.player && s.player.hp > 0 && !s.player.isDead &&
+    !s.player.combat?.inCombat && s.player.lifeId === player?.lifeId && s.player.level === player?.level &&
+    !s.bank?.isOpen && !s.interface?.isOpen && !shouldWrapUp(3_000);
+  if (!player || !safe(start) || start?.dialog?.isOpen || !target || target.reachable === false || !talk ||
+      !sdk.sendInteractNpc || !sdk.waitForTicks || !sdk.clickDialogByText) return failed;
+  if (!(await sdk.sendInteractNpc(target.index, talk.opIndex)).success) return failed;
+
+  const seen = new Set<string>();
+  let chosen = 0, closed = 0, replied = false;
+  for (let t = 0; t < 90; t++) {
+    await sdk.waitForTicks(1);
+    const state = sdk.getState();
+    if (!safe(state)) return failed;
+    const d = state?.dialog;
+    if (!d) return failed;
+    if (!d.isOpen) {
+      if (seen.size && ++closed >= 3) return { success: replied && chosen === plan.choices.length };
+      continue;
+    }
+    closed = 0;
+    if (d.isWaiting || !d.pageId || seen.has(d.pageId)) continue;
+    let button;
+    if (hasDialogChoices(d)) {
+      const options = d.options.filter(o => normalize(o.text) === plan.choices[chosen]);
+      if (!replied || options.length !== 1) return failed;
+      button = options[0];
+      chosen++;
+      replied = false;
+    } else {
+      const parts = d.allComponents?.map(c => normalize(c.text)).filter(Boolean) ?? [];
+      if (parts.length < 2) return failed;
+      if (parts[0] === plan.npc) replied = true;
+      else if (parts[0] !== normalize(player.name)) return failed;
+      button = d.options[0];
+    }
+    if (button?.componentId === undefined) return failed;
+    seen.add(d.pageId);
+    const label = button.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!(await sdk.clickDialogByText(new RegExp('^' + label + '$'))).success) return failed;
+  }
+  return failed;
+}
+
 function hasDialogChoices(dialog: DialogState): boolean {
   return dialog.options.length > 0
     && !(dialog.options.length === 1 && CONTINUE_BUTTON.test(dialog.options[0]!.text));
@@ -1780,9 +1836,44 @@ export async function crossGuardedGate(
   return fail('Guard crossing timed out');
 }
 
+// Pathfinding assumes ordinary doors are open. A click through a closed door
+// can send the player running to a different entrance. Match the wall edge
+// before moving, never a nearby quest door or a door beside the route.
+async function prepareDoor(
+  sdk: Pick<HelperSdk, 'getState' | 'sendInteractLoc'> & { waitForTicks(n: number): Promise<unknown> },
+  from: PlayerState, to: HelperPoint,
+) {
+  const doors = sdk.getState()?.nearbyLocs?.filter(l => l.level === from.level && l.name === 'Door' &&
+    ((l.x === from.worldX && l.z === from.worldZ) || (l.x === to.x && l.z === to.z)) &&
+    l.optionsWithIndex.some(o => /^open$/i.test(o.text)));
+  if (!doors?.length) return true;
+  const { getDoorAt } = await import('../../vendor/rs-sdk/sdk/pathfinding');
+  const crossing = doors.filter(l => {
+    const wall = getDoorAt(l.level, l.x, l.z);
+    if (wall?.shape !== 0) return false;
+    const dx = [-1, 0, 1, 0][wall.angle];
+    const dz = [0, 1, 0, -1][wall.angle];
+    const forward = l.x === from.worldX && l.z === from.worldZ;
+    return dx !== undefined && dz !== undefined && l.x + dx === (forward ? to.x : from.worldX) && l.z + dz === (forward ? to.z : from.worldZ);
+  });
+  if (!crossing.length) return true;
+  const door = crossing[0]!;
+  const open = door.optionsWithIndex.find(o => /^open$/i.test(o.text))!;
+  const state = sdk.getState();
+  if (crossing.length !== 1 || ![1530, 1533].includes(door.id) || door.reachable === false ||
+      !sdk.sendInteractLoc || !state?.player || state.player.isDead || state.player.combat?.inCombat ||
+      state.player.lifeId !== from.lifeId || state.player.level !== from.level || state.dialog?.isOpen ||
+      state.player.worldX !== from.worldX || state.player.worldZ !== from.worldZ) return false;
+  if (!(await sdk.sendInteractLoc(door.x, door.z, door.id, open.opIndex)).success) return false;
+  await sdk.waitForTicks(3);
+  const after = sdk.getState();
+  return !!after?.nearbyLocs && !after.dialog?.isOpen &&
+    !after.nearbyLocs.some(l => l.id === door.id && l.x === door.x && l.z === door.z);
+}
+
 /** One exact leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
 export async function walkExact(
-  sdk: Pick<HelperSdk, 'getState'> & {
+  sdk: Pick<HelperSdk, 'getState' | 'sendInteractLoc'> & {
     findPath(x: number, z: number): {
       success: boolean; reachedDestination?: boolean; waypoints: (HelperPoint & { level?: number })[];
     };
@@ -1790,7 +1881,7 @@ export async function walkExact(
     sendWalk(x: number, z: number, running: boolean): Promise<ActionResult>;
     waitForTicks(n: number): Promise<unknown>;
   },
-  target: HelperPoint,
+  target: HelperPoint & { dialogueRoute?: boolean },
   protections?: WalkOptions['protections'],
 ) {
   const { x, z } = target;
@@ -1836,6 +1927,7 @@ export async function walkExact(
   let prev = start;
   for (const step of steps) {
     if (shouldWrapUp(reserveMs)) return fail('Path exceeds job time');
+    if (target.dialogueRoute && !(await prepareDoor(sdk, prev, step))) return fail('Step blocked');
     const ready = sdk.getState()?.player;
     if (!safe(ready) || ready?.worldX !== prev.worldX || ready.worldZ !== prev.worldZ) return fail('Walk interrupted');
     if (!(await sdk.sendWalk(step.x, step.z, false)).success) return fail('Walk rejected');

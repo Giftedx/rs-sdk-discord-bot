@@ -33,6 +33,7 @@ import {
   walkExact,
   crossGuardedGate,
   exitVarrockGate,
+  questDialogue,
   withdrawItems,
   type HelperSdk,
 } from './helpers';
@@ -98,6 +99,58 @@ describe('job route checks', () => {
     checkJobActions(bot, sdk);
     for (const ok of [false, false, true, false, false, false]) await bot.attack(ok);
     await expect(bot.attack(false)).rejects.toThrow('already_in_combat');
+  });
+});
+
+describe('quest dialogue', () => {
+  const decline = "Oh, it's a rune shop. No thank you, then.";
+  async function conversation(fault = '') {
+    const player = alivePlayer();
+    const npc = { name: 'Aubury', index: 42, reachable: true, optionsWithIndex: [{ text: 'Talk-to', opIndex: 1 }] };
+    const clicks: string[] = [];
+    let page = -1;
+    const sdk: HelperSdk = {
+      getInventory: () => [],
+      getState: () => {
+        const speaker = page === 2 ? player.name : fault === 'wrong speaker' ? 'Guard' : 'Aubury';
+        const options = page === 1 ? ['Yes please!', fault === 'prefix' ? decline + ' Buy these.' : decline] : ['Click here to continue'];
+        if (page === 1 && fault === 'duplicate') options.push(decline);
+        return { player, nearbyNpcs: [npc], dialog: {
+          isOpen: page >= 0 && page < (fault === 'no reply' ? 3 : 4),
+          pageId: fault === 'stale' ? 'same' : String(page), isWaiting: false,
+          allComponents: [{ text: speaker }, { text: 'Hello' }],
+          options: options.map((text,i) => ({ text, index: i+1, componentId: 120+i })),
+        } } as unknown as ReturnType<HelperSdk['getState']>;
+      },
+      sendInteractNpc: async (index, op) => {
+        expect([index, op]).toEqual([42, 1]);
+        page++;
+        return { success: true, message: '' };
+      },
+      clickDialogByText: async pattern => {
+        const matches = sdk.getState()!.dialog!.options.filter(o => pattern instanceof RegExp && pattern.test(o.text));
+        expect(matches).toHaveLength(1);
+        clicks.push(matches[0]!.text);
+        page++;
+        return { success: true, message: '' };
+      },
+      waitForTicks: async () => { if (fault === 'combat') player.combat.inCombat = true; },
+    };
+    const result = await questDialogue(sdk, { npc: 'aubury', choices: [decline.toLowerCase()] });
+    return { clicks, ok: result.success };
+  }
+  test('requires an exact choice and a later reply from the named NPC before closure', async () => {
+    const next = 'Click here to continue';
+    expect(await conversation()).toEqual({ clicks: [next, decline, next, next], ok: true });
+    expect((await conversation('no reply')).ok).toBe(false);
+  });
+  test('never guesses a choice or replays a stale page', async () => {
+    for (const fault of ['prefix', 'duplicate', 'stale', 'wrong speaker', 'combat']) {
+      const r = await conversation(fault);
+      expect(r.ok).toBe(false);
+      expect(r.clicks.length).toBeLessThanOrEqual(1);
+      expect(r.clicks).not.toContain(decline);
+    }
   });
 });
 
@@ -197,6 +250,54 @@ describe('walkExact', () => {
     }, waypoints.at(-1)!);
     return { result, calls };
   };
+
+  test('opens the door on the route before the client can reroute through another entrance', async () => {
+    const player = { ...alivePlayer(), worldX: 3279, worldZ: 3382 };
+    const door = { id: 1533, name: 'Door', level: 0, x: 3278, z: 3382, distance: 1,
+      options: ['Open'], optionsWithIndex: [{ text: 'Open', opIndex: 1 }] };
+    const calls: string[] = [];
+    const result = await walkExact({
+      getState: () => ({ player: { ...player }, nearbyLocs: calls.includes('open') ? [] : [door] }),
+      findPath: () => ({ success: true, waypoints: [{ x: 3278, z: 3382 }] }),
+      sendClickComponent: async () => ({ success: true, message: '' }),
+      sendWalk: async x => {
+        player.worldX = calls.includes('open') ? x : 3280;
+        calls.push('walk');
+        return { success: true, message: '' };
+      },
+      sendInteractLoc: async () => { calls.push('open'); return { success: true, message: '' }; },
+      waitForTicks: async () => {},
+    }, { x: 3278, z: 3382, dialogueRoute: true });
+    expect(calls).toEqual(['open', 'walk']);
+    expect(result).toBe('Reached exact tile');
+  });
+
+  test('a dialogue approach can open a blocking ordinary door once, never a quest door or unrelated door', async () => {
+    for (const fault of ['', 'restricted', 'off path', 'walk only', 'stuck', 'rejected']) {
+      const player = { ...alivePlayer(), worldX: 3283, worldZ: 3389 };
+      const door = { id: fault === 'restricted' ? 2032 : 1533, name: 'Door', level: 0,
+        x: fault === 'off path' ? 3284 : 3283, z: 3389, distance: 0, options: ['Open'],
+        optionsWithIndex: [{ text: 'Open', opIndex: 1 }] };
+      let opens = 0;
+      const result = await walkExact({
+        getState: () => ({ player: { ...player }, nearbyLocs: opens && fault !== 'stuck' ? [] : [door] }),
+        findPath: () => ({ success: true, waypoints: [{ x: 3283, z: 3387 }] }),
+        sendClickComponent: async () => ({ success: true, message: '' }),
+        sendWalk: async (_, z) => {
+          if (opens && fault !== 'stuck') player.worldZ = z;
+          return { success: fault !== 'rejected' || opens > 0, message: '' };
+        },
+        sendInteractLoc: async (...args) => {
+          expect(args).toEqual([3283, 3389, 1533, 1]);
+          opens++;
+          return { success: true, message: '' };
+        },
+        waitForTicks: async () => {},
+      }, { x: 3283, z: 3387, dialogueRoute: fault !== 'walk only' });
+      expect(opens).toBe(['restricted', 'off path', 'walk only'].includes(fault) ? 0 : 1);
+      expect(result === 'Reached exact tile').toBe(!fault || fault === 'rejected');
+    }
+  });
 
   test('follows a long path around an obstacle without asking for intermediate coordinates', async () => {
     const walked = await route([{ x: 3092, z: 3263 }, { x: 3160, z: 3263 }, { x: 3160, z: 3243 }]);

@@ -13,7 +13,7 @@ export function requiresWalkMode(text: string): boolean {
 }
 
 type Step = Tile & { gate?: boolean };
-type WalkPlan = { steps: Step[]; closeBank?: boolean };
+type WalkPlan = { steps: Step[]; closeBank?: boolean; dialogueRoute?: boolean };
 
 const validTile = (p: Tile) => p.x > 0 && p.x < 16384 && p.z > 0 && p.z < 16384;
 
@@ -144,7 +144,8 @@ export async function walkRoute(
     const leg = `${i + 1}/${plan.steps.length}`;
     deps.onProgress(point.gate ? `Checking the gate at ${dest} · ${leg}` : `🚶 Walking to ${dest} · ${leg}`);
     const code = legCode(!!point.gate, i === 0 && !!plan.closeBank);
-    const result = await deps.runJob(code, Math.min(maxS * 1000, leftMs()), signal, { args: { x: point.x, z: point.z } });
+    const args = { x: point.x, z: point.z, ...(plan.dialogueRoute ? { dialogueRoute: true } : {}) };
+    const result = await deps.runJob(code, Math.min(maxS * 1000, leftMs()), signal, { args });
     const actual = deps.playerPos?.();
     const sameLife = actual && actual.level === start?.level && actual.lifeId === start?.lifeId;
     const arrived = point.gate

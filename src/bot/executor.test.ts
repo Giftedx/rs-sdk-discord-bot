@@ -999,8 +999,9 @@ describe('continue mode', () => {
     }
   });
 
-  async function runSequence(text: string, initial: { worn?: boolean; open?: boolean; x?: number; z?: number },
-      actions: Array<Partial<{ coins: number; bank: number; open: boolean; worn: boolean; x: number; z: number; life: number }>>) {
+  const stock = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1,
+    leather: 1, needle: 1, thread: 1, boots: 0, equipped: false, xp: 100, rough: 2, gems: 0, reply: false, dialogue: false };
+  async function runSequence(text: string, initial: Partial<typeof stock>, actions: Partial<typeof stock>[]) {
     const observed: string[] = [];
     let toolNames: string[] = [];
     const { ctx, db, channelMessages } = makeContext(async params => {
@@ -1009,22 +1010,28 @@ describe('continue mode', () => {
         ? { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'steps', name: 'run_steps', input: {} }] }
         : finishReply({ summary: 'Done.', status: 'done' });
     });
-    let s = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1, ...initial };
+    let s = { ...stock, ...initial };
+    const boots = { id: 1061, name: 'Leather boots', count: 1 };
     const gloves = { id: 1059, slot: 1, name: 'Leather gloves', count: 1 };
     const coins = { id: 995, slot: 0, name: 'Coins' };
     ctx.freshState = () => ({
       tick: 20 + observed.length, inGame: true,
       player: { worldX: s.x, worldZ: s.z, level: 0, lifeId: s.life, hp: 10, maxHp: 10 },
-      skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }],
-      inventory: [{ ...coins, count: s.coins }, ...(s.worn ? [] : [gloves])],
-      equipment: s.worn ? [gloves] : [],
+      skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }, { name: 'Crafting', baseLevel: 34, level: 34, experience: s.xp }],
+      dialog: { isOpen: s.dialogue },
+      inventory: [{ ...coins, count: s.coins }, ...(s.worn ? [] : [gloves]),
+        { id: 1741, name: 'Leather', count: s.leather }, { ...boots, count: s.boots },
+        { id: 1733, name: 'Needle', count: s.needle }, { id: 1734, name: 'Thread', count: s.thread },
+        { id: 1623, name: 'Uncut sapphire', count: s.rough }, { id: 1607, name: 'Sapphire', count: s.gems },
+        { id: 1755, name: 'Chisel', count: 1 }].filter(i => i.count),
+      equipment: [...(s.worn ? [gloves] : []), ...(s.equipped ? [boots] : [])],
       bank: { isOpen: s.open, items: s.open ? [{ ...coins, count: s.bank }] : [] },
     } as unknown as BotWorldState);
     ctx.runner.run = async (code, _, __, opts) => {
       const a = opts?.args as { kind?: string } | undefined;
       observed.push(a?.kind ?? (code.includes('walkExact') ? 'walk' : 'unknown'));
       s = { ...s, ...actions[observed.length - 1] };
-      return { exitCode: 0, output: 'Success!', timedOut: false, aborted: false, durationMs: 5 };
+      return { exitCode: 0, output: s.reply ? '── Result ──\nConversation verified' : 'Success!', timedOut: false, aborted: false, durationMs: 5 };
     };
     const executor = createGuildExecutor(ctx);
     const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', text);
@@ -1073,6 +1080,42 @@ describe('continue mode', () => {
       .toMatchObject({ outcome: 'unverified', observed: ['walk', 'exit'] });
     for (const end of [{}, { open: true, x: 3185, z: 3436 }, { open: true, coins: 9, bank: 41 }]) {
       expect((await runSequence(text, initial, [...path, end])).outcome).toBe('unverified');
+    }
+  });
+
+  test('ordered interactions require the recipe inputs, exact product and Crafting XP', async () => {
+    const text = 'Craft one pair of leather boots, then equip the leather boots.';
+    const made = { leather: 0, boots: 1, xp: 116 };
+    for (const extra of [{}, { thread: 0 }]) {
+      expect(await runSequence(text, {}, [{ ...made, ...extra }, { boots: 0, equipped: true }]))
+        .toMatchObject({ outcome: 'done', observed: ['craft', 'equip'] });
+    }
+    for (const change of [{ leather: 1 }, { boots: 0 }, { boots: 2 }, { xp: 100 }, { coins: 9 }, { needle: 0 }]) {
+      expect(await runSequence(text, {}, [{ ...made, ...change }]))
+        .toMatchObject({ outcome: 'unverified', observed: ['craft'] });
+    }
+    expect(await runSequence(text, { thread: 0 }, [])).toMatchObject({ outcome: 'unverified', observed: [] });
+    expect(await runSequence('Craft one pair of leather boots and stop.', {}, [made])).toMatchObject({ outcome: 'done', observed: ['craft'] });
+  });
+
+  test('ordered interactions validate each gem separately and stop on failure', async () => {
+    const first = { rough: 1, gems: 1, xp: 150 };
+    const second = { rough: 0, gems: 2, xp: 200 };
+    const text = 'Cut 2 sapphires with a chisel.';
+    expect(await runSequence(text, {}, [first, second])).toMatchObject({ outcome: 'done', observed: ['craft', 'craft'] });
+    expect(await runSequence(text, {}, [second])).toMatchObject({ outcome: 'unverified', observed: ['craft'] });
+  });
+
+  test('ordered interactions require a verified conversation, not a successful job or a claim of quest completion', async () => {
+    const text = "Talk to Aubury, choose \"Oh, it's a rune shop. No thank you, then.\", then finish the dialogue.";
+    expect(await runSequence(text, {}, [{ reply: true }])).toMatchObject({ outcome: 'done', observed: ['dialogue'] });
+    expect(await runSequence(text, {}, [{}])).toMatchObject({ outcome: 'unverified', observed: ['dialogue'] });
+    expect(await runSequence(text, {}, [{ reply: true, dialogue: true }])).toMatchObject({ outcome: 'unverified' });
+    expect(await runSequence('Walk to (3212,3424), then talk to Romeo and finish the dialogue.', {},
+      [{ x: 3212, z: 3424 }, { reply: true }])).toMatchObject({ outcome: 'done', observed: ['walk', 'dialogue'] });
+    for (const bad of [text + ' Complete Rune Mysteries.', 'Talk to Aubury, choose anything and finish the dialogue.',
+      'Craft 1 pair of leather boots without a needle.', 'Cut 0 rubies.', 'Craft 2 boots and sell them.']) {
+      expect((await runSequence(bad, {}, [])).toolNames).not.toContain('run_steps');
     }
   });
 
