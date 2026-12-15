@@ -71,6 +71,88 @@ describe('runInstruction', () => {
     expect(r.stopReason).toBe('error');
   });
 
+  test('a guarded walk verifies the approach, guard search and final tile in order', async () => {
+    const request = "Walk back to my exact original tile (3265,3398) on foot only and verify the coordinates. Close the bank first. Walk to (3263,3406) immediately west of the Varrock gate, open the gate at (3264,3406) once and continue through the guard's search dialogue until you are across. Only click Continue on the guard's dialogue. Then walk to (3265,3398). No teleports, item use, trading, combat or other actions. I have no vials that can be confiscated.";
+    for (const fault of ['none', 'bank still open', 'skipped approach', 'no search', 'wrong side', 'wrong final tile', 'respawn']) {
+      const jobs: string[] = [];
+      let pos = { x: 3252, z: 3420, level: 0, lifeId: 1 };
+      const { d, calls } = deps([reply([{ type: 'tool_use', id: 'r', name: 'walk_route', input: {} }])], {
+        playerPos: () => pos,
+        runJob: async (code, _, __, options) => {
+          jobs.push(code);
+          const to = options?.args as { x: number; z: number };
+          let output = '── Result ──\nReached exact tile';
+          if (jobs.length === 1) {
+            expect(code).toContain('closeBank');
+            if (fault === 'bank still open') output = '── Result ──\n{"__jobOutcome":"fail","reason":"Bank closure not verified"}';
+            expect(code).toContain('walkExact');
+            expect(to).toMatchObject({ x: 3263, z: 3406 });
+            pos = { ...pos, x: fault === 'skipped approach' ? 3265 : to.x, z: to.z };
+          } else if (jobs.length === 2) {
+            expect(code).toContain('crossGuardedGate');
+            expect(to).toMatchObject({ x: 3264, z: 3406 });
+            output = fault === 'no search' ? 'Success!' : '── Result ──\nGuard search complete';
+            pos = { ...pos, x: fault === 'wrong side' ? 3263 : 3264, z: 3405, lifeId: fault === 'respawn' ? 2 : 1 };
+          } else {
+            expect(code).toContain('walkExact');
+            expect(to).toMatchObject({ x: 3265, z: 3398 });
+            pos = { ...pos, x: fault === 'wrong final tile' ? 3264 : to.x, z: to.z };
+          }
+          return { exitCode: 0, output, timedOut: false, aborted: false, durationMs: 1_000 };
+        },
+      });
+      const result = await runInstruction(d, request, 'alice', new AbortController().signal);
+      const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+      expect(tools).toContain('walk_route');
+      expect(tools).not.toContain('run_code');
+      expect(tools).not.toContain('run_script');
+      expect(jobs.length).toBe(['bank still open', 'skipped approach'].includes(fault) ? 1 : ['none', 'wrong final tile'].includes(fault) ? 3 : 2);
+      expect(result.verifiedWalk === true).toBe(fault === 'none');
+      if (fault === 'none') {
+        expect(result.finishStatus).toBe('done');
+        expect(result.summary).toContain('(3265, 3398)');
+        expect(result.summary).toContain('guard');
+      }
+    }
+  });
+
+  test('a guarded walk cannot absorb extra tasks or contradictory directions', async () => {
+    const walk = "Walk to (3263,3406), open the gate at (3264,3406) once and continue through the guard's search dialogue until you are across. Then walk to (3268,3399).";
+    for (const request of [walk, walk + ' Talk to the bartender.', walk.replace('once', 'twice'),
+      walk.replace('3263', '3266'), 'Walk back to (3200,3200). ' + walk]) {
+      const { d, calls } = deps([reply([{ type: 'tool_use', id: 'b', name: 'finish', input: { status: 'blocked', summary: 'Stopped.' } }])],
+        { playerPos: () => ({ x: 3252, z: 3420 }) });
+      await runInstruction(d, request, 'alice', new AbortController().signal);
+      const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+      expect(tools.includes('walk_route')).toBe(request === walk);
+    }
+  });
+
+  test('via applies to its destination before the next leg, without swallowing a side task', async () => {
+    for (const tail of ['then walk to (3214,3215)', 'then collect a log at (3214,3215)']) {
+      const { d, calls } = deps([reply([{ type: 'tool_use', id: 'b', name: 'finish', input: { status: 'blocked', summary: 'Stopped.' } }])],
+        { playerPos: () => ({ x: 3210, z: 3211 }) });
+      await runInstruction(d, 'Walk to (3212,3213) via (3211,3212), ' + tail + '. Walk only.', 'alice', new AbortController().signal);
+      const tool = (calls[0] as { tools: { name: string; description: string }[] }).tools.find(t => t.name === 'walk_route');
+      if (tail.includes('collect')) expect(tool).toBeUndefined();
+      else expect(tool?.description).toContain('walk to (3211, 3212), then walk to (3212, 3213), then walk to (3214, 3215)');
+    }
+  });
+
+  test('explicit walk verbs between waypoints preserve order, including a return to the start', async () => {
+    const visits: unknown[] = [];
+    const { d } = deps([reply([{ type: 'tool_use', id: 'r', name: 'walk_route', input: {} }])], {
+      playerPos: () => visits.at(-1) as { x: number; z: number },
+      runJob: async (_, __, ___, opts) => {
+        visits.push(opts?.args);
+        return { exitCode: 0, output: 'Reached exact tile', timedOut: false, aborted: false, durationMs: 500 };
+      },
+    });
+    const r = await runInstruction(d, 'Walk to (3210,3212), then walk to (3213,3215). Then walk back to (3210,3212) and stop.', 'alice', new AbortController().signal);
+    expect(visits).toEqual([{ x: 3210, z: 3212 }, { x: 3213, z: 3215 }, { x: 3210, z: 3212 }]);
+    expect(r.verifiedWalk).toBe(true);
+  });
+
   test('walk-only jobs visit the via tile first and report each verified leg', async () => {
     const progress: string[] = [];
     const visits: unknown[] = [];

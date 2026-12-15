@@ -12,7 +12,7 @@ import {
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
-import { requestedWalk, requiresWalkMode, walkRoute } from './walk';
+import { requestedWalk, requiresWalkMode, walkDescription, walkRoute } from './walk';
 import { parseContinuation, singleAttempt } from '../shared/continuation';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
 import type {
@@ -76,17 +76,18 @@ export async function runInstruction(
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
   const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
-  const walkOnly = playerRequest && requiresWalkMode(request);
+  const itinerary = route && route.steps.length > 1;
+  const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
+    if (itinerary) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
     if (walkOnly && (t.name === 'run_code' || t.name === 'run_script')) return false;
     return !REVIEW_ONLY_TOOLS.has(t.name) && !(fromStart && t.name === 'escalate');
   });
   if (route) {
     tools.push({
       name: 'walk_route',
-      description: 'Use for a standalone walk. Walk without running, verify each exact tile in order, then end the request. No other actions. Only use when this route matches all instructions: ' +
-        route.map(p => `(${p.x}, ${p.z})`).join(' then ') + '. Each leg must fit the job time limit. If unsafe or unsuitable, finish blocked.',
+      description: walkDescription(route),
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     });
   }

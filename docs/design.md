@@ -220,7 +220,7 @@ Tools of the AI:
 | Tool | Effect |
 |---|---|
 | `run_code`, `run_script` | Start a job in the box, from new code or from a saved script. |
-| `walk_route` | Ends a standalone coordinate walk. Each box job checks the full path against the time available, then clicks one adjacent tile at a time because the client sets the run flag on every move. The orchestrator verifies each leg. An approach or a walk followed by another task stays in the agent loop. Explicit no-running instructions keep ordinary movement jobs disabled. |
+| `walk_route` | Checks exact waypoints in order, including via points and return legs. The box walks one adjacent tile at a time because the client sets the run flag on every move. For the east Varrock gate search, a fixed job opens the gate once from the west, advances only the two expected Guard pages and checks the crossing. The orchestrator checks each position, floor and life before proceeding. Unrecognized follow-up tasks stay in the agent loop. Explicit no-running instructions keep ordinary movement jobs disabled. |
 | `save_script`, `edit_script`, `restore_script`, `list_scripts`, `read_script`, `delete_script`, `archive_script` | Manage, patch, restore and archive saved scripts. |
 | `mark_reviewed` | Review wakes only: record that the AI checked these scripts and kept them. |
 | `search_knowledge`, `read_knowledge` | Search the knowledge pack (`knowledge/`, `vendor/rs-sdk/learnings/`, `vendor/rs-sdk/wiki/` titles, and generated item/weapon/armour/food pages from `src/agent/knowledge.ts`, `src/agent/catalog.ts`, and `src/agent/wield.ts`), and read a full knowledge or wiki page or heading section. |

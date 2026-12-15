@@ -91,7 +91,7 @@ export interface AgentDeps {
   /** Optional callback invoked when a saved script is deleted. */
   onScriptDeleted?(name: string): void;
   /** Optional provider of the player's current world position and combat level. */
-  playerPos?(): { x: number; z: number; combatLevel?: number } | null;
+  playerPos?(): { x: number; z: number; level?: number; lifeId?: number; combatLevel?: number } | null;
   /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */
   itemLedger?(item: string): ItemLedgerEntry[] | Promise<ItemLedgerEntry[]>;
   /** When set, the AI gets record_quest. `added` is false when the quest was already recorded at `at`. */

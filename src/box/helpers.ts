@@ -1704,6 +1704,57 @@ async function raceWalkWithSignal(
   }
 }
 
+/** East Varrock gate in the pinned server's east_gate.rs2. The server moves
+ * the player across after two distinct guard pages. Never retry the Open. */
+export async function crossGuardedGate(
+  sdk: Pick<HelperSdk, 'getState' | 'getInventory' | 'sendInteractLoc' | 'clickDialogByText' | 'waitForTicks'>,
+  { x, z }: HelperPoint,
+  protections?: WalkOptions['protections'],
+) {
+  const state = sdk.getState();
+  const start = state?.player;
+  const safe = (p: PlayerState | null | undefined) => p && !p.isDead && p.hp > 0 && p.level === 0 &&
+    p.lifeId === start?.lifeId && !p.combat?.inCombat && !isFleeing(protections) && !shouldWrapUp(3_000);
+  if (!start || !safe(start) || start.worldX !== x - 1 || start.worldZ !== z || x !== 3264 ||
+      (z !== 3405 && z !== 3406) || state.dialog?.isOpen || state.bank?.isOpen) return fail('Unsafe gate approach');
+  // The guard takes Ethenea, Liquid honey and Sulphuric broline during the search.
+  if (sdk.getInventory().some(i => [415, 416, 417].includes(i.id))) return fail('Guard would confiscate a vial');
+  const gate = state.nearbyLocs?.find(l => l.level === 0 && l.x === x && l.z === z &&
+    l.id === (z === 3405 ? 2050 : 2051) && l.name === 'Gate');
+  const open = gate?.optionsWithIndex.find(o => /^open$/i.test(o.text));
+  if (!gate || !open || !sdk.sendInteractLoc || !sdk.clickDialogByText || !sdk.waitForTicks) return fail('Gate unavailable');
+  if (!(await sdk.sendInteractLoc(x, z, gate.id, open.opIndex)).success) return fail('Gate rejected');
+
+  const pages = [/\bconduct a search on you\b/i, /\byou may now pass\b/i];
+  let lastPage: string | undefined;
+  let clicked = 0;
+  for (let t = 0; t < 30; t++) {
+    await sdk.waitForTicks(1);
+    const current = sdk.getState();
+    const p = current?.player;
+    if (!p || !safe(p)) return fail('Gate interrupted');
+    const dialog = current.dialog;
+    if (p.worldX === x && (p.worldZ === 3405 || p.worldZ === 3406) && !dialog?.isOpen) {
+      if (clicked !== pages.length) return fail('Search not observed');
+      await sdk.waitForTicks(2);
+      const end = sdk.getState()?.player;
+      if (!end || !safe(end) || end.worldX !== x || ![3405, 3406].includes(end.worldZ)) return fail('Left gate exit');
+      return 'Guard search complete';
+    }
+    if (p.worldX !== x - 1 || ![3405, 3406].includes(p.worldZ)) return fail('Left gate approach');
+    if (!dialog?.isOpen || dialog.isWaiting || dialog.pageId === lastPage) continue;
+    const parts = dialog.allComponents?.map(c => c.text?.trim()).filter(Boolean) ?? [];
+    if (!dialog.pageId || parts[0] !== 'Guard' || !pages[clicked]?.test(parts.join(' ')) ||
+        dialog.options.length !== 1 || !CONTINUE_BUTTON.test(dialog.options[0]!.text)) {
+      return fail('Unexpected guard dialogue');
+    }
+    lastPage = dialog.pageId;
+    if (!(await sdk.clickDialogByText(CONTINUE_BUTTON)).success) return fail('Guard dialogue changed');
+    clicked++;
+  }
+  return fail('Guard crossing timed out');
+}
+
 /** One exact leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
 export async function walkExact(
   sdk: Pick<HelperSdk, 'getState'> & {

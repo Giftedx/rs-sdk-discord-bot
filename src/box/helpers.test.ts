@@ -31,6 +31,7 @@ import {
   waitUntil,
   walkRoute,
   walkExact,
+  crossGuardedGate,
   withdrawItems,
   type HelperSdk,
 } from './helpers';
@@ -96,6 +97,61 @@ describe('job route checks', () => {
     checkJobActions(bot, sdk);
     for (const ok of [false, false, true, false, false, false]) await bot.attack(ok);
     await expect(bot.attack(false)).rejects.toThrow('already_in_combat');
+  });
+});
+
+describe('crossGuardedGate', () => {
+  async function crossing(fault = '') {
+    const player = { ...alivePlayer(), worldX: 3263, worldZ: 3406 };
+    const gate = { id: 2051, name: 'Gate', x: 3264, z: 3406, level: 0, distance: 1,
+      optionsWithIndex: [{ opIndex: 1, text: 'Open' }], options: ['Open'] };
+    const calls: string[] = [];
+    let tick = 0;
+    const sdk: HelperSdk = {
+      getInventory: () => fault === 'vial' ? [invItem(0, 'Liquid honey', 416)] : [],
+      getState: () => {
+        const open = tick >= 1 && tick <= 4;
+        const first = tick <= 2;
+        const page = first ? 'search' : 'pass';
+        const text = first ? 'Halt. I need to conduct a search on you.' : 'You may now pass.';
+        return { player, tick, nearbyLocs: [gate], dialog: {
+          isOpen: open, isWaiting: false, pageId: page,
+          options: [{ text: fault === 'choice' ? 'Buy' : 'Click here to continue', index: 1, componentId: 4892 }],
+          allComponents: [{ text: fault === 'stranger' ? 'Shopkeeper' : 'Guard' },
+            { text: fault === 'wrong page' ? 'Hello' : text }],
+        } } as ReturnType<HelperSdk['getState']>;
+      },
+      sendInteractLoc: async (x, z, id, op) => {
+        calls.push([x, z, id, op].join(','));
+        return { success: true, message: '' };
+      },
+      clickDialogByText: async pattern => {
+        expect('Click here to continue').toMatch(pattern);
+        calls.push('continue');
+        return { success: true, message: '' };
+      },
+      waitForTicks: async () => {
+        tick++;
+        if (tick === 2 && fault === 'combat') player.combat.inCombat = true;
+        if (tick === 6 && fault !== 'stuck') { player.worldX++; player.worldZ--; }
+      },
+    };
+    const result = await crossGuardedGate(sdk, gate);
+    return { calls, result };
+  }
+
+  test('opens once and clicks each distinct guard Continue page once before crossing', async () => {
+    expect(await crossing()).toEqual({ calls: ['3264,3406,2051,1', 'continue', 'continue'], result: 'Guard search complete' });
+  });
+
+  test('refuses confiscation, other speakers, choices, combat, wrong pages and missing movement', async () => {
+    for (const fault of ['vial', 'stranger', 'choice', 'combat', 'wrong page', 'stuck']) {
+      const { calls, result } = await crossing(fault);
+      expect(result).toMatchObject({ __jobOutcome: 'fail' });
+      if (fault === 'vial') expect(calls).toEqual([]);
+      if (['stranger', 'choice', 'wrong page'].includes(fault)) expect(calls).toHaveLength(1);
+      expect(calls.filter(c => c !== 'continue').length).toBeLessThanOrEqual(1);
+    }
   });
 });
 

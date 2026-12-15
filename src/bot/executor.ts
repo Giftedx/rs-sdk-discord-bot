@@ -503,7 +503,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     },
     playerPos: () => {
       const p = ctx.freshState()?.player;
-      return p ? { x: p.worldX, z: p.worldZ, combatLevel: p.combatLevel } : null;
+      return p ? { x: p.worldX, z: p.worldZ, level: p.level, lifeId: p.lifeId, combatLevel: p.combatLevel } : null;
     },
     setTimer: (minutes, note) => {
       if (db.listTimers(guildCfg.name).length >= MAX_PENDING_TIMERS) throw new Error(`at most ${MAX_PENDING_TIMERS} pending timers per guild`);
