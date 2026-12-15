@@ -668,8 +668,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const failed = !userStopped && (outcome === 'fail' || noProgress);
     if (failed) ctx.store.markScriptRun(ap0.script, 'fail', noProgress ? 'No verified goal progress.' : summarizeJobFailure(r));
     else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
-    const mins = Math.max(1, Math.round(r.durationMs / 60_000));
-    const how = userStopped ? 'stopped by a user' : noProgress ? `made no progress in ${mins} min` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${mins} min` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const elapsed = r.durationMs < 1_000 ? 'under 1 s'
+      : r.durationMs < 60_000 ? `${Math.round(r.durationMs / 1_000)} s` : `${Math.round(r.durationMs / 60_000)} min`;
+    const how = userStopped ? 'stopped by a user' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;

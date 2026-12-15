@@ -742,6 +742,19 @@ describe('autopilot runs', () => {
     }
   });
 
+  test('a short autopilot run reports seconds in the saved result and channel', async () => {
+    const t = autopilotContext(async () => {
+      t.state.inventory[0]!.count++;
+      return { ...okJob, durationMs: 3_100 };
+    });
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const id = await runOneAutopilot(t, executor);
+      expect(t.db.getInstruction(id)!.summary).toContain('ok in 3 s.');
+      expect(t.sent.at(-1)).toContain('ok in 3 s.');
+    } finally { await executor.stopRunning(); }
+  });
+
   test('a run that reaches the target posts one celebration and ends the autopilot', async () => {
     const t = autopilotContext(async () => { t.state.inventory[0]!.count = 30; return okJob; });
     const executor = createGuildExecutor(t.ctx);
@@ -783,7 +796,7 @@ describe('autopilot runs', () => {
     try {
       const first = await runOneAutopilot(t, executor);
       expect(t.spec()!.autopilot).toMatchObject({ runs: 1, failures: 1 });
-      expect(t.db.getInstruction(first)!.summary).toContain('made no progress');
+      expect(t.db.getInstruction(first)!.summary).toContain('made no progress in 1 s.');
       await runOneAutopilot(t, executor);
       expect(t.spec()!.autopilot).toBeNull();
       const queued = t.db.raw.query("SELECT text FROM instructions WHERE wake = 'trigger'").all() as { text: string }[];
@@ -982,6 +995,45 @@ describe('continue mode', () => {
         expect(channelMessages.at(-1)).toStartWith('**Unverified**');
         expect(ctx.lastReceipt?.ended).toBe('unverified');
         expect(rowCount(db)).toBe(1);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('equipment requests check the named worn item independently of total held', async () => {
+    for (const [request, equipped, expected] of [
+      ['Equip the leather gloves', true, 'done'],
+      ['Wear Leather gloves', false, 'unverified'],
+      ['Equip the leather boots', true, 'unverified'],
+      ['Equip the leather gloves and walk north', true, 'unverified'],
+      ['Take off the leather gloves', false, 'done'],
+      ['Unequip the leather gloves', true, 'unverified'],
+      ['Remove the leather gloves', false, 'unverified'], // disappeared without returning to the backpack
+    ] as const) {
+      const { ctx, db, channelMessages } = stepContext(async () => finishReply({ summary: 'Done.', status: 'done' }));
+      const removing = /^(Take off|Unequip|Remove)/.test(request);
+      let ran = false;
+      ctx.runner.run = async () => {
+        ran = true;
+        return { exitCode: 0, output: 'Done.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      ctx.freshState = () => {
+        const worn = ran ? equipped : removing;
+        const item = { name: 'Leather gloves', count: 1 };
+        return {
+          tick: ran ? 20 : 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+          skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }],
+          inventory: worn || request.startsWith('Remove') ? [] : [item], equipment: worn ? [item] : [],
+        } as unknown as BotWorldState;
+      };
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect([request, db.requestOutcome(id)]).toEqual([request, expected]);
+        expect(channelMessages.at(-1)?.toLowerCase()).toStartWith('**' + expected + '**');
+        expect(ctx.lastReceipt?.ended ?? 'done').toBe(expected);
+        if (expected === 'done') expect(ctx.lastReceipt?.inventory ?? []).toEqual([]);
       } finally { await executor.stopRunning(); db.close(); }
     }
   });

@@ -32,6 +32,20 @@ export function checkCompletion(
     return cur.jobs === 1 && cur.jobActions === 1 ? null : unknown('I could not verify a single attempt.');
   }
 
+  // Equipping an item leaves the total held unchanged. Check the worn slot by
+  // name, and for removal require the item to have returned to the backpack.
+  const gear = /^(equip|wear|put on|unequip|take off|remove) (?:the |my )?(.+)$/.exec(text);
+  if (gear && after?.equipment) {
+    const item = gear[2]!;
+    const worn = quantity(Object.entries(after.equipment), item);
+    if (['equip', 'wear', 'put on'].includes(gear[1]!)) {
+      if (worn > 0) return null;
+    } else if (before?.equipment && !worn && quantity(Object.entries(before.equipment), item) > 0 &&
+        quantity(Object.entries(after.inventory), item) > quantity(Object.entries(before.inventory), item)) {
+      return null;
+    }
+  }
+
   const level = /^(?:get|reach|train|raise|level)(?: us| me)?(?: to)? (?:level )?(\d{1,2}) ([a-z]+)$/.exec(text);
   const skill = /^(?:get|reach|train|raise|level) ([a-z]+) to (?:level )?(\d{1,2})$/.exec(text);
   const key = SKILL_NAMES.find(k => k.toLowerCase() === (level?.[2] ?? skill?.[1]));
