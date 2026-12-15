@@ -4,6 +4,16 @@ import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_SIZES, CardDataError, cardIconId
 import { SAMPLE_CARDS } from './samples';
 
 describe('validateCardData', () => {
+  test('Nearby accepts only the supported landmark cells and tile range', () => {
+    const near = (landmarks: unknown[]) => validateCardData('nearby', { ...SAMPLE_CARDS.nearby, landmarks });
+    const place = { icon: 0, distance: 1, bearing: 270 };
+    expect(near([{ ...place, distance: 0, name: 'ignored' }]).landmarks).toEqual([{ icon: 0, distance: 0 }]);
+    for (const invalid of [{ icon: 50 }, { distance: 33 }, { bearing: 360 }, { icon: -1 }, { bearing: undefined }]) {
+      expect(() => near([{ ...place, ...invalid }])).toThrow(CardDataError);
+    }
+    expect(() => near(Array(7).fill(place))).toThrow(CardDataError);
+  });
+
   test('accepts every sample card', () => {
     for (const kind of CARD_KINDS) expect(() => validateCardData(kind, SAMPLE_CARDS[kind])).not.toThrow();
   });

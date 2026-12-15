@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { bannerView, MAP_DOTS, type MapPoint, type NearbyMarker } from './route-map';
+import { bannerView, LANDMARK_RADIUS, MAP_DOTS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark, type MapPoint, type NearbyMarker } from './route-map';
 
 const content = join(import.meta.dir, '../../vendor/rs-sdk/server/content');
 const width = 960,
@@ -118,6 +118,7 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
   const half = Math.floor(scale / 2);
   const details: Array<() => void> = [];
   const landmarks: Array<() => void> = [];
+  const places: Array<{ icon: number; x: number; y: number; dx: number; dz: number; distance: number }> = [];
   let mapped = false;
   for (
     let mx = Math.floor((end.x - cx / scale - 1) / 64);
@@ -178,7 +179,13 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
         const s = scenes.get(+loc[4]),
           m = icons.get(+loc[4]);
         if (s !== undefined) details.push(() => sprite(scene, s, 8, Math.round(scale / 3), x + half, y - half));
-        if (m !== undefined && (Math.abs(x - cx) > 38 || y < cy - 70 || y > cy + 16)) {
+        if (m !== undefined && view === 'nearby') {
+          const dx = tx - end.x, dz = tz - end.z;
+          const distance = Math.max(Math.abs(dx), Math.abs(dz));
+          if (MAP_FUNCTIONS[m] && distance <= LANDMARK_RADIUS && x >= 0 && y >= 0 && x < width && y < height) {
+            places.push({ icon: m, x, y, dx, dz, distance });
+          }
+        } else if (m !== undefined && (Math.abs(x - cx) > 38 || y < cy - 70 || y > cy + 16)) {
           landmarks.push(() => sprite(icon, m, 15, 2, x, y));
         }
       }
@@ -188,6 +195,58 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
   for (const paint of details) paint();
   for (const paint of landmarks) paint();
 
+  const legend: Landmark[] = [];
+  if (places.length) {
+    // Leave the pin, actual tile dots and trail unobstructed. A short leader
+    // links a displaced symbol to its tile. The arrow always uses the real tile.
+    const blocked = markers.map(p => ({ x: px(p.x), y: py(p.z), radius: 10 }));
+    blocked.push({ x: cx, y: cy - 30, radius: 26 }, { x: cx, y: cy - 4, radius: 8 });
+    const trail: Array<(x: number, y: number) => boolean> = [];
+    for (let k = 1; k < points.length; k++) {
+      const a = points[k - 1], b = points[k];
+      if (b.gap || a.level !== plane || b.level !== plane) continue;
+      const x = px(a.x), y = py(a.z), dx = px(b.x) - x, dy = py(b.z) - y;
+      const lengthSq = dx * dx + dy * dy;
+      if (!lengthSq) continue;
+      trail.push((i, j) => {
+        const t = Math.max(0, Math.min(1, ((i - x) * dx + (j - y) * dy) / lengthSq));
+        return Math.hypot(i - x - dx * t, j - y - dy * t) < 28;
+      });
+    }
+    if (points.length > 1 && points[0].level === plane && !points[0].gap) {
+      blocked.push({ x: px(points[0].x), y: py(points[0].z), radius: 14 });
+    }
+    const offsets = [[0,0], [0,-38], [38,0], [0,38], [-38,0], [30,-30], [30,30], [-30,30], [-30,-30]];
+    const badges: Array<() => void> = [];
+    for (const place of places.sort((a, b) => a.distance - b.distance || a.icon - b.icon)) {
+      if (legend.length === MAX_LANDMARKS) break;
+      if (legend.some(l => l.icon === place.icon)) continue;
+      const { icon: index, x, y, dx, dz, distance } = place;
+      for (const [mx, my] of offsets) {
+        const i = x + mx, j = y + my;
+        if (i < 21 || j < 21 || i >= width - 21 || j >= height - 21) continue;
+        if (blocked.some(b => Math.hypot(i - b.x, j - b.y) < b.radius + 21)) continue;
+        if (trail.some(overlaps => overlaps(i, j))) continue;
+        blocked.push({ x: i, y: j, radius: 21 });
+        if (mx || my) {
+          for (const r of [3, 1]) {
+            for (let n = 0; n <= 40; n++) disk(x + Math.round(mx * n / 40), y + Math.round(my * n / 40), r, r === 3 ? 0x251e17 : 0xffe4a5);
+          }
+          disk(x, y, 4, 0xffe4a5);
+        }
+        badges.push(() => {
+          disk(i, j, 19, 0x211a12);
+          disk(i, j, 17, 0xd6bc83);
+          disk(i, j, 15, 0x534634);
+          sprite(icon, index, 15, 2, i, j);
+        });
+        const bearing = (Math.round(Math.atan2(dx, dz) * 180 / Math.PI) + 360) % 360;
+        legend.push({ icon: index, distance, ...(distance ? { bearing } : {}) });
+        break;
+      }
+    }
+    for (const paint of badges) paint();
+  }
   // Outline the full trail first. The bright dashes then stay legible at intersections.
   for (const outline of [true, false]) {
     let length = 0;
@@ -244,7 +303,7 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
       }
     }
   }
-  return PNG.sync.write(png);
+  return { png: PNG.sync.write(png), landmarks: legend };
 }
 
 self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby'; markers: NearbyMarker[] }>) => {

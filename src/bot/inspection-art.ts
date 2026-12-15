@@ -1,9 +1,10 @@
 import { renderOutfit } from '../cards/outfit';
 import { renderChathead } from '../cards/chathead';
-import { renderRouteMap, type MapPoint, type NearbyMarker } from '../cards/route-map';
+import { renderMapPicture, type MapPicture, type MapPoint, type NearbyMarker } from '../cards/route-map';
 import { isCardFrame, isCardGif, type EquipmentCard } from '../cards/schema';
 import type { Route } from '../discord/banner';
 import { bounded, errText } from '../shared/runtime';
+import { regionName } from '../shared/regions';
 import type { GuildContext, Inspection } from './guild-context';
 
 // Transparent pixel reserves the figure area in the normal equipment layout.
@@ -23,9 +24,9 @@ export function nearbyPoints(point: MapPoint, id: number | null, route?: Route):
 }
 
 // One entry per picture per guild. Share work across simultaneous button clicks.
-function cachedPicture() {
-  let last: { key: string; png: Promise<Uint8Array> } | undefined;
-  return (key: string, draw: () => Promise<Uint8Array>) => {
+function cachedPicture<T = Uint8Array>() {
+  let last: { key: string; png: Promise<T> } | undefined;
+  return (key: string, draw: () => Promise<T>) => {
     if (last?.key === key) return last.png;
     const png = draw();
     last = { key, png };
@@ -46,7 +47,7 @@ export async function equippedHead(ctx: GuildContext, headId: number | undefined
 
 export function inspectionArt(ctx: GuildContext) {
   const portrait = cachedPicture();
-  const map = cachedPicture();
+  const map = cachedPicture<MapPicture>();
   const animation = cachedPicture();
   return {
     equipment: async (gear: readonly { slot: number; id: number }[], data?: EquipmentCard) => {
@@ -88,7 +89,11 @@ export function inspectionArt(ctx: GuildContext) {
       )
         return;
       const points = nearbyPoints(point, ctx.current?.row.id ?? null, ctx.art?.routes.get(ctx.guildCfg.name));
-      return () => map(JSON.stringify([points, markers]), () => renderRouteMap(points, 'nearby', markers));
+      return () => map(JSON.stringify([points, markers]), async () => {
+        const picture = await renderMapPicture(points, 'nearby', markers);
+        const area = regionName(point.x, point.z, point.level);
+        return area === 'Unknown' ? picture : { ...picture, area: area + (point.level ? ' · Floor ' + point.level : '') };
+      });
     },
   };
 }
@@ -97,8 +102,16 @@ export function drawInspection(ctx: GuildContext, { req, art }: Inspection) {
   return ctx.cardSemaphore
     .acquire(async () => {
       if (ctx.stopping) return null;
-      const png = art ? await bounded(Promise.resolve().then(art), req.kind === 'equipment' ? 10000 : 3000) : undefined;
+      const picture = art ? await bounded(Promise.resolve().then(art), req.kind === 'equipment' ? 10000 : 3000) : undefined;
       if (ctx.stopping) return null;
+      if (picture && !(picture instanceof Uint8Array)) {
+        // Keep the legend tied to this exact map. Never mutate the request or expose map coordinates in facts.
+        if (req.kind === 'nearby' && isCardFrame(picture.png)) {
+          return ctx.link.drawCard('nearby', { ...req.data, area: picture.area, landmarks: picture.landmarks }, picture.png);
+        }
+        return ctx.link.drawCard(req.kind, req.data as never);
+      }
+      const png = picture;
       if (req.kind === 'equipment' && png && isCardGif(png)) return png;
       if (req.kind === 'dialogue' && req.data.lines.some(l => l.player) && !req.data.chathead && ctx.cfg.gameAvatar && ctx.link.chathead) {
         const face = await bounded(ctx.link.chathead(), 750);

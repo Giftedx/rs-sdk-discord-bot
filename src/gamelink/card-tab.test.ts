@@ -334,9 +334,10 @@ describe('card tab', () => {
     const face = await tab!.draw('equipment', SAMPLE_CARDS.equipment, frame);
     expect(pngSize(face).height).toBeGreaterThan(pngSize(plain).height);
     const full = {
-      npcs: Array(8).fill(SAMPLE_CARDS.nearby.npcs[0]),
+      npcs: Array(8).fill({ ...SAMPLE_CARDS.nearby.npcs[0], service: 'Talk-to' }),
       players: Array(8).fill(SAMPLE_CARDS.nearby.players[0]),
       items: Array(8).fill(SAMPLE_CARDS.nearby.items[0]),
+      landmarks: [5, 12, 11, 7, 35, 40].map(icon => ({ icon, distance: 32, bearing: 315 })),
     };
     const area = await tab!.draw('nearby', full, frame);
     expect(pngSize(area).height).toBeGreaterThan(pngSize(await tab!.draw('nearby', full)).height);
@@ -349,8 +350,11 @@ describe('card tab', () => {
       };
       const nearbyHeight = await w.renderCard('nearby', sample, {}, png);
       const dots = document.querySelectorAll('.nearby .label img').length;
+      const places = document.querySelectorAll('.places img').length;
+      const clipped = Array.from(document.querySelectorAll('.places .nm,.places .d')).some(e => e.scrollWidth > e.clientWidth);
       await w.renderCard('nearby', sample, {});
       const noMap = document.querySelectorAll('.nearby .label img').length;
+      const noPlaces = !document.querySelector('.places');
       await w.renderCard('equipment', { worn: [] }, {}, png);
       const empty = document.querySelectorAll('.slot.empty img').length;
       const portrait = document.querySelectorAll('.portrait').length;
@@ -361,10 +365,10 @@ describe('card tab', () => {
       const locked = document.querySelector('.pt.lock')?.textContent;
       const active = document.querySelector('.pt.on')?.textContent;
       w.clearCard();
-      return { nearbyHeight, dots, noMap, empty, portrait, icons, locked, active };
+      return { nearbyHeight, dots, places, clipped, noMap, noPlaces, empty, portrait, icons, locked, active };
     }, full, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
     expect(check.nearbyHeight).toBeLessThanOrEqual(CARD_SIZES.nearby.height);
-    expect(check).toMatchObject({ dots: 3, noMap: 0 });
+    expect(check).toMatchObject({ dots: 3, places: 6, clipped: false, noMap: 0, noPlaces: true });
     expect(check).toMatchObject({ empty: 11, portrait: 1, icons: ['Protect from Melee', 'Thick Skin', 'Rapid Heal'] });
     expect(check.locked).toContain('Unlock at 43');
     expect(check.active).toContain('Thick SkinActive');

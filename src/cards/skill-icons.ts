@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isPng } from './schema';
-import { MAP_DOTS } from './route-map';
+import { MAP_DOTS, MAP_FUNCTIONS } from './route-map';
 import { SPELL_CELLS } from './skill-unlocks';
 
 export const SKILL_SPRITE_DIR = join(import.meta.dir, '../../vendor/rs-sdk/server/content/sprites');
@@ -45,11 +45,13 @@ export const CARD_CELLS = {
     ['tab:' + tab, { sheet: 'sideicons', index, size: 30, cols: 13 }])),
   ...Object.fromEntries(Object.entries(MAP_DOTS).map(([kind, index]) =>
     ['dot:' + kind, { sheet: 'mapdots', index, size: 4, height: 5, cols: 4 }])),
+  ...Object.fromEntries(MAP_FUNCTIONS.map((_, index) =>
+    ['landmark:' + index, { sheet: 'mapfunction', index, size: 15, cols: 7 }])),
   ...Object.fromEntries(slots.map((slot, index) => ['slot:' + slot, { sheet: 'wornicons', index, size: 32, cols: 4 }])),
   ...Object.fromEntries(['prayeron', 'prayeroff'].flatMap(sheet =>
     PRAYER_NAMES.map((key, index) => [sheet + ':' + key.replaceAll('_', ''), { sheet, index, size: 30, cols: 4 }]))),
 };
-const sheets = ['staticons', 'staticons2', 'sideicons', 'wornicons', 'prayeron', 'prayeroff', 'mapdots', 'magicon', 'magicon2'] as const;
+const sheets = ['staticons', 'staticons2', 'sideicons', 'wornicons', 'prayeron', 'prayeroff', 'mapdots', 'mapfunction', 'magicon', 'magicon2'] as const;
 export type SkillSheets = Partial<Record<typeof sheets[number], string>>;
 
 /** Omit missing sheets so the card can still show text. */

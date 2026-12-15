@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { PNG } from 'pngjs';
-import { bannerView, renderRouteMap, type MapPoint } from '../cards/route-map';
+import { bannerView, renderMapPicture, renderRouteMap, type MapPoint } from '../cards/route-map';
 import { bannerSync, type BannerRecord, type Route } from './banner';
 
 function fixture() {
@@ -368,6 +368,26 @@ test('banner centres the shop walk and keeps the northbound pin clear of the cro
   expect(pixel(north, 433, 32)).toBe(0x291915);
   expect(pixel(north, 527, 315)).toBe(0x49341e);
   expect(pixel(north, 480, 300)).not.toBe(0x273b40);
+}, 30_000);
+
+test('Nearby keeps the exact tile dot when a shop shares it and lists only local landmarks on this floor', async () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+  const end = { x: 2797, z: 3155, level: 0 };
+  const shop = { x: 2803, z: 3152 };
+  const { png, landmarks } = await renderMapPicture([end], 'nearby', [{ ...shop, kind: 'npc' }]);
+  expect(landmarks).toEqual([
+    { icon: 31, distance: 3, bearing: 270 },
+    { icon: 7, distance: 6, bearing: 117 },
+    { icon: 40, distance: 17, bearing: 68 },
+  ]);
+  const map = PNG.sync.read(Buffer.from(png));
+  expect(map.data.readUInt32BE(4 * (240 * map.width + 640)) >>> 8).toBe(0xeded00);
+  expect((await renderMapPicture([{ ...end, level: 1 }], 'nearby')).landmarks).toEqual([]);
+  expect((await renderMapPicture([end], 'banner')).landmarks).toEqual([]);
+  const city = await renderMapPicture([{ x: 3253, z: 3420, level: 0 }], 'nearby');
+  expect(city.landmarks[0]).toEqual({ icon: 5, distance: 1, bearing: 90 });
+  expect(new Set(city.landmarks.map(l => l.icon)).size).toBe(6);
+  expect(city.landmarks).toHaveLength(6);
 }, 30_000);
 
 test('the Nearby map keeps the player centred and draws a north-up trail only on observed movement', async () => {

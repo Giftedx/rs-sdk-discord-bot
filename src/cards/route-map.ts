@@ -9,6 +9,23 @@ export interface MapPoint {
 export const MAP_DOTS = { item: 0, npc: 1, player: 2 } as const;
 export type NearbyMarker = { kind: keyof typeof MAP_DOTS; x: number; z: number };
 
+// mapfunction.png cells in the order specified by the pinned .loc definitions.
+// Cell 50 (vegetable stall) is blank in this revision.
+export const MAP_FUNCTIONS = [
+  'General store', 'Sword shop', 'Magic shop', 'Axe shop', 'Helmet shop', 'Bank', 'Quest start',
+  'Amulet shop', 'Mining site', 'Furnace', 'Anvil', 'Combat training', 'Dungeon entrance',
+  'Staff shop', 'Platebody shop', 'Platelegs shop', 'Scimitar shop', 'Archery shop', 'Shield shop',
+  'Altar', 'Herbalist', 'Jewellery shop', 'Gem shop', 'Crafting shop', 'Candle shop', 'Fishing shop',
+  'Fishing spot', 'Clothes shop', 'Potion shop', 'Silk stall', 'Kebab shop', 'Pub', 'Mace shop',
+  'Tanner', 'Rare trees', 'Spinning wheel', 'Food shop', 'Cooking shop', 'Minigame', 'Water source',
+  'Cooking range', 'Skirt shop', 'Pottery', 'Flour mill', 'Mining shop', 'Chainbody shop',
+  'Silver stall', 'Fur stall', 'Spice stall', 'Agility course',
+] as const;
+export const MAX_LANDMARKS = 6;
+export const LANDMARK_RADIUS = 32;
+export interface Landmark { icon: number; distance: number; bearing?: number }
+export interface MapPicture { png: Uint8Array; landmarks: Landmark[]; area?: string }
+
 // Discord crops the top and bottom of the banner. Its avatar and menu cover opposite corners.
 export function bannerView(points: MapPoint[]) {
   const end = points.at(-1)!;
@@ -44,7 +61,11 @@ export function bannerView(points: MapPoint[]) {
   throw new Error('Cannot frame the route');
 }
 
-export function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = 'banner', markers: NearbyMarker[] = []): Promise<Uint8Array> {
+export async function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = 'banner', markers: NearbyMarker[] = []): Promise<Uint8Array> {
+  return (await renderMapPicture(points, view, markers)).png;
+}
+
+export function renderMapPicture(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[] = []): Promise<MapPicture> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./route-map-worker.ts', import.meta.url).href);
     const timer = setTimeout(fail, 20_000);
@@ -57,8 +78,8 @@ export function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearby' = '
       reject(new Error('Cannot draw the route map'));
     }
     worker.onerror = fail;
-    worker.onmessage = (e: MessageEvent<Uint8Array | null>) => {
-      if (!e.data?.length) return fail();
+    worker.onmessage = (e: MessageEvent<MapPicture | null>) => {
+      if (!e.data?.png.length) return fail();
       stop();
       resolve(e.data);
     };
