@@ -12,7 +12,7 @@ function row(id: number, wake: InstructionRow['wake'] = 'instruction'): Instruct
   } as InstructionRow;
 }
 
-function fixture(opts: { idleMs?: number; logoutOk?: boolean } = {}) {
+function fixture(opts: { idleMs?: number; logoutOk?: boolean; lastGameWakeEnd?: number } = {}) {
   let clock = 1_000_000;
   let status = 'in_game';
   let reason: string | null = null;
@@ -26,6 +26,7 @@ function fixture(opts: { idleMs?: number; logoutOk?: boolean } = {}) {
   const loginNotes: number[] = [];
   const idle = createIdleLogout({
     idleMs: opts.idleMs ?? 60 * MIN,
+    lastGameWakeEnd: opts.lastGameWakeEnd ?? null,
     link: {
       tabStatus: () => status as never,
       tabReason: () => reason,
@@ -75,6 +76,35 @@ describe('isResting', () => {
 });
 
 describe('idle logout', () => {
+  test('an expired clock on restart still respects active and pending work', async () => {
+    for (const active of [true, false]) {
+      const fx = fixture({ idleMs: MIN, lastGameWakeEnd: 1 });
+      fx.setBusy(active);
+      fx.setAhead(!active);
+      fx.idle.tick();
+      fx.setBusy(false);
+      fx.setAhead(false);
+      fx.advance(MIN - 1);
+      fx.idle.tick();
+      expect(fx.calls).toEqual([]);
+      fx.advance(1);
+      fx.idle.tick();
+      await settle();
+      expect(fx.calls).toEqual(['logout']);
+    }
+  });
+
+  test('invalid and future timestamps allow one full interval', () => {
+    for (const lastGameWakeEnd of [NaN, -1, 2_000_000]) {
+      const fx = fixture({ idleMs: MIN, lastGameWakeEnd });
+      fx.idle.tick();
+      expect(fx.calls).toEqual([]);
+      fx.advance(MIN);
+      fx.idle.tick();
+      expect(fx.calls).toEqual(['logout']);
+    }
+  });
+
   test('logs the tab out once after the idle time with no work, and logs one line', async () => {
     const fx = fixture();
     fx.idle.tick();

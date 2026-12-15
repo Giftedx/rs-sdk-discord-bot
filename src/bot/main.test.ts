@@ -248,6 +248,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const client = ctx.clients[0]!;
     client.emit(Events.ShardReconnecting, 0);
     client.emit(Events.ShardResume, 0, 3);
+    expect(ctx.logs.some(l => /resumed \(3 replayed\) after \d+ ms/.test(l))).toBe(true);
     client.emit(Events.ShardError, new Error('socket hang up near tok-secret-value'), 0);
     await new Promise(r => setTimeout(r, 20));
     expect(ctx.logs.some(l => l.includes('reconnecting'))).toBe(true);
@@ -1454,6 +1455,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     healthSnap = { ...healthSnap, authFailures: 2 };
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
+    expect(ctx.logs.some(l => l.includes('health 30 ms') && l.includes('browser PSS 512 MiB'))).toBe(true);
     expect(alertMessages).toHaveLength(0);
     expect(ctx.logs.filter(l => l.includes('alert not posted to Discord (browser:'))).toHaveLength(1);
 
@@ -1474,6 +1476,12 @@ describe('runBot lifecycle, routing, and resilience', () => {
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
     expect(alertMessages).toHaveLength(2);
+    expect(ctx.logs.filter(l => l.includes('browser PSS 512 MiB'))).toHaveLength(1);
+    nowMs = t0 + 15 * 60_000;
+    healthLatencyMs = 5;
+    handle.tick();
+    await new Promise(r => setTimeout(r, 20));
+    expect(ctx.logs.some(l => l.includes('health 5 ms (peak 10 ms)'))).toBe(true);
     await handle.shutdown(0);
   });
 

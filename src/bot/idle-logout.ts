@@ -22,6 +22,8 @@ export function isResting(status: string, reason: string | null | undefined): bo
 export interface IdleLogoutDeps {
   /** IDLE_LOGOUT_MIN in ms. 0: no idle logout (a tab that is resting still logs in for work). */
   idleMs: number;
+  /** Restore idle time after a restart. A new guild gets a full idle interval. */
+  lastGameWakeEnd?: number | null;
   link: Pick<GuildLink, 'tabStatus' | 'tabReason' | 'logout' | 'login'>;
   /** True while work runs: an instruction or a job, or an autopilot is on. Each tick: keep it free of database queries. */
   working(): boolean;
@@ -47,7 +49,9 @@ export interface IdleLogout {
 }
 
 export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
-  let lastBusyAt = d.now();
+  const started = d.now();
+  let lastBusyAt = d.lastGameWakeEnd != null && Number.isSafeInteger(d.lastGameWakeEnd)
+    && d.lastGameWakeEnd > 0 && d.lastGameWakeEnd <= started ? d.lastGameWakeEnd : started;
   let loggingOut: Promise<void> | null = null;
   let loginSince: number | null = null;
 

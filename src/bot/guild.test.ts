@@ -4788,6 +4788,36 @@ describe('idle logout and the login before work', () => {
     fx.db.close();
   });
 
+  test('a restart counts idle time since the last game wake in this guild', async () => {
+    const tab = restingLink('in_game');
+    const fx = makeFixture(tab.opts);
+    const t0 = Date.now();
+    const finish = (guild: string, wake: 'timer' | 'review' | 'instruction') => {
+      const id = fx.db.enqueueInstruction(guild, 'alice', 'check', wake);
+      fx.db.startInstruction(id);
+      fx.db.finishInstruction(id, 'done', 'done', 0);
+    };
+    finish(fx.gCfg.name, 'timer');
+    try {
+      setSystemTime(new Date(t0 + 29 * 60_000));
+      finish('another', 'instruction');
+      finish(fx.gCfg.name, 'review');
+      fx.db.cancelWaiting(fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'cancel'));
+      const guild = await startGuild(fx.sh, fx.gCfg);
+      await guild.attach(fx.discord, () => {});
+      guild.tick();
+      expect(tab.calls).toEqual([]);
+      setSystemTime(new Date(t0 + 31 * 60_000));
+      guild.tick();
+      await Bun.sleep(10);
+      expect(tab.calls).toEqual(['logout']);
+      await guild.stop();
+    } finally {
+      setSystemTime();
+      fx.db.close();
+    }
+  });
+
   test('the guild logs the tab out after IDLE_LOGOUT_MIN with no work, and not while work waits or a timer is near', async () => {
     const tab = restingLink('in_game');
     const fx = makeFixture({ ...tab.opts, env: { IDLE_LOGOUT_MIN: '1' } });

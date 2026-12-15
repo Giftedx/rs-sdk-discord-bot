@@ -431,6 +431,12 @@ export function openDb(path: string, now: () => number = Date.now) {
       const json = spec === null || spec === undefined ? null : JSON.stringify(spec);
       db.query('INSERT INTO guild_state (guild, paused, goal_spec) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET goal_spec = excluded.goal_spec').run(guild, json);
     },
+    /** The daily review needs no game tab. A cancelled queue entry never used it. */
+    lastGameWakeEnd(guild: string): number | null {
+      const row = db.query(`SELECT MAX(ended_at) AS ended FROM instructions
+        WHERE guild = ? AND started_at IS NOT NULL AND wake <> 'review'`).get(guild) as { ended: number | null };
+      return row.ended;
+    },
     /** The newest player instruction (or continuation of one) of the guild that ended (done or stopped), or null. */
     lastFinishedInstruction(guild: string): InstructionRow | null {
       const r = db.query("SELECT * FROM instructions WHERE guild = ? AND wake IN ('instruction', 'continue') AND status IN ('done', 'stopped') ORDER BY ended_at DESC, id DESC LIMIT 1").get(guild) as Raw | null;

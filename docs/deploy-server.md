@@ -530,6 +530,19 @@ With more than one guild, the bot detaches a guild whose channel cannot work at 
 
 ## Update a running server
 
+Combine compatible changes in one release. Check the queue and active jobs before the maintenance window.
+In split mode, use a limited restart only if all these conditions hold.
+
+- Only bot or orchestrator code, tests, documentation or the game frame rate changed.
+- The update preserves the gamelink and box interfaces. Dependencies, unit files and the box configuration are unchanged.
+- The deployment check in step 7 passes before the update and after the checkout changes.
+
+For a limited restart, skip the box installation and restart in steps 4 and 6. Restart gamelink only if its frame rate changed.
+Stop and start the bot as in step 6. Complete step 7.
+The bot logs the first successful gamelink health check and then one sample every 15 minutes per socket.
+Each sample includes the response time, the peak since the last sample, browser PSS and bot RSS.
+Discord shard resume logs include the elapsed time when the bot saw the reconnect start.
+
 Run these commands from the root of your local clone with the target commit on `main`, checked out:
 
 1. Run `bun run check` locally. Do not deploy a failing commit.
@@ -545,7 +558,7 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo bash -c "$(cat)" bootstrap install main' < scripts/server-bootstrap.sh
    ```
 
-4. If `scripts/server-firewall.sh`, `scripts/server-backup.sh`, or `scripts/server-restore-test.sh` changed, install its `/usr/local/sbin/` copy again ([Deploy scripts](#deploy-scripts)). If a file in `deploy/systemd/` changed, install it again from your clone with its command from the steps above (the same `ssh ... sudo tee` line), then run `ssh <user>@<server> 'sudo systemctl daemon-reload'`. If `rs-boxd` is enabled, install its copy again after every deploy, in step 6 while the bot is stopped.
+4. If `scripts/server-firewall.sh`, `scripts/server-backup.sh`, or `scripts/server-restore-test.sh` changed, install its `/usr/local/sbin/` copy again ([Deploy scripts](#deploy-scripts)). If a file in `deploy/systemd/` changed, install it again from your clone with its command from the steps above (the same `ssh ... sudo tee` line), then run `ssh <user>@<server> 'sudo systemctl daemon-reload'`. For a full restart with `rs-boxd`, install its copy again in step 6 while the bot is stopped.
 5. If `CHROME_VERSION` in `scripts/server-bootstrap.sh` or the AppArmor profile (`deploy/apparmor/rsbot-chrome-for-testing`, a copy of the profile text in that script) changed, run phase `chrome`. If `BUN_VERSION` changed, run phase `prepare`: it installs the new root-owned `/usr/local/bin/bun` from the archive that it checks against `BUN_ZIP_SHA256`, and gives `rsbot` a copy. Running units keep the old binary until step 6 restarts them.
 6. Restart the services. Stop the bot first, while gamelink still responds:
 
@@ -553,13 +566,19 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl stop rs-discord-bot'
    ```
 
-   With `rs-boxd`, now install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
+   For a full restart with `rs-boxd`, install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl restart rs-boxd.service'
    ```
 
-   Then restart gamelink and start the bot:
+   For a limited restart with no frame rate change, keep gamelink active. Run only this command after the bot stops.
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl start rs-discord-bot'
+   ```
+
+   Otherwise, restart gamelink and start the bot:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'

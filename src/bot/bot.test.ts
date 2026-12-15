@@ -18,8 +18,8 @@ describe('loadBotConfig', () => {
     expect(c.idleGuard).toBe(true);
     expect(c.maxTurns).toBe(25);
   });
-  test('IDLE_LOGOUT_MIN: whole minutes from 0 (off) to 1440, default 60', () => {
-    expect(loadBotConfig(base, '/r').idleLogoutMs).toBe(60 * 60_000);
+  test('IDLE_LOGOUT_MIN: whole minutes from 0 (off) to 1440, default 30', () => {
+    expect(loadBotConfig(base, '/r').idleLogoutMs).toBe(30 * 60_000);
     expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '0' }, '/r').idleLogoutMs).toBe(0);
     expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '15' }, '/r').idleLogoutMs).toBe(15 * 60_000);
     expect(loadBotConfig({ ...base, IDLE_LOGOUT_MIN: '1440' }, '/r').idleLogoutMs).toBe(1_440 * 60_000);

@@ -407,6 +407,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   };
   ctx.idle = createIdleLogout({
     idleMs: cfg.idleLogoutMs,
+    lastGameWakeEnd: cfg.idleLogoutMs > 0 ? db.lastGameWakeEnd(g.name) : null,
     link,
     working: () => ctx.current !== null || runner.isRunning() || ctx.goalSpec?.autopilot != null,
     workAhead: now => db.countWaiting(g.name) > 0 || db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs),

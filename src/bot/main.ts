@@ -538,6 +538,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const disconnectedSince = new Map<string, number>();
   const healthCounters = new Map<string, { value: number; time: number }>();
   const prevPssBySocket = new Map<string, number>();
+  const healthSamples = new Map<string, { loggedAt: number; peakMs: number }>();
   let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
   let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
   let lastHealthPollAt = 0;
@@ -828,11 +829,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       void shutdown(1);
     });
     client.on(Events.ShardError, (err, id) => log(`Discord shard ${id} error: ${errText(err)}`));
+    const reconnecting = new Map<number, number>();
+    client.on(Events.ShardReady, id => { reconnecting.delete(id); });
     client.on(Events.ShardReconnecting, id => {
+      if (!reconnecting.has(id)) reconnecting.set(id, nowFn());
       log(`Discord shard ${id} reconnecting`);
     });
     client.on(Events.ShardResume, (id, replayed) => {
-      log(`Discord shard ${id} resumed (${replayed} replayed)`);
+      const start = reconnecting.get(id);
+      reconnecting.delete(id);
+      const elapsed = start === undefined ? '' : ` after ${Math.max(0, nowFn() - start)} ms`;
+      log(`Discord shard ${id} resumed (${replayed} replayed)${elapsed}`);
     });
     client.on(Events.Error, err => log(`Discord error: ${errText(err)}`));
     return () => { sessionEstablished = true; };
@@ -1056,6 +1063,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     try {
       for (const { socketPath: sock, link: subLink, counterGuild } of gamelinkLinks) {
         let h: Awaited<ReturnType<NonNullable<GameLink['health']>>> | undefined;
+        const started = nowFn();
         try {
           h = await subLink.health?.();
         } catch (err) {
@@ -1063,6 +1071,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           continue;
         }
         if (!h || lifecycle.isShuttingDown()) continue;
+        const ms = Math.max(0, nowFn() - started);
         if (h.browser?.connected === false) {
           void healthNotice(`browser:${sock}`, `Browser disconnected on ${sock}`);
         } else if (h.browser?.connected === true) {
@@ -1103,6 +1112,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           }
         }
         const pss = h.browser?.pssMb;
+        // Reuse the existing poll. Keep one peak per socket between log entries.
+        const sample = healthSamples.get(sock);
+        const peakMs = Math.max(sample?.peakMs ?? 0, ms);
+        if (!sample || pollAt - sample.loggedAt >= 15 * 60_000) {
+          const browser = typeof pss === 'number' && Number.isFinite(pss) ? `${Math.round(pss)} MiB` : 'unknown';
+          const rss = Math.round(process.memoryUsage().rss / 1_048_576);
+          log(`Gamelink ${sock} health ${ms} ms (peak ${peakMs} ms), browser PSS ${browser}, bot RSS ${rss} MiB`);
+          healthSamples.set(sock, { loggedAt: pollAt, peakMs: 0 });
+        } else {
+          sample.peakMs = peakMs;
+        }
         if (typeof pss === 'number' && Number.isFinite(pss)) {
           const prev = prevPssBySocket.get(sock);
           if (pss > PSS_SPIKE_MB || (prev !== undefined && pss > prev * 2 && pss > 1_024)) {
