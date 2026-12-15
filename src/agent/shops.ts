@@ -2,7 +2,7 @@ import type { AgentDeps } from './types';
 
 type State = NonNullable<ReturnType<NonNullable<AgentDeps['interactionState']>>>;
 type Merchant = { name: string; id: number; x: number; z: number; title: string };
-type Product = { name: string; id: number; ceiling: number };
+type Product = { name: string; id: number; ceiling: number; quantity?: number; stackable?: boolean };
 
 // npc.pack, area_varrock and area_alkharid. The client's buyPrice assumes
 // normal stock. Reserve the worst single-unit price at positive stock using
@@ -60,7 +60,7 @@ export function describeShop(s: ShopStep): string {
   if (s.kind === 'approach') return 'walk to ' + s.merchant.name + ' at (' + s.merchant.x + ', ' + s.merchant.z +
     ') opening doors if needed and check reachability without talking or trading';
   if (s.kind === 'trade') return 'open ' + s.merchant.title + ' (total limit ' + s.cap + ' coins)';
-  if (s.kind === 'buy') return 'buy 1 ' + s.product.name;
+  if (s.kind === 'buy') return 'buy ' + (s.product.quantity ?? 1) + ' ' + s.product.name;
   return 'close the shop';
 }
 
@@ -73,13 +73,18 @@ export function shopReady(s: ShopStep, a: State, initialCoins: number): boolean 
   if (a.player?.level !== 0 || a.bank.isOpen || a.dialog.isOpen || !a.shop) return false;
   if (s.kind === 'approach') return !a.shop.isOpen && !a.interface?.isOpen;
   if (s.kind === 'trade') {
-    const total = s.basket.reduce((n, p) => n + p.ceiling, 0);
+    const total = s.basket.reduce((n, p) => n + p.ceiling * (p.quantity ?? 1), 0);
+    const needed = s.basket.reduce((n, p) => n + (p.stackable ? Number(!a.inventory.some(i => i.id === p.id)) : p.quantity ?? 1), 0);
+    if (a.inventory.length + needed > 28) return false;
     return !a.shop.isOpen && atShop(a, s.merchant) && total <= Math.min(cash(a), s.cap);
   }
   if (!a.shop.isOpen || a.shop.title !== s.merchant.title) return false;
   if (s.kind !== 'buy') return true;
   const spent = initialCoins - cash(a);
-  return spent >= 0 && spent + s.product.ceiling <= s.cap && cash(a) >= s.product.ceiling;
+  const max = s.product.ceiling * (s.product.quantity ?? 1);
+  return spent >= 0 && spent + max <= s.cap && cash(a) >= max &&
+    a.shop.shopItems.some(i => i.id === s.product.id && i.name === s.product.name &&
+      i.count >= (s.product.quantity ?? 1) && i.buyPrice > 0 && i.buyPrice <= s.product.ceiling);
 }
 
 export function shopEvidence(s: ShopStep, a: State, b: State): boolean {
@@ -88,9 +93,10 @@ export function shopEvidence(s: ShopStep, a: State, b: State): boolean {
   if (s.kind === 'closeShop') return !b.shop.isOpen && !b.interface?.isOpen;
   if (!b.shop.isOpen || b.shop.title !== s.merchant.title) return false;
   if (s.kind === 'trade') return s.basket.every(p => b.shop.shopItems.some(i => i.id === p.id && i.name === p.name &&
-    i.count > 0 && i.buyPrice > 0 && i.buyPrice <= p.ceiling));
+    i.count >= (p.quantity ?? 1) && i.buyPrice > 0 && i.buyPrice <= p.ceiling));
   const paid = cash(a) - cash(b);
-  return paid > 0 && paid <= s.product.ceiling;
+  const quantity = s.product.quantity ?? 1;
+  return paid >= quantity && paid <= quantity * s.product.ceiling;
 }
 
 export const shopCode = `
@@ -113,7 +119,7 @@ if (args.kind === 'approach') {
   await sdk.waitForCondition(s => s.shop.isOpen, 8000);
   const shop = sdk.getState().shop;
   if (shop.title !== m.title || !args.basket.every(p => shop.shopItems.some(i => i.id === p.id &&
-      i.name === p.name && i.count > 0 && i.buyPrice > 0 && i.buyPrice <= p.ceiling))) {
+      i.name === p.name && i.count >= (p.quantity ?? 1) && i.buyPrice > 0 && i.buyPrice <= p.ceiling))) {
     await bot.closeShop();
     return helpers.fail("Requested stock unavailable");
   }
@@ -122,8 +128,9 @@ if (args.kind === 'approach') {
   if (args.kind === 'buy') {
     const p = args.product;
     const item = s.shop.shopItems.find(i => i.id === p.id && i.name === p.name);
-    if (!item || item.count < 1 || !(item.buyPrice > 0 && item.buyPrice <= p.ceiling) ||
-        !(await bot.buyFromShop(item, 1)).success) {
+    const quantity = p.quantity ?? 1;
+    if (!item || item.count < quantity || !(item.buyPrice > 0 && item.buyPrice <= p.ceiling) ||
+        !(await bot.buyFromShop(item, quantity)).success) {
       await bot.closeShop();
       return helpers.fail("Purchase not confirmed");
     }

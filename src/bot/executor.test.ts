@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { GameArt } from '../discord/game-art';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sharedWorldData } from '../agent/world-data';
 import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
 import { createStore, type ListedScript } from '../agent/store';
 import { createBudget } from '../orchestrator/budget';
@@ -1002,15 +1003,24 @@ describe('continue mode', () => {
   const stock = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1,
     npc: '', npcId: 0, reachable: true, distance: 2, shop: false, title: 'Fancy Clothes Store', price: 1, shelf: 3, chisel: 1,
     leather: 1, needle: 1, thread: 1, boots: 0, equipped: false, xp: 100, rough: 2, gems: 0, reply: false, dialogue: false };
-  async function runSequence(text: string, initial: Partial<typeof stock>, actions: Partial<typeof stock>[]) {
+  async function runSequence(text: string, initial: Partial<typeof stock>, actions: Partial<typeof stock>[],
+      order?: { input: unknown; approve: boolean; finish?: Finish }) {
     const observed: string[] = [];
     let toolNames: string[] = [];
     const { ctx, db, channelMessages } = makeContext(async params => {
       toolNames = (params as { tools: { name: string }[] }).tools.map(t => t.name);
+      if (order && (toolNames.includes('shop_order') || toolNames.includes('approve_order'))) {
+        if (order.finish) return finishReply(order.finish);
+        const review = toolNames.includes('approve_order');
+        if (review) expect(toolNames).toEqual(['approve_order', 'reject_order']);
+        const name = review ? (order.approve ? 'approve_order' : 'reject_order') : 'shop_order';
+        return { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: name, name, input: review ? {} : order.input }] };
+      }
       return toolNames.includes('run_steps')
         ? { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'steps', name: 'run_steps', input: {} }] }
         : finishReply({ summary: 'Done.', status: 'done' });
     });
+    if (order) Object.assign(ctx, { worldData: sharedWorldData() });
     let s = { ...stock, ...initial };
     const boots = { id: 1061, name: 'Leather boots', count: 1 };
     const gloves = { id: 1059, slot: 1, name: 'Leather gloves', count: 1 };
@@ -1048,7 +1058,7 @@ describe('continue mode', () => {
       const outcome = db.requestOutcome(id);
       expect(channelMessages.at(-1)?.toLowerCase()).toStartWith('**' + outcome + '**');
       expect(ctx.lastReceipt?.ended ?? 'done').toBe(outcome!);
-      return { outcome, observed, toolNames, items: ctx.lastReceipt?.inventory ?? [] };
+      return { outcome, observed, toolNames, summary: db.getInstruction(id)?.summary, items: ctx.lastReceipt?.inventory ?? [] };
     } finally { await executor.stopRunning(); db.close(); }
   }
 
@@ -1088,6 +1098,39 @@ describe('continue mode', () => {
     for (const end of [{}, { open: true, x: 3185, z: 3436 }, { open: true, coins: 9, bank: 41 }]) {
       expect((await runSequence(text, initial, [...path, end])).outcome).toBe('unverified');
     }
+  });
+
+  test('free-form shopping keeps the reason for a refused order but cannot claim a purchase without proof', async () => {
+    const text = 'Buy two pots at the Varrock general store for at most 1 coin altogether.';
+    const summary = 'Two pots cost 2 coins. That exceeds the limit of 1 coin.';
+    const decline = { input: {}, approve: false, finish: { status: 'unsuccessful', summary } };
+    const refusal = await runSequence(text, {}, [], decline);
+    expect(refusal).toMatchObject({ outcome: 'unsuccessful', observed: [], summary });
+    expect(refusal.toolNames).not.toContain('run_code');
+    const implicit = await runSequence('I need a brown apron and two needles from the fancy dress shop owner in Varrock.', {}, [], decline);
+    expect(implicit.toolNames).not.toContain('run_code');
+    const unrelated = await runSequence('Get 10 coins by fishing and selling fish.', {}, [], decline);
+    expect(unrelated.toolNames).toContain('run_code');
+    const claim = await runSequence(text, {}, [], { input: {}, approve: false, finish: { status: 'done', summary: 'Bought both.' } });
+    expect(claim).toMatchObject({ outcome: 'unverified', observed: [] });
+  });
+
+  test('free-form shopping requires an independent order check and exact game evidence for every quantity', async () => {
+    const text = 'Would you pick up a couple of needles plus one thread from the fancy dress shop owner? Ten gp max.';
+    const input = { items: [{ name: 'Needle', quantity: 2 }, { name: 'Thread', quantity: 1 }],
+      totalCap: 10, seller: 'Fancy dress shop owner', leaveOpen: false };
+    const arrived = { x: 3281, z: 3398, npc: 'Fancy dress shop owner', npcId: 554 };
+    const path = [arrived, { shop: true }, { needle: 3, coins: 8 }, { thread: 2, coins: 7 }, { shop: false }];
+    const ok = await runSequence(text, {}, path, { input, approve: true });
+    expect(ok).toMatchObject({ outcome: 'done', observed: ['approach', 'trade', 'buy', 'buy', 'closeShop'] });
+    const wrong = await runSequence(text, {}, path, { input, approve: false });
+    expect(wrong).toMatchObject({ outcome: 'unverified', observed: [] });
+    for (const bad of [{ needle: 2, coins: 9 }, { needle: 4, coins: 7 }, { needle: 3, coins: 5 }]) {
+      expect(await runSequence(text, {}, [arrived, { shop: true }, bad], { input, approve: true }))
+        .toMatchObject({ outcome: 'unverified', observed: ['approach', 'trade', 'buy'] });
+    }
+    expect(await runSequence(text, {}, [arrived, { shop: true, shelf: 1 }], { input, approve: true }))
+      .toMatchObject({ outcome: 'unverified', observed: ['approach', 'trade'] });
   });
 
   test('shop setup needs the actual interior tile and a nearby reachable Aubury with no interaction', async () => {

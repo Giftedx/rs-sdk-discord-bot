@@ -168,7 +168,7 @@ function verified(s: Step, a: State, b: State, id?: number): boolean {
     if (!shopEvidence(s, a, b) || !matchesDelta(a.equipment, b.equipment)) return false;
     if (s.kind !== 'buy') return matchesDelta(a.inventory, b.inventory);
     const paid = count(a.inventory, 995) - count(b.inventory, 995);
-    return matchesDelta(a.inventory, b.inventory, s.product.id, 1, [995, -paid]);
+    return matchesDelta(a.inventory, b.inventory, s.product.id, s.product.quantity ?? 1, [995, -paid]);
   }
   if (s.kind === 'craft' || s.kind === 'dialogue') {
     if (a.bank.isOpen || b.bank.isOpen || b.interface?.isOpen || b.shop?.isOpen ||

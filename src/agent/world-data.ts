@@ -12,7 +12,13 @@ export interface WorldTile {
   level: number;
 }
 
+export interface ShopSource {
+  name: string; id: number; x: number; z: number; title: string;
+  products: { name: string; id: number; stock: number; ceiling: number; stackable: boolean }[];
+}
+
 export interface WorldData {
+  shopCatalog?(): readonly ShopSource[];
   checkRev289Names(code: string): string[];
   lookupGameData(query: string, kind?: LookupKind): string;
   findItemSource(itemQuery: string, nearPos?: { x: number; z: number }): string;
@@ -63,6 +69,8 @@ interface NpcEntry {
   ops: string[];
   ownedShop?: string;
   shopTitle?: string;
+  shopSell?: number;
+  shopDelta?: number;
   deathDrop?: string;
 }
 
@@ -1041,6 +1049,8 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
           ops,
           ownedShop,
           shopTitle,
+          shopSell: params.shop_sell_multiplier === undefined ? prev?.shopSell : Number(params.shop_sell_multiplier),
+          shopDelta: params.shop_delta === undefined ? prev?.shopDelta : Number(params.shop_delta),
           deathDrop,
         });
       });
@@ -1174,7 +1184,36 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     return namePoolsCache;
   };
 
+  let catalog: ShopSource[] | undefined;
   return {
+    shopCatalog() {
+      if (catalog) return catalog;
+      const rows: ShopSource[] = [];
+      const objs = getObjs(), npcs = getNpcs(), spawns = getSpawns();
+      for (const shop of getShops().values()) {
+        for (const owner of shop.owners) {
+          const n = npcs.get(owner.npcDebug);
+          if (n?.id === undefined || !n.shopTitle || !n.ops.includes('Trade') ||
+              !n.shopSell || n.shopDelta === undefined || !(n.shopDelta >= 0)) continue;
+          const products: ShopSource['products'] = [];
+          for (const line of shop.stock) {
+            const item = objs.get(line.itemDebug);
+            if (item?.id === undefined || line.count < 1 || item.id === 995) continue;
+            // shop.rs2: at one remaining unit the stock penalty is greatest.
+            // The client's buyPrice assumes full shelves and can understate cost.
+            const multiplier = n.shopSell + Math.min(5000, (line.count - 1) * n.shopDelta);
+            const ceiling = Math.max(1, Math.floor(Math.max(item.cost, 1) * multiplier / 1000));
+            if (Number.isSafeInteger(ceiling)) products.push({
+              id: item.id, name: item.name, stock: line.count, ceiling, stackable: item.stackable,
+            });
+          }
+          for (const tile of spawns.npc.get(n.id) ?? []) {
+            if (!tile.level && products.length) rows.push({ name: n.name, id: n.id, x: tile.x, z: tile.z, title: n.shopTitle, products });
+          }
+        }
+      }
+      return catalog = rows;
+    },
     checkRev289Names(code: string): string[] {
       if (!hasContent || !code) return [];
       const calls = extractNameCalls(code);

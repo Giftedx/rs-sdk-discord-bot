@@ -12,6 +12,8 @@ import {
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
+import { directShopping, orderTool, resolveOrder, reviewData, reviewPrompt, reviewTools } from './shop-order';
+import type { ShopStep } from './shops';
 import { requestedSteps, runSteps, stepsDescription } from './steps';
 import { requestedWalk, requiresWalkMode, walkDescription, walkRoute } from './walk';
 import { parseContinuation, singleAttempt } from '../shared/continuation';
@@ -80,9 +82,13 @@ export async function runInstruction(
   const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request) : null;
   const itinerary = route && route.steps.length > 1;
   const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
+  const canOrder = wake === 'instruction' && !route && !steps && !walkOnly &&
+    deps.interactionState && deps.playerPos && deps.worldData?.shopCatalog;
+  const shopping = canOrder && directShopping(request);
+  let order: ShopStep[] | null = null;
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
-    if (itinerary || steps) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
+    if (itinerary || steps || shopping) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
     if (walkOnly && (t.name === 'run_code' || t.name === 'run_script')) return false;
     return !REVIEW_ONLY_TOOLS.has(t.name) && !(fromStart && t.name === 'escalate');
   });
@@ -98,6 +104,7 @@ export async function runInstruction(
     description: stepsDescription(steps),
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
   });
+  if (canOrder) tools.push(orderTool);
   const allowed = new Set(tools.map(t => t.name));
   const maxS = maxJobS(deps.maxJobMin);
   let model = fromStart ? deps.escalationModel! : deps.model;
@@ -131,6 +138,18 @@ export async function runInstruction(
     return done('Stopped by a user.', 'aborted');
   };
 
+  const executeSteps = async (plan: NonNullable<typeof steps>) => {
+    if (signal.aborted) return stopped();
+    if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
+      return done('The request limit was reached before the first step.', 'error');
+    }
+    const result = await runSteps(deps, plan, signal, leftMs, maxS)
+      .catch(() => ({ ok: false, summary: 'I could not verify the steps after a game error.' }));
+    if (signal.aborted) return stopped();
+    return result.ok ? { ...done(result.summary, 'finished', 'done'), verifiedSteps: true }
+      : done(result.summary, 'finished', 'unverified');
+  };
+
   while (true) {
     if (signal.aborted) return stopped();
     if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
@@ -147,7 +166,13 @@ export async function runInstruction(
     let turnTimeouts = 0;
     for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
       try {
-        response = await deps.callModel({
+        // Reuse normal turn, retry, time and spend accounting. This check gets
+        // only the original instruction and the resolved order, never agent notes.
+        response = await deps.callModel(order ? {
+          model, max_tokens: 4096, system: reviewPrompt, tools: reviewTools,
+          messages: [{ role: 'user', content: reviewData(request, order) }],
+          output_config: { effort: deps.effort },
+        } : {
           model,
           max_tokens: 16_000,
           system: systemBlocks,
@@ -227,6 +252,23 @@ export async function runInstruction(
 
     const uses = (lastFallbackIdx === -1 ? response.content : response.content.slice(lastFallbackIdx + 1))
       .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
+    if (order) {
+      if (uses.length !== 1 || uses[0]?.name !== 'approve_order' || response.stop_reason !== 'tool_use') {
+        return done('The proposed shop order did not match the full instruction. No purchase was made.', 'finished', 'unverified');
+      }
+      return executeSteps(order);
+    }
+    if (canOrder && uses.length > 1 && uses.some(u => u.name === 'shop_order')) {
+      return done('I could not check a shop order alongside other actions.', 'finished', 'unverified');
+    }
+    if (canOrder && uses.length === 1 && uses[0]?.name === 'shop_order' && response.stop_reason === 'tool_use' &&
+        !lastActionAt && !changedBy && !finalWrapUpTurn) {
+      const here = deps.playerPos?.();
+      order = here && deps.worldData ? resolveOrder(uses[0].input, deps.worldData, here) : null;
+      if (!order) return done('I could not match the entire order to one shop within the requested limits. No purchase was made.', 'finished', 'unverified');
+      deps.onProgress('Checking the shop, quantities and price limits against your request.');
+      continue;
+    }
     if (uses.length === 0) {
       if (response.stop_reason === 'pause_turn') continue;
       const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
@@ -262,16 +304,8 @@ export async function runInstruction(
         if (finalWrapUpTurn && !FINAL_TURN_TOOLS.has(use.name)) {
           throw new Error('Final turn: only notes_write, diary_append, and finish are allowed.');
         }
-        if (use.name === 'run_steps' && steps) {
-          if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
-            return done('The request limit was reached before the first step.', 'error');
-          }
-          const result = await runSteps(deps, steps, signal, leftMs, maxS)
-            .catch(() => ({ ok: false, summary: 'I could not verify the steps after a game error.' }));
-          if (signal.aborted) return stopped();
-          return result.ok ? { ...done(result.summary, 'finished', 'done'), verifiedSteps: true }
-            : done(result.summary, 'finished', 'unverified');
-        }
+        if (use.name === 'shop_order') throw new Error('Submit a single order before any game actions.');
+        if (use.name === 'run_steps' && steps) return executeSteps(steps);
         if (use.name === 'walk_route' && route) {
           if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
             return done('The request limit was reached before the walk.', 'error');
@@ -294,7 +328,9 @@ export async function runInstruction(
         if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
         if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) observedAt = turns;
         if (out.finished !== null) {
-          if (steps && out.finishStatus !== 'blocked') return done('I could not verify the steps.', 'finished', 'unverified');
+          if ((steps || shopping) && out.finishStatus !== 'blocked' && !(shopping && out.finishStatus === 'unsuccessful')) {
+            return done('I could not verify the steps.', 'finished', 'unverified');
+          }
           if (walkOnly && out.finishStatus !== 'blocked') return done('I could not verify this walking route.', 'error');
           finished = out.finished;
           finishStatus = out.finishStatus;
