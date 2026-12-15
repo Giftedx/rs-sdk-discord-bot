@@ -1,10 +1,10 @@
-import type { CardDataMap, CardKind } from './schema';
+import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 
 // Sample data for tests and for previews of each card.
 const SKILLS = ['Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft'];
 
 export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
-  level_up: { skill: 'Woodcutting', level: 31, xp: 14_833, from: 30, totalLevel: 214 },
+  level_up: { skill: 'Woodcutting', level: 31, xp: 8_033, from: 30, totalLevel: 214 },
   death: {
     place: 'Lumbridge swamp, south of the church',
     time: '2026-11-27 14:05 UTC',
@@ -81,7 +81,8 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     combatLevel: 21,
     skills: SKILLS.map((name, i) => {
       const base = 1 + ((i * 7) % 45);
-      return { name, base, level: i === 3 ? base - 4 : i === 1 ? base + 3 : base };
+      const xp = xpForLevel(base) + Math.floor((xpForLevel(base + 1) - xpForLevel(base)) * ((i * 17 + 33) % 100) / 100);
+      return { name, base, level: i === 3 ? base - 4 : i === 1 ? base + 3 : base, xp };
     }),
   },
   ge: {
@@ -139,6 +140,10 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { name: 'Firemaking', values: Array.from({ length: 24 }, (_, i) => (i % 4 === 0 ? 300 : 0)) },
     ],
   },
+  dialogue: { lines: [
+    { player: false, speaker: 'Guide', text: 'Have you found the missing page?' },
+    { player: true, speaker: 'Adventurer', text: 'Yes. It was in the library.' },
+  ] },
   quests: {
     completed: [
       { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },
@@ -159,6 +164,8 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     detailLabel: 'Step',
     goal: { title: 'Reach 40 Woodcutting', current: 31, target: 40, pct: 68, eta: '18m', autopilot: true },
     hp: { hp: 28, maxHp: 31 },
+    prayer: { points: 12, level: 24, active: ['Rapid Heal'] },
+    runEnergy: 62,
     inventory: { used: 19, max: 28 },
     quests: { done: 14, total: 68 },
     totalLevel: 312,

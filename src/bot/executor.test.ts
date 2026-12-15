@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import Anthropic, { APIUserAbortError } from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { GameArt } from '../discord/game-art';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
@@ -111,6 +112,62 @@ async function until(done: () => boolean, ms: number): Promise<void> {
 }
 
 describe('createGuildExecutor', () => {
+  test('movement replaces the map on one Working on message until the receipt takes over', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+    const art = new GameArt();
+    let now = 100, sent = 0;
+    const edits: { files?: { name: string }[]; attachments?: unknown[]; content?: string; components?: unknown[] }[] = [];
+    const model = Promise.withResolvers<void>();
+    const { ctx, db } = makeContext(async () => {
+      await model.promise;
+      return { content: [{ type: 'text', text: 'Arrived.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    Object.assign(ctx.cfg, { cards: true });
+    Object.assign(ctx, { art, now: () => now, draw: async () => new Uint8Array([1]),
+      channel: { send: async () => {
+        sent++;
+        return { edit: async (payload: typeof edits[number]) => { edits.push(payload); } };
+      } },
+    });
+    const guild = ctx.guildCfg.name;
+    const instruction = db.enqueueInstruction(guild, 'alice', 'Walk west');
+    const points = [{ x: 2802, z: 3155, level: 0 }, { x: 2801, z: 3155, level: 0 }];
+    try {
+      createGuildExecutor(ctx).runNext();
+      await until(() => art.routeListeners.has(guild), 3000);
+      expect(art.routeListeners.has(guild)).toBe(true);
+      ctx.freshState = () => ({ player: { worldX: points.at(-1)!.x, worldZ: 3155, level: 0 } } as BotWorldState);
+      art.observeRoute(guild, { instruction, points });
+      now += 10_000;
+      art.observeRoute(guild, { instruction: instruction + 1, points });
+      art.observeRoute(guild, { instruction, points });
+      await until(() => edits.length > 0, 3000);
+      expect(edits[0]?.files?.[0]?.name).toBe('route.png');
+      expect(edits[0]?.components).toBeUndefined();
+      expect(edits[0]?.content).toBeUndefined();
+      now += 10_000;
+      art.observeRoute(guild, { instruction, points });
+      points.push({ x: 2800, z: 3155, level: 0 });
+      art.observeRoute(guild, { instruction, points });
+      await until(() => edits.length > 1, 3000);
+      expect(edits[1]?.files?.[0]?.name).toBe('route.png');
+      expect(edits[1]?.attachments).toEqual([]);
+      ctx.freshState = () => null;
+      model.resolve();
+      await until(() => ctx.current === null, 3000);
+      expect(art.routeListeners.has(guild)).toBe(false);
+      expect(sent).toBe(1);
+      expect(edits).toHaveLength(3);
+      expect(edits[2]?.attachments).toEqual([]);
+      expect(edits[2]?.files?.[0]?.name).toBe('receipt.png');
+    } finally {
+      model.resolve();
+      await until(() => ctx.current === null, 3000);
+      db.close();
+    }
+  }, 15_000);
+
   test('a model call past the per-turn time limit is aborted and the instruction ends as a turn timeout', async () => {
     const calls: { signal?: AbortSignal; maxRetries?: number }[] = [];
     // Like the SDK, the request settles only when its signal aborts, and then fails with APIUserAbortError.
@@ -197,6 +254,66 @@ describe('createGuildExecutor', () => {
       expect(ctx.lastReceipt?.inventory).toEqual([{ name: 'Oak logs', before: 0, after: 12 }]);
     } finally {
       await executor.stopRunning();
+    }
+  });
+
+  test('the existing completion post gets a dialogue card only for new spoken pages', async () => {
+    const state = { tick: 3, revision: 3, inGame: true, player: null, inventory: [], skills: [], equipment: [],
+      recentDialogs: [{ tick: 1, observationId: 1, interfaceId: 4882, text: ['Guide', 'Old'] }],
+    } as unknown as BotWorldState;
+    const { ctx, db } = makeContext(async () => {
+      state.revision = 4;
+      state.recentDialogs.unshift({ tick: 4, observationId: 4, interfaceId: 4882, text: ['Guide', 'New'] });
+      return { content: [{ type: 'text', text: 'I spoke to the guide.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    const cards: unknown[] = [], names: string[] = [];
+    ctx.freshState = () => state;
+    ctx.cfg.cards = true;
+    ctx.link.drawCard = async (kind, data) => { if (kind === 'dialogue') cards.push(data); return new Uint8Array([1]); };
+    const record = async (p: { files?: { name: string }[] }) => { names.push(...(p.files ?? []).map(f => f.name)); };
+    ctx.channel = { send: async (p: Parameters<typeof record>[0]) => { await record(p); return { edit: record }; } } as unknown as TextChannel;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Talk to the guide');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3000);
+      expect(cards).toEqual([{ lines: [{ player: false, speaker: 'Guide', text: 'New' }] }]);
+      expect(names).toContain('dialogue.png');
+    } finally { await executor.stopRunning(); db.close(); }
+  });
+
+  test('the completed request uses the equipped portrait and only measured, available game emojis', async () => {
+    const art = new GameArt();
+    await art.sync({
+      async list() { return [{ name: 'cp_oak_logs', id: '123456789012345678' }]; },
+      async create() { return { id: '99' }; },
+    }, { get: async () => null }, () => false, () => {});
+    const head = { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    const state = {
+      tick: 10, inGame: true, player: { worldX: 3208, worldZ: 3220, level: 0, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Woodcutting', level: 30, baseLevel: 30, experience: 14000 }],
+      equipment: [{ slot: 0, id: 74, name: 'Helmet', count: 1 }], inventory: [],
+    } as unknown as BotWorldState;
+    const { ctx, db, channelMessages } = makeContext(async () => {
+      state.inventory = [{ slot: 0, id: 1521, name: 'Oak logs', count: 4 }] as BotWorldState['inventory'];
+      return { content: [{ type: 'text', text: 'I collected four oak logs.' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' };
+    });
+    Object.assign(ctx, { art, freshState: () => state });
+    Object.assign(ctx.link, { tabStatus: () => 'in_game', chathead: async () => head });
+    ctx.cfg.cards = true;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Get oak logs and coins');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3000);
+      expect(ctx.lastReceipt?.chathead).toEqual(head);
+      expect(channelMessages.at(-1)).toEndWith('<:cp_oak_logs:123456789012345678> Oak logs +4');
+      expect(channelMessages.at(-1)).not.toContain('cp_coins');
+    } finally {
+      await executor.stopRunning();
+      db.close();
     }
   });
 
@@ -471,6 +588,7 @@ describe('the item ledger and finished quests in the executor', () => {
       await executor.stopRunning();
     }
     expect(seen[0]).toContain('Finished quests (1): Imp Catcher.');
+    expect(ctx.lastReceipt?.questCompletions).toEqual([{ name: 'The Restless Ghost', qp: 1 }]);
     expect(db.finishedQuests(ctx.guildCfg.name)).toEqual([
       { name: 'The Restless Ghost', at: expect.any(Number), instructionId: id },
       { name: 'Imp Catcher', at: expect.any(Number), instructionId: null },
@@ -499,6 +617,7 @@ describe('the item ledger and finished quests in the executor', () => {
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(turn).toBe(5);
       expect(db.finishedQuests(g).map(q => q.name).sort()).toEqual(['Imp Catcher', 'Tree Gnome Village']);
+      expect(ctx.lastReceipt?.questCompletions).toEqual([{ name: 'Tree Gnome Village', qp: 2 }]);
     } finally {
       await executor.stopRunning();
     }
@@ -531,6 +650,7 @@ describe('the item ledger and finished quests in the executor', () => {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(db.finishedQuests(g).map(q => q.name)).toEqual(['Imp Catcher']);
+      expect(ctx.lastReceipt?.questCompletions).toBeUndefined();
       expect(db.countEventsSince(g, 'quest', 0)).toBe(0);
     } finally {
       await executor.stopRunning();

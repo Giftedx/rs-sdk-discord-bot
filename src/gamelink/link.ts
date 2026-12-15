@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type CardDataMap, type CardKind, isCardFrame } from '../cards/schema';
 import type { Config } from '../shared/config';
+import type { Outfit } from '../shared/outfit';
 import type { Chathead } from '../shared/chathead';
 import { bounded, errText } from '../shared/runtime';
 import { launchBrowserWithProfile, sweepStaleProfiles, type ProfiledBrowser } from './browser-profile';
@@ -45,6 +46,7 @@ export interface GameLinkEvent {
 
 export interface GuildLink {
   chathead?(): Promise<Chathead | null>;
+  outfit?(): Promise<Outfit | null>;
   readonly name: string;
   readonly account: string;
   readonly serverHost?: string;
@@ -77,7 +79,7 @@ export interface GuildLink {
   // True when no action is in flight within timeoutMs (capped at 30 s). For the end of a job.
   waitIdle(timeoutMs: number): Promise<boolean>;
   // Null when there is no card tab.
-  // frame: a PNG of the game view for the receipt card (or 'latest' for latestFrame), at most CARD_FRAME_MAX_BYTES.
+  // Optional game view, portrait or map PNG up to CARD_FRAME_MAX_BYTES. 'latest' uses latestFrame.
   drawCard<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null>;
   // True when the tab left the game: it then stays out, with no relogin, until login() or a relog
   // (SIGHUP), and tabReason() is LOGGED_OUT_REASON. False when the logout did not finish: the tab
@@ -482,6 +484,10 @@ async function startLocalGuild(
     async chathead() {
       if (currentTabStatus() !== 'in_game' || !gameTab.chathead) return null;
       return gameTab.chathead();
+    },
+    async outfit() {
+      if (currentTabStatus() !== 'in_game' || !gameTab.outfit) return null;
+      return gameTab.outfit();
     },
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;

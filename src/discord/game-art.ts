@@ -2,14 +2,22 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { IconCache } from '../cards/icons';
-import { SKILL_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS, SKILL_SPRITE_DIR } from '../cards/skill-icons';
+import { questSeal } from '../cards/quest-art';
+import type { InstructionReceiptCard } from '../cards/schema';
+import { SKILL_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS, SKILL_SPRITE_DIR, TAB_ICONS } from '../cards/skill-icons';
 import type { CardSubject } from './posts';
+import type { Route } from './banner';
 
-const tabs = { skills: 1, quests: 2, inventory: 3, equipment: 4 };
 const items = new Map([
   ['coins', 995], ['bones', 526], ['logs', 1511], ['oak_logs', 1521], ['willow_logs', 1519],
   ['yew_logs', 1515], ['iron_ore', 440], ['coal', 453], ['shark', 385], ['lobster', 379],
   ['raw_lobster', 377], ['feather', 314], ['map', 550],
+  ['maple_logs', 1517], ['magic_logs', 1513], ['tinderbox', 590],
+  ['clay', 434], ['copper_ore', 436], ['tin_ore', 438], ['silver_ore', 442], ['gold_ore', 444],
+  ['bronze_bar', 2349], ['iron_bar', 2351], ['steel_bar', 2353], ['gold_bar', 2357],
+  ['raw_shrimps', 317], ['shrimps', 315], ['raw_trout', 335], ['trout', 333],
+  ['raw_salmon', 331], ['salmon', 329], ['raw_tuna', 359], ['tuna', 361], ['raw_shark', 383],
+  ['cowhide', 1739], ['leather', 1741], ['wool', 1737], ['flax', 1779], ['bow_string', 1777],
 ]);
 
 // Preserve the sprite pixels. Fit the nontransparent region inside a 128 px Discord emoji.
@@ -44,6 +52,14 @@ interface EmojiApi {
 }
 
 export class GameArt {
+  readonly routes = new Map<string, Route>();
+  readonly routeListeners = new Map<string, (route: Route) => void>();
+
+  observeRoute(guild: string, route: Route) {
+    this.routes.set(guild, route);
+    this.routeListeners.get(guild)?.(route);
+  }
+
   private readonly ids = new Map<string,string>();
   private syncing = false;
   revision = 0;
@@ -56,10 +72,49 @@ export class GameArt {
     return id ? '<:cp_' + name + ':' + id + '>' : '';
   }
 
+  // Match the bot's progress labels, never arbitrary words in a player's request.
+  progress(line: string) {
+    const lookup = /^(?:📖 Looking up |🗺️ Working out where to get )"([^"]+)"/.exec(line);
+    const exact = lookup && this.tag(lookup[1]);
+    const key = line.startsWith('🚶 Walking ') || line.startsWith('🗺️ Working out where ') ? 'map'
+      : line.startsWith('📋 Checking my health, bag ') ? 'inventory'
+      : line.startsWith('📖 Looking up ') || line.startsWith('🔎 Checking the game wiki ') ? 'quests'
+      : undefined;
+    const tag = exact || (key && this.tag(key));
+    return tag ? tag + line.slice(line.indexOf(' ')) : line;
+  }
+
+  // Highlight one level-up (otherwise the largest XP gain) and the largest item changes.
+  // The receipt already sorts by XP and absolute quantity, including banked items.
+  highlights({ skills = [], inventory = [], questCompletions }: Pick<InstructionReceiptCard, 'skills' | 'inventory' | 'questCompletions'>) {
+    const parts: string[] = [];
+    const seal = this.reaction({ kind: 'quest' });
+    if (seal && questCompletions?.length) {
+      const points = questCompletions.reduce((n, q) => n + (q.qp ?? 0), 0);
+      parts.push(seal + ' ' + (questCompletions.length === 1 ? 'Quest complete' : questCompletions.length + ' quests complete') +
+        (points ? ' +' + points + ' QP' : ''));
+    }
+    const gains = skills.filter(s => s.xp > 0 && Object.hasOwn(SKILL_CELLS, s.name.toLowerCase()) && this.id(s.name));
+    const skill = gains.find(s => s.after > s.before) ?? gains[0];
+    if (skill) {
+      const level = skill.after > skill.before ? ' ' + skill.before + ' → ' + skill.after : '';
+      parts.push(this.tag(skill.name) + ' ' + skill.name + level + ' +' + skill.xp.toLocaleString('en-GB') + ' XP');
+    }
+    for (const item of inventory) {
+      if (!items.has(item.name.toLowerCase().replaceAll(' ', '_'))) continue;
+      const delta = item.after - item.before;
+      const tag = this.tag(item.name);
+      if (!delta || !tag) continue;
+      parts.push(tag + ' ' + item.name + ' ' + (delta > 0 ? '+' : '') + delta.toLocaleString('en-GB'));
+      if (parts.length === 3) break;
+    }
+    return parts.join(' · ');
+  }
+
   reaction(subject?: CardSubject) {
     switch (subject?.kind) {
       case 'level_up': return this.tag(subject.skill);
-      case 'quest': return this.tag('quests');
+      case 'quest': return this.tag('quest_complete') || this.tag('quests');
       case 'total_level': return this.tag('skills');
       case 'death': return this.tag('bones');
       case 'recap': return this.tag(subject.recap.xpBySkill?.[0]?.skill ?? '');
@@ -83,8 +138,13 @@ export class GameArt {
         return emoji(sheet, index, size, cols);
       };
       const sources = new Map<string, () => string | null | Promise<string | null>>();
-      for (const [key,index] of Object.entries(tabs)) sources.set(key, () => cell('sideicons',index,30,13));
+      sources.set('bank', () => cell('mapfunction',5,15,7));
+      for (const [key,index] of Object.entries(TAB_ICONS)) sources.set(key, () => cell('sideicons',index,30,13));
       for (const [key,c] of Object.entries(SKILL_CELLS)) sources.set(key, () => cell(c.sheet,c.index,SKILL_CELL,SKILL_SHEET_COLUMNS));
+      sources.set('quest_complete', async () => {
+        const seal = await questSeal();
+        return seal ? emoji(PNG.sync.read(seal), 0, 64, 1) : null;
+      });
       for (const [key,id] of items) sources.set(key, async () => {
         const uri = await icons.get(id);
         if (!uri) return null;

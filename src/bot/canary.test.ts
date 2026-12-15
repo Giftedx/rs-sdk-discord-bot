@@ -28,7 +28,7 @@ import { loadBotConfig } from './config';
 import { STOP_BTN_PREFIX } from './executor';
 import { startGuild, type Shared } from './guild';
 import { runBot } from './main';
-import { PAUSE_BTN_ID } from './router';
+import { RESUME_BTN_ID } from './router';
 
 const REPO_ROOT = resolve(dirname(import.meta.path), '..', '..');
 const PNG_1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 1, 1]);
@@ -272,7 +272,7 @@ function makeCanaryHarness(opts: {
 }
 
 describe('E5 local-stack multi-feature canary', () => {
-  test('queue votes, 2-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
+  test('queue votes, 3-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
     const root = makeTmpDir();
     const roleAllowed = '223456789012345678';
     const roleOp = '323456789012345678';
@@ -309,14 +309,14 @@ describe('E5 local-stack multi-feature canary', () => {
     const g1 = await startGuild(h1.sh, h1.gCfg);
     await g1.attach(h1.discord, () => {});
 
-    // Verify 3-row StatusCard rendered (Row 1: 5 buttons, Row 2: 5 buttons, Row 3: How to Play).
+    // Verify all three button rows.
     const cardMsg = h1.channelSent.find(m => m.content.includes('Adventurer Status'));
     expect(cardMsg).toBeDefined();
     const rows = (cardMsg!.components ?? []) as { components: { data: { label?: string; custom_id?: string } }[] }[];
     expect(rows).toHaveLength(3);
     expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Skills', 'Inventory', 'Equipment', 'Bank']);
     expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Quests', 'Market (GE)', 'Nearby', 'Adventure Log ↗', 'Gallery ↗']);
-    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['How to Play']);
+    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Prayer', 'Dialogue', 'How to Play']);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
     expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);
@@ -387,7 +387,7 @@ describe('E5 local-stack multi-feature canary', () => {
 
     await g1.onCommand(mkCmd('status', { roles: [roleAllowed, roleOp] }, 'op1'));
     const statusComponents = (cmdReplies.at(-1)!.components ?? []) as { components: { data: { custom_id?: string; label?: string } }[] }[];
-    expect(statusComponents[0]?.components.some(b => b.data.custom_id === PAUSE_BTN_ID && b.data.label === 'Resume')).toBe(true);
+    expect(statusComponents[0]?.components.some(b => b.data.custom_id === RESUME_BTN_ID && b.data.label === 'Resume')).toBe(true);
 
     // Non-operator cannot cancel u2's row via /cancel; operator can cancel u2's row; u1 can cancel own row.
     await g1.onCommand(mkCmd('cancel', { roles: [roleAllowed] }, 'u1', { int: idB }));
@@ -666,6 +666,7 @@ describe('E5 local-stack multi-feature canary', () => {
         name: g.name,
         channelId: g.channelId,
         account: g.game.account.name,
+        currentInstruction: () => null,
         tabStatus: () => tabStatusVal,
         tabReason: () => (tabStatusVal === 'login_refused' ? 'Invalid username or password' : null),
         proxyStatus: () => ({ connected: proxyConn, lastError: proxyConn ? null : 'socket closed', reconnects: 0, gateway: 'direct' }),

@@ -1,16 +1,18 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
-import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
+import type { NearbyMarker } from '../cards/route-map';
+import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
 import { isRealSkill } from '../events/diff';
 import { hasVisible } from '../shared/sanitize';
 import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 
-export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart';
-export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart'];
+export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue';
+export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue'];
 
 // The words that ask for each card. The first match wins, so the narrow kinds come first.
 const PICK: [InfoKind, RegExp][] = [
+  ['dialogue', /\b(dialogues?|dialogs?|conversations?|what did .+ say)\b/i],
   ['ge', /\b(ge|grand exchange|exchange|offers?)\b/i],
   ['trade', /\b(trade|trading|traded)\b/i],
   ['shop', /\b(shop|shops|store|shopkeeper|stock)\b/i],
@@ -42,9 +44,11 @@ export function showCardKind(instruction: string): InfoKind | null {
   return SHOW.test(instruction) ? pickInfoCard(instruction) : null;
 }
 
+type NearbyTile = { x?: number; z?: number; distance: number };
+
 /** The parts of the game state that the cards read. */
 export interface InfoState {
-  player: { combatLevel: number; hp?: number; maxHp?: number } | null;
+  player: { combatLevel: number; hp?: number; maxHp?: number; worldX?: number; worldZ?: number } | null;
   skills: { name: string; level: number; baseLevel: number; experience?: number }[];
   inventory: { slot: number; id: number; name: string; count: number }[];
   equipment: { slot: number; id: number; name: string; count: number }[];
@@ -53,9 +57,12 @@ export interface InfoState {
   combatStyle?: { currentStyle: number; known: boolean; styles: { index: number; name: string; type: string }[] };
   shop?: { isOpen: boolean; title: string; shopItems: { id: number; name: string; count: number; buyPrice: number }[] };
   prayers?: { activePrayers: boolean[]; prayerPoints: number; prayerLevel: number };
-  nearbyNpcs?: { name: string; combatLevel: number; distance: number; healthPercent: number | null }[];
-  nearbyPlayers?: { name: string; combatLevel: number; distance: number }[];
-  groundItems?: { id: number; name: string; count: number; distance: number }[];
+  nearbyNpcs?: (NearbyTile & {
+    name: string; combatLevel: number; healthPercent: number | null;
+    id?: number; index?: number; options?: string[]; inCombat?: boolean; hp?: number | null;
+  })[];
+  nearbyPlayers?: (NearbyTile & { name: string; combatLevel: number })[];
+  groundItems?: (NearbyTile & { id: number; name: string; count: number })[];
   trade?: { isOpen: boolean; screen: 'offer' | 'confirm' | null; partner: string | null; myOffer: { id: number; name: string; count: number }[]; theirOffer: { id: number; name: string; count: number }[]; myAccepted: boolean; partnerAccepted: boolean };
 }
 
@@ -98,7 +105,15 @@ export function inventoryData(s: InfoState): InventoryCard {
     seen.add(it.slot);
     items.push({ slot: it.slot, ...item(it) });
   }
-  return { items };
+  const bag: InventoryCard = { items };
+  const { hp, maxHp } = s.player ?? {};
+  if (hp !== undefined && maxHp !== undefined && Number.isInteger(hp) && Number.isInteger(maxHp) &&
+      hp >= 0 && hp <= 255 && maxHp > 0 && maxHp <= 255) bag.health = { hp, maxHp };
+  const magic = s.skills.find(k => k.name.toLowerCase() === 'magic')?.level;
+  if (magic !== undefined && Number.isInteger(magic) && magic >= 0 && magic <= 126) bag.magic = magic;
+  const held = validId(s.equipment.find(it => WEAR_POS[it.slot] === 'weapon')?.id);
+  if (held !== undefined) bag.rightHandId = held;
+  return bag;
 }
 
 export function skillsData(s: InfoState): SkillsCard {
@@ -107,6 +122,9 @@ export function skillsData(s: InfoState): SkillsCard {
       name: k.name,
       level: clampInt(k.level, 0, 126, 0),
       base: clampInt(k.baseLevel, 1, 126, 1),
+      ...(Number.isInteger(k.baseLevel) && k.baseLevel > 0 && k.experience !== undefined &&
+        Number.isInteger(k.experience) && k.experience >= 0 && k.experience <= 200_000_000
+        ? { xp: k.experience } : {}),
     })),
   };
   if (s.player && Number.isFinite(s.player.combatLevel) && s.player.combatLevel >= 3) {
@@ -221,7 +239,7 @@ export function tradeData(seen: TradeSeen, ageMs: number): TradeCard {
 // "thick_skin" becomes "Thick Skin"; the short words stay small.
 const prayerTitle = (key: string) => key.split('_').map((w, i) => (i > 0 && (w === 'of' || w === 'from') ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
 
-export function prayerData(s: InfoState): PrayerCard | null {
+export function prayerData(s: Pick<InfoState, 'prayers'>): PrayerCard | null {
   const p = s.prayers;
   if (!p) return null;
   const level = clampInt(p.prayerLevel, 1, 126, 1);
@@ -233,18 +251,51 @@ export function prayerData(s: InfoState): PrayerCard | null {
 }
 
 const NEARBY = 8;
-const nearest = <T extends { distance: number }>(list: T[] | undefined) => [...(list ?? [])].sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
-const tiles = (d: number) => clampInt(d, 0, 200, 0);
+const nearest = <T extends NearbyTile & { name: string }>(list?: T[]) =>
+  (list ?? []).filter(r => hasVisible(r.name)).sort((a, b) => a.distance - b.distance).slice(0, NEARBY);
+const validTile = (n?: number): n is number => n !== undefined && Number.isInteger(n) && n > 0 && n < 16384;
+const validNpc = (id?: number): id is number => id !== undefined && Number.isInteger(id) && id >= 0 && id < 65536;
 
-export function nearbyData(s: InfoState): NearbyCard {
-  return {
-    npcs: nearest(s.nearbyNpcs?.filter(n => hasVisible(n.name))).map(n => ({
-      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), distance: tiles(n.distance),
+// Prefer a specific service over the generic Talk-to option. Fishing spots share a name
+// but their available methods vary, so keep both options in the order the client reports.
+function npcDetails(n: NonNullable<InfoState['nearbyNpcs']>[number]) {
+  const options = Array.isArray(n.options) ? n.options : [];
+  const fishing = options.filter(o => ['Net', 'Bait', 'Harpoon', 'Lure', 'Cage', 'Fish'].includes(o));
+  const service = fishing.slice(0, 2).join(' / ') ||
+    ['Bank', 'Trade', 'Heal', 'Teleport', 'Pay', 'Talk-to', 'Talk'].find(o => options.includes(o));
+  return { ...(validNpc(n.id) ? { npcId: n.id } : {}), ...(service ? { service } : {}) };
+}
+
+// A facing target alone can be a conversation. Require the client's visible hit bar too.
+export function npcOpponent(combat: PlayerCombatState | undefined, npcs: InfoState['nearbyNpcs']): LiveStatusCard['opponent'] {
+  if (!combat?.inCombat || combat.targetType !== 'npc' || !Number.isInteger(combat.targetIndex) || combat.targetIndex < 0) return;
+  const n = npcs?.find(row => row.index === combat.targetIndex);
+  if (!n?.inCombat || !validNpc(n.id) || !hasVisible(n.name) || n.hp === 0 || n.healthPercent === null ||
+      !Number.isInteger(n.healthPercent) || n.healthPercent < 0 || n.healthPercent > 100) return;
+  return { npcId: n.id, name: n.name, level: clampInt(n.combatLevel, 0, 2000, 0), hpPct: n.healthPercent };
+}
+
+export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMarker[] } {
+  const markers: NearbyMarker[] = [];
+  const { worldX, worldZ } = s.player ?? {};
+  function position(kind: NearbyMarker['kind'], { x, z, distance }: NearbyTile) {
+    const range = { distance: clampInt(distance, 0, 200, 0) };
+    if (!validTile(x) || !validTile(z) || !validTile(worldX) || !validTile(worldZ)) return range;
+    if (x === worldX && z === worldZ) return { distance: 0 };
+    markers.push({ kind, x, z });
+    const bearing = (Math.round(Math.atan2(x - worldX, z - worldZ) * 180 / Math.PI) + 360) % 360;
+    return { ...range, bearing };
+  }
+  // Coordinates stay in the map worker input, separate from the text shared with the agent.
+  const data = {
+    npcs: nearest(s.nearbyNpcs).map(n => ({
+      name: n.name, level: clampInt(n.combatLevel, 0, 2_000, 0), ...position('npc', n), ...npcDetails(n),
       ...(n.healthPercent === null || n.healthPercent === undefined || !Number.isFinite(n.healthPercent) ? {} : { hpPct: clampInt(n.healthPercent, 0, 100, 0) }),
     })),
-    players: nearest(s.nearbyPlayers?.filter(p => hasVisible(p.name))).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), distance: tiles(p.distance) })),
-    items: nearest(s.groundItems?.filter(it => hasVisible(it.name))).map(it => ({ ...item(it), distance: tiles(it.distance) })),
+    players: nearest(s.nearbyPlayers).map(p => ({ name: p.name, level: clampInt(p.combatLevel, 0, 200, 0), ...position('player', p) })),
+    items: nearest(s.groundItems).map(it => ({ ...item(it), ...position('item', it) })),
   };
+  return { data, markers };
 }
 
 /** Builds a StatusCard payload from live game state, or null when player/skills are not ready. */

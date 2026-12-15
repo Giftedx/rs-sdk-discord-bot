@@ -8,19 +8,66 @@ Each example stands alone. The times, costs and XP are examples. The samples omi
 ## Follow a request
 
 The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
+The game icons identify the meters, active prayers, bag, quests, total level and combat level.
+The card hides prayer and run energy when the account logs out.
+When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
+
+**Inventory** shows free slots, food and teleport spells. The heart shows how much HP the food can restore across all remaining bites.
+For example, a whole cake has three bites of 4 HP each. The bar shows current HP. Eating at full health gives no extra HP.
+The total counts only foods with a fixed healing value in the game's normal food table.
+
+The spellbook icons show which teleports the current Magic level, carried runes and equipped staff can supply.
+Each count uses the same rune stacks. If two spells each need the last law rune, you can cast only one of them.
+The card lists membership, quest and scroll requirements. It cannot confirm those requirements or check local teleport restrictions.
+The bot hides each section when there are no matching supplies.
+
+**Equipment** shows a full turn of the character in a looping GIF. The bot uses the game's models, colours and idle poses.
+If the animation fails, the bot tries a still picture.
+The ring and ammunition appear only in their slots. If the gear changes during the check, the card omits the model.
+
+**Dialogue** shows recent speech in reading order. NPC portraits appear on the left and the adventurer appears on the right.
+When the game supplies a supported expression, the portraits take turns speaking in a looping GIF.
+Each portrait uses the game's head and mouth movements. The player portrait shows the current appearance.
+If the client omits the NPC model, the bot uses a name only when it matches one nearby NPC type.
+If the animation is unavailable, the card keeps the still portrait or text. Long conversations show the last six available pages.
+
+**Nearby** names the area when the bot recognises it. The map shows up to six different landmarks on the current floor.
+The bot looks for map symbols within 32 tiles and lists the closest ones that fit. A short line connects a displaced symbol to its tile.
+The arrows and distances point to the original map tiles. A wall or river can make the walk longer.
+The symbols come from the game map. They cannot tell you if a shop is open or a quest is available.
+
+The bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
+Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
+If the game art is unavailable, the names and distances still appear.
+
 When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
+Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
+
+**Quests** pairs each recorded quest with the object from its completion scroll. The journal keeps names and points visible when space is tight or a model is missing.
+Gold marks show the latest recording date in UTC. This can include quests that the bot confirmed later through dialogue.
+The receipt can show up to three new quest completions with their points and the game's red rosette.
+It needs a fresh completion alert and a new name that matches the quest list. Confirming an older quest adds it to the journal only.
 
 <img src="assets/card-receipt.png" width="548" alt="Sample receipt for chopping and banking oak logs near Draynor. It shows 14 model turns, $0.37 and a Woodcutting gain from level 30 to 31.">
 
 ## Check progress
 
 Choose **Skills** on the status card for a private view. A pair of numbers shows the current and base levels.
+The bars show XP toward the next base level. A temporary boost or drain changes only the first number.
+**Closest level** skips skills with no XP and skills at level 99. The bot uses the XP table from the rs-sdk game client.
 
-<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Defence is above its base at 11 of 8. Hitpoints show 18 of 22.">
+<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Herblore needs 28 XP to reach level 17.">
 
-A milestone post shows the new level and XP to the next one.
+**Closest unlocks** ranks up to three trained skills by the XP still needed for their next unlock.
+The card reads the game's level-up messages and uses the same item pictures, spellbook icons and prayers.
+For example, Fishing 40 shows a lobster and a lobster pot. The pictures show what the level allows.
+Check **Inventory** for what the player actually carries. Some activities also need a quest or membership.
 
-<img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 1,623 XP left to level 32.">
+A milestone post shows the new level and XP to the next one. If the player crossed a skill requirement,
+the milestone and request receipt can show up to two unlocks. Otherwise the milestone looks ahead to the next unlock.
+Missing game files leave the usual skill numbers and XP bars in place.
+
+<img src="assets/card-level-up.png" width="560" alt="Sample milestone. Woodcutting reached 31 with 570 XP left to level 32.">
 
 ## Catch up on the day
 
@@ -58,7 +105,7 @@ Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    Remove-Item Env:CARD_PNG_DIR
    ```
 
-3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 17 card types. A repeat run replaces files with the same names.
+3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 18 card types. A repeat run replaces files with the same names.
 
 If you see a skip or a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
@@ -71,7 +118,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Private `/status` or **Status** | `status` |
-| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby` |
+| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

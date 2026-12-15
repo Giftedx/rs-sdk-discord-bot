@@ -53,11 +53,22 @@ For votes and cancellations, react to the original message or the bot's public q
 ## Read the status card
 
 The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction.
+The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
+When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
+During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
+
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
-- **Skills**, **Inventory**, **Equipment** and **Nearby** need current game data.
-- **Quests** lists the quests that the bot recorded as complete.
+- **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
+- **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.
+- **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
+- **Dialogue** shows up to six recent pages of NPC and player speech from this game session. The portraits take turns speaking when the game supplies their animations. The card excludes menus and player chat. The completion message can also show new dialogue from that request.
+- **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
+- **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there.
+  - Match the map symbols to the landmarks below the map. Arrows point from your tile toward each entry. **Here** means the same tile. The distance in tiles ignores obstacles.
+  - The red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
+- **Quests** shows the quest journal. Gold marks highlight entries from the most recent day the bot recorded a quest, including checks on older quests. The pictures come from the game's completion scrolls. Check **Inventory** for items you actually received.
 - **Bank** and **Market (GE)** show the last bank contents and Grand Exchange offers the bot saw. These can be out of date.
 
 If the bot has never seen the bank, **Go check the bank** queues a real trip. It requires player access.

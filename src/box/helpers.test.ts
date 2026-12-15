@@ -29,6 +29,7 @@ import {
   waitTicks,
   waitUntil,
   walkRoute,
+  walkExact,
   withdrawItems,
   type HelperSdk,
 } from './helpers';
@@ -60,6 +61,82 @@ const alivePlayer = () => ({
   respawnCount: 0,
   lastDeathTick: null,
   combat: { inCombat: false, targetIndex: -1, targetType: 'none' as const, lastDamageTick: -1 },
+});
+
+describe('walkExact', () => {
+  const route = async (waypoints: { x: number; z: number; level?: number }[], reachedDestination = true) => {
+    const player = alivePlayer();
+    const calls: number[] = [];
+    const result = await walkExact({
+      getState: () => ({ player: { ...player } }),
+      findPath: () => ({ success: true, waypoints, reachedDestination }),
+      sendClickComponent: async id => { calls.push(id); return { success: true, message: '' }; },
+      sendWalk: async (x, z, running) => {
+        expect(running).toBe(false);
+        expect(Math.max(Math.abs(x - player.worldX), Math.abs(z - player.worldZ))).toBe(1);
+        calls.push(x);
+        player.worldX = x;
+        player.worldZ = z;
+        return { success: true, message: '' };
+      },
+      waitForTicks: async () => {},
+    }, waypoints.at(-1)!);
+    return { result, calls };
+  };
+
+  test('follows a long path around an obstacle without asking for intermediate coordinates', async () => {
+    const walked = await route([{ x: 3092, z: 3263 }, { x: 3160, z: 3263 }, { x: 3160, z: 3243 }]);
+    expect(walked.result).toBe('Reached exact tile');
+    expect(walked.calls).toHaveLength(109); // Walk mode plus 108 single steps.
+  });
+
+  test('preflights the entire path before changing mode or sending a step', async () => {
+    const end = { x: 3160, z: 3243 };
+    expect((await route([end], false)).calls).toEqual([]);
+    expect((await route([{ ...end, level: 1 }])).calls).toEqual([]);
+    expect((await route([{ x: 3092, z: 3530 }, { x: 3160, z: 3530 }, end])).calls).toEqual([]);
+    expect((await route([{ x: 3092, z: 3244 }, end])).calls).toEqual([]);
+    try {
+      setJobDeadline(Date.now() + 15_000);
+      expect((await route([end])).calls).toEqual([]);
+    } finally {
+      setJobDeadline(NaN);
+    }
+  });
+
+  const leg = async (stop: number, mode = true, drift = false, partial = false) => {
+    const calls: unknown[] = [];
+    let tick = 0, dest = 3092;
+    const player = alivePlayer();
+    const result = await walkExact({
+      getState: () => ({ tick, player: { ...player } }),
+      findPath: () => ({ success: true, waypoints: [{ x: partial ? 3099 : 3100, z: 3243 }] }),
+      sendClickComponent: async id => { calls.push(id); return { success: mode, message: '' }; },
+      sendWalk: async (...args) => { calls.push(args); dest = args[0]; return { success: true, message: '' }; },
+      waitForTicks: async n => {
+        tick += n;
+        // The client always runs up to two tiles, ignoring the false flag.
+        player.worldX = Math.min(stop, dest, player.worldX + 2 * n);
+        if (drift && player.worldX === 3100 && n === 2) player.worldX++;
+      },
+    }, { x: 3100, z: 3243 });
+    return { result, calls };
+  };
+
+  test('an always-running client gets only the adjacent tile, even on a long straight segment', async () => {
+    expect(await leg(3100)).toEqual({
+      result: 'Reached exact tile', calls: [152, ...Array.from({ length: 8 }, (_, i) => [3093 + i, 3243, false])],
+    });
+    expect((await leg(3100, false)).calls).toEqual([152]);
+  });
+
+  test('rejects a partial path before moving and stops on a blocked step or drift', async () => {
+    expect((await leg(3100, true, false, true)).calls).toEqual([]);
+    const blocked = await leg(3096);
+    expect(blocked.result).toMatchObject({ ok: false });
+    expect(blocked.calls.at(-1)).toEqual([3097, 3243, false]);
+    expect((await leg(3100, true, true)).result).toMatchObject({ ok: false });
+  });
 });
 
 describe('depositAllExcept', () => {

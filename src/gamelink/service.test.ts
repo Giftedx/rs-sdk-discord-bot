@@ -35,6 +35,8 @@ function fakeGuild() {
     latestFrame: () => ({ at: 1234, png: PNG }),
     frame: async () => PNG,
     chathead: async () => ({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 0 }),
+    outfit: async () => ({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 }),
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
     framesActive: () => framesOn,
     startFrames: () => { framesOn = true; calls.push('frames:start'); },
@@ -170,6 +172,8 @@ describe('gamelink socket', () => {
     const c = client.guilds.get('main')!;
     expect([...(await c.portrait())!]).toEqual([...PORTRAIT]);
     expect(await c.chathead!()).toMatchObject({ hat: 4263, hair: 0, jaw: 268 });
+    expect(await c.outfit!()).toEqual({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 });
     expect(calls).toContain('portrait');
     expect(c.proxyStatus().gateway).toBe('direct');
   });
@@ -202,6 +206,21 @@ describe('gamelink socket', () => {
     g.stopFrames();
     await new Promise(r => setTimeout(r, 300));
     expect(c.framesActive()).toBe(false);
+  });
+
+  test('dialogue preserves GIF bytes and content type across the socket', async () => {
+    const draw = g.drawCard;
+    const gif = Buffer.from('GIF89a1234567;');
+    g.drawCard = async () => gif;
+    try {
+      const res = await fetch('http://gamelink/guilds/main/card', {
+        unix: sock, method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'dialogue', data: { lines: [] } }),
+      } as RequestInit);
+      expect(res.headers.get('content-type')).toBe('image/gif');
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(gif);
+    } finally { g.drawCard = draw; }
   });
 
   test('POST /card with frame: "latest" attaches latestFrame without base64 round-trip', async () => {

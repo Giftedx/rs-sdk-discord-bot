@@ -1,8 +1,14 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
-import { asBuffer, withDeadline } from '../shared/runtime';
+import { asBuffer, bounded, withDeadline } from '../shared/runtime';
+import { renderChathead } from '../cards/chathead';
+import { animateDialogue } from '../cards/dialogue-animation';
+import { npcPortraits } from '../cards/npc-portraits';
+import { questArt } from '../cards/quest-art';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
-import { loadSkillSheets, SKILL_CELL, SKILL_CELLS, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
+import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
+import { cardUnlocks } from '../cards/skill-unlocks';
+import { inventorySupplies } from '../cards/inventory-supplies';
 import {
   CARD_DEVICE_SCALE,
   CARD_MIN_HEIGHT,
@@ -24,7 +30,7 @@ export interface CardTabOptions extends IconCacheOptions {
 }
 
 export interface CardTab {
-  /** frame: a PNG of the game view. Only the receipt card shows it. */
+  /** Optional PNG of the game view, equipment portrait or nearby map. */
   draw<K extends CardKind>(kind: K, data: CardDataMap[K], frame?: Uint8Array | null): Promise<Uint8Array>;
   close(): Promise<void>;
 }
@@ -63,12 +69,24 @@ export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
 
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
+  const portraits = npcPortraits();
+  const journal = questArt();
   const drawTimeoutMs = opts.drawTimeoutMs ?? DEFAULT_CARD_DRAW_TIMEOUT_MS;
   const recycleAfterDraws = opts.recycleAfterDraws ?? DEFAULT_RECYCLE_AFTER_DRAWS;
   const sheets = opts.skillSheets ?? loadSkillSheets();
   let closed = false;
   let closing: Promise<void> | null = null;
   let drawsOnPage = 0;
+  // One local portrait per tab. A change in equipment or appearance invalidates it.
+  let portrait: { key: string; png: Promise<string> } | undefined;
+  function receiptPortrait(head: NonNullable<CardDataMap['instruction_receipt']['chathead']>) {
+    const key = JSON.stringify(head);
+    if (portrait?.key === key) return portrait.png;
+    const png = renderChathead(head).then(images => 'data:image/png;base64,' + asBuffer(images.png).toString('base64'));
+    portrait = { key, png };
+    void png.catch(() => { if (portrait?.png === png) portrait = undefined; });
+    return png;
+  }
 
   const withTimeout = <T>(p: Promise<T>): Promise<T> =>
     withDeadline(p, drawTimeoutMs, () => new CardDrawTimeoutError(`card draw timed out after ${drawTimeoutMs} ms`));
@@ -91,7 +109,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       if (!ready) throw new Error('card page script did not load');
       await p.evaluate(
         (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
-        sheets as Record<string, string>, SKILL_CELLS as unknown as Record<string, unknown>, SKILL_CELL, SKILL_SHEET_COLUMNS,
+        sheets as Record<string, string>, CARD_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS,
       );
       if (closed || isStale?.()) {
         await p.close().catch(() => {});
@@ -160,7 +178,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
       lastViewport.set(activePage, { width, height: maxHeight });
     }
-    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status')
+    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status' || kind === 'nearby' || kind === 'equipment')
       ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
       : null;
     const content = await activePage.evaluate(
@@ -173,10 +191,19 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     // The picture is as high as the card content, between the minimum and the largest height.
     const height = cardHeight(content, maxHeight);
     const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
+    const card = kind === 'dialogue' ? data as CardDataMap['dialogue'] : undefined;
+    const portraits = card?.lines.some(line => line.sequence !== undefined)
+      ? await activePage.evaluate(() => Array.from(document.querySelectorAll('.dialogue .chat'), row => {
+        const box = row.querySelector('img')?.getBoundingClientRect();
+        const px = (n: number) => Math.round(n * window.devicePixelRatio);
+        return box ? { x: px(box.left), y: px(box.top), size: px(box.width) } : null;
+      })).catch(() => null) : null;
     await activePage.evaluate(() => {
       (window as unknown as { clearCard?: () => void }).clearCard?.();
     }).catch(() => {});
-    return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+    const still = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+    if (card && portraits?.some(Boolean)) return animateDialogue({ card, png: still, portraits }).catch(() => still);
+    return still;
   }
 
   return {
@@ -191,7 +218,25 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       try {
         // Fetch icons before entering the serialized Chromium draw chain so slow icon hosts
         // neither stall other queued draws nor eat into drawTimeoutMs.
-        const iconMap = await icons.getMany(cardIconIds(kind, validData));
+        const dialogue = kind === 'dialogue' ? validData as CardDataMap['dialogue'] : undefined;
+        const head = kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).chathead : dialogue?.chathead;
+        const opponent = kind === 'live_status' ? (validData as CardDataMap['live_status']).opponent : undefined;
+        const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : dialogue?.lines.filter(l => l.npcId !== undefined) ?? [];
+        const unlocks = cardUnlocks(kind, validData);
+        const supplies = kind === 'inventory' ? inventorySupplies(validData as CardDataMap['inventory']) : undefined;
+        const ids = [...new Set([...cardIconIds(kind, validData), ...unlocks.flatMap(u => u.items)])];
+        if (supplies?.staffId !== undefined && !ids.includes(supplies.staffId)) ids.push(supplies.staffId);
+        const quests = kind === 'quests' ? (validData as CardDataMap['quests']).completed
+          : kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).questCompletions : undefined;
+        const [iconMap, face, npcIcons, questIcons] = await Promise.all([
+          icons.getMany(ids),
+          head && bounded(receiptPortrait(head), 2500),
+          npcs.length ? bounded(portraits(npcs), 2500) : undefined,
+          quests?.length ? journal(quests) : undefined,
+        ]);
+        if (questIcons) Object.assign(iconMap, questIcons);
+        if (npcIcons) Object.assign(iconMap, npcIcons);
+        if (face) iconMap.portrait = face;
         if (closed) throw new Error('card tab is closed');
         // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
         // timeout the stuck page is discarded and replaced so later draws cannot wedge.
@@ -199,7 +244,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
           if (closed) throw new Error('card tab is closed');
           let timedOut = false;
           try {
-            const png = await withTimeout(drawNow(kind, validData, iconMap, frame, () => timedOut));
+            const rendered = supplies ? { ...validData, supplies } : unlocks.length ? { ...validData, unlocks } : validData;
+            const png = await withTimeout(drawNow(kind, rendered, iconMap, frame, () => timedOut));
             drawsOnPage++;
             if (recycleAfterDraws > 0 && drawsOnPage >= recycleAfterDraws && !closed && page) {
               const old = page;

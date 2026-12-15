@@ -914,6 +914,42 @@ describe('the goal progress bar', () => {
 });
 
 describe('live_status graphical pinned card mode', () => {
+  test('the opponent name uses the same public redaction in images and text', () => {
+    const opponent = { name: 'Spider hunter22', level: 44, npcId: 62, hpPct: 52 };
+    const snapshot = { ...view, opponent };
+    const target = buildLiveStatusData(snapshot, ['hunter22']).opponent!;
+    expect(target.name).toContain('Spider');
+    expect(target.name).not.toContain('hunter22');
+    expect(renderCard(snapshot, ['hunter22']).content).not.toContain('hunter22');
+    expect(buildLiveStatusData(view, []).opponent).toBeUndefined();
+  });
+
+  test('meter changes edit the same status card even without a newer game frame', async () => {
+    const ch = new FakeChannel();
+    let v: CardView = { ...view, runEnergy: 100, prayer: { level: 44, points: 10, active: [] } };
+    const draws: unknown[] = [];
+    const card = new StatusCard({
+      channel: ch, view: () => v, secrets: [], timers: new FakeTimers(), log: () => {},
+      renderImage: async data => {
+        draws.push([data.runEnergy, data.prayer?.active]);
+        return new Uint8Array([1]);
+      },
+    });
+    await card.init();
+    v = { ...v, runEnergy: 0 };
+    await card.update();
+    v = { ...v, prayer: { level: 44, points: 10, active: ['Rapid Heal'] } };
+    await card.update();
+    await card.update();
+    card.stop();
+    expect(draws).toEqual([[100, []], [0, []], [0, ['Rapid Heal']]]);
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.edits.map(e => e.id)).toEqual(['m1', 'm1']);
+    const text = renderCard(v, []).content;
+    expect(text).toContain('Prayer 10/44');
+    expect(text).toContain('Run energy 0%');
+  });
+
   test('buildLiveStatusData sanitizes secrets/account names, preserves stateKind/training/quests, and skips duplicate idle notes', () => {
     const data = buildLiveStatusData({
       stateKind: 'resting',

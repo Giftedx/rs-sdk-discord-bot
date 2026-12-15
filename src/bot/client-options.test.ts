@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { GatewayIntentBits, Partials } from 'discord.js';
+import { GatewayIntentBits, Partials, REST } from 'discord.js';
+import { profileEditor } from './discord-art';
 import { IconCache } from '../cards/icons';
 import { FakeTimers } from '../testing/fake-timers';
 import { MainPosts, MAX_IN_MEMORY_EVENTS } from '../discord/posts';
@@ -8,6 +9,33 @@ import { DISCORD_CACHE_LIMITS, DISCORD_SWEEPERS, discordClientOptions } from './
 import { createAdmission } from './router';
 
 describe('discordClientOptions', () => {
+  test('profile edits expose rate headers and share the retry delay with avatar edits', async () => {
+    const calls: unknown[] = [];
+    const rest = new REST({
+      ...discordClientOptions(false).rest,
+      makeRequest: async (url, init) => {
+        calls.push([decodeURIComponent(String(url)), init.method, JSON.parse(String(init.body))]);
+        const response = calls.length === 1
+          ? new Response(JSON.stringify({ banner: 'hash' }), { headers: { 'X-RateLimit-Remaining': '3' } })
+          : new Response('{}', { status: 429, headers: { 'Retry-After': '91' } });
+        return {
+          body: null, bodyUsed: false, status: response.status, statusText: response.statusText,
+          ok: response.ok, headers: response.headers, json: () => response.json(),
+          text: () => response.text(), arrayBuffer: () => response.arrayBuffer(),
+        };
+      },
+    }).setToken('x');
+    const edit = profileEditor({ rest }, '123456789012345678');
+    const result = await edit({ banner: 'image' });
+    expect(result.banner).toBe('hash');
+    expect(result.headers.get('x-ratelimit-remaining')).toBe('3');
+    expect(calls[0]).toEqual([expect.stringContaining('/guilds/123456789012345678/members/@me'), 'PATCH', { banner: 'image' }]);
+    await expect(edit({ banner: 'new' })).rejects.toMatchObject({ status: 429 });
+    const failure = await edit({ avatar: 'portrait' }).catch(e => e);
+    expect(failure.retryAfter).toBeGreaterThan(90_000);
+    expect(calls).toHaveLength(2);
+  }, 3000);
+
   test('enables bounded caches, sweepers, and expected intents/partials', () => {
     const withContent = discordClientOptions(true);
     expect(withContent.intents).toEqual([

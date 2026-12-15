@@ -1618,6 +1618,80 @@ async function raceWalkWithSignal(
   }
 }
 
+/** One exact leg. The SDK's normal walkTo both runs and accepts nearby tiles. */
+export async function walkExact(
+  sdk: Pick<HelperSdk, 'getState'> & {
+    findPath(x: number, z: number): {
+      success: boolean; reachedDestination?: boolean; waypoints: (HelperPoint & { level?: number })[];
+    };
+    sendClickComponent(id: number): Promise<ActionResult>;
+    sendWalk(x: number, z: number, running: boolean): Promise<ActionResult>;
+    waitForTicks(n: number): Promise<unknown>;
+  },
+  target: HelperPoint,
+  protections?: WalkOptions['protections'],
+) {
+  const { x, z } = target;
+  const start = sdk.getState()?.player;
+  if (!start || !isAlive(sdk) || start.combat?.inCombat || isFleeing(protections)) return fail('Unsafe to walk');
+  const valid = (v: number) => Number.isInteger(v) && v > 0 && v < 16384;
+  if (!valid(x) || !valid(z)) return fail('Invalid waypoint');
+  if (wildernessLevel(x, z) > 0) return fail('Path enters the Wilderness');
+  if (start.worldX === x && start.worldZ === z) return 'Already there';
+
+  // The pinned Client.tryMove always writes a run flag, even for sendWalk(false).
+  // Expand the SDK's straight/diagonal segments into adjacent clicks. Never
+  // queue a second step until the server has reported the first one.
+  const path = sdk.findPath(x, z);
+  const end = path.waypoints.at(-1);
+  if (!path.success || path.reachedDestination === false || end?.x !== x || end.z !== z) return fail('No path to the exact tile');
+  // Allow three game ticks per click/observation and reserve time for mode
+  // selection and settling. Count the real detour, not straight-line distance.
+  const reserveMs = 8_000;
+  const maxSteps = Math.floor((timeLeftMs() - reserveMs) / 1_800);
+  const steps: HelperPoint[] = [];
+  let sx = start.worldX, sz = start.worldZ;
+  for (const corner of path.waypoints) {
+    if (!valid(corner.x) || !valid(corner.z) || (corner.level !== undefined && corner.level !== start.level)) {
+      return fail('Invalid path segment');
+    }
+    const dx = corner.x - sx, dz = corner.z - sz;
+    if (dx && dz && Math.abs(dx) !== Math.abs(dz)) return fail('Invalid path segment');
+    const length = Math.max(Math.abs(dx), Math.abs(dz));
+    if (length + steps.length > maxSteps) return fail('Path exceeds job time');
+    for (let n = 0; n < length; n++) {
+      sx += Math.sign(dx);
+      sz += Math.sign(dz);
+      if (wildernessLevel(sx, sz) > 0) return fail('Path enters the Wilderness');
+      steps.push({ x: sx, z: sz });
+    }
+  }
+  // controls:com_4 also switches off persistent run.
+  if (!(await sdk.sendClickComponent(152)).success) return fail('Cannot select walk mode');
+  await sdk.waitForTicks(2);
+  const safe = (p: PlayerState | null | undefined) => p && !p.isDead && p.lifeId === start.lifeId &&
+    p.level === start.level && !p.combat?.inCombat && !isFleeing(protections);
+  let prev = start;
+  for (const step of steps) {
+    if (shouldWrapUp(reserveMs)) return fail('Path exceeds job time');
+    const ready = sdk.getState()?.player;
+    if (!safe(ready) || ready?.worldX !== prev.worldX || ready.worldZ !== prev.worldZ) return fail('Walk interrupted');
+    if (!(await sdk.sendWalk(step.x, step.z, false)).success) return fail('Walk rejected');
+    for (let i = 0; i < 8; i++) {
+      await sdk.waitForTicks(1);
+      const p = sdk.getState()?.player;
+      if (!p || !safe(p)) return fail('Walk interrupted');
+      if (p.worldX === step.x && p.worldZ === step.z) { prev = p; break; }
+      if (p.worldX !== prev.worldX || p.worldZ !== prev.worldZ) return fail('Left the walking path');
+    }
+    if (prev.worldX !== step.x || prev.worldZ !== step.z) return fail('Step blocked');
+  }
+  await sdk.waitForTicks(2);
+  const arrived = sdk.getState()?.player;
+  if (!safe(arrived) || arrived?.worldX !== x || arrived.worldZ !== z) return fail('Did not stay at destination');
+  return 'Reached exact tile';
+}
+
 /**
  * Walks a sequence of waypoints, checking deadline, death, Wilderness guard (`allowWilderness` default false),
  * protections fleeing signal, and optional combat interruption.
