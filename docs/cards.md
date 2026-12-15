@@ -31,7 +31,12 @@ Each portrait uses the game's head and mouth movements. The player portrait show
 If the client omits the NPC model, the bot uses a name only when it matches one nearby NPC type.
 If the animation is unavailable, the card keeps the still portrait or text. Long conversations show the last six available pages.
 
-On **Nearby**, the bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
+**Nearby** names the area when the bot recognises it. The map shows up to six different landmarks on the current floor.
+The bot looks for map symbols within 32 tiles and lists the closest ones that fit. A short line connects a displaced symbol to its tile.
+The arrows and distances point to the original map tiles. A wall or river can make the walk longer.
+The symbols come from the game map. They cannot tell you if a shop is open or a quest is available.
+
+The bot draws NPC faces from the game's dialogue models. For creatures without a dialogue model, it uses the standing pose.
 Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
 If the game art is unavailable, the names and distances still appear.
 

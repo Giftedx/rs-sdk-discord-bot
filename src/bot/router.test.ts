@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -14,6 +14,7 @@ import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
+import { validateCardData } from '../cards/schema';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
@@ -201,6 +202,33 @@ describe('createGuildRouter', () => {
     expect(art.nearby(end)).toBeUndefined();
     db.close();
   });
+
+  test('Nearby attaches landmarks to their map only and shares the picture between clicks', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+    const state = makeWorldState([]);
+    Object.assign(state.player!, { worldX: 2797, worldZ: 3155 });
+    const { ctx, db } = makeRouterFixture({ state });
+    try {
+      ctx.cfg.gameBanner = true;
+      const info = ctx.infoCard('nearby')!;
+      const calls: unknown[] = [];
+      ctx.link.drawCard = async (kind, data, frame) => {
+        calls.push([kind, validateCardData('nearby', data), !!frame]);
+        return PNG;
+      };
+      const first = info.art!();
+      expect(ctx.infoCard('nearby')!.art!()).toBe(first);
+      await first;
+      await drawInspection(ctx, info);
+      expect(calls[0]).toEqual(['nearby', expect.objectContaining({
+        area: 'Brimhaven', landmarks: expect.arrayContaining([{ icon: 31, distance: 3, bearing: 270 }]),
+      }), true]);
+      expect(info.req.data).not.toHaveProperty('landmarks');
+      expect(info.facts).not.toContain('2797');
+      await drawInspection(ctx, { ...info, art: async () => ({ png: new Uint8Array(), landmarks: [{ icon: 31, distance: 0 }] }) });
+      expect(calls[1]).toEqual(['nearby', info.req.data, false]);
+    } finally { db.close(); }
+  }, 15_000);
 
   test('Dialogue replies privately with speech only and gives an empty state before the first conversation', async () => {
     const state = makeWorldState([]);

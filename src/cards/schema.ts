@@ -1,6 +1,7 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
 import { readChathead, type Chathead } from '../shared/chathead';
 import { xpForLevel } from '../shared/goal';
+import { LANDMARK_RADIUS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark } from './route-map';
 
 export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue';
 
@@ -72,6 +73,8 @@ export interface PrayerCard {
 /** Bearing in degrees clockwise from north. */
 type Proximity = { distance: number; bearing?: number };
 export interface NearbyCard {
+  area?: string;
+  landmarks?: Landmark[];
   npcs: (Proximity & { name: string; level: number; hpPct?: number; npcId?: number; service?: string; tackle?: number[] })[];
   players: (Proximity & { name: string; level: number })[];
   items: (CardItem & Proximity)[];
@@ -669,7 +672,16 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
         return it;
       }) ?? [];
-      out = { npcs, players, items: list } satisfies NearbyCard;
+      const nearby: NearbyCard = { npcs, players, items: list };
+      const area = optStr(o, 'area', 48, w);
+      if (area) nearby.area = area;
+      const landmarks = rows(o, 'landmarks', MAX_LANDMARKS, w, (k, kw) => {
+        const icon = num(k, 'icon', kw, 0, MAP_FUNCTIONS.length - 1);
+        const distance = num(k, 'distance', kw, 0, LANDMARK_RADIUS);
+        return { icon, distance, ...(distance ? { bearing: num(k, 'bearing', kw, 0, 359) } : {}) };
+      });
+      if (landmarks?.length) nearby.landmarks = landmarks;
+      out = nearby;
       break;
     }
     case 'trade': {

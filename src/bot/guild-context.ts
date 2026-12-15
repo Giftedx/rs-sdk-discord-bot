@@ -7,6 +7,7 @@ import type { Store } from '../agent/store';
 import type { WorldData } from '../agent/world-data';
 import type { JobRunner } from '../box/job-runner';
 import type { AdventureLog } from '../discord/adventure-log';
+import type { MapPicture } from '../cards/route-map';
 import type { Gallery } from '../discord/gallery';
 import type { GameArt } from '../discord/game-art';
 import type { CardSubject, MainPosts } from '../discord/posts';
@@ -28,7 +29,7 @@ import type { CardRequest, createItemIdBook, Receipt } from './receipt';
 export interface Inspection {
   req: CardRequest;
   facts: string;
-  art?: () => Promise<Uint8Array | undefined>;
+  art?: () => Promise<Uint8Array | MapPicture | undefined>;
 }
 
 export interface JobSignal {

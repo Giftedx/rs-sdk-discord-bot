@@ -1,5 +1,6 @@
 // Card page HTML, CSS, and client-side DOM renderer. The page script builds the DOM with
 // createElement and textContent only, because item names and player names are untrusted.
+import { MAP_FUNCTIONS } from './route-map';
 
 // The look is the game interface of 2004: brown stone panels, square corners, orange titles,
 // yellow numbers and a black text shadow, with the light parchment of the chat box.
@@ -147,6 +148,12 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .nearby .r .bar{flex:none;width:32px}
 .nearby .r .d{color:#c9b98f;min-width:51px}
 .nearby .bearing{display:inline-block;width:12px;height:12px;background:#f8d788;margin-left:7px;clip-path:polygon(50% 0,100% 100%,50% 75%,0 100%)}
+.nearby .places{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 18px}
+.nearby .places .r{height:25px;gap:8px}
+.nearby .places img{height:24px;width:24px}
+.nearby .places .d{font-size:14px;padding-right:3px}
+.nearby .places .r:nth-child(even){border-left:1px solid #594b39;padding-left:6px}
+.nearby .places .nm{color:#ffedba}
 .nearby .level{color:#ffff00;white-space:nowrap}
 .nearby .r.npc{height:36px;gap:7px}
 .r.npc .nm{line-height:1.15}
@@ -855,12 +862,26 @@ export const CARD_PAGE_SCRIPT = `
     return src ? img(src, n.name) : null;
   }
 
+  var landmarkNames = ${JSON.stringify(MAP_FUNCTIONS)};
   R.nearby = function(c, d, icons, frame){
-    head(c, 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
+    head(c, frame && d.area ? 'Nearby' + DOT + d.area : 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
     if (frame) {
       var area = img(frame, 'Map of the current area');
       area.className = 'area';
       c.appendChild(area);
+      if (d.landmarks && d.landmarks.length) {
+        var panel = well('Map landmarks','Tile distance');
+        var places = el('div','places');
+        d.landmarks.forEach(function(place){
+          var row = el('div','r'), symbol = SKILL_IMG['landmark:' + place.icon];
+          if (symbol) row.appendChild(img(symbol, ''));
+          row.appendChild(el('span','nm',landmarkNames[place.icon]));
+          row.appendChild(range(place));
+          places.appendChild(row);
+        });
+        panel.appendChild(places);
+        c.appendChild(panel);
+      }
     }
     var groups = el('div','groups'), others = el('div','others');
     if (d.npcs.length >= 6 && d.players.length + d.items.length <= 4) groups.classList.add('spread');
