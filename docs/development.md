@@ -6,13 +6,39 @@ For a first look, [render the cards](cards.md#render-the-cards) without the game
 
 ## Game files
 
-Start in the project folder that contains `package.json`. The project ZIP from GitHub omits the rs-sdk submodule.
+Use a Git clone for the bot, local game and full checks. The pinned rs-sdk submodule supplies code for jobs and reference pages for the AI.
 
-- If `vendor/rs-sdk/sdk/formatter.ts` and `vendor/rs-sdk/server/engine/package.json` exist, check that your copy matches the [pinned revision](../THIRD_PARTY_NOTICES.md#rs-sdk).
-- For a fresh ZIP, download the [matching rs-sdk archive](https://github.com/MaxBittker/rs-sdk/archive/3506b20cc767c6284375fb30390cb47b098d2c12.zip). Extract the contents of its top folder into the empty `vendor/rs-sdk/` folder. Create the folder if needed.
-- Check the two paths above. If you see an extra `rs-sdk-…` folder between `rs-sdk/` and `sdk/`, the files are one level too deep.
+### Fresh clone
 
-Use the matching SDK for the bot, the local game and the full checks. Its code runs in jobs. Its reference pages form part of the AI's trusted knowledge.
+Run these commands in the parent folder for the project. In WSL2, use the Linux file system.
+
+```sh
+git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
+cd rs-sdk-discord-bot
+git submodule status
+```
+
+### Existing clone without the SDK
+
+From the folder with `package.json`, run the following commands.
+
+```sh
+git submodule update --init --recursive
+git submodule status
+```
+
+Check that the line for `vendor/rs-sdk` starts with a space and the [pinned revision](../THIRD_PARTY_NOTICES.md#rs-sdk). A leading `-` means the SDK is missing. A `+` means the revision differs. Preserve any local SDK edits before you change revisions.
+
+### Source ZIP
+
+The GitHub ZIP omits the SDK. For [sample cards](cards.md#render-the-cards) or [queue tests](#choose-a-check), skip the SDK.
+
+For game files without Git, download the [matching rs-sdk archive](https://github.com/MaxBittker/rs-sdk/archive/3506b20cc767c6284375fb30390cb47b098d2c12.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
+
+- `vendor/rs-sdk/sdk/formatter.ts`
+- `vendor/rs-sdk/server/engine/package.json`
+
+If you see an extra `rs-sdk-…` folder, the files are one level too deep. A ZIP lacks the Git metadata for the automatic revision check. Verify the [archive revision](../THIRD_PARTY_NOTICES.md#rs-sdk) yourself.
 
 ## Tools
 
@@ -104,7 +130,7 @@ The [CI workflow](../.github/workflows/ci.yml) has three jobs. Both platform job
 | --- | --- |
 | `check` on Ubuntu | Runs tests in parallel. Checks high-severity advisories, shell scripts, systemd units and the Chrome AppArmor profile. Generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales for tests. |
 | `windows` | Runs tests in one process. Checks `scripts/backup-pull.ps1` with PSScriptAnalyzer. |
-| `browser-tests` on Ubuntu | Installs Chrome for Testing and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the sandbox on. |
+| `browser-tests` on Ubuntu | Installs Chrome for Testing and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the sandbox on. It also renders sample cards from a source archive without the SDK. |
 
 The browser job relaxes the AppArmor restriction on user namespaces on a temporary runner. Keep the restriction on a server. Use the [dedicated AppArmor profile](deploy-server.md#the-apparmor-profile).
 

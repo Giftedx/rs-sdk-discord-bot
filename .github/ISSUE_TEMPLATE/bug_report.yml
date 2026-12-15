@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a bug in the bot, gamelink, scripts, or documentation.
+description: Report a problem with play, cards, installation, hosting or tests.
 title: "[Bug]: "
 labels: ["bug"]
 body:

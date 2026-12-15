@@ -19,9 +19,17 @@ body:
     id: proposal
     attributes:
       label: Proposed change
-      description: How should it work, and which files or components does it affect?
+      description: What should change for the player, host or contributor? Describe the result in your own words.
     validations:
       required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example or acceptance check
+      description: For play, use invented names. What should the account do, what should it avoid and what should others see?
+      placeholder: |
+        Robin asks for one trip. Sam asks about progress.
+        The account finishes one trip. Sam gets an answer without changing the queue.
   - type: textarea
     id: alternatives
     attributes:

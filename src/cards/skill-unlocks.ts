@@ -1,8 +1,7 @@
 // The level-up script chooses the item pair and message. Read only literal
 // cases enabled by the server's enum. Never execute script text or use an
 // incoming skill name as a file path.
-import { readContent as read, objectIds } from './game-content';
-import { PRAYER_LEVELS, PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
+import { readContent as read, objectIds, PRAYER_LEVELS, PRAYER_NAMES } from './game-content';
 import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 
 const levelup = 'scripts/levelup/';

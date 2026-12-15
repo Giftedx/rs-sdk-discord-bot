@@ -2,6 +2,26 @@
 
 Each immediate directory under `src/` is a flat domain module (`src/<domain>/`). Production files and their `*.test.ts` files sit side-by-side at the domain root rather than in `lib/` or `tests/` subfolders. Shared test fakes and fixtures live in `src/testing/`.
 
+## Follow an instruction
+
+A player says `Try the west door once, then stop`. A locked door can end that request. For `Find a way inside` the same attempt falls short. Follow the [example test](bot/executor.test.ts) from the message to the result.
+
+| Question | Read first | Check |
+| --- | --- | --- |
+| Did the bot hear a question or an instruction? | [Router](bot/router.ts) and [answers and offers](bot/answer.ts) | [Router tests](bot/router.test.ts) |
+| Who can change the order? | [Votes](discord/queue-votes.ts) and [SQLite queue](orchestrator/db.ts) | [Queue tests](discord/queue-votes.test.ts) |
+| What runs next? | [Wake rules](orchestrator/wakes.ts), [executor](bot/executor.ts) and [agent loop](agent/loop.ts) | [Guild simulations](bot/guild.test.ts) |
+| How does a job reach the game? | [Job runner](box/job-runner.ts), [proxy](gamelink/proxy.ts) and [action policy](gamelink/policy.ts) | [Local smoke test](../docs/running-the-bot.md#smoke-test-without-discord) |
+| What can the channel verify? | [Changes](events/diff.ts), [receipt](bot/receipt.ts) and [card renderer](cards/renderer.ts) | [Receipt tests](bot/receipt.test.ts) and [rendered samples](../docs/cards.md) |
+
+With the [SDK and dependencies](../CONTRIBUTING.md#setup), run the locked-door simulation from the project root.
+
+```sh
+bun --no-env-file test src/bot/executor.test.ts -t 'an attempt can succeed at a locked door'
+```
+
+The test checks **Done**, **Unsuccessful** and **Unverified** with a simulated job. See the [player’s view](../docs/playing-in-discord.md#read-the-result) and [process boundaries](../docs/design.md#5-architecture).
+
 ## Barrel Files Are Avoided
 
 Import the specific domain file you need (for example `../events/diff` or `../gamelink/link`) instead of adding `index.ts` barrel re-exports. Explicit file imports keep dependency edges visible and stop tests from pulling unrelated side effects. They also let `dependency-cruiser` catch cycles and layering violations directly.

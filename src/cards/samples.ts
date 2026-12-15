@@ -3,6 +3,12 @@ import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 // Sample data for tests and for previews of each card.
 const SKILLS = ['Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft'];
 
+// The recap and the hourly chart describe the same day.
+const woodcutting = Array.from({ length: 24 }, (_, i) => i % 6 === 0 ? 0 : 1_500 + ((i * 611) % 1_500));
+const firemaking = Array.from({ length: 24 }, (_, i) => i % 6 === 0 ? 0 : 240 + (i % 4) * 180);
+const total = woodcutting.map((xp, i) => xp + firemaking[i]);
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
 export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   level_up: { skill: 'Woodcutting', level: 31, xp: 8_033, from: 30, totalLevel: 214 },
   death: {
@@ -17,13 +23,13 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   },
   instruction_receipt: {
     by: 'Robin',
-    instruction: 'Chop oak logs near Draynor until the inventory is full, then bank them.',
-    summary: 'Walked to the oak trees west of Draynor bank. Chopped 27 oak logs in four trips, banked each load, and stopped at the bank with an empty inventory. No combat on the way.',
+    instruction: 'Buy a tinderbox for up to 5 coins. Chop 20 oak logs near Draynor, then stop.',
+    summary: 'Bought a tinderbox for 1 coin in Lumbridge. Chopped 20 oak logs near Draynor and stopped with the logs in the bag.',
     turns: 14,
     costUsd: 0.37,
-    durationMs: 4_320_000,
-    skills: [{ name: 'Woodcutting', before: 30, after: 31, xp: 4_100 }],
-    inventory: [{ id: 1521, name: 'Oak logs', before: 0, after: 27 }, { id: 995, name: 'Coins', before: 120, after: 95 }, { id: 590, name: 'Tinderbox', before: 1, after: 0 }],
+    durationMs: 720_000,
+    skills: [{ name: 'Woodcutting', before: 30, after: 31, xp: 750 }],
+    inventory: [{ id: 1521, name: 'Oak logs', before: 0, after: 20 }, { id: 995, name: 'Coins', before: 120, after: 119 }, { id: 590, name: 'Tinderbox', before: 0, after: 1 }],
   },
   daily_recap: {
     date: '2026-11-27',
@@ -31,11 +37,11 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { label: 'instructions', value: 6 },
       { label: 'level ups', value: 3 },
       { label: 'deaths', value: 1 },
-      { label: 'xp gained', value: 48_210 },
+      { label: 'xp gained', value: sum(total) },
       { label: 'wakes', value: 41 },
       { label: 'turns', value: 212 },
     ],
-    xp: [{ skill: 'Woodcutting', xp: 41_200 }, { skill: 'Firemaking', xp: 7_010 }],
+    xp: [{ skill: 'Woodcutting', xp: sum(woodcutting) }, { skill: 'Firemaking', xp: sum(firemaking) }],
   },
   status: {
     hp: 7,
@@ -135,9 +141,9 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     title: 'Last 24 hours, UTC',
     labels: Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0')),
     series: [
-      { name: 'Total', values: Array.from({ length: 24 }, (_, i) => (i % 6 === 0 ? 0 : 2_000 + ((i * 937) % 3_000))) },
-      { name: 'Woodcutting', values: Array.from({ length: 24 }, (_, i) => (i % 6 === 0 ? 0 : 1_500 + ((i * 611) % 1_500))) },
-      { name: 'Firemaking', values: Array.from({ length: 24 }, (_, i) => (i % 4 === 0 ? 300 : 0)) },
+      { name: 'Total', values: total },
+      { name: 'Woodcutting', values: woodcutting },
+      { name: 'Firemaking', values: firemaking },
     ],
   },
   dialogue: { lines: [
@@ -160,7 +166,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     state: 'live',
     place: 'Draynor Village (3085, 3236)',
     headline: 'Chopping willows south of Draynor for level 40 Woodcutting.',
-    detail: 'Banking a full inventory at Draynor bank',
+    detail: 'Walking to Draynor bank with 9 free slots',
     detailLabel: 'Step',
     goal: { title: 'Reach 40 Woodcutting', current: 31, target: 40, pct: 68, eta: '18m', autopilot: true },
     hp: { hp: 28, maxHp: 31 },

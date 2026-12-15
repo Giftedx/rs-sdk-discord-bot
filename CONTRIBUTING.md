@@ -2,10 +2,23 @@
 
 For a bug or a large change, [open an issue](https://github.com/Giftedx/rs-sdk-discord-bot/issues/new/choose) so we can agree on an approach. For vulnerabilities, [report privately](SECURITY.md). Follow the [code of conduct](CODE_OF_CONDUCT.md).
 
+## Find a starting point
+
+You can help without a live guild, game account or API key. [Search existing issues](https://github.com/Giftedx/rs-sdk-discord-bot/issues) before you start.
+
+| Pick one task | Where to start | What to show in your pull request |
+| --- | --- | --- |
+| Fix a confusing step | Follow [the guide](docs/README.md) from a fresh ZIP or clone. | Link the step. Give the first unexpected result and the corrected example. |
+| Improve a Discord card | Compare [sample data](src/cards/samples.ts) with the [schema](src/cards/schema.ts) and [renderer](src/cards/renderer.ts). | [Render the samples](docs/cards.md#render-the-cards). Use only invented data and omit all game art. |
+| Explain or test a vote | Read [the voting rules](docs/playing-in-discord.md#vote-cancel-or-stop) and [queue tests](src/discord/queue-votes.test.ts). | Give the queue order before and after one reaction. |
+| Change a command or result | Start with [registration](src/bot/main.ts) and [trace an instruction](src/README.md#follow-an-instruction). | Give an invented conversation, the account action and the result another player should see. |
+
+For a broken link or unclear step, [report a documentation problem](https://github.com/Giftedx/rs-sdk-discord-bot/issues/new?template=documentation.yml). Include no private messages or deployment details.
+
 ## Setup
 
-1. Use Bun 1.4.5. Follow the [Linux or WSL2 instructions](docs/development.md#prepare-linux-or-wsl2-ubuntu) for the local game.
-2. Check the [game files](docs/development.md#game-files). A source ZIP alone supports the [card preview](docs/cards.md#render-the-cards) and queue tests.
+1. [Clone with the pinned SDK](docs/development.md#fresh-clone). For an existing clone, [check the submodule](docs/development.md#existing-clone-without-the-sdk).
+2. Use Bun 1.4.5. For the local game, follow the [Linux or WSL2 instructions](docs/development.md#prepare-linux-or-wsl2-ubuntu).
 3. From the project root, install the dependencies and Chrome for Testing.
 
 ```sh
@@ -13,15 +26,22 @@ bun install --frozen-lockfile
 bunx puppeteer browsers install chrome
 ```
 
-## Find a starting point
+For a first check, run the queue tests. A ZIP alone also supports this command with Bun.
 
-- For a command, start with [registration](src/bot/main.ts), [routing](src/bot/router.ts) and the [player guide](docs/playing-in-discord.md).
-- For a card, compare the [samples](src/cards/samples.ts) with the [schema](src/cards/schema.ts). Check the [rendered output](docs/cards.md).
-- For a documentation change, follow each edited link. Run the example from the stated folder. Label sample data and identify any steps you could not test.
+```sh
+bun --no-env-file test src/discord/queue-votes.test.ts
+```
 
-Check the [module boundaries](src/README.md) before you add imports. [Choose a focused check](docs/development.md#choose-a-check) while you work. In the pull request, distinguish local tests from live observations.
+Expect `0 fail`. [Choose a focused check](docs/development.md#choose-a-check) for your change. Before you add imports, check the [module boundaries](src/README.md).
 
-Follow `.editorconfig` and `.gitattributes`: UTF-8, LF line endings, 2-space indentation, and no trailing whitespace outside Markdown files.
+Follow `.editorconfig` and `.gitattributes`. Use UTF-8, LF line endings and two spaces for indentation. Avoid trailing whitespace outside Markdown files.
+
+## Submit a pull request
+
+1. Work on a branch in your fork. Keep the change focused on one problem.
+2. Update the affected guides. Follow each edited link and run each example from its stated folder.
+3. Run the [checks](#checks) before you commit. Stage only the files for your change.
+4. Open a pull request against `main`. Link the issue if one exists. [Describe your evidence](.github/PULL_REQUEST_TEMPLATE.md) and name any skips. Distinguish a simulation, a local game and a live guild.
 
 ## Checks
 

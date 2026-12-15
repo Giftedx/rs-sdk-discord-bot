@@ -155,3 +155,12 @@ jobs:
       # describes the AppArmor profile that a server gets.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: bun test src/gamelink/game-tab.test.ts src/gamelink/card-tab.test.ts
+      - name: Render the source ZIP samples without the rs-sdk submodule
+        run: |
+          preview=$(mktemp -d)
+          git archive HEAD | tar -x -C "$preview"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$preview/node_modules"
+          cd "$preview"
+          CARD_PNG_DIR=measurements/cards bun --no-env-file test src/gamelink/card-tab.test.ts -t 'draws each card at its width'
+          test -s measurements/cards/live_status.png
+          test -s measurements/cards/instruction_receipt.png

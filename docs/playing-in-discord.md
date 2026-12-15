@@ -1,24 +1,47 @@
 # Play in Discord
 
+[First request](#try-your-first-request) · [Results](#read-the-result) · [Commands](#commands-and-access) · [Votes](#vote-cancel-or-stop) · [Troubleshooting](#if-nothing-happens)
+
 Everyone in the bot's channel shares one game account. The bot runs one instruction at a time.
 Use the channel that your guild (Discord server) chose for the bot.
 
-**Requests are public.** Even when you get a private reply, the channel can see your request. Keep personal details and secrets out of it.
+**Requests are public.** Keep personal details and secrets out of the channel. Only you see the replies to `/help` and `/status`.
+
+If your guild needs the bot, ask the person who runs it to [review the hosting requirements](running-the-bot.md#what-you-need).
 
 ## Try your first request
 
-1. Run `/help` or choose **How to Play** on the status card. Only you see the guide. Its examples match the account's skill levels.
-2. Run `/status` to see what the account is doing. For a public answer, mention the bot and ask `What are you doing right now?`
-3. Tell the bot what to try. For example, mention it and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use `/queue` with the **instruction** option.
-4. Watch for **Working on**. The bot edits that message as it plays. Check the [receipt](cards.md#follow-a-request) for the result, cost and changes to the account.
+1. Use `/help` or choose **How to Play** on the status card. The examples match the account’s skill levels.
+2. Use `/status` to check the current work and queue.
+3. Mention the bot and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use the **instruction** option of `/queue`.
+4. Watch for **Working on**. The bot edits that message as it plays. If the request has to wait, check `/queue`.
+5. Read the [receipt](cards.md#follow-a-request). Check the result against your stopping point.
 
-You can ask a question first. If the bot answers “Shall I try the nearby door?”, use Discord's Reply on that answer and say `yes` within two minutes.
-Only the player who asked can accept the latest offer, once. If the conversation moves on, say the full request with any limits you want.
+### Ask before you act
 
-**Continuing** means the next step is queued behind other requests. **Unfinished** means the bot stopped with work left. Check the reason before asking it to continue.
-Reply to your own **Unfinished** result with `continue` within 24 hours to start a new request with the original limits. If the bot says **Needs your input**, reply with the missing detail, such as `continue with the west gate`. When several requests could match, use Discord’s Reply or write the full instruction. A shared goal has its own progress in `/goal`.
+| What you say to the bot | What you ask it to do |
+| --- | --- |
+| `Can we get through that door?` | Answer a question. The question alone gives no permission to act. |
+| `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this instruction. |
+| `Find a way inside.` | Get inside. A single attempt at a locked door falls short. |
 
-**Reply** gives an answer. **Done** means the bot reports that it met your request. **Unsuccessful** means it tried and fell short. **Unverified** means it lacks evidence. If you asked for one try, a locked door can end the request. If you asked to get inside, the bot still needs to show that it got through.
+If the bot offers to try the door, use Discord’s **Reply** on that answer. Say `yes` within two minutes.
+Only the player who asked can accept the latest offer, once. To specify a limit, send the full instruction instead.
+
+## Read the result
+
+| Message or receipt | What to do next |
+| --- | --- |
+| **Reply** | Read the answer. Send an instruction if you want the bot to act. |
+| **Continuing** | Wait. The next step is already in the queue behind player instructions. |
+| **Needs your input** | Reply with the missing choice, for example `continue with the west gate`. |
+| **Unfinished** | Read why the bot stopped. To resume, reply `continue`. |
+| **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
+| **Unsuccessful** | The bot tried and fell short. Check what happened before you change the plan. |
+| **Unverified** | The bot lacks evidence. Check the account before you risk a repeat action. |
+| **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
+
+For **Unfinished** and **Needs your input**, use **Reply** on your own result within 24 hours. A resume starts a new request with your original limits. The usual queue and confirmation rules apply. If the result has expired, send the full instruction again.
 
 ## Commands and access
 

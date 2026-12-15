@@ -1,13 +1,25 @@
 # Discord cards
 
-[Play in Discord](playing-in-discord.md) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
+[Play in Discord](playing-in-discord.md) · [Skills](#check-progress) · [Daily recap](#catch-up-on-the-day) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
 
 These PNGs come from the [card tab](../src/gamelink/card-tab.ts) and [sample data](../src/cards/samples.ts).
-Each example stands alone. The times, costs and XP are examples. The samples omit game frames and sprites, so skill badges show letters and item slots can look empty.
+The examples use invented requests, times, costs and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
 
 ## Follow a request
 
-The [public status card](../README.md#see-it-in-discord) shows the current step and the next requests.
+**While the bot plays**, check the public status card. Here the account is training Woodcutting. Two requests are waiting. Cooking trout leads with two votes.
+
+<a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status. Autopilot is training Woodcutting from level 31 toward 40. Cooking trout comes before a quest check."></a>
+
+**When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs.
+
+<a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP."></a>
+
+Check [what each result means](playing-in-discord.md#read-the-result) before you repeat an instruction. Short replies can include the current portrait even if Discord shows an older avatar.
+
+## Inspect the account
+
+Use the [status card buttons](playing-in-discord.md#read-the-status-card) for private replies.
 The game icons identify the meters, active prayers, bag, quests, total level and combat level.
 The card hides prayer and run energy when the account logs out.
 When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
@@ -18,7 +30,7 @@ The total counts only foods with a fixed healing value in the game's normal food
 
 The spellbook icons show which teleports the current Magic level, carried runes and equipped staff can supply.
 Each count uses the same rune stacks. If two spells each need the last law rune, you can cast only one of them.
-The card lists membership, quest and scroll requirements. It cannot confirm those requirements or check local teleport restrictions.
+The card lists membership, quest and scroll requirements. It cannot tell whether you meet those requirements or can teleport from your current tile.
 The bot hides each section when there are no matching supplies.
 
 **Equipment** shows a full turn of the character in a looping GIF. The bot uses the game's models, colours and idle poses.
@@ -40,15 +52,10 @@ The bot draws NPC faces from the game's dialogue models. For creatures without a
 Fishing spots with two known methods show the corresponding tools. These icons describe the spot. Check **Inventory** to see what you carry.
 If the game art is unavailable, the names and distances still appear.
 
-When work ends, read the receipt on **Working on**. Compare the summary with the changes in skills and items.
-Short replies can include the player's portrait in the chat box. The bot uses the current appearance even if Discord still shows an older avatar.
-
 **Quests** pairs each recorded quest with the object from its completion scroll. The journal keeps names and points visible when space is tight or a model is missing.
 Gold marks show the latest recording date in UTC. This can include quests that the bot confirmed later through dialogue.
 The receipt can show up to three new quest completions with their points and the game's red rosette.
 It needs a fresh completion alert and a new name that matches the quest list. Confirming an older quest adds it to the journal only.
-
-<img src="assets/card-receipt.png" width="548" alt="Sample receipt for chopping and banking oak logs near Draynor. It shows 14 model turns, $0.37 and a Woodcutting gain from level 30 to 31.">
 
 ## Check progress
 
@@ -74,9 +81,9 @@ Missing game files leave the usual skill numbers and XP bars in place.
 The daily recap counts events. The chart shows when the account earned XP.
 The [operator settings](running-the-bot.md#settings-reference) control the recap time in UTC.
 
-<img src="assets/card-daily-recap.png" width="600" alt="Daily recap. Six instructions, three level ups, one death and 48,210 XP.">
+<img src="assets/card-daily-recap.png" width="600" alt="Daily recap. Six instructions, three level ups, one death and 55,200 XP.">
 
-<img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Lines show total XP, Woodcutting and Firemaking.">
+<img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Woodcutting contributed 44,640 XP and Firemaking contributed 10,560 XP to the total of 55,200.">
 
 ## Render the cards
 

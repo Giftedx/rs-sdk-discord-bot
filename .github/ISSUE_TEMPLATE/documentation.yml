@@ -1,0 +1,29 @@
+name: Documentation problem
+description: Report a broken link, unclear instruction, missing step or inaccessible example.
+title: "[Docs] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use public guide links and invented examples. Omit private chat, IDs, secrets, host details and game art.
+        [Report vulnerabilities privately](https://github.com/Giftedx/rs-sdk-discord-bot/security/policy).
+  - type: input
+    id: page
+    attributes:
+      label: Page and section
+      placeholder: "Development → Game files"
+    validations:
+      required: true
+  - type: textarea
+    id: obstacle
+    attributes:
+      label: What were you trying to do and where did you get stuck?
+      description: For a command, include the operating system and whether you used a ZIP or Git clone.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What would have helped?
+      description: A missing detail, clearer wording or a link is enough.

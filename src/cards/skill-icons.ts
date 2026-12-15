@@ -3,7 +3,7 @@
 // Each sheet has cells of 25 x 25 pixels, 6 to a row; magenta (#ff00ff) is transparent.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
+import { PRAYER_NAMES } from './game-content';
 import { isPng } from './schema';
 import { MAP_DOTS, MAP_FUNCTIONS } from './route-map';
 import { SPELL_CELLS } from './skill-unlocks';

@@ -3,6 +3,10 @@
 <!-- Say what changed and why. Use the terms in GLOSSARY.md. -->
 <!-- Fixes # (or Closes #) if this addresses an issue. -->
 
+## What changed for the reader or player?
+
+<!-- For docs, link the first affected step and give the expected result. For play, use an invented request and state what the account did and what a spectator saw. -->
+
 ## Checks run
 
 <!-- Give the command, platform and result. Name any skips or failures. Distinguish fixtures, a local game and a live guild. -->

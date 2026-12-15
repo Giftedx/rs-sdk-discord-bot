@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PNG } from 'pngjs';
 import type { Browser } from 'puppeteer';
 import { renderOutfit } from '../cards/outfit';
 import { isCardGif } from '../cards/schema';
@@ -32,6 +33,8 @@ const PNG_DIR = process.env.CARD_PNG_DIR;
 // CARD_ICON_HOST, when set, takes icons from a real game host instead of the test server.
 const LIVE_ICON_HOST = process.env.CARD_ICON_HOST;
 
+// Keep sample item slots neutral when the preview has no game art.
+const EMPTY_ICON = new Uint8Array(PNG.sync.write(new PNG({ width: 1, height: 1 })));
 const ONE_PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 let browser: Browser | undefined;
@@ -51,7 +54,7 @@ beforeAll(async () => {
     fetch(req) {
       const path = new URL(req.url).pathname;
       seen.push(path);
-      if (/^\/sprite\/item\/\d+\.png$/.test(path)) return new Response(ONE_PIXEL_PNG, { headers: { 'content-type': 'image/png' } });
+      if (/^\/sprite\/item\/\d+\.png$/.test(path)) return new Response(EMPTY_ICON, { headers: { 'content-type': 'image/png' } });
       return new Response('no', { status: 404 });
     },
   });
