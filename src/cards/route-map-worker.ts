@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
-import { bannerView, LANDMARK_RADIUS, MAP_DOTS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark, type MapPoint, type NearbyMarker } from './route-map';
+import { bannerView, LANDMARK_RADIUS, MAP_DOTS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark, type MapPoint, type MapSymbols, type NearbyMarker } from './route-map';
 
 const content = join(import.meta.dir, '../../vendor/rs-sdk/server/content');
 const width = 960,
@@ -66,7 +66,27 @@ function nearbyView(points: MapPoint[], markers: NearbyMarker[]) {
   return { scale, cx: 520, cy: 180 };
 }
 
-function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[]) {
+function readSymbols(): MapSymbols {
+  const ids = new Map<string, number>();
+  for (const row of readFileSync(join(content, 'pack/loc.pack'), 'utf8').split('\n')) {
+    const [id, name] = row.trim().split('=');
+    if (name) ids.set(name, Number(id));
+  }
+  const scenes = new Map<number, number>(),
+    icons = new Map<number, number>();
+  for (const path of new Bun.Glob('scripts/**/*.loc').scanSync({ cwd: content })) {
+    let id: number | undefined;
+    for (const line of readFileSync(join(content, path), 'utf8').split(/\r?\n/)) {
+      if (line.startsWith('[')) id = ids.get(line.slice(1, -1));
+      if (id === undefined) continue;
+      if (line.startsWith('mapscene=')) scenes.set(id, Number(line.slice(9)));
+      if (line.startsWith('mapfunction=')) icons.set(id, Number(line.slice(12)));
+    }
+  }
+  return { scenes, icons };
+}
+
+function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[], symbols?: MapSymbols) {
   const end = points.at(-1)!;
   const plane = end.level;
   const { scale, cx, cy } = view === 'nearby' ? nearbyView(points, markers) : bannerView(points);
@@ -85,22 +105,7 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
     }
   };
   rect(0, 0, width, height, 0x273b40);
-  const ids = new Map<string, number>();
-  for (const row of readFileSync(join(content, 'pack/loc.pack'), 'utf8').split('\n')) {
-    const [id, name] = row.trim().split('=');
-    if (name) ids.set(name, Number(id));
-  }
-  const scenes = new Map<number, number>(),
-    icons = new Map<number, number>();
-  for (const path of new Bun.Glob('scripts/**/*.loc').scanSync({ cwd: content })) {
-    let id: number | undefined;
-    for (const line of readFileSync(join(content, path), 'utf8').split(/\r?\n/)) {
-      if (line.startsWith('[')) id = ids.get(line.slice(1, -1));
-      if (id === undefined) continue;
-      if (line.startsWith('mapscene=')) scenes.set(id, Number(line.slice(9)));
-      if (line.startsWith('mapfunction=')) icons.set(id, Number(line.slice(12)));
-    }
-  }
+  const { scenes, icons } = symbols ?? readSymbols();
   const scene = PNG.sync.read(readFileSync(join(content, 'sprites/mapscene.png')));
   const icon = PNG.sync.read(readFileSync(join(content, 'sprites/mapfunction.png')));
   function sprite(sheet: PNG, index: number, size: number, zoom: number, x: number, y: number, h = size) {
@@ -303,12 +308,15 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
       }
     }
   }
-  return { png: PNG.sync.write(png), landmarks: legend };
+  // Rows of a tile repeat. The PNG Up filter keeps those runs cheap to encode
+  // without testing all five filters on every row or changing any pixels.
+  const bytes = PNG.sync.write(png, { filterType: 2, deflateStrategy: 0, deflateLevel: 6 });
+  return { png: bytes, landmarks: legend, symbols: symbols ? undefined : { scenes, icons } };
 }
 
-self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby'; markers: NearbyMarker[] }>) => {
+self.onmessage = (e: MessageEvent<{ points: MapPoint[]; view: 'banner' | 'nearby'; markers: NearbyMarker[]; symbols?: MapSymbols }>) => {
   try {
-    postMessage(draw(e.data.points, e.data.view, e.data.markers));
+    postMessage(draw(e.data.points, e.data.view, e.data.markers, e.data.symbols));
   } catch {
     postMessage(null);
   }

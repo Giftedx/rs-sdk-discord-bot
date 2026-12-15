@@ -390,6 +390,20 @@ test('Nearby keeps the exact tile dot when a shop shares it and lists only local
   expect(city.landmarks).toHaveLength(6);
 }, 30_000);
 
+test('map workers reuse only symbols across views and keep route PNGs compact', async () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+  const route = [{ x: 2797, z: 3155, level: 0 }, { x: 2801, z: 3194, level: 0 }, { x: 2779, z: 3211, level: 0 }];
+  const first = await renderMapPicture(route, 'banner');
+  const nearby = await renderMapPicture([route[0]], 'nearby');
+  expect(nearby.landmarks.length).toBeGreaterThan(0);
+  expect(Object.keys(nearby).sort()).toEqual(['landmarks', 'png']);
+  const second = await renderMapPicture(route, 'banner');
+  expect(second.landmarks).toEqual([]);
+  expect(Buffer.from(second.png).equals(Buffer.from(first.png))).toBe(true);
+  // The original adaptive filter with run-length compression used 154,192 bytes here.
+  expect(second.png.byteLength).toBeLessThan(120_000);
+}, 30_000);
+
 test('the Nearby map keeps the player centred and draws a north-up trail only on observed movement', async () => {
   if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
   const end = { x: 2791, z: 3182, level: 0 };

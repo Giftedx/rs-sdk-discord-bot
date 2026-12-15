@@ -26,6 +26,11 @@ export const LANDMARK_RADIUS = 32;
 export interface Landmark { icon: number; distance: number; bearing?: number }
 export interface MapPicture { png: Uint8Array; landmarks: Landmark[]; area?: string }
 
+// Share only the pinned location definitions across short-lived map workers.
+// Each worker still reads its own region tiles and receives a fresh route.
+export interface MapSymbols { scenes: Map<number, number>; icons: Map<number, number> }
+let symbols: MapSymbols | undefined;
+
 // Discord crops the top and bottom of the banner. Its avatar and menu cover opposite corners.
 export function bannerView(points: MapPoint[]) {
   const end = points.at(-1)!;
@@ -78,11 +83,12 @@ export function renderMapPicture(points: MapPoint[], view: 'banner' | 'nearby', 
       reject(new Error('Cannot draw the route map'));
     }
     worker.onerror = fail;
-    worker.onmessage = (e: MessageEvent<MapPicture | null>) => {
+    worker.onmessage = (e: MessageEvent<(MapPicture & { symbols?: MapSymbols }) | null>) => {
       if (!e.data?.png.length) return fail();
       stop();
-      resolve(e.data);
+      symbols ??= e.data.symbols;
+      resolve({ png: e.data.png, landmarks: e.data.landmarks });
     };
-    worker.postMessage({ points, view, markers });
+    worker.postMessage({ points, view, markers, symbols });
   });
 }
