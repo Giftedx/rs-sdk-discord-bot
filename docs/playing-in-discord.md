@@ -61,7 +61,8 @@ Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
-- **Inventory** shows the contents of your bag. **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
+- **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.
+- **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
 - **Dialogue** shows up to six recent pages of NPC and player speech from this game session. The portraits take turns speaking when the game supplies their animations. The card excludes menus and player chat. The completion message can also show new dialogue from that request.
 - **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
 - **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there. Arrows point from your tile toward each entry. **Here** means the same tile. On the map, the red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.

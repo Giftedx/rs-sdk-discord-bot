@@ -12,6 +12,15 @@ The game icons identify the meters, active prayers, bag, quests, total level and
 The card hides prayer and run energy when the account logs out.
 When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
 
+**Inventory** shows free slots, food and teleport spells. The heart shows how much HP the food can restore across all remaining bites.
+For example, a whole cake has three bites of 4 HP each. The bar shows current HP. Eating at full health gives no extra HP.
+The total counts only foods with a fixed healing value in the game's normal food table.
+
+The spellbook icons show which teleports the current Magic level, carried runes and equipped staff can supply.
+Each count uses the same rune stacks. If two spells each need the last law rune, you can cast only one of them.
+The card lists membership, quest and scroll requirements. It cannot confirm those requirements or check local teleport restrictions.
+The bot hides each section when there are no matching supplies.
+
 **Equipment** shows a full turn of the character in a looping GIF. The bot uses the game's models, colours and idle poses.
 If the animation fails, the bot tries a still picture.
 The ring and ammunition appear only in their slots. If the gear changes during the check, the card omits the model.

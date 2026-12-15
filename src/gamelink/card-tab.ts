@@ -8,6 +8,7 @@ import { IconCache, type IconCacheOptions } from '../cards/icons';
 import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
 import { CARD_PAGE_HTML } from '../cards/renderer';
 import { cardUnlocks } from '../cards/skill-unlocks';
+import { inventorySupplies } from '../cards/inventory-supplies';
 import {
   CARD_DEVICE_SCALE,
   CARD_MIN_HEIGHT,
@@ -222,7 +223,9 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         const opponent = kind === 'live_status' ? (validData as CardDataMap['live_status']).opponent : undefined;
         const npcs = kind === 'nearby' ? (validData as CardDataMap['nearby']).npcs.filter(n => !n.tackle) : opponent ? [opponent] : dialogue?.lines.filter(l => l.npcId !== undefined) ?? [];
         const unlocks = cardUnlocks(kind, validData);
+        const supplies = kind === 'inventory' ? inventorySupplies(validData as CardDataMap['inventory']) : undefined;
         const ids = [...new Set([...cardIconIds(kind, validData), ...unlocks.flatMap(u => u.items)])];
+        if (supplies?.staffId !== undefined && !ids.includes(supplies.staffId)) ids.push(supplies.staffId);
         const quests = kind === 'quests' ? (validData as CardDataMap['quests']).completed
           : kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).questCompletions : undefined;
         const [iconMap, face, npcIcons, questIcons] = await Promise.all([
@@ -241,7 +244,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
           if (closed) throw new Error('card tab is closed');
           let timedOut = false;
           try {
-            const rendered = unlocks.length ? { ...validData, unlocks } : validData;
+            const rendered = supplies ? { ...validData, supplies } : unlocks.length ? { ...validData, unlocks } : validData;
             const png = await withTimeout(drawNow(kind, rendered, iconMap, frame, () => timedOut));
             drawsOnPage++;
             if (recycleAfterDraws > 0 && drawsOnPage >= recycleAfterDraws && !closed && page) {

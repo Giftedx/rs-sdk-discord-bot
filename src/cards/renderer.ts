@@ -74,6 +74,20 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .r .d{text-align:right;white-space:nowrap}
 .more{font-size:12.5px;color:#c9b98f}
 .cols{display:flex;gap:9px;align-items:flex-start}.cols>.well{flex:1;min-width:0}
+.bag-side{display:flex;flex-direction:column;gap:9px;min-width:0;flex:1}
+.bag-grid{flex:0 0 204px}
+.inventory .r .heal{font-size:12px;color:#8fea88;white-space:nowrap}
+.inventory .dense{gap:1px}
+.inventory .dense .r{height:20px;font-size:13px}
+.supply-title{display:flex;align-items:center;gap:7px;color:#ff981f}
+.supply-title .v{margin-left:auto;color:#ffff00;font-size:14px}
+.supply-title .more{display:flex;align-items:center;gap:4px}
+.supply-title .more img{width:23px;height:22px;image-rendering:pixelated;object-fit:contain}
+.food-hp{display:flex;align-items:center;gap:9px;font-size:13px}
+.teleports{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}
+.teleports .r{height:auto;min-height:24px;position:relative}
+.teleports .more{display:block;font-size:12px}
+.teleports .d{position:absolute;right:0;top:0;color:#ffff00}
 .sk{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
 .skt{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 4px;background:#2e2820;border:1px solid #1a1611;min-width:0}
 .skt .nm{flex:1;min-width:0;font-size:12.5px;color:#ff981f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -618,8 +632,18 @@ export const CARD_PAGE_SCRIPT = `
     });
   };
 
+  function supplyPanel(skill, title, value){
+    var panel = well(), row = el('div','supply-title');
+    row.appendChild(badge(skill,22));
+    row.appendChild(el('span','',title));
+    row.appendChild(el('span','v',value));
+    panel.appendChild(row);
+    return panel;
+  }
+
   R.inventory = function(c, d, icons){
-    head(c, 'Inventory', d.items.length + ' / 28');
+    head(c, 'Inventory', d.items.length + ' / 28' + DOT + (28 - d.items.length) + ' free');
+    var supplies = d.supplies;
     var cells = [];
     d.items.forEach(function(it){ cells[it.slot] = it; });
     var cols = el('div','cols');
@@ -628,7 +652,9 @@ export const CARD_PAGE_SCRIPT = `
     g.style.gridTemplateColumns = 'repeat(4,44px)';
     for (var i = 0; i < 28; i++) g.appendChild(cells[i] ? slot(cells[i], icons) : el('div','slot empty'));
     grid.appendChild(g);
-    cols.appendChild(grid);
+    var left = el('div','bag-side bag-grid'), right = el('div','bag-side');
+    left.appendChild(grid);
+    cols.appendChild(left);
     var list = well(null);
     var rs = el('div','rows');
     var grouped = Object.create(null);
@@ -643,19 +669,58 @@ export const CARD_PAGE_SCRIPT = `
       }
       grouped[key].count += it.count;
     }
+    if (order.length > 18) rs.classList.add('dense');
     order.forEach(function(k){
       var entry = grouped[k];
       var r = el('div','r');
       var src = iconSrc(icons, entry.id);
       r.appendChild(src ? img(src, entry.name) : el('span','ph'));
       r.appendChild(el('span','nm',entry.name));
+      var meal = supplies && supplies.meals[entry.id];
+      if (meal) r.appendChild(el('span','heal',(meal.bites > 1 ? meal.bites + ' × ' : '+') + meal.heal + ' HP' + (entry.count > 1 ? ' each' : '')));
       if (entry.count > 1) r.appendChild(css(el('span','d',fmt(entry.count)), 'color:#ffff00'));
       rs.appendChild(r);
     });
     if (!order.length) rs.appendChild(el('div','more','The inventory is empty.'));
     list.appendChild(rs);
-    cols.appendChild(list);
+    right.appendChild(list);
+    cols.appendChild(right);
     c.appendChild(cols);
+    if (supplies && supplies.bites) {
+      var food = supplyPanel('Hitpoints','Food',stack(supplies.healing).t + ' HP');
+      var h = d.health;
+      if (h) {
+        var life = el('div','food-hp',h.hp + ' / ' + h.maxHp + ' HP');
+        life.appendChild(bar(h.hp / h.maxHp * 100, null, 'hp thin'));
+        food.appendChild(life);
+      }
+      var bites = stack(supplies.bites).t + (supplies.bites === 1 ? ' bite' : ' bites');
+      if (h) bites += DOT + (h.hp >= h.maxHp ? 'Full health' : (h.maxHp - h.hp) + ' HP missing');
+      food.appendChild(el('div','more',bites));
+      (order.length > 7 ? left : right).appendChild(food);
+    }
+    if (supplies && supplies.routes.length) {
+      var travel = supplyPanel('Magic','Teleport runes','Magic ' + d.magic);
+      if (supplies.staffId !== undefined) {
+        var note = el('span','more',supplies.membersStaff ? 'With members-only staff' : 'With equipped staff');
+        var staff = iconSrc(icons, supplies.staffId);
+        if (staff) note.prepend(img(staff, 'Staff'));
+        travel.firstChild.insertBefore(note, travel.firstChild.lastChild);
+      }
+      var choices = el('div','teleports');
+      supplies.routes.forEach(function(route){
+        var row = el('div','r'), symbol = SKILL_IMG[route.symbol];
+        if (symbol) row.appendChild(img(symbol, route.name));
+        var label = el('span','nm',route.name);
+        if (route.requirement) label.appendChild(el('span','more',route.requirement));
+        row.appendChild(label);
+        row.appendChild(el('span','d','×' + stack(route.casts).t));
+        choices.appendChild(row);
+      });
+      travel.appendChild(choices);
+      travel.appendChild(el('div','more','Casts per destination using the same runes. Area restrictions apply.'));
+      c.appendChild(travel);
+    }
   };
 
   R.bank = function(c, d, icons){

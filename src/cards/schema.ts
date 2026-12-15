@@ -21,6 +21,9 @@ export interface EquipmentCard {
 export interface InventoryCard {
   /** slot: the place in the 4 by 7 grid, 0 to 27. */
   items: (CardItem & { slot: number })[];
+  health?: { hp: number; maxHp: number };
+  magic?: number;
+  rightHandId?: number;
 }
 
 export interface BankCard {
@@ -590,7 +593,15 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
         return it;
       }) ?? [];
-      out = { items: list } satisfies InventoryCard;
+      const bag: InventoryCard = { items: list };
+      if (o.health !== undefined) {
+        const hw = w + '.health';
+        const h = obj(o.health, hw);
+        bag.health = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
+      }
+      if (o.magic !== undefined) bag.magic = num(o, 'magic', w, 0, 126);
+      if (o.rightHandId !== undefined) bag.rightHandId = num(o, 'rightHandId', w, 0, 999_999);
+      out = bag;
       break;
     }
     case 'bank': {
