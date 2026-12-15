@@ -306,11 +306,12 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
           if (i > 0) await sleep(1_000, closeCtrl.signal);
           if (closed) return;
           try {
-            const res = await (await post('job', { active }, undefined, closeCtrl.signal)).json().catch(() => null) as { bootToken?: unknown } | null;
+            const res = await (await post('job', { active }, undefined, closeCtrl.signal)).json().catch(() => null) as { bootToken?: unknown; jobActions?: unknown } | null;
             if (typeof res?.bootToken === 'string' && res.bootToken.length > 0) {
               bootTokenSetSeq = pollSeq;
               status = { ...status, bootToken: res.bootToken };
-              return { bootToken: res.bootToken };
+              const n = res.jobActions;
+              return { bootToken: res.bootToken, ...(typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? { jobActions: n } : {}) };
             }
             return;
           } catch (err) {

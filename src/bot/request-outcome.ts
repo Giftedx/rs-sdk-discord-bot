@@ -9,7 +9,8 @@ const quantity = (items: Iterable<[string, number]>, name: string): number => {
   let n = 0;
   for (const [key, count] of items) {
     const item = normalize(key);
-    if (item === name || item + 's' === name) n += count;
+    // The game uses “Coins” and “Oak logs” even for a single item.
+    if (item === name || item + 's' === name || (/\b(?:coins|logs)$/.test(item) && item === name + 's')) n += count;
   }
   return n;
 };
@@ -28,7 +29,7 @@ export function checkCompletion(
   const text = normalize(request).replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
     .replace(/[.!?]+$/, '').replace(/,? (?:then|and) stop$/, '');
   if (singleAttempt(text)) {
-    return cur.jobs === 1 ? null : unknown('I could not verify a single attempt.');
+    return cur.jobs === 1 && cur.jobActions === 1 ? null : unknown('I could not verify a single attempt.');
   }
 
   const level = /^(?:get|reach|train|raise|level)(?: us| me)?(?: to)? (?:level )?(\d{1,2}) ([a-z]+)$/.exec(text);
@@ -48,13 +49,22 @@ export function checkCompletion(
     return count >= target ? null : unknown('I could verify ' + count + ' of ' + target + ' requested quests.');
   }
 
-  const bank = /^(?:bank|deposit) (\d+) (.+)$/.exec(text);
+  const bank = /^(bank|deposit|withdraw) (\d+) (.+)$/.exec(text);
   if (bank) {
     const { first, last } = cur.bank ?? {};
-    if (!first || !last || first === last) return unknown('I need bank counts from before and after the deposit.');
-    const delta = quantity(last, bank[2]!) - quantity(first, bank[2]!);
-    if (delta >= Number(bank[1])) return null;
-    return missed('The observed bank increase was ' + Math.max(0, delta) + ' of ' + bank[1] + ' requested.');
+    const withdraw = bank[1] === 'withdraw';
+    if (!first || !last || first === last) return unknown('I need bank counts from before and after the transfer.');
+    const target = Number(bank[2]);
+    const item = bank[3]!;
+    const delta = (quantity(last, item) - quantity(first, item)) * (withdraw ? -1 : 1);
+    if (delta < target) {
+      return missed('The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + Math.max(0, delta) + ' of ' + target + ' requested.');
+    }
+    if (withdraw && (!before || !after ||
+        quantity(Object.entries(after.inventory), item) - quantity(Object.entries(before.inventory), item) < target)) {
+      return unknown('I could not verify that the withdrawn items reached the inventory.');
+    }
+    return null;
   }
 
   const buy = /^buy (?:an? |one |1 )?(.+?) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);

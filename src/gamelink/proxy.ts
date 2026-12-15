@@ -76,7 +76,8 @@ export interface AuditStats {
 
 export interface ProxyHandle {
   port: number;
-  setJobActive(active: boolean): void;
+  /** On close, return the number of non-passive actions forwarded for this job. */
+  setJobActive(active: boolean): number | void;
   rotateBootToken?(): string;
   upstreamConnected(): boolean;
   status(): ProxyStatus;
@@ -373,6 +374,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
   let stopped = false;
   let jobActive = false;
+  let jobActions = 0;
+  const passive = new Set(['none', 'wait', 'scanNearbyLocs', 'scanGroundItems', 'searchGE']);
   let currentBootToken = opts.bootToken;
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
@@ -758,6 +761,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       const rebuilt = rebuildAction(msg);
       try {
         upstream.send(JSON.stringify(rebuilt));
+        if (!passive.has((rebuilt.action as { type: string }).type)) jobActions++;
         trackAction(rebuilt.actionId);
       } catch {
         safeBoxSend(ws, JSON.stringify({ type: 'sdk_action_result', actionId: msg.actionId, result: { success: false, message: 'upstream not connected' } }));
@@ -848,11 +852,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     port: server.port as number,
     setJobActive(active) {
       if (jobActive !== active) {
+        if (active) jobActions = 0;
         jobActive = active;
         notifyStatus();
-      } else {
-        jobActive = active;
       }
+      // The client may retry a close when the reply was lost.
+      if (!active) return jobActions;
     },
     rotateBootToken() {
       currentBootToken = randomBytes(24).toString('base64url');

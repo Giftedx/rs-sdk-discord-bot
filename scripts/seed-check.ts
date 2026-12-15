@@ -112,7 +112,7 @@ async function main() {
     await waitUntil('proxy upstream', () => p.upstreamConnected(), 30_000);
     const runner = createJobRunner({
       rootDir: ROOT, scratchDir: join(dataDir, 'jobs'), account: config.account.name, bootToken, secrets: [config.account.password],
-      proxy: { port: p.port, setJobActive: a => p.setJobActive(a) },
+      proxy: { port: p.port, setJobActive: a => { p.setJobActive(a); } },
       boxUser: process.env.BOX_USER || null,
       ...(process.env.BOX_USER ? { bunPath: process.env.BOX_BUN_PATH || '/usr/local/bin/bun' } : {}),
     });

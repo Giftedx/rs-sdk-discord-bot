@@ -157,7 +157,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     maxJobMs: cfg.maxJobMin * 60_000,
     proxy: {
       get port() { return link.proxyPort; },
-      setJobActive: async active => link.setJobActive(active),
+      setJobActive: async active => {
+        const current = ctx.current;
+        const result = await link.setJobActive(active);
+        if (!active && current && result?.jobActions !== undefined) current.jobActions = result.jobActions;
+        return result;
+      },
       waitIdle: async () => {
         const cap = ctx.stopping ? SHUTDOWN_WAIT_IDLE_CAP_MS : WAIT_IDLE_CAP_MS;
         if (!(await link.waitIdle(cap))) log(`job ended with ${link.actionsInFlight()} actions in flight`);

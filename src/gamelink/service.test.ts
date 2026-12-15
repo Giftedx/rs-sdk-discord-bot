@@ -41,7 +41,10 @@ function fakeGuild() {
     framesActive: () => framesOn,
     startFrames: () => { framesOn = true; calls.push('frames:start'); },
     stopFrames: () => { framesOn = false; calls.push('frames:stop'); },
-    setJobActive: async a => { calls.push(`job:${a}`); },
+    setJobActive: async a => {
+      calls.push(`job:${a}`);
+      if (!a) return { bootToken: 'boot-token-xyz', jobActions: 1 };
+    },
     drawCard: async (kind, _data, frame) => {
       if ((kind as string) === 'status') throw new CardDataError('bad data');
       calls.push(frame ? `card:${kind}:frame:${typeof frame === 'string' ? frame : frame.length}` : `card:${kind}`);
@@ -133,7 +136,7 @@ describe('gamelink socket', () => {
     expect([...c.latestFrame()!.png]).toEqual([...PNG]);
     expect([...(await c.frame())!]).toEqual([...PNG]);
     await c.setJobActive(true);
-    await c.setJobActive(false);
+    expect(await c.setJobActive(false)).toMatchObject({ jobActions: 1 });
     expect([...(await c.drawCard('death', {} as never))!]).toEqual([...PNG]);
     await expect(c.drawCard('status', {} as never)).rejects.toThrow(/HTTP 400/);
     expect(await c.logout()).toBe(true);

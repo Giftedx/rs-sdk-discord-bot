@@ -414,7 +414,7 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
       const res = await g.setJobActive(body.active);
       if (!ctx.link.subscribe) broadcastSse(ctx, { type: 'status', guild: g.name, at: (ctx.health.now ?? Date.now)() });
       const bootToken = res && typeof res === 'object' && typeof res.bootToken === 'string' ? res.bootToken : g.bootToken;
-      return json({ ok: true, bootToken });
+      return json({ ok: true, bootToken, jobActions: res?.jobActions });
     }
     case 'POST card': {
       const body = await readJson(req) as { kind?: unknown; data?: unknown; frame?: unknown } | undefined;

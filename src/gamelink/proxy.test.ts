@@ -171,6 +171,9 @@ test('forwards an allowed action unchanged while a job runs', async () => {
   await waitFor(() => gw.received.length > 1);
   // Only the fields that the gateway reads: the action itself is unchanged.
   expect(gw.received[1]).toEqual({ type: 'sdk_action', actionId: 'a1', action: { type: 'walkTo', x: 3200, z: 3200 }, actionTimeoutMs: 1000 });
+  box.ws.send(JSON.stringify(action('none', 'nothing')));
+  await waitFor(() => gw.received.length === 3);
+  expect(proxy.setJobActive(false)).toBe(1);
 });
 
 test('rebuildAction keeps type, action, valid actionId (including finite numbers) and clamped actionTimeoutMs only', () => {
@@ -974,6 +977,10 @@ test('counts actions in flight until their result; waitIdle resolves when the la
   gw.send({ type: 'sdk_action_result', actionId: 'a2', result: { success: true, message: 'ok' } });
   expect(await idle).toBe(true);
   expect(proxy.actionsInFlight()).toBe(0);
+  expect(proxy.setJobActive(false)).toBe(2);
+  expect(proxy.setJobActive(false)).toBe(2); // retry after a lost reply
+  proxy.setJobActive(true);
+  expect(proxy.setJobActive(false)).toBe(0);
 });
 
 test('an sdk_error with the actionId ends that action in flight', async () => {

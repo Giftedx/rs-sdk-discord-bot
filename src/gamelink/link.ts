@@ -73,7 +73,7 @@ export interface GuildLink {
   framesActive(): boolean;
   startFrames(): void;
   stopFrames(): void;
-  setJobActive(active: boolean): Promise<{ bootToken: string } | void>;
+  setJobActive(active: boolean): Promise<{ bootToken: string; jobActions?: number } | void>;
   // Actions sent to the game whose result has not come yet.
   actionsInFlight(): number;
   // True when no action is in flight within timeoutMs (capped at 30 s). For the end of a job.
@@ -508,10 +508,10 @@ async function startLocalGuild(
     startFrames: () => { store.start(); emitEvent('status'); },
     stopFrames: () => { store.stop(); emitEvent('status'); },
     async setJobActive(active) {
-      prx.setJobActive(active);
+      const jobActions = prx.setJobActive(active);
       if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
       emitEvent('status');
-      return { bootToken: currentBootToken };
+      return { bootToken: currentBootToken, ...(typeof jobActions === 'number' ? { jobActions } : {}) };
     },
     actionsInFlight: () => prx.actionsInFlight(),
     waitIdle: timeoutMs => prx.waitIdle(timeoutMs),

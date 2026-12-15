@@ -50,6 +50,8 @@ export interface RunningInstruction {
   gainedItems?: Record<string, number>;
   bank?: BankObservations;
   jobs?: number;
+  /** Forwarded actions from the job, absent when the gamelink did not report a count. */
+  jobActions?: number;
   /** Server completions in this wake that still need a name. */
   unrecordedQuests?: number;
   /** Newly named server alerts in this instruction. Excludes checks on old quests. */

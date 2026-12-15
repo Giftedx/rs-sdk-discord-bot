@@ -944,6 +944,7 @@ describe('continue mode', () => {
         : { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'door', name: 'run_code', input: { code: 'await tryDoor()' } }] });
       ctx.runner.run = async () => {
         attempts++;
+        ctx.current!.jobActions = 1;
         return { exitCode: 0, output: 'The door is locked.', timedOut: false, aborted: false, durationMs: 1 };
       };
       const executor = createGuildExecutor(ctx);
@@ -960,6 +961,26 @@ describe('continue mode', () => {
         expect(attempts).toBe(1);
         const reason = status === 'done' && label === 'Unsuccessful' ? 'The last attempt reported blocked access.' : 'Tried the door once.';
         expect(lastInstructionText(db.lastFinishedInstruction(ctx.guildCfg.name))).toContain(label.toLowerCase() + ': ' + reason);
+        expect(rowCount(db)).toBe(1);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('one job cannot prove a single attempt without exactly one forwarded action', async () => {
+    for (const actions of [undefined, 0, 2]) {
+      const { ctx, db, channelMessages } = stepContext(async () => finishReply({ summary: 'Done.', status: 'done' }));
+      ctx.runner.run = async () => {
+        if (actions !== undefined) ctx.current!.jobActions = actions;
+        return { exitCode: 0, output: 'Tried once.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Try removing the gloves once, then stop');
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(db.requestOutcome(id)).toBe('unverified');
+        expect(channelMessages.at(-1)).toStartWith('**Unverified**');
+        expect(ctx.lastReceipt?.ended).toBe('unverified');
         expect(rowCount(db)).toBe(1);
       } finally { await executor.stopRunning(); db.close(); }
     }
@@ -1019,6 +1040,13 @@ describe('continue mode', () => {
 
   test('only an observed deposit, a purchase within its cap or actual quest credit verifies the target', async () => {
     for (const [request, deposited, price, expected] of [
+      ['Withdraw 1 coin', -1, -1, 'done'],
+      ['Withdraw 1 coin', 1, -1, 'unsuccessful'],
+      ['Withdraw 1 coin', -1, 0, 'unverified'],
+      ['Bank 1 coin', 1, 0, 'done'],
+      ['Deposit 1 oak log', 1, 0, 'done'],
+      ['Bank 2 coins', 1, 0, 'unsuccessful'],
+      ['Bank 1 shark', 1, 0, 'unsuccessful'],
       ['Bank 20 oak logs', 19, 0, 'unsuccessful'],
       ['Bank 20 oak logs', 20, 0, 'done'],
       ['Buy a tinderbox for up to 5 coins', 0, 6, 'unsuccessful'],
@@ -1037,8 +1065,11 @@ describe('continue mode', () => {
         tick: ran ? 20 : 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
         skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }],
         inventory: [{ id: 995, name: 'Coins', count: ran ? 100 - price : 100 },
-          ...(ran && price ? [{ id: 590, name: 'Tinderbox', count: 1 }] : [])],
-        bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: 50 + (ran ? deposited : 0) }] },
+          ...(ran && price > 0 ? [{ id: 590, name: 'Tinderbox', count: 1 }] : [])],
+        bank: { isOpen: true, items: [
+          { id: 1521, name: 'Oak logs', count: 50 + (ran ? deposited : 0) },
+          { id: 995, name: 'Coins', count: 100 + (ran ? deposited : 0) },
+        ] },
         equipment: [],
       } as unknown as BotWorldState);
       const executor = createGuildExecutor(ctx);
