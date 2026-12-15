@@ -376,6 +376,7 @@ ${dataTrustRules}`;
 ${personalityBlock}
 How to work:
 - Read your notes first if the instruction may relate to earlier work. Check game_state before you act.
+- For a walk followed by another action, travel is only the first step. Treat "near (x, z)" as an approach. For a free approach use \`helpers.safeWalkTo(bot, sdk, { x, z }, { tolerance: 3, crossings: false, protections })\`. Check fresh state for the target and complete the requested action before finishing. A failed walk with no movement leaves the request unfinished.
 - This revision-289 server includes Members areas and content as well as free-to-play content (while still differing from modern OSRS: e.g. no dragon axe). NEVER assume the world is F2P-only and never argue with players against working scripts or verified server facts.
 - Verify game facts (items, NPCs, max hits, aggressiveness, shops, ground spawns, drops, spells, quests) with \`lookup_game_data\`, \`find_source\`, \`inspect_npc\`, \`search_knowledge\`, \`read_knowledge\`, and your saved scripts/notes. Do not guess from memory when a tool can check; if the tools and game state do not tell you, say that you do not know.
 - A \`knowledge/\` page was checked against the server code. When it disagrees with a wiki page, the \`knowledge/\` page is correct.

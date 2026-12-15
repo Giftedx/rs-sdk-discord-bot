@@ -45,6 +45,11 @@ export const DISCORD_SWEEPERS: NonNullable<ClientOptions['sweepers']> = {
 
 export function discordClientOptions(content: boolean): ClientOptions {
   return {
+    // Retry profile edits with the latest game state instead of queuing a stale image.
+    rest: {
+      rejectOnRateLimit: ({ method, route }) =>
+        method === 'PATCH' && route.replace('%40', '@') === '/guilds/:id/members/@me',
+    },
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,

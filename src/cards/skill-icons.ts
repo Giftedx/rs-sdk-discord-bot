@@ -3,7 +3,10 @@
 // Each sheet has cells of 25 x 25 pixels, 6 to a row; magenta (#ff00ff) is transparent.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PRAYER_NAMES } from '../../vendor/rs-sdk/sdk/types';
 import { isPng } from './schema';
+import { MAP_DOTS, MAP_FUNCTIONS } from './route-map';
+import { SPELL_CELLS } from './skill-unlocks';
 
 export const SKILL_SPRITE_DIR = join(import.meta.dir, '../../vendor/rs-sdk/server/content/sprites');
 export const SKILL_CELL = 25;
@@ -32,15 +35,29 @@ export const SKILL_CELLS: Readonly<Record<string, { sheet: 'staticons' | 'static
   runecraft: { sheet: 'staticons2', index: 0 },
 };
 
-export interface SkillSheets {
-  staticons?: string;
-  staticons2?: string;
-}
+// wornitems.if assigns the ring to cell 4 and ammunition to cell 10.
+const slots = ['head', 'cape', 'neck', 'weapon', 'ring', 'body', 'shield', 'legs', 'hands', 'feet', 'ammo'];
+export const TAB_ICONS = { skills: 1, quests: 2, inventory: 3, equipment: 4 } as const;
+export const CARD_CELLS = {
+  ...SPELL_CELLS,
+  ...SKILL_CELLS,
+  ...Object.fromEntries(Object.entries({ ...TAB_ICONS, combat: 0, run: 11 }).map(([tab, index]) =>
+    ['tab:' + tab, { sheet: 'sideicons', index, size: 30, cols: 13 }])),
+  ...Object.fromEntries(Object.entries(MAP_DOTS).map(([kind, index]) =>
+    ['dot:' + kind, { sheet: 'mapdots', index, size: 4, height: 5, cols: 4 }])),
+  ...Object.fromEntries(MAP_FUNCTIONS.map((_, index) =>
+    ['landmark:' + index, { sheet: 'mapfunction', index, size: 15, cols: 7 }])),
+  ...Object.fromEntries(slots.map((slot, index) => ['slot:' + slot, { sheet: 'wornicons', index, size: 32, cols: 4 }])),
+  ...Object.fromEntries(['prayeron', 'prayeroff'].flatMap(sheet =>
+    PRAYER_NAMES.map((key, index) => [sheet + ':' + key.replaceAll('_', ''), { sheet, index, size: 30, cols: 4 }]))),
+};
+const sheets = ['staticons', 'staticons2', 'sideicons', 'wornicons', 'prayeron', 'prayeroff', 'mapdots', 'mapfunction', 'magicon', 'magicon2'] as const;
+export type SkillSheets = Partial<Record<typeof sheets[number], string>>;
 
-/** The two sheets as data: URLs. A sheet that is missing or is not a PNG is left out. */
+/** Omit missing sheets so the card can still show text. */
 export function loadSkillSheets(dir = SKILL_SPRITE_DIR, read: (path: string) => Uint8Array = p => readFileSync(p)): SkillSheets {
   const out: SkillSheets = {};
-  for (const name of ['staticons', 'staticons2'] as const) {
+  for (const name of sheets) {
     try {
       const bytes = read(join(dir, `${name}.png`));
       if (isPng(bytes) && bytes.length <= 256 * 1024) out[name] = `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -13,9 +13,11 @@ import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
+import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
+import { validateCardData } from '../cards/schema';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -186,6 +188,107 @@ function makeRouterFixture(opts: {
 }
 
 describe('createGuildRouter', () => {
+  test('Nearby draws only the matching request trail, with no line to stale positions', () => {
+    const end = { x: 2791, z: 3182, level: 0 };
+    const route = { instruction: 5, points: [{ ...end, x: 2790 }, end] };
+    expect(nearbyPoints(end, 5, route)).toEqual(route.points);
+    expect(nearbyPoints(end, 6, route)).toEqual([end]);
+    expect(nearbyPoints({ ...end, level: 1 }, 5, route)).toHaveLength(1);
+    expect(nearbyPoints({ ...end, z: 3200 }, 5, route)).toHaveLength(1);
+    const { ctx, db } = makeRouterFixture();
+    const art = inspectionArt(ctx);
+    expect(art.nearby({ ...end, x: Infinity })).toBeUndefined();
+    ctx.cfg.gameBanner = false;
+    expect(art.nearby(end)).toBeUndefined();
+    db.close();
+  });
+
+  test('Nearby attaches landmarks to their map only and shares the picture between clicks', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
+    const state = makeWorldState([]);
+    Object.assign(state.player!, { worldX: 2797, worldZ: 3155 });
+    const { ctx, db } = makeRouterFixture({ state });
+    try {
+      ctx.cfg.gameBanner = true;
+      const info = ctx.infoCard('nearby')!;
+      const calls: unknown[] = [];
+      ctx.link.drawCard = async (kind, data, frame) => {
+        calls.push([kind, validateCardData('nearby', data), !!frame]);
+        return PNG;
+      };
+      const first = info.art!();
+      expect(ctx.infoCard('nearby')!.art!()).toBe(first);
+      await first;
+      await drawInspection(ctx, info);
+      expect(calls[0]).toEqual(['nearby', expect.objectContaining({
+        area: 'Brimhaven', landmarks: expect.arrayContaining([{ icon: 31, distance: 3, bearing: 270 }]),
+      }), true]);
+      expect(info.req.data).not.toHaveProperty('landmarks');
+      expect(info.facts).not.toContain('2797');
+      await drawInspection(ctx, { ...info, art: async () => ({ png: new Uint8Array(), landmarks: [{ icon: 31, distance: 0 }] }) });
+      expect(calls[1]).toEqual(['nearby', info.req.data, false]);
+    } finally { db.close(); }
+  }, 15_000);
+
+  test('Dialogue replies privately with speech only and gives an empty state before the first conversation', async () => {
+    const state = makeWorldState([]);
+    const { ctx, db, router, drawnCards } = makeRouterFixture({ state });
+    try {
+      expect(ctx.infoCard('dialogue')).toBeNull();
+      state.recentDialogs = [{ tick: 41, text: ['Guide', 'Hello!'], interfaceId: 4882 }];
+      const replies: { flags?: number; files?: { name: string }[] }[] = [];
+      await router.onButton({ customId: 'dialogue', member: { roles: [] }, user: { id: 'reader' },
+        reply: async (p: typeof replies[number]) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
+      expect(replies[0].files?.[0].name).toBe('dialogue.png');
+      expect(drawnCards).toEqual(['dialogue']);
+    } finally { db.close(); }
+  });
+
+  test('equipment checks the whole visible outfit and shares renders across repeated requests', async () => {
+    const { ctx, db } = makeRouterFixture();
+    const outfit = { gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 };
+    ctx.link.outfit = async () => outfit;
+    const art = inspectionArt(ctx);
+    try {
+      expect(await art.equipment([{ slot: 4, id: 75 }])).toBeUndefined();
+      outfit.parts[3] = 2914;
+      expect(await art.equipment([])).toBeUndefined();
+      outfit.parts[3] = 0;
+      if (await Bun.file(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url)).exists()) {
+        const [first, second] = await Promise.all([art.equipment([]), art.equipment([{ slot: 13, id: 882 }])]);
+        expect(first?.length).toBeGreaterThan(1000);
+        expect(second).toBe(first);
+        outfit.colours[0] = 54193;
+        expect(await art.equipment([])).not.toEqual(first);
+      }
+      ctx.cfg.gameAvatar = false;
+      let read = false;
+      ctx.link.outfit = async () => { read = true; return outfit; };
+      expect(await art.equipment([])).toBeUndefined();
+      expect(read).toBeFalse();
+    } finally { db.close(); }
+  }, 15_000);
+
+  test('equipment omits a mismatched helmet and art failures still return the requested card', async () => {
+    const { ctx, db, drawnCards } = makeRouterFixture();
+    let reads = 0;
+    ctx.link.chathead = async () => {
+      reads++;
+      return { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    };
+    const info = ctx.infoCard('equipment')!;
+    expect(await info.art!()).toBeUndefined();
+    ctx.cfg.gameAvatar = false;
+    expect(await inspectionArt(ctx).equipment([{ slot: 0, id: 74 }])).toBeUndefined();
+    expect(reads).toBe(1);
+    expect(await drawInspection(ctx, { ...info, art: async () => { throw new Error('missing sprite'); } })).toEqual(PNG);
+    expect(drawnCards).toEqual(['equipment']);
+    db.close();
+  });
+
   test('/help and How to Play button return beginner guide with dynamic level-based starter ideas', async () => {
     const fx = makeRouterFixture({ readAll: true });
     const replies: { embeds: HelpEmbed[]; flags?: number }[] = [];
@@ -334,6 +437,65 @@ describe('createGuildRouter', () => {
     expect(btnReplies[0]!.components?.[0]?.components.map(c => c.data.custom_id)).toEqual([CHECK_BANK_BTN_ID]);
 
     fx.db.close();
+  });
+
+  test('operator report uses the available space, keeps complete lines and closes the code block', () => {
+    const { ctx, router, db } = makeRouterFixture();
+    const lines = Array.from({ length: 160 }, (_, i) => 'Fishing ' + i + ' 🐟 (3,287,875 xp)');
+    ctx.gameState = () => lines.join('\n');
+    const status = router.statusText(true);
+    expect(status.length).toBeLessThanOrEqual(2000);
+    expect(status.endsWith('\n```\n[... cut ...]')).toBe(true);
+    const report = status.split('```')[1]!.trim();
+    expect(report.length).toBeGreaterThan(900);
+    expect(report.split('\n')).toEqual(lines.slice(0, report.split('\n').length));
+    ctx.gameState = () => 'x'.repeat(3000);
+    expect(router.statusText(true)).not.toContain('```');
+    db.close();
+  });
+
+  test('operator clicks update both private panels, retain cancel buttons and never invert stale actions', async () => {
+    const role = '323456789012345678';
+    const { router, db, ctx } = makeRouterFixture({ operatorRoleId: role });
+    let stops = 0;
+    ctx.stopAutopilot = () => { stops++; return true; };
+    db.addTimer(ctx.guildCfg.name, Date.now() + 60_000, 'check');
+    type Panel = { content: string; components: { components: { data: { label: string; custom_id: string } }[] }[] };
+    const visible = new Map<string, Panel>();
+    const click = async (id: string, customId: string) => {
+      await router.onButton({
+        customId, user: { id }, member: { roles: [role] },
+        message: { id, flags: { has: (flag: number) => flag === MessageFlags.Ephemeral } },
+        deferReply: async () => {},
+        editReply: async (p: Panel) => { visible.set(id, p); return { id }; },
+        update: async (p: Panel) => { visible.set(id, p); },
+        webhook: { editMessage: async (key: string, p: Panel) => { visible.set(key, p); } },
+      } as unknown as ButtonInteraction);
+    };
+    const check = (paused: boolean) => {
+      expect(db.isPaused(ctx.guildCfg.name)).toBe(paused);
+      expect(visible.size).toBe(2);
+      for (const panel of visible.values()) {
+        expect(panel.content.includes('[PAUSED]')).toBe(paused);
+        expect(panel.components[0]!.components[0]!.data).toMatchObject({
+          label: paused ? 'Resume' : 'Pause', custom_id: paused ? RESUME_BTN_ID : PAUSE_BTN_ID,
+        });
+        expect(panel.components[1]!.components[0]!.data.label).toStartWith('Cancel timer');
+      }
+    };
+    await click('one', 'status');
+    await click('two', 'status');
+    check(false);
+    await click('one', PAUSE_BTN_ID);
+    check(true);
+    await click('two', PAUSE_BTN_ID);
+    check(true);
+    expect(stops).toBe(1);
+    await click('two', RESUME_BTN_ID);
+    check(false);
+    await click('one', 'pause_toggle');
+    check(false);
+    db.close();
   });
 
   test('statusText hides raw SDK/gateway/script telemetry from players while keeping it for operators, and /queue posts votable public notice', async () => {

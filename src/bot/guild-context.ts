@@ -7,7 +7,9 @@ import type { Store } from '../agent/store';
 import type { WorldData } from '../agent/world-data';
 import type { JobRunner } from '../box/job-runner';
 import type { AdventureLog } from '../discord/adventure-log';
+import type { MapPicture } from '../cards/route-map';
 import type { Gallery } from '../discord/gallery';
+import type { GameArt } from '../discord/game-art';
 import type { CardSubject, MainPosts } from '../discord/posts';
 import type { StatusCard } from '../discord/status-card';
 import type { CompactState as EventState, GameEvent } from '../events/diff';
@@ -23,6 +25,12 @@ import type { BotConfig } from './config';
 import type { IdleLogout } from './idle-logout';
 import type { InfoKind, InfoState } from './info-cards';
 import type { CardRequest, createItemIdBook, Receipt } from './receipt';
+
+export interface Inspection {
+  req: CardRequest;
+  facts: string;
+  art?: () => Promise<Uint8Array | MapPicture | undefined>;
+}
 
 export interface JobSignal {
   signal: AbortSignal;
@@ -42,6 +50,8 @@ export interface RunningInstruction {
   gainedItems?: Record<string, number>;
   /** Server completions in this wake that still need a name. */
   unrecordedQuests?: number;
+  /** Newly named server alerts in this instruction. Excludes checks on old quests. */
+  questCompletions?: string[];
 }
 
 export interface GuildContext {
@@ -59,6 +69,7 @@ export interface GuildContext {
   readonly wakes: WakeCoordinator;
   readonly withLock: ReturnType<typeof createKeyedLock>;
   readonly cardSemaphore: ReturnType<typeof createSemaphore>;
+  readonly art?: GameArt;
   readonly itemIds: ReturnType<typeof createItemIdBook>;
   readonly worldData?: WorldData;
   readonly seedDir?: string;
@@ -111,7 +122,7 @@ export interface GuildContext {
 
   prevEvents(): EventState | null;
   rememberSeen(s: InfoState): void;
-  infoCard(kind: InfoKind): { req: CardRequest; facts: string } | null;
+  infoCard(kind: InfoKind): Inspection | null;
   runTick(): void;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

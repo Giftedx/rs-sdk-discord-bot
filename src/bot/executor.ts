@@ -6,6 +6,7 @@ import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionRe
 import { inferCategory } from '../agent/script-similarity';
 import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
 import { classifyJob, summarizeJobFailure } from '../agent/tools';
+import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
@@ -19,13 +20,15 @@ import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regi
 import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
-import { asBuffer, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints, wrapXmlData } from '../shared/sanitize';
+import { asBuffer, bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
+import { capCodePoints, DISCORD_MAX, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
-import { showCardKind } from './info-cards';
+import { questsData, showCardKind } from './info-cards';
+import { dialogueData } from './dialogue';
+import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
 import {
   buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
@@ -99,14 +102,14 @@ async function deliverDoneMessage(
     await sendFallback();
     return;
   }
-  await msg.edit(done).catch(async err => {
+  await msg.edit({ ...done, attachments: [] }).catch(async err => {
     if (cardIsGone(err)) {
       await sendFallback();
       return;
     }
     log(`edit failed: ${errText(err)}`);
     if (done.files.length > 0) {
-      const editedWithoutFiles = await msg.edit({ ...done, files: [] }).then(() => true, () => false);
+      const editedWithoutFiles = await msg.edit({ ...done, files: [], attachments: [] }).then(() => true, () => false);
       if (editedWithoutFiles) return;
     }
     await sendFallback();
@@ -505,7 +508,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
       const r = db.recordQuest(guildCfg.name, name, cur.row.id);
       if (r.added) {
-        if (!priorDialogue && cur.unrecordedQuests) cur.unrecordedQuests--;
+        if (!priorDialogue && cur.unrecordedQuests) {
+          cur.unrecordedQuests--;
+          (cur.questCompletions ??= []).push(name);
+        }
         log('quest recorded');
       }
       return r;
@@ -742,6 +748,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopMap: (() => void) | undefined;
     let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
@@ -757,7 +764,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const from = wakeLabel(wake, row.user);
       const safeRowText = capHeaderText(clean(rowDisplayText(row)));
       const header = `**Working on** (${from}): ${safeRowText}`;
-      const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${l}`).join('\n')}`);
+      const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${ctx.art?.progress(l) ?? l}`).join('\n')}`);
       const stopComponents = [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
@@ -790,6 +797,40 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
 
       let pendingEdit: Promise<unknown> = Promise.resolve();
+      let pendingMap: Promise<unknown> = Promise.resolve();
+      if (msg && cfg.cards && cfg.gameBanner && ctx.art) {
+        const listeners = ctx.art.routeListeners;
+        const clock = ctx.now ?? Date.now;
+        let next = clock() + 10_000;
+        let busy = false;
+        let shown = '';
+        const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
+        listeners.set(guildCfg.name, async route => {
+          if (!active() || busy || route.instruction !== row.id || clock() < next) return;
+          const end = route.points.at(-1);
+          const key = JSON.stringify(route.points);
+          if (!end || key === shown || (route.points.length < 2 && !shown)) return;
+          busy = true;
+          next = clock() + 10_000;
+          try {
+            const png = route.points.length > 1 ? await renderRouteMap(route.points.slice()) : null;
+            const latest = ctx.art?.routes.get(guildCfg.name);
+            const player = ctx.freshState()?.player;
+            if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
+              Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
+            // Only change the attachment. The progress text and Stop button stay in place.
+            const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'route.png' })] : [];
+            pendingMap = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
+            await pendingMap;
+            shown = png ? key : '';
+          } catch {
+            log('Cannot update the map on the progress message.');
+          } finally {
+            busy = false;
+          }
+        });
+        stopMap = () => listeners.delete(guildCfg.name);
+      }
       const scheduleEdit = () => {
         if (editTimer || !msg || ctx.stopping) return;
         editTimer = setTimeout(() => {
@@ -800,7 +841,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
 
       const models = modelsFor(budget.status(), cfg);
-      const startState = !isReview ? (() => { const s = ctx.freshState(); return s ? eventState(s) : null; })() : null;
+      const initial = !isReview ? ctx.freshState() : null;
+      const startState = initial ? eventState(initial) : null;
+      const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
       const startGoal = !isReview ? ctx.goalProgress() : null;
       const startGoalMet = startGoal?.progress?.met === true;
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
@@ -812,6 +855,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const onProgress = (raw: string) => {
         log(`instruction ${row.id} step: ${raw}`);
         const line = progressText(raw);
+        if (lines.at(-1) === line) return;
         lines.push(line);
         ctx.step = line;
         if (!isReview) scheduleEdit();
@@ -879,6 +923,18 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         changes: receiptChanges(startState, endState, bankedItems),
       }, clean);
 
+      if (cur.questCompletions?.length) {
+        // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
+        const entries = questsData(cur.questCompletions.map(name => ({ name, at: 0 }))).completed;
+        const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
+        if (known.length) ctx.lastReceipt.questCompletions = known;
+      }
+
+      if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
+        const hat = fresh.equipment.find(item => item.slot === 0);
+        const head = await bounded(equippedHead(ctx, hat?.id), 750);
+        if (head) ctx.lastReceipt.chathead = head;
+      }
       if (ctx.stopping) return;
 
       // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
@@ -920,13 +976,21 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
       if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
-        const infoPng = await ctx.cardSemaphore.acquire(() => link.drawCard(shown.req.kind, shown.req.data as never))
-          .catch(err => { log(`${shown.req.kind} card not drawn: ${errText(err)}`); return null; });
-        if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: `${shown.req.kind}.png` }));
+        const infoPng = await drawInspection(ctx, shown);
+        if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: inspectionFilename(shown.req.kind, infoPng) }));
       }
 
       if (ctx.stopping) return;
 
+      if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
+        const data = dialogueData(fresh, clean, dialogueStart);
+        if (data && !ctx.stopping) {
+          if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
+          const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
+          if (page) files.push(new AttachmentBuilder(asBuffer(page), { name: inspectionFilename('dialogue', page) }));
+        }
+      }
+      if (ctx.stopping) return;
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);
@@ -939,8 +1003,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const text = (fullOnCard
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
-      const done = { content: cleanUntrusted(text), components: [], files, allowedMentions: { parse: [] as [] } };
-      await pendingEdit;
+      const highlights = ctx.art?.highlights(ctx.lastReceipt);
+      const content = cleanUntrusted(text);
+      const extra = highlights ? cleanUntrusted(highlights) : '';
+      const done = {
+        content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
+        components: [], files, allowedMentions: { parse: [] as [] },
+      };
+      await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
       ctx.emit(receiptEvent(rowDisplayText(row), `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
@@ -956,6 +1026,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
       }
     } finally {
+      stopMap?.();
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();

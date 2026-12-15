@@ -450,7 +450,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const makeClient = deps.createClient ?? ((content: boolean) => new Client(discordClientOptions(content)));
   let discord = makeClient(cfg.readAll);
   const art = new GameArt();
-  let tickArt: ((now: number) => void) | undefined;
+  let tickArt: ReturnType<typeof startDiscordArt> | undefined;
 
   const lifecycle = createShutdownLifecycle({
     capMs: deps.shutdownCapMs ?? SHUTDOWN_CAP_MS,
@@ -527,6 +527,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const names = [...pendingSseTicks];
       pendingSseTicks.clear();
       for (const name of names) {
+        tickArt?.(nowFn(), name);
         try { guildByName.get(name)?.tick(); } catch (err) { log(`[${name}] SSE tick failed: ${errText(err)}`); }
       }
     });

@@ -149,6 +149,32 @@ describe('game tab', () => {
     expect(r.y + r.h).toBeLessThanOrEqual(VIEW_RECT.y + VIEW_RECT.h);
   });
 
+  browserTest('speech keeps the expression and NPC type at capture time when the component is reused', async () => {
+    await tab();
+    const page = await gamePage();
+    const history = await page.evaluate(() => {
+      const gc = (window as any).gameClient;
+      const list = gc.chatInterface.constructor.list;
+      function show(id: number, model1Type: number, model1Id: number, modelAnim: number) {
+        gc.chatModalId = id;
+        list[id + 1] = { model1Type, model1Id, modelAnim };
+        gc.captureDialogToHistory();
+      }
+      show(4882, 2, 380, 588);
+      show(4882, 2, 123, 554); // The client declines to add a duplicate.
+      show(2459, 2, 380, 588); // A menu.
+      show(968, 3, 123456789, 554);
+      show(4882, 2, 380, 614);
+      return gc.getDialogHistory();
+    });
+    expect(history).toEqual([
+      { interfaceId: 4882, speechSeq: 614, speechNpc: 380 },
+      { interfaceId: 968, speechSeq: 554 },
+      { interfaceId: 2459 },
+      { interfaceId: 4882, speechSeq: 588, speechNpc: 380 },
+    ]);
+  }, T);
+
   browserTest('chathead reads the current player without opening a dialogue', async () => {
     const t = await tab();
     const page = await gamePage();
@@ -159,6 +185,28 @@ describe('game tab', () => {
         colour: Uint16Array.of(11,0,0,0,2) };
     });
     expect(await t.chathead!()).toEqual({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 2 });
+  }, T);
+
+  browserTest('outfit reads visible slots and both torso colours and ignores transformations', async () => {
+    const t = await tab();
+    const page = await gamePage();
+    expect(await t.outfit!()).toBeNull();
+    await page.evaluate(() => {
+      class Player {
+        static recol1d = [[6798], [8741, 12], [25238], [4626], [4574]];
+        static recol2d = [9104, 10275];
+        gender = 0;
+        ready = true;
+        readyanim = 808;
+        appearance = Uint16Array.of(0,0,0,0,274,0,282,292,263,290,298,268);
+        colour = Uint16Array.of(0,1,0,0,0);
+      }
+      (window as any).gameClient.localPlayer = new Player();
+    });
+    expect(await t.outfit!()).toEqual({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [6798,12,25238,4626,4574,10275], ready: 808 });
+    await page.evaluate(() => { (window as any).gameClient.localPlayer.transmog = {}; });
+    expect(await t.outfit!()).toBeNull();
   }, T);
 
   browserTest("frame('portrait') returns a PNG at 2x the portrait size", async () => {

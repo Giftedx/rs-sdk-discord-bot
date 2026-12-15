@@ -40,6 +40,86 @@ function deps(replies: unknown[], over: Partial<AgentDeps> = {}) {
 }
 
 describe('runInstruction', () => {
+  test('an approach or a follow-up action cannot select the terminal exact walk', async () => {
+    for (const request of [
+      "Walk to the Dead Man’s Chest pub in Brimhaven near (2797, 3155). Talk to the Bartender once, choose ‘Nothing, thank you.’ and finish the conversation. Stop there. Don’t buy anything, spend coins or start a quest.",
+      'Walk near (2797, 3155).',
+      'Walk to (2797, 3155) and check my inventory.',
+      'Walk to (2797, 3155) then look for the shop at (2802, 3155).',
+    ]) {
+      const { d, calls, jobs } = deps([
+        reply([{ type: 'tool_use', id: 'a', name: 'run_code', input: { code: 'await bot.walkTo(2797, 3155, 3);' } }]),
+        reply([{ type: 'tool_use', id: 'b', name: 'game_state', input: {} }]),
+        reply([{ type: 'tool_use', id: 'c', name: 'finish', input: { summary: 'Checked.' } }]),
+      ], { playerPos: () => ({ x: 2773, z: 3222 }) });
+      const r = await runInstruction(d, request, 'alice', new AbortController().signal);
+      const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+      expect(tools).not.toContain('walk_route');
+      expect(tools).toContain('run_script');
+      expect(jobs).toHaveLength(1);
+      expect(calls).toHaveLength(3);
+      expect(r.summary).toBe('Checked.');
+    }
+  });
+
+  test('a mixed no-running request cannot bypass the restriction or finish at the coordinate', async () => {
+    const { d, calls } = deps([reply([{ type: 'tool_use', id: 'a', name: 'finish', input: { summary: 'Arrived.' } }])],
+      { playerPos: () => ({ x: 2773, z: 3222 }) });
+    const r = await runInstruction(d, 'Walk to (2797, 3155). No running. Talk to the bartender.', 'alice', new AbortController().signal);
+    const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+    for (const name of ['walk_route', 'run_script', 'run_code']) expect(tools).not.toContain(name);
+    expect(r.stopReason).toBe('error');
+  });
+
+  test('walk-only jobs visit the via tile first and report each verified leg', async () => {
+    const progress: string[] = [];
+    const visits: unknown[] = [];
+    const { d, calls } = deps([reply([{ type: 'tool_use', id: 't', name: 'walk_route', input: {} }])], {
+      onProgress: line => progress.push(line),
+      playerPos: () => visits.at(-1) as { x: number; z: number },
+      runJob: async (code, _, __, opts) => {
+        expect(code).toContain('helpers.walkExact');
+        visits.push(opts?.args);
+        return { exitCode: 0, output: 'Reached exact tile', timedOut: false, aborted: false, durationMs: 1000 };
+      },
+    });
+    const r = await runInstruction(d, 'Walk to docks (2775, 3234) via cart (2779, 3211). Walk only, no running. Stay on the dock when you arrive. Don’t board a ship or spend any coins.', 'alice', new AbortController().signal);
+    const tools = (calls[0] as { tools: { name: string }[] }).tools.map(t => t.name);
+    expect(tools).toContain('walk_route');
+    expect(tools).not.toContain('run_code');
+    expect(tools).not.toContain('run_script');
+    expect(visits).toEqual([{ x: 2779, z: 3211 }, { x: 2775, z: 3234 }]);
+    expect(progress).toEqual(['🚶 Walking to (2779, 3211) · 1/2', '📍 Reached (2779, 3211) · 1/2',
+      '🚶 Walking to (2775, 3234) · 2/2', '📍 Reached (2775, 3234) · 2/2']);
+    expect(r.summary).toContain('Reached (2775, 3234) one tile at a time.');
+  });
+
+  test('a failed direct walk reports the checked reason without echoing raw job output', async () => {
+    const { d } = deps([reply([{ type: 'tool_use', id: 'a', name: 'walk_route', input: {} }])], {
+      playerPos: () => ({ x: 2773, z: 3222 }),
+      runJob: async () => ({
+        exitCode: 0, timedOut: false, aborted: false, durationMs: 1000,
+        output: 'private log\n── Result ──\n{"__jobOutcome":"fail","reason":"Path exceeds job time"}',
+      }),
+    });
+    const r = await runInstruction(d, 'Walk to (2797, 3155).', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('error');
+    expect(r.summary).toContain('more time');
+    expect(r.summary).not.toContain('private log');
+  });
+
+  test('a nearby tile stops the route and a model claim cannot complete a walk-only request', async () => {
+    for (const name of ['walk_route', 'finish']) {
+      const { d, jobs } = deps([reply([{ type: 'tool_use', id: 't', name, input: { summary: 'Arrived.' } }])], {
+        playerPos: () => ({ x: 2772, z: 3230 }),
+      });
+      const r = await runInstruction(d, 'Walk to (2775, 3234) then (2779, 3211). No running.', 'alice', new AbortController().signal);
+      expect(r.stopReason).toBe('error');
+      expect(jobs.length).toBe(name === 'walk_route' ? 1 : 0);
+      if (name === 'walk_route') expect(r.summary).toContain('(2772, 3230)');
+    }
+  });
+
   test('runs code, then finishes with a summary', async () => {
     const { d, calls, jobs } = deps([
       reply([{ type: 'tool_use', id: 't1', name: 'run_code', input: { code: 'await bot.chopTree();' } }]),

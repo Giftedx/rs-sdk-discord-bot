@@ -1,5 +1,6 @@
 // Card page HTML, CSS, and client-side DOM renderer. The page script builds the DOM with
 // createElement and textContent only, because item names and player names are untrusted.
+import { MAP_FUNCTIONS } from './route-map';
 
 // The look is the game interface of 2004: brown stone panels, square corners, orange titles,
 // yellow numbers and a black text shadow, with the light parchment of the chat box.
@@ -26,9 +27,20 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .clamp2{-webkit-line-clamp:2}.clamp3{-webkit-line-clamp:3}.clamp11{-webkit-line-clamp:11}
 .view{line-height:0;border:2px solid #000;box-shadow:0 0 0 2px #6e6352,0 0 0 3px #14110d;margin:3px 3px 1px;align-self:center}
 .view img{width:512px;height:334px;object-fit:contain;image-rendering:pixelated;display:block}
+.dialogue{gap:5px}
+.dialogue .chat{flex-direction:row;align-items:center;gap:12px;min-height:88px;padding:6px 14px}
+.dialogue .chat.player{flex-direction:row-reverse}
+.dialogue .chat img{width:78px;height:78px;image-rendering:pixelated;object-fit:contain;flex:none}
+.dialogue .words{flex:1;min-width:0;text-align:center;overflow-wrap:anywhere;line-height:1.25}
+.dialogue .speaker{color:#850d08;font-size:16px;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dialogue .long{font-size:12px}
+.dialogue .player .speaker{color:#192f88}
 .chat{background:linear-gradient(#e2d5b3,#d3c39b);border:2px solid #000;box-shadow:inset 0 0 0 2px #a8946a;color:#000;text-shadow:none;padding:7px 11px 8px;font-size:14px;line-height:1.38;display:flex;flex-direction:column;gap:3px}
 .chat .said{color:#0000e0}.chat .who{color:#000}.chat .game{color:#000;font-weight:normal}
 .chat .big{color:#000080;font-size:16px;text-align:center}.chat .mid{text-align:center}
+.reply{display:flex;align-items:center;gap:10px;border-top:1px solid #b29e74;padding-top:5px;margin-top:3px}
+.reply img{width:78px;height:78px;flex:none;image-rendering:pixelated}
+.reply .game{flex:1;min-width:0;text-align:center;font-size:15px;line-height:1.28}
 .drops{display:flex;flex-wrap:wrap;gap:5px}
 .drop{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px 0 5px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;font-size:13.5px;white-space:nowrap;max-width:100%}
 .drop .nm{color:#fff;overflow:hidden;text-overflow:ellipsis}
@@ -63,30 +75,145 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .r .d{text-align:right;white-space:nowrap}
 .more{font-size:12.5px;color:#c9b98f}
 .cols{display:flex;gap:9px;align-items:flex-start}.cols>.well{flex:1;min-width:0}
+.bag-side{display:flex;flex-direction:column;gap:9px;min-width:0;flex:1}
+.bag-grid{flex:0 0 204px}
+.inventory .r .heal{font-size:12px;color:#8fea88;white-space:nowrap}
+.inventory .dense{gap:1px}
+.inventory .dense .r{height:20px;font-size:13px}
+.supply-title{display:flex;align-items:center;gap:7px;color:#ff981f}
+.supply-title .v{margin-left:auto;color:#ffff00;font-size:14px}
+.supply-title .more{display:flex;align-items:center;gap:4px}
+.supply-title .more img{width:23px;height:22px;image-rendering:pixelated;object-fit:contain}
+.food-hp{display:flex;align-items:center;gap:9px;font-size:13px}
+.teleports{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}
+.teleports .r{height:auto;min-height:24px;position:relative}
+.teleports .more{display:block;font-size:12px}
+.teleports .d{position:absolute;right:0;top:0;color:#ffff00}
 .sk{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
 .skt{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 4px;background:#2e2820;border:1px solid #1a1611;min-width:0}
 .skt .nm{flex:1;min-width:0;font-size:12.5px;color:#ff981f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skt .lv{font-size:14px;color:#ffff00}
+.skt.training{position:relative;height:34px;padding-bottom:4px}
+.skt .bar{position:absolute;bottom:0;left:0;right:0;height:4px;border:0}
+.skills .next{display:flex;gap:11px;align-items:center}
+.skills .next .well{flex:1;gap:4px}
+.skills .next .label{font-size:15px}
+.skills .next .v{white-space:nowrap}
+.unlocks{gap:5px;padding:7px 9px}
+.unlocks>.label{font-size:15px}
+.unlock{display:flex;align-items:center;gap:10px;border-top:1px solid #524634;padding-top:6px}
+.unlock .art{display:flex;justify-content:center;align-items:center;width:80px;flex:none;min-height:43px;background:#40392f;border:1px solid #15120e;box-shadow:inset 1px 1px #62594b}
+.unlock .art>img{width:37px;height:36px;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px #15120e)}
+.unlock .detail{flex:1;min-width:0}
+.unlock .label{align-items:center;margin-bottom:2px;color:#f1ce83}
+.unlock .label .v{flex:none}
+.unlock .label .badge{vertical-align:middle;margin-right:5px}
+.unlock .action{font-size:15px;line-height:1.23;overflow-wrap:anywhere}
 .doll{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(5,38px);gap:4px 10px}
 .shopgrid{display:grid;grid-template-columns:repeat(8,58px);gap:6px 4px}
 .shopcell{display:flex;flex-direction:column;align-items:center;gap:2px}
 .shopcell .gp{font-size:11.5px;color:#ffff00;white-space:nowrap}
 .slot.out img{opacity:.45}
 .pray{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
-.pt{height:50px;padding:4px 6px;background:#2e2820;border:1px solid #1a1611;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0}
-.pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.pt{height:94px;padding:3px;background:#2e2820;border:1px solid #1a1611;display:flex;flex-direction:column;align-items:center;text-align:center;justify-content:center;gap:3px;min-width:0}
+.pt img{width:30px;height:30px;image-rendering:pixelated}
+.pt.on img{filter:drop-shadow(0 0 4px #fa4)}
+.slot.empty img,.slot.unavailable img{margin:0;filter:brightness(3)}
+.outfit{display:grid;grid-template-columns:1fr 154px 1fr;gap:5px;padding:6px}
+.outfit .portrait{width:100%;height:282px;object-fit:contain;align-self:center;image-rendering:pixelated;filter:drop-shadow(2px 3px 2px #110e0b)}
+.outfit .figure{display:flex;background:radial-gradient(ellipse,#574b39,#2b251e 75%)}
+.outfit .rack{display:flex;flex-direction:column;gap:4px;min-width:0;justify-content:space-between}
+.outfit .gear{display:flex;gap:6px;align-items:center;min-height:48px;line-height:1.12;font-size:13px}
+.gear .slot{flex:none}
+.gear .pos{font-size:12px;overflow-wrap:anywhere;color:#ff981f}
+.gear .free{color:#b5a688}
+.gear .item{overflow-wrap:anywhere}
+.gear .small{font-size:11px;line-height:1.03}
+.gear .tiny{font-size:10px;line-height:1}
+.rack.left .gear{flex-direction:row-reverse;text-align:right}
+.rack .style{color:#ffff00;font-size:12px;overflow-wrap:anywhere;line-height:1.2;text-align:center;min-height:48px;display:grid;align-items:center}
+.nearby .area{width:100%;aspect-ratio:8/3;object-fit:contain;display:block;border:2px solid #15120d;image-rendering:pixelated}
+.nearby,.quests{gap:6px;padding:8px}
+.nearby .groups{display:grid;grid-template-columns:1.08fr 1fr;gap:6px}
+.nearby .others{display:flex;flex-direction:column;gap:6px;min-width:0}
+.nearby .spread>.well{grid-column:1/-1}
+.nearby .spread>.well .rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+.nearby .spread .others{display:contents}
+.nearby .well{padding:5px 7px;gap:4px}
+.nearby .label img{width:12px;height:15px;vertical-align:middle;margin-right:6px;image-rendering:pixelated}
+.nearby .rows{gap:2px}
+.nearby .label,.nearby .r,.nearby .meta{font-size:15px}
+.nearby .r{height:20px;gap:5px}
+.nearby .r img{height:18px}
+.nearby .r .bar{flex:none;width:32px}
+.nearby .r .d{color:#c9b98f;min-width:51px}
+.nearby .bearing{display:inline-block;width:12px;height:12px;background:#f8d788;margin-left:7px;clip-path:polygon(50% 0,100% 100%,50% 75%,0 100%)}
+.nearby .places{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 18px}
+.nearby .places .r{height:25px;gap:8px}
+.nearby .places img{height:24px;width:24px}
+.nearby .places .d{font-size:14px;padding-right:3px}
+.nearby .places .r:nth-child(even){border-left:1px solid #594b39;padding-left:6px}
+.nearby .places .nm{color:#ffedba}
+.nearby .level{color:#ffff00;white-space:nowrap}
+.nearby .r.npc{height:36px;gap:7px}
+.r.npc .nm{line-height:1.15}
+.r.npc .npc-meta{display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;color:#dfcca6}
+.r.npc .npc-meta .bar{width:50px;height:7px}
+.r.npc img,.opponent img{width:34px;height:34px;image-rendering:pixelated;object-fit:contain;flex:none;filter:drop-shadow(1px 1px 0 #000) drop-shadow(0 0 2px #ad906988)}
+.npc .tackle{width:34px;height:34px;position:relative;flex:none}
+.npc .tackle img{position:absolute;width:24px;height:24px;left:0;top:0}
+.npc .tackle img+img{left:11px;top:10px}
+.nearby .spread .r.npc{height:26px;font-size:14px}
+.spread .npc .nm{line-height:1}
+.spread .npc .npc-meta{font-size:11px;margin-top:1px}
+.spread .npc>img{width:26px;height:26px}
+.spread .npc .tackle{transform:scale(.76)}
+.nearby .spread>.well{padding-block:3px}
+.nearby .spread .rows{row-gap:1px}
+.opponent{display:flex;align-items:center;gap:9px;padding:4px 8px;background:#2b251e;border:1px solid #14110d}
+.opponent img{width:44px;height:44px}
+.opponent .target{flex:1;min-width:0}
+.opponent .label{font-size:15px;margin-bottom:4px}
+.opponent .v{white-space:nowrap}
+.pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
 .pt.on{background:#4a4220;border-color:#ffff00;box-shadow:0 0 6px rgba(255,255,0,.5)}
 .pt.on .pn{color:#ffff00}.pt.on .pl{color:#00ff00}
-.pt.lock{opacity:.45}
+.pt.lock{background:#251f19}
+.pt.lock .pn{color:#b9a98e}
+.pt.lock img{filter:brightness(2.2)}
 .ghost{font-size:9.5px;color:#a3947a;text-shadow:none}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 4px;font-size:13px}
 .legend span{display:inline-flex;align-items:center;gap:6px;color:#fff;white-space:nowrap}
 .dot{display:inline-block;width:10px;height:10px;border:1px solid #000}
-.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:4px}
-.qt{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;background:#2e2820;border:1px solid #1a1611;min-width:0}
-.qt .qn{flex:1;min-width:0;font-size:13px;color:#00ff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.qt .qp{font-size:12px;color:#ffff00;white-space:nowrap;flex:none}
+.quests .head{align-items:center}
+.quests .meta{color:#ffff00;font-size:16px}
+.quests .bar{flex:none;height:6px}
+.qgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:1px 6px}
+.quests.dense .qgrid{grid-template-columns:repeat(3,1fr)}
+.quests.dense .qt{gap:2px;padding:0 3px}
+.quests.dense .qt .qn,.quests.dense .qt .qp{font-size:12px}
+.qt{display:flex;align-items:center;gap:4px;padding:0 5px;background:#2b251e;min-width:0;height:21px}
+.qt .qn{flex:1;min-width:0;font-size:15px;color:#78ff64;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qt .qp{font-size:14px;color:#ffff00;white-space:nowrap;flex:none}
+.quests .kicker,.quests .recorded{display:flex;align-items:center;gap:6px}
+.quests img,.quest-win img{object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px 0 #130f0b)}
+.quests .kicker img{width:19px;height:21px}
+.quests .qt img{flex:none;width:19px;height:19px}
+.quests .qt.recent{background:#423724;box-shadow:inset 2px 0 #ffb340}
+.quests .recorded{justify-content:center;font-size:13px;color:#f4ce80;gap:7px}
+.quests .recorded:before{content:'';width:3px;height:13px;background:#ffb340}
+.quest-win{display:flex;align-items:center;gap:10px;padding:5px 10px;border:1px solid #16100a;background:linear-gradient(100deg,#433525,#292118 72%);box-shadow:inset 0 0 0 1px #a5803f}
+.quest-win img{width:45px;height:45px;flex:none}
+.quest-win .title{font-size:18px;line-height:1.2;color:#86f872;overflow-wrap:anywhere}
+.quest-win .caption{color:#ffb544;font-size:13px}
+.quest-win .value{flex:none;color:#ffff00;font-size:17px}
+.quest-wins{display:flex;flex-direction:column;gap:4px}
+.quest-wins.compact .quest-win{padding:2px 7px;gap:7px}
+.quest-wins.compact .quest-win img{width:26px;height:26px}
+.quest-wins.compact .caption{display:inline;margin-right:8px}
+.quest-wins.compact .title{display:inline;font-size:14px}
+.quest-wins.compact .value{font-size:14px}
 .head-left{display:flex;align-items:center;gap:8px;min-width:0}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid #000;font-size:11px;letter-spacing:.4px;flex:none;text-shadow:none}
 .pdot{width:6px;height:6px;border-radius:50%;flex:none}
@@ -95,7 +222,22 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .pill.resting{background:#26221c;color:#c9b98f;border-color:#14110d}.pill.resting .pdot{background:#c9b98f}
 .pill.paused{background:#332b14;color:#ffff00;border-color:#1a1508}.pill.paused .pdot{background:#ffff00}
 .pill.offline{background:#361816;color:#ff5244;border-color:#1a0b0a}.pill.offline .pdot{background:#ff3a2a}
-.live-stat .stat{padding:6px 8px}.live-stat .stat .v{font-size:17px}.live-stat .stat .l{font-size:11.5px}
+.meters,.live-stat{display:flex;gap:6px}
+.meters .well,.live-stat .stat{flex:1;min-width:0;padding:6px 8px;gap:5px}
+.meters .label{align-items:center;gap:5px;white-space:nowrap}
+.meters .label .v{margin-left:auto;font-size:14px}
+.meters .bar{height:8px}
+.live-stat .stat{position:relative;justify-content:center}
+.live-stat .stat .v{font-size:16px}
+.live-stat .stat .l{font-size:12px}
+.live-stat .stat:has(img){padding-left:41px}
+.live-stat img{position:absolute;left:6px;width:30px;height:30px}
+.live_status .panel-icon{image-rendering:pixelated;object-fit:contain;filter:drop-shadow(1px 1px 0 #000)}
+.meters .panel-icon{width:22px;height:22px}
+.live_status .warning .v{color:#ff7250}
+.active-prayers{display:flex;align-items:center;gap:8px;padding:0 5px;color:#ff981f;font-size:13px}
+.active-prayers .panel-icon{width:24px;height:24px;vertical-align:middle;margin-right:4px;filter:drop-shadow(0 0 3px #fa4)}
+.active-prayers span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff}
 .train{flex-direction:row;align-items:center;gap:8px;padding:6px 10px}
 .train .tn{flex:1;min-width:0;font-size:13.5px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .train .tr{font-size:13.5px;color:#00ff00;white-space:nowrap;flex:none}
@@ -180,6 +322,38 @@ export const CARD_PAGE_SCRIPT = `
     return typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0 ? src : null;
   }
   function img(src, alt){ var i = document.createElement('img'); i.alt = alt; i.src = src; return i; }
+  function unlockRows(c, d, icons){
+    if (!d.unlocks || !d.unlocks.length) return;
+    var future = d.unlocks[0].remaining !== undefined;
+    var box = well(future ? (d.unlocks.length > 1 ? 'Closest unlocks' : 'Next unlock') : 'Unlocked');
+    box.classList.add('unlocks');
+    d.unlocks.forEach(function(u){
+      var r = el('div','unlock');
+      var art = el('div','art');
+      var sources = u.symbols.map(function(key){ return SKILL_IMG[key]; })
+        .concat(u.items.map(function(id){ return iconSrc(icons, id); })).filter(Boolean);
+      sources.forEach(function(src){ art.appendChild(img(src, u.label)); });
+      if (!sources.length) art.appendChild(badge(u.name, 30));
+      r.appendChild(art);
+      var detail = el('div','detail');
+      var title = el('div','label');
+      var skill = el('span');
+      if (sources.length) skill.appendChild(badge(u.name, 17));
+      skill.appendChild(document.createTextNode(u.name + ' ' + u.level));
+      title.appendChild(skill);
+      if (future) title.appendChild(el('span','v',fmt(u.remaining) + ' XP left'));
+      detail.appendChild(title);
+      detail.appendChild(el('div','action',u.label));
+      r.appendChild(detail);
+      box.appendChild(r);
+    });
+    c.appendChild(box);
+    // A long reply or many drops take priority over optional unlocks.
+    while (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) {
+      if (box.children.length <= 2) { box.remove(); break; }
+      box.lastElementChild.remove();
+    }
+  }
   // The stack sizes of the game: yellow below 100K, white in K, green in M.
   function stack(n){
     if (n >= 10000000) return { t: Math.floor(n / 1000000) + 'M', c: 'c m' };
@@ -214,7 +388,7 @@ export const CARD_PAGE_SCRIPT = `
   }
 
   var R = Object.assign(Object.create(null), {
-    level_up: function(c, d){
+    level_up: function(c, d, icons){
       head(c, 'Level up', d.totalLevel ? 'Total level ' + fmt(d.totalLevel) : null);
       var chat = el('div','chat');
       var top = css(el('div'), 'display:flex;align-items:center;gap:12px');
@@ -226,6 +400,7 @@ export const CARD_PAGE_SCRIPT = `
       top.appendChild(words);
       chat.appendChild(top);
       c.appendChild(chat);
+      unlockRows(c, d, icons);
       // No progress below the maximum level: the XP is not known, so the card shows no bar.
       if (!d.progress && d.level < 99) return;
       var p = well();
@@ -266,9 +441,16 @@ export const CARD_PAGE_SCRIPT = `
       if (frame) { var v = el('div','view'); v.appendChild(img(frame, 'Game view')); c.appendChild(v); }
       var chat = el('div','chat');
       chat.appendChild(line('clamp clamp3', [[(d.by || 'Request') + ': ', 'who'], [d.instruction, 'said']]));
-      // 11 lines hold the 600 characters that the summary may have.
-      chat.appendChild(el('div','game clamp clamp11',d.summary));
+      var summary = el('div','game clamp clamp11',d.summary);
+      var reply = el('div','reply');
+      if (icons.portrait) {
+        reply.appendChild(img(icons.portrait,'Player portrait'));
+        reply.appendChild(summary);
+        chat.appendChild(reply);
+      } else chat.appendChild(summary);
       c.appendChild(chat);
+      // Keep the full width for long replies. Never let optional art hide the outcome.
+      if (icons.portrait && summary.scrollHeight > 116) reply.replaceWith(summary);
       var MAX = 8;
       var list = [];
       (d.skills || []).forEach(function(x){
@@ -288,6 +470,25 @@ export const CARD_PAGE_SCRIPT = `
         if (list.length > MAX) box.appendChild(css(el('span','drop more','and ' + (list.length - MAX) + ' more'), 'padding:0 9px'));
         c.appendChild(box);
       }
+      var wins = el('div','quest-wins');
+      (d.questCompletions || []).forEach(function(q){
+        var row = el('div','quest-win');
+        var src = icons['quest:' + q.name];
+        if (src) row.appendChild(img(src, q.name));
+        var words = css(el('div'), 'flex:1;min-width:0');
+        words.appendChild(el('div','caption','Quest complete'));
+        words.appendChild(el('div','title',q.name));
+        row.appendChild(words);
+        if (q.qp) row.appendChild(el('span','value','+' + q.qp + ' QP'));
+        if (icons.rosette) row.appendChild(img(icons.rosette, 'Quest seal'));
+        wins.appendChild(row);
+      });
+      if (wins.children.length) {
+        c.appendChild(wins);
+        if (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) wins.classList.add('compact');
+        if (window.innerHeight && c.getBoundingClientRect().height > window.innerHeight) wins.remove();
+      }
+      unlockRows(c, d, icons);
     },
     daily_recap: function(c, d){
       var when = new Date(d.date + 'T00:00:00Z');
@@ -352,19 +553,49 @@ export const CARD_PAGE_SCRIPT = `
   var EQUIP_ORDER = ['head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring'];
   function cap(s){ return s.charAt(0).toUpperCase() + s.slice(1); }
 
-  R.equipment = function(c, d, icons){
+  R.equipment = function(c, d, icons, frame){
     var right = [];
     if (d.combatLevel) right.push('Combat level ' + d.combatLevel);
     head(c, 'Worn equipment', right.join(DOT));
     var by = {};
     d.worn.forEach(function(it){ by[it.slot] = it; });
+    function cellFor(s){
+      var it = by[s];
+      if (it && (!frame || iconSrc(icons, it.id))) return slot(it, icons);
+      var cell = el('div',it ? 'slot unavailable' : 'slot empty'), ghost = SKILL_IMG['slot:' + s];
+      cell.appendChild(ghost ? img(ghost, cap(s)) : el('div','ghost',cap(s)));
+      return cell;
+    }
+    if (frame) {
+      var outfit = well();
+      outfit.classList.add('outfit');
+      function rack(side, slots){
+        var column = el('div','rack ' + side);
+        slots.forEach(function(s){
+          var row = el('div','gear'), detail = el('div'), it = by[s];
+          row.appendChild(cellFor(s));
+          detail.appendChild(el('div', it ? 'pos' : 'free', cap(s) + (it && it.count > 1 ? ' x' + fmt(it.count) : '')));
+          if (it) detail.appendChild(el('div',it.name.length > 32 ? 'item tiny' : it.name.length > 24 ? 'item small' : 'item',it.name));
+          row.appendChild(detail);
+          column.appendChild(row);
+        });
+        outfit.appendChild(column);
+        return column;
+      }
+      rack('left',['head','neck','body','hands','legs','feet']);
+      var figure = el('div','figure');
+      figure.appendChild(elPortrait(frame));
+      outfit.appendChild(figure);
+      var other = rack('right',['cape','ammo','weapon','shield','ring']);
+      if (d.style) other.appendChild(el('div','style',d.style));
+      c.appendChild(outfit);
+      return;
+    }
     var cols = el('div','cols');
     var doll = css(well(), 'flex:none');
     var g = el('div','doll');
     EQUIP_ORDER.forEach(function(s){
-      var it = by[s];
-      var cell = it ? slot(it, icons) : el('div','slot empty');
-      if (!it) cell.appendChild(el('div','ghost',cap(s)));
+      var cell = cellFor(s);
       cell.style.gridColumn = String(EQUIP_POS[s][0]); cell.style.gridRow = String(EQUIP_POS[s][1]);
       g.appendChild(cell);
     });
@@ -388,8 +619,38 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(cols);
   };
 
+  function elPortrait(src) {
+    var face = img(src, 'Player portrait');
+    face.className = 'portrait';
+    return face;
+  }
+
+  R.dialogue = function(c, d, icons){
+    head(c, 'Recent dialogue', d.lines.length + (d.lines.length === 1 ? ' page' : ' pages'));
+    d.lines.forEach(function(line){
+      var row = el('div', line.player ? 'chat player' : 'chat');
+      var src = line.player ? icons.portrait : icons['npc:' + line.npcId];
+      if (src) row.appendChild(img(src,line.speaker));
+      var words = el('div','words');
+      words.appendChild(el('div','speaker',line.speaker));
+      words.appendChild(el('div',line.text.length > 200 ? 'speech long' : 'speech',line.text));
+      row.appendChild(words);
+      c.appendChild(row);
+    });
+  };
+
+  function supplyPanel(skill, title, value){
+    var panel = well(), row = el('div','supply-title');
+    row.appendChild(badge(skill,22));
+    row.appendChild(el('span','',title));
+    row.appendChild(el('span','v',value));
+    panel.appendChild(row);
+    return panel;
+  }
+
   R.inventory = function(c, d, icons){
-    head(c, 'Inventory', d.items.length + ' / 28');
+    head(c, 'Inventory', d.items.length + ' / 28' + DOT + (28 - d.items.length) + ' free');
+    var supplies = d.supplies;
     var cells = [];
     d.items.forEach(function(it){ cells[it.slot] = it; });
     var cols = el('div','cols');
@@ -398,7 +659,9 @@ export const CARD_PAGE_SCRIPT = `
     g.style.gridTemplateColumns = 'repeat(4,44px)';
     for (var i = 0; i < 28; i++) g.appendChild(cells[i] ? slot(cells[i], icons) : el('div','slot empty'));
     grid.appendChild(g);
-    cols.appendChild(grid);
+    var left = el('div','bag-side bag-grid'), right = el('div','bag-side');
+    left.appendChild(grid);
+    cols.appendChild(left);
     var list = well(null);
     var rs = el('div','rows');
     var grouped = Object.create(null);
@@ -413,19 +676,58 @@ export const CARD_PAGE_SCRIPT = `
       }
       grouped[key].count += it.count;
     }
+    if (order.length > 18) rs.classList.add('dense');
     order.forEach(function(k){
       var entry = grouped[k];
       var r = el('div','r');
       var src = iconSrc(icons, entry.id);
       r.appendChild(src ? img(src, entry.name) : el('span','ph'));
       r.appendChild(el('span','nm',entry.name));
+      var meal = supplies && supplies.meals[entry.id];
+      if (meal) r.appendChild(el('span','heal',(meal.bites > 1 ? meal.bites + ' × ' : '+') + meal.heal + ' HP' + (entry.count > 1 ? ' each' : '')));
       if (entry.count > 1) r.appendChild(css(el('span','d',fmt(entry.count)), 'color:#ffff00'));
       rs.appendChild(r);
     });
     if (!order.length) rs.appendChild(el('div','more','The inventory is empty.'));
     list.appendChild(rs);
-    cols.appendChild(list);
+    right.appendChild(list);
+    cols.appendChild(right);
     c.appendChild(cols);
+    if (supplies && supplies.bites) {
+      var food = supplyPanel('Hitpoints','Food',stack(supplies.healing).t + ' HP');
+      var h = d.health;
+      if (h) {
+        var life = el('div','food-hp',h.hp + ' / ' + h.maxHp + ' HP');
+        life.appendChild(bar(h.hp / h.maxHp * 100, null, 'hp thin'));
+        food.appendChild(life);
+      }
+      var bites = stack(supplies.bites).t + (supplies.bites === 1 ? ' bite' : ' bites');
+      if (h) bites += DOT + (h.hp >= h.maxHp ? 'Full health' : (h.maxHp - h.hp) + ' HP missing');
+      food.appendChild(el('div','more',bites));
+      (order.length > 7 ? left : right).appendChild(food);
+    }
+    if (supplies && supplies.routes.length) {
+      var travel = supplyPanel('Magic','Teleport runes','Magic ' + d.magic);
+      if (supplies.staffId !== undefined) {
+        var note = el('span','more',supplies.membersStaff ? 'With members-only staff' : 'With equipped staff');
+        var staff = iconSrc(icons, supplies.staffId);
+        if (staff) note.prepend(img(staff, 'Staff'));
+        travel.firstChild.insertBefore(note, travel.firstChild.lastChild);
+      }
+      var choices = el('div','teleports');
+      supplies.routes.forEach(function(route){
+        var row = el('div','r'), symbol = SKILL_IMG[route.symbol];
+        if (symbol) row.appendChild(img(symbol, route.name));
+        var label = el('span','nm',route.name);
+        if (route.requirement) label.appendChild(el('span','more',route.requirement));
+        row.appendChild(label);
+        row.appendChild(el('span','d','×' + stack(route.casts).t));
+        choices.appendChild(row);
+      });
+      travel.appendChild(choices);
+      travel.appendChild(el('div','more','Casts per destination using the same runes. Area restrictions apply.'));
+      c.appendChild(travel);
+    }
   };
 
   R.bank = function(c, d, icons){
@@ -437,9 +739,21 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(p);
   };
 
-  R.skills = function(c, d){
+  R.skills = function(c, d, icons){
     var total = d.skills.reduce(function(a, s){ return a + s.base; }, 0);
     head(c, 'Skills', d.combatLevel ? 'Combat level ' + d.combatLevel : null);
+    var closest = null;
+    d.skills.forEach(function(s){
+      if (s.progress && s.xp > 0 && (!closest || s.progress.toNext < closest.progress.toNext)) closest = s;
+    });
+    if (closest) {
+      var next = el('div','next');
+      next.appendChild(badge(closest.name, 38));
+      var goal = well('Closest level' + DOT + closest.name + ' ' + (closest.base + 1), fmt(closest.progress.toNext) + ' XP left');
+      goal.appendChild(bar(closest.progress.pct, skillColor(closest.name), 'thin'));
+      next.appendChild(goal);
+      c.appendChild(next);
+    }
     var p = well();
     var g = el('div','sk');
     d.skills.forEach(function(s){
@@ -451,6 +765,10 @@ export const CARD_PAGE_SCRIPT = `
       if (s.level > s.base) cur.className = 'up'; else if (s.level < s.base) cur.className = 'down';
       lv.appendChild(cur); lv.appendChild(document.createTextNode('/' + s.base));
       t.appendChild(lv);
+      if (s.progress) {
+        t.classList.add('training');
+        t.appendChild(bar(s.progress.pct, skillColor(s.name)));
+      }
       g.appendChild(t);
     });
     p.appendChild(g);
@@ -460,6 +778,7 @@ export const CARD_PAGE_SCRIPT = `
     foot.appendChild(el('span','','Total level'));
     foot.appendChild(el('span','v',fmt(total)));
     c.appendChild(foot);
+    unlockRows(c, d, icons);
   };
 
   R.ge = function(c, d, icons){
@@ -524,48 +843,108 @@ export const CARD_PAGE_SCRIPT = `
     var g = el('div','pray');
     d.prayers.forEach(function(x){
       var t = el('div','pt' + (x.active ? ' on' : x.level > d.level ? ' lock' : ''));
+      var symbol = SKILL_IMG[(x.active || x.level <= d.level ? 'prayeron:' : 'prayeroff:') + skillKey(x.name)];
+      if (symbol) t.appendChild(img(symbol, x.name));
       t.appendChild(el('div','pn',x.name));
-      t.appendChild(el('div','pl', x.active ? 'Active' : 'Level ' + x.level));
+      t.appendChild(el('div','pl', x.active ? 'Active' : x.level > d.level ? 'Unlock at ' + x.level : 'Level ' + x.level));
       g.appendChild(t);
     });
     p.appendChild(g);
     c.appendChild(p);
     var on = d.prayers.filter(function(x){ return x.active; }).length;
-    c.appendChild(css(el('div','more', on ? on + (on === 1 ? ' prayer is on.' : ' prayers are on.') : 'No prayer is on.'), 'padding:0 4px'));
+    var summary = on ? on + (on === 1 ? ' prayer is on.' : ' prayers are on.') : 'No prayer is on.';
+    if (!d.points) summary = 'Out of Prayer points. Recharge at an altar.';
+    c.appendChild(css(el('div','more', summary), 'padding:0 4px' + (d.points ? '' : ';color:#ffb456')));
   };
 
-  R.nearby = function(c, d, icons){
-    head(c, 'Nearby', null);
-    function list(label, rowsIn, draw){
-      var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
-      var rs = el('div','rows');
-      rowsIn.forEach(function(x){ rs.appendChild(draw(x)); });
-      if (!rowsIn.length) rs.appendChild(el('div','more','Nothing in view.'));
-      p.appendChild(rs);
-      c.appendChild(p);
+  function npcPortrait(icons, n){
+    var src = n.npcId === undefined ? null : iconSrc(icons, 'npc:' + n.npcId);
+    return src ? img(src, n.name) : null;
+  }
+
+  var landmarkNames = ${JSON.stringify(MAP_FUNCTIONS)};
+  R.nearby = function(c, d, icons, frame){
+    head(c, frame && d.area ? 'Nearby' + DOT + d.area : 'Nearby', frame ? 'North up' + DOT + 'Red pin = you' : null);
+    if (frame) {
+      var area = img(frame, 'Map of the current area');
+      area.className = 'area';
+      c.appendChild(area);
+      if (d.landmarks && d.landmarks.length) {
+        var panel = well('Map landmarks','Tile distance');
+        var places = el('div','places');
+        d.landmarks.forEach(function(place){
+          var row = el('div','r'), symbol = SKILL_IMG['landmark:' + place.icon];
+          if (symbol) row.appendChild(img(symbol, ''));
+          row.appendChild(el('span','nm',landmarkNames[place.icon]));
+          row.appendChild(range(place));
+          places.appendChild(row);
+        });
+        panel.appendChild(places);
+        c.appendChild(panel);
+      }
     }
-    function tiles(n){ return n + (n === 1 ? ' tile' : ' tiles'); }
-    list('NPCs', d.npcs, function(n){
+    var groups = el('div','groups'), others = el('div','others');
+    if (d.npcs.length >= 6 && d.players.length + d.items.length <= 4) groups.classList.add('spread');
+    c.appendChild(groups);
+    function list(parent, kind, label, rowsIn, draw){
+      var p = well(label, rowsIn.length ? String(rowsIn.length) : 'none');
+      var dot = frame && SKILL_IMG['dot:' + kind];
+      if (dot) p.querySelector('.label span').prepend(img(dot, ''));
+      if (rowsIn.length) {
+        var rs = el('div','rows');
+        rowsIn.forEach(function(x){ rs.appendChild(draw(x)); });
+        p.appendChild(rs);
+      }
+      parent.appendChild(p);
+    }
+    function range(row){
+      var n = row.distance;
+      var label = el('span','d',n === 0 ? 'Here' : n + (n === 1 ? ' tile' : ' tiles'));
+      if (row.bearing !== undefined) {
+        var arrow = el('span','bearing');
+        arrow.style.transform = 'rotate(' + row.bearing + 'deg)';
+        label.appendChild(arrow);
+      }
+      return label;
+    }
+    function character(n){
       var r = el('div','r');
       r.appendChild(el('span','nm',n.name));
-      if (n.level > 0) r.appendChild(css(el('span','','Level ' + n.level), 'color:#ffff00;white-space:nowrap'));
-      if (n.hpPct !== undefined) { var hb = bar(n.hpPct, '#00b400', 'hp thin'); hb.style.flex = 'none'; hb.style.width = '60px'; r.appendChild(hb); }
-      r.appendChild(css(el('span','d',tiles(n.distance)), 'color:#c9b98f;min-width:64px'));
+      if (n.level > 0) r.appendChild(el('span','level','Lv ' + n.level));
+      if (n.hpPct !== undefined) r.appendChild(bar(n.hpPct, '#00b400', 'hp thin'));
+      r.appendChild(range(n));
       return r;
+    }
+    list(groups, 'npc', 'NPCs', d.npcs, function(n){
+      var face = npcPortrait(icons, n);
+      if (n.tackle) {
+        var tools = n.tackle.map(function(id){ return iconSrc(icons, id); });
+        if (tools.every(Boolean)) {
+          face = el('span','tackle');
+          tools.forEach(function(src){ face.appendChild(img(src, '')); });
+        } else face = badge('Fishing', 34);
+      }
+      if (!face && !n.service) return character(n);
+      var row = el('div','r npc');
+      if (face) row.appendChild(face);
+      var name = el('div','nm',n.name);
+      var meta = el('div','npc-meta');
+      if (n.level > 0) meta.appendChild(el('span','level','Lv ' + n.level));
+      if (n.service) meta.appendChild(el('span','',n.service));
+      if (n.hpPct !== undefined) meta.appendChild(bar(n.hpPct, '#00b400', 'hp thin'));
+      if (meta.childElementCount) name.appendChild(meta);
+      row.appendChild(name);
+      row.appendChild(range(n));
+      return row;
     });
-    list('Players', d.players, function(n){
-      var r = el('div','r');
-      r.appendChild(el('span','nm',n.name));
-      r.appendChild(css(el('span','','Level ' + n.level), 'color:#ffff00;white-space:nowrap'));
-      r.appendChild(css(el('span','d',tiles(n.distance)), 'color:#c9b98f;min-width:64px'));
-      return r;
-    });
-    list('On the ground', d.items, function(it){
+    groups.appendChild(others);
+    list(others, 'player', 'Players', d.players, character);
+    list(others, 'item', 'On the ground', d.items, function(it){
       var r = el('div','r');
       var src = iconSrc(icons, it.id);
       r.appendChild(src ? img(src, it.name) : el('span','ph'));
       r.appendChild(el('span','nm',it.name + (it.count > 1 ? ' x' + fmt(it.count) : '')));
-      r.appendChild(css(el('span','d',tiles(it.distance)), 'color:#c9b98f;min-width:64px'));
+      r.appendChild(range(it));
       return r;
     });
   };
@@ -633,37 +1012,44 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(box);
   };
 
-  R.quests = function(c, d){
+  R.quests = function(c, d, icons){
     var count = d.completed.length;
     var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' completed' : count + ' completed';
-    head(c, 'Quests', right);
-    var statList = [[d.totalQuests ? count + ' / ' + d.totalQuests : fmt(count), 'Completed']];
     if (d.questPoints !== undefined) {
-      statList.push([d.totalQp ? fmt(d.questPoints) + ' / ' + fmt(d.totalQp) : fmt(d.questPoints), 'Quest Points']);
+      right += DOT + fmt(d.questPoints) + (d.totalQp ? ' / ' + fmt(d.totalQp) : '') + ' QP';
     }
-    c.appendChild(stats(statList, statList.length));
+    head(c, 'Quest journal', right);
+    if (icons.rosette) c.firstChild.firstChild.prepend(img(icons.rosette, 'Quest seal'));
+    if (count > 72) c.classList.add('dense');
     if (d.totalQuests) {
       c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
     }
-    var p = well('Completed quests');
+    var latest = d.completed.map(function(q){ return q.date; }).filter(function(s){ return /^\\d{4}-\\d{2}-\\d{2}$/.test(s); }).sort().pop();
     if (!count) {
-      p.appendChild(el('div','more','No completed quests recorded yet.'));
+      c.appendChild(el('div','more','No completed quests recorded yet.'));
     } else {
       var g = el('div','qgrid');
       d.completed.forEach(function(q){
-        var t = el('div','qt');
+        var t = el('div',latest && q.date === latest ? 'qt recent' : 'qt');
+        var src = icons['quest:' + q.name];
+        if (src && count <= 72) t.appendChild(img(src, q.name));
         t.appendChild(el('span','qn',q.name));
-        if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + ' QP'));
+        if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + (count > 72 ? '' : ' QP')));
         g.appendChild(t);
       });
-      p.appendChild(g);
+      c.appendChild(g);
+      // Keep the complete name in preference to a decorative icon.
+      Array.prototype.forEach.call(g.querySelectorAll('.qt'), function(t){
+        var label = t.querySelector('.qn'), art = t.querySelector('img');
+        if (art && label.scrollWidth > label.clientWidth) art.remove();
+      });
     }
-    c.appendChild(p);
-    c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
+    if (latest) c.appendChild(el('div','recorded','Last recorded ' + latest + ' UTC' + DOT + 'Includes confirmed quest checks'));
+    else c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
   };
 
   var STATE_LABELS = { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' };
-  R.live_status = function(c, d, _icons, frame){
+  R.live_status = function(c, d, icons, frame){
     var h = el('div','head');
     var hl = el('div','head-left');
     var pill = el('span','pill ' + (STATE_LABELS[d.state] ? d.state : 'idle'));
@@ -711,22 +1097,67 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(gw);
     }
 
-    if (d.hp) {
-      var hp = css(el('div'), 'display:flex;align-items:center;gap:10px;padding:0 4px');
-      hp.appendChild(badge('Hitpoints', 22));
-      hp.appendChild(bar(d.hp.hp / Math.max(1, d.hp.maxHp) * 100, '#00b400', 'hp'));
-      hp.appendChild(css(el('span','',d.hp.hp + ' / ' + d.hp.maxHp), 'color:' + (d.hp.hp * 4 <= d.hp.maxHp ? '#ff3a2a' : '#ffff00') + ';min-width:54px;text-align:right'));
-      c.appendChild(hp);
+    function panelIcon(parent, key, name){
+      var src = SKILL_IMG[key];
+      if (!src) return;
+      var icon = img(src, name);
+      icon.className = 'panel-icon';
+      parent.prepend(icon);
+    }
+    var meters = el('div','meters');
+    function meter(key, label, value, max, color, warn){
+      var tile = well(label, key === 'tab:run' ? value + '%' : value + '/' + max);
+      if (warn) tile.classList.add('warning');
+      panelIcon(tile.firstChild, key, label);
+      tile.appendChild(bar(100 * value / max, color, key === 'hitpoints' ? 'hp' : ''));
+      meters.appendChild(tile);
+    }
+    if (d.hp) meter('hitpoints', 'Health', d.hp.hp, d.hp.maxHp, '#00b400', d.hp.hp * 4 <= d.hp.maxHp);
+    if (d.prayer) meter('prayer', 'Prayer', d.prayer.points, d.prayer.level, '#5fb0ff', !d.prayer.points);
+    if (d.runEnergy !== undefined) meter('tab:run', 'Run energy', d.runEnergy, 100, '#f4bc39', !d.runEnergy);
+    if (meters.childElementCount) c.appendChild(meters);
+
+    if (d.opponent) {
+      var npc = d.opponent;
+      var opponent = el('div','opponent');
+      var face = npcPortrait(icons, npc);
+      if (face) opponent.appendChild(face);
+      var target = el('div','target');
+      var title = el('div','label');
+      title.appendChild(el('span','','Opponent' + DOT + npc.name + (npc.level ? ' (Lv ' + npc.level + ')' : '')));
+      title.appendChild(el('span','v',npc.hpPct + '% HP'));
+      target.appendChild(title);
+      target.appendChild(bar(npc.hpPct, '#00b400', 'hp thin'));
+      opponent.appendChild(target);
+      c.appendChild(opponent);
     }
 
-    var statTiles = [];
-    if (d.inventory) statTiles.push([d.inventory.used + ' / ' + d.inventory.max, 'Bag']);
-    if (d.quests) statTiles.push([d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests']);
-    statTiles.push([d.queueLength === 0 ? 'Empty' : fmt(d.queueLength) + ' waiting', 'Queue']);
-    if (d.totalLevel !== undefined) statTiles.push([fmt(d.totalLevel), 'Total Level']);
-    var grid = stats(statTiles, Math.min(4, Math.max(1, statTiles.length)));
-    grid.classList.add('live-stat');
-    c.appendChild(grid);
+    if (d.prayer && d.prayer.points && d.prayer.active.length) {
+      var active = el('div','active-prayers','Active');
+      d.prayer.active.slice(0, 3).forEach(function(name){
+        var entry = el('span','',name);
+        panelIcon(entry, 'prayeron:' + skillKey(name), name);
+        active.appendChild(entry);
+      });
+      if (d.prayer.active.length > 3) active.appendChild(el('span','','+' + (d.prayer.active.length - 3)));
+      c.appendChild(active);
+    }
+
+    var grid = el('div','live-stat');
+    function tab(key, value, label, warn){
+      var tile = stat(value, label);
+      panelIcon(tile, 'tab:' + key, label);
+      if (warn) tile.classList.add('warning');
+      grid.appendChild(tile);
+    }
+    if (d.inventory) {
+      var free = d.inventory.max - d.inventory.used;
+      tab('inventory', d.inventory.used + ' / ' + d.inventory.max, free > 0 ? 'Bag' + DOT + free + ' free' : 'Bag full', free <= 0);
+    }
+    if (d.quests) tab('quests', d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests');
+    if (d.totalLevel !== undefined) tab('skills', fmt(d.totalLevel), 'Total level');
+    if (d.combatLevel !== undefined) tab('combat', fmt(d.combatLevel), 'Combat');
+    if (grid.childElementCount) c.appendChild(grid);
 
     if (d.training) {
       var tr = css(well(), 'flex-direction:row;align-items:center;gap:8px;padding:6px 10px');
@@ -758,7 +1189,7 @@ export const CARD_PAGE_SCRIPT = `
     }
 
     var footMeta = [];
-    if (d.combatLevel !== undefined) footMeta.push('Combat ' + d.combatLevel);
+    if (!d.queue || !d.queue.length) footMeta.push(d.queueLength ? fmt(d.queueLength) + ' waiting' : 'Queue empty');
     if (d.spend) footMeta.push('$' + Number(d.spend.usedUsd).toFixed(2) + ' / $' + Number(d.spend.capUsd).toFixed(2));
     if (d.hint || footMeta.length) {
       var ft = el('div','foot');
@@ -768,9 +1199,9 @@ export const CARD_PAGE_SCRIPT = `
     }
   };
 
-  // Cuts one icon per skill out of the sprite sheets (data: URLs) and makes magenta transparent.
+  // Cut the skill, prayer, equipment and map icons once per card tab. Magenta is transparent.
   // Returns the number of icons. Runs once, when the card tab opens.
-  window.loadSkillIcons = function(sheets, cells, size, cols){
+  window.loadSkillIcons = function(sheets, cells, defaultSize, defaultCols){
     var cache = {};
     function load(src){
       if (!cache[src]) cache[src] = new Promise(function(res){ var i = new Image(); i.onload = function(){ res(i); }; i.onerror = function(){ res(null); }; i.src = src; });
@@ -778,14 +1209,16 @@ export const CARD_PAGE_SCRIPT = `
     }
     return Promise.all(Object.keys(cells).map(function(name){
       var c = cells[name];
+      var size = c.size || defaultSize, cols = c.cols || defaultCols;
+      var height = c.height || size;
       var src = sheets[c.sheet];
       if (typeof src !== 'string' || src.indexOf('data:image/png;base64,') !== 0) return null;
       return load(src).then(function(im){
         if (!im) return;
-        var cv = document.createElement('canvas'); cv.width = size; cv.height = size;
+        var cv = document.createElement('canvas'); cv.width = size; cv.height = height;
         var g = cv.getContext('2d');
-        g.drawImage(im, (c.index % cols) * size, Math.floor(c.index / cols) * size, size, size, 0, 0, size, size);
-        var px = g.getImageData(0, 0, size, size), d = px.data, seen = 0;
+        g.drawImage(im, (c.index % cols) * size, Math.floor(c.index / cols) * height, size, height, 0, 0, size, height);
+        var px = g.getImageData(0, 0, size, height), d = px.data, seen = 0;
         for (var k = 0; k < d.length; k += 4) {
           if (d[k] === 255 && d[k + 1] === 0 && d[k + 2] === 255) d[k + 3] = 0;
           else if (d[k + 3]) seen++;
@@ -798,7 +1231,7 @@ export const CARD_PAGE_SCRIPT = `
   };
 
   // Draws the card and returns the height of its content in CSS pixels.
-  // frame: a PNG data: URL of the game view, for the receipt card. Other cards ignore it.
+  // Optional PNG data URL for the game view, equipment portrait or nearby map.
   window.renderCard = function(kind, data, icons, frame){
     var draw = R[kind];
     if (!draw) throw new Error('unknown card kind');

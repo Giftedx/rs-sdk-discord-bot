@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
+import { renderOutfit } from '../cards/outfit';
+import { isCardGif } from '../cards/schema';
 import { SAMPLE_CARDS } from '../cards/samples';
-import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
+import { cardUnlocks } from '../cards/skill-unlocks';
+import { inventorySupplies } from '../cards/inventory-supplies';
+import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
 
@@ -75,9 +79,54 @@ describe('card tab', () => {
       if (PNG_DIR) writeFileSync(join(PNG_DIR, `${kind}.png`), png);
     }
     if (!LIVE_ICON_HOST) {
-      const want = new Set(CARD_KINDS.flatMap(k => cardIconIds(k, validateCardData(k, SAMPLE_CARDS[k]))));
+      const want = new Set(CARD_KINDS.flatMap(k => {
+        const data = validateCardData(k, SAMPLE_CARDS[k]);
+        return [...cardIconIds(k, data), ...cardUnlocks(k, data).flatMap(u => u.items)];
+      }));
       expect(seen.filter(p => p.startsWith('/sprite/item/')).sort()).toEqual([...want].map(id => `/sprite/item/${id}.png`).sort());
     }
+  }, T);
+
+  browserTest('a full inventory keeps all food, spell icons and requirements inside the card', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/obj.pack', import.meta.url))) return;
+    const ids = [1891, 373, 554, 555, 556, 557, 563];
+    const items = Array.from({ length: 28 }, (_, slot) => ({
+      slot, id: ids[slot] ?? 600 + slot, name: 'Item ' + slot, count: slot >= 2 && slot <= 6 ? 2_147_483_647 : 1,
+    }));
+    const data = { items, magic: 61, health: { hp: 60, maxHp: 99 }, rightHandId: 3054 };
+    const png = await tab!.draw('inventory', data);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const layout = await page.evaluate(async payload => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('inventory', payload, {});
+      const icons = document.querySelectorAll('.teleports img').length;
+      const clipped = Array.from(document.querySelectorAll('.teleports .more,.supply-title,.r .nm')).some(e => e.scrollWidth > e.clientWidth);
+      const body = document.body.textContent;
+      w.clearCard();
+      return { height, icons, clipped, body };
+    }, { ...data, supplies: inventorySupplies(data) });
+    expect(layout.height).toBeLessThanOrEqual(CARD_SIZES.inventory.height);
+    expect(pngSize(png).height).toBe(layout.height * CARD_DEVICE_SCALE);
+    expect(layout.icons).toBe(7);
+    expect(layout.clipped).toBe(false);
+    expect(layout.body).toContain('4 bites');
+    expect(layout.body).toContain('26 HP');
+    expect(layout.body).toContain('39 HP missing');
+  }, T);
+
+  browserTest('receipts match the current chathead and keep long replies full width', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/obj.pack', import.meta.url))) return;
+    const data = { ...SAMPLE_CARDS.instruction_receipt, summary: 'Banked 27 oak logs.' };
+    const head = { gender: 0, hat: 0, cape: 0, hair: 263, jaw: 268, hairColour: 11, skinColour: 0 };
+    const draw = (chathead?: typeof head, summary = data.summary) =>
+      tab!.draw('instruction_receipt', { ...data, chathead, summary }, ONE_PIXEL_PNG);
+    const plain = await draw();
+    const face = await draw(head);
+    expect(pngSize(face).height).toBeGreaterThan(pngSize(plain).height);
+    expect(Buffer.compare(face, await draw({ ...head, hat: 512 + 3751, hair: 0 }))).not.toBe(0);
+    expect(Buffer.compare(plain, await draw({ ...head, hat: -1 }))).toBe(0);
+    const long = 'I walked back to the bank. '.repeat(20);
+    expect(Buffer.compare(await draw(head, long), await draw(undefined, long))).toBe(0);
   }, T);
 
   browserTest('the receipt card shows the game view at its own size', async () => {
@@ -95,10 +144,264 @@ describe('card tab', () => {
     expect(liveWith.width).toBe(CARD_SIZES.live_status.width * CARD_DEVICE_SCALE);
     expect(liveWith.height - liveWithout.height).toBeGreaterThanOrEqual(340 * CARD_DEVICE_SCALE);
     expect(liveWith.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height * CARD_DEVICE_SCALE);
-    // Other cards ignore a frame.
+    // A level card has no frame.
     const level = await tab!.draw('level_up', SAMPLE_CARDS.level_up, frame);
     expect(pngSize(level)).toEqual(pngSize(await tab!.draw('level_up', SAMPLE_CARDS.level_up)));
     if (PNG_DIR) writeFileSync(join(PNG_DIR, 'instruction_receipt-frame.png'), png);
+  }, T);
+
+  browserTest('the pinned card fits the game meters, active prayers and a full queue with a frame', async () => {
+    const data = validateCardData('live_status', {
+      ...SAMPLE_CARDS.live_status,
+      headline: 'long request '.repeat(18), detail: 'Starting a step. '.repeat(15),
+      inventory: { used: 28, max: 28 }, hp: { hp: 15, maxHp: 99 }, runEnergy: 0,
+      opponent: { name: 'Jungle spider', level: 44, npcId: 62, hpPct: 65 },
+      prayer: { points: 10, level: 87, active: ['Rapid Heal', 'Protect Items', 'Protect from Melee'] },
+      queueLength: 3, queue: Array(3).fill({ text: 'Next request' }), note: 'A long note. '.repeat(22),
+    });
+    await tab!.draw('live_status', data, ONE_PIXEL_PNG);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async (payload, frame) => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object, v?: string): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('live_status', payload, {}, frame);
+      const icons = (selector: string) => Array.from(document.querySelectorAll<HTMLImageElement>(selector + ' img'), im => im.alt);
+      const meters = icons('.meters');
+      const tabs = icons('.live-stat');
+      const prayers = icons('.active-prayers');
+      const opponent = document.querySelector('.opponent')?.textContent;
+      const warnings = Array.from(document.querySelectorAll('.warning'), t => t.textContent);
+      await w.renderCard('live_status', { ...payload, prayer: undefined, runEnergy: undefined, inventory: { used: 6, max: 28 }, queue: [], queueLength: 0 }, {});
+      const text = document.querySelector('.live_status')!.textContent;
+      const cropped = Array.from(document.querySelectorAll('.live-stat .l')).some(el => el.scrollWidth > el.clientWidth);
+      w.clearCard();
+      return { height, meters, tabs, prayers, warnings, text, cropped, opponent };
+    }, data, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height);
+    expect(check.opponent).toContain('Jungle spider (Lv 44)');
+    expect(check.opponent).toContain('65% HP');
+    expect(check.warnings).toEqual(['Health15/99', 'Run energy0%', '28 / 28Bag full']);
+    expect(check.text).toContain('Bag · 22 free');
+    expect(check.text).toContain('Queue empty');
+    expect(check.text).not.toContain('Rapid Heal');
+    expect(check.text).not.toContain('Run energy');
+    expect(check.cropped).toBeFalse();
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/sideicons.png', import.meta.url))) return;
+    expect(check.meters).toEqual(['Health', 'Prayer', 'Run energy']);
+    expect(check.tabs).toEqual(['Bag full', 'Quests', 'Total level', 'Combat']);
+    expect(check.prayers).toEqual(data.prayer!.active);
+  }, T);
+
+  browserTest('unlock rows use the spellbook and prayer sheets, and keep the caption when item art is missing', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/magicon2.png', import.meta.url))) return;
+    const data = validateCardData('skills', { skills: [
+      { name: 'Magic', level: 49, base: 49, xp: 32600 },
+      { name: 'Prayer', level: 0, base: 42, xp: 19650 },
+      { name: 'Fishing', level: 39, base: 39, xp: 15730 },
+    ] });
+    await tab!.draw('skills', data);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async payload => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('skills', payload, {});
+      const rows = Array.from(document.querySelectorAll('.unlock'), r => ({
+        text: r.textContent, art: r.querySelector<HTMLImageElement>('.art img')?.naturalWidth,
+      }));
+      w.clearCard();
+      return { height, rows };
+    }, { ...data, unlocks: cardUnlocks('skills', data) });
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.skills.height);
+    expect(check.rows).toHaveLength(3);
+    expect(check.rows.map(r => r.art)).toEqual([20, 30, 25]);
+    expect(check.rows[0].text).toContain('19 XP left');
+    expect(check.rows[0].text).toContain('Snare');
+    expect(check.rows[1].text).toContain('Protect From Melee');
+    expect(check.rows[2].text).toContain('Catch Lobsters');
+  }, T);
+
+  browserTest('Skills shows the least XP left among trained skills and fits 24 rows of data', async () => {
+    const sample = validateCardData('skills', { skills: [
+      { name: 'Attack', level: 1, base: 1, xp: 0 },
+      { name: 'Fishing', level: 5, base: 2, xp: 84 },
+      { name: 'Mining', level: 99, base: 99, xp: 14_000_000 },
+      ...Array(21).fill({ name: 'Cooking', level: 10, base: 10, xp: 1010 }),
+    ] });
+    await tab!.draw('skills', sample);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async data => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const height = await w.renderCard('skills', data, {});
+      const goal = document.querySelector('.next')?.textContent;
+      const bars = document.querySelectorAll('.skt .bar').length;
+      await w.renderCard('skills', { skills: [data.skills[0], data.skills[2]] }, {});
+      const hidden = !document.querySelector('.next');
+      w.clearCard();
+      return { height, goal, bars, hidden };
+    }, sample);
+    expect(check.height).toBeLessThanOrEqual(CARD_SIZES.skills.height);
+    expect(check.goal).toContain('Fishing 3');
+    expect(check.goal).toContain('83 XP left');
+    expect(check.bars).toBe(23);
+    expect(check.hidden).toBeTrue();
+  }, T);
+
+  browserTest('a full equipment turn keeps the card dimensions and loops in Discord', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const bg = await tab!.draw('equipment', { worn: [] }, ONE_PIXEL_PNG);
+    const gif = Buffer.from(await renderOutfit({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
+      colours: [54193,38430,12,4626,8076,38802], ready: 808 }, bg));
+    expect(isCardGif(gif)).toBeTrue();
+    expect(isCardGif(bg)).toBeFalse();
+    expect(gif.includes('NETSCAPE2.0')).toBeTrue();
+    expect({ width: gif.readUInt16LE(6), height: gif.readUInt16LE(8) }).toEqual(pngSize(bg));
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    expect(await page.evaluate(async src => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      return img.naturalWidth;
+    }, 'data:image/gif;base64,' + gif.toString('base64'))).toBe(pngSize(bg).width);
+  }, T);
+
+  browserTest('dialogue renders the speaker and adventurer portraits with literal game text', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const data = { lines: [{ player: false, speaker: 'Customs officer', npcId: 380, text: 'Can I help you?' },
+      { player: true, speaker: 'Adventurer', text: '<b>Thank you</b>' }] };
+    const withArt = await tab!.draw('dialogue', { ...data,
+      chathead: { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 } });
+    const plain = await tab!.draw('dialogue', { lines: data.lines.map(({ player, speaker, text }) => ({ player, speaker, text })) });
+    expect(withArt.length).toBeGreaterThan(plain.length);
+    expect(pngSize(withArt).height).toBeGreaterThan(pngSize(plain).height);
+  }, T);
+
+  browserTest('the two speakers animate in their own rectangles and unknown sequences keep the PNG', async () => {
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/idk.pack', import.meta.url))) return;
+    const lines = [{ player: false, speaker: 'Customs officer', npcId: 380, text: 'Hello', sequence: 588 },
+      { player: true, speaker: 'Adventurer', text: 'What?', sequence: 554 }];
+    const chathead = { gender: 0, hat: 586, cape: 0, hair: 0, jaw: 271, hairColour: 5, skinColour: 6 };
+    const still = await tab!.draw('dialogue', { lines: lines.map(l => ({ ...l, sequence: 808 })), chathead });
+    expect(isCardGif(still)).toBeFalse();
+    const gif = Buffer.from(await tab!.draw('dialogue', { lines, chathead }));
+    expect(isCardGif(gif)).toBeTrue();
+    expect({ width: gif.readUInt16LE(6), height: gif.readUInt16LE(8) }).toEqual(pngSize(still));
+    // Subsequent image descriptors must only cover the active speaker.
+    const positions: string[] = [];
+    let pos = 13 + 3 * (2 << (gif[10] & 7));
+    while (pos < gif.length && gif[pos] !== 0x3b) {
+      if (gif[pos] === 0x21) pos += 2;
+      else {
+        expect(gif[pos]).toBe(0x2c);
+        const x = gif.readUInt16LE(pos + 1), y = gif.readUInt16LE(pos + 3);
+        if (x || y) {
+          expect(gif.readUInt16LE(pos + 5)).toBe(78 * CARD_DEVICE_SCALE);
+          expect(gif.readUInt16LE(pos + 7)).toBe(78 * CARD_DEVICE_SCALE);
+          positions.push(x < pngSize(still).width / 2 ? 'npc' : 'player');
+        }
+        pos += 11; // image descriptor and LZW code size, no local palette
+      }
+      while (gif[pos]) pos += 1 + gif[pos];
+      pos++;
+    }
+    expect(positions).toEqual([...Array(40).fill('npc'), ...Array(40).fill('player')]);
+    expect(gif[pos]).toBe(0x3b);
+  }, T);
+
+  browserTest('the player model leaves room for all eleven slots, names and stack counts', async () => {
+    await tab!.draw('equipment', SAMPLE_CARDS.equipment, ONE_PIXEL_PNG);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const layout = await page.evaluate(async (slots, png) => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object, v: string): Promise<number>; clearCard(): void };
+      const worn = slots.map(slot => ({ slot, name: 'W'.repeat(40), count: slot === 'ammo' ? 1234567 : 1 }));
+      const height = await w.renderCard('equipment', { worn, style: 'Accurate (Slash)' }, {}, png);
+      const model = document.querySelector('.figure')!.getBoundingClientRect();
+      const rows = Array.from(document.querySelectorAll('.gear'));
+      const rects = rows.map(row => row.getBoundingClientRect());
+      const ok = rows.every((row, i) => {
+        const item = row.querySelector('.item')!.getBoundingClientRect();
+        const r = rects[i];
+        return item.left >= r.left - 1 && item.right <= r.right + 1 && (r.right <= model.left || r.left >= model.right);
+      });
+      const count = document.querySelector('.rack.right')!.textContent!.includes('1,234,567');
+      w.clearCard();
+      return { height, ok, count, slots: rows.length };
+    }, EQUIP_SLOTS, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(layout.height).toBeLessThanOrEqual(CARD_SIZES.equipment.height);
+    expect(layout).toMatchObject({ ok: true, count: true, slots: 11 });
+  }, T);
+
+  browserTest('equipment, prayer and nearby cards show the matching game art and keep all rows visible', async () => {
+    const frame = new Uint8Array(ONE_PIXEL_PNG);
+    const plain = await tab!.draw('equipment', SAMPLE_CARDS.equipment);
+    const face = await tab!.draw('equipment', SAMPLE_CARDS.equipment, frame);
+    expect(pngSize(face).height).toBeGreaterThan(pngSize(plain).height);
+    const full = {
+      npcs: Array(8).fill({ ...SAMPLE_CARDS.nearby.npcs[0], service: 'Talk-to' }),
+      players: Array(8).fill(SAMPLE_CARDS.nearby.players[0]),
+      items: Array(8).fill(SAMPLE_CARDS.nearby.items[0]),
+      landmarks: [5, 12, 11, 7, 35, 40].map(icon => ({ icon, distance: 32, bearing: 315 })),
+    };
+    const area = await tab!.draw('nearby', full, frame);
+    expect(pngSize(area).height).toBeGreaterThan(pngSize(await tab!.draw('nearby', full)).height);
+    if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/prayeron.png', import.meta.url))) return;
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const check = await page.evaluate(async (sample, png) => {
+      const w = window as unknown as {
+        renderCard(k: string, d: unknown, i: object, v?: string): Promise<number>;
+        clearCard(): void;
+      };
+      const nearbyHeight = await w.renderCard('nearby', sample, {}, png);
+      const dots = document.querySelectorAll('.nearby .label img').length;
+      const places = document.querySelectorAll('.places img').length;
+      const clipped = Array.from(document.querySelectorAll('.places .nm,.places .d')).some(e => e.scrollWidth > e.clientWidth);
+      await w.renderCard('nearby', sample, {});
+      const noMap = document.querySelectorAll('.nearby .label img').length;
+      const noPlaces = !document.querySelector('.places');
+      await w.renderCard('equipment', { worn: [] }, {}, png);
+      const empty = document.querySelectorAll('.slot.empty img').length;
+      const portrait = document.querySelectorAll('.portrait').length;
+      const prayers = ['Protect from Melee', 'Thick Skin', 'Rapid Heal'].map((name,i) =>
+        ({ name, active: i === 1, level: [43,1,22][i] }));
+      await w.renderCard('prayer', { points: 15, level: 25, prayers }, {});
+      const icons = Array.from(document.querySelectorAll<HTMLImageElement>('.pt img'), im => im.alt);
+      const locked = document.querySelector('.pt.lock')?.textContent;
+      const active = document.querySelector('.pt.on')?.textContent;
+      w.clearCard();
+      return { nearbyHeight, dots, places, clipped, noMap, noPlaces, empty, portrait, icons, locked, active };
+    }, full, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
+    expect(check.nearbyHeight).toBeLessThanOrEqual(CARD_SIZES.nearby.height);
+    expect(check).toMatchObject({ dots: 3, places: 6, clipped: false, noMap: 0, noPlaces: true });
+    expect(check).toMatchObject({ empty: 11, portrait: 1, icons: ['Protect from Melee', 'Thick Skin', 'Rapid Heal'] });
+    expect(check.locked).toContain('Unlock at 43');
+    expect(check.active).toContain('Thick SkinActive');
+  }, T);
+
+  browserTest('Discord previews keep the map, eight NPCs and 27 quest names legible without cropping full lists', async () => {
+    const npcs = Array(8).fill(SAMPLE_CARDS.nearby.npcs[0]);
+    const nearby = await tab!.draw('nearby', { ...SAMPLE_CARDS.nearby, npcs }, ONE_PIXEL_PNG);
+    expect(pngSize(nearby).height).toBeLessThanOrEqual(480 * CARD_DEVICE_SCALE);
+    const withFaces = npcs.map(n => ({ ...n, name: 'Hajedy', service: 'Talk-to', npcId: 510 }));
+    const pictured = await tab!.draw('nearby', { ...SAMPLE_CARDS.nearby, npcs: withFaces }, ONE_PIXEL_PNG);
+    expect(pngSize(pictured).height).toBeLessThanOrEqual(480 * CARD_DEVICE_SCALE);
+    const quest = { name: 'The Rescue Of Prince Ali', qp: 3 };
+    const quests = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, completed: Array(27).fill(quest) });
+    expect(pngSize(quests).height).toBeLessThanOrEqual(410 * CARD_DEVICE_SCALE);
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const sizes = await page.evaluate(async entry => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const results = [];
+      for (const count of [27, 68, 100]) {
+        const height = await w.renderCard('quests', { completed: Array(count).fill(entry), totalQuests: count }, {});
+        const names = document.querySelectorAll<HTMLElement>('.qn');
+        const name = names[0]!;
+        results.push({ height, rows: names.length, font: parseFloat(getComputedStyle(name).fontSize), clipped: name.scrollWidth > name.clientWidth });
+      }
+      w.clearCard();
+      return results;
+    }, quest);
+    expect(sizes.map(s => s.rows)).toEqual([27, 68, 100]);
+    expect(sizes[0]!.clipped).toBe(false);
+    expect(sizes[2]!.clipped).toBe(false);
+    expect(sizes[0]!.font).toBeGreaterThanOrEqual(15);
+    expect(sizes.every(s => s.height <= CARD_SIZES.quests.height)).toBe(true);
   }, T);
 
   browserTest('draws markup in names as text and loads nothing it names', async () => {

@@ -4,6 +4,16 @@ import { CARD_FRAME_MAX_BYTES, CARD_KINDS, CARD_SIZES, CardDataError, cardIconId
 import { SAMPLE_CARDS } from './samples';
 
 describe('validateCardData', () => {
+  test('Nearby accepts only the supported landmark cells and tile range', () => {
+    const near = (landmarks: unknown[]) => validateCardData('nearby', { ...SAMPLE_CARDS.nearby, landmarks });
+    const place = { icon: 0, distance: 1, bearing: 270 };
+    expect(near([{ ...place, distance: 0, name: 'ignored' }]).landmarks).toEqual([{ icon: 0, distance: 0 }]);
+    for (const invalid of [{ icon: 50 }, { distance: 33 }, { bearing: 360 }, { icon: -1 }, { bearing: undefined }]) {
+      expect(() => near([{ ...place, ...invalid }])).toThrow(CardDataError);
+    }
+    expect(() => near(Array(7).fill(place))).toThrow(CardDataError);
+  });
+
   test('accepts every sample card', () => {
     for (const kind of CARD_KINDS) expect(() => validateCardData(kind, SAMPLE_CARDS[kind])).not.toThrow();
   });
@@ -66,8 +76,8 @@ describe('validateCardData', () => {
 
   test('level card progress comes from the XP table, not from the input', () => {
     const r = validateCardData('level_up', { skill: 'Attack', level: 2, xp: 120, from: 1, totalLevel: 33, progress: { toNext: -1, pct: 999 } });
-    // Level 2 starts at 83 xp and level 3 at 174.
-    expect(r.progress).toEqual({ toNext: 54, pct: 40 });
+    // The rs-sdk client starts level 2 at 80 XP and level 3 at 167.
+    expect(r.progress).toEqual({ toNext: 47, pct: 45 });
     expect(r.from).toBe(1);
     expect(r.totalLevel).toBe(33);
     expect(validateCardData('level_up', { skill: 'Attack', level: 99, xp: 13_034_431 }).progress).toBeUndefined();
@@ -118,9 +128,24 @@ describe('validateCardData', () => {
     });
     expect(full.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
     expect(full.noteTone).toBe('warn');
+    expect(full.prayer).toEqual({ points: 12, level: 24, active: ['Rapid Heal'] });
+    expect(full.runEnergy).toBe(62);
+    expect(() => validateCardData('live_status', { ...full, runEnergy: 101 })).toThrow(/runEnergy/);
+    expect(() => validateCardData('live_status', { ...full, prayer: { ...full.prayer, level: 0 } })).toThrow(/level/);
+    expect(() => validateCardData('live_status', { ...full, prayer: { ...full.prayer, active: Array(16).fill('x') } })).toThrow(/active/);
     expect(() => validateCardData('live_status', { state: 'bogus', headline: 'x', queueLength: 0 })).toThrow(/state/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, hp: { hp: 300, maxHp: 99 } })).toThrow(/hp/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: { title: 'g', pct: 101 } })).toThrow(/pct/);
+  });
+
+  test('a receipt keeps only bounded quest completion data and never accepts art from the caller', () => {
+    const entry = { name: 'Demon Slayer', qp: 3, src: 'https://example.org/icon' };
+    const receipt = (questCompletions: unknown[]) => validateCardData('instruction_receipt', {
+      ...SAMPLE_CARDS.instruction_receipt, questCompletions,
+    });
+    expect(receipt([entry]).questCompletions).toEqual([{ name: 'Demon Slayer', qp: 3 }]);
+    expect(() => receipt([{ ...entry, qp: -1 }])).toThrow(/qp/);
+    expect(() => receipt(Array(4).fill(entry))).toThrow(/more than 3/);
   });
 
   test('quests card allows empty completed list and rejects invalid qp', () => {
@@ -204,18 +229,19 @@ describe('card page', () => {
 });
 
 describe('xpForLevel', () => {
-  test('standard table at levels 1, 2, 50 and 99', () => {
+  test('rs-sdk client thresholds at levels 1, 2, 50 and 99', () => {
     expect(xpForLevel(1)).toBe(0);
-    expect(xpForLevel(2)).toBe(83);
-    expect(xpForLevel(50)).toBe(101_333);
-    expect(xpForLevel(99)).toBe(13_034_431);
+    expect(xpForLevel(2)).toBe(80);
+    expect(xpForLevel(50)).toBe(32_619);
+    expect(xpForLevel(99)).toBe(998_458);
     expect(() => xpForLevel(0)).toThrow(RangeError);
     expect(() => xpForLevel(1.5)).toThrow(RangeError);
   });
 
   test('levelProgress', () => {
-    expect(levelProgress(1, 0)).toEqual({ toNext: 83, pct: 0 });
-    expect(levelProgress(50, 101_333)).toEqual({ toNext: xpForLevel(51) - 101_333, pct: 0 });
+    expect(levelProgress(1, 0)).toEqual({ toNext: 80, pct: 0 });
+    expect(levelProgress(50, 32_619)).toEqual({ toNext: xpForLevel(51) - 32_619, pct: 0 });
+    expect(levelProgress(55, 49_687)).toEqual({ toNext: 255, pct: 92 });
     expect(levelProgress(99, 13_034_431)).toBeNull();
   });
 

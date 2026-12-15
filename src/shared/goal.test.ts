@@ -8,7 +8,7 @@ const T0 = 1_000_000;
 const HOUR = 3_600_000;
 
 const state = (o: Partial<GoalState> = {}): GoalState => ({
-  skills: [{ name: 'Fishing', baseLevel: 60, experience: 273_742 }, { name: 'Cooking', baseLevel: 50, experience: 101_333 }],
+  skills: [{ name: 'Fishing', baseLevel: 60, experience: 66_193 }, { name: 'Cooking', baseLevel: 50, experience: 32_619 }],
   inventory: [{ name: 'Shark', count: 20 }, { name: 'Coins', count: 1_000 }, { name: 'Raw shark', count: 5 }],
   bank: null,
   ...o,
@@ -17,11 +17,11 @@ const state = (o: Partial<GoalState> = {}): GoalState => ({
 const spec = (o: Partial<GoalSpec>): GoalSpec => ({ metric: 'item_count', key: 'Shark', target: 500, baseline: null, startedAt: T0, autopilot: null, ...o });
 
 describe('xpForLevel and skillName', () => {
-  test('matches the 2004 XP table', () => {
+  test('matches the rs-sdk client XP table', () => {
     expect(xpForLevel(1)).toBe(0);
-    expect(xpForLevel(2)).toBe(83);
-    expect(xpForLevel(10)).toBe(1_154);
-    expect(xpForLevel(99)).toBe(13_034_431);
+    expect(xpForLevel(2)).toBe(80);
+    expect(xpForLevel(10)).toBe(980);
+    expect(xpForLevel(99)).toBe(998_458);
   });
 
   test('accepts names in any case and common aliases, refuses others', () => {
@@ -95,7 +95,7 @@ describe('goalProgress', () => {
   test('a skill level shows the level and measures the percent in XP', () => {
     const p = goalProgress(spec({ metric: 'skill_level', key: 'Fishing', target: 99 }), state(), null, T0)!;
     expect(p.current).toBe(60);
-    expect(p.pct).toBe(2);
+    expect(p.pct).toBe(6);
     expect(p.met).toBe(false);
   });
 
@@ -114,7 +114,7 @@ describe('goalProgress', () => {
   });
 
   test('goalBaseline stores XP for a skill level goal', () => {
-    expect(goalBaseline(spec({ metric: 'skill_level', key: 'Fishing', target: 99 }), state(), null)).toBe(273_742);
+    expect(goalBaseline(spec({ metric: 'skill_level', key: 'Fishing', target: 99 }), state(), null)).toBe(66_193);
     expect(goalBaseline(spec({}), null, null)).toBeNull();
   });
 });

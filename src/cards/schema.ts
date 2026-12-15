@@ -1,8 +1,11 @@
 // Card data types, size limits, XP curve helpers, and runtime schema validation.
+import { readChathead, type Chathead } from '../shared/chathead';
+import { xpForLevel } from '../shared/goal';
+import { LANDMARK_RADIUS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark } from './route-map';
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -19,6 +22,9 @@ export interface EquipmentCard {
 export interface InventoryCard {
   /** slot: the place in the 4 by 7 grid, 0 to 27. */
   items: (CardItem & { slot: number })[];
+  health?: { hp: number; maxHp: number };
+  magic?: number;
+  rightHandId?: number;
 }
 
 export interface BankCard {
@@ -32,7 +38,7 @@ export interface BankCard {
 
 export interface SkillsCard {
   /** level: the current level (boosted or drained). base: the real level. */
-  skills: { name: string; level: number; base: number }[];
+  skills: { name: string; level: number; base: number; xp?: number; progress?: { toNext: number; pct: number } }[];
   combatLevel?: number;
 }
 
@@ -64,10 +70,14 @@ export interface PrayerCard {
   prayers: { name: string; level: number; active: boolean }[];
 }
 
+/** Bearing in degrees clockwise from north. */
+type Proximity = { distance: number; bearing?: number };
 export interface NearbyCard {
-  npcs: { name: string; level: number; distance: number; hpPct?: number }[];
-  players: { name: string; level: number; distance: number }[];
-  items: (CardItem & { distance: number })[];
+  area?: string;
+  landmarks?: Landmark[];
+  npcs: (Proximity & { name: string; level: number; hpPct?: number; npcId?: number; service?: string; tackle?: number[] })[];
+  players: (Proximity & { name: string; level: number })[];
+  items: (CardItem & Proximity)[];
 }
 
 export interface TradeCard {
@@ -142,6 +152,9 @@ export interface ReceiptItem {
 }
 
 export interface InstructionReceiptCard {
+  chathead?: Chathead;
+  /** Up to three newly recorded completions, separate from item and XP changes. */
+  questCompletions?: QuestEntry[];
   /** Who asked, or the kind of wake. The card shows it as the speaker of the instruction. */
   by?: string;
   /** How the instruction ended. Absent means done. */
@@ -190,6 +203,9 @@ export interface LiveStatusCard {
   detailLabel?: string;
   goal?: LiveStatusGoal;
   hp?: { hp: number; maxHp: number };
+  opponent?: { npcId: number; name: string; level: number; hpPct: number };
+  prayer?: { points: number; level: number; active: string[] };
+  runEnergy?: number;
   inventory?: { used: number; max: number };
   quests?: { done: number; total?: number };
   totalLevel?: number;
@@ -235,7 +251,13 @@ export interface XpChartCard {
   series: { name: string; values: number[] }[];
 }
 
+export interface DialogueCard {
+  lines: { player: boolean; speaker: string; text: string; npcId?: number; sequence?: number }[];
+  chathead?: Chathead;
+}
+
 export interface CardDataMap {
+  dialogue: DialogueCard;
   level_up: LevelUpCard;
   death: DeathCard;
   instruction_receipt: InstructionReceiptCard;
@@ -257,7 +279,8 @@ export interface CardDataMap {
 
 /** The width of each card and its largest height. The picture is as high as its content. */
 export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
-  level_up: { width: 560, height: 280 },
+  dialogue: { width: 560, height: 1100 },
+  level_up: { width: 560, height: 460 },
   death: { width: 560, height: 400 },
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
   instruction_receipt: { width: 548, height: 1060 },
@@ -269,7 +292,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   equipment: { width: 560, height: 440 },
   inventory: { width: 560, height: 900 },
   bank: { width: 560, height: 520 },
-  skills: { width: 560, height: 400 },
+  skills: { width: 560, height: 720 },
   ge: { width: 560, height: 600 },
   shop: { width: 560, height: 560 },
   prayer: { width: 560, height: 480 },
@@ -292,6 +315,11 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 /** True for a PNG byte buffer (starts with the 8-byte PNG signature). */
 export function isPng(b: Uint8Array): boolean {
   return b.length >= PNG_SIGNATURE.length && PNG_SIGNATURE.every((v, i) => b[i] === v);
+}
+
+export function isCardGif(bytes: Uint8Array) {
+  return bytes.length > 12 && bytes.length <= 6_000_000 && bytes.at(-1) === 0x3b
+    && Buffer.from(bytes.subarray(0, 6)).toString() === 'GIF89a';
 }
 
 /** True for a PNG of at most CARD_FRAME_MAX_BYTES. */
@@ -329,13 +357,7 @@ const LIMITS = {
 
 export const MAX_LEVEL = 99;
 
-/** The standard RuneScape XP table: the XP at which a level starts. Levels 1 to 126. */
-export function xpForLevel(level: number): number {
-  if (!Number.isInteger(level) || level < 1 || level > 126) throw new RangeError(`level out of range: ${level}`);
-  let points = 0;
-  for (let l = 1; l < level; l++) points += Math.floor(l + 300 * 2 ** (l / 7));
-  return Math.floor(points / 4);
-}
+export { xpForLevel };
 
 /** XP to the next level and the percent done in this level, or null at level 99 and above. */
 export function levelProgress(level: number, xp: number): { toNext: number; pct: number } | null {
@@ -411,12 +433,41 @@ function rows<T>(o: Obj, key: string, max: number, where: string, one: (r: Obj, 
   return arr(o, key, max, where, true)?.map((e, i) => one(obj(e, `${where}.${key}[${i}]`), `${where}.${key}[${i}]`));
 }
 
+function questEntry(k: Obj, kw: string): QuestEntry {
+  const entry: QuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
+  const qp = optNum(k, 'qp', kw, 0, 50);
+  if (qp !== undefined) entry.qp = qp;
+  const date = optStr(k, 'date', LIMITS.time, kw);
+  if (date) entry.date = date;
+  return entry;
+}
+
+// rs-sdk skill_fishing/scripts/fishing_spots. A single Net or Bait can be a quest spot.
+const fishingTools = new Map([
+  ['Net / Bait', [303, 307]], ['Net / Harpoon', [305, 311]],
+  ['Lure / Bait', [309, 307]], ['Cage / Harpoon', [301, 311]],
+]);
+
 // Returns a clean copy of the data, or throws CardDataError. Strings are trimmed and clamped.
 export function validateCardData<K extends CardKind>(kind: K, data: unknown): CardDataMap[K] {
   const w = kind;
   const o = obj(data, w);
   let out: CardDataMap[CardKind];
   switch (kind) {
+    case 'dialogue': {
+      const lines = rows(o, 'lines', 6, w, (r, rw) => {
+        if (typeof r.player !== 'boolean') throw new CardDataError(`${rw}.player: not a boolean`);
+        const npcId = r.player ? undefined : optNum(r, 'npcId', rw, 0, 65535);
+        const sequence = optNum(r, 'sequence', rw, 0, 65534);
+        return { player: r.player, speaker: r.player ? 'Adventurer' : str(r, 'speaker', 40, rw).replace(/\n/g, ' '),
+          ...(sequence === undefined ? {} : { sequence }),
+          text: str(r, 'text', 260, rw).replace(/\n/g, ' '), ...(npcId === undefined ? {} : { npcId }) };
+      });
+      if (!lines?.length) throw new CardDataError('Missing dialogue');
+      const chathead = readChathead(o.chathead);
+      out = { lines, ...(chathead ? { chathead } : {}) };
+      break;
+    }
     case 'level_up': {
       const l: LevelUpCard = { skill: str(o, 'skill', LIMITS.name, w), level: num(o, 'level', w, 1, 126), xp: num(o, 'xp', w, 0, 200_000_000) };
       const from = optNum(o, 'from', w, 1, 126);
@@ -444,6 +495,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         turns: num(o, 'turns', w, 0, 10_000),
         costUsd: num(o, 'costUsd', w, 0, 10_000, false),
       };
+      const head = readChathead(o.chathead);
+      if (head) r.chathead = head;
       const by = optStr(o, 'by', LIMITS.name, w);
       if (by) r.by = by;
       if (o.ended !== undefined) {
@@ -456,6 +509,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 1, 126), after: num(k, 'after', kw, 1, 126), xp: num(k, 'xp', kw, 0, 200_000_000),
       }));
       if (sk) r.skills = sk;
+      const quests = rows(o, 'questCompletions', 3, w, questEntry);
+      if (quests?.length) r.questCompletions = quests;
       const inv = rows(o, 'inventory', LIMITS.receiptRows, w, (k, kw) => {
         const row: ReceiptItem = { name: str(k, 'name', LIMITS.name, kw), before: num(k, 'before', kw, 0, 2_147_483_647), after: num(k, 'after', kw, 0, 2_147_483_647) };
         if (k.id !== undefined) row.id = num(k, 'id', kw, 0, 999_999);
@@ -541,7 +596,15 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
         return it;
       }) ?? [];
-      out = { items: list } satisfies InventoryCard;
+      const bag: InventoryCard = { items: list };
+      if (o.health !== undefined) {
+        const hw = w + '.health';
+        const h = obj(o.health, hw);
+        bag.health = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
+      }
+      if (o.magic !== undefined) bag.magic = num(o, 'magic', w, 0, 126);
+      if (o.rightHandId !== undefined) bag.rightHandId = num(o, 'rightHandId', w, 0, 999_999);
+      out = bag;
       break;
     }
     case 'bank': {
@@ -555,7 +618,11 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const skills = arr(o, 'skills', LIMITS.skills, w, false)!.map((e, i) => {
         const kw = `${w}.skills[${i}]`;
         const k = obj(e, kw);
-        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 255), base: num(k, 'base', kw, 1, 126) };
+        const base = num(k, 'base', kw, 1, 126);
+        const xp = optNum(k, 'xp', kw, 0, 200_000_000);
+        const progress = xp === undefined ? null : levelProgress(base, xp);
+        return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 255), base,
+          ...(xp === undefined ? {} : { xp }), ...(progress ? { progress } : {}) };
       });
       const s: SkillsCard = { skills };
       const cl = optNum(o, 'combatLevel', w, 3, 200);
@@ -584,19 +651,37 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       break;
     }
     case 'nearby': {
+      const proximity = (k: Obj, kw: string): Proximity => {
+        const bearing = optNum(k, 'bearing', kw, 0, 359);
+        return { distance: num(k, 'distance', kw, 0, 200), ...(bearing === undefined ? {} : { bearing }) };
+      };
       const npcs = rows(o, 'npcs', LIMITS.nearby, w, (k, kw) => {
-        const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), distance: num(k, 'distance', kw, 0, 200) };
+        const n: NearbyCard['npcs'][number] = { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 2_000), ...proximity(k, kw) };
         const hp = optNum(k, 'hpPct', kw, 0, 100);
         if (hp !== undefined) n.hpPct = hp;
+        if (k.npcId !== undefined) n.npcId = num(k, 'npcId', kw, 0, 65535);
+        const service = optStr(k, 'service', 32, kw);
+        if (service) n.service = service;
+        const tools = service && n.name.toLowerCase() === 'fishing spot' && fishingTools.get(service);
+        if (tools) n.tackle = tools.slice();
         return n;
       }) ?? [];
-      const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), distance: num(k, 'distance', kw, 0, 200) })) ?? [];
+      const players = rows(o, 'players', LIMITS.nearby, w, (k, kw) => ({ name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 0, 200), ...proximity(k, kw) })) ?? [];
       const list = rows(o, 'items', LIMITS.nearby, w, (k, kw) => {
-        const it: CardItem & { distance: number } = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647), distance: num(k, 'distance', kw, 0, 200) };
+        const it: CardItem & Proximity = { name: str(k, 'name', LIMITS.name, kw), count: num(k, 'count', kw, 1, 2_147_483_647), ...proximity(k, kw) };
         if (k.id !== undefined) it.id = num(k, 'id', kw, 0, 999_999);
         return it;
       }) ?? [];
-      out = { npcs, players, items: list } satisfies NearbyCard;
+      const nearby: NearbyCard = { npcs, players, items: list };
+      const area = optStr(o, 'area', 48, w);
+      if (area) nearby.area = area;
+      const landmarks = rows(o, 'landmarks', MAX_LANDMARKS, w, (k, kw) => {
+        const icon = num(k, 'icon', kw, 0, MAP_FUNCTIONS.length - 1);
+        const distance = num(k, 'distance', kw, 0, LANDMARK_RADIUS);
+        return { icon, distance, ...(distance ? { bearing: num(k, 'bearing', kw, 0, 359) } : {}) };
+      });
+      if (landmarks?.length) nearby.landmarks = landmarks;
+      out = nearby;
       break;
     }
     case 'trade': {
@@ -628,14 +713,7 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       break;
     }
     case 'quests': {
-      const completed = rows(o, 'completed', LIMITS.quests, w, (k, kw) => {
-        const entry: QuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
-        const qp = optNum(k, 'qp', kw, 0, 50);
-        if (qp !== undefined) entry.qp = qp;
-        const date = optStr(k, 'date', LIMITS.time, kw);
-        if (date) entry.date = date;
-        return entry;
-      }) ?? [];
+      const completed = rows(o, 'completed', LIMITS.quests, w, questEntry) ?? [];
       const q: QuestsCard = { completed };
       const questPoints = optNum(o, 'questPoints', w, 0, 500);
       if (questPoints !== undefined) q.questPoints = questPoints;
@@ -698,6 +776,21 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         const h = obj(o.hp, hw);
         ls.hp = { hp: num(h, 'hp', hw, 0, 255), maxHp: num(h, 'maxHp', hw, 1, 255) };
       }
+      if (o.runEnergy !== undefined) ls.runEnergy = num(o, 'runEnergy', w, 0, 100);
+      if (o.opponent !== undefined) {
+        const nw = `${w}.opponent`;
+        const n = obj(o.opponent, nw);
+        ls.opponent = {
+          npcId: num(n, 'npcId', nw, 0, 65535), name: str(n, 'name', LIMITS.name, nw),
+          level: num(n, 'level', nw, 0, 2000), hpPct: num(n, 'hpPct', nw, 0, 100),
+        };
+      }
+      if (o.prayer !== undefined) {
+        const pw = `${w}.prayer`;
+        const p = obj(o.prayer, pw);
+        const active = arr(p, 'active', 15, pw, false)!.map((name, i) => str({ name }, 'name', 32, `${pw}.active[${i}]`));
+        ls.prayer = { points: num(p, 'points', pw, 0, 255), level: num(p, 'level', pw, 1, 126), active };
+      }
       if (o.inventory !== undefined) {
         const iw = `${w}.inventory`;
         const iv = obj(o.inventory, iw);
@@ -757,7 +850,10 @@ export function cardIconIds(kind: CardKind, data: CardDataMap[CardKind]): number
   else if (kind === 'equipment') list = (data as EquipmentCard).worn;
   else if (kind === 'ge') list = (data as GeCard).offers;
   else if (kind === 'shop') list = (data as ShopCard).items;
-  else if (kind === 'nearby') list = (data as NearbyCard).items;
+  else if (kind === 'nearby') {
+    const nearby = data as NearbyCard;
+    list = [...nearby.items, ...nearby.npcs.flatMap(n => (n.tackle ?? []).map(id => ({ id })))];
+  }
   else if (kind === 'trade') list = [...(data as TradeCard).mine, ...(data as TradeCard).theirs];
   return [...new Set(list.flatMap((i) => (i.id === undefined ? [] : [i.id])))];
 }

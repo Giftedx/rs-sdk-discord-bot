@@ -42,6 +42,9 @@ describe('regions', () => {
     expect(regionName(3014, 3224)).toBe('Port Sarim');
     expect(regionName(2956, 3214)).toBe('Rimmington');
     expect(regionName(2915, 3170)).toBe('Karamja');
+    expect(regionName(2802, 3155)).toBe('Brimhaven');
+    expect(formatPlace(2779, 3211)).toBe('Brimhaven (2779, 3211)');
+    expect(formatPlace(2775, 3234, 1)).toBe('Brimhaven, floor 1 (2775, 3234)');
     expect(regionName(2808, 3441)).toBe('Catherby');
     expect(regionName(2757, 3477)).toBe('Camelot');
     expect(regionName(2725, 3493)).toBe("Seers' Village");
