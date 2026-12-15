@@ -168,7 +168,13 @@ The AI does not run all day. A wake is one queued pass of the agent loop. The or
 - The next step of an instruction that the AI finished with status "more" (`continue`). It runs after every waiting instruction, and before an autopilot run.
 - The next run of an autopilot (`autopilot`). This wake makes no model call. It runs after every waiting instruction, continuation, timer and review.
 
-Jobs run inside a wake: the agent loop waits for each job, reads its result, and calls the model again. A wake ends when the AI calls `finish` or stops calling tools, at a cap (turns, time or spend), or on a stop. While a job runs, the orchestrator can stop it: a death, or low HP during combat, stops the job so that the loop reads the new state at once, and the progress watchdog stops a job that makes no XP, inventory or floor (plane) change and does not move out of a 4-tile area for `WATCHDOG_MINUTES`.
+The agent loop waits for each job, reads its result and calls the model again. A wake ends on `finish`, no tool calls, a limit or a stop. Death or low HP during combat stops the job so the loop can read the new state.
+
+The idle watchdog checks for activity or movement beyond four tiles during `WATCHDOG_MINUTES`.
+A separate route check samples moves at least three seconds apart. It looks for three returns to previous tiles within a 12-tile span.
+It stops the job once the trail includes at least seven samples over at least 60 seconds.
+XP, items, equipment, floor changes, interface activity and damage to the player reset the trail.
+The agent receives the sampled tiles. Other players hitting NPCs do not count as progress.
 
 Timer, full-inventory and review wakes share a limit of 6 per hour and guild. Death and low-HP wakes have their own limit of 6 per hour, so a chain of timers cannot use it up: up to 12 wakes per hour and guild in all. No timer, trigger or review wake is queued while the guild is paused, after the daily allowance is used, or at the monthly cap.
 

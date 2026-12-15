@@ -474,6 +474,30 @@ describe('daily notes review wake', () => {
     expect(slow.tick(input({ now: 350_000, instructionRunning: true, jobRunning: true, state: st({ x: 3205, z: 3200 }) }))).toEqual([]);
   });
 
+  test('watchdog reports repeated wall and tower circuits despite combat flicker, but allows detours and real gains', () => {
+    const tower = [[2565,3356],[2563,3359],[2559,3356],[2565,3359],[2559,3356],[2559,3355],[2559,3357],[2565,3356],[2564,3353]];
+    const wall = [[2552,3320],[2553,3320],[2552,3320],[2553,3320],[2555,3320]];
+    const run = (tiles: number[][], gain = false, travel = false, newJob = false) => {
+      const w = createWakeCoordinator();
+      for (let i = 0; i < 25; i++) {
+        const [x, z] = tiles[i % tiles.length]!;
+        const state = st({ x: travel ? 2600 + i : x!, z: z!, inCombat: i % 2 === 0,
+          inventory: { fish: gain ? Math.floor(i / 6) : 1 } });
+        const actions = w.tick(input({ now: i * 5000, jobRunning: true, jobId: newJob ? Math.floor(i / 8) : 1,
+          instructionRunning: true, state, activityKey: 'combat' + i }));
+        const stop = actions.find(a => a.type === 'abort_job');
+        if (stop) return stop.reason;
+      }
+      return '';
+    };
+    expect(run(tower)).toMatch(/watchdog.*2565,3356/i);
+    expect(run(wall)).toContain('2552,3320');
+    expect(run(tower, true)).toBe('');
+    expect(run(tower, false, true)).toBe('');
+    expect(run(tower, false, false, true)).toBe('');
+    expect(run([[2600,3300],[2601,3300],[2602,3300], ...Array(25).fill([2603,3300])])).toBe('');
+  });
+
   test('watchdog incorporates activityKey, bankOpen, equipment and REVIEW_TEXT checks list_scripts', () => {
     const w = createWakeCoordinator({ watchdogMs: 5 * MIN });
     expect(w.tick(input({ now: 0, instructionRunning: true, jobRunning: true, activityKey: 'bank:open', state: st({ bankOpen: true }) }))).toEqual([]);

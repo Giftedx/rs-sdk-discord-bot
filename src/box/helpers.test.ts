@@ -3,6 +3,7 @@ import {
   advanceDialog,
   baseSkillLevel,
   checked,
+  checkJobActions,
   chooseDialog,
   climbStairs,
   currentHp,
@@ -61,6 +62,41 @@ const alivePlayer = () => ({
   respawnCount: 0,
   lastDeathTick: null,
   combat: { inCombat: false, targetIndex: -1, targetType: 'none' as const, lastDamageTick: -1 },
+});
+
+describe('job route checks', () => {
+  test('stops short paths before walking, but accepts nearby endpoints and complete routes', async () => {
+    const player = { ...alivePlayer(), worldX: 2616, worldZ: 3333 };
+    const end = { x: 2559, z: 3307 };
+    const sdk = { getState: () => ({ player }), findPath: (x: number) => ({
+      success: true, reachedDestination: x === end.x, waypoints: [end],
+    }) };
+    let calls = 0;
+    const bot = { async walkTo(x: number, z: number, tolerance = 3) {
+      calls++;
+      player.worldX = end.x;
+      player.worldZ = end.z;
+      return { success: true, message: String(tolerance) };
+    } };
+    checkJobActions(bot, sdk);
+    expect(await bot.walkTo(2530, 3305)).toMatchObject({ success: false, message: expect.stringContaining('2559,3307') });
+    expect((await bot.walkTo(2530, 3305)).success).toBe(false);
+    await expect(bot.walkTo(2530, 3305)).rejects.toThrow('Partial route');
+    expect(calls).toBe(0);
+    expect((await bot.walkTo(2558, 3307, 1)).success).toBe(true);
+    expect((await bot.walkTo(2559, 3307, 0)).success).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  test('repeated contested attacks stop even if ignored, but a success resets the count', async () => {
+    const sdk = { getState: () => ({ player: alivePlayer() }) };
+    const bot = { async attack(success: unknown) {
+      return { success: Boolean(success), targetType: 'npc', message: 'busy', reason: 'already_in_combat' };
+    } };
+    checkJobActions(bot, sdk);
+    for (const ok of [false, false, true, false, false, false]) await bot.attack(ok);
+    await expect(bot.attack(false)).rejects.toThrow('already_in_combat');
+  });
 });
 
 describe('walkExact', () => {

@@ -326,6 +326,21 @@ describe('seed script behavior fixes', () => {
     expect(deposited).toEqual(['Oak logs']);
   });
 
+  test('walk-to verifies the actual tile and returns a structured failure without repeating dead ends', async () => {
+    let calls = 0;
+    const player = { worldX: 2566, worldZ: 3356, level: 0 };
+    const sdk = { getState: () => ({ player }) };
+    const args = { x: 2563, z: 3355 };
+    const bot = { walkTo: async () => ({ success: ++calls === 1 }) };
+    expect(await runSeed('walk-to', bot, sdk, args)).toMatchObject({ __jobOutcome: 'fail' });
+    expect(calls).toBe(1);
+    expect(await runSeed('walk-to', bot, sdk, args)).toMatchObject({ __jobOutcome: 'fail' });
+    expect(calls).toBe(2);
+    player.level = 1;
+    expect(await runSeed('walk-to', bot, sdk, { place: 'ardougne north bank' })).toMatchObject({ __jobOutcome: 'fail' });
+    expect(calls).toBe(2);
+  });
+
   test('walk-to reads args.place', async () => {
     const walks: [number, number][] = [];
     const seed = readSeeds(SEED_DIR).find(s => s.name === 'walk-to')!;

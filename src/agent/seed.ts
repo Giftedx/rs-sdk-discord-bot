@@ -17,7 +17,7 @@ const SEED_META: Record<string, Omit<SaveScriptMeta, 'origin'>> = {
   'walk-to': {
     category: 'travel',
     tags: ['walk', 'navigation', 'safe'],
-    argsDoc: '{ place?: string } (e.g. "varrock west bank", "draynor bank", "lumbridge")',
+    argsDoc: '{ place: string } or { x: number, z: number }, optional tolerance (0 for exact)',
   },
   'bank-deposit-all': {
     category: 'banking',

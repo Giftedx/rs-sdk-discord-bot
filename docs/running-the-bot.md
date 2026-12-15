@@ -225,7 +225,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `WATCHDOG_MINUTES` | | `5` | Minutes without an XP, inventory, or floor (plane) change, and without a move out of a 4-tile area, before the progress watchdog stops a job (1 to 120). |
+| `WATCHDOG_MINUTES` | | `5` | Idle limit in minutes (1 to 120). XP, inventory, equipment, floor (plane), combat or interface changes reset it. Movement outside a 4-tile area also resets it. The [route check](design.md#6-the-agent-loop) can stop repeated loops after 60 seconds. |
 | `DATA_DIR` | | `data` | Directory for `bot.sqlite`, `bot.lock`, and per-guild scripts, notes, and job files. [Stored data and upgrades](#stored-data-and-upgrades) gives the retention of `bot.sqlite`. |
 | `GAMELINK_IDLE_GUARD` | | `1` | `0` disables the 10-minute idle logout reset. |
 | `IDLE_LOGOUT_MIN` | | `30` | Minutes with no work before the bot logs the game tab out (0 to 1440, `0` turns it off). See **Idle logout** in [Autonomous wakes and protections](#autonomous-wakes-and-protections). |

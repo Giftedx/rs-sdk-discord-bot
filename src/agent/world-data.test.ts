@@ -17,7 +17,7 @@ function makeFixture(): string {
   writeFileSync(join(dir, 'pack', 'obj.pack'), '1=bronze_axe\n2=raw_shrimp\n3=shrimp\n4=feather\n5=bones\n');
   writeFileSync(join(dir, 'pack', 'npc.pack'), '10=chicken\n11=bob\n12=dark_wizard\n');
   writeFileSync(join(dir, 'pack', 'loc.pack'), '20=tree\n21=bank_booth\n');
-  writeFileSync(join(dir, 'pack', 'inv.pack'), '30=axeshop\n');
+  writeFileSync(join(dir, 'pack', 'inv.pack'), '30=axeshop\n31=skill_guide\n');
 
   writeFileSync(join(dir, 'scripts', 'core', 'configs', 'items.obj'), [
     '[bronze_axe]',
@@ -98,6 +98,8 @@ function makeFixture(): string {
     '[axeshop]',
     'scope=shared',
     'stock1=bronze_axe,10',
+    '[skill_guide]',
+    'stock1=bronze_axe,1',
   ].join('\n'));
 
   writeFileSync(join(dir, 'scripts', 'core', 'scripts', 'drops.rs2'), [
@@ -182,6 +184,7 @@ describe('world-data', () => {
 
     const src = wd.findItemSource('bronze axe', { x: 3225, z: 3210 });
     expect(src).toContain('Bobs Axes (Bob)');
+    expect(src).not.toContain('skill_guide');
     expect(src).toContain('(3230,3203,0)');
     expect(src).toContain('Ground spawns (1)');
     expect(src).toContain('(3220,3220,0)');

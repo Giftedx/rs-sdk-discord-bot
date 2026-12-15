@@ -721,20 +721,18 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     obj: ReturnType<typeof readPack>;
     npc: ReturnType<typeof readPack>;
     loc: ReturnType<typeof readPack>;
-    inv: ReturnType<typeof readPack>;
   } | undefined;
   const getPacks = () => {
     if (packsCache) return packsCache;
     if (!hasContent) {
       const empty = { byId: new Map<number, string>(), byDebug: new Map<string, number>() };
-      return (packsCache = { obj: empty, npc: empty, loc: empty, inv: empty });
+      return (packsCache = { obj: empty, npc: empty, loc: empty });
     }
     const packDir = join(contentDir, 'pack');
     packsCache = {
       obj: readPack(join(packDir, 'obj.pack')),
       npc: readPack(join(packDir, 'npc.pack')),
       loc: readPack(join(packDir, 'loc.pack')),
-      inv: readPack(join(packDir, 'inv.pack')),
     };
     return packsCache;
   };
@@ -1082,7 +1080,6 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     if (shopCache) return shopCache;
     shopCache = new Map();
     if (!hasContent) return shopCache;
-    const invPack = getPacks().inv;
     const npcs = getNpcs();
     const ownersByShop = new Map<string, { npcDebug: string; npcName: string; npcId?: number; title?: string }[]>();
     for (const npc of npcs.values()) {
@@ -1093,7 +1090,8 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     }
     for (const file of getConfigFiles()['.inv'] ?? []) {
       parseIniBlocks(file, (debug, lines) => {
-        let isShop = lines.some(l => l === 'scope=shared') || ownersByShop.has(debug);
+        // inv.pack also indexes private inventories such as skill guide displays.
+        const isShop = lines.includes('scope=shared') || ownersByShop.has(debug);
         let allStock = false;
         const stock: ShopStock[] = [];
         for (const l of lines) {
@@ -1103,7 +1101,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
             stock.push({ itemDebug: m[1]!, count: Number(m[2]) });
           }
         }
-        if (stock.length === 0 || (!isShop && !invPack.byDebug.has(debug))) return;
+        if (!isShop || stock.length === 0) return;
         const owners = ownersByShop.get(debug) ?? [];
         const title = owners.find(o => o.title)?.title;
         shopCache!.set(debug, {

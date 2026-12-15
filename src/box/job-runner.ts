@@ -300,7 +300,7 @@ function buildWrappedJob(
     : [];
   const argsDecl = `  const args: Record<string, any> = Object.freeze(${serializeJobArgs(opts.args)});`;
   const helperSetup = opts.helpersPath
-    ? [`  helpers.setJobDeadline(Date.now() + ${Math.floor(timeoutMs)});`, '  helpers.checkLocationCalls(sdk);']
+    ? [`  helpers.setJobDeadline(Date.now() + ${Math.floor(timeoutMs)});`, '  helpers.checkJobActions(bot, sdk);']
     : [];
 
   if (!protectionsPath) {

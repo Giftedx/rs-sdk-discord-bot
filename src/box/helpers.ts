@@ -94,6 +94,7 @@ export interface HelperSdk {
   scanGroundItems?(radius?: number): Promise<GroundItem[]>;
   waitForTicks?(ticks?: number): Promise<unknown>;
   sendInteractLoc?(x: number, z: number, locId: number, option?: number): Promise<ActionResult>;
+  sendInteractNpc?(index: number, option?: number): Promise<ActionResult>;
   sendTalkToNpc?(npcIndex: number): Promise<ActionResult>;
   sendClickDialog?(option?: number): Promise<ActionResult>;
   clickDialogByText?(pattern: string | RegExp): Promise<ActionResult>;
@@ -565,6 +566,91 @@ export function checkLocationCalls(sdk: Pick<HelperSdk, 'getState' | 'sendIntera
     }
     if (!Number.isInteger(option) || option < 1 || option > 5) return invalid('optionIndex');
     return send(x, z, locId, option);
+  };
+}
+
+// Even a wrong option can make the client chase a moving NPC. Never substitute
+// an attack for a missing option. Report it before routing, including to jobs
+// that ignore the result and keep trying the same operation.
+function checkNpcCalls(sdk: Pick<HelperSdk, 'getState' | 'sendInteractNpc'>): void {
+  const send = sdk.sendInteractNpc?.bind(sdk);
+  if (!send) return;
+  let previous = '';
+  let repeats = 0;
+  sdk.sendInteractNpc = async (index, option = 1) => {
+    const state = sdk.getState();
+    const npc = state?.nearbyNpcs?.find(n => n.index === index);
+    const ops = npc?.optionsWithIndex;
+    const reason = !Number.isInteger(option) || option < 1 || option > 5 ? 'malformed'
+      : state?.nearbyNpcs && !npc ? 'npc_not_found'
+      : ops && !ops.some(o => o.opIndex === option) ? 'no_matching_option'
+      : npc?.reachable === false ? 'cant_reach' : null;
+    if (!reason) {
+      previous = '';
+      return send(index, option);
+    }
+    const key = `${npc?.id ?? index}:${option}:${reason}`;
+    repeats = key === previous ? repeats + 1 : 1;
+    previous = key;
+    const p = state?.player;
+    const message = `interactNpc ${index} option ${option} at (${p?.worldX},${p?.worldZ}): ${reason}. ` +
+      `Live options: ${ops?.map(o => o.text + '=' + o.opIndex).join(', ') || 'unknown'}. Check reachability and optionsWithIndex before retrying.`;
+    if (repeats >= 3) throw new Error('Repeated rejected NPC interaction. ' + message);
+    return { success: false, phase: 'validation', reason, message };
+  };
+}
+
+/** Installed once on the shared instances used by both saved and ad hoc jobs. */
+export function checkJobActions(bot: Partial<HelperBot> & {
+  attack?(target: unknown, timeout?: number): Promise<ActionResult & { targetType?: string }>;
+}, sdk: Pick<HelperSdk, 'getState' | 'sendInteractNpc' | 'sendInteractLoc'> & {
+  findPath?(x: number, z: number): { success: boolean; reachedDestination?: boolean; waypoints: HelperPoint[] };
+}): void {
+  checkLocationCalls(sdk);
+  checkNpcCalls(sdk);
+  const attack = bot?.attack?.bind(bot);
+  if (attack) {
+    let refused = 0;
+    bot.attack = async (target, timeout) => {
+      const r = await attack(target, timeout);
+      if (!r.success && r.targetType === 'npc' && (r.reason === 'already_in_combat' || r.reason === 'out_of_reach')) {
+        if (++refused >= 4) throw new Error(`Repeated NPC attack failures (${r.reason}). Choose a reachable free target or another item source. Check ground spawns.`);
+      } else refused = 0;
+      return r;
+    };
+  }
+  const walk = bot?.walkTo?.bind(bot);
+  const findPath = sdk.findPath?.bind(sdk);
+  if (!walk || !findPath) return;
+  let lastDeadEnd = '';
+  let repeats = 0;
+  bot.walkTo = async (x, z, tolerance = 3, options) => {
+    const p = sdk.getState()?.player;
+    // The map masks ordinary doors. A non-empty partial route that still
+    // falls short is a dead end even with those doors open. Empty paths and
+    // unknown collision data stay with the SDK's normal retry handling.
+    if (p && !p.isDead && Number.isInteger(x) && Number.isInteger(z) && tolerance >= 0 &&
+        Math.max(Math.abs(x - p.worldX), Math.abs(z - p.worldZ)) > tolerance) {
+      const path = findPath(x, z);
+      const end = path.waypoints.at(-1);
+      // At the SDK waypoint limit the route might just be truncated.
+      if (path.success && path.reachedDestination === false && end && path.waypoints.length < 500 &&
+          Math.max(Math.abs(x - end.x), Math.abs(z - end.z)) > tolerance) {
+        const message = `Partial route from (${p.worldX},${p.worldZ}) to (${x},${z}) ends at (${end.x},${end.z}). Check the floor or quest crossing.`;
+        repeats = message === lastDeadEnd ? repeats + 1 : 1;
+        lastDeadEnd = message;
+        if (repeats >= 3) throw new Error(message);
+        return { success: false, message };
+      }
+    }
+    lastDeadEnd = '';
+    const result = await walk(x, z, tolerance, options);
+    const end = sdk.getState()?.player;
+    if (result.success && (!end || end.isDead || end.level !== p?.level || end.lifeId !== p?.lifeId ||
+        Math.max(Math.abs(x - end.worldX), Math.abs(z - end.worldZ)) > tolerance)) {
+      return { success: false, message: `Could not verify arrival at (${x},${z}). Current tile (${end?.worldX},${end?.worldZ}).` };
+    }
+    return result;
   };
 }
 
@@ -1720,8 +1806,11 @@ export async function walkRoute(
       if (!isAlive(sdk, opts.startLifeId)) return 'dead';
       if (!crossing.ok) return 'failed';
     }
-    const walkPromise = opts.tolerance !== undefined || opts.timeout !== undefined
-      ? bot.walkTo(pt.x, pt.z, opts.tolerance, opts.timeout !== undefined ? { timeout: opts.timeout } : undefined)
+    const time = Math.min((opts.deadline ?? Infinity) - Date.now(), timeLeftMs() - 3000);
+    if (time <= 0) return 'deadline';
+    const timeout = Math.min(time, opts.timeout ?? 120_000);
+    const walkPromise = opts.tolerance !== undefined || opts.timeout !== undefined || time < 120_000
+      ? bot.walkTo(pt.x, pt.z, opts.tolerance, { timeout })
       : bot.walkTo(pt.x, pt.z);
     const outcome = await raceWalkWithSignal(walkPromise, opts.protections?.signal);
     if (outcome.kind === 'fleeing' || isFleeing(opts.protections)) return 'fleeing';
@@ -1747,7 +1836,7 @@ export async function safeWalkTo(
   opts: WalkOptions = {},
 ): Promise<WalkRouteResult> {
   const log = opts.log ?? console.log;
-  const target = typeof dest === 'string' ? resolveDestination(dest, sdk) : dest;
+  const target = typeof dest === 'string' ? resolvePlace(dest, sdk) : dest;
   if (!target) {
     throw new Error(`unknown destination "${String(dest)}": not a SAFE_DESTINATIONS key, bank, area or "<area> <kind>" name; look it up (lookup_game_data kind site) and pass coordinates`);
   }
@@ -1756,6 +1845,10 @@ export async function safeWalkTo(
     return 'dead';
   }
   if (isFleeing(opts.protections)) return 'fleeing';
+  if ('plane' in target && typeof target.plane === 'number' && target.plane !== (p.level ?? 0)) {
+    log(`destination is on floor ${target.plane}, currently on ${p.level ?? 0}. Find the crossing first.`);
+    return 'failed';
+  }
   if (opts.allowWilderness !== true && wildernessLevel(target.x, target.z) > 0) {
     log(`refused walking into Wilderness (${target.x}, ${target.z}): pass allowWilderness: true to override`);
     return 'wilderness';

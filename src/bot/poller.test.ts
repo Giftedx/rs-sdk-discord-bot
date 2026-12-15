@@ -221,6 +221,12 @@ describe('createGuildPoller', () => {
     expect(fx.wakeTicks.at(-1)?.hasFood).toBe(false);
     const keyEmpty = fx.wakeTicks.at(-1)?.activityKey;
     expect(typeof keyEmpty).toBe('string');
+    fx.setState(makeWorldState({ inventory: [], combatEvents: [{
+      tick: 21789, type: 'damage_taken', damage: 19, sourceType: 'other_player', sourceIndex: -1,
+      targetType: 'npc', targetIndex: 6055,
+    }] }));
+    fx.poller.tick();
+    expect(fx.wakeTicks.at(-1)?.activityKey).toBe(keyEmpty);
 
     // Inventory with Eat option -> hasFood: true.
     fx.setState(makeWorldState({

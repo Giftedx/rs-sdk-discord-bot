@@ -1,42 +1,28 @@
-// Walk to a named place via safe waypoints (pass args: { place }); opens nearby gates and retries
+// Walk to a named place or coordinates via safe waypoints. Pass {place} or {x,z}, optional tolerance (0 for exact).
 const MAX_MS = 5 * 60_000;
-const MAX_TRIES = 4;
-const place = typeof args !== 'undefined' && typeof args?.place === 'string' ? args.place.trim() : '';
-if (!place) {
-  return helpers.fail('missing required args.place', { known: Object.keys(helpers.SAFE_DESTINATIONS) });
-}
-const target = helpers.resolveDestination(place, sdk);
-if (!target) {
-  return helpers.fail(`unknown place "${place}"`, { known: Object.keys(helpers.SAFE_DESTINATIONS) });
-}
+const place = typeof args?.place === 'string' ? args.place.trim() : '';
+const coords = args?.x !== undefined || args?.z !== undefined;
+const valid = (n: number) => Number.isInteger(n) && n > 0 && n < 16384;
+if (coords && (!valid(args.x) || !valid(args.z))) return helpers.fail('invalid x,z');
+const target = coords ? { x: args.x, z: args.z } : helpers.resolvePlace(place, sdk);
+if (!target) return helpers.fail('unknown or missing place', { known: Object.keys(helpers.SAFE_DESTINATIONS) });
 const deadline = Date.now() + MAX_MS;
+const label = coords ? '(' + target.x + ',' + target.z + ')' : place;
+const tolerance = args?.tolerance ?? (coords ? 1 : 3);
+if (!Number.isFinite(tolerance) || tolerance < 0) return helpers.fail('invalid tolerance');
 const startPlayer = sdk.getState()?.player;
 if (!startPlayer) return helpers.fail('no player state');
-const startLifeId = startPlayer.lifeId;
 const prot = typeof protections !== 'undefined' ? protections : undefined;
-const isFleeing = () => Boolean(prot?.fleeing);
-const distance = () => {
-  const p = sdk.getState()?.player;
-  return p ? Math.hypot(p.worldX - target.x, p.worldZ - target.z) : Infinity;
-};
 let last = '';
-for (let i = 1; i <= MAX_TRIES && Date.now() < deadline && !helpers.shouldWrapUp(10_000) && !isFleeing(); i++) {
-  if (!helpers.isAlive(sdk, startLifeId)) {
-    return helpers.fail(`lost player state or died on the way to ${place}`);
-  }
-  const res = await helpers.safeWalkTo(bot, sdk, target, {
-    deadline,
-    startLifeId,
-    tolerance: 3,
-    timeout: Math.min(180_000, Math.max(5_000, deadline - Date.now())),
-    protections: prot,
-    log: line => { last = line; console.log(line); },
-  });
-  if (res === 'dead') return helpers.fail(`lost player state or died on the way to ${place}`);
-  if (res === 'wilderness') return helpers.fail(`refused walking into Wilderness toward ${place}`);
-  if (res === 'fleeing') return helpers.fail(`interrupted to flee on the way to ${place}`);
-  if (res === 'ok' || distance() <= 4) return `at ${place} (${target.x}, ${target.z}) after ${i} tries`;
-  await helpers.openNearbyDoor(bot, sdk, { maxDist: 8, toward: target });
-  await helpers.waitTicks(sdk, 2, { deadline });
+// walkTo already opens doors and replans. Do not restart the same failed path.
+const res = await helpers.safeWalkTo(bot, sdk, target, {
+  deadline, startLifeId: startPlayer.lifeId, tolerance, protections: prot,
+  timeout: MAX_MS, log: line => { last = line; console.log(line); },
+});
+const end = sdk.getState()?.player;
+const actual = '(' + end?.worldX + ',' + end?.worldZ + ')';
+if (res !== 'ok' || !end || end.level !== startPlayer.level ||
+    Math.max(Math.abs(end.worldX - target.x), Math.abs(end.worldZ - target.z)) > tolerance) {
+  return helpers.fail('did not reach ' + label + ' from (' + startPlayer.worldX + ',' + startPlayer.worldZ + ') at ' + actual + ' (' + res + ') ' + last);
 }
-return helpers.fail(`not at ${place}: ${Math.round(distance())} tiles away; last walk: ${last}`);
+return 'at ' + label + ' ' + actual + ' from (' + startPlayer.worldX + ',' + startPlayer.worldZ + ')';

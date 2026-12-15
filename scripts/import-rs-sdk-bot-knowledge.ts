@@ -469,7 +469,13 @@ function questHints(): Map<string, QuestHints> {
     out.set(folder, {
       name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
       file: `scripts/generated/${f}`,
-      summary: isSeaSlug
+      summary: f === 'quest-elena.ts'
+        ? [
+          'Start at Edmond’s house. Get dwellberries through the loose railing at McGrubor’s Wood.',
+          'Before entering West Ardougne, collect snape grass 231 from the ground at (2906,3297), (2907,3295) or (2917,3274). Skip the locked druid tower. Buy chocolate from Wydin (3014,3204). Use a pestle and mortar on the bar and an empty bucket on a cow (m45_51.jm2, cakes.rs2, cow_milking.rs2).',
+          'If already in West Ardougne, open and descend the manhole (2529,3303), then climb the mud pile (2561,9738). Return via the garden dig and sewer pipe with the mask on. The wall doors are not the route.',
+        ]
+        : isSeaSlug
         ? ['Requires Firemaking 30. Light the torch after the island trip. Sailing puts it out.']
         : isArena
         ? ['Start beside Lady Servil. Wear both pieces of the Khazard disguise. Use Protect from Melee in the arena.']

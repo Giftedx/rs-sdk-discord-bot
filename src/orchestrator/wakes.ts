@@ -20,15 +20,50 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
   return n;
 }
 
-function nonPosKey(s: CompactState, activityKey?: string): string {
+function nonPosKey(s: CompactState): string {
   let xp = 0;
   for (const k of Object.values(s.skills)) xp += k.xp;
   const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
   const eq = s.equipment ? Object.keys(s.equipment).sort().map(k => `${k}:${s.equipment![k]}`).join(',') : '';
-  return `${xp}|${s.plane ?? s.level ?? 0}|${s.bankOpen ? 1 : 0}|${inv}|${eq}|${activityKey ?? ''}`;
+  return `${xp}|${s.plane ?? s.level ?? 0}|${s.bankOpen ? 1 : 0}|${inv}|${eq}|`;
 }
 
 const PACING_BOX_TILES = 4;
+
+// Movement can keep resetting the idle watchdog while a job follows an
+// unreachable target. Keep a bounded trail of moves, not stationary polls.
+interface Trail {
+  progress: string;
+  moves: { x: number; z: number; at: number }[];
+}
+
+function pacingLoop(trail: Trail, state: CompactState, now: number, progress: string): string | null {
+  const { x, z } = state;
+  const moves = trail.moves;
+  if (progress !== trail.progress) {
+    trail.progress = progress;
+    moves.length = 0;
+  }
+  const last = moves.at(-1);
+  if (last && (now - last.at < 3000 || (x === last.x && z === last.z))) return null;
+  moves.push({ x, z, at: now });
+  if (moves.length > 32) moves.shift();
+  let bounds: PosBounds | null = null;
+  const seen = new Set<string>();
+  let returns = 0;
+  for (let i = moves.length - 1; i >= 0; i--) {
+    const m = moves[i]!;
+    bounds = expandBounds(bounds, m.x, m.z);
+    if (boundsSpan(bounds) > 12) break;
+    const tile = `${m.x},${m.z}`;
+    if (seen.has(tile)) returns++;
+    seen.add(tile);
+    if (returns >= 3 && moves.length - i >= 7 && now - m.at >= 60_000) {
+      return moves.slice(i).map(p => `(${p.x},${p.z})`).join(' → ');
+    }
+  }
+  return null;
+}
 
 interface PosBounds {
   minX: number;
@@ -123,6 +158,8 @@ export interface WakeInput {
   hasFood?: boolean;
   /** Optional activity signature (bank/shop/GE/dialog/equipment/combat) to avoid false watchdog kills. */
   activityKey?: string;
+  /** Dialogue, interfaces and actual damage, excluding transient combat targeting. */
+  routeActivityKey?: string;
   /**
    * The text of the next autopilot run, when the goal has an active autopilot and no autopilot row
    * waits or runs. An autopilot run makes no model call, so the daily allowance does not hold it back.
@@ -152,6 +189,7 @@ interface GuildState {
   jobWasRunning: boolean;
   lastJobId: number | null;
   nonPosProgress: string | null;
+  trail: Trail;
   posBounds: PosBounds | null;
   progressAt: number;
   /** Times of timer, full-inventory and review wakes in the last hour. */
@@ -183,6 +221,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         jobWasRunning: false,
         lastJobId: null,
         nonPosProgress: null,
+        trail: { progress: '', moves: [] },
         posBounds: null,
         progressAt: now,
         wakes: [],
@@ -258,6 +297,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
       const g = guilds.get(guild);
       if (!g) return;
       g.prev = null;
+      g.trail.moves.length = 0;
       g.lastCombatAt = null;
     },
     tick(input: WakeInput): WakeAction[] {
@@ -268,10 +308,18 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
 
       // Watchdog: a job that makes no XP/inventory/floor/activity progress and stays inside a <=4-tile pacing box for watchdogMs is stopped.
       if (input.jobRunning) {
-        const npKey = state ? nonPosKey(state, input.activityKey) : null;
+        const base = state ? nonPosKey(state) : null;
+        const npKey = base === null ? null : base + (input.activityKey ?? '');
         const jobChanged = !g.jobWasRunning
           || (input.jobId !== undefined && input.jobId !== null && g.lastJobId !== null && input.jobId !== g.lastJobId);
-        if (jobChanged || (state && npKey !== null && npKey !== g.nonPosProgress)) {
+        if (jobChanged || !state) g.trail.moves.length = 0;
+        const loop = state && pacingLoop(g.trail, state, now, base + (input.routeActivityKey ?? ''));
+        if (loop) {
+          const reason = `Route watchdog: repeated tiles without progress for at least 60 seconds: ${loop}. Check the crossing, reachable targets and live options. Change route or source.`;
+          actions.push({ type: 'abort_job', reason }, { type: 'event', event: 'watchdog', text: reason });
+          g.trail.moves.length = 0;
+        }
+        if (loop || jobChanged || (state && npKey !== null && npKey !== g.nonPosProgress)) {
           g.nonPosProgress = npKey;
           g.posBounds = state ? expandBounds(null, state.x, state.z) : null;
           g.progressAt = now;

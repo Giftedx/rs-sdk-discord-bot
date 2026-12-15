@@ -31,7 +31,10 @@ function hasEdibleFood(s: BotWorldState): boolean | undefined {
 }
 
 function buildActivityKey(s: BotWorldState): string {
-  const lastHitTick = (s.combatEvents ?? []).reduce(
+  // Combat events also include spectators' hits on nearby NPCs.
+  const ownHits = (s.combatEvents ?? []).filter(ev => ev.sourceType === 'player' || ev.targetType === 'player'
+    || (ev.sourceType !== 'other_player' && ev.targetType !== 'other_player'));
+  const lastHitTick = ownHits.reduce(
     (max, ev) => (typeof ev.tick === 'number' && ev.tick > max ? ev.tick : max),
     -1,
   );
@@ -45,7 +48,8 @@ function buildActivityKey(s: BotWorldState): string {
     `g${s.ge?.isOpen ? 1 : 0}`,
     `t${s.trade?.isOpen ? 1 : 0}`,
     `c${s.player?.combat?.inCombat ? 1 : 0}`,
-    `h${lastHitTick}:${(s.combatEvents ?? []).length}`,
+    `h${lastHitTick}:${ownHits.length}`,
+    `d${s.dialog?.isOpen ? s.dialog.pageId ?? s.dialog.text ?? 'open' : ''}`,
     `eq:${eq}`,
   ].join('|');
 }
@@ -303,7 +307,14 @@ export function createGuildPoller(ctx: GuildContext) {
       lastReviewAt: checkTimersAndReview && cfg.notesReviewHourUtc !== null ? db.lastWakeAt(guildName, 'review') : null,
       wrappingUp: ctx.current?.framesStopped === true,
       ...(hasFood !== undefined ? { hasFood } : {}),
-      ...(state ? { activityKey: buildActivityKey(state) } : {}),
+      ...(state ? {
+        activityKey: buildActivityKey(state),
+        routeActivityKey: [
+          state.dialog?.isOpen ? state.dialog.pageId ?? state.dialog.text ?? 'open' : '',
+          state.shop?.isOpen, state.trade?.isOpen, state.ge?.isOpen, state.modalInterface,
+          state.player?.combat?.lastDamageTick,
+        ].join('|'),
+      } : {}),
       autopilot: autopilotOn ? autopilotText() : null,
     });
     for (const a of actions) {

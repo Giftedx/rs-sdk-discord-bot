@@ -51,6 +51,13 @@ function makeCtx(deps: AgentDeps): ToolRunContext {
 }
 
 describe('jobWentWell and jobFailed', () => {
+  test('a returned SDK failure is not a successful saved script, even after an item gain', () => {
+    const output = '── Result ──\n{\n  "success": false,\n  "message": "Partial route"\n}\n\n── State ──\nposition';
+    expect(classifyJob(makeJob({ output }))).toBe('fail');
+    expect(classifyJob(makeJob({ output, timedOut: true, progress: { xpGained: 0, itemsChanged: true } }))).toBe('fail');
+    expect(jobWentWell(makeJob({ output: '{"success":false}\n── Result ──\n{"success":true,"attempt":{"success":false}}' }))).toBe(true);
+  });
+
   test('classifies successes, runtime errors, soft failures, timeouts, watchdog aborts, and safety/user stops', () => {
     expect(jobWentWell(makeJob())).toBe(true);
     expect(jobFailed(makeJob())).toBe(false);

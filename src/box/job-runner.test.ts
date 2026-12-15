@@ -370,6 +370,40 @@ describe('job runner hardening (C6, C12, E2)', () => {
     return root;
   }
 
+  test('jobs reject wrong NPC options and unreachable targets before chasing them, and stop ignored failures', async () => {
+    const root = fakeRootWithHelpers();
+    writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'), `
+      export async function runScript(fn) {
+        const npc = { index: 6061, id: 181, x: 2563, z: 3358, reachable: false,
+          optionsWithIndex: [{ text: 'Attack', opIndex: 2 }] };
+        const sdk = {
+          getState: () => ({ player: { worldX: 2559, worldZ: 3356 }, nearbyNpcs: [npc] }),
+          async sendInteractNpc(i, option) {
+            if (this !== sdk || !npc.reachable || option !== 2) throw Error('invalid dispatch');
+            console.log('valid dispatch');
+            return { success: true };
+          },
+        };
+        await fn({sdk, bot: { click: op => sdk.sendInteractNpc(6061, op) }});
+      }
+    `);
+    const runner = createJobRunner({
+      rootDir: root, scratchDir: join(root, 'scratch'), account: 'prooflocal', bootToken: 'x',
+      secrets: [], proxy: { port: 1, setJobActive: () => {} },
+    });
+    const result = await runner.run(`
+      console.log((await bot.click(2)).reason);
+      sdk.getState().nearbyNpcs[0].reachable = true;
+      await bot.click(2);
+      for (let i = 0; i < 5; i++) await sdk.sendInteractNpc(6061, 1);
+    `, 10_000);
+    expect(result.output).toContain('cant_reach');
+    expect(result.output).toContain('valid dispatch');
+    expect(result.output).toContain('Attack=2');
+    expect(result.output).toContain('2559,3356');
+    expect(result.exitCode).not.toBe(0);
+  });
+
   test('jobs validate location arguments and resolve only exact live options before dispatch', async () => {
     const root = fakeRootWithHelpers();
     writeFileSync(join(root, 'vendor', 'rs-sdk', 'sdk', 'runner.ts'), `

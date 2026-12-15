@@ -41,6 +41,18 @@ const WATCHDOG_STOP_RE = /watchdog|no progress|no xp/i;
 const RUNTIME_ERROR_RE = /(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/;
 const SOFT_FAIL_RE = /"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/;
 
+// A job can return an SDK ActionResult directly. Only inspect the top-level
+// result, since logs and intermediate attempts can contain recovered failures.
+function returnedFailure(output: string): string | null {
+  const section = output.match(/(?:^|\n)── Result ──\r?\n([\s\S]*?)(?=\n── |$)/)?.[1];
+  if (!section) return null;
+  try {
+    const r = JSON.parse(section);
+    if (r?.success === false || r?.__jobOutcome === 'fail') return String(r.message || r.reason || 'Job returned failure').slice(0, 200);
+  } catch { /* A plain text result. */ }
+  return null;
+}
+
 function getWorldData(deps: Pick<AgentDeps, 'worldData'>): WorldData {
   return deps.worldData ?? sharedWorldData();
 }
@@ -348,6 +360,7 @@ export function jobWentWell(r: AgentJobResult): boolean {
     && !r.stopReason
     && !RUNTIME_ERROR_RE.test(r.output)
     && !SOFT_FAIL_RE.test(r.output)
+    && returnedFailure(r.output) === null
   );
 }
 
@@ -373,7 +386,7 @@ export function jobMadeProgress(r: AgentJobResult): boolean {
  */
 export function classifyJob(r: AgentJobResult): ScriptOutcome | 'stopped' {
   if (jobWentWell(r)) return 'ok';
-  if (r.timedOut && !r.stopReason && jobMadeProgress(r) && !SOFT_FAIL_RE.test(r.output)) return 'timeout';
+  if (r.timedOut && !r.stopReason && jobMadeProgress(r) && !SOFT_FAIL_RE.test(r.output) && returnedFailure(r.output) === null) return 'timeout';
   return jobFailed(r) ? 'fail' : 'stopped';
 }
 
@@ -382,6 +395,8 @@ const ERROR_LINE_RE = /^FAIL:|^── Error ──$|\b[A-Za-z]*Error\b:|"__jobOu
 /** A short reason for a failed run: the stop reason, or the last error-looking output line. Never an info line. */
 export function summarizeJobFailure(r: AgentJobResult): string {
   if (r.stopReason) return `stopped: ${r.stopReason}`;
+  const failure = returnedFailure(r.output);
+  if (failure) return failure;
   if (r.timedOut) return 'timed out with no progress';
   const body = r.output.replace(/\n── State ──[\s\S]*$/, '');
   const lines = body.split(/\r?\n/).map(l => l.trim()).filter(Boolean);

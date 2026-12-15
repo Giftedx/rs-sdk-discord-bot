@@ -58,6 +58,8 @@ describe('prompt', () => {
     expect(sys).toContain('status "more"');
     expect(sys).toContain('status "blocked"');
     expect(sys).toContain('metric quests');
+    expect(sys).toContain('Recheck that leg in the same direction');
+    expect(sys).toContain('Skip contested targets');
     expect(sys).toContain('<untrusted_last_step>');
     expect(sys).toContain('NOT `useItemOnGroundItem`');
     expect(sys).toContain('look up the named quest with `lookup_game_data` before retrying the route');

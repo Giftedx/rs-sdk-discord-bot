@@ -48,6 +48,15 @@ describe('lookupWorldFacts', () => {
     expect(route).not.toContain('(more; narrow the query)');
   });
 
+  test('Plague City gives both sewer directions and a ground source before the tower detour', () => {
+    const route = lookupWorldFacts('quest', 'Plague City');
+    expect(route).toContain('(2906,3297)');
+    expect(route).toContain('pestle and mortar');
+    expect(route).toMatch(/manhole.*mud pile/i);
+    expect(route).toContain('MUD_PILE (2561, 9738)');
+    expect(route).not.toContain('(more; narrow the query)');
+  });
+
   test('Fight Arena lookup covers entry, the cells, both final fights and the return', () => {
     const route = lookupWorldFacts('quest', 'Fight Arena');
     expect(route).toContain('west door from (2584,3141)');

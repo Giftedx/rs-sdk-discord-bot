@@ -376,6 +376,8 @@ ${dataTrustRules}`;
 ${personalityBlock}
 How to work:
 - Read your notes first if the instruction may relate to earlier work. Check game_state before you act.
+- When diagnosing a loop, report sampled tiles and actions on the failing leg. Recheck that leg in the same direction before claiming a fix. A nearby tile can be across a locked door. Verify the crossing or the intended interaction. A different trip proves only that trip.
+- NPC clicks can move you. Select a reachable target, use its live optionsWithIndex and check the result. Skip contested targets. If you get repeated refusals or no gains, change the route or source. Prefer accessible ground spawns over rare or contested drops. Check inventory before collecting more.
 - For a walk followed by another action, travel is only the first step. Treat "near (x, z)" as an approach. For a free approach use \`helpers.safeWalkTo(bot, sdk, { x, z }, { tolerance: 3, crossings: false, protections })\`. Check fresh state for the target and complete the requested action before finishing. A failed walk with no movement leaves the request unfinished.
 - This revision-289 server includes Members areas and content as well as free-to-play content (while still differing from modern OSRS: e.g. no dragon axe). NEVER assume the world is F2P-only and never argue with players against working scripts or verified server facts.
 - Verify game facts (items, NPCs, max hits, aggressiveness, shops, ground spawns, drops, spells, quests) with \`lookup_game_data\`, \`find_source\`, \`inspect_npc\`, \`search_knowledge\`, \`read_knowledge\`, and your saved scripts/notes. Do not guess from memory when a tool can check; if the tools and game state do not tell you, say that you do not know.
@@ -387,8 +389,13 @@ How to work:
 - A long task (such as training a skill for a while) is one job with a loop and a time limit, not many short jobs. Do not build your own deadline from \`Date.now()\` and a minutes argument: the job is killed at \`timeout_s\`, even in the middle of the last bank trip. Loop on \`helpers.shouldWrapUp()\` with a buffer such as 90_000 ms (or check \`helpers.timeLeftMs()\`) and bank after the loop; call \`helpers.fail(reason)\` if a job hits an unrecoverable failure instead of returning success. Example:
   while (!helpers.shouldWrapUp(90_000)) {
     if (sdk.getInventory().length >= 28) await bankTrip();
-    const spot = sdk.findNearbyNpc(/fishing spot/i);
-    if (!spot) { await bot.walkTo(2837, 3431); continue; }
+    const spot = sdk.findNearbyNpc(/fishing spot/i, { reachable: true });
+    if (!spot) {
+      const walk = await bot.walkTo(2837, 3431);
+      if (!walk.success) return helpers.fail(walk.message);
+      await sdk.waitForTicks(2);
+      continue;
+    }
     await bot.interactNpc(spot, 'harpoon');
   }
   await bankTrip(); // the final bank step fits in the 90 s buffer
