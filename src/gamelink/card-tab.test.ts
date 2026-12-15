@@ -114,6 +114,22 @@ describe('card tab', () => {
     expect(layout.body).toContain('39 HP missing');
   }, T);
 
+  browserTest('receipt headings distinguish a completed step from a completed request', async () => {
+    await tab!.draw('instruction_receipt', { ...SAMPLE_CARDS.instruction_receipt, ended: 'continuing' });
+    const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
+    const headings = await page.evaluate(async data => {
+      const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
+      const result = [];
+      for (const ended of ['continuing', 'blocked', 'incomplete', 'stopped', 'failed', undefined]) {
+        await w.renderCard('instruction_receipt', { ...data, ended }, {});
+        result.push(document.querySelector('.head .kicker')?.textContent);
+      }
+      w.clearCard();
+      return result;
+    }, SAMPLE_CARDS.instruction_receipt);
+    expect(headings).toEqual(['Continuing', 'Needs your input', 'Unfinished', 'Request stopped', 'Request failed', 'Request complete']);
+  }, T);
+
   browserTest('receipts match the current chathead and keep long replies full width', async () => {
     if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/obj.pack', import.meta.url))) return;
     const data = { ...SAMPLE_CARDS.instruction_receipt, summary: 'Banked 27 oak logs.' };

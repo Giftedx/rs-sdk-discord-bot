@@ -143,7 +143,7 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
         if (m.id === beforeId) break;
         if (m.otherBot) continue;
         if (!m.isBot && !allowedMember(m.member)) continue;
-        out.push({ author: m.author, isBot: m.isBot, text: m.text });
+        out.push({ ...(m.isBot ? { id: m.id } : {}), author: m.author, isBot: m.isBot, text: m.text });
       }
       return out.slice(-limit);
     },

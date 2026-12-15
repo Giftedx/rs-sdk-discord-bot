@@ -305,7 +305,7 @@ describe('createGuildRouter', () => {
     expect(replies[0]!.flags).toBe(MessageFlags.Ephemeral);
     const help = replies[0]!.embeds[0]!;
     expect(help.description).toContain('We all control **one adventurer**');
-    expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '🔘 What the buttons do', '⏳ Long tasks', '🚫 What I will not do', '📖 Words on the status card']);
+    expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '💡 Try your own idea', '🔘 What the buttons do', '⏳ Long tasks', '🚫 What I will not do', '📖 Words on the status card']);
     expect(text(help)).toContain('Market (GE)');
     expect(text(help)).toContain('Kill chickens in Lumbridge');
     expect(text(help)).toContain('15-minute chunks');
@@ -328,6 +328,7 @@ describe('createGuildRouter', () => {
     expect(replies).toHaveLength(2);
     expect(replies[1]!.flags).toBe(MessageFlags.Ephemeral);
     expect(text(replies[1]!.embeds[0]!)).toContain('willow');
+    expect(text(replies[1]!.embeds[0]!)).toContain('write a new script');
 
     fx.db.close();
   });

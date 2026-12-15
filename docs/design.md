@@ -12,7 +12,9 @@ Each section has a mark:
 
 **Built.** People in one Discord channel direct an AI in plain words. The AI plays one shared game account on an rs-sdk game server. Each guild gets its own account and its own channel.
 
-The goal is a bot that is fun to watch and that plays well without help. People must see what the AI does. The AI has the abilities that help it stay focused on an instruction: saved scripts, notes, timers, game knowledge, and recovery from a stuck state.
+Players invent strategies, watch what happens and change their minds together. A player can give a broad goal or specify a method, limits and when to stop. The AI chooses the details the player leaves open. It can write new TypeScript scripts, reuse saved ones, keep notes, set timers, look up game facts and recover from a stuck state.
+
+For example, “Can we get through that door?” invites an answer. “Try the door once and stop” lets the AI try once. “Find a way in” leaves the route open. The channel should see what the AI tried, what changed and who needs to act next.
 
 The operator is the person who runs a deployment. The operator needs the agreement of the person who runs the game server. See "Be a good guest on the demo world" in the [README](../README.md).
 
@@ -201,7 +203,7 @@ Continue mode (`src/shared/continuation.ts`, `queueContinuation` in `src/bot/exe
 - The first step uses `AI_MAX_INSTRUCTION_USD` (default $2). The continuation threshold does not limit that step. The loop checks spend between model calls, so the last call can exceed the limit.
 - The chain stops after `AI_CONTINUE_MAX_STEPS` continuations (default 6; 0 turns continue mode off), when the instruction and its continuations together left less than $0.10 of `AI_CONTINUE_MAX_USD` (default 1.50), on a pause, or at the monthly cap. A continuation also has a spend limit of the rest of that dollar limit (at most `AI_MAX_INSTRUCTION_USD`). A finish with `done` or `blocked`, an end at any other cap, and a stop of a step end the chain. A stop (`stop`, `/stop`), a pause and the monthly cap also stop a waiting continuation, and the requester or an operator can remove one from the queue. A stop that arrives as a step ends also stops the next step of that request, and the [Stop] button of a step that already ended stops the waiting next step of its request.
 - Players go first: a continuation waits behind every waiting instruction, like a timer.
-- A continuation posts what an instruction posts: a `Working on` message (`continuing for <name>`) and its receipt. The receipt of a step that goes on has the line `More to do: I go on with step <n> of <max>.`; when a limit ends a chain that asked for more, the line says why. A `blocked` end has the head **Needs your input** and keeps its summary in the text.
+- Each step gets a **Working on** message and a receipt. A finished step can still leave work on the request. The executor reports **Continuing** after it queues another step, **Unfinished** when it cannot queue one, or **Needs your input** when the AI asks the channel to decide. The receipt, drawn card, status and Adventure Log use that same decision. A blocked step keeps the question in the message.
 
 A long instruction runs as a saved script in a job. While a job runs, the loop makes no model call: the AI is called again only when the job ends or the orchestrator stops it. This is the main control on cost.
 
@@ -277,6 +279,7 @@ Stated limits: the policy checks the action type, the structural bounds in `src/
 People interact through plain words, slash commands, reactions, and status-card buttons across the channel, status card, adventure log, gallery, and main posts:
 
 - **Requests.** Members can mention the bot, reply to it or use `/queue`. With `DISCORD_READ_ALL=1`, the bot also sorts plain messages. A small model decides who the message addresses and whether it asks a question, gives an instruction or requests a stop. With `DISCORD_DEDICATED_CHANNEL=1` or `dedicatedChannel`, uncertain messages go to the bot. Clear conversations between people stay out of the queue.
+- **Offers.** A quick answer may end with one short proposal such as “Shall I try the nearby door?” A matching yes from the same player sends only the proposed action through normal instruction checks. The [player guide](playing-in-discord.md#try-your-first-request) explains how to answer.
 - **Sort failures.** If the sort fails on a message addressed to the bot, the bot still accepts a clear stop. It refuses other direct requests. For missed chat during an API failure, the guild can receive one notice every 30 minutes (`SORT_FAILED_NOTICE`).
 - **Missed messages.** An author can add 🤖 to a missed message within 10 minutes (`PROMOTE_WINDOW_MS`). The router retries it once with the same role, rate, spend and queue checks. It keeps at most 256 candidates in memory (`MAX_PROMOTABLE`). A restart clears them.
 - **Admission.** One instruction runs at a time per guild. `QUEUE_MAX` limits the waiting queue. Each member can have two requests waiting (`DEFAULT_MAX_QUEUED_PER_USER`). In an open channel, `DISCORD_CONFIRM_DESTRUCTIVE=1` requires confirmation for matching verbs in text or `/queue`. See the [controls and access rules](playing-in-discord.md#commands-and-access).

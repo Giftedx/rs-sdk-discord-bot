@@ -35,9 +35,12 @@ describe('validateCardData', () => {
     expect(() => validateCardData('status', { hp: 256, maxHp: 99, goal: 'g', skills: [] })).toThrow(/hp/);
   });
 
-  test('receipt: accepts only done, stopped or failed as the end', () => {
+  test('receipt: accepts only known request states', () => {
     const base = { instruction: 'i', summary: 's', turns: 3, costUsd: 0 };
     expect(validateCardData('instruction_receipt', { ...base, ended: 'failed' }).ended).toBe('failed');
+    for (const ended of ['continuing', 'blocked', 'incomplete'] as const) {
+      expect(validateCardData('instruction_receipt', { ...base, ended }).ended).toBe(ended);
+    }
     expect(() => validateCardData('instruction_receipt', { ...base, ended: 'crashed' })).toThrow(/ended/);
   });
 

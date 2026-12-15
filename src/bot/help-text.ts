@@ -78,6 +78,14 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       value: examples,
     },
     {
+      name: '💡 Try your own idea',
+      value: [
+        'You can pick the goal, the method or both. I can write a new script to try your idea.',
+        '“Find a way into the building” lets me pick a route. “Try the west door once, then stop” leaves the next move to you.',
+        'If I ask “Shall I try the west door?”, reply to that message with **yes** within two minutes. Only the person who asked can accept my latest offer.',
+      ].join('\n'),
+    },
+    {
       name: '🔘 What the buttons do',
       value: [
         '**Status**: private details, and buttons to cancel your requests',
@@ -91,7 +99,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
     },
     {
       name: '⏳ Long tasks',
-      value: `Big goals run in ${h.jobMinutes}-minute chunks. I keep going on my own between chunks and show progress on the status card. Use \`/goal\` to see the progress bar. A request with steps, such as "complete 3 quests", goes on step by step without a new message, up to a limit; if I need you to decide, I say so. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
+      value: `Big goals run in ${h.jobMinutes}-minute chunks. For a request like "complete 3 quests", **Continuing** means the next step is queued. **Needs your input** means you get to decide. **Unfinished** means I stopped with work left. Check the status card or \`/goal\` for progress. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
     },
     {
       name: '🚫 What I will not do',

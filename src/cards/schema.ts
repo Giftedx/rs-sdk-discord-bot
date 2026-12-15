@@ -151,6 +151,8 @@ export interface ReceiptItem {
   after: number;
 }
 
+const RECEIPT_STATES = ['done', 'stopped', 'failed', 'continuing', 'blocked', 'incomplete'] as const;
+
 export interface InstructionReceiptCard {
   chathead?: Chathead;
   /** Up to three newly recorded completions, separate from item and XP changes. */
@@ -158,7 +160,7 @@ export interface InstructionReceiptCard {
   /** Who asked, or the kind of wake. The card shows it as the speaker of the instruction. */
   by?: string;
   /** How the instruction ended. Absent means done. */
-  ended?: 'done' | 'stopped' | 'failed';
+  ended?: typeof RECEIPT_STATES[number];
   instruction: string;
   summary: string;
   turns: number;
@@ -500,8 +502,9 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       const by = optStr(o, 'by', LIMITS.name, w);
       if (by) r.by = by;
       if (o.ended !== undefined) {
-        if (o.ended !== 'done' && o.ended !== 'stopped' && o.ended !== 'failed') throw new CardDataError(`${w}.ended: not done, stopped or failed`);
-        r.ended = o.ended;
+        const state = RECEIPT_STATES.find(s => s === o.ended);
+        if (!state) throw new CardDataError(`${w}.ended: unknown receipt state`);
+        r.ended = state;
       }
       const dur = optNum(o, 'durationMs', w, 0, 30 * 86_400_000);
       if (dur !== undefined) r.durationMs = dur;

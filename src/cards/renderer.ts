@@ -436,7 +436,8 @@ export const CARD_PAGE_SCRIPT = `
       }
       meta.push(fmt(d.turns) + (d.turns === 1 ? ' turn' : ' turns'));
       meta.push('$' + Number(d.costUsd).toFixed(2));
-      head(c, d.ended === 'failed' ? 'Request failed' : d.ended === 'stopped' ? 'Request stopped' : 'Request complete', meta.join(DOT));
+      var titles = { failed: 'Request failed', stopped: 'Request stopped', continuing: 'Continuing', blocked: 'Needs your input', incomplete: 'Unfinished' };
+      head(c, titles[d.ended] || 'Request complete', meta.join(DOT));
       if (d.ended === 'failed' || d.ended === 'stopped') c.firstChild.firstChild.classList.add('red');
       if (frame) { var v = el('div','view'); v.appendChild(img(frame, 'Game view')); c.appendChild(v); }
       var chat = el('div','chat');

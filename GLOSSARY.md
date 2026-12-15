@@ -1,6 +1,6 @@
 # Channel Plays
 
-A self-hosted Discord bot that lets a Discord channel play one shared rs-sdk game account together through an AI agent, with the game password held by gamelink in split mode.
+Members of a Discord channel play one shared game account together. They choose what to try in plain words. The AI can write new scripts to carry out their ideas.
 
 ## Language
 
@@ -27,8 +27,16 @@ The coordination layer inside the bot that receives requests, maintains the inst
 _Avoid_: controller, manager, scheduler
 
 **Instruction**:
-A request from a Discord member asking the AI to pursue a goal in the game.
+A request from a Discord member to act in the game. It can specify a **goal**, a method, limits or a stopping point.
 _Avoid_: prompt, command, task, order
+
+**Question**:
+A request for information about the game, the **account** or the bot. A question alone authorises no game action.
+_Avoid_: instruction
+
+**Offer**:
+One specific game action the bot proposes in an answer. The member who asked the **question** can accept it as an **instruction**.
+_Avoid_: confirmation, continuation
 
 **Wake**:
 One queued pass of the agent loop, started by an instruction, a continuation, a timer the AI set, a game trigger such as a death or low health, or the daily notes review; the jobs it starts are part of it, and it ends when the AI finishes, reaches a limit, or is stopped.

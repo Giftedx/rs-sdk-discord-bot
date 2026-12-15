@@ -353,6 +353,9 @@ describe('logLine', () => {
     const e = { kind: 'instruction_done', instruction: 'chop oaks', outcome: 'done' } as const;
     expect(logLine(e, 'Sam')).toBe('✅ I finished a request for Sam (done): chop oaks');
     expect(logLine(e)).toBe('✅ I finished a request (done): chop oaks');
+    expect(logLine({ ...e, outcome: 'continuing: First bag banked.' })).toContain('next step queued');
+    expect(logLine({ ...e, outcome: 'blocked: Which bank?' })).toContain('needs your input');
+    expect(logLine({ ...e, outcome: 'incomplete: Limit reached.' })).toContain('unfinished');
     expect(logLine(e, `  ${'n'.repeat(60)}\n`)).toContain(`for ${'n'.repeat(40)} (done)`);
 
     expect(logLine({ kind: 'instruction_done', instruction: 'chop', outcome: 'finished: Got 28 logs.' }, 'Sam')).toBe(

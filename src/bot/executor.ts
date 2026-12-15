@@ -31,7 +31,7 @@ import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
 import {
-  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
+  buildReceipt, endedOf, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 export type { RunningInstruction };
@@ -890,7 +890,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const cont = queueContinuation(row, wake, result, chainIn);
       if (ctx.stopping) return;
 
-      const ended = endedOf(result.stopReason);
+      // A successful step can leave the player's request unfinished. Keep the same state on every surface.
+      const outcome = result.stopReason !== 'finished' ? result.stopReason
+        : result.finishStatus === 'blocked' ? 'blocked'
+        : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
+        : result.stopReason;
+      const ended = endedOf(outcome);
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
@@ -996,9 +1001,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const cleanedSummary = cleanUntrusted(result.summary);
       const newlineCount = (cleanedSummary.match(/\n/g) ?? []).length;
       // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const blocked = ended === 'done' && result.finishStatus === 'blocked';
-      const fullOnCard = receiptPng !== null && ended === 'done' && !blocked && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
-      const head = `**${blocked ? 'Needs your input' : ended === 'done' ? 'Done' : ended === 'stopped' ? 'Stopped' : 'Failed'}** (${from}): ${safeRowText}`;
+      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
+      const head = `**${RECEIPT_LABELS[ended]}** (${from}): ${safeRowText}`;
       const contLine = continuationNote(cont);
       const text = (fullOnCard
         ? `${head}\n-# ${period}`
@@ -1013,7 +1017,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
       await deliverDoneMessage(msg, ch, done, log);
-      ctx.emit(receiptEvent(rowDisplayText(row), `${result.stopReason}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+      ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
       const endGoal = ctx.goalProgress();
       if (
         endGoal

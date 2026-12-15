@@ -9,11 +9,14 @@ Use the channel that your guild (Discord server) chose for the bot.
 
 1. Run `/help` or choose **How to Play** on the status card. Only you see the guide. Its examples match the account's skill levels.
 2. Run `/status` to see what the account is doing. For a public answer, mention the bot and ask `What are you doing right now?`
-3. Choose `/queue` with the **instruction** option. If the account can chop oaks, try `/queue instruction:Chop and bank oak logs near Draynor`.
+3. Tell the bot what to try. For example, mention it and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use `/queue` with the **instruction** option.
 4. Watch for **Working on**. The bot edits that message as it plays. Check the [receipt](cards.md#follow-a-request) for the result, cost and changes to the account.
 
+You can ask a question first. If the bot answers “Shall I try the nearby door?”, use Discord's Reply on that answer and say `yes` within two minutes.
+Only the player who asked can accept the latest offer, once. If the conversation moves on, say the full request with any limits you want.
+
+**Continuing** means the next step is queued behind other requests. **Unfinished** means the bot stopped with work left. Check the reason before asking it to continue.
 If the bot says **Needs your input**, reply with the missing detail.
-If the message says **More to do**, the bot queues the next step (a continuation) behind other requests.
 
 ## Commands and access
 

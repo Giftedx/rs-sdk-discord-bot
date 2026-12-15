@@ -2,6 +2,17 @@
 
 Use canonical domain terms from [GLOSSARY.md](GLOSSARY.md) in code, docs, and commit messages.
 
+## Agent skills
+
+### Issue tracker
+
+Use [GitHub Issues](docs/agents/issue-tracker.md) for bugs and feature requests.
+
+### Domain docs
+
+Channel Plays has [one domain glossary and one decision record directory](docs/agents/domain.md).
+Start with the player's conversation. Check what the bot heard, what the account did and what everyone could see.
+
 ## Context Pointers
 
 - **Module seams and boundaries**: read [src/README.md](src/README.md) before adding files under `src/`, importing across domains, or debugging `bun run lint:boundaries`.

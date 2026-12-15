@@ -1958,7 +1958,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     buf.update('c1', '4', 'hello edited');
     expect(buf.getBefore('c1', '5', m => m.ok)).toEqual([
       { author: 'alice', isBot: false, text: 'hi' },
-      { author: 'rsbot', isBot: true, text: 'hello edited' },
+      { id: '4', author: 'rsbot', isBot: true, text: 'hello edited' },
     ]);
 
     const buf2 = createChannelHistoryBuffer<{ ok: boolean }>(8, 16);

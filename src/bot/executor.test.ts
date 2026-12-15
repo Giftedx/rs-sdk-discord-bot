@@ -825,6 +825,8 @@ describe('continue mode', () => {
     ];
     const prompts: string[] = [];
     const { ctx, db, channelMessages } = makeContext(async params => { prompts.push(firstText(params)); return finishReply(replies.shift()!); });
+    const outcomes: string[] = [];
+    ctx.emit = event => { if (event.kind === 'instruction_done') outcomes.push(event.outcome); };
     const executor = createGuildExecutor(ctx);
     const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'complete 3 quests', 'instruction', { userId: '111111111111111111' });
     try {
@@ -851,6 +853,9 @@ describe('continue mode', () => {
         expect(m).not.toContain('Last step:');
       }
       expect(channelMessages.filter(m => m.includes('-# More to do: I go on with step'))).toHaveLength(2);
+      expect(channelMessages.filter(m => m.startsWith('**Continuing**'))).toHaveLength(2);
+      expect(channelMessages.filter(m => m.startsWith('**Done**'))).toHaveLength(1);
+      expect(outcomes).toEqual(['continuing: Finished quest 1.', 'continuing: Finished quest 2.', 'finished: All 3 quests done.']);
     } finally {
       await executor.stopRunning();
     }
@@ -867,6 +872,8 @@ describe('continue mode', () => {
       await settle(db, ctx);
       expect(calls).toBe(3);
       expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 2 continuation steps is reached. Say "continue" to go on.');
+      expect(channelMessages.at(-1)).toStartWith('**Unfinished**');
+      expect(ctx.lastReceipt?.ended).toBe('incomplete');
     } finally {
       await executor.stopRunning();
     }
@@ -964,6 +971,7 @@ describe('continue mode', () => {
       await settle(db, ctx);
       expect(rowCount(db)).toBe(1);
       expect(channelMessages.some(m => m.startsWith('**Needs your input** (from alice): do some quests') && m.includes('Which quest first'))).toBe(true);
+      expect(ctx.lastReceipt?.ended).toBe('blocked');
     } finally {
       await executor.stopRunning();
     }

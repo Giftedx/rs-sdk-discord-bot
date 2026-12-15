@@ -19,7 +19,7 @@ import { parseContinuation } from '../shared/continuation';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
-import { questionParts } from './answer';
+import { offeredAction, offerReply, questionParts } from './answer';
 import { MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
@@ -260,6 +260,8 @@ export function createGuildRouter(ctx: GuildContext) {
   const cancelReactLimit = createRateLimit(5, 10_000);
   const promoteReactLimit = createRateLimit(5, 10_000);
   const dedicatedChannel = guildCfg.dedicatedChannel ?? cfg.dedicatedChannel ?? false;
+  // One shared account. A new proposal or instruction supersedes the previous offer.
+  let offer: { userId: string; messageId: string; content: string; action: string; expiresAt: number } | null = null;
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
     userId: string;
@@ -649,6 +651,7 @@ export function createGuildRouter(ctx: GuildContext) {
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
    */
   function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
+    offer = null;
     // A stop of an autopilot run, or a stop while nothing else runs, also ends the autopilot. A stop of a
     // player's request that came between autopilot runs ends only that request.
     const runningRow = ctx.current?.row ?? null;
@@ -717,6 +720,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   function enqueueAndRun(author: string, text: string, userId: string, messageId?: string): number {
+    offer = null;
     admit.commit(userId);
     const id = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
     if (messageId) db.setMessageId(id, messageId);
@@ -736,6 +740,7 @@ export function createGuildRouter(ctx: GuildContext) {
   function applyPaused(paused: boolean, reason?: string, sourceId?: string): string {
     db.setPaused(guildCfg.name, paused);
     if (paused) {
+      offer = null;
       ctx.stopAutopilot('the bot was paused');
       db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the bot was paused.');
     }
@@ -938,13 +943,18 @@ export function createGuildRouter(ctx: GuildContext) {
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
-    const reply = (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = []) =>
-      message.reply({
+    const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = []) => {
+      const sent = await message.reply({
         content: untrusted ? cleanUntrusted(content) : clean(content),
         files,
         ...(components.length > 0 ? { components } : {}),
         allowedMentions: { parse: [], repliedUser: false },
       }).catch(() => {});
+      if (untrusted && sent?.content) {
+        const action = offeredAction(sent.content);
+        if (action) offer = { userId: message.author.id, messageId: sent.id, content: sent.content, action, expiresAt: Date.now() + 120_000 };
+      }
+    };
     // Past its bound, a refusal or limit reply stays silent.
     const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
       if (mayReplyRefusal(message.author.id, kind)) await reply(content);
@@ -1046,7 +1056,21 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
-    if (addr.kind === 'question') {
+    if (offer && Date.now() >= offer.expiresAt) offer = null;
+    const approval = offerReply(text);
+    const target = message.reference?.messageId;
+    const line = target ? history.find(l => l.id === target) : history.at(-1);
+    const matches = offer && offer.userId === message.author.id && line?.isBot &&
+      line.id === offer.messageId && line.text === offer.content;
+    if (approval === 'accept' || (approval === 'clarify' && matches && addr.kind === 'instruction')) {
+      // An acknowledgement in ambient conversation is not permission to play.
+      if (!direct && addr.kind !== 'instruction') return;
+      if (approval !== 'accept' || !offer || !matches) {
+        await refuse('Please tell me what you want me to do in the game, including any limits.');
+        return;
+      }
+      text = offer.action;
+    } else if (addr.kind === 'question') {
       await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
       return;
     }
@@ -1064,6 +1088,8 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
+    // Consume only after admission, before any await. A cooldown can be retried.
+    offer = null;
     const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id });
     if (confirmOutcome) {
       if (confirmOutcome.kind === 'limit') {
@@ -1305,6 +1331,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
+    offer = null;
     admit.commit(uid);
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
     const [pubMsg] = await Promise.all([
@@ -1478,6 +1505,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       return;
     }
+    offer = null;
     admit.commit(uid);
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
     const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);

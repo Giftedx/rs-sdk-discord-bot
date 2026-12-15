@@ -152,7 +152,7 @@ export interface Receipt {
   chathead?: InstructionReceiptCard['chathead'];
   questCompletions?: InstructionReceiptCard['questCompletions'];
   by?: string;
-  ended?: 'stopped' | 'failed';
+  ended?: Exclude<Ended, 'done'>;
   instruction: string;
   summary: string;
   turns: number;
@@ -167,10 +167,16 @@ const RECEIPT_ROWS = 12;
 /** The longest summary that the receipt card shows. */
 export const RECEIPT_SUMMARY_MAX = 600;
 
-export type Ended = 'done' | 'stopped' | 'failed';
+export type Ended = NonNullable<InstructionReceiptCard['ended']>;
+
+export const RECEIPT_LABELS: Record<Ended, string> = {
+  done: 'Done', stopped: 'Stopped', failed: 'Failed',
+  continuing: 'Continuing', blocked: 'Needs your input', incomplete: 'Unfinished',
+};
 
 /** How an instruction ended, for the receipt card and the Done message. */
 export function endedOf(stopReason: string): Ended {
+  if (stopReason === 'continuing' || stopReason === 'blocked' || stopReason === 'incomplete') return stopReason;
   if (stopReason === 'finished' || stopReason === 'no_tools') return 'done';
   if (stopReason === 'refusal' || stopReason === 'error') return 'failed';
   return 'stopped';
@@ -328,8 +334,9 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
   const d = r.data as { instruction?: unknown; outcome?: unknown } | null | undefined;
   if (r.type === 'instruction_done' && d && typeof d.instruction === 'string') {
     const outcome = typeof d.outcome === 'string' ? d.outcome : '';
-    // The outcome is `${stopReason}: ${summary}`: the same rule as the Done message decides the label.
-    raw = `${endedOf(outcome.split(':', 1)[0]!.trim()) === 'done' ? 'Finished' : 'Ended'}: ${d.instruction}`;
+    const ended = endedOf(outcome.split(':', 1)[0]!.trim());
+    const label = ended === 'done' ? 'Finished' : ended === 'failed' || ended === 'stopped' ? 'Ended' : RECEIPT_LABELS[ended];
+    raw = `${label}: ${d.instruction}`;
   }
   const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;

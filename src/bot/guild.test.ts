@@ -510,6 +510,82 @@ describe('Wave 2 bot behaviors in guild', () => {
     db.close();
   });
 
+  for (const action of ['try the nearby doors and climb the ladder', 'drop the logs', 'bank the ore']) {
+    test(`only the player who received the offer can accept it once: ${action}`, async () => {
+      const response = (text: string) => ({
+        content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn', model: 'claude-haiku-5-5',
+      });
+      const offer = `I have an idea. Shall I ${action}?`;
+      const answers = ['{"to_bot":true,"kind":"question","card":null}', offer];
+      const instructions: string[] = [];
+      const replies: string[] = [];
+      const { sh, gCfg, db, discord } = makeFixture({
+        confirmDestructive: true,
+        anthropicCreate: async () => response(answers.shift() ?? '{"to_bot":true,"kind":"instruction"}'),
+        betaCreate: async params => {
+          instructions.push(JSON.stringify(params.messages));
+          return response('Tried it.');
+        },
+      });
+      const guild = await startGuild(sh, gCfg);
+      await guild.attach(discord, () => {});
+      let seq = 0;
+      const send = (user: string, text: string, target?: string, direct = true) => guild.onMessage({
+        id: `m${++seq}`, channel: {}, author: { id: user, username: 'alice' },
+        member: { displayName: 'alice', roles: [] }, reference: { messageId: target },
+        react: async () => {},
+        reply: async ({ content }: { content: string }) => {
+          replies.push(content);
+          return { id: `r${replies.length}`, content };
+        },
+      } as unknown as Parameters<typeof guild.onMessage>[0], text, direct, async () => [
+        { author: 'bob', isBot: false, text: 'unrelated chat' },
+        ...(replies.length ? [{ id: 'r1', author: 'bot', isBot: true, text: replies[0]! }] : []),
+      ], 'bot');
+      try {
+        await send('u1', 'What could we try?');
+        expect(replies).toEqual([offer]);
+        answers.push('{"to_bot":true,"kind":"question","card":null}');
+        await send('u1', 'okay', undefined, false);
+        expect(replies).toEqual([offer]);
+        expect(db.getInstruction(1)).toBeNull();
+        if (action === 'bank the ore') {
+          await send('u1', 'yes but walk only', 'r1');
+          expect(replies.at(-1)).toContain('what you want me to do');
+          expect(db.getInstruction(1)).toBeNull();
+          setSystemTime(new Date(Date.now() + 121_000));
+          await send('u1', 'yes', 'r1');
+          expect(replies).toHaveLength(3);
+          expect(db.getInstruction(1)).toBeNull();
+          return;
+        }
+        await send('u2', 'yes', 'r1');
+        expect(replies.at(-1)).toContain('what you want me to do');
+        await send('u1', 'yes', 'another-message');
+        expect(replies.at(-1)).toContain('what you want me to do');
+        if (action.startsWith('drop')) await send('u1', 'yes please', 'r1');
+        else await send('u1', 'yes', undefined, false);
+        if (action.startsWith('drop')) {
+          expect(replies.at(-1)).toContain('Confirm potentially destructive request: "drop the logs"');
+          expect(instructions).toHaveLength(0);
+        } else {
+          await waitFor(() => instructions.length > 0, 'accepted offer reached gameplay');
+          expect(instructions[0]).toContain(`<untrusted_discord_instruction>\\n${action}\\n</untrusted_discord_instruction>`);
+          expect(instructions[0]).not.toContain('unrelated chat');
+        }
+        const beforeReplay = replies.length;
+        await send('u1', 'yes', 'r1');
+        expect(replies).toHaveLength(beforeReplay);
+        expect(instructions).toHaveLength(action.startsWith('drop') ? 0 : 1);
+      } finally {
+        setSystemTime();
+        await guild.stop();
+        db.close();
+      }
+    });
+  }
+
   test('C7 + O5: small() passes system prompt & XML tags, respects card:null, and uses max_tokens <= 512', async () => {
     const calls: Record<string, unknown>[] = [];
     const drawn: string[] = [];

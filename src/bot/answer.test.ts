@@ -1,5 +1,17 @@
 import { describe, expect, test } from 'bun:test';
-import { BOT_LIMITS, questionParts, questionPrompt } from './answer';
+import { BOT_LIMITS, offeredAction, offerReply, questionParts, questionPrompt } from './answer';
+
+test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
+  expect(offeredAction("The bank is nearby. Shall I bank 10 logs and stop?")).toBe('bank 10 logs and stop');
+  for (const line of [
+    'Shall I fish or cook?', 'Shall I fish? Shall I cook?', 'Shall I fish? Just ask.',
+    'Shall I click <@123>?', 'Shall I **fish**?', 'Shall I read https://example.org?',
+    'Shall I fish\nthen cook?', 'Shall I fish\u200b?', 'Shall I ' + 'a'.repeat(141) + '?',
+  ]) expect(offeredAction(line)).toBeNull();
+  for (const yes of ['yes', 'Yep!', 'go ahead', 'yes please', 'yes dumb ass', 'yes, please do it', 'yeah go for it']) expect(offerReply(yes)).toBe('accept');
+  for (const other of ['yes?', 'yes but walk only', 'yes stop', 'sure if you bank first']) expect(offerReply(other)).toBe('clarify');
+  expect(offerReply('no')).toBeNull();
+});
 
 describe('questionPrompt', () => {
   test('states the real limits, the long-task chunks, and a calm answer to insults', () => {
