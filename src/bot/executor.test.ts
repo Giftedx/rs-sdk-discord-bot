@@ -999,6 +999,93 @@ describe('continue mode', () => {
     }
   });
 
+  async function runSequence(text: string, initial: { worn?: boolean; open?: boolean; x?: number; z?: number },
+      actions: Array<Partial<{ coins: number; bank: number; open: boolean; worn: boolean; x: number; z: number; life: number }>>) {
+    const observed: string[] = [];
+    let toolNames: string[] = [];
+    const { ctx, db, channelMessages } = makeContext(async params => {
+      toolNames = (params as { tools: { name: string }[] }).tools.map(t => t.name);
+      return toolNames.includes('run_steps')
+        ? { ...finishReply({ summary: '' }), content: [{ type: 'tool_use', id: 'steps', name: 'run_steps', input: {} }] }
+        : finishReply({ summary: 'Done.', status: 'done' });
+    });
+    let s = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1, ...initial };
+    const gloves = { id: 1059, slot: 1, name: 'Leather gloves', count: 1 };
+    const coins = { id: 995, slot: 0, name: 'Coins' };
+    ctx.freshState = () => ({
+      tick: 20 + observed.length, inGame: true,
+      player: { worldX: s.x, worldZ: s.z, level: 0, lifeId: s.life, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }],
+      inventory: [{ ...coins, count: s.coins }, ...(s.worn ? [] : [gloves])],
+      equipment: s.worn ? [gloves] : [],
+      bank: { isOpen: s.open, items: s.open ? [{ ...coins, count: s.bank }] : [] },
+    } as unknown as BotWorldState);
+    ctx.runner.run = async (code, _, __, opts) => {
+      const a = opts?.args as { kind?: string } | undefined;
+      observed.push(a?.kind ?? (code.includes('walkExact') ? 'walk' : 'unknown'));
+      s = { ...s, ...actions[observed.length - 1] };
+      return { exitCode: 0, output: 'Success!', timedOut: false, aborted: false, durationMs: 5 };
+    };
+    const executor = createGuildExecutor(ctx);
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', text);
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      const outcome = db.requestOutcome(id);
+      expect(channelMessages.at(-1)?.toLowerCase()).toStartWith('**' + outcome + '**');
+      expect(ctx.lastReceipt?.ended ?? 'done').toBe(outcome!);
+      return { outcome, observed, toolNames, items: ctx.lastReceipt?.inventory ?? [] };
+    } finally { await executor.stopRunning(); db.close(); }
+  }
+
+  test('ordered interactions verify both directions of a bank round trip before closing', async () => {
+    const text = 'Deposit 1 coin, then withdraw 1 coin, then close the bank and stop.';
+    const ok = await runSequence(text, { open: true }, [{ coins: 9, bank: 41 }, { coins: 10, bank: 40 }, { open: false }]);
+    expect(ok).toMatchObject({ outcome: 'done', observed: ['deposit', 'withdraw', 'close'], items: [] });
+    expect(ok.toolNames).not.toContain('run_code');
+    for (const first of [{}, { bank: 41 }, { coins: 9 }, { coins: 11, bank: 39 },
+      { coins: 8, bank: 42 }, { coins: 9, bank: 41, life: 2 }]) {
+      const failed = await runSequence(text, { open: true }, [first]);
+      expect(failed).toMatchObject({ outcome: 'unverified', observed: ['deposit'] });
+    }
+    const partial = await runSequence(text, { open: true }, [{ coins: 9, bank: 41 }, {}]);
+    expect(partial).toMatchObject({ outcome: 'unverified', observed: ['deposit', 'withdraw'] });
+    expect(partial.items).toContainEqual(expect.objectContaining({ name: 'Bank · Coins', before: 40, after: 41 }));
+  });
+
+  test('ordered interactions need real equipment changes even when the final outfit matches', async () => {
+    const text = 'Take off the leather gloves, then equip the leather gloves and stop.';
+    expect(await runSequence(text, {}, [{ worn: false }, { worn: true }]))
+      .toMatchObject({ outcome: 'done', observed: ['unequip', 'equip'], items: [] });
+    expect(await runSequence(text, {}, [{}])).toMatchObject({ outcome: 'unverified', observed: ['unequip'] });
+    expect(await runSequence('Open the bank, withdraw 1 coin, close the bank, then remove the leather gloves.', {},
+      [{ open: true }, { coins: 11, bank: 39 }, { open: false }, { worn: false }]))
+      .toMatchObject({ outcome: 'done', observed: ['open', 'withdraw', 'close', 'unequip'] });
+  });
+
+  test('ordered interactions check the gate direction, named bank and final interface', async () => {
+    const text = 'Walk on foot to Varrock East bank using the westbound exit of the nearby Varrock gate. Open the bank, leave it open and stop there. No transfers, teleports, trades, item use, combat or other actions.';
+    const initial = { x: 3265, z: 3398 };
+    const path = [{ x: 3264, z: 3405 }, { x: 3263 }, { x: 3253, z: 3420 }];
+    expect(await runSequence(text, initial, [...path, { open: true, x: 3252 }]))
+      .toMatchObject({ outcome: 'done', observed: ['walk', 'exit', 'walk', 'open'] });
+    expect(await runSequence(text, initial, [path[0]!, {}]))
+      .toMatchObject({ outcome: 'unverified', observed: ['walk', 'exit'] });
+    for (const end of [{}, { open: true, x: 3185, z: 3436 }, { open: true, coins: 9, bank: 41 }]) {
+      expect((await runSequence(text, initial, [...path, end])).outcome).toBe('unverified');
+    }
+  });
+
+  test('ordered interactions decline unsupported clauses, conflicts and ambiguous actions', async () => {
+    for (const text of ['Open the bank, then sell a shark.', 'Deposit 0 coins then close the bank.',
+      'Open the bank, withdraw 1 coin. No transfers.', 'Open the bank and close it unless I have 10 coins.',
+      'Withdraw 1 coin then close the bank and talk to the banker.', 'Open the bank, close the bank, leave it open.']) {
+      const r = await runSequence(text, {}, []);
+      expect(r.toolNames).not.toContain('run_steps');
+      expect(r.outcome).not.toBe('done');
+    }
+  });
+
   test('equipment requests check the named worn item independently of total held', async () => {
     for (const [request, equipped, expected] of [
       ['Equip the leather gloves', true, 'done'],

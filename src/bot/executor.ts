@@ -501,6 +501,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     onScriptDeleted: name => {
       try { db.deleteScriptStats(guildCfg.name, name); } catch { /* ignore telemetry errors */ }
     },
+    interactionState: () => {
+      const state = ctx.freshState();
+      observeBank(ctx.current?.bank, state);
+      return state;
+    },
     playerPos: () => {
       const p = ctx.freshState()?.player;
       return p ? { x: p.worldX, z: p.worldZ, level: p.level, lifeId: p.lifeId, combatLevel: p.combatLevel } : null;

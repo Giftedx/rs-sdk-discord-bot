@@ -1704,6 +1704,31 @@ async function raceWalkWithSignal(
   }
 }
 
+/** Leaving the search area westward has no Guard pages in east_gate.rs2. */
+export async function exitVarrockGate(
+  sdk: Pick<HelperSdk, 'getState' | 'getInventory' | 'sendInteractLoc' | 'waitForTicks'>,
+) {
+  const state = sdk.getState();
+  const life = state?.player?.lifeId;
+  const safe = (s: typeof state) => s?.player && !s.player.isDead && s.player.hp > 0 && s.player.level === 0 &&
+    s.player.lifeId === life && !s.player.combat?.inCombat && s.player.worldZ === 3405 &&
+    !s.dialog?.isOpen && !s.bank?.isOpen && !shouldWrapUp(3_000);
+  const gate = state?.nearbyLocs?.find(l => l.level === 0 && l.x === 3264 && l.z === 3405 &&
+    l.id === 2050 && l.name === 'Gate');
+  const open = gate?.optionsWithIndex.find(o => /^open$/i.test(o.text));
+  if (!safe(state) || state?.player?.worldX !== 3264 || !gate || !open || !sdk.sendInteractLoc ||
+      !sdk.waitForTicks || sdk.getInventory().some(i => [415, 416, 417].includes(i.id))) return { success: false };
+  if (!(await sdk.sendInteractLoc(gate.x, gate.z, gate.id, open.opIndex)).success) return { success: false };
+  for (let t = 0; t < 10; t++) {
+    await sdk.waitForTicks(1);
+    const current = sdk.getState();
+    if (!safe(current)) break;
+    if (current?.player?.worldX === 3263) return { success: true };
+    if (current?.player?.worldX !== 3264) break;
+  }
+  return { success: false };
+}
+
 /** East Varrock gate in the pinned server's east_gate.rs2. The server moves
  * the player across after two distinct guard pages. Never retry the Open. */
 export async function crossGuardedGate(

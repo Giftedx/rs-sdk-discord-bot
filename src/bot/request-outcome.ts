@@ -25,7 +25,7 @@ export function checkCompletion(
   request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
   questCount: () => number, result: InstructionResult,
 ): Correction | null {
-  if (result.verifiedWalk) return null;
+  if (result.verifiedWalk || result.verifiedSteps) return null;
   const text = normalize(request).replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
     .replace(/[.!?]+$/, '').replace(/,? (?:then|and) stop$/, '');
   if (singleAttempt(text)) {

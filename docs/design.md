@@ -220,6 +220,7 @@ Tools of the AI:
 | Tool | Effect |
 |---|---|
 | `run_code`, `run_script` | Start a job in the box, from new code or from a saved script. |
+| `run_steps` | For recognized sequences of two to eight actions, the player’s words fix the route, bank actions, quantities and equipment changes. The model can select the sequence or decline it. After each action the orchestrator checks fresh game state, including both sides of item transfers, and stops at the first unverified step. A round trip can succeed even when the final totals match the starting totals. |
 | `walk_route` | Checks exact waypoints in order, including via points and return legs. The box walks one adjacent tile at a time because the client sets the run flag on every move. For the east Varrock gate search, a fixed job opens the gate once from the west, advances only the two expected Guard pages and checks the crossing. The orchestrator checks each position, floor and life before proceeding. Unrecognized follow-up tasks stay in the agent loop. Explicit no-running instructions keep ordinary movement jobs disabled. |
 | `save_script`, `edit_script`, `restore_script`, `list_scripts`, `read_script`, `delete_script`, `archive_script` | Manage, patch, restore and archive saved scripts. |
 | `mark_reviewed` | Review wakes only: record that the AI checked these scripts and kept them. |

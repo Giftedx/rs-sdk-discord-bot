@@ -12,6 +12,7 @@ import {
 import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
+import { requestedSteps, runSteps, stepsDescription } from './steps';
 import { requestedWalk, requiresWalkMode, walkDescription, walkRoute } from './walk';
 import { parseContinuation, singleAttempt } from '../shared/continuation';
 import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
@@ -76,11 +77,12 @@ export async function runInstruction(
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
   const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
+  const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request) : null;
   const itinerary = route && route.steps.length > 1;
   const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
-    if (itinerary) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
+    if (itinerary || steps) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
     if (walkOnly && (t.name === 'run_code' || t.name === 'run_script')) return false;
     return !REVIEW_ONLY_TOOLS.has(t.name) && !(fromStart && t.name === 'escalate');
   });
@@ -91,6 +93,11 @@ export async function runInstruction(
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     });
   }
+  if (steps) tools.push({
+    name: 'run_steps',
+    description: stepsDescription(steps),
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  });
   const allowed = new Set(tools.map(t => t.name));
   const maxS = maxJobS(deps.maxJobMin);
   let model = fromStart ? deps.escalationModel! : deps.model;
@@ -255,6 +262,16 @@ export async function runInstruction(
         if (finalWrapUpTurn && !FINAL_TURN_TOOLS.has(use.name)) {
           throw new Error('Final turn: only notes_write, diary_append, and finish are allowed.');
         }
+        if (use.name === 'run_steps' && steps) {
+          if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
+            return done('The request limit was reached before the first step.', 'error');
+          }
+          const result = await runSteps(deps, steps, signal, leftMs, maxS)
+            .catch(() => ({ ok: false, summary: 'I could not verify the steps after a game error.' }));
+          if (signal.aborted) return stopped();
+          return result.ok ? { ...done(result.summary, 'finished', 'done'), verifiedSteps: true }
+            : done(result.summary, 'finished', 'unverified');
+        }
         if (use.name === 'walk_route' && route) {
           if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
             return done('The request limit was reached before the walk.', 'error');
@@ -277,6 +294,7 @@ export async function runInstruction(
         if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
         if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) observedAt = turns;
         if (out.finished !== null) {
+          if (steps && out.finishStatus !== 'blocked') return done('I could not verify the steps.', 'finished', 'unverified');
           if (walkOnly && out.finishStatus !== 'blocked') return done('I could not verify this walking route.', 'error');
           finished = out.finished;
           finishStatus = out.finishStatus;

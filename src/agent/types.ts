@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { JobResult } from '../box/job-runner';
 import type { FinishStatus } from '../shared/continuation';
 import type { GoalSpec } from '../shared/goal';
@@ -90,6 +91,8 @@ export interface AgentDeps {
   onScriptChanged?(name: string): void;
   /** Optional callback invoked when a saved script is deleted. */
   onScriptDeleted?(name: string): void;
+  /** Fresh server-side evidence for ordered interactions. */
+  interactionState?(): Pick<BotWorldState, 'inGame' | 'player' | 'inventory' | 'equipment' | 'bank'> | null;
   /** Optional provider of the player's current world position and combat level. */
   playerPos?(): { x: number; z: number; level?: number; lifeId?: number; combatLevel?: number } | null;
   /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */
@@ -124,6 +127,7 @@ export interface InstructionResult {
   finishStatus?: FinishStatus;
   /** The dedicated walk tool checked each requested tile against the live position. */
   verifiedWalk?: boolean;
+  verifiedSteps?: boolean;
   /** A successful change to a goal, script or timer observed before finish. */
   changedBy?: string;
   lastFrame: Uint8Array | null;

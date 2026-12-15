@@ -32,6 +32,7 @@ import {
   walkRoute,
   walkExact,
   crossGuardedGate,
+  exitVarrockGate,
   withdrawItems,
   type HelperSdk,
 } from './helpers';
@@ -98,6 +99,27 @@ describe('job route checks', () => {
     for (const ok of [false, false, true, false, false, false]) await bot.attack(ok);
     await expect(bot.attack(false)).rejects.toThrow('already_in_combat');
   });
+});
+
+test('westbound Varrock exit opens once from the east and requires the west tile without dialogue', async () => {
+  for (const fault of ['', 'wrong side', 'stuck', 'dialogue', 'vial']) {
+    const player = { ...alivePlayer(), worldX: fault === 'wrong side' ? 3263 : 3264, worldZ: 3405 };
+    const gate = { id: 2050, name: 'Gate', x: 3264, z: 3405, level: 0, distance: 0,
+      optionsWithIndex: [{ opIndex: 1, text: 'Open' }], options: ['Open'] };
+    let clicks = 0;
+    const sdk: HelperSdk = {
+      getState: () => ({ player, nearbyLocs: [gate], dialog: { isOpen: clicks > 0 && fault === 'dialogue' } } as ReturnType<HelperSdk['getState']>),
+      getInventory: () => fault === 'vial' ? [invItem(0, 'Liquid honey', 416)] : [],
+      sendInteractLoc: async (...args) => {
+        expect(args).toEqual([3264, 3405, 2050, 1]);
+        clicks++;
+        return { success: true, message: '' };
+      },
+      waitForTicks: async () => { if (fault !== 'stuck') player.worldX = 3263; },
+    };
+    expect((await exitVarrockGate(sdk)).success).toBe(!fault);
+    expect(clicks).toBe(fault === 'wrong side' || fault === 'vial' ? 0 : 1);
+  }
 });
 
 describe('crossGuardedGate', () => {
