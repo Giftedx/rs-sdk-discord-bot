@@ -43,7 +43,7 @@
     "gamelink": "bun --no-env-file src/gamelink/main.ts"
   },
   "devDependencies": {
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.30",
     "@types/bun": "~1.4.5",
     "@types/pngjs": "6.0.5",
     "dependency-cruiser": "^18.9.0",
