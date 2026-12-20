@@ -96,10 +96,13 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
       for (let j = i + 1; j < lines.length && !lines[j]!.startsWith('['); j++) block.push(lines[j]!);
       const text = block.join('\n');
       const call = /@(levelrequire_[a-z_]+)\(([^)]*)\)/.exec(text);
+      // The granite maul tests both base stats inline before it equips.
+      const inline = /^\s*if\s*\(\s*stat_base\(attack\)\s*<\s*(\d+)\s*\|\s*stat_base\(strength\)\s*<\s*(\d+)\s*\)\s*\{[^{}]*return;\s*\}\s*~equip\(last_slot\);/.exec(text);
       // The tutorial items (bronze axe, dagger, pickaxe) have no level check.
-      if (!call) { if (!/@tutorial_island_equip/.test(text)) unknown.push(sym); return; }
-      let req = wieldRequirement(call[1]!, call[2]!.split(',').map(s => s.trim()));
-      if (req === null) { unknown.push(`${sym}: ${call[1]}`); return; }
+      if (!call && !inline) { if (!/@tutorial_island_equip/.test(text)) unknown.push(sym); return; }
+      let req = inline ? wieldRequirement('attack_and_strength', inline.slice(1))
+        : wieldRequirement(call![1]!, call![2]!.split(',').map(s => s.trim()));
+      if (req === null) { unknown.push(`${sym}: ${call?.[1]}`); return; }
       const viking = /%viking\s*<\s*\^viking_complete/.test(text);
       if (viking) req = withQuest(req, QUEST.viking!);
       bySym.set(sym, req);

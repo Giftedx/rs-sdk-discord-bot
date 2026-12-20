@@ -44,10 +44,14 @@ describe('wield rules', () => {
       '[opheld2,blue_body] @levelrequire_ranged_and_defence(50, 40, last_slot);',
       '[opheld2,red_body] @levelrequire_ranged_and_defence(60, 40, last_slot);',
       '[opheld2,bronze_axe] @tutorial_island_equip(last_slot);',
+      '[opheld2,dual_requirement]',
+      'if (stat_base(attack) < 51 | stat_base(strength) < 47) { return; }',
+      '~equip(last_slot);',
     ].join('\r\n'));
     const { rules, unknown } = readWieldRules(sdk);
     expect(unknown).toEqual([]);
     expect(rules['wiki/items/rune-axe.md']).toBe('Attack 40');
+    expect(rules['wiki/items/dual-requirement.md']).toBe('Attack 51 and Strength 47');
     expect(rules['wiki/items/viking-shield.md']).toBe('Defence 30, and the quest The Fremennik Trials complete');
     expect(rules['wiki/items/dragonhide-body.md']).toBe('Ranged 50 and Defence 40 (blue body); or Ranged 60 and Defence 40 (red body)');
     expect(rules['wiki/items/bronze-axe.md']).toBeUndefined();
@@ -142,6 +146,8 @@ describe('wield rules', () => {
     const { rules, unknown } = readWieldRules(sdk);
     expect(unknown).toEqual([]);
     expect(Object.keys(rules).length).toBeGreaterThan(300);
+    expect(rules['wiki/items/granite-maul.md']).toBe('Attack 50 and Strength 50');
+    expect(rules['wiki/items/abyssal-whip.md']).toBe('Attack 70');
     expect(rules['wiki/items/rune-axe.md']).toBe('Attack 40');
     expect(rules['wiki/items/rune-platebody.md']).toBe('Defence 40, and the quest Dragon Slayer complete');
   });
