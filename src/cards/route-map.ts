@@ -1,3 +1,5 @@
+import { renderWorker } from './render-worker';
+
 export interface MapPoint {
   x: number;
   z: number;
@@ -71,25 +73,14 @@ export async function renderRouteMap(points: MapPoint[], view: 'banner' | 'nearb
   return (await renderMapPicture(points, view, markers)).png;
 }
 
-export function renderMapPicture(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[] = []): Promise<MapPicture> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./route-map-worker.ts', import.meta.url).href);
-    const timer = setTimeout(fail, 20_000);
-    function stop() {
-      clearTimeout(timer);
-      worker.terminate();
-    }
-    function fail() {
-      stop();
-      reject(new Error('Cannot draw the route map'));
-    }
-    worker.onerror = fail;
-    worker.onmessage = (e: MessageEvent<(MapPicture & { symbols?: MapSymbols }) | null>) => {
-      if (!e.data?.png.length) return fail();
-      stop();
-      symbols ??= e.data.symbols;
-      resolve({ png: e.data.png, landmarks: e.data.landmarks });
-    };
-    worker.postMessage({ points, view, markers, symbols });
-  });
+export async function renderMapPicture(
+  points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMarker[] = [], signal?: AbortSignal,
+): Promise<MapPicture> {
+  const data = await renderWorker<MapPicture & { symbols?: MapSymbols }>(
+    () => new Worker(new URL('./route-map-worker.ts', import.meta.url).href),
+    { points, view, markers, symbols }, 20_000, 'Cannot draw the route map', signal,
+  );
+  if (!data.png?.length) throw new Error('Cannot draw the route map');
+  symbols ??= data.symbols;
+  return { png: data.png, landmarks: data.landmarks };
 }

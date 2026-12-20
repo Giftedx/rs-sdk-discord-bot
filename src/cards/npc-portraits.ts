@@ -1,36 +1,28 @@
 import { asBuffer } from '../shared/runtime';
 import { isPng } from './schema';
+import { renderWorker } from './render-worker';
 
 type Images = Record<number, Uint8Array>;
 
-function renderBatch(ids: number[]): Promise<Images> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./npc-portraits-worker.ts', import.meta.url).href);
-    const timer = setTimeout(() => finish(), 2500);
-    function finish(images?: Images) {
-      clearTimeout(timer);
-      worker.terminate();
-      if (images) resolve(images);
-      else reject(new Error('Cannot render NPC portraits'));
-    }
-    worker.onerror = () => finish();
-    worker.onmessage = (event: MessageEvent<Images>) => finish(event.data);
-    worker.postMessage(ids);
-  });
+function renderBatch(ids: number[], signal?: AbortSignal): Promise<Images> {
+  return renderWorker<Images>(() => new Worker(new URL('./npc-portraits-worker.ts', import.meta.url).href),
+    ids, 2500, 'Cannot render NPC portraits', signal);
 }
 
 // Cache by type, never by name or world slot. One model worker per card tab at a time.
-export function npcPortraits(render = renderBatch) {
+export function npcPortraits(render = renderBatch, signal?: AbortSignal) {
   const cache = new Map<number, string | null>();
   let pending = Promise.resolve();
   return async (rows: readonly { npcId?: number }[]) => {
     const ids = [...new Set(rows.map(n => n.npcId).filter((id): id is number =>
       id !== undefined && Number.isInteger(id) && id >= 0 && id < 65536))].slice(0, 8);
     if (ids.some(id => !cache.has(id))) {
+      const limit = AbortSignal.timeout(2500);
+      const deadline = signal ? AbortSignal.any([signal, limit]) : limit;
       pending = pending.then(async () => {
         const missing = ids.filter(id => !cache.has(id));
         if (!missing.length) return;
-        const images = await render(missing);
+        const images = await render(missing, deadline);
         for (const id of missing) {
           const png = images[id];
           cache.set(id, png && isPng(png) ? 'data:image/png;base64,' + asBuffer(png).toString('base64') : null);
