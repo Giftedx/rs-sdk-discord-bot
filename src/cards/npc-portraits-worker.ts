@@ -1,5 +1,5 @@
 // One static image per NPC type. The only input from the game is a list of type IDs.
-import { definitions, idleFrames, modelScene, pack, project } from './model-scene';
+import { definitions, idleFrames, modelScene, pack, project, type ContentIndex } from './model-scene';
 
 type Definition = Record<string, string>;
 type Scene = Awaited<ReturnType<typeof modelScene>>;
@@ -23,14 +23,16 @@ function portrait(scene: Scene, def: Definition, frame?: number): Uint8Array {
   return project(scene, m, head ? 0 : 105, head ? 1992 : 1890);
 }
 
-self.onmessage = async (event: MessageEvent<number[]>) => {
+self.onmessage = async (event: MessageEvent<number[] | { ids: number[]; assets?: ContentIndex }>) => {
   const images: Record<number, Uint8Array> = {};
   try {
+    const payload = Array.isArray(event.data) ? { ids: event.data, assets: undefined } : event.data;
+    const assets = payload.assets;
     const names = pack('npc');
-    const ids = event.data.filter(id => names.has(id));
-    const defs = definitions('npc', new Set(ids.map(id => names.get(id)!)));
-    const scene = await modelScene();
-    const frames = idleFrames(scene, defs);
+    const ids = payload.ids.filter(id => names.has(id));
+    const defs = definitions('npc', new Set(ids.map(id => names.get(id)!)), assets);
+    const scene = await modelScene(assets);
+    const frames = idleFrames(scene, defs, undefined, assets);
     for (const id of ids) {
       const def = defs.get(names.get(id)!);
       if (!def) continue;

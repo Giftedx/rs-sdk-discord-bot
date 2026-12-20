@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CARD_PAGE_HTML, CARD_PAGE_SCRIPT } from './renderer';
+import { CARD_PAGE_HTML, CARD_PAGE_SCRIPT, MAX_ICON_CACHE } from './renderer';
 import { SAMPLE_CARDS } from './samples';
 import { CARD_KINDS, CARD_SIZES, validateCardData } from './schema';
 
@@ -83,8 +83,9 @@ function makeFakeDom() {
   const window: Record<string, unknown> = {};
   const run = new Function('document', 'window', CARD_PAGE_SCRIPT) as (d: unknown, w: unknown) => void;
   run(document, window);
-  const renderCard = window.renderCard as (kind: string, data: unknown, icons?: Record<string, string>, frame?: string | null) => Promise<number>;
-  return { root, renderCard };
+  const renderCard = window.renderCard as (kind: string, data: unknown, icons?: Record<string, string | 1>, frame?: string | null) => Promise<number>;
+  const loadSkillIcons = window.loadSkillIcons as (...args: unknown[]) => Promise<number>;
+  return { root, renderCard, loadSkillIcons };
 }
 
 function collectText(node: FakeNode): string[] {
@@ -217,5 +218,91 @@ describe('card renderer', () => {
     // live_status: STATE_LABELS lookup safety
     await renderCard('live_status', { state: 'constructor', headline: 'Checking' }, {});
     expect(collectText(findByClass(root, 'pill')[0]!)).toEqual(['STATUS']);
+  });
+
+  test('loadSkillIcons drops unused defaultCols parameter', () => {
+    const { loadSkillIcons } = makeFakeDom();
+    expect(loadSkillIcons.length).toBe(3);
+  });
+
+  test('bounded in-page icon cache resolves sentinel 1, updates changed portrait, and matches LRU eviction order', async () => {
+    const { root, renderCard } = makeFakeDom();
+    const pngFor = (n: number | string) => `data:image/png;base64,ICON_${n}`;
+
+    // Repeated icons resolve via sentinel 1; non-PNG does not poison cached PNG.
+    await renderCard('inventory', { items: [{ slot: 0, id: 995, name: 'Coins', count: 1 }] }, { '995': pngFor(995) });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(995), pngFor(995)]);
+
+    await renderCard('inventory', { items: [{ slot: 0, id: 995, name: 'Coins', count: 1 }] }, { '995': 1 });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(995), pngFor(995)]);
+
+    await renderCard('inventory', { items: [{ slot: 0, id: 995, name: 'Coins', count: 1 }] }, { '995': 'data:image/svg+xml;base64,BAD' });
+    expect(root.querySelectorAll('img')).toHaveLength(0);
+
+    await renderCard('inventory', { items: [{ slot: 0, id: 995, name: 'Coins', count: 1 }] }, { '995': 1 });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(995), pngFor(995)]);
+
+    // Changed portrait overwrites previous cached portrait.
+    await renderCard('instruction_receipt', SAMPLE_CARDS.instruction_receipt, { portrait: pngFor('p1') });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor('p1')]);
+    await renderCard('instruction_receipt', SAMPLE_CARDS.instruction_receipt, { portrait: 1 });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor('p1')]);
+    await renderCard('instruction_receipt', SAMPLE_CARDS.instruction_receipt, { portrait: pngFor('p2') });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor('p2')]);
+    await renderCard('instruction_receipt', SAMPLE_CARDS.instruction_receipt, { portrait: 1 });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor('p2')]);
+
+    // Exact LRU eviction test with reversed display order so draw order cannot diverge from Object.keys order.
+    const cacheDom = makeFakeDom();
+    const fill: Record<string, string> = {};
+    for (let i = 0; i < MAX_ICON_CACHE; i++) fill[String(i)] = pngFor(i);
+    await cacheDom.renderCard('death', { place: 'Lumbridge', time: 'now', items: [] }, fill);
+
+    // Draw items in reverse order while sending sentinels for all keys (0..255).
+    const hitAll: Record<string, 1> = {};
+    for (let i = 0; i < MAX_ICON_CACHE; i++) hitAll[String(i)] = 1;
+    const revItems = Array.from({ length: MAX_ICON_CACHE }, (_, k) => ({
+      id: MAX_ICON_CACHE - 1 - k, name: `Item ${k}`, count: 1,
+    }));
+    await cacheDom.renderCard('death', { place: 'Lumbridge', time: 'now', items: revItems }, hitAll);
+
+    // Refresh '0' via sentinel and insert '256' -> must evict '1' (not '0' and not '255').
+    await cacheDom.renderCard('death', {
+      place: 'Lumbridge',
+      time: 'now',
+      items: [{ id: 0, name: 'Zero', count: 1 }, { id: 256, name: 'New', count: 1 }],
+    }, { '0': 1, '256': pngFor(256) });
+    expect(cacheDom.root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(0), pngFor(256)]);
+
+    // '0' and '255' remain cached; '1' was evicted.
+    await cacheDom.renderCard('death', {
+      place: 'Lumbridge',
+      time: 'now',
+      items: [
+        { id: 0, name: 'Zero', count: 1 },
+        { id: 1, name: 'One', count: 1 },
+        { id: 255, name: 'Last', count: 1 },
+      ],
+    }, { '0': 1, '1': 1, '255': 1 });
+    expect(cacheDom.root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(0), pngFor(255)]);
+
+    // Single draw with >256 valid icons ('0' sentinel + 256 new PNGs):
+    // '0' must still render during this draw, then be evicted afterward.
+    const overDom = makeFakeDom();
+    await overDom.renderCard('death', { place: 'Lumbridge', time: 'now', items: [] }, { '0': pngFor(0) });
+    const overIcons: Record<string, string | 1> = { '0': 1 };
+    for (let i = 1; i <= MAX_ICON_CACHE; i++) overIcons[String(i)] = pngFor(i);
+    await overDom.renderCard('death', {
+      place: 'Lumbridge',
+      time: 'now',
+      items: [{ id: 0, name: 'Zero', count: 1 }, { id: MAX_ICON_CACHE, name: 'Newest', count: 1 }],
+    }, overIcons);
+    expect(overDom.root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(0), pngFor(MAX_ICON_CACHE)]);
+    await overDom.renderCard('death', {
+      place: 'Lumbridge',
+      time: 'now',
+      items: [{ id: 0, name: 'Zero', count: 1 }, { id: MAX_ICON_CACHE, name: 'Newest', count: 1 }],
+    }, { '0': 1, [String(MAX_ICON_CACHE)]: 1 });
+    expect(overDom.root.querySelectorAll('img').map(i => i.src)).toEqual([pngFor(MAX_ICON_CACHE)]);
   });
 });

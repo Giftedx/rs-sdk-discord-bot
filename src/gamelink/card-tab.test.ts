@@ -9,7 +9,8 @@ import { SAMPLE_CARDS } from '../cards/samples';
 import { cardUnlocks } from '../cards/skill-unlocks';
 import { inventorySupplies } from '../cards/inventory-supplies';
 import { CARD_DEVICE_SCALE, CARD_KINDS, CARD_MIN_HEIGHT, CARD_SIZES, EQUIP_SLOTS, CardDataError, cardIconIds, validateCardData } from '../cards/schema';
-import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, type CardTab, openCardTab } from './card-tab';
+import { CARD_PAGE_HTML, MAX_ICON_CACHE } from '../cards/renderer';
+import { allowCardRequest, cardHeight, MAX_PENDING_DRAWS, packWireIcons, type CardTab, openCardTab } from './card-tab';
 import { launchBrowser } from './game-tab';
 
 const T = 60_000;
@@ -1081,5 +1082,77 @@ describe('card tab timeout recovery', () => {
     expect(Date.now() - t0).toBeLessThan(500);
     expect(cdpMethods).toEqual(['Page.close']);
     expect(await pendingDraw).toBeInstanceOf(Error);
+  });
+
+  test('packWireIcons and openCardTab send sentinel 1 for cached icons, resend changed portrait and evicted icons, and call loadSkillIcons with 3 args', async () => {
+    const pngFor = (k: string | number) => `data:image/png;base64,PNG_${k}`;
+    const cache = new Map<string, string>();
+
+    const first = packWireIcons(cache, { '10': pngFor(10), portrait: pngFor('p1'), bad: 'data:image/svg+xml;base64,X' });
+    expect(first).toEqual({ '10': pngFor(10), portrait: pngFor('p1') });
+    expect(cache.has('bad')).toBe(false);
+
+    const second = packWireIcons(cache, { '10': pngFor(10), portrait: pngFor('p2') });
+    expect(second).toEqual({ '10': 1, portrait: pngFor('p2') });
+
+    // Fill cache to MAX_ICON_CACHE, keeping '10' warm and inserting 'new' to evict oldest ('portrait').
+    const rest: Record<string, string> = {};
+    for (let i = 0; i < MAX_ICON_CACHE - 2; i++) rest[String(100 + i)] = pngFor(100 + i);
+    packWireIcons(cache, rest);
+    expect(cache.size).toBe(MAX_ICON_CACHE);
+    const keep10AndEvict = packWireIcons(cache, { '10': pngFor(10), '999': pngFor(999) });
+    expect(keep10AndEvict).toEqual({ '10': 1, '999': pngFor(999) });
+    expect(cache.size).toBe(MAX_ICON_CACHE);
+
+    // 'portrait' was evicted -> must resend full PNG.
+    const resentPortrait = packWireIcons(cache, { portrait: pngFor('p2') });
+    expect(resentPortrait).toEqual({ portrait: pngFor('p2') });
+
+    // Verify openCardTab passes 3 args to loadSkillIcons and uses wire sentinel 1 across repeated draws on the same Page.
+    const loadSkillArgs: unknown[][] = [];
+    const wireIconsSeen: Array<Record<string, unknown>> = [];
+    const iconServer = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(ONE_PIXEL_PNG, { headers: { 'content-type': 'image/png' } });
+      },
+    });
+    const browser = {
+      async newPage() {
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          isClosed: () => false,
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          async evaluate(fn: (...args: unknown[]) => unknown, ...args: unknown[]) {
+            const src = fn.toString();
+            if (src.includes('typeof')) return true;
+            if (src.includes('loadSkillIcons')) { loadSkillArgs.push(args); return 19; }
+            if (src.includes('renderCard')) { wireIconsSeen.push(args[2] as Record<string, unknown>); return 120; }
+            if (src.includes('clearCard')) return undefined;
+            throw new Error(`unexpected evaluate fn: ${src}`);
+          },
+          async screenshot() { return new Uint8Array(ONE_PIXEL_PNG); },
+          async close() {},
+        };
+      },
+    } as unknown as Browser;
+    try {
+      const ct = await openCardTab(browser, { iconHost: `http://127.0.0.1:${iconServer.port}`, skillSheets: sheets, recycleAfterDraws: 0 });
+      const death = { place: 'Lumbridge', time: 'now', items: [{ id: 995, name: 'Coins', count: 1 }] };
+      await ct.draw('death', death);
+      await ct.draw('death', death);
+      await ct.close();
+      expect(CARD_PAGE_HTML).toContain('MAX_ICON_CACHE = 256');
+      expect(loadSkillArgs).toHaveLength(1);
+      expect(loadSkillArgs[0]).toHaveLength(3);
+      const fullPng = 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64');
+      expect(wireIconsSeen).toEqual([{ '995': fullPng }, { '995': 1 }]);
+    } finally {
+      await iconServer.stop(true);
+    }
   });
 });

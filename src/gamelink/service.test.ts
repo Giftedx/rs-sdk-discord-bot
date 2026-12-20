@@ -8,7 +8,7 @@ import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/schema';
 import { loadGameConfig } from '../shared/game-config';
 import { connectGameLink } from './client';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink, type ServedGameLink, type ServedGuildLink } from './link';
-import { LockError, MAX_SKIPPED_SSE_KEEPALIVES, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle, type ServiceOptions } from './service';
+import { COMPANIONS_TTL_MS, LockError, MAX_SKIPPED_SSE_KEEPALIVES, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createDefaultProcStats, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle, type ServiceOptions } from './service';
 
 const TOKEN = 'a'.repeat(40);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -291,11 +291,12 @@ describe('gamelink socket', () => {
     }
   });
 
-  test('health caches /proc stats for 3s TTL, skips cardsDrawn on null card, and exposes authFailures & policyDenials', async () => {
+  test('health caches /proc and /dev/shm stats for 3s TTL, skips cardsDrawn on null card, and exposes authFailures & policyDenials', async () => {
     const dir2 = mkdtempSync(join(tmpdir(), 'gl-health-'));
     const sock2 = join(dir2, 'gl.sock');
     let nowMs = 10_000;
     let procCalls = 0;
+    let shmCalls = 0;
     const logs: string[] = [];
     const nullCardGuild: ServedGuildLink = {
       ...g,
@@ -311,6 +312,7 @@ describe('gamelink socket', () => {
       health: {
         now: () => nowMs,
         readProcStats: () => { procCalls++; return { processCount: 5, pssMb: 120 }; },
+        readShmUsage: () => { shmCalls++; return { totalBytes: 1000, freeBytes: 600, usedBytes: 400 }; },
       },
     });
     try {
@@ -332,24 +334,28 @@ describe('gamelink socket', () => {
         expect(unauth.status).toBe(401);
       }
 
-      // 2 health calls within 3s -> readProcStats called once.
+      // 2 health calls within 3s -> readProcStats and readShmUsage called once.
       const h1 = await (await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit)).json() as {
         authFailures: number;
         browser: { processCount: number | null; pssMb: number | null };
+        shm: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
         guilds: Record<string, { cardsDrawn: number; proxyAuthFailures: number; policyDenials: Record<string, number> }>;
       };
       nowMs += 1_000;
       await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit);
       expect(procCalls).toBe(1);
+      expect(shmCalls).toBe(1);
 
-      // Past 3s TTL -> readProcStats called again.
+      // Past 3s TTL -> both refreshed.
       nowMs += 3_000;
       await fetch('http://gamelink/health', { unix: sock2, headers: { authorization: `Bearer ${TOKEN}` } } as RequestInit);
       expect(procCalls).toBe(2);
+      expect(shmCalls).toBe(2);
 
       expect(h1.authFailures).toBe(2);
       expect(h1.browser.processCount).toBe(5);
       expect(h1.browser.pssMb).toBe(120);
+      expect(h1.shm).toEqual({ totalBytes: 1000, freeBytes: 600, usedBytes: 400 });
       expect(h1.guilds.main!.cardsDrawn).toBe(0);
       expect(h1.guilds.main!.proxyAuthFailures).toBe(3);
       expect(h1.guilds.main!.policyDenials).toEqual({ no_job: 4 });
@@ -362,6 +368,40 @@ describe('gamelink socket', () => {
       await svc2.stop();
       rmSync(dir2, { recursive: true, force: true });
     }
+  });
+
+  test('createDefaultProcStats retries empty companions immediately and refreshes non-empty after 60s', () => {
+    let nowMs = 1_000;
+    let calls = 0;
+    const seenTrees: number[][] = [];
+    const results: number[][] = [[], [200], [200, 300]];
+    const read = createDefaultProcStats({
+      platform: 'linux',
+      now: () => nowMs,
+      companions: () => results[calls++] ?? [200, 300],
+      readPss: pids => {
+        seenTrees.push(pids);
+        return { processes: pids.length, pssMb: pids.length * 10 };
+      },
+    });
+
+    // Empty companion list must not stay cached.
+    expect(read(100)).toEqual({ processCount: 1, pssMb: 10 });
+    expect(calls).toBe(1);
+    nowMs += 500;
+    expect(read(100)).toEqual({ processCount: 2, pssMb: 20 });
+    expect(calls).toBe(2);
+
+    // Non-empty companion list stays cached within COMPANIONS_TTL_MS.
+    nowMs += COMPANIONS_TTL_MS - 1;
+    expect(read(100)).toEqual({ processCount: 2, pssMb: 20 });
+    expect(calls).toBe(2);
+
+    // Refreshes once COMPANIONS_TTL_MS has elapsed.
+    nowMs += 1;
+    expect(read(100)).toEqual({ processCount: 3, pssMb: 30 });
+    expect(calls).toBe(3);
+    expect(seenTrees).toEqual([[100], [100, 200], [100, 200], [100, 200, 300]]);
   });
 
   test('health forwards the Proxy slot counters of each guild, and zero when the link reports none', async () => {

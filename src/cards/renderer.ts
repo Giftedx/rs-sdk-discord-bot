@@ -252,6 +252,8 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 svg text{fill:#ff981f;font-size:11px;font-family:inherit;font-weight:bold}
 `;
 
+export const MAX_ICON_CACHE = 256;
+
 // Plain JavaScript that runs in the card page. It must never parse a string as HTML.
 export const CARD_PAGE_SCRIPT = `
 (function(){
@@ -317,9 +319,53 @@ export const CARD_PAGE_SCRIPT = `
     if (label) { var l = el('div','label'); l.appendChild(el('span','',label)); if (value !== undefined) l.appendChild(el('span','v',value)); p.appendChild(l); }
     return p;
   }
+  var ICON_CACHE = Object.create(null);
+  var ICON_KEYS = [];
+  var MAX_ICON_CACHE = ${MAX_ICON_CACHE};
+  var MERGED_ICONS = null;
+  function isPngDataUrl(src){
+    return typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0;
+  }
+  function touchIcon(key){
+    var idx = ICON_KEYS.indexOf(key);
+    if (idx !== -1) ICON_KEYS.splice(idx, 1);
+    ICON_KEYS.push(key);
+  }
+  function cacheIcon(key, src){
+    if (!isPngDataUrl(src)) return;
+    ICON_CACHE[key] = src;
+    touchIcon(key);
+  }
+  function evictIcons(){
+    while (ICON_KEYS.length > MAX_ICON_CACHE) {
+      delete ICON_CACHE[ICON_KEYS.shift()];
+    }
+  }
+  function mergeIcons(icons){
+    var keys = Object.keys(icons);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var v = icons[k];
+      if (v === 1) {
+        if (Object.hasOwn(ICON_CACHE, k)) touchIcon(k);
+      } else {
+        cacheIcon(k, v);
+      }
+    }
+  }
   function iconSrc(icons, id){
-    var src = id === undefined ? undefined : icons[String(id)];
-    return typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0 ? src : null;
+    if (id === undefined || !icons) return null;
+    var key = String(id);
+    if (!Object.hasOwn(icons, key)) return null;
+    var src = icons[key];
+    if (src === 1) {
+      if (!Object.hasOwn(ICON_CACHE, key)) return null;
+      var cached = ICON_CACHE[key];
+      if (!isPngDataUrl(cached)) return null;
+      if (!MERGED_ICONS || !Object.hasOwn(MERGED_ICONS, key)) touchIcon(key);
+      return cached;
+    }
+    return isPngDataUrl(src) ? src : null;
   }
   function img(src, alt){ var i = document.createElement('img'); i.alt = alt; i.src = src; return i; }
   function unlockRows(c, d, icons){
@@ -1205,7 +1251,7 @@ export const CARD_PAGE_SCRIPT = `
 
   // Cut the skill, prayer, equipment and map icons once per card tab. Magenta is transparent.
   // Returns the number of icons. Runs once, when the card tab opens.
-  window.loadSkillIcons = function(sheets, cells, defaultSize, defaultCols){
+  window.loadSkillIcons = function(sheets, cells, defaultSize){
     var cache = {};
     function load(src){
       if (!cache[src]) cache[src] = new Promise(function(res){ var i = new Image(); i.onload = function(){ res(i); }; i.onerror = function(){ res(null); }; i.src = src; });
@@ -1246,7 +1292,16 @@ export const CARD_PAGE_SCRIPT = `
     var card = el('div','card ' + kind);
     root.appendChild(card);
     var view = typeof frame === 'string' && frame.indexOf('data:image/png;base64,') === 0 ? frame : null;
-    draw(card, data, icons || {}, view);
+    var iconMap = icons || {};
+    var prevMerged = MERGED_ICONS;
+    MERGED_ICONS = iconMap;
+    try {
+      mergeIcons(iconMap);
+      draw(card, data, iconMap, view);
+    } finally {
+      evictIcons();
+      MERGED_ICONS = prevMerged;
+    }
     var imgs = Array.prototype.slice.call(card.querySelectorAll('img'));
     return Promise.all(imgs.map(function(i){ return i.decode().catch(function(){}); })).then(function(){
       return Math.ceil(card.getBoundingClientRect().height);

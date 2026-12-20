@@ -1,12 +1,13 @@
 import { asBuffer } from '../shared/runtime';
 import { isPng } from './schema';
+import { contentIndex } from './model-scene';
 import { renderWorker } from './render-worker';
 
 type Images = Record<number, Uint8Array>;
 
 function renderBatch(ids: number[], signal?: AbortSignal): Promise<Images> {
   return renderWorker<Images>(() => new Worker(new URL('./npc-portraits-worker.ts', import.meta.url).href),
-    ids, 2500, 'Cannot render NPC portraits', signal);
+    { ids, assets: contentIndex() }, 2500, 'Cannot render NPC portraits', signal);
 }
 
 // Cache by type, never by name or world slot. One model worker per card tab at a time.

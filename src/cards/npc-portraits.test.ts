@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { PNG } from 'pngjs';
 import { npcPortraits } from './npc-portraits';
+import { contentIndex, loadFrames } from './model-scene';
 
 test('overlapping inspections share work, only missing types render and failures can retry', async () => {
   const batches: number[][] = [];
@@ -64,3 +65,67 @@ test('pre-aborted signal skips rendering and cache hits refresh LRU order', asyn
   expect(batches.length).toBe(before + 2);
   expect(batches.at(-1)).toEqual([1]);
 });
+
+test('contentIndex indexes .anim frame IDs in one scripts pass and loadFrames reads only matching .anim files', () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/models/_animset', import.meta.url))) return;
+  const idx = contentIndex();
+  expect(idx.defs.npc.length).toBeGreaterThan(0);
+  expect(idx.defs.seq.length).toBeGreaterThan(0);
+  expect(idx.defs.idk.length).toBeGreaterThan(0);
+  expect(idx.defs.obj.length).toBeGreaterThan(0);
+  expect(idx.anims.length).toBeGreaterThan(10);
+  const animByFrame = idx.animByFrame!;
+  expect(animByFrame).toBeDefined();
+  expect(animByFrame.size).toBeGreaterThan(100);
+
+  const [sampleId, samplePath] = animByFrame.entries().next().value!;
+  let unpackedCount = 0;
+  const list: (object | undefined)[] = [];
+  const fakeScene = {
+    Frames: {
+      list,
+      unpack() {
+        unpackedCount++;
+        list[sampleId] = {};
+      },
+    },
+  } as unknown as Parameters<typeof loadFrames>[0];
+
+  loadFrames(fakeScene, [sampleId], idx);
+  expect(samplePath.endsWith('.anim')).toBe(true);
+  expect(unpackedCount).toBe(1);
+
+  // Already loaded frame does not unpack again.
+  loadFrames(fakeScene, [sampleId], idx);
+  expect(unpackedCount).toBe(1);
+
+  // Unindexed ID triggers fallback scan across remaining files.
+  const fallbackList: (object | undefined)[] = [];
+  let fallbackUnpacks = 0;
+  const fallbackScene = {
+    Frames: {
+      list: fallbackList,
+      unpack() {
+        fallbackUnpacks++;
+      },
+    },
+  } as unknown as Parameters<typeof loadFrames>[0];
+  loadFrames(fallbackScene, [65534], idx);
+  expect(fallbackUnpacks).toBe(idx.anims.length);
+});
+
+test('npc-portraits-worker accepts legacy number[] payload as well as { ids, assets }', async () => {
+  if (!existsSync(new URL('../../vendor/rs-sdk/server/content/pack/npc.pack', import.meta.url))) return;
+  const worker = new Worker(new URL('./npc-portraits-worker.ts', import.meta.url).href);
+  try {
+    const images = await new Promise<Record<number, Uint8Array> | null>((resolve, reject) => {
+      worker.onmessage = e => resolve(e.data as Record<number, Uint8Array> | null);
+      worker.onerror = e => reject(e);
+      worker.postMessage([0]);
+    });
+    expect(images?.[0]).toBeDefined();
+    expect(PNG.sync.read(Buffer.from(images![0]!)).width).toBe(96);
+  } finally {
+    worker.terminate();
+  }
+}, 15_000);

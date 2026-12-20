@@ -7,7 +7,7 @@ import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 const levelup = 'scripts/levelup/';
 
 function spellCells() {
-  const cells: Record<string, { sheet: string; index: number; size: number; cols: number }> = {};
+  const cells: Record<string, { sheet: string; index: number; size: number }> = {};
   for (const block of read('scripts/skill_magic/interfaces/magic.if').split(/^\[/m)) {
     const stat = block.match(/^script(\d+)op1=stat_level,magic$/m);
     const sprite = block.match(/^activegraphic=(magicon2?),(\d+)$/m);
@@ -15,7 +15,7 @@ function spellCells() {
     const threshold = block.match(new RegExp('^script' + stat[1] + '=gt,(\\d+)$', 'm'));
     if (!threshold) continue;
     const key = 'spell:' + (Number(threshold[1]) + 1) + ':' + block.split(']')[0];
-    cells[key] = { sheet: sprite[1], index: Number(sprite[2]), size: 20, cols: sprite[1] === 'magicon' ? 25 : 10 };
+    cells[key] = { sheet: sprite[1], index: Number(sprite[2]), size: 20 };
   }
   return cells;
 }

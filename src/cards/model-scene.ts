@@ -22,25 +22,45 @@ export interface ContentIndex {
   models: Map<string, string>;
   defs: Record<DefKind, string[]>;
   anims: string[];
+  animByFrame?: Map<number, string>;
 }
 
 let cachedIndex: ContentIndex | undefined;
+
+function indexAnimFrames(bytes: Uint8Array, path: string, animByFrame: Map<number, string>) {
+  if (bytes.length < 10) return;
+  const headLength = (bytes[bytes.length - 8]! << 8) | bytes[bytes.length - 7]!;
+  const total = (bytes[0]! << 8) | bytes[1]!;
+  if (headLength + 10 > bytes.length || 2 + total * 3 > headLength + 2) return;
+  for (let i = 0; i < total; i++) {
+    const off = 2 + i * 3;
+    const id = (bytes[off]! << 8) | bytes[off + 1]!;
+    if (!animByFrame.has(id)) animByFrame.set(id, path);
+  }
+}
 
 export function contentIndex(): ContentIndex {
   if (cachedIndex) return cachedIndex;
   const models = new Map<string, string>();
   const defs: Record<DefKind, string[]> = { npc: [], seq: [], idk: [], obj: [] };
   const anims: string[] = [];
+  const animByFrame = new Map<number, string>();
   if (existsSync(content)) {
     for (const path of new Bun.Glob('models/**/*.ob2').scanSync({ cwd: content })) {
       models.set(path.split(/[\\/]/).pop()!.slice(0, -4), path);
     }
-    for (const kind of ['npc', 'seq', 'idk', 'obj'] as const) {
-      for (const path of new Bun.Glob('scripts/**/*.' + kind).scanSync({ cwd: content })) defs[kind].push(path);
+    for (const path of new Bun.Glob('scripts/**/*.*').scanSync({ cwd: content })) {
+      if (path.endsWith('.npc')) defs.npc.push(path);
+      else if (path.endsWith('.seq')) defs.seq.push(path);
+      else if (path.endsWith('.idk')) defs.idk.push(path);
+      else if (path.endsWith('.obj')) defs.obj.push(path);
     }
-    for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) anims.push(path);
+    for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) {
+      anims.push(path);
+      indexAnimFrames(new Uint8Array(readFileSync(join(content, path))), path, animByFrame);
+    }
   }
-  return (cachedIndex = { models, defs, anims });
+  return (cachedIndex = { models, defs, anims, animByFrame });
 }
 
 export async function modelScene(assets?: ContentIndex) {
@@ -132,9 +152,24 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence
 }
 
 export function loadFrames(scene: Scene, wanted: number[], assets?: ContentIndex) {
+  const unpacked = new Set<string>();
+  if (assets?.animByFrame?.size) {
+    let missingFromIndex = false;
+    for (const id of wanted) {
+      if (scene.Frames.list[id]) continue;
+      const path = assets.animByFrame.get(id);
+      if (path) unpacked.add(path);
+      else missingFromIndex = true;
+    }
+    for (const path of unpacked) {
+      scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
+    }
+    if (!missingFromIndex && wanted.every(id => scene.Frames.list[id])) return;
+  }
   const files = assets ? assets.anims : new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content });
   for (const path of files) {
     if (wanted.every(id => scene.Frames.list[id])) break;
+    if (unpacked.has(path)) continue;
     scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
   }
 }

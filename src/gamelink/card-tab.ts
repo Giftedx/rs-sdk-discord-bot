@@ -5,8 +5,8 @@ import { animateDialogue, type DialogueAnimation } from '../cards/dialogue-anima
 import { npcPortraits } from '../cards/npc-portraits';
 import { questArt } from '../cards/quest-art';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
-import { CARD_CELLS, loadSkillSheets, SKILL_CELL, SKILL_SHEET_COLUMNS, type SkillSheets } from '../cards/skill-icons';
-import { CARD_PAGE_HTML } from '../cards/renderer';
+import { CARD_CELLS, loadSkillSheets, SKILL_CELL, type SkillSheets } from '../cards/skill-icons';
+import { CARD_PAGE_HTML, MAX_ICON_CACHE } from '../cards/renderer';
 import { cardUnlocks } from '../cards/skill-unlocks';
 import { inventorySupplies } from '../cards/inventory-supplies';
 import {
@@ -64,6 +64,29 @@ function discardStuckPage(p: Page): void {
   })();
 }
 
+export function packWireIcons(cache: Map<string, string>, iconMap: Record<string, string>): Record<string, string | 1> {
+  const wire: Record<string, string | 1> = {};
+  for (const k of Object.keys(iconMap)) {
+    const v = iconMap[k];
+    if (typeof v !== 'string' || !v.startsWith('data:image/png;base64,')) continue;
+    let out: string | 1;
+    if (cache.get(k) === v) {
+      cache.delete(k);
+      cache.set(k, v);
+      out = 1;
+    } else {
+      cache.delete(k);
+      cache.set(k, v);
+      out = v;
+      while (cache.size > MAX_ICON_CACHE) {
+        cache.delete(cache.keys().next().value!);
+      }
+    }
+    Object.defineProperty(wire, k, { value: out, enumerable: true, configurable: true, writable: true });
+  }
+  return wire;
+}
+
 export const MAX_PENDING_DRAWS = 16;
 export const DEFAULT_CARD_DRAW_TIMEOUT_MS = 15_000;
 export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
@@ -111,8 +134,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       const ready = await p.evaluate(() => typeof (window as unknown as { renderCard?: unknown }).renderCard === 'function');
       if (!ready) throw new Error('card page script did not load');
       await p.evaluate(
-        (s, c, z, k) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number, k: number): Promise<number> }).loadSkillIcons(s, c, z, k),
-        sheets as Record<string, string>, CARD_CELLS, SKILL_CELL, SKILL_SHEET_COLUMNS,
+        (s, c, z) => (window as unknown as { loadSkillIcons(s: unknown, c: unknown, z: number): Promise<number> }).loadSkillIcons(s, c, z),
+        sheets as Record<string, string>, CARD_CELLS, SKILL_CELL,
       );
       if (closed || isStale?.()) {
         await p.close().catch(() => {});
@@ -162,6 +185,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   let pending = 0;
   let drawingPage: Page | null = null;
   const lastViewport = new WeakMap<Page, { width: number; height: number }>();
+  const sentIcons = new WeakMap<Page, Map<string, string>>();
 
   async function drawNow<K extends CardKind>(
     kind: K,
@@ -189,11 +213,17 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       const view = frame && (kind === 'instruction_receipt' || kind === 'live_status' || kind === 'nearby' || kind === 'equipment')
         ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
         : null;
+      let pageCache = sentIcons.get(activePage);
+      if (!pageCache) {
+        pageCache = new Map();
+        sentIcons.set(activePage, pageCache);
+      }
+      const wireIcons = packWireIcons(pageCache, iconMap);
       const content = await activePage.evaluate(
         (k, d, i, v) => (window as unknown as { renderCard(k: string, d: unknown, i: unknown, v: string | null): Promise<number> }).renderCard(k, d, i, v),
         kind,
         data as unknown as Record<string, unknown>,
-        iconMap,
+        wireIcons,
         view,
       );
       // The picture is as high as the card content, between the minimum and the largest height.

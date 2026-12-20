@@ -43,14 +43,14 @@ export const CARD_CELLS = {
   ...SPELL_CELLS,
   ...SKILL_CELLS,
   ...Object.fromEntries(Object.entries({ ...TAB_ICONS, combat: 0, run: 11 }).map(([tab, index]) =>
-    ['tab:' + tab, { sheet: 'sideicons', index, size: 30, cols: 13 }])),
+    ['tab:' + tab, { sheet: 'sideicons', index, size: 30 }])),
   ...Object.fromEntries(Object.entries(MAP_DOTS).map(([kind, index]) =>
-    ['dot:' + kind, { sheet: 'mapdots', index, size: 4, height: 5, cols: 4 }])),
+    ['dot:' + kind, { sheet: 'mapdots', index, size: 4, height: 5 }])),
   ...Object.fromEntries(MAP_FUNCTIONS.flatMap((name, index) =>
     name ? [['landmark:' + index, { sheet: 'mapfunction', index, size: 15 }]] : [])),
-  ...Object.fromEntries(slots.map((slot, index) => ['slot:' + slot, { sheet: 'wornicons', index, size: 32, cols: 4 }])),
+  ...Object.fromEntries(slots.map((slot, index) => ['slot:' + slot, { sheet: 'wornicons', index, size: 32 }])),
   ...Object.fromEntries(['prayeron', 'prayeroff'].flatMap(sheet =>
-    PRAYER_NAMES.map((key, index) => [sheet + ':' + key.replaceAll('_', ''), { sheet, index, size: 30, cols: 4 }]))),
+    PRAYER_NAMES.map((key, index) => [sheet + ':' + key.replaceAll('_', ''), { sheet, index, size: 30 }]))),
 };
 const sheets = ['staticons', 'staticons2', 'sideicons', 'wornicons', 'prayeron', 'prayeroff', 'mapdots', 'mapfunction', 'magicon', 'magicon2'] as const;
 export type SkillSheets = Partial<Record<typeof sheets[number], string>>;

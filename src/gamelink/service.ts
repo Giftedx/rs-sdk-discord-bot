@@ -50,6 +50,7 @@ export interface ServiceOptions {
 // limits. Bun allows at most 255.
 export const SERVICE_IDLE_TIMEOUT_S = 60;
 export const PROC_STATS_TTL_MS = 3_000;
+export const COMPANIONS_TTL_MS = 60_000;
 export const SSE_KEEPALIVE_MS = 15_000;
 
 export interface ServiceHandle {
@@ -126,15 +127,29 @@ interface GuildCounters {
   cardErrors: number;
 }
 
-function createDefaultProcStats(): (pid: number) => { processCount: number; pssMb: number } | null {
-  let cachedCompanions: { pid: number; companions: number[] } | null = null;
+export function createDefaultProcStats(
+  deps: {
+    platform?: NodeJS.Platform;
+    now?: () => number;
+    companions?: (pid: number) => number[];
+    readPss?: (pids: number[]) => { pssMb: number; processes: number };
+  } = {},
+): (pid: number) => { processCount: number; pssMb: number } | null {
+  const platform = deps.platform ?? process.platform;
+  const nowFn = deps.now ?? Date.now;
+  const getCompanions = deps.companions ?? browserCompanions;
+  const readPss = deps.readPss ?? readTreesPss;
+  let cachedCompanions: { pid: number; at: number; companions: number[] } | null = null;
   return (pid: number) => {
-    if (process.platform !== 'linux') return null;
+    if (platform !== 'linux') return null;
     try {
+      const nowMs = nowFn();
       const companions = cachedCompanions && cachedCompanions.pid === pid
+        && cachedCompanions.companions.length > 0
+        && nowMs - cachedCompanions.at < COMPANIONS_TTL_MS
         ? cachedCompanions.companions
-        : (cachedCompanions = { pid, companions: browserCompanions(pid) }).companions;
-      const { pssMb, processes } = readTreesPss([pid, ...companions]);
+        : (cachedCompanions = { pid, at: nowMs, companions: getCompanions(pid) }).companions;
+      const { pssMb, processes } = readPss([pid, ...companions]);
       return { processCount: processes, pssMb };
     } catch {
       return null;
@@ -176,7 +191,12 @@ interface RouteContext {
   defaultProcStats: (pid: number) => { processCount: number; pssMb: number } | null;
   startedAtMs: number;
   authFailures: number;
-  procStatsCache: { pid: number; at: number; stats: { processCount: number; pssMb: number } | null } | null;
+  healthStatsCache: {
+    pid: number | null;
+    at: number;
+    procStats: { processCount: number; pssMb: number } | null;
+    shm: { totalBytes: number; freeBytes: number; usedBytes: number } | null;
+  } | null;
   sseClients: Set<SseClient>;
   sseKeepaliveMs: number;
   auditLog: (key: string, format: (suppressed: number) => string) => void;
@@ -314,15 +334,15 @@ function healthBody(ctx: RouteContext) {
   const connected = ctx.health.browserConnected ? ctx.health.browserConnected() : (ctx.link.browserConnected?.() ?? null);
   const pid = ctx.health.browserPid ? ctx.health.browserPid() : (ctx.link.browserPid?.() ?? null);
   let procStats: { processCount: number; pssMb: number } | null = null;
-  if (pid !== null) {
-    if (ctx.procStatsCache && ctx.procStatsCache.pid === pid && nowMs - ctx.procStatsCache.at < PROC_STATS_TTL_MS) {
-      procStats = ctx.procStatsCache.stats;
-    } else {
-      procStats = (ctx.health.readProcStats ?? ctx.defaultProcStats)(pid);
-      ctx.procStatsCache = { pid, at: nowMs, stats: procStats };
-    }
+  let shm: { totalBytes: number; freeBytes: number; usedBytes: number } | null = null;
+  if (ctx.healthStatsCache && ctx.healthStatsCache.pid === pid && nowMs - ctx.healthStatsCache.at < PROC_STATS_TTL_MS) {
+    procStats = ctx.healthStatsCache.procStats;
+    shm = ctx.healthStatsCache.shm;
+  } else {
+    procStats = pid !== null ? (ctx.health.readProcStats ?? ctx.defaultProcStats)(pid) : null;
+    shm = (ctx.health.readShmUsage ?? defaultShmUsage)();
+    ctx.healthStatsCache = { pid, at: nowMs, procStats, shm };
   }
-  const shm = (ctx.health.readShmUsage ?? defaultShmUsage)();
   const guilds: Record<string, unknown> = {};
   for (const [name, g] of ctx.link.guilds) {
     const p = g.proxyStatus();
@@ -495,10 +515,10 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     stateJsonCache: new Map(),
     counters: new Map(),
     health,
-    defaultProcStats: createDefaultProcStats(),
+    defaultProcStats: createDefaultProcStats({ now: nowFn }),
     startedAtMs,
     authFailures: 0,
-    procStatsCache: null,
+    healthStatsCache: null,
     sseClients: new Set(),
     sseKeepaliveMs: opts.sseKeepaliveMs ?? SSE_KEEPALIVE_MS,
     auditLog: createAuditLimiter(opts.auditLogCooldownMs ?? 5_000, nowFn, log),
