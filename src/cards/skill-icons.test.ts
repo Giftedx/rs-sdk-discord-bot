@@ -1,10 +1,27 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import { MAP_FUNCTIONS } from './route-map';
 import { join } from 'node:path';
 import { SKILL_NAMES } from '../shared/goal';
-import { loadSkillSheets, SKILL_CELLS, SKILL_SPRITE_DIR } from './skill-icons';
+import { CARD_CELLS, loadSkillSheets, SKILL_CELLS, SKILL_SPRITE_DIR } from './skill-icons';
 
 describe('skill icons', () => {
+  const map = join(SKILL_SPRITE_DIR, 'mapfunction.png');
+  test.skipIf(!existsSync(map))('every named landmark matches a visible map cell including Slayer master', () => {
+    const { width, height, data } = PNG.sync.read(readFileSync(map));
+    const cols = width / 15;
+    expect(cols).toBe(8);
+    expect(MAP_FUNCTIONS[51]).toBe('Slayer master');
+    for (let i = 0; i < cols * height / 15; i++) {
+      let seen = false;
+      for (let j = 0; j < 225; j++) {
+        const pixel = data.readUInt32BE(4 * ((Math.floor(i / cols) * 15 + Math.floor(j / 15)) * width + i % cols * 15 + j % 15));
+        if (pixel & 255 && pixel >>> 8 !== 0xff00ff) seen = true;
+      }
+      expect(('landmark:' + i) in CARD_CELLS).toBe(seen);
+    }
+  });
   test('every skill of the stats tab has its own cell', () => {
     expect(Object.keys(SKILL_CELLS).sort()).toEqual(SKILL_NAMES.map(name => name.toLowerCase()).sort());
     expect(SKILL_CELLS.slayer).toEqual({ sheet: 'staticons2', index: 1 });

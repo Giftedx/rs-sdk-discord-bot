@@ -8,7 +8,8 @@ describe('validateCardData', () => {
     const near = (landmarks: unknown[]) => validateCardData('nearby', { ...SAMPLE_CARDS.nearby, landmarks });
     const place = { icon: 0, distance: 1, bearing: 270 };
     expect(near([{ ...place, distance: 0, name: 'ignored' }]).landmarks).toEqual([{ icon: 0, distance: 0 }]);
-    for (const invalid of [{ icon: 50 }, { distance: 33 }, { bearing: 360 }, { icon: -1 }, { bearing: undefined }]) {
+    for (const icon of [50, 51, 52, 54]) expect(near([{ ...place, icon }]).landmarks).toEqual([{ ...place, icon }]);
+    for (const invalid of [{ icon: 53 }, { icon: 55 }, { distance: 33 }, { bearing: 360 }, { icon: -1 }, { bearing: undefined }]) {
       expect(() => near([{ ...place, ...invalid }])).toThrow(CardDataError);
     }
     expect(() => near(Array(7).fill(place))).toThrow(CardDataError);

@@ -49,6 +49,7 @@ describe('lookupWorldFacts', () => {
   });
 
   test('Creature of Fenkenstrain uses its quest journal and completion reward', () => {
+    expect(lookupWorldFacts('quest', 'Fenkenstrain')).toContain('Ring of Charos');
     expect(lookupWorldFacts('quest', 'Fenkenstrain')).toContain(
       '## Creature of Fenkenstrain: 2 QP, 1000 thieving XP; varp fenk_quest = 8 when complete',
     );

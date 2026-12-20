@@ -755,7 +755,7 @@ export async function executeToolCall(
       if (q) deps.onProgress(`Looking up game data for "${q.slice(0, 60)}".`);
       if (WORLD_FACT_KINDS.includes(input.kind as WorldFactKind)) {
         const pos = deps.playerPos?.();
-        content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z } : undefined);
+        content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z } : undefined, undefined, wd);
         break;
       }
       const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';

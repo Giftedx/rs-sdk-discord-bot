@@ -46,8 +46,8 @@ export const CARD_CELLS = {
     ['tab:' + tab, { sheet: 'sideicons', index, size: 30, cols: 13 }])),
   ...Object.fromEntries(Object.entries(MAP_DOTS).map(([kind, index]) =>
     ['dot:' + kind, { sheet: 'mapdots', index, size: 4, height: 5, cols: 4 }])),
-  ...Object.fromEntries(MAP_FUNCTIONS.map((_, index) =>
-    ['landmark:' + index, { sheet: 'mapfunction', index, size: 15, cols: 7 }])),
+  ...Object.fromEntries(MAP_FUNCTIONS.flatMap((name, index) =>
+    name ? [['landmark:' + index, { sheet: 'mapfunction', index, size: 15 }]] : [])),
   ...Object.fromEntries(slots.map((slot, index) => ['slot:' + slot, { sheet: 'wornicons', index, size: 32, cols: 4 }])),
   ...Object.fromEntries(['prayeron', 'prayeroff'].flatMap(sheet =>
     PRAYER_NAMES.map((key, index) => [sheet + ':' + key.replaceAll('_', ''), { sheet, index, size: 30, cols: 4 }]))),

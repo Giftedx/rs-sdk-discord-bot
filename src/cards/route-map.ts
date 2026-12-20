@@ -10,7 +10,7 @@ export const MAP_DOTS = { item: 0, npc: 1, player: 2 } as const;
 export type NearbyMarker = { kind: keyof typeof MAP_DOTS; x: number; z: number };
 
 // mapfunction.png cells in the order specified by the pinned .loc definitions.
-// Cell 50 (vegetable stall) is blank in this revision.
+// Cell 53 is blank. Keep the gap so the makeover mage remains at its game index.
 export const MAP_FUNCTIONS = [
   'General store', 'Sword shop', 'Magic shop', 'Axe shop', 'Helmet shop', 'Bank', 'Quest start',
   'Amulet shop', 'Mining site', 'Furnace', 'Anvil', 'Combat training', 'Dungeon entrance',
@@ -20,6 +20,7 @@ export const MAP_FUNCTIONS = [
   'Tanner', 'Rare trees', 'Spinning wheel', 'Food shop', 'Cooking shop', 'Minigame', 'Water source',
   'Cooking range', 'Skirt shop', 'Pottery', 'Flour mill', 'Mining shop', 'Chainbody shop',
   'Silver stall', 'Fur stall', 'Spice stall', 'Agility course',
+  'Vegetable stall', 'Slayer master', 'Hairdresser', '', 'Makeover mage',
 ] as const;
 export const MAX_LANDMARKS = 6;
 export const LANDMARK_RADIUS = 32;

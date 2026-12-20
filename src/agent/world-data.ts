@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Spells } from '../../vendor/rs-sdk/sdk/spells';
+import { regionName } from '../shared/regions';
 
 export type LookupKind = 'all' | 'item' | 'npc' | 'loc' | 'shop' | 'spell';
 
@@ -18,6 +19,7 @@ export interface ShopSource {
 }
 
 export interface WorldData {
+  npcSpawns?(query: string, near?: { x: number; z: number }): string[];
   shopCatalog?(): readonly ShopSource[];
   checkRev289Names(code: string): string[];
   lookupGameData(query: string, kind?: LookupKind): string;
@@ -311,27 +313,6 @@ function parseJm2Section(text: string, sectionHeader: string, baseX: number, bas
   }
 }
 
-function regionLabel(x: number, z: number): string {
-  if (z >= 6400) return 'Underground/Dungeon';
-  if (z >= 3520) return 'Wilderness';
-  if (x >= 3200 && x <= 3260 && z >= 3190 && z <= 3265) return 'Lumbridge';
-  if (x >= 3160 && x <= 3255 && z >= 3130 && z < 3190) return 'Lumbridge Swamp';
-  if (x >= 3070 && x <= 3135 && z >= 3220 && z <= 3300) return 'Draynor';
-  if (x >= 3000 && x <= 3065 && z >= 3180 && z <= 3260) return 'Port Sarim';
-  if (x >= 2930 && x <= 2999 && z >= 3185 && z <= 3250) return 'Rimmington';
-  if (x >= 2935 && x <= 3065 && z >= 3310 && z <= 3400) return 'Falador';
-  if (x >= 3065 && x <= 3120 && z >= 3395 && z <= 3455) return 'Barbarian Village';
-  if (x >= 3065 && x <= 3130 && z >= 3460 && z <= 3519) return 'Edgeville';
-  if (x >= 3165 && x <= 3300 && z >= 3350 && z <= 3475) return 'Varrock';
-  if (x >= 3265 && x <= 3340 && z >= 3135 && z <= 3325) return 'Al Kharid';
-  if (x >= 2690 && x <= 2960 && z <= 3260) return 'Karamja';
-  if (x >= 2430 && x <= 2690 && z >= 3240 && z <= 3360) return 'Ardougne';
-  if (x >= 2520 && x <= 2640 && z >= 3070 && z <= 3135) return 'Yanille';
-  if (x >= 2690 && x <= 2840 && z >= 3420 && z <= 3520) return 'Camelot/Catherby';
-  if (x >= 2860 && x <= 2940 && z >= 3400 && z <= 3560) return 'Taverley/Burthorpe';
-  return 'Overworld';
-}
-
 function tileDistance(t: WorldTile, near: { x: number; z: number }): number {
   return Math.max(Math.abs(t.x - near.x), Math.abs(t.z - near.z)) + LEVEL_STEP * t.level;
 }
@@ -349,7 +330,7 @@ function formatTilesSummary(tiles: readonly WorldTile[], nearPos?: { x: number; 
   }
   const shown = deduped.map(t => {
     const dist = nearPos ? ` ~${Math.round(Math.hypot(t.x - nearPos.x, t.z - nearPos.z))} tiles` : '';
-    return `${regionLabel(t.x, t.z)} (${t.x},${t.z},${t.level})${dist}`;
+    return `${regionName(t.x, t.z, t.level)} (${t.x},${t.z},${t.level})${dist}`;
   }).join('; ');
   return tiles.length > deduped.length ? `${shown} (+${tiles.length - deduped.length} more)` : shown;
 }
@@ -1186,6 +1167,18 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
 
   let catalog: ShopSource[] | undefined;
   return {
+    npcSpawns(query, near) {
+      const name = query.replace(/^npc\s+/i, '').trim().toLowerCase();
+      if (!hasContent || !name) return [];
+      const rows: string[] = [];
+      for (const n of getNpcs().values()) {
+        if (n.id === undefined || n.name.toLowerCase() !== name) continue;
+        const tiles = getSpawns().npc.get(n.id);
+        if (tiles?.length) rows.push(`- ${n.name} (id ${n.id}): ${formatTilesSummary(tiles, near)}`);
+        if (rows.length === 5) break;
+      }
+      return rows;
+    },
     shopCatalog() {
       if (catalog) return catalog;
       const rows: ShopSource[] = [];

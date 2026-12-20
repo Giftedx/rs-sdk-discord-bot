@@ -352,7 +352,7 @@ export function nearestSites(
       p: plane,
       area: placeLabel(wk.areas(), x, z),
       f2p: f2p === 1,
-      wild: wildernessLevel(x, z),
+      wild: wildernessLevel(x, z, plane),
       what: { [name]: count },
     })));
     if (rows.length === 0 && q.kind === null) {
@@ -369,7 +369,8 @@ export function nearestSites(
       if (!reFilter.test(`${s.name} ${Object.keys(s.what).join(' ')} ${(s.fish ?? []).flatMap(m => m.catches.map(c => c[0])).join(' ')}`)) continue;
     }
     if (opts.f2pOnly && !s.f2p) continue;
-    if (!opts.allowWilderness && s.wild > 0) continue;
+    const wild = wildernessLevel(s.x, s.z, s.p);
+    if (!opts.allowWilderness && wild > 0) continue;
     if (!opts.includeRestricted && !requirementsMet(s.req, ctx)) continue;
     if (!opts.anyIsland && (s.z >= 6400) !== underground) continue;
     if (!underground && !opts.anyIsland && islandOf(s.x, s.z) !== island) continue;
@@ -377,7 +378,7 @@ export function nearestSites(
     // A floor costs about one staircase; another island costs a boat trip.
     const offIsland = !underground && islandOf(s.x, s.z) !== island ? 300 : 0;
     const cost = estimatePathCost(from, s) + Math.abs(s.p - fromPlane) * 30 + offIsland;
-    results.push({ ...s, distance, cost });
+    results.push({ ...s, wild, distance, cost });
   }
   results.sort((a, b) => a.cost - b.cost);
   return results.slice(0, Math.max(1, opts.limit ?? 5));
@@ -403,7 +404,7 @@ export interface WorldBankResult extends NearestBankResult {
 /**
  * The nearest bank by estimated path from the player, from the full knowledge/world bank list. Leaves out banks
  * behind unmet quest or skill requirements and banks on another island. A bank behind the toll gate costs extra and
- * needs 10 coins unless `tollWaived` (Prince Ali Rescue). On an upper floor of Lumbridge Castle it returns the castle bank.
+ * needs 10 coins unless `tollWaived` (Prince Ali Rescue). Upper floors use the shared coordinate hints.
  */
 export function nearestBank(
   sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
@@ -1897,7 +1898,7 @@ export async function walkExact(
   if (!start || !isAlive(sdk) || start.combat?.inCombat || isFleeing(protections)) return fail('Unsafe to walk');
   const valid = (v: number) => Number.isInteger(v) && v > 0 && v < 16384;
   if (!valid(x) || !valid(z)) return fail('Invalid waypoint');
-  if (wildernessLevel(x, z) > 0) return fail('Path enters the Wilderness');
+  if (wildernessLevel(x, z, start.level) > 0) return fail('Path enters the Wilderness');
   if (start.worldX === x && start.worldZ === z) return 'Already there';
 
   // The pinned Client.tryMove always writes a run flag, even for sendWalk(false).
@@ -1923,7 +1924,7 @@ export async function walkExact(
     for (let n = 0; n < length; n++) {
       sx += Math.sign(dx);
       sz += Math.sign(dz);
-      if (wildernessLevel(sx, sz) > 0) return fail('Path enters the Wilderness');
+      if (wildernessLevel(sx, sz, start.level) > 0) return fail('Path enters the Wilderness');
       steps.push({ x: sx, z: sz });
     }
   }

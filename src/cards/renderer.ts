@@ -1210,12 +1210,14 @@ export const CARD_PAGE_SCRIPT = `
     }
     return Promise.all(Object.keys(cells).map(function(name){
       var c = cells[name];
-      var size = c.size || defaultSize, cols = c.cols || defaultCols;
+      var size = c.size || defaultSize;
       var height = c.height || size;
       var src = sheets[c.sheet];
       if (typeof src !== 'string' || src.indexOf('data:image/png;base64,') !== 0) return null;
       return load(src).then(function(im){
         if (!im) return;
+        var cols = im.naturalWidth / size;
+        if (!Number.isInteger(cols) || cols < 1 || (Math.floor(c.index / cols) + 1) * height > im.naturalHeight) return;
         var cv = document.createElement('canvas'); cv.width = size; cv.height = height;
         var g = cv.getContext('2d');
         g.drawImage(im, (c.index % cols) * size, Math.floor(c.index / cols) * height, size, height, 0, 0, size, height);

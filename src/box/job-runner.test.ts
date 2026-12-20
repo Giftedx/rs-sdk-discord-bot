@@ -367,6 +367,8 @@ describe('job runner hardening (C6, C12, E2)', () => {
     copyFileSync(join(import.meta.dir, 'helpers.ts'), join(root, 'src', 'box', 'helpers.ts'));
     copyFileSync(join(import.meta.dir, '..', 'shared', 'regions.ts'), join(root, 'src', 'shared', 'regions.ts'));
     copyFileSync(join(import.meta.dir, '..', 'shared', 'world-knowledge.ts'), join(root, 'src', 'shared', 'world-knowledge.ts'));
+    mkdirSync(join(root, 'knowledge', 'world'), { recursive: true });
+    copyFileSync(join(import.meta.dir, '../../knowledge/world/banks.json'), join(root, 'knowledge/world/banks.json'));
     return root;
   }
 

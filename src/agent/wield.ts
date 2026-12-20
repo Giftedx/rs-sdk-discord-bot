@@ -8,7 +8,7 @@ import { join } from 'node:path';
 /** The wield rule of each wiki item page, by page source ("wiki/items/rune-axe.md"). */
 export type WieldRules = Record<string, string>;
 
-export type WieldSkill = 'Attack' | 'Defence' | 'Strength' | 'Ranged' | 'Magic';
+export type WieldSkill = 'Attack' | 'Defence' | 'Strength' | 'Ranged' | 'Magic' | 'Slayer';
 
 export interface WieldRequirement {
   levels: Partial<Record<WieldSkill, number>>;
@@ -85,7 +85,10 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
   const unknown: string[] = [];
   const bySym = new Map<string, WieldRequirement>();
   const byPage = new Map<string, { sym: string; rule: string }[]>();
-  for (const f of walk(join(scripts, 'levelrequire'), '.rs2')) {
+  const files = walk(join(scripts, 'levelrequire'), '.rs2');
+  const slayer = join(scripts, 'skill_slayer', 'scripts', 'slayer_equipment.rs2');
+  if (existsSync(slayer)) files.push(slayer);
+  for (const f of files) {
     const lines = readFileSync(f, 'utf8').split(/\r?\n/);
     lines.forEach((line, i) => {
       const head = /^\[opheld2,([a-z0-9_]+)\]\s*(.*)$/.exec(line);
@@ -96,11 +99,20 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
       for (let j = i + 1; j < lines.length && !lines[j]!.startsWith('['); j++) block.push(lines[j]!);
       const text = block.join('\n');
       const call = /@(levelrequire_[a-z_]+)\(([^)]*)\)/.exec(text);
-      // The granite maul tests both base stats inline before it equips.
-      const inline = /^\s*if\s*\(\s*stat_base\(attack\)\s*<\s*(\d+)\s*\|\s*stat_base\(strength\)\s*<\s*(\d+)\s*\)\s*\{[^{}]*return;\s*\}\s*~equip\(last_slot\);/.exec(text);
+      // A failed base-stat check returns before equip. Keep every condition, in script order.
+      const inline = /^\s*if\s*\((.*?)\)\s*\{[^{}]*return;\s*\}\s*~equip\(last_slot\);/s.exec(text.replace(/\/\/[^\n]*/g, ''));
+      const levels: WieldRequirement['levels'] = {};
+      if (inline) {
+        for (const clause of inline[1]!.split('|')) {
+          const stat = /^\s*stat_base\((attack|defence|strength|magic|ranged|slayer)\)\s*<\s*(\d+)\s*$/.exec(clause);
+          if (!stat) { unknown.push(sym); return; }
+          const skill = stat[1]!;
+          levels[(skill[0]!.toUpperCase() + skill.slice(1)) as WieldSkill] = Number(stat[2]);
+        }
+      }
       // The tutorial items (bronze axe, dagger, pickaxe) have no level check.
       if (!call && !inline) { if (!/@tutorial_island_equip/.test(text)) unknown.push(sym); return; }
-      let req = inline ? wieldRequirement('attack_and_strength', inline.slice(1))
+      let req = inline ? { levels, text: formatWieldText(levels) }
         : wieldRequirement(call![1]!, call![2]!.split(',').map(s => s.trim()));
       if (req === null) { unknown.push(`${sym}: ${call?.[1]}`); return; }
       const viking = /%viking\s*<\s*\^viking_complete/.test(text);
@@ -170,14 +182,14 @@ export function mergeTierRows(
 }
 
 const MELEE = new Set(['weapon_stab', 'weapon_slash', 'weapon_spear', 'weapon_blunt', 'weapon_axe', 'weapon_spiked',
-  'weapon_polearm', 'weapon_2h_sword', 'weapon_claws', 'weapon_pickaxe', 'weapon_scythe']);
+  'weapon_polearm', 'weapon_2h_sword', 'weapon_claws', 'weapon_pickaxe', 'weapon_scythe', 'weapon_whip']);
 const STYLES = [
   { key: 'stabattack', title: 'stab' },
   { key: 'slashattack', title: 'slash' },
   { key: 'crushattack', title: 'crush' },
   { key: 'strengthbonus', title: 'strength (max hit)' },
 ] as const;
-const TIERS = [1, 5, 10, 20, 30, 40, 50, 60];
+const TIERS = [1, 5, 10, 20, 30, 40, 50, 60, 70];
 
 /**
  * The search shows at most 1500 characters of a page, so a longer page splits into parts. A page
@@ -281,7 +293,12 @@ export function meleeWeaponPages(objs: Map<string, ObjConfig>, bySym: ReadonlyMa
   // Not real weapons: the random-event items (broken pickaxe, pickaxe handle), the test configs,
   // and the staff item poisoned_dagger_p (255 on every bonus, see player/scripts/appearance.rs2).
   const notReal = (sym: string, o: ObjConfig) => isIgnoredObj(sym, o) || STYLES.some(s => objParamNum(o, s.key) >= 200);
-  const weapons = [...objs].filter(([sym, o]) => o.wearpos === 'righthand' && MELEE.has(o.category ?? '') && o.name && !notReal(sym, o))
+  const weapons = [...objs].filter(([sym, o]) => {
+    const req = bySym.get(sym);
+    // Only Attack is known here. The full catalogue keeps gear with other skill gates.
+    if (req && Object.keys(req.levels).some(skill => skill !== 'Attack')) return false;
+    return o.wearpos === 'righthand' && MELEE.has(o.category ?? '') && o.name && !notReal(sym, o);
+  })
     .map(([sym, o]) => {
       const req = bySym.get(sym);
       const attack = req?.levels.Attack ?? 1;

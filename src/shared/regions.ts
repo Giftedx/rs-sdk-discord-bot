@@ -1,5 +1,5 @@
 // Canonical rev-289 world region, Wilderness, Entrana, and bank coordinate helpers.
-// Pure module with zero imports so both shared code and standalone box helpers can use it.
+import { worldKnowledge } from './world-knowledge';
 
 export interface BankLocation {
   readonly name: string;
@@ -17,29 +17,18 @@ export interface NearestBankResult {
   distance: number;
 }
 
-export const BANKS: readonly BankLocation[] = [
-  { name: 'Lumbridge Castle', x: 3208, z: 3220, plane: 2 },
-  { name: 'Draynor', x: 3092, z: 3243, plane: 0 },
-  { name: 'Al Kharid', x: 3269, z: 3167, plane: 0 },
-  { name: 'Varrock West', x: 3185, z: 3436, plane: 0 },
-  { name: 'Varrock East', x: 3253, z: 3420, plane: 0 },
-  { name: 'Edgeville', x: 3094, z: 3491, plane: 0 },
-  { name: 'Falador West', x: 2946, z: 3368, plane: 0 },
-  { name: 'Falador East', x: 3013, z: 3355, plane: 0 },
-  { name: 'Catherby', x: 2808, z: 3441, plane: 0, members: true },
-  { name: "Seers' Village", x: 2725, z: 3493, plane: 0, members: true },
-  { name: 'Ardougne North', x: 2615, z: 3332, plane: 0, members: true },
-  { name: 'Ardougne South', x: 2655, z: 3283, plane: 0, members: true },
-  { name: 'Yanille', x: 2612, z: 3093, plane: 0, members: true },
-  { name: 'Shilo Village', x: 2852, z: 2955, plane: 0, members: true },
-  { name: 'Gnome Stronghold', x: 2445, z: 3424, plane: 1, members: true },
-];
+// The coordinate hints and sandboxed helpers use the same stand tiles.
+const banks = worldKnowledge().banks();
+export const BANKS: readonly BankLocation[] = banks.map(b => ({
+  name: b.name.replace(/ bank$/i, ''),
+  x: b.x, z: b.z, plane: b.p, ...(!b.f2p ? { members: true } : {}),
+}));
 
-/** Returns the Wilderness combat-level bracket (1+) on the surface Wilderness, or 0 elsewhere. */
-export function wildernessLevel(x: number, z: number): number {
-  if (z >= 3520 && z < 6400 && x >= 2944 && x <= 3392) {
-    return Math.floor((z - 3520) / 8) + 1;
-  }
+/** Server wilderness_zones.dbrow and wilderness_levels.rs2 use inclusive rectangles. */
+export function wildernessLevel(x: number, z: number, plane = 0): number {
+  if (x < 2944 || x > 3391 || plane < 0 || plane > 3) return 0;
+  if (z >= 3520 && z < 6400) return Math.floor((z - 3520) / 8) + 1;
+  if (plane === 0 && z >= 9920 && z < 12800) return Math.floor((z - 9920) / 8) + 1;
   return 0;
 }
 
@@ -57,6 +46,12 @@ interface RegionBox {
 }
 
 const SURFACE_REGIONS: readonly RegionBox[] = [
+  { name: 'Slayer Tower', minX: 3400, maxX: 3455, minZ: 3520, maxZ: 3570 },
+  { name: "Fenkenstrain's Castle", minX: 3536, maxX: 3576, minZ: 3530, maxZ: 3575 },
+  { name: 'Canifis', minX: 3470, maxX: 3535, minZ: 3460, maxZ: 3519 },
+  { name: 'Morytania', minX: 3440, maxX: 3775, minZ: 3136, maxZ: 3583 },
+  { name: 'Rellekka', minX: 2610, maxX: 2699, minZ: 3640, maxZ: 3711 },
+  { name: 'Shilo Village', minX: 2820, maxX: 2890, minZ: 2930, maxZ: 3000 },
   { name: 'Tutorial Island', minX: 3056, maxX: 3167, minZ: 3056, maxZ: 3135 },
   { name: "Wizards' Tower", minX: 3095, maxX: 3125, minZ: 3145, maxZ: 3175 },
   { name: 'Lumbridge Swamp', minX: 3136, maxX: 3260, minZ: 3136, maxZ: 3199 },
@@ -87,10 +82,10 @@ const SURFACE_REGIONS: readonly RegionBox[] = [
 ];
 
 /** Returns a human-readable rev-289 region name for `(x, z, plane)`. */
-export function regionName(x: number, z: number, _plane = 0): string {
-  if (z >= 6400) return 'Underground/Dungeon';
-  const wildy = wildernessLevel(x, z);
+export function regionName(x: number, z: number, plane = 0): string {
+  const wildy = wildernessLevel(x, z, plane);
   if (wildy > 0) return `Wilderness (lvl ${wildy})`;
+  if (z >= 6400) return 'Underground/Dungeon';
   if (onEntrana(x, z)) return 'Entrana';
   for (const r of SURFACE_REGIONS) {
     if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ) return r.name;
@@ -102,14 +97,11 @@ export function regionName(x: number, z: number, _plane = 0): string {
 export function formatPlace(x: number, z: number, plane = 0): string {
   const rx = Math.round(x);
   const rz = Math.round(z);
-  const wildy = wildernessLevel(x, z);
+  const wildy = wildernessLevel(x, z, plane);
   const label = wildy > 0 ? `Wilderness lvl ${wildy}` : regionName(x, z, plane);
   const floor = plane > 0 ? `, floor ${plane}` : '';
   return `${label}${floor} (${rx}, ${rz})`;
 }
-
-const inLumbridgeCastleUpper = (x: number, z: number, plane: number): boolean =>
-  plane > 0 && x >= 3200 && x <= 3218 && z >= 3208 && z <= 3230;
 
 const inGnomeStronghold = (x: number, z: number): boolean =>
   x >= 2368 && x <= 2500 && z >= 3380 && z <= 3520;
@@ -122,21 +114,24 @@ const onKaramja = (x: number, z: number): boolean =>
 
 /**
  * Returns the closest surface-reachable bank.
- * Prefers `plane === 0` banks unless already on Lumbridge Castle upper floors or inside Gnome Stronghold,
+ * Prefers ground-floor banks outside Gnome Stronghold,
  * and avoids toll-gated / island-locked banks (Al Kharid, Shilo Village) when outside their area.
  */
 export function nearestBank(x: number, z: number, plane = 0): NearestBankResult {
-  const allowLumbridgeTop = inLumbridgeCastleUpper(x, z, plane);
   const allowGnomeStronghold = inGnomeStronghold(x, z);
   const insideAlKharid = inAlKharid(x, z);
   const insideKaramja = onKaramja(x, z);
 
-  const candidates = BANKS.filter(b => {
-    if (b.name === 'Lumbridge Castle') return allowLumbridgeTop;
-    if (b.name === 'Gnome Stronghold') return allowGnomeStronghold;
-    if (b.plane !== 0) return false;
-    if (b.name === 'Al Kharid' && !insideAlKharid) return false;
-    if (b.name === 'Shilo Village' && !insideKaramja) return false;
+  const candidates = BANKS.filter((b, i) => {
+    if (b.name === 'Grand Tree' || b.name === 'Gnome Stronghold south') return allowGnomeStronghold && (plane === 0 || b.plane === plane);
+    if (b.plane !== 0 || b.z >= 4000) return false;
+    if (banks[i]!.req?.length) {
+      // Coordinates alone cannot prove a quest or skill. Only suggest a gated bank
+      // if the player already stands inside the corresponding restricted area.
+      return (b.name === 'Shilo Village' && insideKaramja && regionName(x, z) === 'Shilo Village')
+        || (b.name === 'Canifis' && ['Canifis', 'Morytania', 'Slayer Tower', "Fenkenstrain's Castle"].includes(regionName(x, z)));
+    }
+    if (['Al Kharid', 'Shantay Pass bank chest', 'Duel Arena'].includes(b.name) && !insideAlKharid) return false;
     return true;
   });
 

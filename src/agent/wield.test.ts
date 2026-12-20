@@ -79,7 +79,8 @@ describe('wield rules', () => {
     ]);
     const stab = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-stab.md')!;
     expect(stab.text).toContain('- Attack 1 to 39: Iron sword (+6 stab, +5 strength, speed 4; no level needed).');
-    expect(stab.text).toContain('- Attack 40 or more: Rune halberd (+48 stab, +68 strength, speed 4; members, needs Attack 40 and Strength 20). Free: Rune sword');
+    expect(stab.text).toContain('- Attack 40 or more: Rune sword');
+    expect(stab.text).not.toContain('Rune halberd');
     expect(stab.text).not.toContain('Poisoned');
     expect(stab.text).not.toContain('Pickaxe handle');
   });
@@ -143,7 +144,17 @@ describe('wield rules', () => {
 
   const sdk = join(import.meta.dir, '..', '..', 'vendor', 'rs-sdk');
   test.skipIf(!existsSync(join(sdk, 'server', 'content', 'scripts', 'levelrequire')))('the real server: every check is read', () => {
-    const { rules, unknown } = readWieldRules(sdk);
+    const { rules, unknown, bySym, objs } = readWieldRules(sdk);
+    expect(bySym.get('slayer_leafbladed_spear')?.levels).toEqual({ Slayer: 55, Attack: 50 });
+    expect(bySym.get('slayer_broad_arrows')?.levels).toEqual({ Slayer: 55, Ranged: 50 });
+    expect(bySym.get('slayer_staff')?.levels).toEqual({ Slayer: 55, Magic: 50 });
+    expect(bySym.get('slayer_mirror_shield')?.levels).toEqual({ Slayer: 25, Defence: 20 });
+    expect(bySym.get('slayer_nosepeg')?.text).toBe('Slayer 60');
+    expect(bySym.get('slayer_earmuffs')?.text).toBe('Slayer 15');
+    expect(bySym.get('slayer_facemask')?.text).toBe('Slayer 10');
+    const slash = meleeWeaponPages(objs, bySym).find(p => p.source.endsWith('-slash.md'))!.text;
+    expect(slash).toMatch(/Attack 70 or more: .*Abyssal whip/i);
+    expect(slash.split('Attack 70')[0]).not.toContain('Abyssal whip');
     expect(unknown).toEqual([]);
     expect(Object.keys(rules).length).toBeGreaterThan(300);
     expect(rules['wiki/items/granite-maul.md']).toBe('Attack 50 and Strength 50');
@@ -176,6 +187,6 @@ describe('wield rules', () => {
     expect(rules.get('mystic_staff')!.levels.Attack).toBeUndefined();
     expect(rules.get('mystic_staff')!.levels.Defence).toBe(40);
     const stab = meleeWeaponPages(objs, rules).find(p => p.source === 'knowledge/best-melee-weapon-stab.md')!;
-    expect(stab.text).toContain('- Attack 1 or more: Mystic staff (+20 stab, +15 strength, speed 4; needs Magic 50 and Defence 40).');
+    expect(stab.text).not.toContain('Mystic staff');
   });
 });

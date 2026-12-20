@@ -1090,8 +1090,8 @@ describe('continue mode', () => {
   test('ordered interactions check the gate direction, named bank and final interface', async () => {
     const text = 'Walk on foot to Varrock East bank using the westbound exit of the nearby Varrock gate. Open the bank, leave it open and stop there. No transfers, teleports, trades, item use, combat or other actions.';
     const initial = { x: 3265, z: 3398 };
-    const path = [{ x: 3264, z: 3405 }, { x: 3263 }, { x: 3253, z: 3420 }];
-    expect(await runSequence(text, initial, [...path, { open: true, x: 3252 }]))
+    const path = [{ x: 3264, z: 3405 }, { x: 3263 }, { x: 3254, z: 3420 }];
+    expect(await runSequence(text, initial, [...path, { open: true, x: 3253 }]))
       .toMatchObject({ outcome: 'done', observed: ['walk', 'exit', 'walk', 'open'] });
     expect(await runSequence(text, initial, [path[0]!, {}]))
       .toMatchObject({ outcome: 'unverified', observed: ['walk', 'exit'] });
@@ -1278,6 +1278,8 @@ describe('continue mode', () => {
       ['Train Fishing to level 40', 40, 'done'],
       ['Get 40 Slayer', 40, 'unverified', 'Stat18'],
       ['Train Slayer to level 40', 39, 'unsuccessful', 'Slayer'],
+      ['Train Runecrafting to level 40', 39, 'unsuccessful', 'Runecraft'],
+      ['Get 40 defense', 39, 'unsuccessful', 'Defence'],
       ['Get 40 Slayer', 40, 'done', 'Slayer'],
       ['Bank 20 oak logs', 40, 'unverified'],
     ] as const) {
