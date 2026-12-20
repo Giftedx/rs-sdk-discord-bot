@@ -1,6 +1,6 @@
 # Free-to-Play quest steps: Imp Catcher, Witch's Potion, Doric's Quest
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc) and `knowledge/world/quests.json`, whose steps come from rs-sdk-bot runs that completed each quest. `lookup_game_data` kind `quest` gives the same data for every quest.
+Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/world/quests.json`, whose steps come from rs-sdk-bot runs that completed each quest. `lookup_game_data` kind `quest` gives the same data for every quest.
 
 ## Imp Catcher
 

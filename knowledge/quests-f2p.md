@@ -1,6 +1,6 @@
 # Free-to-Play quests
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc, `quest.constant`, `quests.rs2`, and `quests/quest_*/`).
+Checked against the server code (vendor/rs-sdk at 871cca19a, `quest.constant`, `quests.rs2`, and `quests/quest_*/`).
 All 18 free-to-play quests yield **39 Quest Points** in total.
 
 | Quest | QP | Requirements | Start NPC / location | Key rewards |

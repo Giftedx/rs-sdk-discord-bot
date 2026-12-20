@@ -1,6 +1,6 @@
 # Armour and weapon levels: what you need to wear or wield
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at 871cca19a). Where this page disagrees with
 wiki/skills/defence.md, wiki/skills/ranged.md or wiki/skills/attack.md, this page is correct.
 The wield checks are in `server/content/scripts/levelrequire/scripts/tier*.rs2`. Every check
 uses the base level, so a potion boost does not help. An item with no check needs no level.
@@ -25,7 +25,7 @@ The wiki/skills/defence.md table puts most metals one tier too high. The real De
 
 - The rune platebody (and its trimmed, gold and god versions) also needs the Dragon Slayer quest.
 - Dragon med helm, chainbody and platelegs need Defence 60 and no quest. The dragon sq shield needs Defence 60 and Legends' Quest.
-- There is no White armour, no Mystic robes and no Zamorak robes on this server.
+- Mystic robes, hats, gloves and boots require Magic 40 and Defence 20.
 
 ## Metal weapons (Attack level)
 
@@ -34,6 +34,7 @@ Bronze 1, iron 1, steel 5, black 10, mithril 20, adamant 30, rune 40, dragon 60.
 - Halberds also need Strength: black Attack 10 and Strength 5, mithril 20 and 10, adamant 30 and 15, rune 40 and 20.
 - Dragon dagger and dragon longsword need the Lost City quest. Dragon mace and dragon battleaxe need Heroes' Quest. The dragon spear needs no quest. The dragon halberd needs Attack 60, Strength 30 and Regicide.
 - Battlestaves need Magic 30 and Attack 30. Mystic staves need Magic 40 and Attack 40. Iban's staff needs Magic 50 and Attack 50.
+- The granite maul needs Attack 50 and Strength 50. The abyssal whip needs Attack 70.
 - The granite shield needs Defence 50 and Strength 50.
 
 ## Ranged armour (Ranged and Defence levels)

@@ -55,7 +55,7 @@ Anti-goals. These results are failures, even if the bot works:
 
 ## 4. What the design relies on in rs-sdk
 
-Each fact below comes from the rs-sdk source at commit `3506b20`. Where a file is named, the fact is a reading of that file. No test of this project checks these facts, with one exception: `src/gamelink/policy.test.ts` compares the allow list of action types with the client source.
+These facts come from the [Giftedx fork of rs-sdk](https://github.com/Giftedx/rs-sdk/tree/871cca19a474bb0fafa6e6dbcec760489d99d5cf) at commit `871cca1`. The fork carries MaxBittker's game content and local SDK changes. The action policy test in `src/gamelink/policy.test.ts` compares the allowed action types with the client source.
 
 - The SDK never talks to the game server directly. A game client logs in and registers with the gateway under the account name. The SDK opens a second connection to the gateway with the name and the password.
 - One account allows one `control` connection. A new one removes the old one (`server/gateway/gateway.ts`).
@@ -64,7 +64,7 @@ Each fact below comes from the rs-sdk source at commit `3506b20`. Where a file i
 - The client draws on a 2D canvas with the ID `canvas`, 765 by 503 pixels. The game view is 512 by 334 at (4,4). The game tab checks the ID and the size of the canvas of the page that it loaded (`selfCheck`).
 - The bot page has a function that posts a screenshot to the game host (`server/engine/view/bot.ejs`); `game-tab.ts` logs in through `gameClient.autoLogin()` rather than the interactive forms, so it does not write the password to `localStorage`.
 - The client has a 10-minute idle logout. The server ignores it while `NODE_DEBUG` is on (see [measurements.md](measurements.md)).
-- `ingame` is true before the map is loaded. The map is ready at `sceneState === 2` (`Client.ts`, lines 4331, 4355 and 7778).
+- `ingame` is true before the map loads. The map is ready at `sceneState === 2` (`Client.ts`, lines 4332 and 7782).
 - The rs-sdk README says that the demo world has no guarantee of uptime or of saved progress.
 
 ## 5. Architecture
