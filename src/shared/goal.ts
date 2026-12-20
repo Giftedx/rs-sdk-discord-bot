@@ -68,7 +68,7 @@ export interface GoalProgress {
 
 export const SKILL_NAMES = [
   'Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting',
-  'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft',
+  'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Slayer', 'Runecraft',
 ] as const;
 
 const SKILL_ALIASES: Record<string, string> = {

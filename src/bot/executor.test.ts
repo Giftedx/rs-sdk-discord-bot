@@ -1269,13 +1269,16 @@ describe('continue mode', () => {
   });
 
   test('a printed success cannot prove entry, a skill target or a bank deposit', async () => {
-    for (const [request, level, expected] of [
+    for (const [request, level, expected, skill = 'Fishing'] of [
       ['Get inside', 39, 'unverified'],
       ['Repair the bridge', 39, 'unverified'],
       ['Complete Witch’s House', 39, 'unverified'],
       ['Get 40 Fishing and bank everything', 39, 'unverified'],
       ['Get 40 Fishing', 39, 'unsuccessful'],
       ['Train Fishing to level 40', 40, 'done'],
+      ['Get 40 Slayer', 40, 'unverified', 'Stat18'],
+      ['Train Slayer to level 40', 39, 'unsuccessful', 'Slayer'],
+      ['Get 40 Slayer', 40, 'done', 'Slayer'],
       ['Bank 20 oak logs', 40, 'unverified'],
     ] as const) {
       const { ctx, db, channelMessages } = stepContext(async () => finishReply({ summary: 'Done.', status: 'done' }));
@@ -1286,7 +1289,10 @@ describe('continue mode', () => {
       };
       ctx.freshState = () => ({
         tick: ran ? 20 : 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
-        skills: [{ name: 'Fishing', baseLevel: ran ? level : 38, experience: ran ? 40000 : 32000 }],
+        skills: [
+          { name: 'Attack', baseLevel: 1, experience: 0 },
+          { name: skill, baseLevel: ran ? level : 38, experience: ran ? 40000 : 32000 },
+        ],
         inventory: [], equipment: [],
       } as unknown as BotWorldState);
       const executor = createGuildExecutor(ctx);

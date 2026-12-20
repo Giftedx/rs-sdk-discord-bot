@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { SKILL_NAMES } from '../shared/goal';
 import { loadSkillSheets, SKILL_CELLS, SKILL_SPRITE_DIR } from './skill-icons';
 
 describe('skill icons', () => {
   test('every skill of the stats tab has its own cell', () => {
-    expect(Object.keys(SKILL_CELLS)).toHaveLength(19);
+    expect(Object.keys(SKILL_CELLS).sort()).toEqual(SKILL_NAMES.map(name => name.toLowerCase()).sort());
+    expect(SKILL_CELLS.slayer).toEqual({ sheet: 'staticons2', index: 1 });
     const cells = Object.values(SKILL_CELLS).map(c => `${c.sheet}:${c.index}`);
     expect(new Set(cells).size).toBe(cells.length);
   });

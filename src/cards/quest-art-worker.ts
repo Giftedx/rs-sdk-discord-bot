@@ -11,7 +11,8 @@ function scrollObjects() {
   for (const file of new Bun.Glob(root + '**/*.rs2').scanSync({ cwd: content })) {
     const calls = read(file).matchAll(/^\s*~send_quest_complete2?\(questlist:(\w+),\s*(\w+),/gm);
     for (const [, component, obj] of calls) {
-      if (obj !== 'null') objects.set(component === 'fortress' ? 'blackknight' : component, obj);
+      const id = component === 'fortress' ? 'blackknight' : component === 'creatureoffenkenstrain' ? 'fenk' : component;
+      if (obj !== 'null') objects.set(id, obj);
     }
   }
   return objects;

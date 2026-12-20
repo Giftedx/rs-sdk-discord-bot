@@ -45,7 +45,8 @@ test('reuse existing app emoji, import only missing sprites, skip failed items, 
   item.data.fill(255);
   const icons = { get: async (id: number) => id === 995 ? 'data:image/png;base64,' + PNG.sync.write(item).toString('base64') : null };
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(27);
+  expect(entries.length).toBe(28);
+  expect(art.reaction({ kind: 'level_up', skill: 'Slayer', from: 4, level: 5 })).toStartWith('<:cp_slayer:');
   expect(art.reaction({ kind: 'quest' })).toStartWith('<:cp_quest_complete:');
   expect(art.highlights({ questCompletions: [{ name: 'Imp Catcher', qp: 1 }, { name: 'Sea Slug', qp: 1 }] }))
     .toBe(art.tag('quest_complete') + ' 2 quests complete +2 QP');
@@ -56,7 +57,7 @@ test('reuse existing app emoji, import only missing sprites, skip failed items, 
   expect(art.tag('Logs')).toBe('');
   expect(art.id('skills')).toBeDefined();
   await art.sync(api, icons, () => false, () => {});
-  expect(entries.length).toBe(27);
+  expect(entries.length).toBe(28);
 });
 
 test('an unavailable rosette falls back to the quest tab for reactions', async () => {

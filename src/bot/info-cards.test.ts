@@ -89,6 +89,11 @@ describe('pickInfoCard', () => {
     expect(() => validateCardData('quests', card)).not.toThrow();
     expect(questsText(rows, catalog)).toBe("Finished quests recorded (2 of 3, 4/5 QP): Demon Slayer (3 QP), The Cook's Quest (1 QP).");
   });
+
+  test('the public quest total includes Creature of Fenkenstrain once', () => {
+    const row = { name: 'Creature of Fenkenstrain', at: Date.UTC(2026, 11, 6) };
+    expect(questsData([row])).toMatchObject({ questPoints: 2, totalQuests: 69, totalQp: 147 });
+  });
 });
 
 describe('card data from the state', () => {
@@ -144,9 +149,11 @@ describe('card data from the state', () => {
     expect(() => validateCardData('skills', { skills: [{ ...card.skills[0], xp: -1 }] })).toThrow(CardDataError);
   });
 
-  test('the skills card leaves out the unused slots Stat18 and Stat19', () => {
+  test('the skills card includes Slayer only when the client names it', () => {
     const skills = [{ name: 'Attack', level: 56, baseLevel: 56 }, { name: 'Stat18', level: 1, baseLevel: 1 }, { name: 'Stat19', level: 1, baseLevel: 1 }, { name: 'Runecraft', level: 1, baseLevel: 1 }];
     expect(skillsData(state({ skills })).skills.map(k => k.name)).toEqual(['Attack', 'Runecraft']);
+    skills[1]!.name = 'Slayer';
+    expect(skillsData(state({ skills })).skills.map(k => k.name)).toEqual(['Attack', 'Slayer', 'Runecraft']);
   });
 
   test('the bank and the exchange are kept only while their window is open', () => {

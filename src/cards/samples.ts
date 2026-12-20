@@ -1,8 +1,7 @@
+import { SKILL_NAMES } from '../shared/goal';
 import { xpForLevel, type CardDataMap, type CardKind } from './schema';
 
 // Sample data for tests and for previews of each card.
-const SKILLS = ['Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft'];
-
 // The recap and the hourly chart describe the same day.
 const woodcutting = Array.from({ length: 24 }, (_, i) => i % 6 === 0 ? 0 : 1_500 + ((i * 611) % 1_500));
 const firemaking = Array.from({ length: 24 }, (_, i) => i % 6 === 0 ? 0 : 240 + (i % 4) * 180);
@@ -47,7 +46,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     hp: 7,
     maxHp: 31,
     goal: 'Reach level 40 Woodcutting at the willows south of Draynor.',
-    skills: SKILLS.map((name, i) => ({ name, level: 1 + ((i * 7) % 45), xp: i * 1000 })),
+    skills: SKILL_NAMES.map((name, i) => ({ name, level: 1 + ((i * 7) % 45), xp: i * 1000 })),
     items: [
       { id: 1351, name: 'Bronze axe', count: 1 },
       { id: 995, name: 'Coins', count: 125_000 },
@@ -85,7 +84,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   },
   skills: {
     combatLevel: 21,
-    skills: SKILLS.map((name, i) => {
+    skills: SKILL_NAMES.map((name, i) => {
       const base = 1 + ((i * 7) % 45);
       const xp = xpForLevel(base) + Math.floor((xpForLevel(base + 1) - xpForLevel(base)) * ((i * 17 + 33) % 100) / 100);
       return { name, base, level: i === 3 ? base - 4 : i === 1 ? base + 3 : base, xp };
@@ -159,8 +158,8 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { name: 'The Cook\'s Quest', qp: 1, date: '2026-12-03' },
     ],
     questPoints: 14,
-    totalQuests: 68,
-    totalQp: 145,
+    totalQuests: 69,
+    totalQp: 147,
   },
   live_status: {
     state: 'live',
@@ -173,7 +172,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     prayer: { points: 12, level: 24, active: ['Rapid Heal'] },
     runEnergy: 62,
     inventory: { used: 19, max: 28 },
-    quests: { done: 14, total: 68 },
+    quests: { done: 14, total: 69 },
     totalLevel: 312,
     combatLevel: 21,
     training: { name: 'Woodcutting', level: 31, xpPerHour: 14_200 },

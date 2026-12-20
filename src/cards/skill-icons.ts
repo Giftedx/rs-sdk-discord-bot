@@ -33,6 +33,7 @@ export const SKILL_CELLS: Readonly<Record<string, { sheet: 'staticons' | 'static
   firemaking: { sheet: 'staticons', index: 16 },
   woodcutting: { sheet: 'staticons', index: 17 },
   runecraft: { sheet: 'staticons2', index: 0 },
+  slayer: { sheet: 'staticons2', index: 1 },
 };
 
 // wornitems.if assigns the ring to cell 4 and ammunition to cell 10.
