@@ -232,11 +232,43 @@ function validateAllowedAction(a: Record<string, unknown>, type: string): 'ok' |
   }
 }
 
+function createSlidingWindow(cap: number) {
+  const size = Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : 0;
+  const buf = new Float64Array(size);
+  let head = 0;
+  let count = 0;
+  const prune = (nowMs: number) => {
+    if (size === 0 || count === 0) return;
+    const newestIdx = (head + count - 1) % size;
+    // If the clock moved backwards, reset so future-stamped entries do not pin quota.
+    if (buf[newestIdx]! > nowMs) {
+      head = 0;
+      count = 0;
+      return;
+    }
+    const cutoff = nowMs - WINDOW_MS;
+    while (count > 0 && buf[head]! <= cutoff) {
+      head = (head + 1) % size;
+      count--;
+    }
+  };
+  return {
+    full(nowMs: number): boolean {
+      if (size === 0) return true;
+      prune(nowMs);
+      return count >= size;
+    },
+    record(nowMs: number): void {
+      if (size === 0) return;
+      buf[(head + count) % size] = nowMs;
+      count++;
+    },
+  };
+}
+
 export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMinute?: number } = {}): ActionPolicy {
-  const limit = opts.chatPerMinute ?? 6;
-  const actionLimit = opts.actionsPerMinute ?? 300;
-  let chatTimes: number[] = [];
-  let actionTimes: number[] = [];
+  const chatWindow = createSlidingWindow(opts.chatPerMinute ?? 6);
+  const actionWindow = createSlidingWindow(opts.actionsPerMinute ?? 300);
 
   return {
     check(action, ctx) {
@@ -249,14 +281,10 @@ export function createActionPolicy(opts: { chatPerMinute?: number; actionsPerMin
       const verdict = validateAllowedAction(action, type);
       if (verdict !== 'ok') return deny(verdict);
       const isChat = CHAT_TYPES.has(type);
-      if (isChat) {
-        chatTimes = chatTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
-        if (chatTimes.length >= limit) return deny('chat_rate');
-      }
-      actionTimes = actionTimes.filter(t => t > ctx.nowMs - WINDOW_MS);
-      if (actionTimes.length >= actionLimit) return deny('action_rate');
-      if (isChat) chatTimes.push(ctx.nowMs);
-      actionTimes.push(ctx.nowMs);
+      if (isChat && chatWindow.full(ctx.nowMs)) return deny('chat_rate');
+      if (actionWindow.full(ctx.nowMs)) return deny('action_rate');
+      if (isChat) chatWindow.record(ctx.nowMs);
+      actionWindow.record(ctx.nowMs);
       return { allow: true };
     },
   };

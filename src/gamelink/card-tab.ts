@@ -1,6 +1,6 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { asBuffer, bounded, withDeadline } from '../shared/runtime';
-import { renderChathead } from '../cards/chathead';
+import { renderChatheadPng } from '../cards/chathead';
 import { animateDialogue, type DialogueAnimation } from '../cards/dialogue-animation';
 import { npcPortraits } from '../cards/npc-portraits';
 import { questArt } from '../cards/quest-art';
@@ -85,7 +85,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     const key = JSON.stringify(head);
     if (portrait?.key === key) return portrait.png;
     const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(2500)]);
-    const png = renderChathead(head, deadline).then(images => 'data:image/png;base64,' + asBuffer(images.png).toString('base64'));
+    const png = renderChatheadPng(head, deadline).then(bytes => 'data:image/png;base64,' + asBuffer(bytes).toString('base64'));
     portrait = { key, png };
     void png.catch(() => { if (portrait?.png === png) portrait = undefined; });
     return png;
@@ -160,6 +160,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   // One encoder per tab. It uses only the captured pixels and portrait rectangles.
   let encoding: Promise<unknown> = Promise.resolve();
   let pending = 0;
+  let drawingPage: Page | null = null;
   const lastViewport = new WeakMap<Page, { width: number; height: number }>();
 
   async function drawNow<K extends CardKind>(
@@ -171,44 +172,49 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   ): Promise<Uint8Array | DialogueAnimation> {
     if (closed) throw new Error('card tab is closed');
     const activePage = await ensurePage(isStale);
-    // The game tab opens a new page when it starts and each time it parks, and that page takes
-    // the front. On Linux, a tab that is not at the front makes no new picture after its
-    // content changes, so Page.captureScreenshot never returns. The game tab does not need the
-    // front: the client has no requestAnimationFrame loop, the launch flags disable throttling,
-    // and the wait for the client polls on a timer (CLIENT_POLL_MS in game-tab.ts).
-    await activePage.bringToFront?.();
-    const { width, height: maxHeight } = CARD_SIZES[kind];
-    const prevViewport = lastViewport.get(activePage);
-    if (!prevViewport || prevViewport.width !== width || prevViewport.height !== maxHeight) {
-      await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
-      lastViewport.set(activePage, { width, height: maxHeight });
+    drawingPage = activePage;
+    try {
+      // The game tab opens a new page when it starts and each time it parks, and that page takes
+      // the front. On Linux, a tab that is not at the front makes no new picture after its
+      // content changes, so Page.captureScreenshot never returns. The game tab does not need the
+      // front: the client has no requestAnimationFrame loop, the launch flags disable throttling,
+      // and the wait for the client polls on a timer (CLIENT_POLL_MS in game-tab.ts).
+      await activePage.bringToFront?.();
+      const { width, height: maxHeight } = CARD_SIZES[kind];
+      const prevViewport = lastViewport.get(activePage);
+      if (!prevViewport || prevViewport.width !== width || prevViewport.height !== maxHeight) {
+        await activePage.setViewport({ width, height: maxHeight, deviceScaleFactor: CARD_DEVICE_SCALE });
+        lastViewport.set(activePage, { width, height: maxHeight });
+      }
+      const view = frame && (kind === 'instruction_receipt' || kind === 'live_status' || kind === 'nearby' || kind === 'equipment')
+        ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
+        : null;
+      const content = await activePage.evaluate(
+        (k, d, i, v) => (window as unknown as { renderCard(k: string, d: unknown, i: unknown, v: string | null): Promise<number> }).renderCard(k, d, i, v),
+        kind,
+        data as unknown as Record<string, unknown>,
+        iconMap,
+        view,
+      );
+      // The picture is as high as the card content, between the minimum and the largest height.
+      const height = cardHeight(content, maxHeight);
+      const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
+      const card = kind === 'dialogue' ? data as CardDataMap['dialogue'] : undefined;
+      const portraits = card?.lines.some(line => line.sequence !== undefined)
+        ? await activePage.evaluate(() => Array.from(document.querySelectorAll('.dialogue .chat'), row => {
+          const box = row.querySelector('img')?.getBoundingClientRect();
+          const px = (n: number) => Math.round(n * window.devicePixelRatio);
+          return box ? { x: px(box.left), y: px(box.top), size: px(box.width) } : null;
+        })).catch(() => null) : null;
+      await activePage.evaluate(() => {
+        (window as unknown as { clearCard?: () => void }).clearCard?.();
+      }).catch(() => {});
+      const still = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+      if (card && portraits?.some(Boolean)) return { card, png: still, portraits };
+      return still;
+    } finally {
+      if (drawingPage === activePage) drawingPage = null;
     }
-    const view = frame && (kind === 'instruction_receipt' || kind === 'live_status' || kind === 'nearby' || kind === 'equipment')
-      ? `data:image/png;base64,${asBuffer(frame).toString('base64')}`
-      : null;
-    const content = await activePage.evaluate(
-      (k, d, i, v) => (window as unknown as { renderCard(k: string, d: unknown, i: unknown, v: string | null): Promise<number> }).renderCard(k, d, i, v),
-      kind,
-      data as unknown as Record<string, unknown>,
-      iconMap,
-      view,
-    );
-    // The picture is as high as the card content, between the minimum and the largest height.
-    const height = cardHeight(content, maxHeight);
-    const png = await activePage.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height }, omitBackground: false });
-    const card = kind === 'dialogue' ? data as CardDataMap['dialogue'] : undefined;
-    const portraits = card?.lines.some(line => line.sequence !== undefined)
-      ? await activePage.evaluate(() => Array.from(document.querySelectorAll('.dialogue .chat'), row => {
-        const box = row.querySelector('img')?.getBoundingClientRect();
-        const px = (n: number) => Math.round(n * window.devicePixelRatio);
-        return box ? { x: px(box.left), y: px(box.top), size: px(box.width) } : null;
-      })).catch(() => null) : null;
-    await activePage.evaluate(() => {
-      (window as unknown as { clearCard?: () => void }).clearCard?.();
-    }).catch(() => {});
-    const still = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
-    if (card && portraits?.some(Boolean)) return { card, png: still, portraits };
-    return still;
   }
 
   return {
@@ -263,8 +269,12 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
                 await old.close().catch(() => {});
               } else {
                 let recycleStale = false;
+                const recycleInit = initPage(() => recycleStale);
+                recycleInit.then(fresh => {
+                  if (closed || recycleStale) void fresh.close().catch(() => {});
+                }, () => {});
                 try {
-                  const fresh = await withTimeout(initPage(() => recycleStale));
+                  const fresh = await withTimeout(recycleInit);
                   if (closed || recycleStale) {
                     void fresh.close().catch(() => {});
                   } else {
@@ -312,12 +322,12 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
             throw err;
           }
         });
-        chain = run.catch(() => {});
+        chain = run.then(() => {}, () => {});
         const result = await run;
         if (result instanceof Uint8Array) return result;
         const gif = encoding.then(() => closed ? result.png :
           (opts.encodeDialogue ?? animateDialogue)(result, lifetime.signal)).catch(() => result.png);
-        encoding = gif;
+        encoding = gif.then(() => {}, () => {});
         return await gif;
       } finally {
         pending--;
@@ -328,8 +338,20 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       closed = true;
       lifetime.abort();
       const p = page;
+      const active = drawingPage;
       page = null;
-      closing = p ? p.close().catch(() => {}) : Promise.resolve();
+      drawingPage = null;
+      if (p && active === p) {
+        closing = (async () => {
+          try {
+            const session = await p.createCDPSession();
+            await session.send('Page.close');
+          } catch { /* fallback to close() below */ }
+          await p.close().catch(() => {});
+        })();
+      } else {
+        closing = p ? p.close().catch(() => {}) : Promise.resolve();
+      }
       return closing;
     },
   };

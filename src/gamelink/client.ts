@@ -9,7 +9,7 @@ import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
 import type { ProxyStatus } from './proxy';
-import type { StatusBody } from './service';
+import { SSE_KEEPALIVE_MS, type StatusBody } from './service';
 import type { TabStatus } from './supervisor';
 
 export interface ClientOptions {
@@ -24,6 +24,7 @@ export interface ClientOptions {
   closeTimeoutMs?: number;    // default 3_000
   sse?: boolean;              // default true: subscribe to GET /events, falling back to polling
   sseBackoffMs?: number;      // default 500
+  sseIdleTimeoutMs?: number;  // default 3 * SSE_KEEPALIVE_MS
   onEvent?: (guild: string, kind: string) => void;
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -220,7 +221,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     async waitIdle(timeoutMs) {
       const ms = Math.min(Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : 0), WAIT_IDLE_CAP_MS);
       try {
-        const r = await (await req('POST', `${base}/idle`, { timeoutMs: ms }, ms + 5_000)).json() as { idle?: unknown };
+        const r = await (await req('POST', `${base}/idle`, { timeoutMs: ms }, ms + 5_000, closeCtrl.signal)).json() as { idle?: unknown };
         return r.idle === true;
       } catch (err) {
         log(`idle wait failed: ${errText(err)}`);
@@ -245,7 +246,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     latestFrame: () => stored,
     async frame() {
       try {
-        return await bytesOf(await req('GET', `${base}/frame`));
+        return await bytesOf(await req('GET', `${base}/frame`, undefined, undefined, closeCtrl.signal));
       } catch (err) {
         log(`frame failed: ${errText(err)}`);
         return stored?.png ?? null;
@@ -261,7 +262,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     },
     async portrait() {
       try {
-        return await bytesOf(await req('GET', `${base}/portrait`));
+        return await bytesOf(await req('GET', `${base}/portrait`, undefined, undefined, closeCtrl.signal));
       } catch (err) {
         log(`portrait failed: ${errText(err)}`);
         return null;
@@ -330,14 +331,14 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
         : frame
           ? asBuffer(frame).toString('base64')
           : undefined;
-      return bytesOf(await post('card', { kind, data, ...(encodedFrame !== undefined ? { frame: encodedFrame } : {}) }, 45_000));
+      return bytesOf(await post('card', { kind, data, ...(encodedFrame !== undefined ? { frame: encodedFrame } : {}) }, 45_000, closeCtrl.signal));
     },
     async logout() {
-      const r = await (await post('logout', {}, 45_000)).json() as { ok?: unknown };
+      const r = await (await post('logout', {}, 45_000, closeCtrl.signal)).json() as { ok?: unknown };
       return r.ok === true;
     },
     async login() {
-      const r = await (await post('login', {})).json() as { ok?: unknown };
+      const r = await (await post('login', {}, undefined, closeCtrl.signal)).json() as { ok?: unknown };
       return r.ok === true;
     },
     close() {
@@ -361,20 +362,56 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
 
 const MAX_SSE_BUFFER_CHARS = 65_536;
 
+function readWithIdleTimeout<T>(
+  reader: ReadableStreamDefaultReader<T>,
+  idleMs: number,
+  onTimeout: () => void,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<T>['read']>>> {
+  type ReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<T>['read']>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<ReadResult>((resolve, reject) => {
+    let settled = false;
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      onTimeout();
+      reject(new Error('SSE read idle timeout'));
+    }, idleMs);
+    reader.read().then(
+      val => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      },
+      err => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 function startSseLoop(
   opts: ClientOptions,
   refreshes: ReadonlyMap<string, () => Promise<void>>,
   sseCtrl: AbortController,
 ): Promise<void> {
   const baseBackoffMs = opts.sseBackoffMs ?? 500;
+  const connectTimeoutMs = opts.requestTimeoutMs ?? 15_000;
+  const idleTimeoutMs = opts.sseIdleTimeoutMs ?? 3 * SSE_KEEPALIVE_MS;
   return (async () => {
     let attempt = 0;
     while (!sseCtrl.signal.aborted) {
+      const attemptCtrl = new AbortController();
+      const reqSignal = AbortSignal.any([sseCtrl.signal, attemptCtrl.signal, AbortSignal.timeout(connectTimeoutMs)]);
       try {
         const res = await fetch('http://gamelink/events', {
           unix: opts.socketPath,
           headers: { authorization: `Bearer ${opts.token}` },
-          signal: sseCtrl.signal,
+          signal: reqSignal,
         } as RequestInit);
         if (res.status === 401 || res.status === 404 || res.status === 405) {
           await res.body?.cancel().catch(() => {});
@@ -388,21 +425,30 @@ function startSseLoop(
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
-          while (!sseCtrl.signal.aborted) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > MAX_SSE_BUFFER_CHARS) {
-              buffer = '';
-              opts.log?.('gamelink SSE buffer exceeded 64 KB; reconnecting');
-              break;
-            }
-            const frames = buffer.split(/\r?\n\r?\n/);
-            buffer = frames.pop() ?? '';
-            for (const frame of frames) {
-              for (const line of frame.split(/\r?\n/)) {
-                if (!line.startsWith('data:')) continue;
-                const raw = line.slice(5).trim();
+          try {
+            while (!sseCtrl.signal.aborted) {
+              const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs, () => {
+                opts.log?.('gamelink SSE idle watchdog expired; reconnecting');
+                attemptCtrl.abort();
+              });
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+                buffer = '';
+                opts.log?.('gamelink SSE buffer exceeded 64 KB; reconnecting');
+                break;
+              }
+              const frames = buffer.split(/\r?\n\r?\n/);
+              buffer = frames.pop() ?? '';
+              for (const frame of frames) {
+                const dataLines: string[] = [];
+                for (const line of frame.split(/\r?\n/)) {
+                  if (!line.startsWith('data:')) continue;
+                  const val = line.slice(5);
+                  dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
+                }
+                if (dataLines.length === 0) continue;
+                const raw = dataLines.join('\n').trim();
                 if (!raw) continue;
                 try {
                   const ev = JSON.parse(raw) as { guild?: unknown; type?: unknown };
@@ -419,14 +465,18 @@ function startSseLoop(
                 } catch { /* ignore malformed SSE payload */ }
               }
             }
+          } finally {
+            await reader.cancel().catch(() => {});
           }
-          await reader.cancel().catch(() => {});
         }
       } catch {
         if (sseCtrl.signal.aborted) return;
+      } finally {
+        attemptCtrl.abort();
       }
       if (sseCtrl.signal.aborted) return;
-      const delayMs = Math.min(baseBackoffMs * 2 ** attempt, 15_000);
+      const capped = Math.min(baseBackoffMs * 2 ** Math.min(attempt, 10), 15_000);
+      const delayMs = Math.round(capped * (0.75 + Math.random() * 0.25));
       attempt++;
       await sleep(delayMs, sseCtrl.signal);
     }

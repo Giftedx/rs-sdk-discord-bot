@@ -651,19 +651,23 @@ test('a ready gateway that replays the last state message and then stays silent 
 });
 
 test('a ready gateway socket with no message for staleMs after live state messages is closed and reconnected', async () => {
-  const ft = fakeTimers();
-  const { gw, proxy } = await setup({ timers: ft.timers, reconnectDelayMs: () => 20 });
-  expect(ft.has(60_000)).toBe(false);          // no live state message yet: silence is tolerated
+  const clock = fakeClock();
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, reconnectDelayMs: () => 20 });
+  expect(clock.dues()).toEqual([30_000]);        // no live state message yet: ping only
   gw.send({ type: 'sdk_state', state: { tick: 1 } });   // the replay of the last state message
   gw.send({ type: 'sdk_state', state: { tick: 2 } });   // a live game tick
-  await waitFor(() => ft.has(60_000));         // the default staleMs
-  const before = ft.armed.filter(ms => ms === 60_000).length;
+  await waitFor(() => clock.dues().includes(60_000));   // the default staleMs
+  clock.advance(20_000);
   gw.send({ type: 'sdk_state', state: { tick: 3 } });
-  await waitFor(() => ft.armed.filter(ms => ms === 60_000).length > before);   // each message restarts the timer
-  ft.fire(60_000);
+  await Bun.sleep(10);
+  // Lazy stale timer stays armed at 60_000 and re-arms for the remaining 20_000 ms (no per-tick churn).
+  expect(clock.dues()).toEqual([60_000]);
+  clock.advance(40_000);
+  expect(proxy.upstreamConnected()).toBe(true);
+  expect(clock.dues()).toEqual([80_000]);
+  clock.advance(20_000);
   expect(proxy.status()).toMatchObject({ connected: false, lastError: 'no message from the gateway for 60000 ms' });
-  expect(ft.has(20)).toBe(true);
-  ft.fire(20);
+  clock.advance(20);
   await waitFor(() => proxy.upstreamConnected());
   expect(gw.connectCount).toBe(2);
   expect(proxy.status().reconnects).toBe(1);
@@ -751,23 +755,25 @@ test('on the raw state fast path, a ready gateway that replays the last state me
 });
 
 test('on the raw state fast path, a ready gateway socket with no message for staleMs after live state messages is closed and reconnected', async () => {
-  const ft = fakeTimers();
+  const clock = fakeClock();
   const rawTaps: string[] = [];
-  const { gw, proxy } = await setup({ timers: ft.timers, reconnectDelayMs: () => 20, onRawState: json => rawTaps.push(json) });
+  const { gw, proxy } = await setup({ timers: clock.timers, now: clock.now, reconnectDelayMs: () => 20, onRawState: json => rawTaps.push(json) });
   gw.send({ type: 'sdk_state', state: { tick: 1 } });   // the replay of the last state message
   await waitFor(() => rawTaps.length === 1);
-  expect(ft.has(60_000)).toBe(false);
+  expect(clock.dues().includes(60_000)).toBe(false);
   gw.send({ type: 'sdk_state', state: { tick: 2 } });   // a live game tick
   await waitFor(() => rawTaps.length === 2);
-  expect(ft.has(60_000)).toBe(true);           // the default staleMs
-  const before = ft.armed.filter(ms => ms === 60_000).length;
+  expect(clock.dues()).toEqual([60_000]);               // the default staleMs
+  clock.advance(25_000);
   gw.send({ type: 'sdk_state', state: { tick: 3 } });
   await waitFor(() => rawTaps.length === 3);
-  expect(ft.armed.filter(ms => ms === 60_000).length).toBeGreaterThan(before);   // each message restarts the timer
-  ft.fire(60_000);
+  expect(clock.dues()).toEqual([60_000]);               // lazy timer: no churn on message
+  clock.advance(35_000);
+  expect(proxy.upstreamConnected()).toBe(true);
+  expect(clock.dues()).toEqual([85_000]);               // re-armed for remaining staleMs
+  clock.advance(25_000);
   expect(proxy.status()).toMatchObject({ connected: false, lastError: 'no message from the gateway for 60000 ms' });
-  expect(ft.has(20)).toBe(true);
-  ft.fire(20);
+  clock.advance(20);
   await waitFor(() => proxy.upstreamConnected());
   expect(gw.connectCount).toBe(2);
   expect(proxy.status().reconnects).toBe(1);
@@ -1582,4 +1588,36 @@ test('noteTabOutOfGame pauses staleWatch after live state messages until two mor
   expect(ft.has(60_000)).toBe(false);
   gw.send({ type: 'sdk_state', state: { tick: 4 } });
   await waitFor(() => ft.has(60_000));
+});
+
+test('M4: extractRawSdkState rejects unclosed objects, control chars, mismatched brackets, and invalid primitives', () => {
+  expect(extractRawSdkState('{"type":"sdk_state","state":{"hp":10}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":{"hp":10},')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":"line1\nline2"}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":{"a":[1}}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":[1,2}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":tru}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":01}')).toBeNull();
+  expect(extractRawSdkState('{"type":"sdk_state","state":true}')).toBe('true');
+  expect(extractRawSdkState('{"type":"sdk_state","state":false}')).toBe('false');
+  expect(extractRawSdkState('{"type":"sdk_state","state":null}')).toBe('null');
+  expect(extractRawSdkState('{"type":"sdk_state","state":-1.5e+2}')).toBe('-1.5e+2');
+});
+
+test('L10: drops RELAYED_TYPES arriving before upstreamReady', async () => {
+  const rawTaps: string[] = [];
+  const { gw, proxy } = await setup({ silent: true, onRawState: json => rawTaps.push(json) });
+  const box = await sendBoxConnect(proxy.port);
+  await Bun.sleep(20);
+  gw.send({ type: 'sdk_state', state: { preReady: true } });
+  gw.send({ type: 'sdk_info', message: 'early' });
+  await Bun.sleep(30);
+  expect(rawTaps).toEqual([]);
+  expect(box.msgs).toEqual([]);
+  gw.send({ type: 'sdk_connected', success: true, mode: 'control', otherControllers: 0, maxMessageLength: 80 });
+  await waitFor(() => proxy.upstreamConnected());
+  gw.send({ type: 'sdk_state', state: { live: true } });
+  await waitFor(() => rawTaps.length === 1);
+  expect(rawTaps).toEqual(['{"live":true}']);
+  expect(box.msgs.some(m => m.type === 'sdk_info')).toBe(false);
 });

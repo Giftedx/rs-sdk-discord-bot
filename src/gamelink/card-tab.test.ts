@@ -1006,4 +1006,80 @@ describe('card tab timeout recovery', () => {
     await ctNoRecycle.close();
     expect(closedPages).toEqual([1]);
   });
+
+  test('M7: recycle initPage late resolution closes stale page, and close() sends CDP Page.close during active draw', async () => {
+    // 1. Late-resolving recycle initPage closes its fresh page instead of leaking it.
+    let created = 0;
+    const closedPages: number[] = [];
+    let releaseRecycle!: () => void;
+    const recycleGate = new Promise<void>(r => { releaseRecycle = r; });
+    const recycleBrowser = {
+      async pages() { return [{ url: 'about:blank' }]; },
+      async newPage() {
+        const idx = ++created;
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          isClosed: () => false,
+          async goto() {},
+          async setContent() { if (idx === 2) await recycleGate; },
+          async setViewport() {},
+          evaluate: stubCardEvaluate(),
+          screenshot: async () => new Uint8Array(ONE_PIXEL_PNG),
+          async close() { closedPages.push(idx); },
+        };
+      },
+    } as unknown as Browser;
+    const ct1 = await openCardTab(recycleBrowser, { drawTimeoutMs: 40, recycleAfterDraws: 1, skillSheets: sheets });
+    // Draw succeeds, then recycle times out while page 2 is still initializing.
+    const png = await ct1.draw('level_up', SAMPLE_CARDS.level_up);
+    expect(png[0]).toBe(0x89);
+    expect(created).toBe(2);
+    releaseRecycle();
+    await Bun.sleep(15);
+    expect(closedPages).toContain(2);
+    await ct1.close();
+
+    // 2. close() sends CDP Page.close when a draw is active so it does not deadlock on the screenshot lock.
+    let lock: Promise<void> = Promise.resolve();
+    let failShot: ((err: Error) => void) | null = null;
+    const cdpMethods: string[] = [];
+    const lockBrowser = {
+      async newPage() {
+        return {
+          async setJavaScriptEnabled() {},
+          async setRequestInterception() {},
+          on() {},
+          isClosed: () => false,
+          async goto() {},
+          async setContent() {},
+          async setViewport() {},
+          evaluate: stubCardEvaluate(),
+          screenshot() {
+            const shot = new Promise<Uint8Array>((_, reject) => { failShot = reject; });
+            lock = shot.then(() => {}, () => {});
+            return shot;
+          },
+          async createCDPSession() {
+            return {
+              async send(method: string) {
+                cdpMethods.push(method);
+                if (method === 'Page.close') failShot?.(new Error('Target closed'));
+              },
+            };
+          },
+          async close() { await lock; },
+        };
+      },
+    } as unknown as Browser;
+    const ct2 = await openCardTab(lockBrowser, { drawTimeoutMs: 5_000, skillSheets: sheets });
+    const pendingDraw = ct2.draw('level_up', SAMPLE_CARDS.level_up).catch(e => e as Error);
+    await Bun.sleep(15);
+    const t0 = Date.now();
+    await ct2.close();
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(cdpMethods).toEqual(['Page.close']);
+    expect(await pendingDraw).toBeInstanceOf(Error);
+  });
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'puppeteer';
-import { SHM_MIN_FREE_BYTES, createPidAlive, createProfileDir, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
+import { SHM_MIN_FREE_BYTES, createPidAlive, createProfileDir, isRetryableRmCode, launchBrowserWithProfile, sweepStaleProfiles } from './browser-profile';
 import type { BrowserLaunchOpts } from './game-tab';
 
 let dir: string;
@@ -212,4 +212,13 @@ test('forceKill immediately sends SIGKILL, waits briefly, and disposes profile e
   expect(procExited).toBe(true);
   expect(existsSync(pb.profile.path)).toBe(false);
   void hangingClose;
+});
+
+test('L16: isRetryableRmCode retries EACCES on win32 only', () => {
+  expect(isRetryableRmCode('ENOTEMPTY', 'linux')).toBe(true);
+  expect(isRetryableRmCode('EBUSY', 'linux')).toBe(true);
+  expect(isRetryableRmCode('EPERM', 'linux')).toBe(true);
+  expect(isRetryableRmCode('EACCES', 'linux')).toBe(false);
+  expect(isRetryableRmCode('EACCES', 'win32')).toBe(true);
+  expect(isRetryableRmCode('ENOENT', 'win32')).toBe(false);
 });

@@ -1273,4 +1273,197 @@ describe('openLocalGameLink', () => {
     expect(closedPages).toEqual(['blank']);
     await link.close();
   });
+
+  test('H2: login() cancels an in-flight logout() instead of returning early while logout() parks the tab', async () => {
+    let inGame = true;
+    let parkCalls = 0;
+    let reloads = 0;
+    let releaseLogout!: (ok: boolean) => void;
+    const logoutGate = new Promise<boolean>(r => { releaseLogout = r; });
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      onGone: () => {},
+      close: async () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => inGame,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => { reloads++; inGame = true; },
+          park: async () => { parkCalls++; },
+          logout: () => logoutGate,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    expect(g.tabStatus()).toBe('in_game');
+
+    const logoutP = g.logout();
+    await Bun.sleep(10);
+    // login() cancels the in-flight logout and starts a new supervisor.
+    inGame = false;
+    expect(await g.login()).toBe(true);
+    releaseLogout(true);
+    expect(await logoutP).toBe(true);
+    expect(parkCalls).toBe(0);
+    for (let i = 0; i < 40 && reloads === 0; i++) await Bun.sleep(5);
+    expect(reloads).toBeGreaterThanOrEqual(1);
+    expect(g.tabReason()).toBeNull();
+    await link.close();
+  });
+
+  test('M6: browser exiting during initialPages close loop fails startup', async () => {
+    let goneCb: (() => void) | null = null;
+    let browserClosed = false;
+    const pb: ProfiledBrowser = {
+      browser: {
+        connected: true,
+        async pages() {
+          return [{
+            isClosed: () => false,
+            url: () => 'about:blank',
+            close: async () => { goneCb?.(); },
+          }];
+        },
+      } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { browserClosed = true; },
+      onGone: cb => { goneCb = cb; },
+    };
+    await expect(openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => false,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array(),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    })).rejects.toThrow(/browser exited during startup/);
+    expect(browserClosed).toBe(true);
+  });
+
+  test('L13: on-demand frame() does not emit a frame event', async () => {
+    const events: string[] = [];
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => {},
+      onGone: () => {},
+    };
+    const link = await openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: false,
+      startDelay: () => 0,
+      log: () => {},
+      deps: {
+        sweep: () => 0,
+        supervisorCheckMs: 5,
+        launch: async () => pb,
+        openGameTab: async () => ({
+          selfCheck: async () => {},
+          inGame: async () => true,
+          loginMessage: async () => null,
+          frame: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]),
+          keepAlive: async () => {},
+          reload: async () => {},
+          logout: async () => true,
+          close: async () => {},
+        }),
+        startProxy: async () => ({
+          port: 7790,
+          setJobActive: () => {},
+          upstreamConnected: () => true,
+          status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
+          reconnect: () => {},
+          actionsInFlight: () => 0,
+          waitIdle: async () => true,
+          stop: async () => {},
+        }),
+      },
+    });
+    const g = link.guilds.get('main')!;
+    for (let i = 0; i < 40 && g.tabStatus() !== 'in_game'; i++) await Bun.sleep(5);
+    const unsub = link.subscribe!(ev => events.push(ev.type));
+    expect(await g.frame()).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]));
+    expect(events.filter(e => e === 'frame')).toEqual([]);
+    unsub();
+    await link.close();
+  });
+
+  test('L14: aborting startup bounds hanging pendingCleanups with stopPartTimeoutMs before pb.close()', async () => {
+    let browserClosed = false;
+    const ctrl = new AbortController();
+    const pb: ProfiledBrowser = {
+      browser: { connected: true } as unknown as Browser,
+      profile: { path: '/tmp/p', onTmpfs: true, dispose: () => {} },
+      close: async () => { browserClosed = true; },
+      onGone: () => {},
+    };
+    const p = openLocalGameLink({
+      guilds: [{ name: 'main', game: dummyConfig(7790) }],
+      idleGuard: false,
+      cards: true,
+      log: () => {},
+      signal: ctrl.signal,
+      deps: {
+        sweep: () => 0,
+        stopPartTimeoutMs: 40,
+        launch: async () => pb,
+        openCardTab: () => new Promise(() => {}),
+      },
+    });
+    await Bun.sleep(10);
+    const t0 = Date.now();
+    ctrl.abort();
+    await expect(p).rejects.toThrow(/aborted/);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(browserClosed).toBe(true);
+  });
 });

@@ -353,3 +353,28 @@ test('refuses control-character or oversized searchGE queries and dialog page id
     expect(p.check(dialog(bad), on)).toEqual({ allow: false, reason: 'malformed' });
   }
 });
+
+test('M8: circular rate-limit buffer guards cap <= 0, wraps cleanly, and resets on backward clock', () => {
+  const zeroChat = createActionPolicy({ chatPerMinute: 0, actionsPerMinute: 5 });
+  expect(zeroChat.check({ type: 'say', message: 'hi' }, on)).toEqual({ allow: false, reason: 'chat_rate' });
+  expect(zeroChat.check({ type: 'walkTo', x: 3200, z: 3200 }, on).allow).toBe(true);
+
+  const negAct = createActionPolicy({ chatPerMinute: 2, actionsPerMinute: -1 });
+  expect(negAct.check({ type: 'walkTo', x: 3200, z: 3200 }, on)).toEqual({ allow: false, reason: 'action_rate' });
+
+  const p = createActionPolicy({ actionsPerMinute: 3, chatPerMinute: 2 });
+  // Fill window at t=100_000..100_200
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 100_000 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 100_100 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 100_200 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 100_300 })).toEqual({ allow: false, reason: 'action_rate' });
+
+  // Wrap around after 60s expiry
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 160_000 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 160_100 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 160_200 }).allow).toBe(true);
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 160_250 })).toEqual({ allow: false, reason: 'action_rate' });
+
+  // Backward clock jump does not permanently pin quota
+  expect(p.check({ type: 'walkTo', x: 1, z: 1 }, { jobActive: true, nowMs: 50_000 }).allow).toBe(true);
+});

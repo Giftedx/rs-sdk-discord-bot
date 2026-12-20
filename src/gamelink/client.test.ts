@@ -920,4 +920,107 @@ describe('gamelink client', () => {
     expect(g.state()?.state).toEqual({ seq: 2 });
     await client.close();
   });
+
+  test('M9: close() aborts in-flight waitIdle, frame, portrait, drawCard, login, and logout immediately', async () => {
+    const sock = makeSock();
+    const srv = Bun.serve({
+      unix: sock,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        if (path.endsWith('/job') || path.endsWith('/frames/stop')) {
+          return Response.json({ ok: true });
+        }
+        await Bun.sleep(10_000);
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000, requestTimeoutMs: 10_000, closeTimeoutMs: 200, sse: false,
+    });
+    const g = client.guilds.get('main')!;
+    const ops = [
+      g.waitIdle(10_000),
+      g.frame(),
+      g.portrait(),
+      g.drawCard('level_up', { skill: 'Attack', level: 2, xp: 100 }),
+      g.login(),
+      g.logout(),
+    ];
+    const settledP = Promise.allSettled(ops);
+    await Bun.sleep(20);
+    const t0 = Date.now();
+    await client.close();
+    const settled = await settledP;
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(settled[0]).toEqual({ status: 'fulfilled', value: false });
+    expect(settled[1]).toEqual({ status: 'fulfilled', value: null });
+    expect(settled[2]).toEqual({ status: 'fulfilled', value: null });
+    expect(settled[3]!.status).toBe('rejected');
+    expect(settled[4]!.status).toBe('rejected');
+    expect(settled[5]!.status).toBe('rejected');
+  });
+
+  test('M9: SSE per-read idle watchdog reconnects and joins multi-line data: frames with newline', async () => {
+    const sock = makeSock();
+    let sseConnections = 0;
+    const encoder = new TextEncoder();
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          sseConnections++;
+          const conn = sseConnections;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode(': connected\n\n'));
+              if (conn === 1) {
+                // Stay silent to trip sseIdleTimeoutMs.
+                return;
+              }
+              setTimeout(() => {
+                try {
+                  controller.enqueue(encoder.encode('data: {"type":"status",\ndata: "guild":"main","at":123}\n\n'));
+                } catch {}
+              }, 10);
+            },
+          });
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+        }
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
+            tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' },
+            inGame: true, framesActive: false, frameAt: null, stateAt: null,
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    servers.push(srv);
+    const events: Array<{ guild: string; kind: string }> = [];
+    const logs: string[] = [];
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }],
+      pollMs: 60_000, sseBackoffMs: 15, sseIdleTimeoutMs: 50,
+      log: l => logs.push(l),
+      onEvent: (guild, kind) => events.push({ guild, kind }),
+    });
+    for (let i = 0; i < 60 && events.length < 1; i++) await Bun.sleep(15);
+    expect(sseConnections).toBeGreaterThanOrEqual(2);
+    expect(logs.some(l => l.includes('idle watchdog expired'))).toBe(true);
+    expect(events).toEqual([{ guild: 'main', kind: 'status' }]);
+    await client.close();
+  });
 });

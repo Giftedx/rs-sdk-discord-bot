@@ -202,7 +202,9 @@ function scanJsonStringEnd(s: string, startQuote: number): { end: number; escape
   let escaped = false;
   while (i < s.length) {
     const c = s.charCodeAt(i);
+    if (c < 0x20) return null;
     if (c === 92) { // '\\'
+      if (i + 1 >= s.length) return null;
       escaped = true;
       i += 2;
       continue;
@@ -214,12 +216,13 @@ function scanJsonStringEnd(s: string, startQuote: number): { end: number; escape
 }
 
 function scanJsonValueEnd(s: string, start: number): number | null {
+  if (start >= s.length) return null;
   const first = s.charCodeAt(start);
   if (first === 34) return scanJsonStringEnd(s, start)?.end ?? null;
   if (first === 123 || first === 91) { // '{' or '['
-    let depth = 1;
+    const stack: number[] = [first === 123 ? 125 : 93];
     let i = start + 1;
-    while (i < s.length && depth > 0) {
+    while (i < s.length && stack.length > 0) {
       const c = s.charCodeAt(i);
       if (c === 34) {
         const str = scanJsonStringEnd(s, i);
@@ -227,11 +230,14 @@ function scanJsonValueEnd(s: string, start: number): number | null {
         i = str.end;
         continue;
       }
-      if (c === 123 || c === 91) depth++;
-      else if (c === 125 || c === 93) depth--;
+      if (c === 123) stack.push(125);
+      else if (c === 91) stack.push(93);
+      else if (c === 125 || c === 93) {
+        if (stack.pop() !== c) return null;
+      }
       i++;
     }
-    return depth === 0 ? i : null;
+    return stack.length === 0 ? i : null;
   }
   let i = start;
   while (i < s.length) {
@@ -239,7 +245,10 @@ function scanJsonValueEnd(s: string, start: number): number | null {
     if (c === 44 || c === 125 || c === 32 || c === 9 || c === 10 || c === 13) break;
     i++;
   }
-  return i > start ? i : null;
+  if (i === start) return null;
+  const lit = s.slice(start, i);
+  if (lit === 'true' || lit === 'false' || lit === 'null' || JSON_NUMBER_RE.test(lit)) return i;
+  return null;
 }
 
 /** Extracts the raw JSON value slice of `"state"` from a top-level `sdk_state` JSON object
@@ -259,6 +268,7 @@ function scanSdkState(text: string): { state: string; receivedAt: string | null 
   let stateStart = -1;
   let stateEnd = -1;
   let receivedAt: string | null = null;
+  let closed = false;
   while (i < text.length) {
     if (text.charCodeAt(i) !== 34) return null;
     const keyRes = scanJsonStringEnd(text, i);
@@ -307,11 +317,12 @@ function scanSdkState(text: string): { state: string; receivedAt: string | null 
     if (sep === 125) { // '}'
       i = skipWs(text, i + 1);
       if (i !== text.length) return null;
+      closed = true;
       break;
     }
     return null;
   }
-  return sawSdkState && stateStart !== -1 ? { state: text.slice(stateStart, stateEnd), receivedAt } : null;
+  return closed && sawSdkState && stateStart !== -1 ? { state: text.slice(stateStart, stateEnd), receivedAt } : null;
 }
 
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
@@ -541,6 +552,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     // of it, answer each ping), so a half-open socket is found in or out of the game.
     let stateMessages = 0;
     let staleWatch = false;
+    let lastMessageAt = 0;
     let pingSentAt: number | null = null;      // the now() of the unanswered ping, or null
     // Whether the next state message is the first state message after an sdk_connected. Only that one
     // keeps the gateway's stateReceivedAt (tapTimeMs: when it is not after now()). After the handshake
@@ -554,7 +566,21 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       replayNext = false;
       return tapTimeMs(stateReceivedAt, t);
     };
-    const armStale = () => armUpstreamTimer(ws, staleMs, `no message from the gateway for ${staleMs} ms`);
+    const onStaleTimer = () => {
+      if (upstream !== ws || !upstreamReady || !staleWatch) return;
+      const t = now();
+      const waited = t - lastMessageAt;
+      if (waited >= staleMs) {
+        dropUpstream(ws, `no message from the gateway for ${staleMs} ms`, false);
+        return;
+      }
+      if (waited < 0) lastMessageAt = t;       // the clock went back: count from now
+      setUpstreamTimer(waited < 0 ? staleMs : staleMs - waited, onStaleTimer);
+    };
+    const armStale = () => {
+      lastMessageAt = now();
+      setUpstreamTimer(staleMs, onStaleTimer);
+    };
     const onPingTimer = () => {
       const t = now();
       if (pingSentAt === null) {
@@ -577,11 +603,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       pingSentAt = null;
       setUpstreamTimer(pingMs, onPingTimer);
     };
-    // A message restarts the stale timer or the ping wait; a pong or a ping only the ping wait,
+    // A message records lastMessageAt for the lazy stale timer or restarts the ping wait; a pong or a ping only the ping wait,
     // so staleMs still closes a socket on which live state messages stopped.
     const noteMessage = () => {
       if (upstream !== ws || !upstreamReady) return;
-      if (staleWatch) armStale();
+      if (staleWatch) lastMessageAt = now();
       else armPing();
     };
     const noteControlFrame = () => {
@@ -674,7 +700,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         } else dropUpstream(ws, `the gateway refused the login: ${errorText(msg.error, opts.password)}`, true);
         return;
       }
-      if (!RELAYED_TYPES.has(msg.type as string)) return;
+      if (!upstreamReady || !RELAYED_TYPES.has(msg.type as string)) return;
       if (msg.type === 'sdk_action_result' && completeAction(msg.actionId)) notifyIdle();
       if (msg.type === 'sdk_state') {
         noteStateMessage();

@@ -66,6 +66,10 @@ function isDir(p: string): boolean {
   }
 }
 
+export function isRetryableRmCode(code: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  return code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EPERM' || (platform === 'win32' && code === 'EACCES');
+}
+
 function rmProfileDir(dir: string): void {
   for (let i = 0; i < 4; i++) {
     try {
@@ -73,7 +77,7 @@ function rmProfileDir(dir: string): void {
       return;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if ((code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EPERM') && i < 3) {
+      if (isRetryableRmCode(code) && i < 3) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1));
         continue;
       }

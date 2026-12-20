@@ -8,7 +8,7 @@ import { CARD_FRAME_MAX_BYTES, CardDataError } from '../cards/schema';
 import { loadGameConfig } from '../shared/game-config';
 import { connectGameLink } from './client';
 import { openLocalGameLink, readTokenFile, reconnectAll, relogAll, type GameLink, type GuildLink, type LocalGameLink, type LocalGuildLink, type ServedGameLink, type ServedGuildLink } from './link';
-import { LockError, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle, type ServiceOptions } from './service';
+import { LockError, MAX_SKIPPED_SSE_KEEPALIVES, MAX_SSE_BACKPRESSURE_DROPS, MAX_SSE_CLIENTS, SERVICE_IDLE_TIMEOUT_S, acquireLock, createSseClient, defaultLockDeps, lockPathFor, openSseStream, serveGameLink, type LockDeps, type ServiceHandle, type ServiceOptions } from './service';
 
 const TOKEN = 'a'.repeat(40);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -700,6 +700,19 @@ describe('gamelink socket', () => {
     ]);
     expect(first.done).toBe(true);
     expect(sseClients.size).toBe(0);
+  });
+
+  test('L11: openSseStream evicts client after 4 consecutive skipped keepalives', async () => {
+    expect(MAX_SKIPPED_SSE_KEEPALIVES).toBe(4);
+    const sseClients = new Set<{ push(ev: never): void; close(): void }>();
+    const req = new Request('http://gamelink/events');
+    const res = openSseStream({ sseClients, sseKeepaliveMs: 15 }, req);
+    expect(sseClients.size).toBe(1);
+    // ReadableStream starts with highWaterMark=1; enqueue(': connected') brings desiredSize to 0
+    // while unread, so 4 keepalive ticks must evict the stalled client without calling cancel().
+    for (let i = 0; i < 40 && sseClients.size > 0; i++) await Bun.sleep(10);
+    expect(sseClients.size).toBe(0);
+    await res.body?.cancel().catch(() => {});
   });
 });
 

@@ -127,3 +127,32 @@ test('D-324: the bot page in game tab errors is its origin and path only, with n
   // A value that is no URL is named by its setting, never shown.
   expect(safePageUrl('not a url secret9')).toBe('the bot page (RS_BOT_PAGE_URL)');
 });
+
+test('L16: browserLaunchEnv on win32 matches case-insensitively, keeps required Windows vars, and drops secrets and sandbox-off', () => {
+  const env = browserLaunchEnv({
+    path: 'C:\\Windows\\System32',
+    SYSTEMROOT: 'C:\\Windows',
+    windir: 'C:\\Windows',
+    Temp: 'C:\\Temp',
+    tmp: 'C:\\Tmp',
+    UserProfile: 'C:\\Users\\u',
+    localappdata: 'C:\\Users\\u\\AppData\\Local',
+    lc_all: 'en_US.UTF-8',
+    rs_password: 'secret-pw',
+    discord_token: 'secret-tok',
+    puppeteer_dangerous_no_sandbox: 'true',
+    UNRELATED: 'nope',
+  }, 'win32');
+  expect(env).toEqual({
+    path: 'C:\\Windows\\System32',
+    SYSTEMROOT: 'C:\\Windows',
+    windir: 'C:\\Windows',
+    Temp: 'C:\\Temp',
+    tmp: 'C:\\Tmp',
+    UserProfile: 'C:\\Users\\u',
+    localappdata: 'C:\\Users\\u\\AppData\\Local',
+    lc_all: 'en_US.UTF-8',
+    NO_AT_BRIDGE: '1',
+    DBUS_SESSION_BUS_ADDRESS: 'disabled:',
+  });
+});

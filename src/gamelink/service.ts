@@ -126,15 +126,20 @@ interface GuildCounters {
   cardErrors: number;
 }
 
-function defaultProcStats(pid: number): { processCount: number; pssMb: number } | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    const companions = browserCompanions(pid);
-    const { pssMb, processes } = readTreesPss([pid, ...companions]);
-    return { processCount: processes, pssMb };
-  } catch {
-    return null;
-  }
+function createDefaultProcStats(): (pid: number) => { processCount: number; pssMb: number } | null {
+  let cachedCompanions: { pid: number; companions: number[] } | null = null;
+  return (pid: number) => {
+    if (process.platform !== 'linux') return null;
+    try {
+      const companions = cachedCompanions && cachedCompanions.pid === pid
+        ? cachedCompanions.companions
+        : (cachedCompanions = { pid, companions: browserCompanions(pid) }).companions;
+      const { pssMb, processes } = readTreesPss([pid, ...companions]);
+      return { processCount: processes, pssMb };
+    } catch {
+      return null;
+    }
+  };
 }
 
 function defaultShmUsage(): { totalBytes: number; freeBytes: number; usedBytes: number } | null {
@@ -158,7 +163,7 @@ async function readJson(req: Request): Promise<unknown> {
 }
 
 interface SseClient {
-  push(ev: GameLinkEvent): void;
+  push(ev: GameLinkEvent, encoded?: Uint8Array): void;
   close(): void;
 }
 
@@ -168,6 +173,7 @@ interface RouteContext {
   stateJsonCache: Map<string, { ref: unknown; json: string }>;
   counters: Map<string, GuildCounters>;
   health: HealthDeps;
+  defaultProcStats: (pid: number) => { processCount: number; pssMb: number } | null;
   startedAtMs: number;
   authFailures: number;
   procStatsCache: { pid: number; at: number; stats: { processCount: number; pssMb: number } | null } | null;
@@ -178,6 +184,7 @@ interface RouteContext {
 
 export const MAX_SSE_CLIENTS = 16;
 export const MAX_SSE_BACKPRESSURE_DROPS = 32;
+export const MAX_SKIPPED_SSE_KEEPALIVES = 4;
 const textEncoder = new TextEncoder();
 const SSE_CONNECTED_BYTES = textEncoder.encode(': connected\n\n');
 const SSE_KEEPALIVE_BYTES = textEncoder.encode(': keepalive\n\n');
@@ -192,7 +199,9 @@ function guildCounter(counters: Map<string, GuildCounters>, name: string): Guild
 }
 
 function broadcastSse(ctx: RouteContext, ev: GameLinkEvent): void {
-  for (const client of [...ctx.sseClients]) client.push(ev);
+  if (ctx.sseClients.size === 0) return;
+  const encoded = textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`);
+  for (const client of [...ctx.sseClients]) client.push(ev, encoded);
 }
 
 export interface SseController {
@@ -215,7 +224,7 @@ export function createSseClient(
     try { controller.close(); } catch { /* already closed */ }
   };
   return {
-    push(ev) {
+    push(ev, encoded) {
       if (closed) return;
       if ((controller.desiredSize ?? 1) <= 0) {
         if (ev.type === 'state') {
@@ -233,7 +242,7 @@ export function createSseClient(
         backpressureControl = 0;
       }
       try {
-        controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+        controller.enqueue(encoded ?? textEncoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
       } catch {
         close();
       }
@@ -271,8 +280,14 @@ export function openSseStream(ctx: Pick<RouteContext, 'sseClients' | 'sseKeepali
         client.close();
         return;
       }
+      let skippedKeepalives = 0;
       timer = setInterval(() => {
-        if ((controller.desiredSize ?? 1) <= 0) return;
+        if ((controller.desiredSize ?? 1) <= 0) {
+          skippedKeepalives++;
+          if (skippedKeepalives >= MAX_SKIPPED_SSE_KEEPALIVES) client?.close();
+          return;
+        }
+        skippedKeepalives = 0;
         try {
           controller.enqueue(SSE_KEEPALIVE_BYTES);
         } catch {
@@ -303,7 +318,7 @@ function healthBody(ctx: RouteContext) {
     if (ctx.procStatsCache && ctx.procStatsCache.pid === pid && nowMs - ctx.procStatsCache.at < PROC_STATS_TTL_MS) {
       procStats = ctx.procStatsCache.stats;
     } else {
-      procStats = (ctx.health.readProcStats ?? defaultProcStats)(pid);
+      procStats = (ctx.health.readProcStats ?? ctx.defaultProcStats)(pid);
       ctx.procStatsCache = { pid, at: nowMs, stats: procStats };
     }
   }
@@ -480,6 +495,7 @@ export function serveGameLink(opts: ServiceOptions): ServiceHandle {
     stateJsonCache: new Map(),
     counters: new Map(),
     health,
+    defaultProcStats: createDefaultProcStats(),
     startedAtMs,
     authFailures: 0,
     procStatsCache: null,

@@ -784,5 +784,139 @@ describe('game tab', () => {
       expect(png.byteLength).toBeGreaterThan(0);
       expect(waitSelectorCalls).toBe(0);
     });
+
+    test('H1: reload timeout and consecutive inGame timeouts mark page unhealthy; reload closes old page via CDP Page.close to bypass screenshot lock', async () => {
+      const { EventEmitter } = await import('node:events');
+      let pageNum = 0;
+      let releaseLock!: () => void;
+      let lock: Promise<void> = Promise.resolve();
+      const cdpCalls: string[] = [];
+      let evalMode: 'hang' | 'ok' = 'ok';
+      let reloadMode: 'hang' | 'ok' = 'ok';
+      const createdPages: Array<InstanceType<typeof EventEmitter> & { closed: boolean }> = [];
+      const b = {
+        connected: true,
+        newPage: async () => {
+          await lock;
+          const idx = ++pageNum;
+          const p = Object.assign(new EventEmitter(), {
+            closed: false,
+            createCDPSession: async () => ({
+              send: async (m: string) => {
+                cdpCalls.push(`p${idx}:${m}`);
+                if (m === 'Page.close') {
+                  p.closed = true;
+                  releaseLock?.();
+                }
+                return {};
+              },
+            }),
+            goto: async () => {},
+            reload: async () => {
+              if (idx === 1 && reloadMode === 'hang') return new Promise<void>(() => {});
+            },
+            url: () => (idx === 1 ? 'http://127.0.0.1:7780/bot?bot=abc' : 'about:blank'),
+            isClosed: () => p.closed,
+            close: async () => { await lock; p.closed = true; },
+            waitForFunction: async () => {},
+            evaluate: async () => {
+              if (evalMode === 'hang') return new Promise<boolean>(() => {});
+              return true;
+            },
+          });
+          createdPages.push(p);
+          return p;
+        },
+      } as unknown as Browser;
+
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+        gotoTimeoutMs: 40,
+        evalDeadlineMs: 40,
+      });
+
+      // Reload timeout marks page 1 unhealthy.
+      reloadMode = 'hang';
+      await expect(t.reload({ ignoreCache: true })).rejects.toThrow(/timeout/);
+
+      // Hold the browser-wide screenshot lock; only CDP Page.close releases it.
+      lock = new Promise<void>(r => { releaseLock = r; });
+      reloadMode = 'ok';
+      await t.reload();
+      expect(createdPages).toHaveLength(2);
+      expect(cdpCalls).toContain('p1:Page.close');
+      expect(cdpCalls).toContain('p2:Network.enable');
+      expect(cdpCalls).toContain('p2:Network.setBlockedURLs');
+
+      // Consecutive inGame() timeouts mark page 2 unhealthy so next reload() replaces it.
+      evalMode = 'hang';
+      await expect(t.inGame()).rejects.toThrow(/inGame check timed out/);
+      await expect(t.inGame()).rejects.toThrow(/inGame check timed out/);
+      evalMode = 'ok';
+      await t.reload();
+      expect(createdPages).toHaveLength(3);
+      expect(cdpCalls).toContain('p2:Page.close');
+      expect(cdpCalls).toContain('p3:Network.setBlockedURLs');
+      await t.close();
+    });
+
+    test('H2: stale park() closes its fresh page instead of overwriting page after reload() or close()', async () => {
+      const { EventEmitter } = await import('node:events');
+      let pageNum = 0;
+      let releaseParkNewPage!: () => void;
+      const parkGate = new Promise<void>(r => { releaseParkNewPage = r; });
+      const createdPages: Array<InstanceType<typeof EventEmitter> & { closed: boolean; urlStr: string }> = [];
+      const b = {
+        connected: true,
+        newPage: async () => {
+          const idx = ++pageNum;
+          if (idx === 2) await parkGate;
+          const p = Object.assign(new EventEmitter(), {
+            closed: false,
+            urlStr: idx === 1 ? 'http://127.0.0.1:7780/bot?bot=abc' : 'about:blank',
+            createCDPSession: async () => ({ send: async () => ({}) }),
+            goto: async (u: string) => { p.urlStr = u; },
+            reload: async () => {},
+            url: () => p.urlStr,
+            isClosed: () => p.closed,
+            close: async () => { p.closed = true; },
+            waitForFunction: async () => {},
+            evaluate: async () => true,
+          });
+          createdPages.push(p);
+          return p;
+        },
+      } as unknown as Browser;
+
+      const t = await openGameTab({
+        browser: b,
+        botPageUrl: 'http://127.0.0.1:7780/bot',
+        account: 'abc',
+        password: 'pw',
+        fps: 15,
+        deferLogin: true,
+        gotoTimeoutMs: 500,
+      });
+
+      // Put page #1 on the bot URL so park() replaces it rather than returning early.
+      createdPages[0]!.urlStr = 'http://127.0.0.1:7780/bot?bot=abc';
+      // Start park() which blocks in newPage() for page #2.
+      const parkP = t.park!();
+      await Bun.sleep(10);
+      // Concurrent reload() bumps pageGen while park() is still in flight.
+      await t.reload();
+      // Now let stale park() finish creating page #2: it must close #2, not replace #1.
+      releaseParkNewPage();
+      await parkP;
+      expect(createdPages[1]!.closed).toBe(true);
+      expect(createdPages[0]!.closed).toBe(false);
+      await t.close();
+      expect(createdPages[0]!.closed).toBe(true);
+    });
   });
 });

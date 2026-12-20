@@ -255,7 +255,7 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
   const pendingCleanups: Promise<void>[] = [];
   const stopPartTimeoutMs = opts.deps?.stopPartTimeoutMs ?? STOP_PART_DEADLINE_MS;
   const closeAll = async () => {
-    await Promise.allSettled(pendingCleanups);
+    await bounded(Promise.allSettled(pendingCleanups), stopPartTimeoutMs);
     await Promise.all([...guilds.values()].map(g => g.close().catch(err => opts.log(`[${g.name}] stop failed: ${errText(err)}`))));
     await bounded(cards?.close(), stopPartTimeoutMs);
     await pb.close().catch(() => {});
@@ -297,13 +297,13 @@ export async function openLocalGameLink(opts: LocalLinkOptions): Promise<LocalGa
       const lg = abortPromise ? await Promise.race([guildP, abortPromise]) : await guildP;
       guilds.set(g.name, lg);
     }
-    if (browserGone || pb.browser.connected === false) {
-      throw new Error('browser exited during startup');
-    }
     for (const p of initialPages) {
       if (!p.isClosed?.() && p.url?.() === 'about:blank') {
         await p.close().catch(() => {});
       }
+    }
+    if (browserGone || pb.browser.connected === false) {
+      throw new Error('browser exited during startup');
     }
     started = true;
     let closing: Promise<void> | null = null;
@@ -416,6 +416,7 @@ async function startLocalGuild(
   const store = frames!;
   let closing: Promise<void> | null = null;
   let epoch = 0;
+  let logoutInFlight = false;
   let postLogoutStatus: TabStatus | null = null;
   let loggedOutAt = 0;
   const currentTabStatus = (): TabStatus => postLogoutStatus ?? supervisor.status();
@@ -439,7 +440,6 @@ async function startLocalGuild(
         const stillInGame = await gameTab.inGame().catch(() => false);
         if (epoch === myEpoch && !closing && stillInGame) {
           onDemandFrame = { at: now(), png };
-          emitEvent('frame');
           return png;
         }
         return f?.png ?? null;
@@ -522,30 +522,36 @@ async function startLocalGuild(
     },
     async logout() {
       const myEpoch = ++epoch;
+      logoutInFlight = true;
       onDemandFrame = null;
       store.stop();
-      await supervisor.stop();
-      const out = await gameTab.logout().catch(() => false);
-      if (out && epoch === myEpoch && !closing) {
-        await gameTab.park?.().catch(() => {});
-      }
-      if (epoch === myEpoch && !closing) {
-        if (out) {
-          postLogoutStatus = 'out_of_game';
-          loggedOutAt = now();
-          prx.noteTabOutOfGame?.();
+      try {
+        await supervisor.stop();
+        const out = await gameTab.logout().catch(() => false);
+        if (out && epoch === myEpoch && !closing) {
+          await gameTab.park?.().catch(() => {});
         }
-        // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
-        // unless the game refused the login: that supervisor stays stopped until a relog.
-        else if (postLogoutStatus === null && supervisor.status() !== 'login_refused') supervisor.start();
+        if (epoch === myEpoch && !closing) {
+          if (out) {
+            postLogoutStatus = 'out_of_game';
+            loggedOutAt = now();
+            prx.noteTabOutOfGame?.();
+          }
+          // The account may still be in the game: supervision (status, idle guard, relogin) goes on,
+          // unless the game refused the login: that supervisor stays stopped until a relog.
+          else if (postLogoutStatus === null && supervisor.status() !== 'login_refused') supervisor.start();
+        }
+        emitEvent('status');
+        return out;
+      } finally {
+        if (epoch === myEpoch) logoutInFlight = false;
       }
-      emitEvent('status');
-      return out;
     },
     async login() {
       if (closing || supervisor.status() === 'login_refused') return false;
-      if (postLogoutStatus === null) return true;
+      if (postLogoutStatus === null && !logoutInFlight) return true;
       epoch++;
+      logoutInFlight = false;
       onDemandFrame = null;
       postLogoutStatus = null;
       // A session ended at the logout: the next login waits a relogin delay after it (docs/development.md).
@@ -560,6 +566,7 @@ async function startLocalGuild(
     async relog(firstLoginDelayMs) {
       if (closing) return false;
       const myEpoch = ++epoch;
+      logoutInFlight = false;
       onDemandFrame = null;
       await supervisor.stop();
       const out = await gameTab.logout().catch(() => false);

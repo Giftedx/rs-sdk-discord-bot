@@ -88,8 +88,20 @@ export const BROWSER_ENV_ALLOW: readonly string[] = [
   'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'FONTCONFIG_PATH',
 ];
 
-function allowedEnvName(name: string): boolean {
-  if (SECRET_ENV_NAMES.includes(name)) return false;
+const WIN32_BROWSER_ENV_ALLOW: readonly string[] = [
+  'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA',
+];
+
+const SECRET_ENV_LOWER = new Set(SECRET_ENV_NAMES.map(n => n.toLowerCase()));
+const BROWSER_ENV_WIN32_LOWER = new Set([...BROWSER_ENV_ALLOW, ...WIN32_BROWSER_ENV_ALLOW].map(n => n.toLowerCase()));
+
+function allowedEnvName(name: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') {
+    const lower = name.toLowerCase();
+    if (SECRET_ENV_LOWER.has(lower) || lower === PUPPETEER_NO_SANDBOX_ENV.toLowerCase()) return false;
+    return BROWSER_ENV_WIN32_LOWER.has(lower) || lower.startsWith('lc_');
+  }
+  if (SECRET_ENV_NAMES.includes(name) || name === PUPPETEER_NO_SANDBOX_ENV) return false;
   return BROWSER_ENV_ALLOW.includes(name) || name.startsWith('LC_');
 }
 
@@ -97,10 +109,13 @@ function allowedEnvName(name: string): boolean {
 // accessibility bridge and the D-Bus session bus off. Without the last two, Chromium
 // makes the user's systemd start dbus-daemon and at-spi-bus-launcher, which
 // stay after the browser stops.
-export function browserLaunchEnv(base: Record<string, string | undefined> = process.env): Record<string, string> {
+export function browserLaunchEnv(
+  base: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
-    if (v !== undefined && allowedEnvName(k)) env[k] = v;
+    if (v !== undefined && allowedEnvName(k, platform)) env[k] = v;
   }
   env.NO_AT_BRIDGE = '1';
   env.DBUS_SESSION_BUS_ADDRESS = 'disabled:';
@@ -154,14 +169,15 @@ export function browserLaunchOptions(
   if (executablePath !== null && !deps.fileExists(executablePath)) {
     throw new ChromePathError(`The Chrome binary ${executablePath} (RS_CHROME_PATH) does not exist.`);
   }
+  const platform = deps.platform ?? process.platform;
   return {
     headless: true,
     // DevTools over a pipe, not a loopback port: code of a job cannot connect to the browser.
     // Bun on Windows cannot open the extra pipes, and the launch hangs, so Windows uses a
     // loopback port. Windows has no box user either, so the bot is for Linux only.
-    pipe: (deps.platform ?? process.platform) !== 'win32',
+    pipe: platform !== 'win32',
     args: [...CHROMIUM_ARGS],
-    env: browserLaunchEnv(deps.env),
+    env: browserLaunchEnv(deps.env, platform),
     // The process has its own handlers: SIGTERM and SIGINT log the tabs out before the browser
     // closes, and SIGHUP logs them out and in again. Puppeteer's default handlers would kill the
     // browser first.
@@ -257,6 +273,23 @@ async function reloadRedacted(page: Page, safeUrl: string, url: string, timeoutM
   }
 }
 
+const IN_GAME_TIMEOUT_UNHEALTHY_LIMIT = 2;
+
+function isTabTimeoutError(err: unknown): boolean {
+  return err instanceof TabNotReadyError && /timeout|timed out|did not become ready/.test(err.message);
+}
+
+// Sends CDP Page.close first so an unhealthy page stuck in Puppeteer's screenshot mutex releases
+// the browser-wide lock without deadlocking newPage() or close().
+async function closePageViaCdp(p: Page): Promise<void> {
+  if (p.isClosed()) return;
+  try {
+    const session = await p.createCDPSession();
+    await session.send('Page.close');
+  } catch { /* fallback to close() below */ }
+  if (!p.isClosed()) await p.close().catch(() => {});
+}
+
 export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   let page: Page = await opts.browser.newPage();
   const url = buildBotUrl(opts.botPageUrl, opts.account, opts.fps);
@@ -265,9 +298,11 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
   const evalDeadlineMs = opts.evalDeadlineMs ?? EVAL_DEADLINE_MS;
   let fpsApplied = false;
   let pageUnhealthy = false;
+  let consecutiveInGameTimeouts = 0;
+  let pageGen = 0;
+  let closed = false;
 
   async function attachPage(p: Page): Promise<void> {
-    pageUnhealthy = false;
     p.on('close', () => { if (page === p) pageUnhealthy = true; });
     p.on('error', () => { if (page === p) pageUnhealthy = true; });
     await blockScreenshotUpload(await p.createCDPSession() as unknown as CdpSender);
@@ -410,11 +445,22 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async inGame() {
-      const ready = await withDeadline(page.evaluate(() => {
-        // The map is loaded only at sceneState 2; ingame is true already while it loads (docs/design.md section 4).
-        const gc = (window as unknown as { gameClient?: { ingame?: unknown; sceneState?: unknown } }).gameClient;
-        return gc?.ingame === true && gc.sceneState === 2;
-      }), evalDeadlineMs, 'inGame check timed out');
+      const checkedPage = page;
+      let ready: boolean;
+      try {
+        ready = await withDeadline(checkedPage.evaluate(() => {
+          // The map is loaded only at sceneState 2; ingame is true already while it loads (docs/design.md section 4).
+          const gc = (window as unknown as { gameClient?: { ingame?: unknown; sceneState?: unknown } }).gameClient;
+          return gc?.ingame === true && gc.sceneState === 2;
+        }), evalDeadlineMs, 'inGame check timed out');
+      } catch (err) {
+        if (page === checkedPage && isTabTimeoutError(err)) {
+          consecutiveInGameTimeouts++;
+          if (consecutiveInGameTimeouts >= IN_GAME_TIMEOUT_UNHEALTHY_LIMIT) pageUnhealthy = true;
+        }
+        throw err;
+      }
+      if (page === checkedPage) consecutiveInGameTimeouts = 0;
       if (ready && !fpsApplied) await applyFramerateIfInGame();
       return ready;
     },
@@ -458,45 +504,69 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async reload(reloadOpts) {
+      if (closed) throw new TabNotReadyError('game tab is closed');
+      const myGen = ++pageGen;
       if (pageUnhealthy || page.isClosed()) {
         const oldPage = page;
+        const oldClose = !oldPage.isClosed() ? closePageViaCdp(oldPage) : Promise.resolve();
         const fresh = await opts.browser.newPage();
         try {
+          if (closed || myGen !== pageGen) {
+            await fresh.close().catch(() => {});
+            throw new TabNotReadyError('game tab changed during reload');
+          }
           await attachPage(fresh);
           await fresh.goto('about:blank');
+          if (closed || myGen !== pageGen) {
+            await fresh.close().catch(() => {});
+            throw new TabNotReadyError('game tab changed during reload');
+          }
           page = fresh;
+          pageUnhealthy = false;
+          consecutiveInGameTimeouts = 0;
           fpsApplied = false;
         } catch (err) {
           await fresh.close().catch(() => {});
           throw err;
         }
-        if (!oldPage.isClosed()) await oldPage.close().catch(() => {});
+        await oldClose;
       }
-      await reloadRedacted(page, safeUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
-      await loginPage();
+      if (closed || myGen !== pageGen) throw new TabNotReadyError('game tab changed during reload');
+      try {
+        await reloadRedacted(page, safeUrl, url, gotoTimeoutMs, reloadOpts?.ignoreCache === true);
+        await loginPage();
+      } catch (err) {
+        if (myGen === pageGen && isTabTimeoutError(err)) pageUnhealthy = true;
+        throw err;
+      }
     },
 
     async park() {
       fpsApplied = false;
       const browserGone = () => opts.browser.connected === false;
-      if (page.isClosed() || browserGone() || page.url() === 'about:blank') return;
+      if (closed || page.isClosed() || browserGone() || page.url() === 'about:blank') return;
+      const parkGen = ++pageGen;
       const parkTimeoutMs = Math.min(5_000, gotoTimeoutMs);
       let timedOut = false;
+      const isStale = () => timedOut || closed || browserGone() || pageGen !== parkGen;
       const replacePage = async () => {
         const fresh = await opts.browser.newPage();
         try {
-          if (timedOut || browserGone()) {
+          if (isStale()) {
             await fresh.close().catch(() => {});
             return;
           }
           await attachPage(fresh);
           await fresh.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: parkTimeoutMs });
-          if (timedOut || browserGone()) {
+          if (isStale()) {
             await fresh.close().catch(() => {});
             return;
           }
           const oldPage = page;
           page = fresh;
+          pageUnhealthy = false;
+          consecutiveInGameTimeouts = 0;
+          fpsApplied = false;
           if (!oldPage.isClosed()) await oldPage.close().catch(() => {});
         } catch (err) {
           await fresh.close().catch(() => {});
@@ -507,7 +577,7 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
         await withDeadline(replacePage(), parkTimeoutMs, 'park to about:blank timed out');
       } catch {
         timedOut = true;
-        if (!page.isClosed() && !browserGone() && page.url() !== 'about:blank') {
+        if (!closed && pageGen === parkGen && !page.isClosed() && !browserGone() && page.url() !== 'about:blank') {
           await withDeadline(
             page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: gotoTimeoutMs }),
             parkTimeoutMs,
@@ -556,6 +626,8 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
     },
 
     async close() {
+      closed = true;
+      pageGen++;
       if (!page.isClosed()) await page.close();
     },
   };
