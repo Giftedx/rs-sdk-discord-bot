@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, questionParts, questionPrompt } from './answer';
+import { BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, questionPrompt } from './answer';
 
 test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
   expect(offeredAction("The bank is nearby. Shall I bank 10 logs and stop?")).toBe('bank 10 logs and stop');
@@ -17,6 +17,17 @@ test('only the final plain proposal is actionable and acceptance never drops a c
   }
   expect(parseQuickAnswer('{"answer":"Shall I fish?","action":null}').action).toBeNull();
   expect(parseQuickAnswer('{"action":"drop the logs"}').action).toBeNull();
+  expect(parseQuickAnswerRaw('').parsed).toBe(false);
+  expect(parseQuickAnswerRaw('{"answer":"Slayer is active').parsed).toBe(false);
+  expect(parseQuickAnswerRaw('{"action":"drop the logs"}').parsed).toBe(false);
+  expect(parseQuickAnswerRaw('{"answer":"Slayer is active.","action":null}')).toEqual({
+    result: { text: 'Slayer is active.', action: null },
+    parsed: true,
+  });
+  expect(parseQuickAnswerRaw('Plain answer.')).toEqual({
+    result: { text: 'Plain answer.', action: null },
+    parsed: true,
+  });
 });
 
 describe('questionPrompt', () => {

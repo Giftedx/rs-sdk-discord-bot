@@ -804,7 +804,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     });
   }
 
-  test('C7 + O5: small() passes system prompt & XML tags, respects card:null, and uses max_tokens <= 512', async () => {
+  test('C7 + O5: small() passes system prompt & XML tags, respects card:null, and uses max_tokens <= 1024', async () => {
     const calls: Record<string, unknown>[] = [];
     const drawn: string[] = [];
     const { sh, gCfg, db, discord } = makeFixture({
@@ -847,7 +847,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(typeof calls[0]!.system).toBe('string');
     expect((calls[0]!.messages as { content: string }[])[0]!.content).toContain('<history>');
     expect(typeof calls[1]!.system).toBe('string');
-    expect(calls[1]!.max_tokens).toBeLessThanOrEqual(512);
+    expect(calls[1]!.max_tokens).toBeLessThanOrEqual(1_024);
     expect((calls[1]!.messages as { content: string }[])[0]!.content).toContain('<knowledge>');
     expect(drawn.filter(k => k !== 'live_status')).toEqual([]); // card: null suppressed false-positive prayer card!
     expect(replies[0]!.content).toBe('You need level 43 Prayer.');

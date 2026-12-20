@@ -78,7 +78,7 @@ const client = new Anthropic();
 const knowledge = createKnowledgePack(ROOT);
 await knowledge.bodyReady;
 
-async function small(prompt: { system: string; user: string }, maxTokens = 512): Promise<string> {
+async function small(prompt: { system: string; user: string }, maxTokens = 1_024): Promise<string> {
   const r = await client.messages.create({
     model,
     max_tokens: maxTokens,
@@ -98,7 +98,7 @@ for (const l of lines) {
   history.push({ author: l.author, isBot: false, text: l.text });
   if (addr.kind !== 'question') continue;
   const found = searchKnowledge(knowledge, l.text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 });
-  const answer = parseQuickAnswer(await small(questionParts({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }), 512)).text;
+  const answer = parseQuickAnswer(await small(questionParts({ status: STATUS, knowledge: found, history: history.slice(0, -1), author: l.author, text: l.text }), 1_024)).text;
   console.log(`  answer: ${answer.replace(/\s+/g, ' ')}`);
   history.push({ author: BOT, isBot: true, text: answer });
 }

@@ -1066,4 +1066,38 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     expect(replies[0]?.files?.map(f => f.name)).toEqual(['quests.png']);
     fx.db.close();
   });
+
+  test('quick answer retries once with a larger token budget when the first JSON reply is truncated', async () => {
+    const logs: string[] = [];
+    const maxTokens: number[] = [];
+    let answerCalls = 0;
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async (params: unknown) => {
+        const p = params as { system?: string; max_tokens: number };
+        if (p.system?.includes('You sort messages')) {
+          return { content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+        }
+        maxTokens.push(p.max_tokens);
+        answerCalls++;
+        if (answerCalls === 1) {
+          return { content: [{ type: 'text', text: '{"answer":"Slayer is active' }], usage: { input_tokens: 100, output_tokens: 1024 }, stop_reason: 'max_tokens', model: 'claude-haiku-5-5' };
+        }
+        return { content: [{ type: 'text', text: '{"answer":"Slayer is active. Talk to Turael in Burthorpe.","action":null}' }], usage: { input_tokens: 100, output_tokens: 120 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    const router = createGuildRouter({ ...fx.ctx, log: (line: string) => logs.push(line) });
+    const replies: { content?: string }[] = [];
+    const msg = {
+      id: 'm-slayer', channel: {}, author: { id: 'u1', username: 'haggis' }, member: { displayName: 'haggis', roles: [] },
+      react: async () => {},
+      reply: async (payload: { content?: string }) => { replies.push(payload); },
+    } as unknown as Message;
+    await router.onMessage(msg, 'slayer just came out', true, async () => [], 'bot');
+    expect(maxTokens).toEqual([1_024, 1_536]);
+    expect(replies[0]?.content).toBe('Slayer is active. Talk to Turael in Burthorpe.');
+    expect(logs.some(l => l.includes('small model hit max_tokens=1024 (output=1024)'))).toBe(true);
+    expect(logs.some(l => l.includes('quick answer: unparseable model reply') && l.includes('asking again'))).toBe(true);
+    fx.db.close();
+  });
 });

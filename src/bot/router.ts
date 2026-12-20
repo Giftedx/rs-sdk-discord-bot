@@ -20,7 +20,7 @@ import { parseContinuation } from '../shared/continuation';
 import { asBuffer, errText } from '../shared/runtime';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
-import { offeredAction, offerReply, parseQuickAnswer, questionParts, type QuickAnswer } from './answer';
+import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
 import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
@@ -381,7 +381,7 @@ export function createGuildRouter(ctx: GuildContext) {
     return member !== undefined && canOperate(member);
   };
 
-  async function small(prompt: string | { system: string; user: string }, maxTokens = 512): Promise<string> {
+  async function small(prompt: string | { system: string; user: string }, maxTokens = 1_024): Promise<string> {
     if (budget.overCap()) throw new Error('monthly spend cap reached');
     const est = Math.min(0.01, Math.max(0.001, budget.capUsd));
     const reservation = budget.reserve?.(est);
@@ -396,6 +396,7 @@ export function createGuildRouter(ctx: GuildContext) {
         messages: [{ role: 'user', content: isParts ? prompt.user : prompt }],
       }, { signal: AbortSignal.timeout(SMALL_TIMEOUT_MS) });
       budget.add(r.model ?? cfg.smallModel, r.usage, { instructionId: null });
+      if (r.stop_reason === 'max_tokens') log(`small model hit max_tokens=${maxTokens} (output=${r.usage?.output_tokens ?? '?'})`);
       if (r.stop_reason === 'refusal') return '';
       return r.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('\n').trim();
     } finally {
@@ -600,8 +601,21 @@ export function createGuildRouter(ctx: GuildContext) {
       personality: ctx.store.readPersonality(),
       readAll: cfg.readAll,
     });
+    const shape = (raw: string) => `${raw.length} chars: ${JSON.stringify(raw.slice(0, 80))}`;
     try {
-      return parseQuickAnswer((await small(parts, 512)) || 'Sorry, I could not answer that.');
+      const raw = await small(parts, 1_024);
+      const first = parseQuickAnswerRaw(raw);
+      if (first.parsed) return first.result;
+      if (!budget.overCap()) {
+        log(`quick answer: unparseable model reply (${shape(raw)}); asking again`);
+        const retryRaw = await small(parts, 1_536);
+        const second = parseQuickAnswerRaw(retryRaw);
+        if (second.parsed) return second.result;
+        log(`quick answer failed: unparseable model reply (${shape(retryRaw)})`);
+        return second.result;
+      }
+      log(`quick answer failed: unparseable model reply (${shape(raw)})`);
+      return first.result;
     } catch (err) {
       log(`answer failed: ${errText(err)}`);
       return { text: 'Sorry, I could not answer that right now.', action: null };

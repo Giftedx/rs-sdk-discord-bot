@@ -16,9 +16,12 @@ export interface QuickAnswer {
 }
 
 /** Keep legacy plain replies readable. A structured answer cannot smuggle an offer in its prose. */
-export function parseQuickAnswer(raw: string): QuickAnswer {
+export function parseQuickAnswerRaw(raw: string): { result: QuickAnswer; parsed: boolean } {
   const plain = raw.trim();
-  if (!plain.startsWith('{') && !plain.startsWith('```')) return { text: plain, action: offeredAction(plain) };
+  if (!plain) return { result: { text: 'Sorry, I could not answer that.', action: null }, parsed: false };
+  if (!plain.startsWith('{') && !plain.startsWith('```')) {
+    return { result: { text: plain, action: offeredAction(plain) }, parsed: true };
+  }
   try {
     const value = JSON.parse(plain.replace(/^```(?:json)?\s*|\s*```$/g, ''));
     if (typeof value.answer === 'string' && value.answer.trim()) {
@@ -26,12 +29,17 @@ export function parseQuickAnswer(raw: string): QuickAnswer {
       const action = value.action;
       if (typeof action === 'string' && action === action.trim() && !text.includes('?')) {
         const rendered = text + '\nShall I ' + action + '?';
-        if (offeredAction(rendered) === action) return { text: rendered, action };
+        if (offeredAction(rendered) === action) return { result: { text: rendered, action }, parsed: true };
       }
-      return { text, action: null };
+      return { result: { text, action: null }, parsed: true };
     }
   } catch { /* Never display malformed fields as an offer. */ }
-  return { text: 'Sorry, I could not answer that.', action: null };
+  return { result: { text: 'Sorry, I could not answer that.', action: null }, parsed: false };
+}
+
+/** Keep legacy plain replies readable. A structured answer cannot smuggle an offer in its prose. */
+export function parseQuickAnswer(raw: string): QuickAnswer {
+  return parseQuickAnswerRaw(raw).result;
 }
 
 // A qualification like "yes but don't spend coins" must never be lost.
