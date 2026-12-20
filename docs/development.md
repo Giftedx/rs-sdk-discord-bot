@@ -129,7 +129,7 @@ The [CI workflow](../.github/workflows/ci.yml) has three jobs. Both platform job
 | Job | Extra checks |
 | --- | --- |
 | `check` on Ubuntu | Runs tests in parallel. Checks high-severity advisories, shell scripts, systemd units and the Chrome AppArmor profile. Generates the `en_US.UTF-8` and `tr_TR.UTF-8` locales for tests. |
-| `windows` | Runs tests in one process. Checks `scripts/backup-pull.ps1` with PSScriptAnalyzer. |
+| `windows` | Runs the test files in four parallel workers. Checks `scripts/backup-pull.ps1` with PSScriptAnalyzer. |
 | `browser-tests` on Ubuntu | Installs Chrome for Testing and runs `src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts` with the sandbox on. It also renders sample cards from a source archive without the SDK. |
 
 The browser job relaxes the AppArmor restriction on user namespaces on a temporary runner. Keep the restriction on a server. Use the [dedicated AppArmor profile](deploy-server.md#the-apparmor-profile).
