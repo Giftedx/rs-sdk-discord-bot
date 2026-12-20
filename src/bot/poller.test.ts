@@ -367,6 +367,29 @@ describe('an idle logout in the poller', () => {
     expect(emitted).toEqual([]);
     fx.db.close();
   });
+
+  test('skips redundant flushSession calls while staying out of the game', () => {
+    const fx = makePollerFixture();
+    let resets = 0;
+    (fx.ctx.wakes as unknown as { resetSession: () => void }).resetSession = () => { resets++; };
+    fx.setTab('out_of_game');
+    fx.setState(null);
+    fx.poller.tick();
+    expect(resets).toBe(1);
+    fx.poller.tick();
+    fx.poller.tick();
+    fx.setTab('loading');
+    fx.poller.tick();
+    expect(resets).toBe(1);
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    fx.poller.tick();
+    fx.setTab('out_of_game');
+    fx.setState(null);
+    fx.poller.tick();
+    expect(resets).toBe(2);
+    fx.db.close();
+  });
 });
 
 describe('snapshots on change', () => {

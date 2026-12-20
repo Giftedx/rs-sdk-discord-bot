@@ -292,6 +292,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   const turnTimeoutMs = opts.turnTimeoutMs ?? TURN_TIMEOUT_MS;
   let inFlight: Promise<void> | null = null;
   let lastCelebratedGoalStartedAt: number | null = null;
+  const settledByShutdown = new WeakSet<RunningInstruction>();
 
   const telemetryStore: Store = {
     ...ctx.store,
@@ -658,8 +659,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     cur.agent = false;
     ctx.script = null;
 
-    if (cur.requeuedByShutdown) return;
+    if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
     if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
+      settledByShutdown.add(cur);
       cur.requeuedByShutdown = true;
       try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
       return;
@@ -668,14 +670,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const outcome = classifyJob(r);
     const ok = outcome === 'ok' || outcome === 'timeout';
     const userStopped = cur.abort.signal.aborted && cur.abort.signal.reason === 'user';
+    const timeCapped = cur.abort.signal.aborted && cur.abort.signal.reason === 'time_cap';
     const p = measurement.end;
     const noProgress = ok && !measurement.advanced;
-    const failed = !userStopped && (outcome === 'fail' || noProgress);
-    if (failed) ctx.store.markScriptRun(ap0.script, 'fail', noProgress ? 'No verified goal progress.' : summarizeJobFailure(r));
+    const failed = !userStopped && (timeCapped || outcome === 'fail' || noProgress);
+    if (failed) ctx.store.markScriptRun(ap0.script, 'fail', timeCapped ? 'Hit its time limit before finishing.' : noProgress ? 'No verified goal progress.' : summarizeJobFailure(r));
     else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
     const elapsed = r.durationMs < 1_000 ? 'under 1 s'
       : r.durationMs < 60_000 ? `${Math.round(r.durationMs / 1_000)} s` : `${Math.round(r.durationMs / 60_000)} min`;
-    const how = userStopped ? 'stopped by a user' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const how = userStopped ? 'stopped by a user' : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;
@@ -833,8 +836,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       if (ctx.stopping || abort.signal.aborted) {
+        if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) {
           if (!cur.requeuedByShutdown) {
+            settledByShutdown.add(cur);
             cur.requeuedByShutdown = true;
             try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
           }
@@ -868,7 +873,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           busy = true;
           next = clock() + 10_000;
           try {
-            const png = route.points.length > 1 ? await renderRouteMap(route.points.slice()) : null;
+            const png = route.points.length > 1
+              ? await ctx.cardSemaphore.acquire(() => renderRouteMap(route.points.slice()))
+              : null;
             const latest = ctx.art?.routes.get(guildCfg.name);
             const player = ctx.freshState()?.player;
             if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
@@ -936,8 +943,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (editTimer) clearTimeout(editTimer);
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
-      if (cur.requeuedByShutdown) return;
-      if (result.stopReason === 'aborted' && interruptedOnlyByShutdown(cur)) {
+      if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
+      if ((result.stopReason === 'aborted' || result.stopReason === 'error') && cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
+        settledByShutdown.add(cur);
         cur.requeuedByShutdown = true;
         try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
         log(`instruction ${row.id} runs again after the restart`);
@@ -1113,10 +1121,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const cur = ctx.current;
       if (cur?.agent && !interruptedOnlyByShutdown(cur)) {
         log('the stopped instruction did not end in time; it stays stopped');
+        settledByShutdown.add(cur);
         try { db.finishInstruction(cur.row.id, 'stopped', stoppedSummary(cur), 0); } catch { /* db is gone */ }
       } else if (cur?.agent) {
         log('the instruction did not end in time; it runs again after the restart');
-        if (!cur.requeuedByShutdown) {
+        if (!settledByShutdown.has(cur) && !cur.requeuedByShutdown) {
+          settledByShutdown.add(cur);
           cur.requeuedByShutdown = true;
           try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
         }

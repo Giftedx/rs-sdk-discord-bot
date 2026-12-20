@@ -25,6 +25,8 @@ test('progress selects exact item art and highlights measured changes with a lev
   })).toBe('<:cp_smithing:3> Smithing 29 → 30 +1,200 XP · <:cp_coins:6> Coins -1,500 · <:cp_steel_bar:5> Steel bar +10');
   expect(art.highlights({ inventory: [{ name: 'Unknown item', before: 0, after: 5 }] })).toBe('');
   expect(art.highlights({})).toBe('');
+  expect(art.highlights({ inventory: [{ name: 'Bank · Gold ore', before: 1, after: 5 }] }))
+    .toBe('<:cp_gold_ore:4> Bank · Gold ore +4');
 });
 
 test('reuse existing app emoji, import only missing sprites, skip failed items, and resolve event icons', async () => {

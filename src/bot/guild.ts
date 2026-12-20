@@ -493,13 +493,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       prayers: p ? s?.prayers : undefined,
       opponent: p && p.hp > 0 ? npcOpponent(p.combat, s?.nearbyNpcs) : undefined,
       queueLength: waiting.length,
-      queuePreview: waiting.slice(0, 3).map(r => {
-        const safeText = clean(r.text);
-        const votes = db.countQueueVotes(r.id);
-        if (votes <= 0) return safeText;
-        const badge = ` (👍 ${votes})`;
+      queuePreview: queueItems.map(item => {
+        if (item.votes <= 0) return item.text;
+        const badge = ` (👍 ${item.votes})`;
         const maxText = Math.max(8, 49 - badge.length);
-        return `${capCodePoints(safeText, maxText)}${badge}`;
+        return `${capCodePoints(item.text, maxText)}${badge}`;
       }),
       queueItems,
       readAll: cfg.readAll,
@@ -576,6 +574,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         if (logT?.id) ctx.logThreadInfo = { id: logT.id, url: logT.url ?? null };
         if (galT?.id) ctx.galleryThreadInfo = { id: galT.id, url: galT.url ?? null };
       } catch { /* optional thread discovery */ }
+      if (ctx.stopping) return;
 
       const dynamicSecrets = { secrets: secretList, names: allAccounts, embedNames: true };
       const sc = new StatusCard({
@@ -690,6 +689,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         const k = guildCgroup.killAll();
         if (k.ok) guildCgroup.remove();
       }
+      router.stop();
       ctx.card?.stop();
       await bounded(ctx.posts?.flushLevels(), SHUTDOWN_DRAIN_CAP_MS);
       ctx.posts?.stop();

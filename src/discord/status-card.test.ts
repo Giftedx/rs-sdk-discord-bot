@@ -1094,4 +1094,93 @@ describe('live_status graphical pinned card mode', () => {
     expect(ch.sent[0]!.frame).toBe(png);
     expect(logs).toEqual([]);
   });
+
+  test('re-renders status.png when edit returns 10008 on keepAttachment card update, and falls back to text if render fails', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    const png1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+    const png2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]);
+    let draws = 0;
+    let mode: 'ok' | 'null' = 'ok';
+    let v: CardView = { ...view, updatedAt: 1_700_000_000_000, buttons: [{ id: 'skills', label: 'Skills' }] };
+    const card = new StatusCard({
+      channel: ch,
+      view: () => v,
+      secrets: [],
+      timers,
+      log: () => {},
+      renderImage: async () => {
+        draws++;
+        return mode === 'null' ? null : draws === 1 ? png1 : png2;
+      },
+    });
+    await card.init();
+    expect(ch.sent).toHaveLength(1);
+    expect(ch.sent[0]!.attachmentName).toBe('status.png');
+
+    // Only buttons change (keepAttachment path) and the pinned card was deleted (10008).
+    ch.editError = Object.assign(new Error('Unknown Message'), { code: 10008 });
+    v = { ...v, buttons: [{ id: 'skills', label: 'Skills' }, { id: 'quests', label: 'Quests' }] };
+    await card.update();
+    expect(draws).toBe(2);
+    expect(ch.sent).toHaveLength(2);
+    expect(ch.sent[1]!.attachmentName).toBe('status.png');
+    expect(ch.sent[1]!.frame).toBe(png2);
+
+    // Same path again, but renderImage returns null -> falls back to full text card before send.
+    mode = 'null';
+    v = { ...v, buttons: [{ id: 'skills', label: 'Skills' }] };
+    await card.update();
+    expect(ch.sent).toHaveLength(3);
+    expect(ch.sent[2]!.attachmentName).toBeUndefined();
+    expect(ch.sent[2]!.content).toContain('fighting chickens');
+  });
+
+  test('stop() during view() or renderImage() aborts without editing or sending', async () => {
+    const ch = new FakeChannel();
+    const timers = new FakeTimers();
+    let releaseView!: () => void;
+    const card1 = new StatusCard({
+      channel: ch,
+      view: () => new Promise<CardView>(r => { releaseView = () => r(view); }),
+      secrets: [],
+      timers,
+      log: () => {},
+    });
+    const p1 = card1.init();
+    await new Promise(r => setTimeout(r, 0));
+    card1.stop();
+    releaseView();
+    await p1;
+    expect(ch.sent).toHaveLength(0);
+
+    let releaseRender!: () => void;
+    const card2 = new StatusCard({
+      channel: ch,
+      view: () => view,
+      secrets: [],
+      timers,
+      log: () => {},
+      renderImage: () => new Promise<Uint8Array | null>(r => { releaseRender = () => r(new Uint8Array([1, 2, 3])); }),
+    });
+    const p2 = card2.init();
+    await new Promise(r => setTimeout(r, 0));
+    card2.stop();
+    releaseRender();
+    await p2;
+    expect(ch.sent).toHaveLength(0);
+  });
+
+  test('buildLiveStatusData filters empty prayer names after sanitization', () => {
+    const data = buildLiveStatusData({
+      ...view,
+      prayer: { points: 5, level: 10, active: ['Protect from Melee', '   ', 'hunter22'] },
+    }, ['hunter22']);
+    expect(data.prayer?.active).toEqual(['Protect from Melee', '<secret>']);
+    const dataEmpty = buildLiveStatusData({
+      ...view,
+      prayer: { points: 5, level: 10, active: ['***', '   ', 'Smite'] },
+    }, []);
+    expect(dataEmpty.prayer?.active).toEqual(['Smite']);
+  });
 });

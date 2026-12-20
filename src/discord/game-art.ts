@@ -101,9 +101,10 @@ export class GameArt {
       parts.push(this.tag(skill.name) + ' ' + skill.name + level + ' +' + skill.xp.toLocaleString('en-GB') + ' XP');
     }
     for (const item of inventory) {
-      if (!items.has(item.name.toLowerCase().replaceAll(' ', '_'))) continue;
+      const base = item.name.replace(/^Bank · /, '');
+      if (!items.has(base.toLowerCase().replaceAll(' ', '_'))) continue;
       const delta = item.after - item.before;
-      const tag = this.tag(item.name);
+      const tag = this.tag(base);
       if (!delta || !tag) continue;
       parts.push(tag + ' ' + item.name + ' ' + (delta > 0 ? '+' : '') + delta.toLocaleString('en-GB'));
       if (parts.length === 3) break;

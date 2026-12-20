@@ -877,6 +877,96 @@ describe('autopilot runs', () => {
       await executor.stopRunning();
     }
   });
+
+  test('M1: autopilot aborted by time_cap counts as a failure and reports time limit', async () => {
+    const markCalls: { script: string; outcome: string | boolean; error?: string }[] = [];
+    const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'aborted', timedOut: false, aborted: true, durationMs: 50 }), { once: true });
+    }));
+    const origMark = t.ctx.store.markScriptRun.bind(t.ctx.store);
+    t.ctx.store.markScriptRun = (script, outcome, error) => {
+      markCalls.push({ script, outcome, error });
+      origMark(script, outcome, error);
+    };
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const id = t.db.enqueueInstruction(t.ctx.guildCfg.name, 'autopilot', 'Autopilot run', 'autopilot');
+      executor.runNext();
+      await until(() => t.ctx.current?.job != null, 3_000);
+      t.ctx.current!.abort.abort('time_cap');
+      await until(() => t.db.getInstruction(id)?.status === 'done' && t.ctx.current === null, 3_000);
+      expect(t.spec()!.autopilot).toMatchObject({ runs: 1, failures: 1 });
+      expect(t.db.getInstruction(id)!.summary).toContain('hit its time limit');
+      expect(markCalls).toEqual([{ script: 'shark-combo', outcome: 'fail', error: 'Hit its time limit before finishing.' }]);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('M2: stopRunning timeout prevents late runAutopilot settlement from mutating DB or store', async () => {
+    let releaseJob!: () => void;
+    let markCalls = 0;
+    const t = autopilotContext(() => new Promise(resolve => {
+      releaseJob = () => resolve({ exitCode: 0, output: 'late ok', timedOut: false, aborted: false, durationMs: 10 });
+    }));
+    t.ctx.store.markScriptRun = () => { markCalls++; };
+    (t.ctx as unknown as { stopWaitMs: number }).stopWaitMs = 20;
+    const executor = createGuildExecutor(t.ctx);
+    const id = t.db.enqueueInstruction(t.ctx.guildCfg.name, 'autopilot', 'Autopilot run', 'autopilot');
+    executor.runNext();
+    await until(() => typeof releaseJob === 'function', 3_000);
+    t.ctx.stopping = true;
+    await executor.stopRunning();
+    expect(t.db.getInstruction(id)?.status).toBe('waiting');
+    releaseJob();
+    await new Promise(r => setTimeout(r, 30));
+    expect(t.db.getInstruction(id)?.status).toBe('waiting');
+    expect(t.spec()!.autopilot).toMatchObject({ runs: 0, failures: 0 });
+    expect(markCalls).toBe(0);
+    t.db.close();
+  });
+
+  test('M2: stopRunning timeout on user-stopped instruction blocks late runOne overwrite', async () => {
+    let releaseModel!: () => void;
+    const { ctx, db } = makeContext(() => new Promise(resolve => {
+      releaseModel = () => resolve({
+        content: [{ type: 'tool_use', id: 'tu-late', name: 'finish', input: { summary: 'Late finish must be ignored.' } }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'tool_use',
+        model: 'claude-sonnet-5-5',
+      });
+    }));
+    (ctx as unknown as { stopWaitMs: number }).stopWaitMs = 20;
+    const executor = createGuildExecutor(ctx);
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do work');
+    executor.runNext();
+    await until(() => typeof releaseModel === 'function', 3_000);
+    ctx.current!.abort.abort('user');
+    ctx.stopping = true;
+    await executor.stopRunning();
+    expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped by a user.' });
+    releaseModel();
+    await new Promise(r => setTimeout(r, 30));
+    expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped by a user.' });
+    db.close();
+  });
+
+  test('M2: runOne requeues when runInstruction rejects with error after shutdown abort', async () => {
+    const { ctx, db } = makeContext(async (_params, opts) => new Promise((_res, rej) => {
+      const sig = opts?.signal as AbortSignal | undefined;
+      if (sig) {
+        sig.addEventListener('abort', () => rej(new Error('network reset during shutdown')), { once: true });
+      }
+    }));
+    const executor = createGuildExecutor(ctx);
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'chop logs');
+    executor.runNext();
+    await until(() => ctx.current?.agent === true, 3_000);
+    ctx.stopping = true;
+    await executor.stopRunning();
+    expect(db.getInstruction(id)?.status).toBe('waiting');
+    db.close();
+  });
 });
 
 describe('continue mode', () => {

@@ -52,6 +52,7 @@ const SNAPSHOT_KEEP_MS = 7 * 24 * 3_600_000;
 const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
 const SHUTDOWN_CAP_MS = 28_000;
 const HISTORY_LINES = 8;
+const HISTORY_SEED_RETRY_MS = 30_000;
 
 const errDetail = (err: unknown) => (err instanceof Error ? err.stack ?? err.message : String(err));
 
@@ -431,6 +432,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthSummaryByGuild = new Map<string, string>();
   const historyBuffer = createChannelHistoryBuffer<RoleCheckMember>(HISTORY_LINES);
   const inflightSeeds = new Map<string, Promise<void>>();
+  const seedRetryAfter = new Map<string, number>();
   // The replies to an unreadable or empty mention spend no model call: bound them like the router's
   // refusals, one per user every 30 s and 10 a minute per guild. Past the bound the bot stays silent.
   const refusalUserLimit = createRateLimit(1, 30_000, nowFn);
@@ -696,12 +698,26 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       }
 
       const loadHistory = async () => {
-        if (!historyBuffer.isSeeded(message.channelId)) {
+        if (!historyBuffer.isSeeded(message.channelId) && nowFn() >= (seedRetryAfter.get(message.channelId) ?? 0)) {
           let p = inflightSeeds.get(message.channelId);
           if (!p) {
             p = (async () => {
-              const before = await message.channel.messages.fetch({ limit: HISTORY_LINES * 2, before: message.id }).catch(() => null);
-              const raw = before ? [...before.values()].reverse() : [];
+              let fetchErr: unknown = null;
+              const before = await message.channel.messages.fetch({ limit: HISTORY_LINES * 2, before: message.id }).catch(err => {
+                fetchErr = err;
+                return null;
+              });
+              if (!before) {
+                if (isPermanentDiscordError(fetchErr)) {
+                  historyBuffer.seed(message.channelId, []);
+                  seedRetryAfter.delete(message.channelId);
+                } else {
+                  seedRetryAfter.set(message.channelId, nowFn() + HISTORY_SEED_RETRY_MS);
+                }
+                return;
+              }
+              seedRetryAfter.delete(message.channelId);
+              const raw = [...before.values()].reverse();
               const resolvedMembers = new Map<string, RoleCheckMember>();
               const membersMgr = message.guild?.members ?? ('guild' in message.channel ? message.channel.guild?.members : undefined);
               if (!g.allowed(null) && membersMgr && typeof membersMgr.fetch === 'function') {
@@ -1023,6 +1039,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         if (readAll && /disallowed intents/i.test(errText(err))) {
           log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
           readAll = false;
+          cfg.readAll = false;
           await discord.destroy().catch(() => {});
           if (lifecycle.isShuttingDown()) return;
           discord = makeClient(false);

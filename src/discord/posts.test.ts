@@ -528,4 +528,49 @@ describe('MainPosts links from AI and game text', () => {
     expect(sent[0]).toContain('Receipt:');
     expect(linkLeaks(sent[0]!)).toEqual({ masked: false, bare: [] });
   });
+
+  test('questSent rollback uses slot identity and guards missing index after window expiry', async () => {
+    const timers = new FakeTimers(T0);
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let calls = 0;
+    const sent: string[] = [];
+    const posts = new MainPosts({
+      channel: {
+        send: async (c) => {
+          calls++;
+          if (calls === 1) {
+            await new Promise<void>(r => { releaseFirst = r; });
+            throw new Error('first failed after expiry');
+          }
+          if (calls === 2) {
+            await new Promise<void>(r => { releaseSecond = r; });
+            throw new Error('second failed');
+          }
+          sent.push(c);
+        },
+      },
+      secrets: [],
+      timers,
+      log: () => {},
+      maxPerHour: 10,
+      mergeWindowSec: 0,
+    });
+
+    const p1 = posts.onEvent({ kind: 'quest' });
+    await timers.advance(3_600_001);
+    const p2 = posts.onEvent({ kind: 'quest' });
+    // Even if p1 fails after p2 pruned it from questSent, p2's slot must NOT be spliced out.
+    releaseFirst();
+    expect(await p1).toBe(false);
+    // Fill remaining 5 quest slots (p2 holds 1 of 6).
+    for (let i = 0; i < 5; i++) expect(await posts.onEvent({ kind: 'quest' })).toBe(true);
+    // 7th quest in the same hour is capped because p2's slot is still intact.
+    expect(await posts.onEvent({ kind: 'quest' })).toBe(false);
+    releaseSecond();
+    expect(await p2).toBe(false);
+    // After p2 rolls back its own slot, one more quest fits.
+    expect(await posts.onEvent({ kind: 'quest' })).toBe(true);
+    expect(sent).toHaveLength(6);
+  });
 });

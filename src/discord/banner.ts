@@ -145,10 +145,14 @@ export function bannerSync(o: Options) {
           if (now < next) return;
           stage = 'upload';
           const { banner, headers } = await o.upload(image);
-          if (!banner || o.stopped()) throw new Error('No banner');
+          if (!banner) {
+            if (o.stopped()) return;
+            throw new Error('No banner');
+          }
           const at = clock();
           last = { image: digest, banner, at, finishAt: headers && resetAfter(headers, at) };
           o.save(last);
+          if (o.stopped()) return;
           o.log('Discord saved the route banner');
         }
         retryAt = failures = 0;
@@ -162,6 +166,7 @@ export function bannerSync(o: Options) {
         busy = false;
       }
     } catch (error) {
+      if (o.stopped()) return;
       const failure = error as { status?: number; retryAfter?: number; code?: number;
         rawError?: { errors?: { banner?: { _errors?: { code?: string }[] } } } } | null;
       const status = failure?.status;

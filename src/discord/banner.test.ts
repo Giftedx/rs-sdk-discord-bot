@@ -430,3 +430,43 @@ test('the Nearby map keeps the player centred and draws a north-up trail only on
   expect(pixel(dots, 520, 180)).toBe(0x291915);
   await expect(renderRouteMap([{ ...end, x: 1, z: 1 }])).rejects.toThrow('Cannot draw');
 }, 30_000);
+
+test('stop during upload returns quietly without failure backoff or spurious error log, saving last if uploaded', async () => {
+  const { f, opts } = fixture();
+  const savedTick = bannerSync({
+    ...opts,
+    upload: async () => {
+      f.stopped = true;
+      return { banner: 'uploaded-before-stop' };
+    },
+  });
+  await savedTick();
+  expect(f.saves).toHaveLength(1);
+  expect(f.saves[0]!.banner).toBe('uploaded-before-stop');
+  expect(f.logs).toEqual([]);
+
+  const f2 = fixture();
+  const failedTick = bannerSync({
+    ...f2.opts,
+    upload: async () => {
+      f2.f.stopped = true;
+      throw { status: 500, message: 'boom' };
+    },
+  });
+  await failedTick();
+  expect(f2.f.saves).toHaveLength(0);
+  expect(f2.f.logs).toEqual([]);
+  expect(f2.f.route?.travel?.retryAt ?? 0).toBe(0);
+
+  const f3 = fixture();
+  const emptyTick = bannerSync({
+    ...f3.opts,
+    upload: async () => {
+      f3.f.stopped = true;
+      return { banner: null };
+    },
+  });
+  await emptyTick();
+  expect(f3.f.saves).toHaveLength(0);
+  expect(f3.f.logs).toEqual([]);
+});

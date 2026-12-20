@@ -283,6 +283,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
   test('C11: 4014 fallback retries without MessageContent intent, and skips retry if shutting down', async () => {
     let tries = 0;
+    let capturedCfg: { readAll: boolean } | null = null;
     const ctx = makeDeps({
       loginFn: async c => {
         tries++;
@@ -294,8 +295,15 @@ describe('runBot lifecycle, routing, and resilience', () => {
         c.emit(Events.ClientReady, c);
       },
     });
+    const baseLoadConfig = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => {
+      const cfg = baseLoadConfig(e, r);
+      capturedCfg = cfg;
+      return cfg;
+    };
     const h = await runBot(ctx.deps);
     expect(ctx.clients.map(c => c.contentIntent)).toEqual([true, false]);
+    expect(capturedCfg!.readAll).toBe(false);
     expect(ctx.notifications).toEqual(['READY=1']);
     expect(ctx.exits).toEqual([]);
     expect(h.isShuttingDown()).toBe(false);
@@ -2365,5 +2373,95 @@ describe('the gateway alert during an idle logout', () => {
     handle.tick();
     expect(alerts()).toHaveLength(1);
     await handle.shutdown(0);
+  });
+
+  test('M6: history seed retries after 30 s on transient fetch error and stops retrying on permanent Discord error', async () => {
+    let nowMs = 1_000_000;
+    let transientFails = 1;
+    let fetchCalls = 0;
+    let permFetchCalls = 0;
+    const histories: unknown[][] = [];
+    const ctx = makeDeps({
+      onGuildMsg: async (_text, _direct, loadHistory) => {
+        histories.push(await loadHistory());
+      },
+    });
+    ctx.deps.now = () => nowMs;
+    const handle = await runBot(ctx.deps);
+    const client = ctx.clients[0]!;
+
+    const chTransient = {
+      id: '123456789012345678',
+      messages: {
+        fetch: async () => {
+          fetchCalls++;
+          if (transientFails-- > 0) throw new Error('503 temporary');
+          return new Map([
+            ['1', { id: '1', author: { id: 'u-ok', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'earlier line' }],
+          ]);
+        },
+      },
+    };
+    const mkMsg = (id: string, channel = chTransient) => ({
+      id,
+      channelId: '123456789012345678',
+      channel,
+      author: { id: 'u-ok', username: 'alice', bot: false },
+      member: { displayName: 'Alice', roles: ['role-ok'] },
+      content: 'hello bot',
+      attachments: new Map(),
+      guild: { members: { me: { roles: { botRole: null } } } },
+      mentions: { users: new Map(), roles: new Map(), repliedUser: null },
+      reference: null,
+      reply: async () => {},
+    });
+
+    client.emit(Events.MessageCreate, mkMsg('10'));
+    await new Promise(r => setTimeout(r, 15));
+    expect(fetchCalls).toBe(1);
+    expect(histories[0]).toEqual([]);
+
+    // Inside 30 s cooldown: does not hammer REST again.
+    nowMs += 29_999;
+    client.emit(Events.MessageCreate, mkMsg('11'));
+    await new Promise(r => setTimeout(r, 15));
+    expect(fetchCalls).toBe(1);
+
+    // After 30 s cooldown: retries and seeds successfully.
+    nowMs += 1;
+    client.emit(Events.MessageCreate, mkMsg('12'));
+    await new Promise(r => setTimeout(r, 15));
+    expect(fetchCalls).toBe(2);
+    expect(histories[2]).toEqual(expect.arrayContaining([{ author: 'Alice', isBot: false, text: 'earlier line' }]));
+
+    await handle.shutdown(0);
+
+    // Permanent Discord error (50001 Missing Access) marks channel seeded/disabled.
+    let permCalls = 0;
+    const ctx2 = makeDeps({
+      onGuildMsg: async (_text, _direct, loadHistory) => {
+        await loadHistory();
+      },
+    });
+    ctx2.deps.now = () => nowMs;
+    const handle2 = await runBot(ctx2.deps);
+    const chPerm = {
+      id: '123456789012345678',
+      messages: {
+        fetch: async () => {
+          permFetchCalls++;
+          permCalls++;
+          throw Object.assign(new Error('Missing Access'), { code: 50001 });
+        },
+      },
+    };
+    ctx2.clients[0]!.emit(Events.MessageCreate, mkMsg('20', chPerm));
+    await new Promise(r => setTimeout(r, 15));
+    nowMs += 60_000;
+    ctx2.clients[0]!.emit(Events.MessageCreate, mkMsg('21', chPerm));
+    await new Promise(r => setTimeout(r, 15));
+    expect(permFetchCalls).toBe(1);
+    expect(permCalls).toBe(1);
+    await handle2.shutdown(0);
   });
 });

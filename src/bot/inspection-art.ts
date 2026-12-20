@@ -1,5 +1,5 @@
 import { renderOutfit } from '../cards/outfit';
-import { renderChathead } from '../cards/chathead';
+import { renderChatheadPng } from '../cards/chathead';
 import { renderMapPicture, type MapPicture, type MapPoint, type NearbyMarker } from '../cards/route-map';
 import { isCardFrame, isCardGif, type EquipmentCard } from '../cards/schema';
 import type { Route } from '../discord/banner';
@@ -77,7 +77,7 @@ export function inspectionArt(ctx: GuildContext) {
       const headId = gear.find(it => it.slot === 0)?.id;
       const head = await equippedHead(ctx, headId);
       if (!head) return;
-      return portrait(JSON.stringify(head), async () => (await renderChathead(head, deadline)).png);
+      return portrait(JSON.stringify(head), () => renderChatheadPng(head, deadline));
     },
     nearby: (point: MapPoint, markers: NearbyMarker[] = []) => {
       if (

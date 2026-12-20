@@ -67,6 +67,7 @@ export function createGuildPoller(ctx: GuildContext) {
   let lastSnapshotAt = 0;
   let lastSnapshotJson = '';
   let lastTab: string | null = null;
+  let sessionFlushed = false;
   let lastBufferedFrameAt = -1;
   let lastBufferedFramePng: Uint8Array | null = null;
   let lastInstructionId: number | null = null;
@@ -122,6 +123,7 @@ export function createGuildPoller(ctx: GuildContext) {
     if (ctx.current === null && !link.framesActive()) {
       ctx.recentFrames.length = 0;
     }
+    sessionFlushed = true;
   }
 
   function tick(): void {
@@ -138,7 +140,8 @@ export function createGuildPoller(ctx: GuildContext) {
         if (ctx.current) ctx.pushAlert(`Game login refused: ${reason}`);
       }
       // Clear prevEvents across logout/relogin transitions so stale pre-logout state cannot diff falsely.
-      if (lastTab === 'in_game' || !inGame) flushSession(ctx.channel !== null);
+      if (lastTab === 'in_game' || (!inGame && !sessionFlushed)) flushSession(ctx.channel !== null);
+      if (inGame) sessionFlushed = false;
       if (!inGame) {
         ctx.initialFrame = null;
         initialFrameSeenLatest = null;
@@ -147,7 +150,7 @@ export function createGuildPoller(ctx: GuildContext) {
       }
       lastTab = tab;
       void ctx.card?.update();
-    } else if (!inGame) {
+    } else if (!inGame && !sessionFlushed) {
       flushSession(ctx.channel !== null);
     }
 
@@ -270,6 +273,7 @@ export function createGuildPoller(ctx: GuildContext) {
         ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
       }
       prevEvents = cs;
+      sessionFlushed = false;
     }
 
     // Share one budget.status() and paused snapshot across wakes.tick and runNext();

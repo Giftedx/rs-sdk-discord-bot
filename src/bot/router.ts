@@ -277,6 +277,11 @@ export function createGuildRouter(ctx: GuildContext) {
     loadHistory: () => Promise<ChannelLine[]>;
     botName: string;
   }>();
+  let lastPromotableSweepAt = 0;
+  function sweepPromotable(now = Date.now()): void {
+    lastPromotableSweepAt = now;
+    for (const [k, v] of promotable) if (now - v.sentAt > PROMOTE_WINDOW_MS) promotable.delete(k);
+  }
   // Refusal and limit replies spend no model call, so they need their own bound: else anyone who can
   // post fills the channel (and the bot's message bucket) with one bot reply per mention.
   // A member gets at most one refusal and one queue or confirmation limit reply per window: a limit
@@ -808,11 +813,11 @@ export function createGuildRouter(ctx: GuildContext) {
       new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     );
-    const preview = sliceCodePoints(clean(req.text), 140);
+    const preview = neutralizeLinks(sliceCodePoints(cleanUntrusted(req.text), 140));
     return {
       kind: 'prompt',
       payload: {
-        content: clean(`Confirm potentially destructive request: "${preview}"?`),
+        content: neutralizeLinks(`Confirm potentially destructive request: "${preview}"?`),
         components: [row],
       },
     };
@@ -921,8 +926,8 @@ export function createGuildRouter(ctx: GuildContext) {
   /** Remembers a plain message that the bot did not take, so that its author can send it with 🤖. */
   function rememberUntaken(message: Message, text: string, loadHistory: () => Promise<ChannelLine[]>, botName: string): void {
     const now = Date.now();
-    if (promotable.size >= MAX_PROMOTABLE) {
-      for (const [k, v] of promotable) if (now - v.sentAt > PROMOTE_WINDOW_MS) promotable.delete(k);
+    if (promotable.size >= MAX_PROMOTABLE || (promotable.size > 0 && now - lastPromotableSweepAt >= 60_000)) {
+      sweepPromotable(now);
     }
     while (promotable.size >= MAX_PROMOTABLE) promotable.delete(promotable.keys().next().value as string);
     const created: unknown = message.createdTimestamp;
@@ -939,21 +944,31 @@ export function createGuildRouter(ctx: GuildContext) {
   /** A 🤖 reaction of the author on a message that the bot did not take: handle it as a mention, once. */
   async function promoteByReaction(input: ReactionInput): Promise<void> {
     if (input.userIsBot) return;
+    const now = Date.now();
+    if (promotable.size > 0 && now - lastPromotableSweepAt >= 60_000) sweepPromotable(now);
     const entry = promotable.get(input.messageId);
     if (!entry || entry.userId !== input.userId) return;
-    if (Date.now() - entry.sentAt > PROMOTE_WINDOW_MS) {
+    if (now - entry.sentAt > PROMOTE_WINDOW_MS) {
       promotable.delete(input.messageId);
       return;
     }
     if (!promoteReactLimit(input.userId)) return;
     // Taken before the role check waits, so a second reaction event cannot send it twice.
     promotable.delete(input.messageId);
-    if (!(await mayTalk(input.userId))) return;
+    const member = await fetchMemberCached(input.userId);
+    if (!member || !allowed(member)) return;
     log(`message ${input.messageId} sent to the bot by its author's reaction`);
-    await onMessage(entry.message, entry.text, true, entry.loadHistory, entry.botName);
+    await onMessage(entry.message, entry.text, true, entry.loadHistory, entry.botName, member);
   }
 
-  async function onMessage(message: Message, text: string, direct: boolean, loadHistory: () => Promise<ChannelLine[]>, botName: string): Promise<void> {
+  async function onMessage(
+    message: Message,
+    text: string,
+    direct: boolean,
+    loadHistory: () => Promise<ChannelLine[]>,
+    botName: string,
+    memberOverride?: RoleCheckMember,
+  ): Promise<void> {
     if (ctx.stopping) return;
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
@@ -981,7 +996,7 @@ export function createGuildRouter(ctx: GuildContext) {
       if (direct) await refuse('I am not ready in this channel. The server log has the reason.');
       return;
     }
-    const member = message.member as RoleCheckMember;
+    const member = (memberOverride !== undefined ? memberOverride : message.member) as RoleCheckMember;
     const isAllowed = allowed(member);
     const isOperator = canOperate(member);
 
@@ -1330,7 +1345,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId, pending.resumeId);
-    await clearConfirmButtons(clean(`Confirmed and queued: ${ok.text}`));
+    await clearConfirmButtons(cleanUntrusted(`Confirmed and queued: ${ok.text}`));
   }
 
   async function replyHelp(
@@ -1380,12 +1395,17 @@ export function createGuildRouter(ctx: GuildContext) {
     clearOffers();
     admit.commit(uid);
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
-    const [pubMsg] = await Promise.all([
-      ctx.channel?.send({ content: clean(`Queued (#${id}) by ${clean(author)}: ${ok.text} · React 👍 to vote it up`), allowedMentions: { parse: [] } }).catch(() => null),
+    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${ok.text} · React 👍 to vote it up`);
+    const pubSend = ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } })
+      .then(pubMsg => {
+        const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
+        if (pubId) db.setMessageId(id, pubId);
+      })
+      .catch(() => {});
+    await Promise.all([
+      pubSend,
       ephemeral(`🏦 Queued (#${id}): ${ok.text}. Press **Bank** again after I get there.`),
     ]);
-    const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
-    if (pubId) db.setMessageId(id, pubId);
     void ctx.card?.update();
     ctx.runNext();
   }
@@ -1563,12 +1583,16 @@ export function createGuildRouter(ctx: GuildContext) {
     const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
     const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);
     const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`);
-    const [pubMsg] = await Promise.all([
-      ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } }).catch(() => null),
+    const pubSend = ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } })
+      .then(pubMsg => {
+        const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
+        if (pubId) db.setMessageId(id, pubId);
+      })
+      .catch(() => {});
+    await Promise.all([
+      pubSend,
       interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {}),
     ]);
-    const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
-    if (pubId) db.setMessageId(id, pubId);
     void ctx.card?.update();
     ctx.runNext();
   }
@@ -1649,5 +1673,11 @@ export function createGuildRouter(ctx: GuildContext) {
       applyPaused(paused);
     },
     isPaused: (): boolean => db.isPaused(guildCfg.name),
+    stop(): void {
+      for (const id of [...panels.keys()]) forgetPanel(id);
+      promotable.clear();
+      clearOffers();
+      pendingConfirms.clear();
+    },
   };
 }

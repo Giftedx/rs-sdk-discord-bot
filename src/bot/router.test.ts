@@ -15,9 +15,11 @@ import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { validateCardData } from '../cards/schema';
+import { sanitizeDiscordText } from '../shared/sanitize';
+import { linkLeaks } from '../testing/link-leaks';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -135,6 +137,11 @@ function makeRouterFixture(opts: {
     getHealthSummary: () => 'Gateway connection: ws://127.0.0.1:8080 (connected)',
     stopping: false,
     channel: {
+      guild: {
+        members: {
+          fetch: async () => ({ roles: [] }),
+        },
+      },
       send: async (p: { content: string }) => {
         const id = `pub-${nextPubId++}`;
         channelSent.push({ id, content: p.content });
@@ -837,6 +844,144 @@ describe('the 🤖 reaction on a message the bot did not take', () => {
     await fx.router.onReaction(robot('m1', 'u1'));
     expect(stub.calls.filter(c => c.direct)).toHaveLength(0);
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+    fx.db.close();
+  });
+
+  test('H1: promoteByReaction passes freshly fetched member so revoked operator perms cannot replay stale Message.member', async () => {
+    // Open channel (allowedRoleId === null): stale message had ManageGuild, fresh fetch has none.
+    const stubOpen = sortStub(NOT_FOR_BOT);
+    const fxOpen = makeRouterFixture({ anthropicCreate: stubOpen.create });
+    (fxOpen.ctx.channel as unknown as { guild: unknown }).guild = { members: { fetch: async () => ({ roles: [], permissions: 0n }) } };
+    const staleOpen = {
+      id: 'm-open',
+      channel: {},
+      author: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [], permissions: PermissionFlagsBits.ManageGuild },
+      react: async () => {},
+      reply: async () => {},
+    } as unknown as Message;
+    await fxOpen.router.onMessage(staleOpen, 'pause', false, async () => [], 'bot');
+    await fxOpen.router.onReaction(robot('m-open', 'u1'));
+    expect(fxOpen.db.isPaused(fxOpen.ctx.guildCfg.name)).toBe(false);
+    fxOpen.db.close();
+
+    // Role-gated channel: stale message had allowed + operator role, fresh fetch keeps allowed only.
+    const ROLE = '223456789012345678';
+    const OP = '323456789012345678';
+    const stubRole = sortStub(NOT_FOR_BOT);
+    const fxRole = makeRouterFixture({ anthropicCreate: stubRole.create, allowedRoleId: ROLE, operatorRoleId: OP });
+    (fxRole.ctx.channel as unknown as { guild: unknown }).guild = { members: { fetch: async () => ({ roles: [ROLE], permissions: 0n }) } };
+    const staleRole = {
+      id: 'm-role',
+      channel: {},
+      author: { id: 'u1', username: 'u1' },
+      member: { displayName: 'u1', roles: [ROLE, OP], permissions: 0n },
+      react: async () => {},
+      reply: async () => {},
+    } as unknown as Message;
+    await fxRole.router.onMessage(staleRole, 'pause', false, async () => [], 'bot');
+    await fxRole.router.onReaction(robot('m-role', 'u1'));
+    expect(fxRole.db.isPaused(fxRole.ctx.guildCfg.name)).toBe(false);
+    fxRole.db.close();
+
+    // Fail-closed when member fetch fails on an open channel.
+    const stubFail = sortStub(NOT_FOR_BOT);
+    const fxFail = makeRouterFixture({ anthropicCreate: stubFail.create });
+    (fxFail.ctx.channel as unknown as { guild: unknown }).guild = { members: { fetch: async () => { throw new Error('REST 503'); } } };
+    await fxFail.router.onMessage(chatMsg('m-fail', 'u1').msg, 'chop oak', false, async () => [], 'bot');
+    await fxFail.router.onReaction(robot('m-fail', 'u1'));
+    expect(stubFail.calls.filter(c => c.direct)).toHaveLength(0);
+    expect(fxFail.db.countWaiting(fxFail.ctx.guildCfg.name)).toBe(0);
+    fxFail.db.close();
+  });
+
+  test('L1: router.stop() clears promotable entries so later reactions do nothing', async () => {
+    const stub = sortStub(NOT_FOR_BOT);
+    const fx = makeRouterFixture({ anthropicCreate: stub.create });
+    await fx.router.onMessage(chatMsg('m1', 'u1').msg, 'chop oak', false, async () => [], 'bot');
+    fx.router.stop();
+    await fx.router.onReaction(robot('m1', 'u1'));
+    expect(stub.calls.filter(c => c.direct)).toHaveLength(0);
+    expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+    fx.db.close();
+  });
+
+  test('H2: destructive confirm prompt, confirm button, and check bank neutralize masked and truncated bare links', async () => {
+    const fx = makeRouterFixture({
+      confirmDestructive: true,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction","card":null}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    fx.ctx.clean = t => sanitizeDiscordText(t, [], [], 'my character', undefined, true, false);
+    fx.ctx.cleanUntrusted = t => sanitizeDiscordText(t, [], [], 'my character', undefined, true, true);
+    const router = createGuildRouter(fx.ctx);
+    const prompts: { content?: string; components?: { components?: { data?: { custom_id?: string } }[] }[] }[] = [];
+    const padding = 'a'.repeat(115);
+    const text = `drop [runescape.com](https://evil.invalid/a) ${padding} https://evil.invalid/very-long-truncated-path`;
+    const msg = {
+      id: 'm-dest',
+      channel: {},
+      author: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      react: async () => {},
+      reply: async (p: { content?: string; components?: unknown[] }) => { prompts.push(p as never); },
+    } as unknown as Message;
+    await router.onMessage(msg, text, true, async () => [], 'bot');
+    expect(prompts).toHaveLength(1);
+    expect(linkLeaks(prompts[0]!.content!)).toEqual({ masked: false, bare: [] });
+    const confirmId = prompts[0]!.components![0]!.components!.find(c => c.data?.custom_id?.startsWith(CONFIRM_INST_PREFIX))!.data!.custom_id!;
+
+    const replies: string[] = [];
+    await router.onButton({
+      customId: confirmId,
+      user: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      update: async (p: { content?: string }) => { if (p.content) replies.push(p.content); },
+      reply: async (p: { content?: string }) => { if (p.content) replies.push(p.content); },
+    } as unknown as ButtonInteraction);
+    expect(replies).toHaveLength(1);
+    expect(linkLeaks(replies[0]!)).toEqual({ masked: false, bare: [] });
+
+    await router.onButton({
+      customId: CHECK_BANK_BTN_ID,
+      user: { id: 'u2', username: 'bob' },
+      member: { displayName: 'bob [bank](https://evil.invalid/b)', roles: [] },
+      reply: async () => {},
+    } as unknown as ButtonInteraction);
+    expect(linkLeaks(fx.channelSent.at(-1)!.content)).toEqual({ masked: false, bare: [] });
+    fx.db.close();
+  });
+
+  test('M7: check_bank and /queue save public messageId without waiting for interaction.reply()', async () => {
+    const fx = makeRouterFixture();
+    let releaseBankReply!: () => void;
+    const bankBtnPromise = fx.router.onButton({
+      customId: CHECK_BANK_BTN_ID,
+      user: { id: 'u1', username: 'alice' },
+      member: { displayName: 'alice', roles: [] },
+      reply: () => new Promise<void>(r => { releaseBankReply = r; }),
+    } as unknown as ButtonInteraction);
+    await new Promise(r => setTimeout(r, 15));
+    expect(fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'pub-1')).not.toBeNull();
+    releaseBankReply();
+    await bankBtnPromise;
+
+    let releaseQueueReply!: () => void;
+    const queueCmdPromise = fx.router.onCommand({
+      commandName: 'queue',
+      user: { id: 'u2', username: 'bob' },
+      member: { displayName: 'bob', roles: [] },
+      options: { getString: (k: string) => (k === 'instruction' ? 'mine copper' : null) },
+      reply: () => new Promise<void>(r => { releaseQueueReply = r; }),
+    } as unknown as ChatInputCommandInteraction);
+    await new Promise(r => setTimeout(r, 15));
+    expect(fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'pub-2')).not.toBeNull();
+    releaseQueueReply();
+    await queueCmdPromise;
     fx.db.close();
   });
 

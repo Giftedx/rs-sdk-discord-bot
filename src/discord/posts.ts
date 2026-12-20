@@ -272,7 +272,7 @@ export function msUntilUtcHour(now: number, hour: number): number {
 export class MainPosts {
   private events: { at: number; e: GameEvent }[] = [];
   private sent: { at: number }[] = [];
-  private questSent: number[] = [];
+  private questSent: { at: number }[] = [];
   private recapTimer: Handle | null = null;
   private mergeTimer: Handle | null = null;
   private pendingLevels: LevelUp[] = [];
@@ -347,14 +347,18 @@ export class MainPosts {
     // cap still bounds a false quest signal that repeats.
     if (e.kind === 'quest' && this.postsOn()) {
       const now = this.o.timers.now();
-      this.questSent = this.questSent.filter((at) => at > now - HOUR);
+      this.questSent = this.questSent.filter((s) => s.at > now - HOUR);
       if (this.questSent.length >= QUEST_MAX_PER_HOUR) {
         this.o.log(`posts: quest cap of ${QUEST_MAX_PER_HOUR} per hour reached, quest post dropped`);
         return false;
       }
-      this.questSent.push(now);
+      const slot = { at: now };
+      this.questSent.push(slot);
       const ok = await this.post(postText(e, this.levels), e, undefined, true);
-      if (!ok) this.questSent.splice(this.questSent.indexOf(now), 1);
+      if (!ok) {
+        const i = this.questSent.indexOf(slot);
+        if (i >= 0) this.questSent.splice(i, 1);
+      }
       return ok;
     }
     return this.post(postText(e, this.levels), e, e.kind === 'death' && portrait ? () => portrait() : undefined);

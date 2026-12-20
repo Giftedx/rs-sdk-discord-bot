@@ -349,7 +349,7 @@ export function buildLiveStatusData(
     ...(v.opponent ? { opponent: { ...v.opponent, name: cap(v.opponent.name, 40) || 'NPC' } } : {}),
     ...(v.prayer ? { prayer: {
       points: v.prayer.points, level: v.prayer.level,
-      active: v.prayer.active.map(name => cap(name, 32)).filter(name => name !== null),
+      active: v.prayer.active.map(name => cap(name, 32)).filter((name): name is string => Boolean(name)),
     } } : {}),
     ...(v.runEnergy !== undefined ? { runEnergy: v.runEnergy } : {}),
     ...(v.inventory ? { inventory: { used: v.inventory.used, max: v.inventory.max } } : {}),
@@ -597,18 +597,20 @@ export class StatusCard {
       this.warnOnce('view', `status card: cannot build the view: ${errText(err)}`);
       return;
     }
+    if (this.stopped) return;
     const cap = (s: string | null | undefined, n = 200) => capCleanText(s, n, this.o.secrets, names, embedNames);
     const buttons = collectButtons(rawView.buttons, cap);
     const buttonsKey = JSON.stringify(buttons);
 
     let msg: CardMessage | null = null;
     let semanticContent: string | null = null;
+    let cardData: LiveStatusCard | null = null;
     let cardKey: string | null = null;
     let imageMode: 'card' | 'text' = 'text';
     let keepAttachment = false;
 
     if (this.o.renderImage) {
-      const cardData = buildLiveStatusData(rawView, this.o.secrets, names, embedNames);
+      cardData = buildLiveStatusData(rawView, this.o.secrets, names, embedNames);
       const nextCardKey = JSON.stringify(cardData);
       const unchangedCard = this.id !== null
         && this.lastImageMode === 'card'
@@ -628,9 +630,10 @@ export class StatusCard {
           try {
             rendered = await this.o.renderImage(cardData, rawView.frame ?? null);
           } catch (firstErr) {
-            if (this.stopped) throw firstErr;
+            if (this.stopped) return;
             rendered = await this.o.renderImage(cardData, rawView.frame ?? null);
           }
+          if (this.stopped) return;
           this.warned.delete('render-image');
           if (rendered) {
             msg = {
@@ -644,25 +647,28 @@ export class StatusCard {
             keepAttachment = false;
           }
         } catch (err) {
+          if (this.stopped) return;
           this.warnOnce('render-image', `status card: card image failed, falling back to text: ${errText(err)}`);
         }
       }
     }
 
     if (!msg) {
-      const semantic = renderCard({ ...rawView, updatedAt: undefined }, this.o.secrets, names, embedNames);
+      const rendered = renderCard(rawView, this.o.secrets, names, embedNames);
+      const bodyStart = rendered.content.indexOf('\n');
+      const semantic = bodyStart >= 0 ? rendered.content.slice(bodyStart + 1) : rendered.content;
       if (
         this.id
         && this.lastImageMode === 'text'
         && this.lastSemanticContent !== null
-        && semantic.content === this.lastSemanticContent
+        && semantic === this.lastSemanticContent
         && buttonsKey === this.lastButtonsKey
-        && semantic.frame === this.lastFrameRef
+        && rendered.frame === this.lastFrameRef
       ) {
         return;
       }
-      msg = rawView.updatedAt !== undefined ? renderCard(rawView, this.o.secrets, names, embedNames) : semantic;
-      semanticContent = semantic.content;
+      msg = rendered;
+      semanticContent = semantic;
       imageMode = 'text';
       keepAttachment = this.id !== null && this.lastImageMode === 'text' && this.lastContent !== null && msg.frame === this.lastFrameRef;
     }
@@ -701,6 +707,32 @@ export class StatusCard {
         this.lastImageMode = null;
         this.lastButtonsKey = null;
         this.lastFrameRef = undefined;
+        if (keepAttachment && imageMode === 'card' && this.o.renderImage && cardData) {
+          let reRendered: Uint8Array | null = null;
+          try {
+            reRendered = await this.o.renderImage(cardData, rawView.frame ?? null);
+          } catch (renderErr) {
+            if (this.stopped) return;
+            this.warnOnce('render-image', `status card: card image failed, falling back to text: ${errText(renderErr)}`);
+          }
+          if (this.stopped) return;
+          if (reRendered) {
+            msg = {
+              content: renderCardHeader(rawView.updatedAt),
+              frame: reRendered,
+              attachmentName: 'status.png',
+              buttons,
+            };
+            imageMode = 'card';
+          } else {
+            msg = renderCard(rawView, this.o.secrets, names, embedNames);
+            const bodyStart = msg.content.indexOf('\n');
+            semanticContent = bodyStart >= 0 ? msg.content.slice(bodyStart + 1) : msg.content;
+            cardKey = null;
+            imageMode = 'text';
+          }
+          keepAttachment = false;
+        }
       }
       if (edited) {
         // One pin per start for a card found among the recent messages: the permission or a free pin slot may be back.
@@ -711,6 +743,7 @@ export class StatusCard {
         return;
       }
     }
+    if (this.stopped) return;
     try {
       this.id = await this.o.channel.send(msg);
       this.warned.delete('send');
