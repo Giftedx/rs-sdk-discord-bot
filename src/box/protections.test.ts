@@ -585,4 +585,70 @@ describe('protections', () => {
     expect(walks.length).toBe(1);
     expect(walks[0]![1]).toBeLessThan(st.worldZ);
   });
+
+  test('M6: deduplicates persistent combatEvents and snapshots existing events on lifeId respawn', async () => {
+    const st = player(30, 50);
+    st.combat = { inCombat: true, targetIndex: -1, targetType: 'none' as 'npc' | 'none', lastDamageTick: 9 } as typeof st.combat;
+    const events: Array<{ tick: number; observationId: number; type: 'damage_taken'; damage: number; sourceType: 'npc'; sourceIndex: number; targetType: 'player'; targetIndex: number }> = [
+      { tick: 9, observationId: 100, type: 'damage_taken', damage: 18, sourceType: 'npc', sourceIndex: 1, targetType: 'player', targetIndex: 0 },
+    ];
+    const eaten: string[] = [];
+    let t = 0;
+    const sdk = {
+      getState: () => ({ tick: 10, player: st, combatEvents: events }),
+      getInventory: () => [item(0, 'Lobster')],
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async () => ({ success: true }),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 12, message: '' }; },
+    }, sdk, { log: () => {}, now: () => t, setTimer: () => 1, clearTimer: () => {} });
+
+    // First tick records hit 18 -> floor 36 -> eats at 30/50 (60% > 40% eatAt).
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+
+    // Advance past MAX_HIT_WINDOW_MS (30s) with the SAME persistent combatEvents buffer still holding obs 100.
+    // Must NOT re-record obs 100, so 30/50 must NOT trigger another eat.
+    t += 35_000;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+
+    // Add a fresh high hit in obs 200 (damage 20 -> floor 40) on the same lifeId, then respawn to lifeId=1
+    // while obs 200 stays in the rolling buffer. On the new life, obs 200 must be snapshotted as seen and NOT eat!
+    events.push({ tick: 60, observationId: 200, type: 'damage_taken', damage: 20, sourceType: 'npc', sourceIndex: 1, targetType: 'player', targetIndex: 0 });
+    st.lifeId = 1;
+    st.hp = 35;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+    // Next tick on the same new lifeId with obs 200 still present also must NOT eat.
+    t += 2_000;
+    await p.tick();
+    expect(eaten).toEqual(['Lobster']);
+  });
+
+  test('L2: configure({ reserve }) updates cached reserve matcher', async () => {
+    const st = player(10, 50);
+    const inv = [item(0, 'Shark'), item(1, 'Tuna')];
+    const eaten: string[] = [];
+    let t = 0;
+    const sdk = {
+      getState: () => ({ tick: 1, player: st }),
+      getInventory: () => inv,
+      getNearbyNpc: () => null,
+      getNearbyNpcs: () => [],
+      sendWalk: async () => ({ success: true }),
+    } as unknown as ProtectionSdk;
+    const p = startProtections({
+      eatFood: async f => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 10, message: '' }; },
+    }, sdk, { log: () => {}, now: () => t, setTimer: () => 1, clearTimer: () => {}, reserve: ['Shark'] });
+
+    await p.tick();
+    expect(eaten).toEqual(['Tuna']);
+    t += 2_000;
+    p.configure({ reserve: null });
+    await p.tick();
+    expect(eaten).toEqual(['Tuna', 'Shark']);
+  });
 });

@@ -51,6 +51,7 @@ export interface BoxdRunRequest {
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
+  preload?: string;
   limits?: JobLimits;
 }
 
@@ -239,13 +240,20 @@ function closeChildStdin(child: { stdin?: unknown }): void {
 export function buildBoxdChildCommand(opts: {
   bunPath: string;
   file: string;
+  preload?: string;
   cgroupProcsPath?: string;
   waitForCgroupGate?: boolean;
   fileSizeBlocks?: number;
   useShellWrapper?: boolean;
 }): string[] {
   const blocks = opts.fileSizeBlocks ?? BOXD_MAX_FILE_BLOCKS;
-  const bunCmd = [opts.bunPath, '--smol', '--no-env-file', opts.file];
+  const bunCmd = [
+    opts.bunPath,
+    '--smol',
+    '--no-env-file',
+    ...(opts.preload ? ['--preload', opts.preload] : []),
+    opts.file,
+  ];
   if (opts.waitForCgroupGate || opts.cgroupProcsPath) {
     return [
       '/bin/sh', '-c',
@@ -463,9 +471,16 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       throw new Error(`Cannot resolve UID/GID for box user ${JSON.stringify(opts.boxUser)} (fail-closed)`);
     }
   }
+  if (uid !== undefined && (!Number.isSafeInteger(uid) || uid <= 0 || uid === process.getuid?.())) {
+    throw new Error('The box UID must be a positive integer other than root and the UID of rs-boxd (fail-closed)');
+  }
+  if (gid !== undefined && (!Number.isSafeInteger(gid) || gid <= 0)) {
+    throw new Error('The box GID must be a positive integer other than root (fail-closed)');
+  }
 
   let jobSeq = 0;
   let server: Server | null = null;
+  let stopPromise: Promise<void> | null = null;
   let stopping = false;
   let activeJobs = 0;
   // Every open connection, so stop() can abort its job, and every running job, so stop() can wait for its cleanup.
@@ -552,11 +567,15 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         }
       : undefined;
 
+  const readCgroupPids = (cg: JobCgroup): { ok: true; value: number[] } | { ok: false; reason: string } =>
+    cg.readPidsResult ? cg.readPidsResult() : { ok: true, value: cg.pids() };
+
   const tryClearLockout = (): boolean => {
     if (lockoutReason === null) return true;
     if (lockoutPermanent || !stuckCgroup) return false;
     const k = stuckCgroup.killAll();
-    if (!k.ok || stuckCgroup.pids().length > 0) return false;
+    const pidsRes = readCgroupPids(stuckCgroup);
+    if (!k.ok || !pidsRes.ok || pidsRes.value.length > 0) return false;
     if (uidAdapter) {
       const reap = reapBoxUid();
       if (reap.status !== 'clean') {
@@ -583,6 +602,16 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       sendLine(socket, { type: 'error', message: 'Invalid cwd path' });
       return;
     }
+    if (req.preload !== undefined) {
+      if (!req.preload || typeof req.preload !== 'string' || req.preload.includes('\0') || !isAbsolute(req.preload)) {
+        sendLine(socket, { type: 'error', message: 'Invalid preload path' });
+        return;
+      }
+      if (opts.allowedRoot && !isUnderRoot(req.preload, opts.allowedRoot)) {
+        sendLine(socket, { type: 'error', message: 'Job path escapes allowed root' });
+        return;
+      }
+    }
     if (opts.allowedRoot && (!isUnderRoot(req.file, opts.allowedRoot) || !isUnderRoot(req.cwd, opts.allowedRoot))) {
       sendLine(socket, { type: 'error', message: 'Job path escapes allowed root' });
       return;
@@ -595,6 +624,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
 
     const jobId = ++jobSeq;
     const jobTmpDir = join(tmpBaseDir, `job-${process.pid}-${jobId}`);
+    let jobTmpDirCreated = false;
     let subCgroup: JobCgroup | undefined;
     let keepStuckCgroup = false;
 
@@ -602,12 +632,13 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       assertSafeDirectoryPath(tmpBaseDir);
       mkdirSync(tmpBaseDir, { recursive: true });
       if (process.platform === 'linux') chmodSync(tmpBaseDir, 0o755);
-      mkdirSync(jobTmpDir, { recursive: true });
+      mkdirSync(jobTmpDir);
       const jobTmpStat = lstatSync(jobTmpDir);
       if (jobTmpStat.isSymbolicLink() || !jobTmpStat.isDirectory()) {
         sendLine(socket, { type: 'error', message: `Unsafe job TMPDIR: ${jobTmpDir}` });
         return;
       }
+      jobTmpDirCreated = true;
       if (uid !== undefined && gid !== undefined && process.platform === 'linux') {
         try {
           (opts.chown ?? chownSync)(jobTmpDir, uid, gid);
@@ -621,7 +652,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       if (opts.cgroup) {
         const cgRes = createLimitedJobCgroup(
           opts.cgroup,
-          `boxd-${jobId}`,
+          `boxd-${process.pid}-${jobId}`,
           limits.value,
           reason => log(`[rs-boxd] warning: cgroup cpu setLimits failed: ${reason}`),
         );
@@ -668,6 +699,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
       const cmd = buildBoxdChildCommand({
         bunPath,
         file: req.file,
+        ...(req.preload ? { preload: req.preload } : {}),
         waitForCgroupGate: Boolean(subCgroup),
         fileSizeBlocks: opts.fileSizeBlocks,
         useShellWrapper,
@@ -690,12 +722,21 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         if (!added.ok) {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
           closeChildStdin(child);
+          const cancelPipe = (stream: unknown) => {
+            if (stream && typeof stream === 'object' && 'cancel' in stream && typeof (stream as { cancel?: unknown }).cancel === 'function') {
+              void Promise.resolve((stream as { cancel: () => unknown }).cancel()).catch(() => {});
+            }
+          };
+          cancelPipe(child.stdout);
+          cancelPipe(child.stderr);
+          let graceTimer: ReturnType<typeof setTimeout> | undefined;
           const childExited = await Promise.race([
             Promise.resolve(child.exited).then(() => true, () => true),
-            new Promise<boolean>(r => setTimeout(() => r(false), killGraceMs)),
-          ]);
+            new Promise<boolean>(r => { graceTimer = setTimeout(() => r(false), killGraceMs); }),
+          ]).finally(() => clearTimeout(graceTimer));
           const kr = subCgroup.killAll();
-          const cgroupStuck = !kr.ok || subCgroup.pids().length > 0;
+          const pidsAfterKill = readCgroupPids(subCgroup);
+          const cgroupStuck = !kr.ok || !pidsAfterKill.ok || pidsAfterKill.value.length > 0;
           if (cgroupStuck) {
             keepStuckCgroup = true;
           }
@@ -720,19 +761,26 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
               }
             }
           }
+          const pidsFinalRes = readCgroupPids(subCgroup);
+          const subPidsReadFailed = !pidsAfterKill.ok || !pidsFinalRes.ok;
+          const subPidsAlive = subPidsReadFailed || pidsFinalRes.value.length > 0;
           const reapTrappedInSubCgroup =
             childExited &&
             cgroupStuck &&
             reapFailed &&
             !reapCritical &&
-            subCgroup.pids().length > 0 &&
+            pidsFinalRes.ok &&
+            pidsFinalRes.value.length > 0 &&
             (await allBoxPidsInSubCgroup(uidAdapter, subCgroup));
+          const uidSweepsEscaped = reapFailed && !reapTrappedInSubCgroup;
           const lockedOut = !childExited || cgroupStuck || reapFailed;
           if (lockedOut) {
             lockoutReason = reapError ?? (!childExited
               ? 'Job child did not exit after SIGKILL on cgroup admission failure'
-              : `Failed to clean up job cgroup after admission failure: ${!kr.ok ? kr.reason : 'processes remain'}`);
-            lockoutPermanent = !childExited || reapCritical || (reapFailed && !reapTrappedInSubCgroup) || !cgroupStuck;
+              : subPidsReadFailed
+                ? `Cannot verify job cgroup PIDs after admission failure (fail-closed): ${!pidsAfterKill.ok ? pidsAfterKill.reason : (!pidsFinalRes.ok ? pidsFinalRes.reason : 'unreadable')}`
+                : `Failed to clean up job cgroup after admission failure: ${!kr.ok ? kr.reason : 'processes remain'}`);
+            lockoutPermanent = !childExited || reapCritical || subPidsReadFailed || !(subPidsAlive && !uidSweepsEscaped);
             if (!lockoutPermanent) {
               stuckCgroup = subCgroup;
             }
@@ -801,10 +849,12 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      try {
-        rmSync(jobTmpDir, { recursive: true, force: true });
-      } catch (err) {
-        log(`[rs-boxd] warning: failed to remove ${jobTmpDir}: ${err instanceof Error ? err.message : String(err)}`);
+      if (jobTmpDirCreated) {
+        try {
+          rmSync(jobTmpDir, { recursive: true, force: true });
+        } catch (err) {
+          log(`[rs-boxd] warning: failed to remove ${jobTmpDir}: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
       if (subCgroup && !keepStuckCgroup) {
         const rm = subCgroup.remove();
@@ -895,7 +945,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
                 sendLine(socket, { type: 'error', message: 'rs-boxd is shutting down' });
                 socket.end();
                 return false;
-              } else if (activeJobs > 0 && opts.boxUser) {
+              } else if (activeJobs > 0 && (opts.boxUser || uid !== undefined)) {
                 sendLine(socket, { type: 'error', message: 'A job is already active for box user' });
                 socket.end();
                 return false;
@@ -995,25 +1045,31 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
      * server.close() waits for every connection, so stop() then closes idle ones at once and gives
      * ended ones (a result line on its way) STOP_LINGER_MS before closing them too.
      */
-    async stop(): Promise<void> {
-      if (!server) return;
+    stop(): Promise<void> {
+      if (stopPromise) return stopPromise;
+      if (!server) return Promise.resolve();
       const s = server;
       server = null;
       stopping = true;
-      const closed = new Promise<void>(r => s.close(() => r()));
-      for (const c of connections) c.abort('shutdown');
-      await Promise.allSettled([...activeRuns]);
-      for (const c of connections) {
-        if (!c.socket.writableEnded) c.socket.destroy();
-      }
-      const linger = setTimeout(() => {
-        for (const c of connections) c.socket.destroy();
-      }, STOP_LINGER_MS);
-      await closed;
-      clearTimeout(linger);
-      if (opts.listenFd === undefined && existsSync(socketPath)) {
-        rmSync(socketPath, { force: true });
-      }
+      stopPromise = (async () => {
+        const closed = new Promise<void>(r => s.close(() => r()));
+        for (const c of connections) c.abort('shutdown');
+        await Promise.allSettled([...activeRuns]);
+        for (const c of connections) {
+          if (!c.socket.writableEnded) c.socket.destroy();
+        }
+        const linger = setTimeout(() => {
+          for (const c of connections) c.socket.destroy();
+        }, STOP_LINGER_MS);
+        await closed;
+        clearTimeout(linger);
+        if (opts.listenFd === undefined && existsSync(socketPath)) {
+          rmSync(socketPath, { force: true });
+        }
+      })().finally(() => {
+        stopPromise = null;
+      });
+      return stopPromise;
     },
   };
 }
@@ -1103,8 +1159,24 @@ export async function runBoxdJob(
 
     signal?.addEventListener('abort', onAbort, { once: true });
     socket.on('connect', () => {
+      if (signal?.aborted) {
+        settled = true;
+        cleanup();
+        socket.destroy();
+        resolveRun({
+          type: 'result',
+          exitCode: -1,
+          stdout: '',
+          stderr: '',
+          stdoutDropped: 0,
+          stderrDropped: 0,
+          timedOut: false,
+          aborted: true,
+          durationMs: 0,
+        });
+        return;
+      }
       socket.write(`${JSON.stringify({ type: 'run', ...req })}\n`);
-      if (signal?.aborted) onAbort();
     });
     socket.on('data', feedClientLine);
     socket.on('error', err => fail(err));
@@ -1147,9 +1219,12 @@ if (import.meta.main) {
   });
   await srv.start();
   console.error(`[rs-boxd] listening (${listenFd !== undefined ? 'fd:3' : socketPath}) for BOX_USER=${boxUser}`);
-  const shutdown = async () => {
-    await srv.stop();
-    process.exit(0);
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = () => {
+    if (!shutdownPromise) {
+      shutdownPromise = srv.stop().then(() => process.exit(0));
+    }
+    return shutdownPromise;
   };
   process.on('SIGTERM', () => { void shutdown(); });
   process.on('SIGINT', () => { void shutdown(); });

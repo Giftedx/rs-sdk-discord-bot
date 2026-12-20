@@ -26,13 +26,19 @@ export async function readTail(
   keep = 64_000,
   signal?: AbortSignal,
 ): Promise<{ text: string; dropped: number }> {
+  const safeKeep = Math.max(0, Math.floor(keep));
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
   let dropped = 0;
   const trimToKeep = () => {
-    dropped += text.length - keep;
-    text = text.slice(-keep).toWellFormed();
+    if (safeKeep === 0) {
+      dropped += text.length;
+      text = '';
+      return;
+    }
+    dropped += text.length - safeKeep;
+    text = text.slice(-safeKeep).toWellFormed();
   };
   const onAbort = () => { void reader.cancel().catch(() => {}); };
   if (signal?.aborted) onAbort();
@@ -41,12 +47,12 @@ export async function readTail(
     for (;;) {
       const { done, value } = await reader.read();
       text += decoder.decode(value, { stream: !done });
-      if (text.length > keep * 2 || (done && text.length > keep)) trimToKeep();
+      if (text.length > safeKeep * 2 || (done && text.length > safeKeep)) trimToKeep();
       if (done) return { text: text.toWellFormed(), dropped };
     }
   } catch {
     // A stream error ends the read early; the result still keeps only the last `keep` characters.
-    if (text.length > keep) trimToKeep();
+    if (text.length > safeKeep) trimToKeep();
     return { text: text.toWellFormed(), dropped };
   } finally {
     signal?.removeEventListener('abort', onAbort);
@@ -76,6 +82,10 @@ export interface BoxProcessAdapter {
   listPids?(): number[] | null | Promise<number[] | null>;
 }
 
+function readCgroupPids(cg: JobCgroup): { ok: true; value: number[] } | { ok: false; reason: string } {
+  return cg.readPidsResult ? cg.readPidsResult() : { ok: true, value: cg.pids() };
+}
+
 /**
  * Returns true only when `adapter.listPids()` succeeds and every surviving BOX_USER PID is inside
  * `subCgroup.pids()`. Fails closed (`false`) if PID listing is unavailable, returns `null`, or throws.
@@ -88,7 +98,9 @@ export async function allBoxPidsInSubCgroup(
   try {
     const uidPids = await adapter.listPids();
     if (uidPids === null) return false;
-    const subPids = new Set(subCgroup.pids());
+    const subPidsRes = readCgroupPids(subCgroup);
+    if (!subPidsRes.ok) return false;
+    const subPids = new Set(subPidsRes.value);
     return uidPids.every(pid => subPids.has(pid));
   } catch {
     return false;
@@ -290,13 +302,17 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
 
     await opts.afterPostExitReap?.();
 
-    const subPidsAliveBeforeCheck = subCgroup ? subCgroup.pids().length > 0 : false;
+    const subPidsBeforeRes = subCgroup ? readCgroupPids(subCgroup) : { ok: true as const, value: [] };
+    const subPidsAliveBeforeCheck = !subPidsBeforeRes.ok || subPidsBeforeRes.value.length > 0;
     const uidTrappedInSubCgroup =
       sweepsExhausted &&
       !criticalFailure &&
+      subPidsBeforeRes.ok &&
       subPidsAliveBeforeCheck &&
       (await allBoxPidsInSubCgroup(adapter, subCgroup));
-    const subPidsAlive = subCgroup ? subCgroup.pids().length > 0 : false;
+    const subPidsAfterRes = subCgroup ? readCgroupPids(subCgroup) : { ok: true as const, value: [] };
+    const subPidsReadFailed = !subPidsBeforeRes.ok || !subPidsAfterRes.ok;
+    const subPidsAlive = subPidsReadFailed || subPidsAfterRes.value.length > 0;
     const uidSweepsEscaped = sweepsExhausted && !uidTrappedInSubCgroup;
     let lockout: LockoutVerdict;
     if (criticalFailure) {
@@ -305,6 +321,14 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
         permanent: true,
         reason: criticalFailure,
         keepSubCgroup: Boolean(subCgroup && (cgroupKillFailed || subPidsAlive)),
+      };
+    } else if (subPidsReadFailed) {
+      const readErr = !subPidsBeforeRes.ok ? subPidsBeforeRes.reason : (!subPidsAfterRes.ok ? subPidsAfterRes.reason : 'cgroup pids unreadable');
+      lockout = {
+        lockedOut: true,
+        permanent: true,
+        reason: `Cannot verify job cgroup PIDs (fail-closed): ${readErr}`,
+        keepSubCgroup: Boolean(subCgroup),
       };
     } else if (subPidsAlive || cgroupKillFailed || sweepsExhausted || (exitOutcome === 'stuck' && !subCgroup && !adapter)) {
       lockout = {

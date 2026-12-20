@@ -122,7 +122,10 @@ export function createLockoutCoordinator(): LockoutCoordinator {
       if (state.lockoutPermanent) return false;
       if (state.stuckCgroup) {
         const k = state.stuckCgroup.killAll();
-        if (k.ok && state.stuckCgroup.pids().length === 0) {
+        const pidsRes = state.stuckCgroup.readPidsResult
+          ? state.stuckCgroup.readPidsResult()
+          : { ok: true as const, value: state.stuckCgroup.pids() };
+        if (k.ok && pidsRes.ok && pidsRes.value.length === 0) {
           state.stuckCgroup.remove();
           state.stuckCgroup = null;
           state.lockoutReason = null;
@@ -366,8 +369,11 @@ export function wrapJobCode(
 
 // `alreadyCut` counts characters that readTail dropped before this text.
 export function tail(text: string, max = OUTPUT_TAIL_CHARS, alreadyCut = 0): string {
-  const cut = Math.max(0, text.length - max) + alreadyCut;
-  return cut === 0 ? text.toWellFormed() : `[... ${cut} characters cut ...]\n${text.slice(-max).toWellFormed()}`;
+  const safeMax = Math.max(0, Math.floor(max));
+  const cut = Math.max(0, text.length - safeMax) + alreadyCut;
+  if (cut === 0) return text.toWellFormed();
+  const kept = safeMax === 0 ? '' : text.slice(-safeMax).toWellFormed();
+  return `[... ${cut} characters cut ...]\n${kept}`;
 }
 
 async function readBoundedText(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<string> {
@@ -542,9 +548,10 @@ function createTranspilerPrewarmer(params: {
   runnerPath: string;
   protectionsPath: string | undefined;
   helpersPath: string | undefined;
+  preloadPath: string | undefined;
   spawn: typeof Bun.spawn;
 }) {
-  const { opts, runnerPath, protectionsPath, helpersPath, spawn } = params;
+  const { opts, runnerPath, protectionsPath, helpersPath, preloadPath, spawn } = params;
   let warmedCacheDir: string | null = null;
 
   const prewarm = async (): Promise<boolean> => {
@@ -559,12 +566,24 @@ function createTranspilerPrewarmer(params: {
         ...(protectionsPath && existsSync(protectionsPath) ? [`import ${JSON.stringify(protectionsPath.replace(/\\/g, '/'))};`] : []),
         ...(helpersPath ? [`import ${JSON.stringify(helpersPath.replace(/\\/g, '/'))};`] : []),
       ].join(' ');
-      const p = spawn([opts.bunPath ?? process.execPath, '--smol', '--no-env-file', '-e', imports], {
+      const env: Record<string, string> = {
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: cacheDir,
+      };
+      if (process.env.PATH !== undefined) env.PATH = process.env.PATH;
+      if (process.env.HOME !== undefined) env.HOME = process.env.HOME;
+      const p = spawn([
+        opts.bunPath ?? process.execPath,
+        '--smol',
+        '--no-env-file',
+        ...(preloadPath ? ['--preload', preloadPath] : []),
+        '-e',
+        imports,
+      ], {
         cwd: opts.rootDir,
         stdin: 'ignore',
         stdout: 'ignore',
         stderr: 'ignore',
-        env: { ...boxChildEnv({ account: opts.account, bootToken: opts.bootToken, proxyPort: opts.proxy.port, secrets: opts.secrets }), BUN_RUNTIME_TRANSPILER_CACHE_PATH: cacheDir },
+        env,
       });
       const code = await p.exited;
       if (code !== 0 || !existsSync(cacheDir)) return false;
@@ -725,6 +744,7 @@ type RunLifecycle = ReturnType<typeof createRunLifecycle>;
 async function runViaBoxd(params: {
   boxdSocket: string;
   file: string;
+  preloadPath: string | undefined;
   limit: number;
   started: number;
   signal: AbortSignal | undefined;
@@ -734,7 +754,7 @@ async function runViaBoxd(params: {
   bodyLineOffset: number;
   warnings: string[];
 }): Promise<JobResult> {
-  const { boxdSocket, file, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings } = params;
+  const { boxdSocket, file, preloadPath, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings } = params;
   const { initialBootToken, bootToken, env } = await lifecycle.activateAndBuildEnv();
   if (signal?.aborted) {
     return {
@@ -754,6 +774,7 @@ async function runViaBoxd(params: {
       cwd: opts.rootDir,
       env,
       timeoutMs: limit,
+      ...(preloadPath ? { preload: preloadPath } : {}),
       ...(opts.jobLimits ? { limits: opts.jobLimits } : {}),
     }, signal);
   } catch (err) {
@@ -776,6 +797,7 @@ async function runViaBoxd(params: {
 }
 
 async function runViaLocalChild(params: {
+  runnerId: number;
   jobId: number;
   file: string;
   jobTmpDir: string;
@@ -795,7 +817,7 @@ async function runViaLocalChild(params: {
   warnings: string[];
 }): Promise<JobResult> {
   const {
-    jobId, file, jobTmpDir, preloadPath, limit, started, signal, opts,
+    runnerId, jobId, file, jobTmpDir, preloadPath, limit, started, signal, opts,
     spawn, pkillSleepMs, signalBox, lockout, logErr, tmpWarnState, lifecycle, bodyLineOffset, warnings,
   } = params;
 
@@ -809,7 +831,7 @@ async function runViaLocalChild(params: {
     if (opts.cgroup) {
       const cgRes = createLimitedJobCgroup(
         opts.cgroup,
-        `job-${jobId}`,
+        `job-${process.pid}-${runnerId}-${jobId}`,
         opts.jobLimits,
         reason => logErr(`[job-runner] warning: cgroup cpu setLimits failed: ${reason}`),
       );
@@ -906,7 +928,10 @@ async function runViaLocalChild(params: {
   }
 }
 
+let runnerSeq = 0;
+
 export function createJobRunner(opts: JobRunnerOptions) {
+  const runnerId = ++runnerSeq;
   const runnerPath = resolve(opts.rootDir, 'vendor', 'rs-sdk', 'sdk', 'runner.ts');
   const protectionsPath = opts.protections === false ? undefined : resolve(opts.rootDir, 'src', 'box', 'protections.ts');
   const candidateHelpersPath = resolve(opts.rootDir, 'src', 'box', 'helpers.ts');
@@ -936,6 +961,7 @@ export function createJobRunner(opts: JobRunnerOptions) {
     runnerPath,
     protectionsPath,
     helpersPath,
+    preloadPath,
     spawn,
   });
   if (opts.prewarmCache) void prewarm().catch(() => {});
@@ -976,9 +1002,10 @@ export function createJobRunner(opts: JobRunnerOptions) {
         if (opts.boxUser) chmodSync(file, 0o644);
 
         if (boxdSocket) {
-          return await runViaBoxd({ boxdSocket, file, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings });
+          return await runViaBoxd({ boxdSocket, file, preloadPath, limit, started, signal, opts, lockout, lifecycle, bodyLineOffset, warnings });
         }
         return await runViaLocalChild({
+          runnerId,
           jobId,
           file,
           jobTmpDir,
@@ -998,11 +1025,16 @@ export function createJobRunner(opts: JobRunnerOptions) {
           warnings,
         });
       } finally {
-        await lifecycle.clearJobFlag();
-        running = false;
-        activeJobId = null;
-        try { rmSync(file, { force: true }); } catch { /* ignore */ }
-        await cleanupJobTmpDir(jobTmpDir, jobId, opts, boxCleanupCmd, spawn, logErr, fs);
+        try {
+          await lifecycle.clearJobFlag();
+          try { rmSync(file, { force: true }); } catch { /* ignore */ }
+          if (!boxdSocket) {
+            await cleanupJobTmpDir(jobTmpDir, jobId, opts, boxCleanupCmd, spawn, logErr, fs);
+          }
+        } finally {
+          running = false;
+          activeJobId = null;
+        }
       }
     },
   };

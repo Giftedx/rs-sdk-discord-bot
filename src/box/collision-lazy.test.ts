@@ -77,4 +77,34 @@ describe('collision-lazy', () => {
     expect(out).not.toContain('Pathfinding initialized in');
     expect(JSON.parse(out)).toHaveProperty('found');
   });
+
+  test('L1: reuses parsed.doors when loaded, removes dead globals, and guards ensureDoorIndex on initialized', async () => {
+    const src = lazyCollisionSource('/tmp/collision-data.json');
+    expect(src).not.toContain('__rsPathRestored');
+    expect(src).not.toContain('__rsPathEnsure');
+    expect(src).toContain('if (parsed) return parsed.doors;');
+
+    const pathfindingSrc = readFileSync(join(REPO_ROOT, 'vendor', 'rs-sdk', 'sdk', 'pathfinding.ts'), 'utf8');
+    const pfLazy = lazyPathfindingDoorsSource(pathfindingSrc);
+    expect(pfLazy).toContain('if (doorsIndexed || initialized) return;');
+
+    const dir = mkdtempSync(join(tmpdir(), 'col-lazy-l1-'));
+    try {
+      const file = join(dir, 'collision-data.json');
+      writeFileSync(file, JSON.stringify({
+        zones: [[0, 3200, 3200]],
+        tiles: [[0, 3200, 3200, 1]],
+        doors: [[0, 3210, 3210, 0, 1, 0]],
+      }));
+      const modPath = join(dir, 'mod-l1.ts');
+      writeFileSync(modPath, lazyCollisionSource(file));
+      const mod = (await import(modPath)).default as { zones: unknown[]; doors: unknown[] };
+      // Loading zones populates parsed; accessing doors immediately returns parsed.doors even if the file is removed.
+      expect(mod.zones).toEqual([[0, 3200, 3200]]);
+      rmSync(file);
+      expect(mod.doors).toEqual([[0, 3210, 3210, 0, 1, 0]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

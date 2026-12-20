@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redactSecrets } from '../shared/sanitize';
@@ -1876,5 +1876,189 @@ describe('job runner hardening (C6, C12, E2)', () => {
     const errRes = await runner.run('const a = 1;\nthrow new Error("boom-line-2");', 10_000);
     expect(errRes.exitCode).not.toBe(0);
     expect(errRes.output).toMatch(/job-2\.ts:2:\d+/);
+  });
+
+  test('H3 & H4: forwards preload to rs-boxd and prewarms with --preload and minimal secret-free env', async () => {
+    const { createServer } = await import('node:net');
+    const root = fakeRootWithHelpers();
+    const preloadFile = join(root, 'src', 'box', 'collision-lazy.ts');
+    copyFileSync(join(import.meta.dir, 'collision-lazy.ts'), preloadFile);
+
+    // H3: runViaBoxd forwards preload whenever collision-lazy.ts exists.
+    let receivedReq: { type?: string; preload?: string } | undefined;
+    const sock = join(root, 'h3-preload.sock');
+    const srv = createServer(socket => {
+      socket.once('data', chunk => {
+        const line = chunk.toString('utf8').trim().split('\n')[0]!;
+        receivedReq = JSON.parse(line) as { type?: string; preload?: string };
+        socket.write(`${JSON.stringify({
+          type: 'result',
+          exitCode: 0,
+          stdout: 'ok',
+          stderr: '',
+          stdoutDropped: 0,
+          stderrDropped: 0,
+          timedOut: false,
+          aborted: false,
+          durationMs: 1,
+        })}\n`);
+      });
+    });
+    await new Promise<void>(r => srv.listen(sock, r));
+    try {
+      const boxdRunner = createJobRunner({
+        rootDir: root,
+        scratchDir: join(root, 'scratch-h3'),
+        account: 'abc',
+        bootToken: 'secret-boot-token-123',
+        secrets: ['secret-pw-456'],
+        boxdSocket: sock,
+        proxy: { port: 1, setJobActive: () => {} },
+      });
+      await boxdRunner.run('return 1;', 5_000);
+      expect(receivedReq?.type).toBe('run');
+      expect(receivedReq?.preload).toBe(preloadFile);
+    } finally {
+      await new Promise<void>(r => srv.close(() => r()));
+    }
+
+    // H4: prewarmer passes --preload and minimal env without bootToken/PASSWORD/GATEWAY_URL.
+    let prewarmCmd: string[] | undefined;
+    let prewarmEnv: Record<string, string | undefined> | undefined;
+    const prewarmRunner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-h4'),
+      account: 'abc',
+      bootToken: 'secret-boot-token-xyz',
+      secrets: ['secret-pw-xyz'],
+      proxy: { port: 9999, setJobActive: () => {} },
+      spawn: ((cmd: string[], spawnOpts: { env?: Record<string, string | undefined> }) => {
+        prewarmCmd = cmd;
+        prewarmEnv = spawnOpts.env;
+        return {
+          pid: 99200,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        };
+      }) as unknown as typeof Bun.spawn,
+    });
+    await prewarmRunner.prewarm();
+    expect(prewarmCmd).toContain('--preload');
+    expect(prewarmCmd).toContain(preloadFile);
+    expect(prewarmEnv?.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe(join(root, 'scratch-h4', '.transpiler-cache'));
+    expect(prewarmEnv?.BOOT_TOKEN).toBeUndefined();
+    expect(prewarmEnv?.PASSWORD).toBeUndefined();
+    expect(prewarmEnv?.GATEWAY_URL).toBeUndefined();
+    expect(prewarmEnv?.BOT_USERNAME).toBeUndefined();
+  });
+
+  test('H5 & L3: keeps running=true through delayed boxCleanupCommand, handles tail max<=0, and namespaces sub-cgroup names', async () => {
+    const root = fakeRootWithHelpers();
+    let releaseCleanup!: () => void;
+    let cleanupStarted!: () => void;
+    const cleanupStartedPromise = new Promise<void>(r => { cleanupStarted = r; });
+    const cgNames: string[] = [];
+
+    const makeParent = () => ({
+      path: join(root, 'cg-l3'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: (name: string) => {
+        cgNames.push(name);
+        const sub = {
+          path: join(root, 'cg-l3', name),
+          controllers: ['memory', 'pids'],
+          setLimits: () => ({ ok: true as const }),
+          addProcess: () => ({ ok: true as const }),
+          pids: () => [],
+          killAll: () => ({ ok: true as const }),
+          createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+          remove: () => ({ ok: true as const }),
+        };
+        return { ok: true as const, value: sub };
+      },
+      remove: () => ({ ok: true as const }),
+    });
+
+    const parent = makeParent();
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-h5'),
+      account: 'abc',
+      bootToken: 'tok-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      cgroup: parent,
+      proxy: { port: 1, setJobActive: () => {} },
+      fs: {
+        rmSync: (p: Parameters<typeof rmSync>[0], o?: Parameters<typeof rmSync>[1]) => {
+          if (String(p).includes('tmp-1')) throw new Error('EACCES');
+          rmSync(p, o);
+        },
+      },
+      spawn: ((cmd: string[]) => {
+        if (cmd.includes('/bin/sh') && cmd.some(a => a.includes('rm -rf'))) {
+          cleanupStarted();
+          return {
+            pid: 99202,
+            exitCode: null,
+            exited: new Promise<number>(r => { releaseCleanup = () => r(0); }),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.close(); } }),
+            kill: () => {},
+          };
+        }
+        return {
+          pid: 99201,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        };
+      }) as unknown as typeof Bun.spawn,
+    });
+
+    const firstRun = runner.run('return 1;', 5_000);
+    await cleanupStartedPromise;
+    expect(runner.isRunning()).toBe(true);
+    await expect(runner.run('return 2;', 5_000)).rejects.toThrow(/already running/);
+    releaseCleanup();
+    await firstRun;
+    expect(runner.isRunning()).toBe(false);
+
+    // L3: second runner produces distinct sub-cgroup name with process.pid and runner discriminator.
+    const runner2 = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-l3b'),
+      account: 'abc',
+      bootToken: 'tok-1234',
+      secrets: [],
+      cgroup: parent,
+      proxy: { port: 1, setJobActive: () => {} },
+      spawn: (() => ({
+        pid: 99203,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: new ReadableStream({ start(c) { c.close(); } }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+    await runner2.run('return 3;', 5_000);
+    expect(cgNames.length).toBe(2);
+    expect(cgNames[0]).toMatch(new RegExp(`^job-${process.pid}-\\d+-1$`));
+    expect(cgNames[1]).toMatch(new RegExp(`^job-${process.pid}-\\d+-1$`));
+    expect(cgNames[0]).not.toBe(cgNames[1]);
+
+    // L3: tail with max <= 0 returns empty kept content, not full text.
+    expect(tail('abcdef', 0)).toBe('[... 6 characters cut ...]\n');
+    expect(tail('abcdef', -5, 2)).toBe('[... 8 characters cut ...]\n');
   });
 });

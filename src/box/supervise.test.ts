@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { JobCgroup } from './cgroup';
-import { superviseChild, type BoxProcessAdapter, type SupervisedChild } from './supervise';
+import { allBoxPidsInSubCgroup, readTail, superviseChild, type BoxProcessAdapter, type SupervisedChild } from './supervise';
 
 const encoder = new TextEncoder();
 
@@ -436,5 +436,33 @@ describe('superviseChild', () => {
     });
     expect(failedListRes.lockout.lockedOut).toBe(true);
     expect(failedListRes.lockout.permanent).toBe(true);
+  });
+
+  test('M2 & L3: fails closed on readPidsResult error and guards readTail keep <= 0', async () => {
+    const unreadableCg = makeFakeCgroup({
+      readPidsResult: () => ({ ok: false, reason: 'Cannot read cgroup.procs: EACCES' }),
+    });
+    expect(await allBoxPidsInSubCgroup({ listPids: () => [123] }, unreadableCg)).toBe(false);
+
+    const res = await superviseChild({
+      child: {
+        pid: 801,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: streamOf(''),
+        stderr: streamOf(''),
+        kill: () => {},
+      },
+      timeoutMs: 5_000,
+      subCgroup: unreadableCg,
+      log: () => {},
+    });
+    expect(res.lockout.lockedOut).toBe(true);
+    expect(res.lockout.permanent).toBe(true);
+    expect(res.lockout.reason).toContain('EACCES');
+    expect(res.lockout.keepSubCgroup).toBe(true);
+
+    expect(await readTail(streamOf('abcdef'), 0)).toEqual({ text: '', dropped: 6 });
+    expect(await readTail(streamOf('abcdef'), -3)).toEqual({ text: '', dropped: 6 });
   });
 });

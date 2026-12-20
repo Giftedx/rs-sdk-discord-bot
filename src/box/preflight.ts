@@ -37,23 +37,12 @@ const BLOCKED_METHOD_SET = new Set([...BLOCKED_BOT_METHODS, ...BLOCKED_SDK_METHO
 
 const SYNC_BOT_METHODS = new Set(['getEquipment', 'findEquippedItem']);
 
-const ASYNC_HELPER_METHODS = new Set([
-  'waitTicks',
-  'waitUntil',
-  'checked',
-  'advanceDialog',
-  'chooseDialog',
-  'openNearbyDoor',
-  'climbStairs',
-  'sail',
-  'disembark',
-  'ensureBank',
-  'withdrawItems',
-  'scanSummary',
-  'walkRoute',
-  'safeWalkTo',
-  'depositAllExcept',
-]);
+const AsyncFunction = (async () => {}).constructor;
+const ASYNC_HELPER_METHODS = new Set(
+  Object.entries(helpersModule)
+    .filter(([, value]) => value instanceof AsyncFunction)
+    .map(([key]) => key),
+);
 
 const KNOWN_HELPER_KEYS = new Set(Object.keys(helpersModule));
 
@@ -74,19 +63,24 @@ const REGEX_PREFIX_KEYWORDS = new Set([
  * closing backtick) and each regex literal, as [start, end) pairs of output offsets in order. A later scan can then
  * skip literal text with the same reading of quotes and regexes, without lexing the job again.
  */
-function stripCode(code: string, keepStrings = false, literals?: number[]): string {
-  let out = '';
+function stripCodeBoth(code: string): {
+  noCommentsOrStrings: string;
+  noCommentsKeepStrings: string;
+  literals: number[];
+} {
+  let stripped = '';
+  let kept = '';
+  const literals: number[] = [];
   let i = 0;
   let canStartRegex = true;
   let inTemplate = false;
   let templateBuf = '';
-  // Where the current run of template text starts in `out`.
+  // Where the current run of template text starts in `kept`.
   let templateTextStart = 0;
   const templateInterpStack: boolean[] = [];
   const templateBraceStack: number[] = [];
-  // Records the literal text from `start` to the current end of `out`.
   const recordLiteral = (start: number) => {
-    if (keepStrings && literals && out.length > start) literals.push(start, out.length);
+    if (kept.length > start) literals.push(start, kept.length);
   };
 
   while (i < code.length) {
@@ -94,16 +88,17 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
       const c = code[i]!;
       const hadInterp = templateInterpStack[templateInterpStack.length - 1] ?? false;
       if (c === '\\' && i + 1 < code.length) {
-        if (keepStrings) out += c + code[i + 1]!;
-        else if (!hadInterp) templateBuf += c + code[i + 1]!;
+        kept += c + code[i + 1]!;
+        if (!hadInterp) templateBuf += c + code[i + 1]!;
         i += 2;
         continue;
       }
       if (c === '`') {
         templateInterpStack.pop();
-        if (!keepStrings && !hadInterp && BLOCKED_METHOD_SET.has(templateBuf)) out += templateBuf;
+        if (!hadInterp && BLOCKED_METHOD_SET.has(templateBuf)) stripped += templateBuf;
         templateBuf = '';
-        out += '`';
+        stripped += '`';
+        kept += '`';
         recordLiteral(templateTextStart);
         i++;
         inTemplate = false;
@@ -114,15 +109,16 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
         templateInterpStack[templateInterpStack.length - 1] = true;
         templateBuf = '';
         recordLiteral(templateTextStart);
-        out += '${';
+        stripped += '${';
+        kept += '${';
         i += 2;
         templateBraceStack.push(1);
         inTemplate = false;
         canStartRegex = true;
         continue;
       }
-      if (keepStrings) out += c;
-      else if (!hadInterp) templateBuf += c;
+      kept += c;
+      if (!hadInterp) templateBuf += c;
       i++;
       continue;
     }
@@ -132,7 +128,8 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
     // Line comment
     if (ch === '/' && next === '/') {
       while (i < code.length && code[i] !== '\n') i++;
-      out += ' ';
+      stripped += ' ';
+      kept += ' ';
       continue;
     }
     // Block comment
@@ -140,7 +137,8 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
       i += 2;
       while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) i++;
       i += 2;
-      out += ' ';
+      stripped += ' ';
+      kept += ' ';
       continue;
     }
     // Regex literal when '/' starts an expression (not division)
@@ -174,8 +172,9 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
         j++;
       }
       if (closed) {
-        const start = out.length;
-        out += keepStrings ? code.slice(i, j) : '/(?:)/';
+        const start = kept.length;
+        kept += code.slice(i, j);
+        stripped += '/(?:)/';
         recordLiteral(start);
         i = j;
         canStartRegex = false;
@@ -199,16 +198,18 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
         if (c === quote) break;
       }
       const inner = lit.length >= 2 && lit.endsWith(quote) ? lit.slice(1, -1) : '';
-      const start = out.length;
-      out += keepStrings || BLOCKED_METHOD_SET.has(inner) ? lit : `${quote}${quote}`;
+      const start = kept.length;
+      kept += lit;
+      stripped += BLOCKED_METHOD_SET.has(inner) ? lit : `${quote}${quote}`;
       recordLiteral(start);
       canStartRegex = false;
       continue;
     }
     // Template literal
     if (ch === '`') {
-      templateTextStart = out.length;
-      out += '`';
+      templateTextStart = kept.length;
+      stripped += '`';
+      kept += '`';
       i++;
       inTemplate = true;
       templateInterpStack.push(false);
@@ -218,19 +219,21 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
     if (templateBraceStack.length > 0) {
       if (ch === '{') {
         templateBraceStack[templateBraceStack.length - 1]!++;
-        out += ch;
+        stripped += ch;
+        kept += ch;
         i++;
         canStartRegex = true;
         continue;
       }
       if (ch === '}') {
         const nextDepth = templateBraceStack[templateBraceStack.length - 1]! - 1;
-        out += ch;
+        stripped += ch;
+        kept += ch;
         i++;
         if (nextDepth === 0) {
           templateBraceStack.pop();
           inTemplate = true;
-          templateTextStart = out.length;
+          templateTextStart = kept.length;
         } else {
           templateBraceStack[templateBraceStack.length - 1] = nextDepth;
           canStartRegex = false;
@@ -239,7 +242,8 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
       }
     }
     if (/\s/.test(ch)) {
-      out += ch;
+      stripped += ch;
+      kept += ch;
       i++;
       continue;
     }
@@ -247,42 +251,50 @@ function stripCode(code: string, keepStrings = false, literals?: number[]): stri
       const start = i;
       while (i < code.length && /[A-Za-z0-9_$]/.test(code[i]!)) i++;
       const word = code.slice(start, i);
-      out += word;
+      stripped += word;
+      kept += word;
       canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
       continue;
     }
     if (/[0-9]/.test(ch)) {
       const start = i;
       while (i < code.length && /[0-9a-zA-Z._]/.test(code[i]!)) i++;
-      out += code.slice(start, i);
+      const num = code.slice(start, i);
+      stripped += num;
+      kept += num;
       canStartRegex = false;
       continue;
     }
     if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
-      out += ch + next;
+      const op = ch + next;
+      stripped += op;
+      kept += op;
       i += 2;
       canStartRegex = false;
       continue;
     }
     if (ch === ')' || ch === ']') {
-      out += ch;
+      stripped += ch;
+      kept += ch;
       i++;
       canStartRegex = false;
       continue;
     }
     if (ch === '.' && code[i + 1] === '.' && code[i + 2] === '.') {
-      out += '...';
+      stripped += '...';
+      kept += '...';
       i += 3;
       canStartRegex = true;
       continue;
     }
     canStartRegex = ch !== '.';
-    out += ch;
+    stripped += ch;
+    kept += ch;
     i++;
   }
   // A template left open at the end of the job is literal text up to there.
   if (inTemplate) recordLiteral(templateTextStart);
-  return out;
+  return { noCommentsOrStrings: stripped, noCommentsKeepStrings: kept, literals };
 }
 
 function receiverPattern(name: 'bot' | 'sdk'): string {
@@ -298,7 +310,7 @@ const BLOCKED_CALL_RE = new RegExp(
   'g',
 );
 
-const COMMAND_CHAT_SAY_RE = /(?:\b(?:sendSay|say)\b|\[\s*(['"`])(?:sendSay|say)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(\s*(['"`])\s*::/;
+const COMMAND_CHAT_SAY_RE = /(?:\b(?:sendSay|say)\b|\[\s*(['"`])(?:sendSay|say)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(\s*(['"`])\s*::/g;
 const PM_CALL_START_RE = /(?:\b(?:sendPrivateMessage|dm)\b|\[\s*(['"`])(?:sendPrivateMessage|dm)\1\s*\])\s*(?:!\s*)?(?:\?\.\s*)?\(/g;
 // A private-message argument that starts with `::` after any white space, read from just after the comma before it.
 const PM_COMMAND_ARG_RE = /\s*(['"`])\s*::/y;
@@ -333,22 +345,30 @@ function breakLabelAt(code: string, from: number): string | null {
   return code.slice(start, j);
 }
 
+function nextNonWsChar(code: string, from: number): string {
+  let j = from;
+  while (j < code.length && /\s/.test(code[j]!)) j++;
+  return code[j] ?? '';
+}
+
 // Statements a `break <label>` can sit inside, so a label written before one of them can be a break target.
-const LABELLED_STATEMENT_RE = /^\s*:\s*(?:\{|(?:for|while|do|switch|if|try|with)(?![A-Za-z0-9_$]))/;
-const LABEL_CHAIN_RE = /^\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*(?=\s*:)/;
+const LABELLED_STATEMENT_RE = /\s*:\s*(?:\{|(?:for|while|do|switch|if|try|with)(?![A-Za-z0-9_$]))/y;
+const LABEL_CHAIN_RE = /\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*(?=\s*:)/y;
 
 // Whether the word ending at wordEnd is a label (`lbl: for ...`, `a: b: while ...`). The caller excludes
 // `obj.key:`, `cond ? x :` and `case x:`. An object key or type annotation followed by `{` can still
 // match; that only makes a break to an enclosing label of the same name count as no exit. Each label of
 // the chain read past counts against the budget: every word of a chain reads the rest of it.
 function isLabelDeclAt(code: string, wordEnd: number, budget: ScanBudget): boolean {
-  let rest = code.slice(wordEnd);
+  let pos = wordEnd;
   for (;;) {
-    if (LABELLED_STATEMENT_RE.test(rest)) return true;
-    const chained = LABEL_CHAIN_RE.exec(rest);
+    LABELLED_STATEMENT_RE.lastIndex = pos;
+    if (LABELLED_STATEMENT_RE.test(code)) return true;
+    LABEL_CHAIN_RE.lastIndex = pos;
+    const chained = LABEL_CHAIN_RE.exec(code);
     if (!chained) return false;
     budget.left -= chained[0].length;
-    rest = rest.slice(chained[0].length);
+    pos += chained[0].length;
   }
 }
 
@@ -475,7 +495,14 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
       ) {
         innerLabels.add(word);
       }
-      if (parenStack.length === 0 && !inReturnType && !afterArrow) {
+      if (
+        parenStack.length === 0 &&
+        !inReturnType &&
+        !afterArrow &&
+        prevToken !== '.' &&
+        prevToken !== '#' &&
+        nextNonWsChar(scope, i) !== ':'
+      ) {
         if ((word === 'return' || word === 'throw') && fnDepth === 0) return true;
         if (word === 'break' && fnDepth === 0) {
           const label = breakLabelAt(scope, i);
@@ -588,7 +615,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
         i += 2;
         continue;
       }
-      if (classBodyStack.at(-1) === true && /^[A-Za-z_$]/.test(prevToken) && /^[(<]/.test(/\S/.exec(scope.slice(i + 1))?.[0] ?? '')) {
+      if (classBodyStack.at(-1) === true && /^[A-Za-z_$]/.test(prevToken) && /^[(<]$/.test(nextNonWsChar(scope, i + 1))) {
         // `m?(): T { ... }` and `m?<T>(` in a class body: an optional method, whose `?` is no ternary. Skip it,
         // so the parameter list and body read as those of `m()`.
         i++;
@@ -627,7 +654,7 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
       prevToken = '}';
       // The type then goes on (`| null`, `[]`, `>`) or the body `{` follows. A word next means the `:` was
       // no return type (`case f(): { ... } return;`), so the skipped braces were a plain block.
-      if (/[A-Za-z_$]/.test(/\S/.exec(scope.slice(i))?.[0] ?? '')) {
+      if (/[A-Za-z_$]/.test(nextNonWsChar(scope, i))) {
         inReturnType = false;
         lastParenKind = null;
       }
@@ -861,7 +888,7 @@ function awaitOrReturnEndingAt(code: string, end: number): boolean {
 // it, runs that end at a different `{` or `do` for each loop, so all of them together read the job at most once, plus a
 // few characters per loop.
 function loopStart(code: string, matchStart: number): { start: number; readFrom: number } {
-  if (code.slice(matchStart).startsWith('while')) {
+  if (code.startsWith('while', matchStart)) {
     let prev = matchStart - 1;
     while (prev >= 0 && /\s/.test(code[prev]!)) prev--;
     if (prev >= 0 && code[prev] === '}') {
@@ -872,6 +899,26 @@ function loopStart(code: string, matchStart: number): { start: number; readFrom:
     }
   }
   return { start: matchStart, readFrom: matchStart };
+}
+
+function hasWordAfterWs(code: string, from: number, word: string): boolean {
+  let j = from;
+  while (j < code.length && /\s/.test(code[j]!)) j++;
+  if (!code.startsWith(word, j)) return false;
+  const next = code[j + word.length];
+  return next === undefined || !/[A-Za-z0-9_$]/.test(next);
+}
+
+function hasContinuationAfterCloseBrace(code: string, from: number): boolean {
+  let j = from;
+  while (j < code.length && /\s/.test(code[j]!)) j++;
+  for (const word of ['else', 'catch', 'finally', 'while']) {
+    if (code.startsWith(word, j)) {
+      const next = code[j + word.length];
+      if (next === undefined || !/[A-Za-z0-9_$]/.test(next)) return true;
+    }
+  }
+  return false;
 }
 
 // The loop statement from `start` (see loopStart) through the end of its body.
@@ -903,14 +950,32 @@ function extractLoopScope(code: string, start: number, matchStart: number, match
     else if (ch === '}') {
       if (braceDepth === 0) return code.slice(matchStart, i);
       braceDepth--;
-      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !/^\s*else\b/.test(code.slice(i + 1))) {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && !hasContinuationAfterCloseBrace(code, i + 1)) {
         return code.slice(matchStart, i + 1);
       }
     } else if (ch === ';' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-      return code.slice(matchStart, i + 1);
+      if (!hasWordAfterWs(code, i + 1, 'else')) {
+        return code.slice(matchStart, i + 1);
+      }
     }
   }
   return code.slice(matchStart);
+}
+
+function hasSayCommandInjection(code: string, literals: readonly number[]): boolean {
+  COMMAND_CHAT_SAY_RE.lastIndex = 0;
+  let lit = 0;
+  for (;;) {
+    const m = COMMAND_CHAT_SAY_RE.exec(code);
+    if (!m) return false;
+    const idx = m.index;
+    while (lit < literals.length && literals[lit + 1]! <= idx) lit += 2;
+    if (lit < literals.length && literals[lit]! <= idx) {
+      COMMAND_CHAT_SAY_RE.lastIndex = literals[lit + 1]!;
+      continue;
+    }
+    return true;
+  }
 }
 
 // True when a `dm(` or `sendPrivateMessage(` call passes a second argument that starts with `::` (`dm(to, '::bank')`).
@@ -968,9 +1033,7 @@ function hasPmCommandInjection(code: string, literals: readonly number[]): boole
 export function preflightJobCode(code: string): PreflightResult {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const noCommentsOrStrings = stripCode(code, false);
-  const literals: number[] = [];
-  const noCommentsKeepStrings = stripCode(code, true, literals);
+  const { noCommentsOrStrings, noCommentsKeepStrings, literals } = stripCodeBoth(code);
 
   // 1. Blocked PvP / trade calls
   const blocked = [...new Set([...noCommentsOrStrings.matchAll(BLOCKED_CALL_RE)].map(m => m[0].replace(/(?:\?\.)?\s*\($/, '').replace(/\s+/g, '')))];
@@ -979,7 +1042,7 @@ export function preflightJobCode(code: string): PreflightResult {
   }
 
   // 2. Client command injection via chat ('::...')
-  if (COMMAND_CHAT_SAY_RE.test(noCommentsKeepStrings) || hasPmCommandInjection(noCommentsKeepStrings, literals)) {
+  if (hasSayCommandInjection(noCommentsKeepStrings, literals) || hasPmCommandInjection(noCommentsKeepStrings, literals)) {
     errors.push('Chat messages starting with "::" are blocked client commands.');
   }
 

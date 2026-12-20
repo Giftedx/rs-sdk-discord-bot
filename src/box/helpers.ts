@@ -217,12 +217,27 @@ export function resolveDestination(name: string, sdk?: Pick<HelperSdk, 'getState
 
 const ISLANDS = new Set(['karamja', 'entrana', 'crandor', 'ape-atoll', 'crash-island', 'miscellania', 'tutorial-island']);
 
+function areaByIdMap(areas: ReturnType<WorldKnowledge['areas']>): Map<string, ReturnType<WorldKnowledge['areas']>[number]> {
+  const byId = new Map<string, ReturnType<WorldKnowledge['areas']>[number]>();
+  for (const a of areas) byId.set(a.id, a);
+  return byId;
+}
+
+function islandAt(
+  areas: ReturnType<WorldKnowledge['areas']>,
+  byId: ReadonlyMap<string, ReturnType<WorldKnowledge['areas']>[number]>,
+  x: number,
+  z: number,
+): string {
+  let a = areaAt(areas, x, z);
+  for (let i = 0; a?.parent && i < 6; i++) a = byId.get(a.parent) ?? null;
+  return a && ISLANDS.has(a.id) ? a.id : 'mainland';
+}
+
 /** The island id ('karamja', 'entrana', ...) of a surface tile, or 'mainland'. */
 export function islandOf(x: number, z: number): string {
   const areas = world().areas();
-  let a = areaAt(areas, x, z);
-  for (let i = 0; a?.parent && i < 6; i++) a = areas.find(b => b.id === a!.parent) ?? null;
-  return a && ISLANDS.has(a.id) ? a.id : 'mainland';
+  return islandAt(areas, areaByIdMap(areas), x, z);
 }
 
 interface TollGate {
@@ -333,11 +348,13 @@ export function nearestSites(
   if (!from) return [];
   const fromPlane = from.plane ?? 0;
   const wk = world();
+  const areas = wk.areas();
+  const areasById = areaByIdMap(areas);
   const q = parseSiteQuery(kind);
   const textFilter = typeof opts.filter === 'string' ? `${q.filter} ${opts.filter}` : q.filter;
   const reFilter = opts.filter instanceof RegExp ? new RegExp(opts.filter.source, opts.filter.flags.replace(/[gy]/g, '')) : null;
   const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
-  const island = islandOf(from.x, from.z);
+  const island = islandAt(areas, areasById, from.x, from.z);
   const underground = from.z >= 6400;
 
   type Row = Omit<NearestSiteResult, 'distance' | 'cost'>;
@@ -350,7 +367,7 @@ export function nearestSites(
       x,
       z,
       p: plane,
-      area: placeLabel(wk.areas(), x, z),
+      area: '',
       f2p: f2p === 1,
       wild: wildernessLevel(x, z, plane),
       what: { [name]: count },
@@ -373,15 +390,18 @@ export function nearestSites(
     if (!opts.allowWilderness && wild > 0) continue;
     if (!opts.includeRestricted && !requirementsMet(s.req, ctx)) continue;
     if (!opts.anyIsland && (s.z >= 6400) !== underground) continue;
-    if (!underground && !opts.anyIsland && islandOf(s.x, s.z) !== island) continue;
+    const siteIsland = !underground ? islandAt(areas, areasById, s.x, s.z) : island;
+    if (!underground && !opts.anyIsland && siteIsland !== island) continue;
     const distance = Math.hypot(s.x - from.x, s.z - from.z);
     // A floor costs about one staircase; another island costs a boat trip.
-    const offIsland = !underground && islandOf(s.x, s.z) !== island ? 300 : 0;
+    const offIsland = !underground && siteIsland !== island ? 300 : 0;
     const cost = estimatePathCost(from, s) + Math.abs(s.p - fromPlane) * 30 + offIsland;
     results.push({ ...s, wild, distance, cost });
   }
   results.sort((a, b) => a.cost - b.cost);
-  return results.slice(0, Math.max(1, opts.limit ?? 5));
+  return results.slice(0, Math.max(1, opts.limit ?? 5)).map(r => (
+    r.area ? r : { ...r, area: placeLabel(areas, r.x, r.z) }
+  ));
 }
 
 /** The nearest site (see nearestSites), or null when none is reachable under the options. */
@@ -418,14 +438,17 @@ export function nearestBank(
     const b = nearestBankCoord(from.x, from.z, plane);
     return { ...b, cost: b.distance, toll: false, id: `regions:${b.name}` };
   }
+  const wk = world();
+  const areas = wk.areas();
+  const areasById = areaByIdMap(areas);
   const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
-  const island = islandOf(from.x, from.z);
+  const island = islandAt(areas, areasById, from.x, from.z);
   let best: WorldBankResult | null = null;
-  for (const b of world().banks()) {
+  for (const b of wk.banks()) {
     if (b.p !== 0 || b.z >= 4000) continue;
     if (opts.f2pOnly && !b.f2p) continue;
     if (!requirementsMet(b.req, ctx)) continue;
-    if (islandOf(b.x, b.z) !== island) continue;
+    if (islandAt(areas, areasById, b.x, b.z) !== island) continue;
     const toll = tollGateBetween(from, b) !== null;
     let cost = estimatePathCost(from, b);
     if (toll && !opts.tollWaived && ctx.coins < 10) cost += 400;
@@ -480,9 +503,16 @@ export async function crossTollGate(
   };
   const approach = startSide === 'west' ? toll.west : toll.east;
   if (Math.hypot(start.x - approach.x, start.z - approach.z) > 2) {
-    const w = await bot.walkTo(approach.x, approach.z, 1);
+    if (opts.signal?.aborted) return { ok: false, paid: false, message: 'Aborted at the toll gate' };
+    const time = opts.deadline !== undefined ? opts.deadline - Date.now() : Infinity;
+    if (time <= 0) return { ok: false, paid: false, message: 'Deadline reached at the toll gate' };
+    const walkPromise = Number.isFinite(time)
+      ? bot.walkTo(approach.x, approach.z, 1, { timeout: Math.min(time, 120_000) })
+      : bot.walkTo(approach.x, approach.z, 1);
+    const outcome = await raceWalkWithSignal(walkPromise, opts.signal);
     if (crossed()) return { ok: true, paid: false, message: `Passed the ${toll.label}` };
-    if (!w.success) return { ok: false, paid: false, message: `could not reach the ${toll.label}: ${w.message ?? 'walk failed'}` };
+    if (outcome.kind === 'fleeing') return { ok: false, paid: false, message: 'Aborted at the toll gate' };
+    if (!outcome.res.success) return { ok: false, paid: false, message: `could not reach the ${toll.label}: ${outcome.res.message ?? 'walk failed'}` };
   }
   const coins = coinCount(sdk);
 
@@ -932,9 +962,11 @@ export async function questDialogue(
 ) {
   const failed = { success: false };
   const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
+  const targetNpc = normalize(plan.npc);
+  const expectedChoices = plan.choices.map(normalize);
   const start = sdk.getState();
   const player = start?.player;
-  const targets = start?.nearbyNpcs?.filter(n => normalize(n.name) === plan.npc);
+  const targets = start?.nearbyNpcs?.filter(n => normalize(n.name) === targetNpc);
   const target = targets?.length === 1 ? targets[0] : undefined;
   const talk = target?.optionsWithIndex.find(o => /^talk[- ]to$/i.test(o.text));
   const safe = (s: HelperWorldState | null) => s?.player && s.player.hp > 0 && !s.player.isDead &&
@@ -953,14 +985,14 @@ export async function questDialogue(
     const d = state?.dialog;
     if (!d) return failed;
     if (!d.isOpen) {
-      if (seen.size && ++closed >= 3) return { success: replied && chosen === plan.choices.length };
+      if (seen.size && ++closed >= 3) return { success: replied && chosen === expectedChoices.length };
       continue;
     }
     closed = 0;
     if (d.isWaiting || !d.pageId || seen.has(d.pageId)) continue;
     let button;
     if (hasDialogChoices(d)) {
-      const options = d.options.filter(o => normalize(o.text) === plan.choices[chosen]);
+      const options = d.options.filter(o => normalize(o.text) === expectedChoices[chosen]);
       if (!replied || options.length !== 1) return failed;
       button = options[0];
       chosen++;
@@ -968,7 +1000,7 @@ export async function questDialogue(
     } else {
       const parts = d.allComponents?.map(c => normalize(c.text)).filter(Boolean) ?? [];
       if (parts.length < 2) return failed;
-      if (parts[0] === plan.npc) replied = true;
+      if (parts[0] === targetNpc) replied = true;
       else if (parts[0] !== normalize(player.name)) return failed;
       button = d.options[0];
     }
@@ -1330,8 +1362,8 @@ export async function sail(
   const route: SailRouteSpec | null = typeof destination === 'string'
     ? (SAIL_ROUTES[normalizeDestKey(destination)] ?? null)
     : {
-        npc: typeof destination.npc === 'string' ? new RegExp(destination.npc, 'i') : destination.npc,
-        choices: (destination.choices ?? [/yes/i]).map(c => (typeof c === 'string' ? new RegExp(c, 'i') : c)),
+        npc: toNameRegex(destination.npc, /.*/),
+        choices: (destination.choices ?? [/yes/i]).map(c => toNameRegex(c, /yes/i)),
         boardPlankOnly: destination.boardPlank,
       };
 
@@ -1507,8 +1539,16 @@ export async function withdrawItems(
   const missing: string[] = [];
   const bankItems = sdk.getBankItems?.() ?? sdk.getState()?.bank?.items ?? [];
 
-  for (const spec of items) {
-    if (opts.deadline !== undefined && Date.now() >= opts.deadline) break;
+  let timedOut = false;
+  for (let idx = 0; idx < items.length; idx++) {
+    const spec = items[idx]!;
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+      timedOut = true;
+      for (let rem = idx; rem < items.length; rem++) {
+        missing.push(String(items[rem]!.name));
+      }
+      break;
+    }
     const re = typeof spec.name === 'string'
       ? new RegExp(spec.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
       : new RegExp(spec.name.source, spec.name.flags.replace(/[gy]/g, ''));
@@ -1529,6 +1569,15 @@ export async function withdrawItems(
       continue;
     }
     withdrew.push(match.name);
+  }
+
+  if (timedOut) {
+    return {
+      ok: false,
+      withdrew,
+      missing,
+      message: `Deadline reached after withdrawing ${withdrew.length} item(s); missing: ${missing.join(', ')}`,
+    };
   }
 
   return {
@@ -1753,17 +1802,22 @@ async function raceWalkWithSignal(
   signal?: AbortSignal,
 ): Promise<{ kind: 'fleeing' } | { kind: 'walk'; res: { success: boolean; message?: string } }> {
   if (!signal) return { kind: 'walk', res: await walkPromise };
-  if (signal.aborted) return { kind: 'fleeing' };
+  if (signal.aborted) {
+    walkPromise.catch(() => {});
+    return { kind: 'fleeing' };
+  }
   let onAbort!: () => void;
   const abortPromise = new Promise<{ kind: 'fleeing' }>(resolve => {
     onAbort = () => resolve({ kind: 'fleeing' });
     signal.addEventListener('abort', onAbort, { once: true });
   });
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       walkPromise.then(res => ({ kind: 'walk' as const, res })),
       abortPromise,
     ]);
+    if (result.kind === 'fleeing') walkPromise.catch(() => {});
+    return result;
   } finally {
     signal.removeEventListener('abort', onAbort);
   }

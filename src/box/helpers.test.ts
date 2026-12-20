@@ -16,6 +16,7 @@ import {
   maxHp,
   messageTally,
   nearestBank,
+  nearestSites,
   ok,
   openNearbyDoor,
   resolveDestination,
@@ -32,6 +33,7 @@ import {
   walkRoute,
   walkExact,
   crossGuardedGate,
+  crossTollGate,
   exitVarrockGate,
   questDialogue,
   withdrawItems,
@@ -845,5 +847,120 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
     ac.abort('fleeing');
     const fled = await walkRoute(bot, sdk, [{ x: 3094, z: 3500 }], { protections: { fleeing: true, signal: ac.signal } });
     expect(fled).toBe('fleeing');
+  });
+
+  test('M7 & L2: withdrawItems deadline, questDialogue normalization, sail literal escaping, crossTollGate signal/deadline, and nearestSites area deferral', async () => {
+    // 1. withdrawItems hitting deadline adds remaining items to missing and returns ok: false.
+    const wdDeadline = await withdrawItems(
+      {
+        walkTo: async () => ({ success: true }),
+        openBank: async () => ({ success: true }),
+        withdrawItem: async () => ({ success: true }),
+      },
+      {
+        getState: () => ({ player: alivePlayer(), bank: { isOpen: true, items: [{ id: 1, name: 'Lobster', count: 5, slot: 0 }] } }),
+        isBankOpen: () => true,
+        getBankItems: () => [{ id: 1, name: 'Lobster', count: 5, slot: 0 }],
+      } as unknown as HelperSdk,
+      [{ name: 'Lobster', amount: 1 }, { name: 'Coins', amount: 10 }],
+      { deadline: Date.now() - 1 },
+    );
+    expect(wdDeadline.ok).toBe(false);
+    expect(wdDeadline.missing).toEqual(['Lobster', 'Coins']);
+    expect(wdDeadline.withdrew).toEqual([]);
+
+    // 2. questDialogue normalizes plan.npc and plan.choices (case, whitespace, curly apostrophe).
+    const qState: any = {
+      player: { ...alivePlayer(), name: 'Hero' },
+      nearbyNpcs: [{
+        index: 7, name: "Bob's Twin", distance: 1, reachable: true,
+        optionsWithIndex: [{ text: 'Talk-to', opIndex: 1 }],
+      }],
+      dialog: { isOpen: false, isWaiting: false, options: [] },
+    };
+    let qTick = 0;
+    const qSdk: any = {
+      getState: () => qState,
+      sendInteractNpc: async () => ({ success: true }),
+      clickDialogByText: async () => {
+        qTick++;
+        if (qTick === 1) {
+          qState.dialog = {
+            isOpen: true, isWaiting: false, pageId: 'p2',
+            options: [{ index: 1, componentId: 10, text: "I'm ready!" }, { index: 2, componentId: 11, text: 'No' }],
+          };
+        } else if (qTick === 2) {
+          qState.dialog = {
+            isOpen: true, isWaiting: false, pageId: 'p3',
+            allComponents: [{ text: "Bob's Twin" }, { text: 'Good luck.' }],
+            options: [{ index: 0, componentId: 12, text: 'Click here to continue' }],
+          };
+        } else {
+          qState.dialog = { isOpen: false, isWaiting: false, options: [] };
+        }
+        return { success: true };
+      },
+      waitForTicks: async () => {
+        if (qTick === 0) {
+          qState.dialog = {
+            isOpen: true, isWaiting: false, pageId: 'p1',
+            allComponents: [{ text: "Bob's Twin" }, { text: 'Ready?' }],
+            options: [{ index: 0, componentId: 9, text: 'Click here to continue' }],
+          };
+        }
+      },
+    };
+    const qRes = await questDialogue(qSdk, { npc: '  bob\u2019s   twin  ', choices: ['  i\u2019m   ready! '] });
+    expect(qRes.success).toBe(true);
+
+    // 3. sail escapes string npc names via toNameRegex (so "a|b" does NOT match "a").
+    const sailRes = await sail(
+      {},
+      {
+        getState: () => ({
+          player: { ...alivePlayer(), level: 0 },
+          nearbyNpcs: [{ index: 1, name: 'Captain Tobias', distance: 2, optionsWithIndex: [{ text: 'Talk-to', opIndex: 1 }] }],
+          nearbyLocs: [],
+        }),
+      } as unknown as HelperSdk,
+      { npc: 'Captain|Tobias' },
+    );
+    expect(sailRes.ok).toBe(false);
+    expect(sailRes.message).toContain('No sailor NPC found');
+
+    // 4. crossTollGate enforces deadline and aborts cleanly via signal without unhandled rejection.
+    const tollSdk = {
+      getState: () => ({ player: { ...alivePlayer(), worldX: 3250, worldZ: 3227 } }),
+    } as unknown as HelperSdk;
+    const tollDeadline = await crossTollGate({ walkTo: async () => ({ success: true }) }, tollSdk, { deadline: Date.now() - 1 });
+    expect(tollDeadline.ok).toBe(false);
+    expect(tollDeadline.message).toContain('Deadline');
+
+    const tollAc = new AbortController();
+    let rejectWalk!: (err: Error) => void;
+    const tollPromise = crossTollGate(
+      { walkTo: () => new Promise((_, rej) => { rejectWalk = rej; }) },
+      tollSdk,
+      { signal: tollAc.signal },
+    );
+    tollAc.abort('fleeing');
+    const tollAborted = await tollPromise;
+    rejectWalk(new Error('late walk failure must not be unhandled'));
+    await Bun.sleep(5);
+    expect(tollAborted.ok).toBe(false);
+    expect(tollAborted.message).toContain('Aborted');
+
+    // 5. nearestSites populates area label on NPC results after slicing to limit.
+    const npcSites = nearestSites(
+      { getState: () => ({ player: { ...alivePlayer(), worldX: 3222, worldZ: 3218 } }) } as unknown as HelperSdk,
+      'goblin',
+      { limit: 2 },
+    );
+    expect(npcSites.length).toBeGreaterThan(0);
+    expect(npcSites.length).toBeLessThanOrEqual(2);
+    for (const s of npcSites) {
+      expect(typeof s.area).toBe('string');
+      expect(s.area.length).toBeGreaterThan(0);
+    }
   });
 });

@@ -19,6 +19,7 @@ export interface CgroupOptions {
   root?: string;            // default /sys/fs/cgroup
   selfCgroupFile?: string;  // default /proc/self/cgroup
   kill?: (pid: number) => void; // fallback when cgroup.kill is missing (kernel < 5.14)
+  readFile?: (path: string, enc: BufferEncoding) => string; // injectable for tests
   writeFile?: (path: string, data: string) => void; // injectable for tests
   sleepSync?: (ms: number) => void; // injectable reap delay for fallback killAll tests
 }
@@ -36,6 +37,7 @@ export interface JobCgroup {
   setLimits(limits: JobLimits): CgroupResult;
   addProcess(pid: number): CgroupResult;
   pids(): number[];
+  readPidsResult?(): CgroupResult<number[]>;
   killAll(): CgroupResult;
   createJobCgroup(name: string): CgroupResult<JobCgroup>;
   remove(): CgroupResult;
@@ -92,8 +94,19 @@ function no(reason: string): Unavailable {
   return { ok: false, reason };
 }
 
-function readPids(file: string): number[] {
-  return readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n) && n > 0);
+function readPids(file: string, readFile: (path: string, enc: BufferEncoding) => string = readFileSync): number[] {
+  return readFile(file, 'utf8').split(/\s+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n) && n > 0);
+}
+
+function readPidsSafe(file: string, readFile: (path: string, enc: BufferEncoding) => string = readFileSync): CgroupResult<number[]> {
+  try {
+    return { ok: true, value: readPids(file, readFile) };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return { ok: true, value: [] };
+    }
+    return no(`Cannot read ${file}: ${errText(err)}`);
+  }
 }
 
 function enableSubtreeControllers(
@@ -160,12 +173,13 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
 
   const main = join(base, 'main');
   const jobs = join(base, 'jobs');
+  const readFile = opts.readFile ?? readFileSync;
   const writeFile = opts.writeFile ?? writeFileSync;
   try {
     mkdirSync(main, { recursive: true });
     // New processes can start while the old ones move, so repeat until the parent is empty.
     for (let i = 0; i < 5; i++) {
-      const left = readPids(join(base, 'cgroup.procs'));
+      const left = readPids(join(base, 'cgroup.procs'), readFile);
       if (left.length === 0) break;
       for (const pid of left) {
         try {
@@ -187,6 +201,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
       jobs,
       wanted,
       opts.kill ?? (pid => process.kill(pid, 'SIGKILL')),
+      readFile,
       writeFile,
       opts.sleepSync ?? defaultSleepSync,
     ),
@@ -197,9 +212,11 @@ function jobCgroupAt(
   path: string,
   controllers: string[],
   kill: (pid: number) => void,
+  readFile: (path: string, enc: BufferEncoding) => string,
   writeFile: (path: string, data: string) => void,
   sleepSync: (ms: number) => void,
 ): JobCgroup {
+  const readProcsResult = (): CgroupResult<number[]> => readPidsSafe(join(path, 'cgroup.procs'), readFile);
   const write = (file: string, value: string): CgroupResult => {
     try {
       writeFile(join(path, file), value);
@@ -241,30 +258,37 @@ function jobCgroupAt(
       if (!Number.isInteger(pid) || pid <= 0) return no(`Not a process id: ${pid}`);
       return write('cgroup.procs', String(pid));
     },
+    readPidsResult() {
+      return readProcsResult();
+    },
     pids() {
-      try {
-        return readPids(join(path, 'cgroup.procs'));
-      } catch {
-        return [];
-      }
+      const res = readProcsResult();
+      return res.ok ? res.value : [];
     },
     killAll() {
       if (existsSync(join(path, 'cgroup.kill'))) {
         const wr = write('cgroup.kill', '1');
         if (!wr.ok) return wr;
-        for (let r = 0; r < REAP_POLLS && self.pids().length > 0; r++) {
+        let cur = readProcsResult();
+        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           sleepSync(REAP_DELAY_MS);
+          cur = readProcsResult();
         }
-        const remaining = self.pids();
-        if (remaining.length > 0) {
-          return { ok: false, reason: `Processes still in ${path} after cgroup.kill: ${remaining.join(', ')}` };
+        if (!cur.ok) return cur;
+        if (cur.value.length > 0) {
+          return { ok: false, reason: `Processes still in ${path} after cgroup.kill: ${cur.value.join(', ')}` };
         }
         return { ok: true };
       }
       const attempted = new Set<number>();
       const errors: string[] = [];
       for (let pass = 0; pass < 5; pass++) {
-        const next = self.pids().filter(pid => !attempted.has(pid));
+        const cur = readProcsResult();
+        if (!cur.ok) {
+          errors.push(cur.reason);
+          break;
+        }
+        const next = cur.value.filter(pid => !attempted.has(pid));
         if (next.length === 0) break;
         for (const pid of next) {
           attempted.add(pid);
@@ -284,14 +308,18 @@ function jobCgroupAt(
       }
       // Give the kernel a brief window to reap signaled processes before checking remaining PIDs.
       if (attempted.size > 0) {
-        for (let r = 0; r < REAP_POLLS && self.pids().length > 0; r++) {
+        let cur = readProcsResult();
+        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           sleepSync(REAP_DELAY_MS);
+          cur = readProcsResult();
         }
+        if (!cur.ok) errors.push(cur.reason);
       }
       if (errors.length > 0) return { ok: false, reason: errors.join('; ') };
-      const remaining = self.pids();
-      if (remaining.length > 0) {
-        return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.join(', ')}` };
+      const remaining = readProcsResult();
+      if (!remaining.ok) return remaining;
+      if (remaining.value.length > 0) {
+        return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.value.join(', ')}` };
       }
       return { ok: true };
     },
@@ -306,15 +334,18 @@ function jobCgroupAt(
         }
         const subPath = join(path, name);
         mkdirSync(subPath, { recursive: true });
-        return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, writeFile, sleepSync) };
+        return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, readFile, writeFile, sleepSync) };
       } catch (err) {
         return no(`Cannot create sub-cgroup ${name} under ${path}: ${errText(err)}`);
       }
     },
     remove() {
-      const remaining = self.pids();
-      if (remaining.length > 0) {
-        return no(`Cannot remove cgroup ${path}: processes still alive (${remaining.join(', ')})`);
+      const remaining = readProcsResult();
+      if (!remaining.ok) {
+        return no(`Cannot remove cgroup ${path}: ${remaining.reason}`);
+      }
+      if (remaining.value.length > 0) {
+        return no(`Cannot remove cgroup ${path}: processes still alive (${remaining.value.join(', ')})`);
       }
       try {
         rmdirSync(path);

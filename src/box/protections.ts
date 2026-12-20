@@ -130,12 +130,11 @@ function compileReserveMatcher(reserve?: RegExp | string[] | null): ((name: stri
   return (name: string) => names.has(name.toLowerCase());
 }
 
-export function bestFood(
+function bestFoodWithMatcher(
   items: InventoryItem[],
-  excludeIds?: ReadonlySet<number>,
-  reserve?: RegExp | string[] | null,
+  excludeIds: ReadonlySet<number> | undefined,
+  isReserved: ((name: string) => boolean) | null,
 ): InventoryItem | null {
-  const isReserved = compileReserveMatcher(reserve);
   let best: InventoryItem | null = null;
   let bestHeal = -1;
   for (const item of items) {
@@ -147,6 +146,14 @@ export function bestFood(
     if (heal > bestHeal) { best = item; bestHeal = heal; }
   }
   return best;
+}
+
+export function bestFood(
+  items: InventoryItem[],
+  excludeIds?: ReadonlySet<number>,
+  reserve?: RegExp | string[] | null,
+): InventoryItem | null {
+  return bestFoodWithMatcher(items, excludeIds, compileReserveMatcher(reserve));
 }
 
 export function isRecentlyDamaged(player: PlayerState, currentTick?: number): boolean {
@@ -259,7 +266,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
   const intervalMs = opts.intervalMs ?? 600;
   let eatAt = opts.eatAtPct ?? 0.4;
   let fleeAt = opts.fleeAtPct ?? 0.25;
-  let reserve: RegExp | string[] | null = opts.reserve ?? null;
+  let reserveMatcher = compileReserveMatcher(opts.reserve ?? null);
   const fleeTiles = opts.fleeTiles ?? 10;
   const fleeEveryMs = opts.fleeEveryMs ?? 4_000;
   const log = opts.log ?? ((line: string) => console.log(line));
@@ -280,6 +287,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
   let lastObservedHp: number | null = null;
   let lastObservedLifeId: number | null = null;
   const recentHits: Array<{ dmg: number; at: number }> = [];
+  const seenCombatGroups = new Map<string, number>();
   const trail: Array<{ x: number; z: number }> = [];
   const failedFoodUntil = new Map<number, number>();
   const fleeListeners = new Set<(info: FleeEventInfo) => void>();
@@ -316,10 +324,30 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
     }
   };
 
+  const pullCombatEvents = (events: CombatEvent[] | undefined): CombatEvent[] => {
+    const fresh: CombatEvent[] = [];
+    if (!events || events.length === 0) return fresh;
+    const nth = new Map<string, number>();
+    for (const ev of events) {
+      const g = typeof ev.observationId === 'number' ? `o${ev.observationId}` : `t${ev.tick}`;
+      const k = (nth.get(g) ?? 0) + 1;
+      nth.set(g, k);
+      if (k > (seenCombatGroups.get(g) ?? 0)) {
+        seenCombatGroups.set(g, k);
+        fresh.push(ev);
+      }
+    }
+    return fresh;
+  };
+
   const updateRecentMaxHit = (state: ProtectionState, player: PlayerState, t: number): number => {
     if (lastObservedLifeId !== null && player.lifeId !== lastObservedLifeId) {
+      // Snapshot pre-respawn combatEvents counts as already seen before clearing recentHits.
+      pullCombatEvents(state.combatEvents);
       recentHits.length = 0;
       lastObservedHp = player.hp;
+      lastObservedLifeId = player.lifeId;
+      return 0;
     }
     lastObservedLifeId = player.lifeId;
     if (lastObservedHp !== null && player.hp < lastObservedHp) {
@@ -327,7 +355,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
     }
     lastObservedHp = player.hp;
 
-    for (const ev of state.combatEvents ?? []) {
+    for (const ev of pullCombatEvents(state.combatEvents)) {
       if (ev.type === 'damage_taken' && ev.damage > 0) {
         recentHits.push({ dmg: ev.damage, at: t });
       }
@@ -373,7 +401,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
 
       if (!shouldEat && pct > fleeAt) {
         resetFleeState();
-        if (bestFood(sdk.getInventory(), excluded, reserve)) noFoodShown = false;
+        if (bestFoodWithMatcher(sdk.getInventory(), excluded, reserveMatcher)) noFoodShown = false;
         return;
       }
 
@@ -383,7 +411,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
       const onEatCooldown = t - lastEatAt < EAT_COOLDOWN_MS;
       if (shouldEat && !onEatCooldown) {
         for (;;) {
-          const food = bestFood(sdk.getInventory(), excluded, reserve);
+          const food = bestFoodWithMatcher(sdk.getInventory(), excluded, reserveMatcher);
           if (!food) break;
           attemptedFood = true;
           noFoodShown = false;
@@ -401,13 +429,13 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
           log(`[protections] HP ${player.hp}/${player.maxHp}: failed to eat ${food.name} (${r.message})`);
           if (pct > fleeAt) return;
         }
-      } else if (onEatCooldown && bestFood(sdk.getInventory(), excluded, reserve)) {
+      } else if (onEatCooldown && bestFoodWithMatcher(sdk.getInventory(), excluded, reserveMatcher)) {
         // Still have food on 3-tick eat cooldown; don't flee prematurely.
         return;
       }
 
       if (pct > fleeAt) return;
-      if (!attemptedFood || !bestFood(sdk.getInventory(), excluded, reserve)) {
+      if (!attemptedFood || !bestFoodWithMatcher(sdk.getInventory(), excluded, reserveMatcher)) {
         if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
       }
       if (now() - lastFleeAt < fleeEveryMs) return;
@@ -484,7 +512,7 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
         fleeAt = Math.min(1, Math.max(0, c.fleeAt));
       }
       if (c.reserve !== undefined) {
-        reserve = c.reserve;
+        reserveMatcher = compileReserveMatcher(c.reserve);
       }
     },
     status: () => ({ enabled, eats, flees }),

@@ -731,3 +731,45 @@ describe('own-deadline warning', () => {
     expect(warns('// const end = Date.now() + args.minutes * 60000;\nreturn 1;')).toEqual([]);
   });
 });
+
+describe('M4 & M5 regression tests', () => {
+  test('M4: skips literal spans for COMMAND_CHAT_SAY_RE while still blocking real calls', () => {
+    expect(preflightJobCode('const note = "bot.say(\'::bank\')"; return note;').errors).toEqual([]);
+    expect(preflightJobCode('const note = `sdk.sendSay(\'::bank\')`; return note;').errors).toEqual([]);
+    expect(preflightJobCode("bot.say('::bank');").errors).toHaveLength(1);
+    expect(preflightJobCode("const msg = 'ok'; bot.say('::noclip');").errors).toHaveLength(1);
+  });
+
+  test('M4: rejects property access and object-key syntax as loop exits in hasLoopExit', () => {
+    expect(preflightJobCode('while (true) { obj.return(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { obj.throw(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { this.#return(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { this.#break(); }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { const o = { return: 1, throw: 2, break: 3, continue: 4 }; }').errors).toHaveLength(1);
+    expect(preflightJobCode('while (true) { obj?.return(); }').errors).toHaveLength(1);
+  });
+
+  test('M4: extractLoopScope continues across catch/finally/while after } and else after ;', () => {
+    expect(preflightJobCode('while (true) try { work(); } catch { return; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) try { work(); } finally { break; }').errors).toEqual([]);
+    expect(preflightJobCode('while (true) do { break; } while (false);').errors).toEqual([]);
+    expect(preflightJobCode('while (true) if (a) x(); else return;').errors).toEqual([]);
+  });
+
+  test('M5: dynamically detects all async helpers for unawaited-Promise warnings', () => {
+    const res = preflightJobCode([
+      'helpers.crossTollGate(bot, sdk);',
+      'helpers.questDialogue(sdk, { npc: "Cook", choices: [] });',
+      'helpers.exitVarrockGate(sdk);',
+      'helpers.crossGuardedGate(sdk, { x: 3264, z: 3405 });',
+      'helpers.walkExact(sdk, { x: 3200, z: 3200 });',
+    ].join('\n'));
+    expect(res.warnings).toEqual([
+      'helpers.crossTollGate() returns a Promise and appears unawaited.',
+      'helpers.questDialogue() returns a Promise and appears unawaited.',
+      'helpers.exitVarrockGate() returns a Promise and appears unawaited.',
+      'helpers.crossGuardedGate() returns a Promise and appears unawaited.',
+      'helpers.walkExact() returns a Promise and appears unawaited.',
+    ]);
+  });
+});

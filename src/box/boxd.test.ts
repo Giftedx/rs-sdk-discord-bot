@@ -1548,4 +1548,261 @@ describe('rs-boxd', () => {
       await new Promise<void>(r => fakeClientSrv.close(() => r()));
     }
   });
+
+  test('H1: swapping tmpBaseDir to a symlink after start fails closed without deleting target', async () => {
+    const dir = makeTmpDir('boxd-h1-');
+    const tmpBase = join(dir, 'tmp');
+    const victim = join(dir, 'victim');
+    mkdirSync(tmpBase, { recursive: true });
+    mkdirSync(victim, { recursive: true });
+    const sentinel = join(victim, 'keep.txt');
+    writeFileSync(sentinel, 'do-not-delete');
+
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    const sock = join(dir, 'h1.sock');
+    const srv = createBoxdServer({ socketPath: sock, tmpBaseDir: tmpBase, allowedRoot: dir });
+    await srv.start();
+    try {
+      // Swap tmpBaseDir to a symlink pointing at victim after start().
+      rmSync(tmpBase, { recursive: true, force: true });
+      symlinkSync(victim, tmpBase, process.platform === 'win32' ? 'junction' : 'dir');
+      await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/symlink/i);
+      expect(existsSync(sentinel)).toBe(true);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test('H2: concurrent stop() calls await the same shutdown drain', async () => {
+    const dir = makeTmpDir('boxd-h2-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    const sock = join(dir, 'h2.sock');
+    let releaseExit!: (code: number) => void;
+    let spawnStarted!: () => void;
+    const spawnStartedPromise = new Promise<void>(r => { spawnStarted = r; });
+    let exitedResolved = false;
+
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: dir,
+      shutdownGraceMs: 200,
+      spawn: (() => {
+        spawnStarted();
+        return {
+          pid: 99100,
+          exitCode: null,
+          exited: new Promise<number>(r => { releaseExit = r; }),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {
+            setTimeout(() => {
+              exitedResolved = true;
+              releaseExit(143);
+            }, 60);
+          },
+        };
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    const runPromise = runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }).catch(() => null);
+    await spawnStartedPromise;
+
+    let stop1Done = false;
+    let stop2Done = false;
+    const p1 = srv.stop().then(() => { stop1Done = true; expect(exitedResolved).toBe(true); });
+    const p2 = srv.stop().then(() => { stop2Done = true; expect(exitedResolved).toBe(true); });
+    expect(stop1Done).toBe(false);
+    expect(stop2Done).toBe(false);
+    await Promise.all([p1, p2, runPromise]);
+    expect(stop1Done).toBe(true);
+    expect(stop2Done).toBe(true);
+  });
+
+  test('H3: validates and forwards --preload in handleRun and buildBoxdChildCommand', async () => {
+    const dir = makeTmpDir('boxd-h3-');
+    const outside = makeTmpDir('boxd-h3-out-');
+    const jobFile = join(dir, 'ok.ts');
+    const preloadOk = join(dir, 'preload.ts');
+    const preloadOut = join(outside, 'evil.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    writeFileSync(preloadOk, '// preload\n');
+    writeFileSync(preloadOut, '// evil\n');
+
+    expect(buildBoxdChildCommand({ bunPath: '/usr/local/bin/bun', file: '/app/job.ts', preload: '/app/preload.ts' }))
+      .toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '--preload', '/app/preload.ts', '/app/job.ts']);
+
+    const capturedCmds: string[][] = [];
+    const sock = join(dir, 'h3.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: dir,
+      spawn: ((cmd: string[]) => {
+        capturedCmds.push(cmd);
+        return {
+          pid: 99101,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        };
+      }) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    try {
+      await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, preload: 'relative.ts' }))
+        .rejects.toThrow(/Invalid preload path/i);
+      await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, preload: preloadOut }))
+        .rejects.toThrow(/escapes allowed root/i);
+      expect(capturedCmds).toEqual([]);
+
+      await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000, preload: preloadOk });
+      expect(capturedCmds.length).toBe(1);
+      expect(capturedCmds[0]).toContain('--preload');
+      expect(capturedCmds[0]).toContain(preloadOk);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test('M1: rejects concurrent jobs when boxUid is set without boxUser, and re-checks passwd-resolved uid against getuid', async () => {
+    const dir = makeTmpDir('boxd-m1-');
+    if (typeof process.getuid === 'function' && process.getuid() > 0) {
+      const pw = join(dir, 'passwd-self');
+      writeFileSync(pw, `selfuser:x:${process.getuid()}:${FAKE_BOX_GID}:self:/tmp:/bin/sh\n`);
+      expect(() => createBoxdServer({
+        socketPath: join(dir, 'self.sock'),
+        tmpBaseDir: join(dir, 'tmp-self'),
+        boxUser: 'selfuser',
+        passwdPath: pw,
+      })).toThrow(/fail-closed/i);
+    }
+
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    let releaseFirst!: (code: number) => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>(r => { firstStarted = r; });
+    const sock = join(dir, 'm1.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp-m1'),
+      allowedRoot: dir,
+      boxUid: FAKE_BOX_UID,
+      boxGid: FAKE_BOX_GID,
+      chown: () => {},
+      spawn: (() => {
+        firstStarted();
+        return {
+          pid: 99102,
+          exitCode: null,
+          exited: new Promise<number>(r => { releaseFirst = r; }),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => releaseFirst(143),
+        };
+      }) as unknown as typeof Bun.spawn,
+      spawnSync: (() => ({ exitCode: 1, stderr: Buffer.from('', 'utf8') })) as unknown as typeof Bun.spawnSync,
+    });
+    await srv.start();
+    try {
+      const job1 = runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      await firstStartedPromise;
+      await expect(runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }))
+        .rejects.toThrow(/A job is already active for box user/);
+      releaseFirst(0);
+      await job1;
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test('M3 & L3: admission failure cancels pipes, uses pid in sub-cgroup name, matches supervise permanence, and aborts before run write', async () => {
+    const dir = makeTmpDir('boxd-m3-');
+    const jobFile = join(dir, 'ok.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+
+    // M3: killAll fails with empty pids -> permanent: true (matching supervise.ts); sub-cgroup name includes process.pid.
+    const cgNames: string[] = [];
+    let stdoutCancelled = false;
+    let stderrCancelled = false;
+    const subEmptyKillFail: JobCgroup = {
+      path: join(dir, 'cg-m3', 'sub'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: false, reason: 'EACCES' }),
+      pids: () => [],
+      readPidsResult: () => ({ ok: true, value: [] }),
+      killAll: () => ({ ok: false, reason: 'kill failed' }),
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => ({ ok: true }),
+    };
+    const sock = join(dir, 'm3.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp-m3'),
+      allowedRoot: dir,
+      cgroup: {
+        path: join(dir, 'cg-m3'),
+        controllers: ['memory', 'pids'],
+        setLimits: () => ({ ok: true }),
+        addProcess: () => ({ ok: true }),
+        pids: () => [],
+        killAll: () => ({ ok: true }),
+        createJobCgroup: name => { cgNames.push(name); return { ok: true, value: subEmptyKillFail }; },
+        remove: () => ({ ok: true }),
+      },
+      spawn: (() => ({
+        pid: 99103,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdin: { end: () => {}, destroy: () => {} },
+        stdout: { cancel: () => { stdoutCancelled = true; return Promise.resolve(); } },
+        stderr: { cancel: () => { stderrCancelled = true; return Promise.resolve(); } },
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    try {
+      let caught: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        caught = e as Error & { lockout?: boolean; permanent?: boolean };
+      }
+      expect(caught?.lockout).toBe(true);
+      expect(caught?.permanent).toBe(true);
+      expect(stdoutCancelled).toBe(true);
+      expect(stderrCancelled).toBe(true);
+      expect(cgNames[0]).toMatch(new RegExp(`^boxd-${process.pid}-\\d+$`));
+    } finally {
+      await srv.stop();
+    }
+
+    // L3: aborting synchronously after runBoxdJob starts (before socket connect) sends no {"type":"run"}.
+    let sawRun = false;
+    const sockAbort = join(dir, 'l3-abort.sock');
+    const fakeSrv = createServer(s => {
+      s.on('data', d => {
+        if (d.toString('utf8').includes('"type":"run"')) sawRun = true;
+      });
+    });
+    await new Promise<void>(r => fakeSrv.listen(sockAbort, r));
+    try {
+      const ac = new AbortController();
+      const p = runBoxdJob(sockAbort, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 }, ac.signal);
+      ac.abort('cancelled');
+      const res = await p;
+      await Bun.sleep(20);
+      expect(res.aborted).toBe(true);
+      expect(sawRun).toBe(false);
+    } finally {
+      await new Promise<void>(r => fakeSrv.close(() => r()));
+    }
+  });
 });

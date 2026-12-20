@@ -389,3 +389,41 @@ test('F-020: createLimitedJobCgroup enforces required limits fail-closed with cl
   expect(okRes.ok).toBe(true);
   expect(cpuWarns).toEqual(['cpu unavailable']);
 });
+
+test('M2: readPidsResult distinguishes ENOENT from real read errors and fails closed in killAll/remove', () => {
+  fakeTree();
+  let failCode: string | null = null;
+  const r = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    readFile: (path, enc) => {
+      if (failCode && path.endsWith('jobs\\cgroup.procs') || (failCode && path.endsWith('jobs/cgroup.procs'))) {
+        throw Object.assign(new Error(`injected ${failCode}`), { code: failCode });
+      }
+      return readFileSync(path, enc);
+    },
+    kill: () => {},
+  });
+  if (!r.ok) throw new Error(r.reason);
+  const jobs = r.value;
+
+  // ENOENT returns ok empty array.
+  failCode = 'ENOENT';
+  expect(jobs.readPidsResult!()).toEqual({ ok: true, value: [] });
+  expect(jobs.pids()).toEqual([]);
+
+  // EACCES fails closed in readPidsResult, killAll, and remove.
+  failCode = 'EACCES';
+  const readErr = jobs.readPidsResult!();
+  expect(readErr.ok).toBe(false);
+  if (!readErr.ok) expect(readErr.reason).toContain('EACCES');
+  expect(jobs.killAll().ok).toBe(false);
+  expect(jobs.remove().ok).toBe(false);
+
+  // cgroup.kill branch also fails closed when readPidsResult fails with EIO.
+  writeFileSync(join(jobs.path, 'cgroup.kill'), '');
+  failCode = 'EIO';
+  const kr = jobs.killAll();
+  expect(kr.ok).toBe(false);
+  if (!kr.ok) expect(kr.reason).toContain('EIO');
+});

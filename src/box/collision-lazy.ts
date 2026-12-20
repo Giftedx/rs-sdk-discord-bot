@@ -42,11 +42,11 @@ const full = () => {
   }
   return parsed;
 };
-const restored = () => globalThis.__rsPathRestored === true;
 export default {
-  get zones() { globalThis.__rsPathEnsure?.(); return restored() ? [] : full().zones; },
-  get tiles() { return restored() ? [] : full().tiles; },
+  get zones() { return full().zones; },
+  get tiles() { return full().tiles; },
   get doors() {
+    if (parsed) return parsed.doors;
     if (!doors) {
       doors = doorsFromTail() ?? full().doors;
       setTimeout(() => { doors = undefined; }, 0);
@@ -97,7 +97,7 @@ const GET_DOOR_RE = /export function getDoorAt\(level: number, x: number, z: num
 
 export function lazyPathfindingDoorsSource(source: string): string {
   if (!DOOR_KEY_RE.test(source) || !FIND_DOORS_RE.test(source) || !GET_DOOR_RE.test(source)) return source;
-  const helper = `$&\n\nlet doorsIndexed = false;\nfunction ensureDoorIndex(): void {\n    if (doorsIndexed) return;\n    doorsIndexed = true;\n    const data = collisionData as CollisionData;\n    if (!data.doors) return;\n    for (const [level, x, z, shape, angle, blockrange] of data.doors) {\n        const key = doorKey(level, x, z);\n        if (ONE_WAY_DOORS.has(key)) continue;\n        doorIndex.set(key, { level, x, z, shape, angle, blockrange: !!blockrange });\n    }\n}`;
+  const helper = `$&\n\nlet doorsIndexed = false;\nfunction ensureDoorIndex(): void {\n    if (doorsIndexed || initialized) return;\n    doorsIndexed = true;\n    const data = collisionData as CollisionData;\n    if (!data.doors) return;\n    for (const [level, x, z, shape, angle, blockrange] of data.doors) {\n        const key = doorKey(level, x, z);\n        if (ONE_WAY_DOORS.has(key)) continue;\n        doorIndex.set(key, { level, x, z, shape, angle, blockrange: !!blockrange });\n    }\n}`;
   return source
     .replace(DOOR_KEY_RE, helper)
     .replace(FIND_DOORS_RE, '$&\n    ensureDoorIndex();')
