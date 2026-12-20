@@ -22,6 +22,7 @@ export interface CgroupOptions {
   readFile?: (path: string, enc: BufferEncoding) => string; // injectable for tests
   writeFile?: (path: string, data: string) => void; // injectable for tests
   sleepSync?: (ms: number) => void; // injectable reap delay for fallback killAll tests
+  sleepAsync?: (ms: number) => Promise<void>; // injectable async reap delay for killAllAsync
 }
 
 export interface JobLimits {
@@ -39,6 +40,7 @@ export interface JobCgroup {
   pids(): number[];
   readPidsResult?(): CgroupResult<number[]>;
   killAll(): CgroupResult;
+  killAllAsync?(): Promise<CgroupResult>;
   createJobCgroup(name: string): CgroupResult<JobCgroup>;
   remove(): CgroupResult;
 }
@@ -89,6 +91,9 @@ const REAP_DELAY_MS = 25;
 const defaultSleepSync = (ms: number) => {
   if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
+
+const defaultSleepAsync = (ms: number) =>
+  ms > 0 ? new Promise<void>(r => setTimeout(r, ms)) : Promise.resolve();
 
 function no(reason: string): Unavailable {
   return { ok: false, reason };
@@ -204,6 +209,7 @@ export function prepareJobCgroup(opts: CgroupOptions = {}): CgroupResult<JobCgro
       readFile,
       writeFile,
       opts.sleepSync ?? defaultSleepSync,
+      opts.sleepAsync ?? defaultSleepAsync,
     ),
   };
 }
@@ -215,6 +221,7 @@ function jobCgroupAt(
   readFile: (path: string, enc: BufferEncoding) => string,
   writeFile: (path: string, data: string) => void,
   sleepSync: (ms: number) => void,
+  sleepAsync: (ms: number) => Promise<void> = defaultSleepAsync,
 ): JobCgroup {
   const readProcsResult = (): CgroupResult<number[]> => readPidsSafe(join(path, 'cgroup.procs'), readFile);
   const write = (file: string, value: string): CgroupResult => {
@@ -224,6 +231,52 @@ function jobCgroupAt(
     } catch (err) {
       return no(`Cannot write ${file} of ${path}: ${errText(err)}`);
     }
+  };
+  const writeCgroupKill = (): CgroupResult => write('cgroup.kill', '1');
+  const finishCgroupKill = (cur: CgroupResult<number[]>): CgroupResult => {
+    if (!cur.ok) return cur;
+    if (cur.value.length > 0) {
+      return { ok: false, reason: `Processes still in ${path} after cgroup.kill: ${cur.value.join(', ')}` };
+    }
+    return { ok: true };
+  };
+  const signalFallbackPids = (): { attemptedSize: number; errors: string[] } => {
+    const attempted = new Set<number>();
+    const errors: string[] = [];
+    for (let pass = 0; pass < 5; pass++) {
+      const cur = readProcsResult();
+      if (!cur.ok) {
+        errors.push(cur.reason);
+        break;
+      }
+      const next = cur.value.filter(pid => !attempted.has(pid));
+      if (next.length === 0) break;
+      for (const pid of next) {
+        attempted.add(pid);
+        try {
+          kill(pid);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          const msg = errText(err);
+          if (code === 'ESRCH' || msg === 'ESRCH') continue;
+          if (code === 'EPERM' || msg === 'EPERM' || msg.includes('EPERM')) {
+            errors.push(`kill(${pid}) failed (EPERM: process owned by another user; cgroup.kill unavailable)`);
+            continue;
+          }
+          errors.push(`kill(${pid}) failed: ${msg}`);
+        }
+      }
+    }
+    return { attemptedSize: attempted.size, errors };
+  };
+  const finishFallbackKill = (errors: string[]): CgroupResult => {
+    if (errors.length > 0) return { ok: false, reason: errors.join('; ') };
+    const remaining = readProcsResult();
+    if (!remaining.ok) return remaining;
+    if (remaining.value.length > 0) {
+      return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.value.join(', ')}` };
+    }
+    return { ok: true };
   };
   const self: JobCgroup = {
     path,
@@ -267,47 +320,18 @@ function jobCgroupAt(
     },
     killAll() {
       if (existsSync(join(path, 'cgroup.kill'))) {
-        const wr = write('cgroup.kill', '1');
+        const wr = writeCgroupKill();
         if (!wr.ok) return wr;
         let cur = readProcsResult();
         for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           sleepSync(REAP_DELAY_MS);
           cur = readProcsResult();
         }
-        if (!cur.ok) return cur;
-        if (cur.value.length > 0) {
-          return { ok: false, reason: `Processes still in ${path} after cgroup.kill: ${cur.value.join(', ')}` };
-        }
-        return { ok: true };
+        return finishCgroupKill(cur);
       }
-      const attempted = new Set<number>();
-      const errors: string[] = [];
-      for (let pass = 0; pass < 5; pass++) {
-        const cur = readProcsResult();
-        if (!cur.ok) {
-          errors.push(cur.reason);
-          break;
-        }
-        const next = cur.value.filter(pid => !attempted.has(pid));
-        if (next.length === 0) break;
-        for (const pid of next) {
-          attempted.add(pid);
-          try {
-            kill(pid);
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException | undefined)?.code;
-            const msg = errText(err);
-            if (code === 'ESRCH' || msg === 'ESRCH') continue;
-            if (code === 'EPERM' || msg === 'EPERM' || msg.includes('EPERM')) {
-              errors.push(`kill(${pid}) failed (EPERM: process owned by another user; cgroup.kill unavailable)`);
-              continue;
-            }
-            errors.push(`kill(${pid}) failed: ${msg}`);
-          }
-        }
-      }
+      const { attemptedSize, errors } = signalFallbackPids();
       // Give the kernel a brief window to reap signaled processes before checking remaining PIDs.
-      if (attempted.size > 0) {
+      if (attemptedSize > 0) {
         let cur = readProcsResult();
         for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           sleepSync(REAP_DELAY_MS);
@@ -315,13 +339,30 @@ function jobCgroupAt(
         }
         if (!cur.ok) errors.push(cur.reason);
       }
-      if (errors.length > 0) return { ok: false, reason: errors.join('; ') };
-      const remaining = readProcsResult();
-      if (!remaining.ok) return remaining;
-      if (remaining.value.length > 0) {
-        return { ok: false, reason: `Processes still in ${path} after killAll: ${remaining.value.join(', ')}` };
+      return finishFallbackKill(errors);
+    },
+    async killAllAsync() {
+      if (existsSync(join(path, 'cgroup.kill'))) {
+        const wr = writeCgroupKill();
+        if (!wr.ok) return wr;
+        let cur = readProcsResult();
+        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
+          await sleepAsync(REAP_DELAY_MS);
+          cur = readProcsResult();
+        }
+        return finishCgroupKill(cur);
       }
-      return { ok: true };
+      const { attemptedSize, errors } = signalFallbackPids();
+      // Give the kernel a brief window to reap signaled processes before checking remaining PIDs.
+      if (attemptedSize > 0) {
+        let cur = readProcsResult();
+        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
+          await sleepAsync(REAP_DELAY_MS);
+          cur = readProcsResult();
+        }
+        if (!cur.ok) errors.push(cur.reason);
+      }
+      return finishFallbackKill(errors);
     },
     createJobCgroup(name) {
       if (!SUB_CGROUP_NAME.test(name) || name === '.' || name === '..') {
@@ -334,7 +375,7 @@ function jobCgroupAt(
         }
         const subPath = join(path, name);
         mkdirSync(subPath, { recursive: true });
-        return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, readFile, writeFile, sleepSync) };
+        return { ok: true, value: jobCgroupAt(subPath, subControllers, kill, readFile, writeFile, sleepSync, sleepAsync) };
       } catch (err) {
         return no(`Cannot create sub-cgroup ${name} under ${path}: ${errText(err)}`);
       }

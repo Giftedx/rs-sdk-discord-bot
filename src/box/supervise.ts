@@ -1,7 +1,7 @@
 // Shared child-process supervision for box jobs: deadline and abort handling,
 // SIGTERM -> SIGKILL grace escalation, 5-iteration kill sweeps, bounded tail pipe capture,
 // post-exit cgroup + reap sweeps, and fail-closed lockout verdict.
-import type { JobCgroup } from './cgroup';
+import type { CgroupResult, JobCgroup } from './cgroup';
 
 export const KILL_GRACE_MS = 3_000;
 /** An abort with the reason 'shutdown' (the bot stops) kills the job after this short grace. */
@@ -85,6 +85,9 @@ export interface BoxProcessAdapter {
 function readCgroupPids(cg: JobCgroup): { ok: true; value: number[] } | { ok: false; reason: string } {
   return cg.readPidsResult ? cg.readPidsResult() : { ok: true, value: cg.pids() };
 }
+
+const killCgroupAll = (cg: JobCgroup): Promise<CgroupResult> =>
+  cg.killAllAsync ? cg.killAllAsync() : Promise.resolve(cg.killAll());
 
 /**
  * Returns true only when `adapter.listPids()` succeeds and every surviving BOX_USER PID is inside
@@ -204,7 +207,7 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
 
   const killOnce = async () => {
     try { child.kill('SIGKILL'); } catch { /* EPERM on setuid sudo */ }
-    if (subCgroup) subCgroup.killAll();
+    if (subCgroup) await killCgroupAll(subCgroup);
     await sendBoxSignal('KILL');
   };
 
@@ -268,7 +271,7 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
     // Kill what the job left behind, so that its pipes close and no code of it stays.
     let cgroupKillFailed = false;
     if (subCgroup) {
-      const kr = subCgroup.killAll();
+      const kr = await killCgroupAll(subCgroup);
       if (!kr.ok) {
         cgroupKillFailed = true;
         log(`${prefix} warning: per-job cgroup killAll failed: ${kr.reason}`);

@@ -864,10 +864,10 @@ async function runViaLocalChild(params: {
         try { opts.onSpawn?.(child.pid); } catch { /* a failed move only loses the limits */ }
       }
     }
-    const triggerCgroupKillFallback = () => {
+    const triggerCgroupKillFallback = async () => {
       const target = subCgroup ?? opts.cgroup;
       if (target) {
-        const k = target.killAll();
+        const k = await (target.killAllAsync ? target.killAllAsync() : Promise.resolve(target.killAll()));
         if (!k.ok) logErr(`[job-runner] critical: cgroup kill fallback failed: ${k.reason}`);
       }
     };
@@ -875,13 +875,13 @@ async function runViaLocalChild(params: {
       try {
         const res = await signalBox(sig);
         if (res.critical) {
-          triggerCgroupKillFallback();
+          await triggerCgroupKillFallback();
           return { status: 'critical' as const, error: `box pkill -${sig} failed: ${res.stderr}` };
         }
         return { status: res.code === 0 ? ('matched' as const) : ('clean' as const) };
       } catch (err) {
         const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), opts.secrets);
-        triggerCgroupKillFallback();
+        await triggerCgroupKillFallback();
         return { status: 'critical' as const, error: `box pkill -${sig} failed: ${safeErr}` };
       }
     };

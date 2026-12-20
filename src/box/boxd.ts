@@ -734,7 +734,7 @@ export function createBoxdServer(opts: BoxdServerOptions = {}) {
             Promise.resolve(child.exited).then(() => true, () => true),
             new Promise<boolean>(r => { graceTimer = setTimeout(() => r(false), killGraceMs); }),
           ]).finally(() => clearTimeout(graceTimer));
-          const kr = subCgroup.killAll();
+          const kr = await (subCgroup.killAllAsync ? subCgroup.killAllAsync() : Promise.resolve(subCgroup.killAll()));
           const pidsAfterKill = readCgroupPids(subCgroup);
           const cgroupStuck = !kr.ok || !pidsAfterKill.ok || pidsAfterKill.value.length > 0;
           if (cgroupStuck) {

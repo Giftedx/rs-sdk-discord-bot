@@ -465,4 +465,88 @@ describe('superviseChild', () => {
     expect(await readTail(streamOf('abcdef'), 0)).toEqual({ text: '', dropped: 6 });
     expect(await readTail(streamOf('abcdef'), -3)).toEqual({ text: '', dropped: 6 });
   });
+
+  test('prefers killAllAsync when provided (preserving hook ordering) and falls back to killAll when omitted', async () => {
+    const order: string[] = [];
+    let syncCalls = 0;
+    let asyncCalls = 0;
+    let resolveExit!: (code: number) => void;
+    const child: SupervisedChild = {
+      pid: 901,
+      exitCode: null,
+      exited: new Promise<number>(r => { resolveExit = r; }),
+      stdout: streamOf(''),
+      stderr: streamOf(''),
+      kill: sig => {
+        if (sig === 'SIGKILL') {
+          child.exitCode = 137;
+          resolveExit(137);
+        }
+      },
+    };
+    const ac = new AbortController();
+    ac.abort('shutdown');
+
+    const asyncRes = await superviseChild({
+      child,
+      timeoutMs: 5_000,
+      shutdownGraceMs: 10,
+      signal: ac.signal,
+      subCgroup: makeFakeCgroup({
+        killAll: () => {
+          syncCalls++;
+          order.push('sync');
+          return { ok: true };
+        },
+        killAllAsync: async () => {
+          asyncCalls++;
+          order.push('async-start');
+          await Bun.sleep(10);
+          order.push('async-end');
+          return { ok: true };
+        },
+      }),
+      adapter: {
+        signal: () => ({ status: 'clean' }),
+        reapSweep: () => {
+          order.push('reap');
+          return { status: 'clean' };
+        },
+      },
+      beforePostExitReap: () => { order.push('beforeReap'); },
+      afterPostExitReap: () => { order.push('afterReap'); },
+    });
+
+    expect(asyncRes.lockout.lockedOut).toBe(false);
+    expect(syncCalls).toBe(0);
+    expect(asyncCalls).toBe(2); // once in killOnce, once in post-exit reap
+    // killOnce's async call finishes before post-exit reap starts; post-exit reap finishes between beforeReap and reap/afterReap.
+    expect(order.indexOf('async-end')).toBeLessThan(order.lastIndexOf('async-start'));
+    expect(order.indexOf('beforeReap')).toBeLessThan(order.lastIndexOf('async-start'));
+    expect(order.lastIndexOf('async-start')).toBeLessThan(order.lastIndexOf('async-end'));
+    expect(order.lastIndexOf('async-end')).toBeLessThan(order.indexOf('reap'));
+    expect(order.indexOf('reap')).toBeLessThan(order.indexOf('afterReap'));
+
+    // Without killAllAsync, superviseChild falls back to sync killAll.
+    let fallbackSyncCalls = 0;
+    const fallbackRes = await superviseChild({
+      child: {
+        pid: 902,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdout: streamOf(''),
+        stderr: streamOf(''),
+        kill: () => {},
+      },
+      timeoutMs: 5_000,
+      subCgroup: makeFakeCgroup({
+        killAll: () => {
+          fallbackSyncCalls++;
+          return { ok: true };
+        },
+      }),
+    });
+    expect(fallbackRes.lockout.lockedOut).toBe(false);
+    expect(fallbackSyncCalls).toBe(1);
+  });
 });

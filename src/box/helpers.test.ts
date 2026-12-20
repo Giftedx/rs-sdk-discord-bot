@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  advanceDialog,
   baseSkillLevel,
   checked,
   checkJobActions,
@@ -77,7 +76,7 @@ describe('job route checks', () => {
       success: true, reachedDestination: x === end.x, waypoints: [end],
     }) };
     let calls = 0;
-    const bot = { async walkTo(x: number, z: number, tolerance = 3) {
+    const bot = { async walkTo(_x: number, _z: number, tolerance = 3) {
       calls++;
       player.worldX = end.x;
       player.worldZ = end.z;

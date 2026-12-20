@@ -2061,4 +2061,76 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(tail('abcdef', 0)).toBe('[... 6 characters cut ...]\n');
     expect(tail('abcdef', -5, 2)).toBe('[... 8 characters cut ...]\n');
   });
+
+  test('triggerCgroupKillFallback prefers and awaits target.killAllAsync on critical pkill failure', async () => {
+    const root = fakeRootWithHelpers();
+    const logs: string[] = [];
+    let syncCalls = 0;
+    let asyncCalls = 0;
+    let asyncCompleted = false;
+    const subCg = {
+      path: join(root, 'cg-async-fb', 'sub'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      readPidsResult: () => ({ ok: true as const, value: [] }),
+      killAll: () => { syncCalls++; return { ok: true as const }; },
+      killAllAsync: async () => {
+        asyncCalls++;
+        await Bun.sleep(10);
+        asyncCompleted = true;
+        return { ok: false as const, reason: 'async fallback failed' };
+      },
+      createJobCgroup: () => ({ ok: false as const, reason: 'nested' }),
+      remove: () => ({ ok: true as const }),
+    };
+    const parentCg = {
+      path: join(root, 'cg-async-fb'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true as const }),
+      addProcess: () => ({ ok: true as const }),
+      pids: () => [],
+      killAll: () => ({ ok: true as const }),
+      createJobCgroup: () => ({ ok: true as const, value: subCg }),
+      remove: () => ({ ok: true as const }),
+    };
+    const runner = createJobRunner({
+      rootDir: root,
+      scratchDir: join(root, 'scratch-async-fb'),
+      account: 'abc',
+      bootToken: 'tok-1234',
+      secrets: [],
+      boxUser: 'rsbox',
+      cgroup: parentCg,
+      proxy: { port: 1, setJobActive: () => {} },
+      log: l => logs.push(l),
+      spawn: ((cmd: string[]) => {
+        if (cmd.includes('/usr/bin/pkill')) {
+          return {
+            pid: 99301,
+            exitCode: 2,
+            exited: Promise.resolve(2),
+            stdout: new ReadableStream({ start(c) { c.close(); } }),
+            stderr: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('perm denied')); c.close(); } }),
+            kill: () => {},
+          } as never;
+        }
+        return {
+          pid: 99302,
+          exitCode: 0,
+          exited: Promise.resolve(0),
+          stdout: new ReadableStream({ start(c) { c.close(); } }),
+          stderr: new ReadableStream({ start(c) { c.close(); } }),
+          kill: () => {},
+        } as never;
+      }) as unknown as typeof Bun.spawn,
+    });
+    await runner.run('return 1;', 5_000);
+    expect(syncCalls).toBe(0);
+    expect(asyncCalls).toBeGreaterThanOrEqual(2);
+    expect(asyncCompleted).toBe(true);
+    expect(runner.isLockedOut()).toBe(true);
+    expect(logs.some(l => l.includes('critical: cgroup kill fallback failed: async fallback failed'))).toBe(true);
+  });
 });

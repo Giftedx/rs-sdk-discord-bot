@@ -427,3 +427,142 @@ test('M2: readPidsResult distinguishes ENOENT from real read errors and fails cl
   expect(kr.ok).toBe(false);
   if (!kr.ok) expect(kr.reason).toContain('EIO');
 });
+
+test('killAllAsync uses sleepAsync on cgroup.kill path and fails on remaining PIDs or read errors', async () => {
+  fakeTree();
+  let syncCalls = 0;
+  const asyncDelays: number[] = [];
+  let procsPath = '';
+  const r = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: () => { throw new Error('not used'); },
+    sleepSync: () => { syncCalls++; },
+    sleepAsync: async ms => {
+      asyncDelays.push(ms);
+      if (procsPath) writeFileSync(procsPath, '');
+    },
+  });
+  if (!r.ok) throw new Error(r.reason);
+  procsPath = join(r.value.path, 'cgroup.procs');
+  writeFileSync(join(r.value.path, 'cgroup.kill'), '');
+  writeFileSync(procsPath, '1234\n');
+  expect(await r.value.killAllAsync!()).toEqual({ ok: true });
+  expect(readFileSync(join(r.value.path, 'cgroup.kill'), 'utf8')).toBe('1');
+  expect(syncCalls).toBe(0);
+  expect(asyncDelays).toEqual([25]);
+
+  // Persistent PID after REAP_POLLS returns ok: false naming the PID.
+  const stuckDelays: number[] = [];
+  const r2 = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: () => { throw new Error('not used'); },
+    sleepSync: () => { syncCalls++; },
+    sleepAsync: async ms => { stuckDelays.push(ms); },
+  });
+  if (!r2.ok) throw new Error(r2.reason);
+  writeFileSync(procsPath, '5678\n');
+  const kr = await r2.value.killAllAsync!();
+  expect(kr.ok).toBe(false);
+  if (!kr.ok) expect(kr.reason).toContain('5678');
+  expect(syncCalls).toBe(0);
+  expect(stuckDelays).toEqual([25, 25, 25]);
+
+  // Write failure returns ok: false without sleeping.
+  const writeFailDelays: number[] = [];
+  const r3 = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    writeFile: (path, data) => {
+      if (path.endsWith('cgroup.kill')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      writeFileSync(path, data);
+    },
+    sleepAsync: async ms => { writeFailDelays.push(ms); },
+  });
+  if (!r3.ok) throw new Error(r3.reason);
+  const wkr = await r3.value.killAllAsync!();
+  expect(wkr.ok).toBe(false);
+  if (!wkr.ok) expect(wkr.reason).toContain('cgroup.kill');
+  expect(writeFailDelays).toEqual([]);
+
+  // Read failure during cgroup.kill fails closed.
+  const r4 = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    readFile: (path, enc) => {
+      if (path.endsWith('jobs\\cgroup.procs') || path.endsWith('jobs/cgroup.procs')) {
+        throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
+      }
+      return readFileSync(path, enc);
+    },
+    sleepAsync: async () => {},
+  });
+  if (!r4.ok) throw new Error(r4.reason);
+  const rkr = await r4.value.killAllAsync!();
+  expect(rkr.ok).toBe(false);
+  if (!rkr.ok) expect(rkr.reason).toContain('EIO');
+});
+
+test('killAllAsync fallback PID-kill path handles reap delay, EPERM, remaining PIDs, and createJobCgroup inheritance', async () => {
+  fakeTree();
+  let syncCalls = 0;
+  let asyncCalls = 0;
+  let cleared = false;
+  let subProcsPath = '';
+  const killed: number[] = [];
+  const r = prepareJobCgroup({
+    root,
+    selfCgroupFile,
+    kill: pid => {
+      killed.push(pid);
+      if (pid === 88) {
+        const err = new Error('EPERM') as NodeJS.ErrnoException;
+        err.code = 'EPERM';
+        throw err;
+      }
+      if (pid === 91) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    },
+    sleepSync: () => { syncCalls++; },
+    sleepAsync: async () => {
+      asyncCalls++;
+      if (!cleared && subProcsPath) {
+        cleared = true;
+        writeFileSync(subProcsPath, '');
+      }
+    },
+  });
+  if (!r.ok) throw new Error(r.reason);
+  const jobs = r.value;
+  writeFileSync(join(jobs.path, 'cgroup.subtree_control'), '');
+
+  // createJobCgroup inherits sleepAsync instead of falling back to sleepSync.
+  const sub = jobs.createJobCgroup('async-job-1');
+  if (!sub.ok) throw new Error(sub.reason);
+  subProcsPath = join(sub.value.path, 'cgroup.procs');
+  writeFileSync(subProcsPath, '77\n91\n');
+  expect(await sub.value.killAllAsync!()).toEqual({ ok: true });
+  expect(killed).toEqual([77, 91]);
+  expect(syncCalls).toBe(0);
+  expect(asyncCalls).toBe(1);
+
+  // EPERM reports clear error on inherited sub-cgroup.
+  const sub2 = jobs.createJobCgroup('async-job-2');
+  if (!sub2.ok) throw new Error(sub2.reason);
+  subProcsPath = join(sub2.value.path, 'cgroup.procs');
+  writeFileSync(subProcsPath, '88\n');
+  const epermRes = await sub2.value.killAllAsync!();
+  expect(epermRes.ok).toBe(false);
+  if (!epermRes.ok) expect(epermRes.reason).toContain('EPERM');
+  expect(syncCalls).toBe(0);
+
+  // Remaining PIDs after fallback reap polls fail with PID in reason.
+  const sub3 = jobs.createJobCgroup('async-job-3');
+  if (!sub3.ok) throw new Error(sub3.reason);
+  subProcsPath = join(sub3.value.path, 'cgroup.procs');
+  writeFileSync(subProcsPath, '99\n');
+  const remRes = await sub3.value.killAllAsync!();
+  expect(remRes.ok).toBe(false);
+  if (!remRes.ok) expect(remRes.reason).toContain('99');
+  expect(syncCalls).toBe(0);
+});

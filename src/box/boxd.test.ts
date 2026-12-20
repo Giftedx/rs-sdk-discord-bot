@@ -1805,4 +1805,72 @@ describe('rs-boxd', () => {
       await new Promise<void>(r => fakeSrv.close(() => r()));
     }
   });
+
+  test('admission failure cleanup prefers and awaits subCgroup.killAllAsync', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'boxd-async-kill-'));
+    const jobFile = join(dir, 'job.ts');
+    writeFileSync(jobFile, 'console.log("ok");\n');
+    let syncCalls = 0;
+    let asyncStarted = false;
+    let asyncFinished = false;
+    const subCg: JobCgroup = {
+      path: join(dir, 'cg-async', 'sub'),
+      controllers: ['memory', 'pids'],
+      setLimits: () => ({ ok: true }),
+      addProcess: () => ({ ok: false, reason: 'EACCES' }),
+      pids: () => [],
+      readPidsResult: () => ({ ok: true, value: [] }),
+      killAll: () => { syncCalls++; return { ok: true }; },
+      killAllAsync: async () => {
+        asyncStarted = true;
+        await Bun.sleep(10);
+        asyncFinished = true;
+        return { ok: false, reason: 'async kill failed' };
+      },
+      createJobCgroup: () => ({ ok: false, reason: 'nested' }),
+      remove: () => ({ ok: true }),
+    };
+    const sock = join(dir, 'async.sock');
+    const srv = createBoxdServer({
+      socketPath: sock,
+      tmpBaseDir: join(dir, 'tmp'),
+      allowedRoot: dir,
+      cgroup: {
+        path: join(dir, 'cg-async'),
+        controllers: ['memory', 'pids'],
+        setLimits: () => ({ ok: true }),
+        addProcess: () => ({ ok: true }),
+        pids: () => [],
+        killAll: () => ({ ok: true }),
+        createJobCgroup: () => ({ ok: true, value: subCg }),
+        remove: () => ({ ok: true }),
+      },
+      spawn: (() => ({
+        pid: 99104,
+        exitCode: 0,
+        exited: Promise.resolve(0),
+        stdin: { end: () => {}, destroy: () => {} },
+        stdout: { cancel: () => Promise.resolve() },
+        stderr: { cancel: () => Promise.resolve() },
+        kill: () => {},
+      })) as unknown as typeof Bun.spawn,
+    });
+    await srv.start();
+    try {
+      let caught: (Error & { lockout?: boolean; permanent?: boolean }) | undefined;
+      try {
+        await runBoxdJob(sock, { file: jobFile, cwd: dir, env: {}, timeoutMs: 5_000 });
+      } catch (e) {
+        caught = e as Error & { lockout?: boolean; permanent?: boolean };
+      }
+      expect(asyncStarted).toBe(true);
+      expect(asyncFinished).toBe(true);
+      expect(syncCalls).toBe(0);
+      expect(caught?.lockout).toBe(true);
+      expect(caught?.permanent).toBe(true);
+    } finally {
+      await srv.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
