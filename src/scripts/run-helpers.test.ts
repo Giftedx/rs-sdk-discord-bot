@@ -24,7 +24,13 @@ import {
   readGitCommit,
   startCountingRelay,
 } from '../../scripts/run-helpers';
-import { parseMaxMs, parseSeedOnly, parseSeedOrder, resultLine } from '../../scripts/seed-check';
+import { parseMaxMs, parseSeedOnly, parseSeedOrder, isSeedSoftFailure, resultLine } from '../../scripts/seed-check';
+import {
+  normalizeQuestSummary,
+  parseImportArgs,
+  resolveItemName,
+  truncateSentences,
+} from '../../scripts/import-rs-sdk-bot-knowledge';
 
 const PASSWORD = 'Abcdefgh12345678';
 const demoEnv = { RS_ACCOUNT: 'mybot1', RS_PASSWORD: PASSWORD, RS_ALLOW_DEMO: '1' };
@@ -211,6 +217,103 @@ test('seed-check helpers parse SEED_CHECK_MS, SEED_ONLY, seed order, and result 
   expect(resultLine('line\n── Result ──\n  {"ok":true}  \n')).toBe('{"ok":true}');
   expect(resultLine('── Error ── boom\ntail')).toBe('── Error ── boom');
   expect(resultLine('first\nlast')).toBe('last');
+
+  expect(isSeedSoftFailure('ok\n── Result ──\n{"__jobOutcome":"fail","reason":"bad"}')).toBe(true);
+  expect(isSeedSoftFailure('logs\nFAIL: could not reach bank')).toBe(true);
+  expect(isSeedSoftFailure('FAIL: at start')).toBe(true);
+  expect(isSeedSoftFailure('── Result ──\n{"ok":false}')).toBe(true);
+  expect(isSeedSoftFailure('── Result ──\n{"success":false}')).toBe(true);
+  expect(isSeedSoftFailure('── Result ──\n{"__jobOutcome":"ok","ok":true}')).toBe(false);
+  expect(isSeedSoftFailure('all good')).toBe(false);
+});
+
+test('counting relay rejects Origin header with 403 and stops cleanly after server-side close', async () => {
+  const target = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response('x', { status: 426 }); },
+    websocket: {
+      open(ws) { ws.close(1000, 'bye'); },
+    },
+  });
+  const relay = startCountingRelay(target.port as number);
+  try {
+    const res = await fetch(`http://127.0.0.1:${relay.port}/`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(res.status).toBe(403);
+
+    await new Promise<void>(resolve => {
+      const ws = new WebSocket(`ws://127.0.0.1:${relay.port}`);
+      const timer = setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 3_000);
+      ws.addEventListener('close', () => { clearTimeout(timer); resolve(); });
+      ws.addEventListener('error', () => { clearTimeout(timer); resolve(); });
+    });
+  } finally {
+    await relay.stop();
+    await target.stop(true);
+  }
+});
+
+test('makeLiveRedact is case-insensitive down to 3 chars and redacts /status/<account>', () => {
+  const redact3 = makeLiveRedact('Bob', PASSWORD);
+  expect(redact3(`bob BOB Bob /status/Bob /status/bob pw ${PASSWORD}`))
+    .toBe('<account> <account> <account> /status/<account> /status/<account> pw <game password>');
+
+  const redact2 = makeLiveRedact('Al', PASSWORD);
+  expect(redact2('all at /status/Al and /status/al?x=1')).toBe('all at /status/<account> and /status/<account>?x=1');
+});
+
+test('import-rs-sdk-bot-knowledge CLI parser and item/quest normalizers', () => {
+  expect(parseImportArgs(['/tmp/bot'], '/c', '/o')).toEqual({
+    botRoot: expect.stringContaining('bot'),
+    contentDir: '/c',
+    outDir: '/o',
+  });
+  expect(parseImportArgs(['--content', '/x', '--out', '/y', '/tmp/bot'], '/c', '/o')).toEqual({
+    botRoot: expect.stringContaining('bot'),
+    contentDir: expect.stringContaining('x'),
+    outDir: expect.stringContaining('y'),
+  });
+  expect(parseImportArgs([], '/c', '/o')).toBeNull();
+  expect(parseImportArgs(['--unknown', '/tmp/bot'], '/c', '/o')).toBeNull();
+  expect(parseImportArgs(['--content'], '/c', '/o')).toBeNull();
+  expect(parseImportArgs(['--out', '--content', '/x', '/tmp/bot'], '/c', '/o')).toBeNull();
+  expect(parseImportArgs(['/tmp/a', '/tmp/b'], '/c', '/o')).toBeNull();
+
+  const names = new Map<string, string>([
+    ['blankrune', 'Rune essence'],
+    ['3doseprayerrestore', 'Prayer potion(3)'],
+    ['raw_shrimp', 'Raw shrimps'],
+    ['airrune', 'Air rune'],
+    ['ranarrvial', 'Unfinished potion'],
+    ['unfinished_chocolate_saturday2', 'Unfinished cocktail'],
+    ['unstrung_magic_longbow', 'Magic longbow'],
+    ['dragon_leather_blue', 'Dragon leather'],
+    ['black_dragonhide_body', 'Dragonhide body'],
+    ['red_dragon_vambraces', 'Dragon vambraces'],
+  ]);
+  expect(resolveItemName('blankrune', names)).toBe('Rune essence');
+  expect(resolveItemName('3doseprayerrestore', names)).toBe('Prayer potion(3)');
+  expect(resolveItemName('raw_shrimp', names)).toBe('Raw shrimps');
+  expect(resolveItemName('airrune', names)).toBe('Air rune');
+  expect(resolveItemName('ranarrvial', names)).toBe('Unfinished potion (ranarr)');
+  expect(resolveItemName('unfinished_chocolate_saturday2', names)).toBe('Unfinished cocktail (chocolate saturday2)');
+  expect(resolveItemName('unstrung_magic_longbow', names)).toBe('Magic longbow (unstrung)');
+  expect(resolveItemName('dragon_leather_blue', names)).toBe('Dragon leather (blue)');
+  expect(resolveItemName('black_dragonhide_body', names)).toBe('Dragonhide body (black)');
+  expect(resolveItemName('red_dragon_vambraces', names)).toBe('Dragon vambraces (red)');
+  expect(resolveItemName('unknown_item', names)).toBe('Unknown item');
+
+  const cleaned = normalizeQuestSummary(
+    'Dragon Slayer from preset quest_dragon (beside the Guildmaster; every skill 99). Reward: 466,250 Strength and 466,250 Defence at 25x (quest_dragon.rs2:31-32), 2 QP. Benches: extra:sweep-dragon. Resume via packages/workers/src/quest/resume.ts. UP_FROM=2. MM_FROM=10. Dangling fragment (quest_x',
+    'dragon',
+  );
+  expect(cleaned).toEqual([
+    'Dragon Slayer (beside the Guildmaster).',
+    'Reward: 2 QP, 18,650 Strength and 18,650 Defence XP.',
+  ]);
+
+  expect(truncateSentences(['First sentence.', 'Second sentence that is long.', 'Third.'], 20)).toEqual(['First sentence.']);
 });
 
 test('live-check helpers parse args and recursively redact JSON strings', () => {
@@ -286,6 +389,11 @@ test('script CLIs exit 2 quickly on invalid arguments or environment', () => {
   const cases: Array<{ args: string[]; env?: Record<string, string | undefined> }> = [
     { args: ['scripts/seed-check.ts', '--bogus'] },
     { args: ['scripts/seed-check.ts'], env: { SEED_CHECK_MS: '500' } },
+    { args: ['scripts/seed-check.ts'], env: { SEED_ONLY: 'does-not-exist' } },
+    { args: ['scripts/bot-smoke.ts', '--bogus'] },
+    { args: ['scripts/ai-check.ts', '--bogus'] },
+    { args: ['scripts/ask-check.ts', '--bogus'] },
+    { args: ['scripts/import-rs-sdk-bot-knowledge.ts', '--bogus'] },
     { args: ['scripts/live-check.ts', 'local', '--bogus'] },
     { args: ['scripts/idle-test.ts', 'local', '--bogus'] },
     { args: ['scripts/measure.ts', 'local', '--bogus'] },

@@ -61,13 +61,19 @@ sdk.onStateUpdate(() => {
   console.log(`ready ${processAgeMs()}`);
 });
 
-await sdk.connect();
-
-const stop = async () => {
-  await sdk.disconnect().catch(() => {});
-  process.exit(0);
+let stopping: Promise<void> | null = null;
+const stop = () => {
+  if (stopping) return stopping;
+  stopping = (async () => {
+    await sdk.disconnect().catch(() => {});
+    process.exit(0);
+  })();
+  return stopping;
 };
 process.on('SIGTERM', () => { void stop(); });
 process.on('SIGINT', () => { void stop(); });
+
+await sdk.connect();
+
 // Wait until a signal arrives.
 setInterval(() => {}, 60_000);

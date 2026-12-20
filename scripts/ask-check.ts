@@ -39,7 +39,41 @@ const DEFAULT_LINES = [
   { author: 'sam', text: 'no shared on that weapon, noob x' },
 ];
 
-const lines: { author: string; text: string }[] = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8')) : DEFAULT_LINES;
+const CALL_TIMEOUT_MS = 30_000;
+const args = process.argv.slice(2);
+if (args.length > 1 || args.some(a => a.startsWith('--'))) {
+  console.error('usage: bun --no-env-file scripts/ask-check.ts [lines.json]');
+  process.exit(2);
+}
+
+function parseLines(raw: unknown): { author: string; text: string }[] {
+  if (!Array.isArray(raw)) throw new Error('lines.json must be a JSON array');
+  return raw.map((item, idx) => {
+    if (typeof item === 'string') return { author: 'user', text: item };
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as { author?: unknown; text?: unknown };
+      if (typeof obj.author === 'string' && typeof obj.text === 'string') {
+        return { author: obj.author, text: obj.text };
+      }
+      if (obj.author === undefined && typeof obj.text === 'string') {
+        return { author: 'user', text: obj.text };
+      }
+    }
+    throw new Error(`lines.json entry ${idx} must be a string or { author, text } object`);
+  });
+}
+
+let lines: { author: string; text: string }[];
+if (args[0]) {
+  try {
+    lines = parseLines(JSON.parse(readFileSync(args[0], 'utf8')));
+  } catch (err) {
+    console.error(`ask-check: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+} else {
+  lines = DEFAULT_LINES;
+}
 const client = new Anthropic();
 const knowledge = createKnowledgePack(ROOT);
 await knowledge.bodyReady;
@@ -51,7 +85,7 @@ async function small(prompt: { system: string; user: string }, maxTokens = 512):
     output_config: { effort: 'low' },
     system: prompt.system,
     messages: [{ role: 'user', content: prompt.user }],
-  } as never);
+  } as never, { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
   const res = r as { stop_reason?: string; content: { type: string; text?: string }[] };
   if (res.stop_reason === 'refusal') return '';
   return res.content.filter(b => b.type === 'text').map(b => b.text ?? '').join('\n').trim();

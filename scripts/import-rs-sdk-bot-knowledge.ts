@@ -14,97 +14,284 @@
 // commit the diff. The files hold facts with source references, not game art.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { readMergedObjFiles, walkContentFiles } from '../src/agent/content-parser';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
-const args = process.argv.slice(2);
-const botRoot = args.find(a => !a.startsWith('--'));
-if (!botRoot) {
-  console.error('usage: bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path> [--content <dir>] [--out <dir>]');
-  process.exit(2);
+export interface ImportCliArgs {
+  botRoot: string;
+  contentDir: string;
+  outDir: string;
 }
-const flag = (name: string, fallback: string): string => {
-  const i = args.indexOf(name);
-  return i >= 0 && args[i + 1] ? args[i + 1]! : fallback;
-};
-const repoRoot = resolve(import.meta.dir, '..');
-const contentDir = resolve(flag('--content', join(repoRoot, 'vendor', 'rs-sdk', 'server', 'content')));
-const outDir = resolve(flag('--out', join(repoRoot, 'knowledge', 'world')));
-const kDir = join(resolve(botRoot), 'knowledge');
-const genDir = join(resolve(botRoot), 'scripts', 'generated');
 
-const readJson = (file: string): Any => JSON.parse(readFileSync(file, 'utf8'));
-const REGENERATE = 'bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path>';
-
-const world = readJson(join(kDir, 'ubermouse', 'world.json'));
-const WORLD_SOURCE = `rs-sdk-bot knowledge/ubermouse/world.json (UberMouse/rs-sdk wiki/world.json, MIT, Copyright (c) 2025 Lost City; built from LostCity content ${String(world.generatedFrom).slice(0, 8)})`;
-
-const about = (source: string, extra: Record<string, unknown> = {}) => ({
-  generatedBy: 'scripts/import-rs-sdk-bot-knowledge.ts',
-  regenerate: REGENERATE,
-  source,
-  contentRev: 289,
-  ...extra,
-});
-
-// ---------- areas ----------
-
-interface Rect { x1: number; z1: number; x2: number; z2: number }
-interface Area { id: string; name: string; parent?: string; rects: Rect[]; notes?: string }
-const areas: Area[] = world.areas;
-const areaById = new Map(areas.map(a => [a.id, a]));
-
-const rectDist = (r: Rect, x: number, z: number): number => {
-  const dx = x < r.x1 ? r.x1 - x : x > r.x2 ? x - r.x2 : 0;
-  const dz = z < r.z1 ? r.z1 - z : z > r.z2 ? z - r.z2 : 0;
-  return Math.hypot(dx, dz);
-};
-const rectArea = (r: Rect): number => (r.x2 - r.x1 + 1) * (r.z2 - r.z1 + 1);
-
-/** The nearest named sub-area (one with a parent) within maxDist tiles, for sites in a broad region. */
-function nearArea(x: number, z: number, maxDist = 40): string | undefined {
-  let best: { name: string; d: number } | undefined;
-  for (const a of areas) {
-    if (!a.parent) continue;
-    // Skip tiny sub-areas such as one bank booth row: the town is the better label.
-    const size = Math.max(...a.rects.map(rectArea));
-    if (size < 150) continue;
-    const d = Math.min(...a.rects.map(r => rectDist(r, x, z)));
-    if (d <= maxDist && (!best || d < best.d)) best = { name: a.name, d };
+export function parseImportArgs(
+  args: readonly string[],
+  defaultContentDir: string,
+  defaultOutDir: string,
+): ImportCliArgs | null {
+  let botRoot: string | null = null;
+  let contentDir = defaultContentDir;
+  let outDir = defaultOutDir;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--content') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) return null;
+      contentDir = resolve(val);
+      i++;
+    } else if (a === '--out') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) return null;
+      outDir = resolve(val);
+      i++;
+    } else if (a.startsWith('--')) {
+      return null;
+    } else if (botRoot === null) {
+      botRoot = resolve(a);
+    } else {
+      return null;
+    }
   }
-  return best?.name;
+  if (!botRoot) return null;
+  return { botRoot, contentDir, outDir };
 }
 
-const areaName = (path: string[]): string => {
-  const id = path[path.length - 1];
-  return (id && areaById.get(id)?.name) ?? id ?? 'unknown';
-};
-
-// ---------- fishing methods (skill-tools.json) ----------
-
-const skillTools = readJson(join(kDir, 'skill-tools.json'));
-const pretty = (debug: string): string => {
+export const pretty = (debug: string): string => {
   const s = debug.replace(/^_/, '').replace(/_/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
-interface FishMethod { op: string; tool: string[]; bait?: string[]; catches: [string, number][]; src: string }
-const fishBySpot = new Map<string, FishMethod[]>();
-for (const r of skillTools.records as Any[]) {
-  if (r.skill !== 'fishing' || !r.option || !Array.isArray(r.catches)) continue;
-  const spot = String(r.option.spot).replace(/^_/, '');
-  const method: FishMethod = {
-    op: r.option.name,
-    tool: r.items.filter((i: Any) => i.role === 'tool').flatMap((i: Any) => i.anyOf.map(pretty)),
-    catches: r.catches.map((c: Any) => [pretty(c.item), c.level] as [string, number]),
-    src: r.src,
-  };
-  const bait = r.items.filter((i: Any) => i.role === 'bait').flatMap((i: Any) => i.anyOf.map(pretty));
-  if (bait.length) method.bait = bait;
-  const list = fishBySpot.get(spot) ?? [];
-  list.push(method);
-  fishBySpot.set(spot, list);
+
+export function buildItemNameMap(contentDir: string): Map<string, string> {
+  const scriptsDir = join(contentDir, 'scripts');
+  const objFiles = walkContentFiles(scriptsDir, '.obj');
+  const objs = readMergedObjFiles(objFiles);
+  const out = new Map<string, string>();
+  for (const [debug, cfg] of objs.entries()) {
+    if (cfg.name) out.set(debug, cfg.name);
+  }
+  return out;
 }
+
+function disambiguateCollidingItem(debug: string, name: string): string {
+  const d = debug.replace(/^_/, '');
+  if (/vial$/.test(d) && name === 'Unfinished potion') {
+    const base = d.slice(0, -4).replace(/_/g, ' ');
+    return `${name} (${base})`;
+  }
+  if (d.startsWith('unfinished_') && name === 'Unfinished cocktail') {
+    const base = d.slice('unfinished_'.length).replace(/_/g, ' ');
+    return `${name} (${base})`;
+  }
+  if (d.startsWith('unstrung_')) {
+    return `${name} (unstrung)`;
+  }
+  const leatherMatch = /^dragon_leather_([a-z]+)$/.exec(d);
+  if (leatherMatch && name === 'Dragon leather') {
+    return `${name} (${leatherMatch[1]})`;
+  }
+  const hideMatch = /^([a-z]+)_dragonhide_(body|chaps)$/.exec(d);
+  if (hideMatch && /^Dragonhide (?:body|chaps)$/i.test(name)) {
+    return `${name} (${hideMatch[1]})`;
+  }
+  const vambMatch = /^([a-z]+)_dragon_vambraces$/.exec(d);
+  if (vambMatch && name === 'Dragon vambraces') {
+    return `${name} (${vambMatch[1]})`;
+  }
+  return name;
+}
+
+export function resolveItemName(debug: string, objNames?: ReadonlyMap<string, string>): string {
+  const clean = debug.replace(/^_/, '');
+  const resolved = objNames?.get(debug) ?? objNames?.get(clean);
+  if (resolved) return disambiguateCollidingItem(debug, resolved);
+  return pretty(debug);
+}
+
+const QUEST_REWARD_OVERRIDES: Record<string, string> = {
+  dragon: 'Reward: 2 QP, 18,650 Strength and 18,650 Defence XP.',
+  druid: 'Reward: 4 QP, 250 Herblore XP.',
+  gobdip: 'Reward: 5 QP, 200 Crafting XP and a gold bar.',
+  grandtree: 'Reward: 5 QP, 7,900 Agility, 18,400 Attack and 2,150 Magic XP.',
+  tree: 'Reward: 2 QP, 11,450 Attack XP.',
+  desertrescue: 'Reward: 2 QP and 2 x 4,650 XP picks.',
+};
+
+const HARNESS_SENTENCE_RE = /Benches:|extra:sweep-|packages\/workers\/|sweep-plan\.ts|\broute run\b|\b(?:MM_FROM|UP_FROM|DRUID_FROM|DEMON_FROM|HAUNTED_FROM|GOBDIP_FROM|HM_STAGE)\b/i;
+
+function hasBalancedParens(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+export function splitCompleteSentences(text: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (parenDepth === 0 && (ch === '.' || ch === '!' || ch === '?')) {
+      const next = text[i + 1];
+      const afterSpace = text[i + 2];
+      // Avoid splitting abbreviations like "e.g. " or "T. Hagg".
+      if (next === ' ' && afterSpace && /[A-Z]/.test(afterSpace)) {
+        const before = text.slice(Math.max(0, i - 3), i + 1);
+        if (/\b(?:e\.g|i\.e|T|Mr|Mrs|Dr|St)\.$/.test(before)) continue;
+        const piece = text.slice(start, i + 1).trim();
+        if (piece) out.push(piece);
+        start = i + 2;
+      }
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+export function truncateSentences(sentences: readonly string[], maxLen = 700): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const raw of sentences) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (!hasBalancedParens(s)) continue;
+    const nextLen = total + (out.length > 0 ? 1 : 0) + s.length;
+    if (nextLen > maxLen) {
+      if (out.length === 0) {
+        // Keep complete first sentence if it is reasonable, else trim cleanly at a semicolon boundary.
+        out.push(s.endsWith('.') || s.endsWith('!') || s.endsWith('?') ? s : `${s}.`);
+      }
+      break;
+    }
+    out.push(s);
+    total = nextLen;
+  }
+  return out;
+}
+
+export function normalizeQuestSummary(raw: string, questId?: string, maxLen = 700): string[] {
+  let text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) return [];
+  text = text
+    .replace(/ from preset quest_druid(?:\s+or\s+quest_[a-z0-9_]+)? \(beside Kaqemeex,[^)]*\)/, ' (beside Kaqemeex)')
+    .replace(/ from preset quest_[a-z0-9_]+(?:\s+or\s+quest_[a-z0-9_]+)? \(([^;)]*)[^)]*\)/g, ' ($1)')
+    .replace(/ from preset quest_[a-z0-9_]+(?:\s+or\s+quest_[a-z0-9_]+)?/g, '')
+    .replace(/\bReward at 25x:/gi, 'Reward:')
+    .replace(/\s*\(stat_advance\s+\d+\s+in tenths[^)]*\)/gi, '')
+    .replace(/\s*before 25x\b/gi, '')
+    .replace(/\s*at 25x\b/gi, '')
+    .replace(/\s*\(MM_FROM=<[^>]+>[^)]*\)/g, '')
+    .replace(/\s*\(UP_FROM=<[^>]+>[^)]*\)/g, '');
+
+  const cleaned: string[] = [];
+  for (const sentence of splitCompleteSentences(text)) {
+    let s = sentence.trim();
+    if (!s) continue;
+    if (HARNESS_SENTENCE_RE.test(s)) continue;
+    if (questId && QUEST_REWARD_OVERRIDES[questId] && /^Reward\b/i.test(s)) {
+      s = QUEST_REWARD_OVERRIDES[questId]!;
+    }
+    // Fix unclosed trailing fragment left by an earlier hard slice.
+    if (!hasBalancedParens(s)) continue;
+    if (!/[.!?]$/.test(s)) continue;
+    cleaned.push(s);
+  }
+  return truncateSentences(cleaned, maxLen);
+}
+
+function main() {
+  const repoRoot = resolve(import.meta.dir, '..');
+  const parsed = parseImportArgs(
+    process.argv.slice(2),
+    join(repoRoot, 'vendor', 'rs-sdk', 'server', 'content'),
+    join(repoRoot, 'knowledge', 'world'),
+  );
+  if (!parsed) {
+    console.error('usage: bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path> [--content <dir>] [--out <dir>]');
+    process.exit(2);
+  }
+  const { botRoot, contentDir, outDir } = parsed;
+  const kDir = join(botRoot, 'knowledge');
+  const genDir = join(botRoot, 'scripts', 'generated');
+  const itemNames = buildItemNameMap(contentDir);
+  const itemLabel = (debug: string): string => resolveItemName(debug, itemNames);
+
+  const readJson = (file: string): Any => JSON.parse(readFileSync(file, 'utf8'));
+  const REGENERATE = 'bun scripts/import-rs-sdk-bot-knowledge.ts <rs-sdk-bot path>';
+
+  const world = readJson(join(kDir, 'ubermouse', 'world.json'));
+  const WORLD_SOURCE = `rs-sdk-bot knowledge/ubermouse/world.json (UberMouse/rs-sdk wiki/world.json, MIT, Copyright (c) 2025 Lost City; built from LostCity content ${String(world.generatedFrom).slice(0, 8)})`;
+
+  const about = (source: string, extra: Record<string, unknown> = {}) => ({
+    generatedBy: 'scripts/import-rs-sdk-bot-knowledge.ts',
+    regenerate: REGENERATE,
+    source,
+    contentRev: 289,
+    ...extra,
+  });
+
+  // ---------- areas ----------
+
+  interface Rect { x1: number; z1: number; x2: number; z2: number }
+  interface Area { id: string; name: string; parent?: string; rects: Rect[]; notes?: string }
+  const areas: Area[] = world.areas;
+  const areaById = new Map(areas.map(a => [a.id, a]));
+
+  const rectDist = (r: Rect, x: number, z: number): number => {
+    const dx = x < r.x1 ? r.x1 - x : x > r.x2 ? x - r.x2 : 0;
+    const dz = z < r.z1 ? r.z1 - z : z > r.z2 ? z - r.z2 : 0;
+    return Math.hypot(dx, dz);
+  };
+  const rectArea = (r: Rect): number => (r.x2 - r.x1 + 1) * (r.z2 - r.z1 + 1);
+
+  /** The nearest named sub-area (one with a parent) within maxDist tiles, for sites in a broad region. */
+  function nearArea(x: number, z: number, maxDist = 40): string | undefined {
+    let best: { name: string; d: number } | undefined;
+    for (const a of areas) {
+      if (!a.parent) continue;
+      // Skip tiny sub-areas such as one bank booth row: the town is the better label.
+      const size = Math.max(...a.rects.map(rectArea));
+      if (size < 150) continue;
+      const d = Math.min(...a.rects.map(r => rectDist(r, x, z)));
+      if (d <= maxDist && (!best || d < best.d)) best = { name: a.name, d };
+    }
+    return best?.name;
+  }
+
+  const areaName = (path: string[]): string => {
+    const id = path[path.length - 1];
+    return (id && areaById.get(id)?.name) ?? id ?? 'unknown';
+  };
+
+  // ---------- fishing methods (skill-tools.json) ----------
+
+  const skillTools = readJson(join(kDir, 'skill-tools.json'));
+  interface FishMethod { op: string; tool: string[]; bait?: string[]; catches: [string, number][]; src: string }
+  const fishBySpot = new Map<string, FishMethod[]>();
+  for (const r of skillTools.records as Any[]) {
+    if (r.skill !== 'fishing' || !r.option || !Array.isArray(r.catches)) continue;
+    const spot = String(r.option.spot).replace(/^_/, '');
+    const method: FishMethod = {
+      op: r.option.name,
+      tool: r.items.filter((i: Any) => i.role === 'tool').flatMap((i: Any) => i.anyOf.map(itemLabel)),
+      catches: r.catches.map((c: Any) => [itemLabel(c.item), c.level] as [string, number]),
+      src: r.src,
+    };
+    const bait = r.items.filter((i: Any) => i.role === 'bait').flatMap((i: Any) => i.anyOf.map(itemLabel));
+    if (bait.length) method.bait = bait;
+    const list = fishBySpot.get(spot) ?? [];
+    list.push(method);
+    fishBySpot.set(spot, list);
+  }
 
 // ---------- sites ----------
 
@@ -481,11 +668,8 @@ function questHints(): Map<string, QuestHints> {
       itemIds[m[1]!] = m[2]!.split(',').map(s => Number(s.trim())).filter(Number.isFinite);
     }
     const folder = /preset (quest_[a-z0-9_]+)/.exec(summary.join(' '))?.[1] ?? `quest_${basename(f, '.ts').slice(6)}`;
-    // The test preset details ("every skill 99; items from a helper") describe rs-sdk-bot's test account, not the
-    // quest: keep only the place before the first semicolon of that parenthesis.
-    const summaryText = summary.join(' ').replace(/\s+/g, ' ').trim()
-      .replace(/ from preset quest_druid \(beside Kaqemeex,[^)]*\)/, ' (beside Kaqemeex)')
-      .replace(/ from preset quest_[a-z0-9_]+ \(([^;)]*)[^)]*\)/, ' ($1)');
+    const questId = folder.replace(/^quest_/, '');
+    const summaryText = summary.join(' ');
     out.set(folder, {
       name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
       file: `scripts/generated/${f}`,
@@ -501,7 +685,7 @@ function questHints(): Map<string, QuestHints> {
         ? ['Requires Firemaking 30. Light the torch after the island trip. Sailing puts it out.']
         : isArena
         ? ['Start beside Lady Servil. Wear both pieces of the Khazard disguise. Use Protect from Melee in the arena.']
-        : summaryText.slice(0, 700).split(/(?<=\.)\s+(?=[A-Z])/),
+        : normalizeQuestSummary(summaryText, questId, 700),
       steps,
       tiles,
       ...(Object.keys(itemIds).length ? { itemIds } : {}),
@@ -553,8 +737,8 @@ const skillsOut = {
       skill: s.skill,
       level: s.level,
       xp: s.xp,
-      in: (s.inputs ?? []).map(pretty),
-      out: (s.outputs ?? []).map(pretty),
+      in: (s.inputs ?? []).map(itemLabel),
+      out: (s.outputs ?? []).map(itemLabel),
       ...(s.at?.locs?.length ? { at: s.at.locs.slice(0, 6) } : {}),
       src: s.src?.level ?? s.src?.row,
     })),
@@ -588,5 +772,10 @@ total += write('banks.json', { _about: about(`${WORLD_SOURCE} + rs-sdk-bot knowl
 total += write('crossings.json', crossingsOut);
 total += write('travel.json', travelOut);
 total += write('quests.json', questsOut);
-total += write('skills.json', skillsOut);
-console.log(`total: ${(total / 1024).toFixed(1)} KB in ${outDir}`);
+  total += write('skills.json', skillsOut);
+  console.log(`total: ${(total / 1024).toFixed(1)} KB in ${outDir}`);
+}
+
+if (import.meta.main) {
+  main();
+}

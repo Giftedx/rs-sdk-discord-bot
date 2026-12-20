@@ -19,11 +19,9 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
-import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { openGameTab, safePageUrl, type GameTab } from '../src/gamelink/game-tab';
 import { reloginDelayMs } from '../src/gamelink/supervisor';
 import { RAW, loadModeConfig, makeRedact, parseMode, provenance, sleep, type Mode, type Provenance } from './run-helpers';
-
-const log = (line: string) => console.error(`[idle-test ${new Date().toISOString()}] ${line}`);
 
 export function parseIdleTestArgs(args: readonly string[]): { mode: Mode; phase: 'idle' | 'relogin'; quick: boolean } | null {
   const positional = args.filter(a => !a.startsWith('--'));
@@ -89,6 +87,7 @@ async function main() {
   const password = config.account.password;
   // No boot token in this script; redact the password only.
   const redact = makeRedact('\u0000no-boot-token\u0000', password);
+  const log = (line: string) => console.error(`[idle-test ${new Date().toISOString()}] ${redact(line)}`);
 
   mkdirSync(RAW, { recursive: true });
   const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
@@ -104,6 +103,7 @@ async function main() {
   function cleanup(): Promise<void> {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
+      await tab?.logout().catch(() => false);
       await tab?.close().catch(() => {});
       await pb?.close().catch(() => {});
     })();
@@ -139,13 +139,14 @@ async function main() {
     let attemptStart = Date.now();
     while (Date.now() - start < LOGIN_DEADLINE_MS) {
       if (await t.inGame().catch(() => false)) return { ms: Date.now() - start, attempts, messages };
-      const m = await loginMessage(await findGamePage(b));
+      const m = redact(await loginMessage(await findGamePage(b)));
       if (m && messages[messages.length - 1] !== m) {
         messages.push(m);
         log(`${label}: login message "${m}"`);
       }
       if (Date.now() - attemptStart >= LOGIN_ATTEMPT_MS) {
         const delay = reloginDelayMs();
+        if (Date.now() - start + delay >= LOGIN_DEADLINE_MS) break;
         log(`${label}: not in game after attempt ${attempts}; wait ${delay} ms and load the page again`);
         await sleep(delay);
         await t.reload();
@@ -187,7 +188,7 @@ async function main() {
       samples.push({ s, inGame: ig });
       if (!ig && firstNotInGameS === null) {
         firstNotInGameS = s;
-        log(`run ${run}: first inGame() === false at ${s} s; login message "${await loginMessage(await findGamePage(b))}"`);
+        log(`run ${run}: first inGame() === false at ${s} s; login message "${redact(await loginMessage(await findGamePage(b)))}"`);
       }
     }
     return {
@@ -199,12 +200,12 @@ async function main() {
       samples,
       firstNotInGameS,
       result: firstNotInGameS === null ? 'stayed in game' : `first inGame() === false at ${firstNotInGameS} s (${(firstNotInGameS / 60).toFixed(1)} min)`,
-      loginMessagesAtEnd: await loginMessage(await findGamePage(b)),
+      loginMessagesAtEnd: redact(await loginMessage(await findGamePage(b))),
     };
   }
 
   try {
-    log(`mode ${mode}, phase ${phase}${quick ? ' (quick)' : ''}, account ${account}, bot page ${config.botPageUrl}`);
+    log(`mode ${mode}, phase ${phase}${quick ? ' (quick)' : ''}, account ${account}, bot page ${safePageUrl(config.botPageUrl)}`);
     pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
     const b = pb.browser;
     prov = await provenance(b, config.chromePath);

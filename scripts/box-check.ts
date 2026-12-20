@@ -96,15 +96,56 @@ async function main() {
 
   const checks: Record<string, boolean> = {};
   const outputs: Record<string, string> = {};
+  const shutdownAc = new AbortController();
+  let activeRun: Promise<unknown> | null = null;
+  let cleanupPromise: Promise<void> | null = null;
+  let interrupted = false;
+
+  const trackRun = <T>(run: Promise<T>): Promise<T> => {
+    activeRun = run;
+    return run.finally(() => {
+      if (activeRun === run) activeRun = null;
+    });
+  };
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      if (activeRun) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            activeRun.catch(() => {}),
+            new Promise<void>(resolve => { timer = setTimeout(resolve, 10_000); }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      try {
+        rmSync(fakeRoot, { recursive: true, force: true });
+      } catch (err) {
+        console.error(`[box-check] warning: failed to remove scratch dir: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+    return cleanupPromise;
+  };
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(sig, () => {
+      interrupted = true;
+      console.error(`[box-check] ${sig}: stopping`);
+      shutdownAc.abort('shutdown');
+      void cleanup().finally(() => process.exit(130));
+    });
+  }
 
   try {
     const expectedIds = resolvePasswdUser(boxUser);
-    const who = await runner.run(whoSnippet(), 30_000);
+    const who = await trackRun(runner.run(whoSnippet(), 30_000, shutdownAc.signal));
     outputs.who = who.output.trim();
     checks.runsAsBoxUser = reportsBoxUser(who.output, expectedIds);
     checks.noGamePasswordInEnv = who.output.includes(' none"');
 
-    const tmp = await runner.run(`return process.env.TMPDIR ?? '';`, 30_000);
+    const tmp = await trackRun(runner.run(`return process.env.TMPDIR ?? '';`, 30_000, shutdownAc.signal));
     outputs.tmpDir = tmp.output.trim();
     const boxdTmpDir = process.env.BOXD_TMP_DIR?.trim() || '/run/rs-boxd/tmp';
     const expectedTmpPrefix = boxdSocket ? join(boxdTmpDir, 'job-') : join(fakeRoot, 'jobs', 'tmp-');
@@ -114,34 +155,34 @@ async function main() {
     if (boxdSocket) {
       // rs-boxd runs with NoNewPrivileges=yes, and its jobs inherit no_new_privs. In sudo mode it
       // cannot be set (sudo is setuid), so this check runs only through rs-boxd.
-      const nnp = await runner.run(noNewPrivsSnippet(), 30_000);
+      const nnp = await trackRun(runner.run(noNewPrivsSnippet(), 30_000, shutdownAc.signal));
       outputs.noNewPrivs = nnp.output.trim();
       checks.noNewPrivsInBoxdJob = reportsNoNewPrivs(nnp.output);
     }
 
     if (secretFile) {
-      const s = await runner.run(tryReadSnippet(secretFile), 30_000);
+      const s = await trackRun(runner.run(tryReadSnippet(secretFile), 30_000, shutdownAc.signal));
       outputs.secretFile = s.output.trim();
       checks.cannotReadSecretFile = s.output.includes('DENIED');
     }
-    const env = await runner.run(tryReadSnippet(`/proc/${process.pid}/environ`), 30_000);
+    const env = await trackRun(runner.run(tryReadSnippet(`/proc/${process.pid}/environ`), 30_000, shutdownAc.signal));
     outputs.botEnviron = env.output.trim();
     checks.cannotReadBotEnviron = env.output.includes('DENIED');
-    const code = await runner.run(tryReadSnippet(join(ROOT, 'package.json')), 30_000);
+    const code = await trackRun(runner.run(tryReadSnippet(join(ROOT, 'package.json')), 30_000, shutdownAc.signal));
     outputs.code = code.output.trim();
     checks.canReadCode = code.output.includes('READ ');
 
     // A job that leaves a process behind. After the job, no process of the box user may stay.
-    await runner.run(`Bun.spawn(['sleep', '120'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref(); return 'left a sleeper';`, 30_000);
+    await trackRun(runner.run(`Bun.spawn(['sleep', '120'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref(); return 'left a sleeper';`, 30_000, shutdownAc.signal));
     const ps = Bun.spawnSync(['pgrep', '-u', boxUser]);
     checks.noProcessAfterJob = ps.exitCode === 1;
     outputs.pgrep = new TextDecoder().decode(ps.stdout).trim();
     checks.flagOnlyDuringJobs = flags.length > 0 && flags.every((f, i) => f === (i % 2 === 0));
   } finally {
-    rmSync(fakeRoot, { recursive: true, force: true });
+    await cleanup();
   }
   console.log(JSON.stringify({ checks, outputs }));
-  process.exit(Object.values(checks).every(Boolean) ? 0 : 1);
+  process.exit(!interrupted && Object.values(checks).every(Boolean) ? 0 : 1);
 }
 
 if (import.meta.main) {

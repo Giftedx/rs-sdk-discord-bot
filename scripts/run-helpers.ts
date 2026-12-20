@@ -154,6 +154,9 @@ export function startCountingRelay(targetPort: number): CountingRelay {
     hostname: '127.0.0.1',
     port: 0,
     fetch(req, srv) {
+      if (req.headers.get('origin') !== null) {
+        return new Response('forbidden origin', { status: 403 });
+      }
       return srv.upgrade(req, { data: { upstream: null, queue: [] } }) ? undefined : new Response('upgrade only', { status: 426 });
     },
     websocket: {
@@ -167,20 +170,20 @@ export function startCountingRelay(targetPort: number): CountingRelay {
           if (kind) counts[kind]++;
           ws.send(text);
         });
-        up.addEventListener('close', () => ws.close());
-        up.addEventListener('error', () => ws.close());
+        up.addEventListener('close', () => { try { ws.close(); } catch { /* already closed */ } });
+        up.addEventListener('error', () => { try { ws.close(); } catch { /* already closed */ } });
       },
       message(ws, raw) {
         const text = typeof raw === 'string' ? raw : raw.toString('utf8');
         const up = ws.data.upstream;
         if (up && up.readyState === WebSocket.OPEN) up.send(text); else ws.data.queue.push(text);
       },
-      close(ws) { ws.data.upstream?.close(); },
+      close(ws) { try { ws.data.upstream?.close(); } catch { /* already closed */ } },
     },
   });
   return {
     port: server.port as number,
     counts: () => ({ ...counts }),
-    stop: async () => { await server.stop(true); },
+    stop: async () => { void server.stop(true); },
   };
 }

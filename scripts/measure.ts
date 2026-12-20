@@ -15,12 +15,10 @@ import type { Browser, Page } from 'puppeteer';
 import { launchBrowserWithProfile, type ProfiledBrowser } from '../src/gamelink/browser-profile';
 import { createActionPolicy } from '../src/gamelink/policy';
 import { startProxy, type ProxyHandle } from '../src/gamelink/proxy';
-import { openGameTab, type GameTab } from '../src/gamelink/game-tab';
+import { openGameTab, safePageUrl, type GameTab } from '../src/gamelink/game-tab';
 import { availableParallelism } from 'node:os';
 import { browserCompanions, clockTicksPerSecond, readMeminfoKb, readProcInfo, readTreesPss, sampleTrees, type Sample } from '../src/measure/proc';
 import { RAW, ROOT, boxChildCommand, boxChildEnv, loadModeConfig, makeRedact, newBootToken, parseMode, provenance, sleep, waitUntil, type Mode } from './run-helpers';
-
-const log = (line: string) => console.error(`[measure] ${line}`);
 
 const FRAME_INTERVAL_MS = 5_000;
 const CARD_INTERVAL_MS = 60_000;
@@ -28,6 +26,8 @@ const KEEPALIVE_INTERVAL_MS = 60_000;
 const IN_GAME_TIMEOUT_MS = 120_000;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const BOX_READY_TIMEOUT_MS = 120_000;
+const BOX_LINES_CAP = 500;
+const BOX_KILL_WAIT_MS = 5_000;
 // The cores this machine gives to processes; "CPU % of all cores" is "CPU % of 1 core" / CORES.
 const CORES = availableParallelism();
 
@@ -112,6 +112,7 @@ async function main() {
   const password = config.account.password;
   const bootToken = newBootToken();
   const redact = makeRedact(bootToken, password);
+  const log = (line: string) => console.error(`[measure] ${redact(line)}`);
 
   const startedAt = new Date();
   const stamp = startedAt.toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
@@ -128,6 +129,7 @@ async function main() {
   let frameTimer: ReturnType<typeof setInterval> | null = null;
   let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   let exitCode = 1;
+  let loggedOut = false;
 
   const frames = { ok: 0, failed: 0 };
   let frameBusy = false;
@@ -183,7 +185,7 @@ async function main() {
       while ((nl = pending.indexOf('\n')) >= 0) {
         const line = redact(pending.slice(0, nl));
         pending = pending.slice(nl + 1);
-        boxLines.push(`${name}: ${line}`);
+        if (boxLines.length < BOX_LINES_CAP) boxLines.push(`${name}: ${line}`);
         appendFileSync(boxLogPath, `${name}: ${line}\n`);
         const m = /^ready (\d+)$/.exec(line);
         if (name === 'stdout' && m && boxReadyMs === null) boxReadyMs = Number(m[1]);
@@ -191,7 +193,7 @@ async function main() {
     }
     if (pending) {
       const line = redact(pending);
-      boxLines.push(`${name}: ${line}`);
+      if (boxLines.length < BOX_LINES_CAP) boxLines.push(`${name}: ${line}`);
       appendFileSync(boxLogPath, `${name}: ${line}\n`);
     }
   }
@@ -237,13 +239,35 @@ async function main() {
       stopFrameLoop();
       if (keepAliveTimer) clearInterval(keepAliveTimer);
       if (box && box.exitCode === null) {
-        box.kill('SIGTERM');
-        const t = setTimeout(() => box?.kill('SIGKILL'), 5_000);
-        await box.exited;
-        clearTimeout(t);
+        try { box.kill('SIGTERM'); } catch { /* already exited */ }
+        let t: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const exited = await Promise.race([
+            box.exited.catch(() => -1).then(() => true),
+            new Promise<false>(resolve => { t = setTimeout(() => resolve(false), BOX_KILL_WAIT_MS); }),
+          ]);
+          if (!exited) {
+            try { box.kill('SIGKILL'); } catch { /* already exited */ }
+            let t2: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                box.exited.catch(() => -1),
+                new Promise<void>(resolve => { t2 = setTimeout(resolve, BOX_KILL_WAIT_MS); }),
+              ]);
+            } finally {
+              clearTimeout(t2);
+            }
+          }
+        } finally {
+          clearTimeout(t);
+        }
       }
       await proxy?.stop().catch(() => {});
       await closeCard().catch(() => {});
+      if (!loggedOut && tab) {
+        loggedOut = true;
+        await tab.logout().catch(() => false);
+      }
       await tab?.close().catch(() => {});
       await pb?.close().catch(() => {});
     })();
@@ -257,7 +281,7 @@ async function main() {
   }
 
   try {
-    log(`mode ${mode}${quick ? ' (quick)' : ''}, account ${account}, gateway ${config.gatewayUrl}, bot page ${config.botPageUrl}`);
+    log(`mode ${mode}${quick ? ' (quick)' : ''}, account ${account}, gateway ${safePageUrl(config.gatewayUrl)}, bot page ${safePageUrl(config.botPageUrl)}`);
     log(`settle ${SETTLE_MS / 1000} s, ${SAMPLES} samples of ${WINDOW_MS / 1000} s per scenario`);
     const meminfoStart = readMeminfoKb();
     const kernel = readFileSync('/proc/sys/kernel/osrelease', 'utf8').trim();
@@ -397,6 +421,7 @@ async function main() {
     console.log(`samples: ${SAMPLES} x ${WINDOW_MS / 1000} s per scenario after ${SETTLE_MS / 1000} s settle; 'all' includes this process (proxy host)`);
     console.log(`written: ${outPath}`);
     exitCode = results.every(r => r.inGameAtEnd && r.pssMbMean > 0 && r.cpuPercentMean > 0) ? 0 : 1;
+    loggedOut = true;
     await tab.logout().catch(() => false);
   } catch (error) {
     log(`failed: ${error instanceof Error ? redact(error.message) : 'unknown error'}`);

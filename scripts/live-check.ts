@@ -41,12 +41,22 @@ export function parseLiveCheckArgs(args: readonly string[]): Mode | null {
   return parseMode(args[0]);
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export function makeLiveRedact(account: string, password: string): (text: string) => string {
   // No boot token in this script; redact the password and the account name.
   const redactPassword = makeRedact('\u0000no-boot-token\u0000', password);
+  const trimmed = account.trim();
+  const accountRe = trimmed.length >= 3 ? new RegExp(escapeRe(trimmed), 'gi') : null;
+  const encoded = trimmed.length > 0 ? encodeURIComponent(trimmed) : '';
+  const statusRe = trimmed.length > 0
+    ? new RegExp(`/status/(?:${escapeRe(trimmed)}${encoded !== trimmed ? `|${escapeRe(encoded)}` : ''})(?=[/?#\\s"']|$)`, 'gi')
+    : null;
   return (text: string) => {
-    const out = redactPassword(text);
-    return account.length >= 4 ? out.split(account).join('<account>') : out;
+    let out = redactPassword(text);
+    if (statusRe) out = out.replace(statusRe, '/status/<account>');
+    if (accountRe) out = out.replace(accountRe, '<account>');
+    return out;
   };
 }
 
@@ -214,13 +224,30 @@ async function main() {
   let pb: ProfiledBrowser | null = null;
   let tab: GameTab | null = null;
   let exitCode = 1;
+  let loggedOut = false;
+  let persisted = false;
   let cleanupPromise: Promise<void> | null = null;
+
+  function persistResult() {
+    if (persisted) return;
+    persisted = true;
+    try {
+      writeFileSync(outPath, JSON.stringify(redactJsonStrings(result, redact), null, 2) + '\n');
+    } catch (err) {
+      log(`failed to write ${outPath}: ${errText(err)}`);
+    }
+  }
 
   function cleanup(): Promise<void> {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
+      if (!loggedOut && tab) {
+        loggedOut = true;
+        await tab.logout().catch(() => false);
+      }
       await tab?.close().catch(() => {});
       await pb?.close().catch(() => {});
+      persistResult();
     })();
     return cleanupPromise;
   }
@@ -319,6 +346,7 @@ async function main() {
       try {
         if (inGame || (await readClient(page))?.ingame === true) {
           result.logout.inGameFalseAfterMs = await logoutAndWait(t);
+          loggedOut = result.logout.inGameFalseAfterMs !== null;
           log(`ingame false after ${result.logout.inGameFalseAfterMs} ms`);
           if (result.logout.inGameFalseAfterMs !== null) {
             const outStart = Date.now();
@@ -349,8 +377,13 @@ async function main() {
         : new URL(config.gatewayUrl.replace(/^ws/, 'http')).origin;
       const statusUrl = `${gatewayOrigin}/status/${encodeURIComponent(account)}`;
       const res = await fetch(statusUrl, { signal: AbortSignal.timeout(STATUS_DEADLINE_MS) });
-      const body = (await res.json()) as { status?: unknown };
-      result.gatewayStatusAfterLogout = typeof body.status === 'string' ? body.status : null;
+      if (!res.ok) throw new Error(`gateway status HTTP ${res.status}`);
+      const body: unknown = await res.json();
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new Error('gateway status response is not a JSON object');
+      }
+      const status = (body as { status?: unknown }).status;
+      result.gatewayStatusAfterLogout = typeof status === 'string' ? status : null;
       log(`gateway status: ${result.gatewayStatusAfterLogout}`);
     } catch (err) {
       fail('step 7', err);
@@ -362,7 +395,6 @@ async function main() {
     fail('run', err);
   } finally {
     await cleanup();
-    writeFileSync(outPath, JSON.stringify(redactJsonStrings(result, redact), null, 2) + '\n');
     log(`wrote ${outPath}; exit ${exitCode}`);
   }
   process.exit(exitCode);

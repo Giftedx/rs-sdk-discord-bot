@@ -49,6 +49,21 @@ export function resultLine(output: string): string {
   return (err ?? lines.filter(Boolean).at(-1) ?? '').slice(0, 300);
 }
 
+export function isSeedSoftFailure(output: string): boolean {
+  if (/"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/.test(output)) return true;
+  const section = output.match(/(?:^|\n)── Result ──\r?\n([\s\S]*?)(?=\n── |$)/)?.[1];
+  if (!section) return false;
+  try {
+    const parsed = JSON.parse(section) as { __jobOutcome?: unknown; ok?: unknown; success?: unknown } | null;
+    if (parsed && typeof parsed === 'object') {
+      return parsed.__jobOutcome === 'fail' || parsed.ok === false || parsed.success === false;
+    }
+  } catch { /* plain text result */ }
+  return false;
+}
+
+const CLEANUP_WAIT_MS = 10_000;
+
 async function main() {
   if (process.argv.slice(2).length > 0) {
     console.error('usage: RS_ACCOUNT=seedlocal RS_PASSWORD=x bun scripts/seed-check.ts');
@@ -61,17 +76,31 @@ async function main() {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
+  const only = parseSeedOnly(process.env.SEED_ONLY);
+  const allSeeds = readSeeds(process.env.SEED_DIR || join(ROOT, 'seed'));
+  const knownNames = new Set(allSeeds.map(s => s.name));
+  const unknown = only.filter(name => !knownNames.has(name));
+  if (unknown.length > 0) {
+    console.error(`seed-check: unknown SEED_ONLY name(s): ${unknown.join(', ')}`);
+    process.exit(2);
+  }
+  const seeds = parseSeedOrder(allSeeds, only);
+  if (seeds.length === 0) {
+    console.error('seed-check: no seed scripts matched');
+    process.exit(2);
+  }
+
   const config = loadModeConfig('local');
   const bootToken = newBootToken();
   const redact = makeRedact(bootToken, config.account.password);
   const dataDir = createScratchDir('seed-check');
   mkdirSync(RAW, { recursive: true });
-  const only = parseSeedOnly(process.env.SEED_ONLY);
 
   let pb: ProfiledBrowser | null = null;
   let tab: GameTab | null = null;
   let sup: Supervisor | null = null;
   let proxy: ProxyHandle | null = null;
+  let activeRun: Promise<unknown> | null = null;
   let exitCode = 1;
   let cleanupPromise: Promise<void> | null = null;
   const shutdownAc = new AbortController();
@@ -79,11 +108,26 @@ async function main() {
   function cleanup(): Promise<void> {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
+      if (activeRun) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            activeRun.catch(() => {}),
+            new Promise<void>(resolve => { timer = setTimeout(resolve, CLEANUP_WAIT_MS); }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       sup?.stop();
       await proxy?.stop().catch(() => {});
       await tab?.close().catch(() => {});
       await pb?.close().catch(() => {});
-      rmSync(dataDir, { recursive: true, force: true });
+      try {
+        rmSync(dataDir, { recursive: true, force: true });
+      } catch (err) {
+        log(`cleanup warning: failed to remove scratch dir: ${redact(err instanceof Error ? err.message : String(err))}`);
+      }
     })();
     return cleanupPromise;
   }
@@ -96,7 +140,6 @@ async function main() {
   }
 
   try {
-    const seeds = parseSeedOrder(readSeeds(process.env.SEED_DIR || join(ROOT, 'seed')), only);
     pb = await launchBrowserWithProfile(config.chromePath ? { executablePath: config.chromePath } : {});
     const browser = pb.browser;
     tab = await openGameTab({ browser, botPageUrl: config.botPageUrl, account: config.account.name, password: config.account.password, fps: config.fps });
@@ -120,19 +163,29 @@ async function main() {
 
     let failed = 0;
     for (const seed of seeds) {
+      if (shutdownAc.signal.aborted) break;
       const body = seed.body.replace(/const MAX_MS = [^;]+;/, `const MAX_MS = ${seedMs};`);
+      const runOpts = seed.name === 'walk-to' ? { args: { place: 'lumbridge' } } : undefined;
       // A walk inside a script can last up to 2 minutes after MAX_MS runs out.
-      const r = await runner.run(body, seedMs + 150_000, shutdownAc.signal);
-      const line = { script: seed.name, exitCode: r.exitCode, timedOut: r.timedOut, seconds: Math.round(r.durationMs / 1000), result: resultLine(r.output) };
+      const run = runner.run(body, seedMs + 150_000, shutdownAc.signal, runOpts);
+      activeRun = run;
+      let r: Awaited<typeof run>;
+      try {
+        r = await run;
+      } finally {
+        if (activeRun === run) activeRun = null;
+      }
+      const softFail = isSeedSoftFailure(r.output);
+      const line = { script: seed.name, exitCode: r.exitCode, timedOut: r.timedOut, softFail, seconds: Math.round(r.durationMs / 1000), result: resultLine(r.output) };
       writeFileSync(join(RAW, `seed-check-${seed.name}.txt`), r.output);
-      if (r.exitCode !== 0 || r.timedOut || r.output.includes('── Error ──')) {
+      if (r.exitCode !== 0 || r.timedOut || r.output.includes('── Error ──') || softFail) {
         failed++;
         log(`${seed.name} output tail:\n${r.output.slice(-1500)}`);
       }
       console.log(JSON.stringify(line));
     }
     console.log(JSON.stringify({ scripts: seeds.length, failed, supervisor: s.status() }));
-    exitCode = failed === 0 ? 0 : 1;
+    exitCode = failed === 0 && !shutdownAc.signal.aborted ? 0 : 1;
     await tab.logout().catch(() => false);
   } catch (err) {
     log(`failed: ${redact(err instanceof Error ? err.message : String(err))}`);
