@@ -603,6 +603,50 @@ export function createGuildRouter(ctx: GuildContext) {
     return null;
   }
 
+  function matchDropFactsForQuestion(text: string): string | null {
+    const wd = ctx.worldData;
+    if (!wd || isPersonalStateQuestion(text)) return null;
+    if (!/\b(?:drop|drops|dropped|loot|drop table|get)\b/i.test(text)) return null;
+
+    const cleanTarget = (raw: string) => raw.replace(/[?!.,'"]+$/g, '').trim();
+    const npcPatterns = [
+      /\bwhat\s+(?:do|does|can|will)\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40}?)\s+(?:usually\s+)?drop\b/i,
+      /\b([a-z][a-z0-9 '’-]{1,40}?)\s+drop\s+table\b/i,
+      /\b(?:what\s+are\s+(?:the\s+)?)?([a-z][a-z0-9 '’-]{1,40}?)\s+drops\b/i,
+    ];
+    for (const re of npcPatterns) {
+      const m = re.exec(text);
+      if (!m) continue;
+      const npc = cleanTarget(m[1]!).replace(/s$/i, (s, off, str) => (str.slice(0, off).length >= 3 && !/(?:ss|us|is)$/i.test(str) ? '' : s));
+      const query = cleanTarget(m[1]!);
+      if (query.length < 2) continue;
+      let facts = wd.inspectNpc(query);
+      if (facts.startsWith('No rev-289 NPC found') && npc !== query && npc.length >= 2) {
+        facts = wd.inspectNpc(npc);
+      }
+      if (!facts.startsWith('No rev-289 ') && !facts.startsWith('Game data content')) {
+        return `Server code:\n${facts.slice(0, 1_500)}`;
+      }
+    }
+
+    const itemPatterns = [
+      /\b(?:who|what|which\s+(?:npc|monster|mob)s?)\s+drops?\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
+      /\bwhere\s+(?:do|can)\s+(?:i|we|you)\s+get\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
+      /\bwhere\s+to\s+get\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
+    ];
+    for (const re of itemPatterns) {
+      const m = re.exec(text);
+      if (!m) continue;
+      const item = cleanTarget(m[1]!);
+      if (item.length < 2) continue;
+      const facts = wd.findItemSource(item);
+      if (!facts.startsWith('No rev-289 ') && !facts.startsWith('Game data content')) {
+        return `Server code:\n${facts.slice(0, 1_500)}`;
+      }
+    }
+    return null;
+  }
+
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<QuickAnswer> {
     if (budget.overCap()) return { text: capReachedMessage(), action: null };
     let knowledge = '';
@@ -615,6 +659,13 @@ export function createGuildRouter(ctx: GuildContext) {
         knowledge = hasBase ? `${qFacts}\n\n---\n\n${knowledge}` : qFacts;
       }
     } catch (err) { log(`quest lookup failed: ${errText(err)}`); }
+    try {
+      const dropFacts = matchDropFactsForQuestion(text);
+      if (dropFacts) {
+        const hasBase = knowledge && knowledge !== 'No match.' && knowledge !== 'Give some search words.';
+        knowledge = hasBase ? `${dropFacts}\n\n---\n\n${knowledge}` : dropFacts;
+      }
+    } catch (err) { log(`drop lookup failed: ${errText(err)}`); }
     const summary = ctx.gameStateSummary?.() ?? null;
     let questLine = '';
     try {

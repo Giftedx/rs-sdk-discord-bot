@@ -197,5 +197,8 @@ describe('fact notes, task notes, the item ledger and finished quests in the pro
     const sys = systemPrompt('# API');
     expect(sys).toContain('<untrusted_discord_history>');
     expect(sys).toContain('kind: "script"');
+    expect(sys).toContain('lootNearby');
+    expect(sys).toContain('Notable ground loot');
+    expect(lookupApi('# API', 'lootNearby')).toContain('helpers.lootNearby');
   });
 });

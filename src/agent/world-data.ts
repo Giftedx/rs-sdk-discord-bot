@@ -27,6 +27,8 @@ export interface WorldData {
   lookupGameData(query: string, kind?: LookupKind): string;
   findItemSource(itemQuery: string, nearPos?: { x: number; z: number }): string;
   inspectNpc(npcQuery: string, playerCombatLevel?: number): string;
+  describeGroundItems?(items: ReadonlyArray<{ id: number; name: string; count: number; distance: number; reachable?: boolean | null }>): string | null;
+  npcLootSummary?(npcName: string): string | null;
 }
 
 interface ObjEntry {
@@ -37,6 +39,7 @@ interface ObjEntry {
   cost: number;
   members: boolean;
   stackable: boolean;
+  noted?: boolean;
   wearpos?: string;
   edible: boolean;
   heals?: number;
@@ -113,10 +116,230 @@ interface SpellEntry {
   teleCoord?: WorldTile;
 }
 
+type SharedTableKind = 'herb' | 'jewel' | 'ultrarare';
+type DropTableKind = SharedTableKind | 'clue_easy' | 'clue_medium' | 'clue_hard';
+
 interface DropItem {
   itemDebug: string;
   qty: string;
+  minQty: number;
+  maxQty: number;
   note?: string;
+  weight?: number;
+  denom?: number;
+}
+
+interface SharedDropTableRef {
+  kind: DropTableKind;
+  weight?: number;
+  denom?: number;
+  multiRoll?: boolean;
+}
+
+interface DropProb {
+  weight: number;
+  denom: number;
+}
+
+const SHARED_TABLE_LABELS: Record<DropTableKind, string> = {
+  herb: 'Herb table (unidentified herbs)',
+  jewel: 'Gem/Rare table',
+  ultrarare: 'Rare drop table (dragon med, rune gear, dragonstone)',
+  clue_easy: 'Easy clue scroll',
+  clue_medium: 'Medium clue scroll',
+  clue_hard: 'Hard clue scroll',
+};
+
+const SHARED_TABLE_SOURCE_LABELS: Record<SharedTableKind, string> = {
+  herb: 'Herb table (~randomherb)',
+  jewel: 'Gem/Rare table (~randomjewel)',
+  ultrarare: 'Rare drop table (~ultrarare_getitem)',
+};
+
+const HERBLORE_SECONDARY_DEBUGS = new Set([
+  'limpwurt_root', 'snape_grass', 'white_berries', 'red_spiders_eggs',
+  'unicorn_horn_dust', 'wine_of_zamorak', 'eye_of_newt',
+]);
+
+const isHerbDebug = (d: string) => d.startsWith('unidentified_');
+const isRuneDebug = (d: string) => /^[a-z]+rune$/.test(d) && d !== 'blankrune';
+const isEssenceDebug = (d: string) => d === 'blankrune' || d === 'cert_blankrune';
+const isGemDebug = (d: string) => /^uncut_|^(?:dragonstone|diamond|ruby|emerald|sapphire)$/.test(d);
+const isAmmoDebug = (d: string) => /(?:arrow|bolt|dart|javelin|knife)(?:_p)?$/.test(d);
+const isBarOrOreDebug = (d: string) => /(?:_bar|_ore|^coal)$/.test(d);
+const isValuableBoneDebug = (d: string) => d === 'big_bones' || d === 'dragon_bones' || d === 'babydragon_bones';
+const isKeyOrTalismanDebug = (d: string) => /^keyhalf|talisman$/.test(d);
+const isClueDebug = (d: string) => d.startsWith('trail_clue_');
+
+function formatGp(gp: number): string {
+  if (gp >= 1000) return `${(gp / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(gp);
+}
+
+function formatQtyRange(minQty: number, maxQty: number, fallbackQty: string): string {
+  if (minQty > 0 && maxQty > 0) {
+    if (minQty === maxQty) return minQty > 1 ? `x${minQty}` : '';
+    return `x${minQty}-${maxQty}`;
+  }
+  return fallbackQty && fallbackQty !== '1' ? `x${fallbackQty}` : '';
+}
+
+function formatProb(weight: number | undefined, denom: number | undefined, exact = false): string | null {
+  if (!weight || !denom || weight <= 0 || denom <= 0) return null;
+  if (weight === 1) return `${exact ? '' : ''}${weight}/${denom}`;
+  return `${exact ? '' : '~'}${weight}/${denom}`;
+}
+
+function parseTopLevelArgs(callArgs: string): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < callArgs.length; i++) {
+    const ch = callArgs[i]!;
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      args.push(callArgs.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = callArgs.slice(start).trim();
+  if (tail) args.push(tail);
+  return args;
+}
+
+function parseObjAddCalls(line: string): { itemArg: string; qtyArg?: string }[] {
+  const out: { itemArg: string; qtyArg?: string }[] = [];
+  const re = /\bobj_add(?:all)?\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    let i = m.index + m[0].length;
+    let depth = 1;
+    while (i < line.length && depth > 0) {
+      const ch = line[i]!;
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      i++;
+    }
+    if (depth !== 0) continue;
+    const inner = line.slice(m.index + m[0].length, i - 1);
+    const args = parseTopLevelArgs(inner);
+    if (args.length < 2) continue;
+    const itemArg = args[1]!;
+    // obj_add(coord, ~randomherb, ^lootdrop_duration) has no explicit qty arg.
+    const qtyArg = args.length >= 3 && !args[2]!.startsWith('^') ? args[2]! : undefined;
+    out.push({ itemArg, qtyArg });
+  }
+  return out;
+}
+
+function normalizeDropQty(rawQty: string | undefined): { qty: string; minQty: number; maxQty: number } {
+  if (!rawQty) return { qty: '1', minQty: 1, maxQty: 1 };
+  const s = rawQty.trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return { qty: s, minQty: n, maxQty: n };
+  }
+  const range = /^~random_range\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(s);
+  if (range) {
+    const a = Number(range[1]);
+    const b = Number(range[2]);
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return { qty: `${lo}-${hi}`, minQty: lo, maxQty: hi };
+  }
+  const addInc = /^add\(\s*(\d+)\s*,\s*randominc\(\s*(\d+)\s*\)\s*\)$/.exec(s);
+  if (addInc) {
+    const a = Number(addInc[1]);
+    const b = Number(addInc[2]);
+    return { qty: `${a}-${a + b}`, minQty: a, maxQty: a + b };
+  }
+  const calcRand = /^calc\(\s*(\d+)\s*\+\s*random\(\s*(\d+)\s*\)\s*\)$/.exec(s);
+  if (calcRand) {
+    const a = Number(calcRand[1]);
+    const b = Number(calcRand[2]);
+    const hi = Math.max(a, a + b - 1);
+    return { qty: `${a}-${hi}`, minQty: a, maxQty: hi };
+  }
+  return { qty: s, minQty: 1, maxQty: 1 };
+}
+
+function displayObjName(o: ObjEntry | undefined, fallback: string): string {
+  if (!o) return fallback;
+  return o.noted ? `${o.name} (noted)` : o.name;
+}
+
+function scoreDropValue(itemDebug: string, o: ObjEntry | undefined, maxQty: number, weight?: number, denom?: number): number {
+  const unitCost = o?.cost ?? 0;
+  const estMaxGp = itemDebug === 'coins' ? maxQty : unitCost * Math.max(1, maxQty);
+  let score = Math.min(estMaxGp, 200_000) / 10;
+  if (denom && denom >= 256 && weight === 1 && unitCost >= 500) score += 1000;
+  if (unitCost >= 10_000) score += 600;
+  else if (unitCost >= 1_000) score += 250;
+  if (o?.edible) score += 180 + (o.heals ?? 0) * 5;
+  if (isClueDebug(itemDebug)) score += 500;
+  if (isKeyOrTalismanDebug(itemDebug)) score += 200;
+  if (isHerbDebug(itemDebug) || HERBLORE_SECONDARY_DEBUGS.has(itemDebug)) score += 190;
+  if (isRuneDebug(itemDebug)) score += 170 + Math.min(maxQty * 4, 80);
+  if (isEssenceDebug(itemDebug)) score += o?.noted ? 180 : 60;
+  if (isGemDebug(itemDebug)) score += 175;
+  if (o?.noted && maxQty > 1) score += 150;
+  if (isValuableBoneDebug(itemDebug)) score += 140;
+  if (itemDebug.startsWith('dragonhide')) score += 160;
+  if (isBarOrOreDebug(itemDebug)) score += 120;
+  if (itemDebug === 'coins') score += 90 + Math.min(maxQty / 5, 60);
+  if (isAmmoDebug(itemDebug)) score += (o?.stackable ? 75 : 20) + Math.min(maxQty * 2, 40);
+  if (o?.stackable && score < 50) score += 35;
+  if (itemDebug === 'bones' || itemDebug === 'ashes') score = Math.min(score, 10);
+  return score;
+}
+
+function formatDropTags(itemDebug: string, o: ObjEntry | undefined, weight?: number, denom?: number, includeCommonOdds = false): string[] {
+  const tags: string[] = [];
+  const prob = formatProb(weight, denom);
+  if (prob && (includeCommonOdds || (denom !== undefined && weight !== undefined && weight / denom <= 0.1))) {
+    tags.push(prob);
+  }
+  if (o && itemDebug !== 'coins') {
+    if (o.cost >= 500) {
+      tags.push(`${formatGp(o.cost)} gp / alch ${formatGp(Math.floor(o.cost * 0.6))}`);
+    } else if (o.cost >= 100) {
+      tags.push(`${o.cost} gp`);
+    }
+    if (o.edible) tags.push(o.heals !== undefined ? `food +${o.heals} HP` : 'food');
+    if (o.stackable && !o.noted) tags.push('stack');
+  } else if (itemDebug === 'coins') {
+    tags.push('stack');
+  }
+  return tags;
+}
+
+function parseSharedTableItems(procs: Map<string, string>): Map<SharedTableKind, Set<string>> {
+  const out = new Map<SharedTableKind, Set<string>>();
+  const scanProc = (procName: string): Set<string> => {
+    const items = new Set<string>();
+    const body = procs.get(procName) ?? '';
+    for (const m of body.matchAll(/return\s*\(\s*([a-z0-9_]+)/g)) {
+      const id = m[1]!;
+      if (id !== 'null' && id !== 'coins' && id !== 'true' && id !== 'false') items.add(id);
+    }
+    for (const m of body.matchAll(/\$drop\s*=\s*([a-z0-9_]+)/g)) {
+      const id = m[1]!;
+      if (id !== 'null' && id !== 'coins') items.add(id);
+    }
+    return items;
+  };
+  const mega = scanProc('megararetable');
+  const herbs = scanProc('randomherb');
+  const jewels = scanProc('randomjewel');
+  for (const x of mega) jewels.add(x);
+  const ultra = scanProc('ultrarare_getitem');
+  for (const x of jewels) ultra.add(x);
+  for (const x of mega) ultra.add(x);
+  out.set('herb', herbs);
+  out.set('jewel', jewels);
+  out.set('ultrarare', ultra);
+  return out;
 }
 
 interface NamePool {
@@ -653,14 +876,18 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
   let rs2CombatDropCache: {
     magicAttacks: Map<string, number>;
     byNpc: Map<string, DropItem[]>;
+    tablesByNpc: Map<string, SharedDropTableRef[]>;
     byItem: Map<string, { npcDebug: string; qty: string; note?: string }[]>;
+    sharedTableItems: Map<SharedTableKind, Set<string>>;
   } | undefined;
   const getRs2CombatAndDrops = () => {
     if (rs2CombatDropCache) return rs2CombatDropCache;
     const magicAttacks = new Map<string, number>();
     const byNpc = new Map<string, DropItem[]>();
+    const tablesByNpc = new Map<string, SharedDropTableRef[]>();
     const byItem = new Map<string, { npcDebug: string; qty: string; note?: string }[]>();
-    rs2CombatDropCache = { magicAttacks, byNpc, byItem };
+    const sharedTableItems = new Map<SharedTableKind, Set<string>>();
+    rs2CombatDropCache = { magicAttacks, byNpc, tablesByNpc, byItem, sharedTableItems };
     if (!hasContent) return rs2CombatDropCache;
 
     const spellMax = new Map<string, number>();
@@ -684,7 +911,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     for (const file of rs2Files) {
       const text = readFileSync(file, 'utf8');
       const hasCombat = text.includes('ai_opplayer2') || text.includes('ai_applayer2') || text.includes('npc_cast_spell');
-      const hasDrop = text.includes('ai_queue3') || text.includes('obj_add(');
+      const hasDrop = text.includes('ai_queue3') || text.includes('obj_add(') || text.includes('obj_addall(') || text.includes('[proc,randomherb]') || text.includes('[proc,randomjewel]') || text.includes('[proc,ultrarare_getitem]') || text.includes('[proc,megararetable]');
       if (!hasCombat && !hasDrop) continue;
       const parts = text.split(/^\[([a-z0-9_]+),([^\]]+)\]/m);
       for (let i = 1; i < parts.length; i += 3) {
@@ -699,6 +926,8 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         }
       }
     }
+
+    for (const [k, v] of parseSharedTableItems(procs)) sharedTableItems.set(k, v);
 
     for (const [subject, bodies] of rawAttacks) {
       let max = 0;
@@ -720,45 +949,256 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
       if (max > 0) magicAttacks.set(subject, max);
     }
 
-    const extractFromBody = (subject: string, body: string, seen: Set<string>) => {
-      for (const m of body.matchAll(/obj_add\([^,]+,\s*([a-z0-9_]+)\s*,\s*([^,)]+)/g)) {
-        const itemDebug = m[1]!;
-        if (itemDebug === 'npc_param') continue;
-        const qty = m[2]!.trim();
-        const npcList = byNpc.get(subject) ?? [];
-        if (!npcList.some(d => d.itemDebug === itemDebug && d.qty === qty)) {
-          npcList.push({ itemDebug, qty });
-          byNpc.set(subject, npcList);
-        }
-        const itemList = byItem.get(itemDebug) ?? [];
-        if (!itemList.some(d => d.npcDebug === subject && d.qty === qty)) {
-          itemList.push({ npcDebug: subject, qty });
-          byItem.set(itemDebug, itemList);
-        }
+    const usesDeathDrop = new Set<string>();
+    const addNpcDrop = (subject: string, itemDebug: string, qtyInfo: { qty: string; minQty: number; maxQty: number }, opts: { note?: string; prob?: DropProb } = {}) => {
+      const npcList = byNpc.get(subject) ?? [];
+      const existing = npcList.find(d => d.itemDebug === itemDebug && d.qty === qtyInfo.qty && d.note === opts.note);
+      if (!existing) {
+        npcList.push({
+          itemDebug,
+          qty: qtyInfo.qty,
+          minQty: qtyInfo.minQty,
+          maxQty: qtyInfo.maxQty,
+          ...(opts.note ? { note: opts.note } : {}),
+          ...(opts.prob ? { weight: opts.prob.weight, denom: opts.prob.denom } : {}),
+        });
+        byNpc.set(subject, npcList);
+      } else if (opts.prob && existing.denom === opts.prob.denom && existing.weight !== undefined) {
+        existing.weight += opts.prob.weight;
       }
-      for (const m of body.matchAll(/(?:@|gosub\()([a-z0-9_]+)/g)) {
-        const procName = m[1]!;
-        if (seen.has(procName) || /^npc_death$/.test(procName)) continue;
-        const sub = procs.get(procName);
-        if (!sub) continue;
-        seen.add(procName);
-        extractFromBody(subject, sub, seen);
+      const itemList = byItem.get(itemDebug) ?? [];
+      if (!itemList.some(d => d.npcDebug === subject && d.qty === qtyInfo.qty)) {
+        itemList.push({ npcDebug: subject, qty: qtyInfo.qty, ...(opts.note ? { note: opts.note } : {}) });
+        byItem.set(itemDebug, itemList);
       }
     };
+
+    const addTableRef = (subject: string, kind: DropTableKind, prob?: DropProb, branchSeen?: Set<DropTableKind>) => {
+      const list = tablesByNpc.get(subject) ?? [];
+      const existing = list.find(t => t.kind === kind);
+      if (branchSeen?.has(kind)) {
+        if (existing) existing.multiRoll = true;
+        return;
+      }
+      branchSeen?.add(kind);
+      if (!existing) {
+        list.push({ kind, ...(prob ? { weight: prob.weight, denom: prob.denom } : {}) });
+        tablesByNpc.set(subject, list);
+      } else if (prob && existing.denom === prob.denom && existing.weight !== undefined) {
+        existing.weight += prob.weight;
+      }
+    };
+
+    const extractFromBody = (subject: string, body: string, seen: Set<string>, inheritedProb?: DropProb) => {
+      // Track brace depth, active random(N) ladders per depth, and active branch probabilities.
+      let depth = 0;
+      let topLevelConditional = false;
+      const probStack: (DropProb | undefined)[] = [];
+      const branchTableSeenStack: Set<DropTableKind>[] = [];
+      const ladders = new Map<number, { varName: string; denom: number; prev: number }>();
+
+      const currentProb = (): DropProb | undefined => {
+        for (let i = probStack.length - 1; i >= 0; i--) {
+          if (probStack[i]) return probStack[i];
+        }
+        return inheritedProb;
+      };
+
+      const currentBranchTables = (): Set<DropTableKind> | undefined => branchTableSeenStack[branchTableSeenStack.length - 1];
+
+      const handleObjAdds = (stmt: string, overrideProb: DropProb | undefined, isAlwaysHere: boolean, branchTables?: Set<DropTableKind>) => {
+        for (const call of parseObjAddCalls(stmt)) {
+          const itemArg = call.itemArg;
+          if (itemArg === 'npc_param(death_drop)' || itemArg === 'npc_param') {
+            usesDeathDrop.add(subject);
+            continue;
+          }
+          if (itemArg === '~randomherb') {
+            addTableRef(subject, 'herb', overrideProb, branchTables);
+            continue;
+          }
+          if (itemArg === '~randomjewel') {
+            addTableRef(subject, 'jewel', overrideProb, branchTables);
+            continue;
+          }
+          if (itemArg === '~ultrarare_getitem') {
+            addTableRef(subject, 'ultrarare', overrideProb, branchTables);
+            continue;
+          }
+          if (!/^[a-z0-9_]+$/.test(itemArg) || itemArg === 'null') continue;
+          const qtyInfo = normalizeDropQty(call.qtyArg);
+          addNpcDrop(subject, itemArg, qtyInfo, {
+            ...(isAlwaysHere ? { note: 'always' } : {}),
+            ...(!isAlwaysHere && overrideProb ? { prob: overrideProb } : {}),
+          });
+        }
+      };
+
+      for (const rawLine of body.split(/\r?\n/)) {
+        const line = rawLine.replace(/\/\/.*$/, '').trim();
+        if (!line) continue;
+
+        // Clue scroll tertiary drop procs: ~trail_easycluedrop(128, npc_coord);
+        for (const cm of line.matchAll(/~trail_(easy|medium|hard)cluedrop\(\s*(\d+)/g)) {
+          const tier = cm[1] as 'easy' | 'medium' | 'hard';
+          addTableRef(subject, `clue_${tier}`, { weight: 1, denom: Number(cm[2]) });
+        }
+
+        // Handle leading closing braces (e.g. `} else if (...) {` or `}`).
+        let rest = line;
+        let closedBranch = false;
+        while (rest.startsWith('}')) {
+          rest = rest.slice(1).trim();
+          if (depth > 0) {
+            ladders.delete(depth);
+            depth--;
+            probStack.pop();
+            branchTableSeenStack.pop();
+            closedBranch = true;
+          }
+        }
+        if (!rest) continue;
+
+        // Ignore the standard npc_findhero guard so unconditional drops below it stay "always".
+        if (/^if\s*\(\s*npc_findhero\s*=\s*\^false\s*\)/.test(rest)) {
+          const opens = (rest.match(/\{/g) ?? []).length;
+          const closes = (rest.match(/\}/g) ?? []).length;
+          for (let i = 0; i < opens - closes; i++) {
+            depth++;
+            probStack.push(undefined);
+            branchTableSeenStack.push(new Set());
+          }
+          continue;
+        }
+
+        // Detect random roll assignment: def_int $r = random(128); or $r = random(26);
+        const randAssign = /^(?:def_int\s+)?(\$[a-z0-9_]+)\s*=\s*random\(\s*(\d+)\s*\)\s*;/.exec(rest);
+        if (randAssign) {
+          ladders.set(depth, { varName: randAssign[1]!, denom: Number(randAssign[2]), prev: 0 });
+          if (depth === 0) topLevelConditional = true;
+          continue;
+        }
+
+        // Match if / else if / else branch headers.
+        const directProbIf = /^(?:else\s+)?if\s*\(\s*random\(\s*(\d+)\s*\)\s*=\s*0\s*\)\s*(.*)$/.exec(rest);
+        const varLtIf = /^(else\s+)?if\s*\(\s*(\$[a-z0-9_]+)\s*<\s*(\d+)\s*\)\s*(.*)$/.exec(rest);
+        const bareElse = /^else\s*(.*)$/.exec(rest);
+        const otherIf = /^(?:else\s+)?if\s*\(/.exec(rest);
+
+        if (directProbIf || varLtIf || bareElse) {
+          let branchProb: DropProb | undefined;
+          let tail = '';
+          if (directProbIf) {
+            branchProb = { weight: 1, denom: Number(directProbIf[1]) };
+            tail = directProbIf[2]!;
+          } else if (varLtIf) {
+            const isElseIf = Boolean(varLtIf[1]);
+            const varName = varLtIf[2]!;
+            const bound = Number(varLtIf[3]);
+            tail = varLtIf[4]!;
+            const lad = ladders.get(depth);
+            if (lad && lad.varName === varName) {
+              const prev = isElseIf || closedBranch ? lad.prev : 0;
+              if (bound > prev && bound <= lad.denom) {
+                branchProb = { weight: bound - prev, denom: lad.denom };
+              }
+              lad.prev = bound;
+            }
+          } else if (bareElse) {
+            tail = bareElse[1]!;
+            const lad = ladders.get(depth);
+            if (lad && lad.prev < lad.denom) {
+              branchProb = { weight: lad.denom - lad.prev, denom: lad.denom };
+              lad.prev = lad.denom;
+            }
+          }
+
+          if (depth === 0) topLevelConditional = true;
+          if (tail.startsWith('{')) {
+            const afterBrace = tail.slice(1).trim();
+            depth++;
+            probStack.push(branchProb ?? currentProb());
+            branchTableSeenStack.push(new Set());
+            if (afterBrace) {
+              const closeIdx = afterBrace.indexOf('}');
+              if (closeIdx >= 0) {
+                const inner = afterBrace.slice(0, closeIdx).trim();
+                handleObjAdds(inner, currentProb(), false, currentBranchTables());
+                ladders.delete(depth);
+                depth--;
+                probStack.pop();
+                branchTableSeenStack.pop();
+              } else {
+                handleObjAdds(afterBrace, currentProb(), false, currentBranchTables());
+              }
+            }
+          } else if (tail) {
+            // Single-line unbraced if/else if/else statement.
+            handleObjAdds(tail, branchProb ?? currentProb(), false, new Set());
+          }
+          continue;
+        }
+
+        if (otherIf || /^switch_/.test(rest)) {
+          if (depth === 0) topLevelConditional = true;
+          const opens = (rest.match(/\{/g) ?? []).length;
+          const closes = (rest.match(/\}/g) ?? []).length;
+          for (let i = 0; i < opens - closes; i++) {
+            depth++;
+            probStack.push(undefined);
+            branchTableSeenStack.push(new Set());
+          }
+          continue;
+        }
+
+        const isAlwaysHere = depth === 0 && !topLevelConditional;
+        handleObjAdds(rest, isAlwaysHere ? undefined : currentProb(), isAlwaysHere, currentBranchTables());
+
+        for (const m of rest.matchAll(/(?:@|gosub\()([a-z0-9_]+)/g)) {
+          const procName = m[1]!;
+          if (seen.has(procName) || /^npc_death$/.test(procName) || /^trail_check/.test(procName)) continue;
+          const sub = procs.get(procName);
+          if (!sub) continue;
+          seen.add(procName);
+          extractFromBody(subject, sub, seen, isAlwaysHere ? undefined : currentProb());
+        }
+
+        const opens = (rest.match(/\{/g) ?? []).length;
+        const closes = (rest.match(/\}/g) ?? []).length;
+        if (opens > closes) {
+          for (let i = 0; i < opens - closes; i++) {
+            depth++;
+            probStack.push(undefined);
+            branchTableSeenStack.push(new Set());
+          }
+        } else if (closes > opens) {
+          for (let i = 0; i < closes - opens && depth > 0; i++) {
+            ladders.delete(depth);
+            depth--;
+            probStack.pop();
+            branchTableSeenStack.pop();
+          }
+        }
+      }
+    };
+
     for (const t of dropTriggers) {
       extractFromBody(t.subject, t.body, new Set());
     }
     for (const npc of getNpcs().values()) {
-      if (!npc.deathDrop) continue;
+      if (npc.deathDrop === 'null') continue;
+      const defaultDrop = npc.deathDrop
+        ?? (usesDeathDrop.has(npc.debug) || (npc.category && usesDeathDrop.has(`_${npc.category}`)) ? 'bones' : undefined);
+      if (!defaultDrop) continue;
       const npcList = byNpc.get(npc.debug) ?? [];
-      if (!npcList.some(d => d.itemDebug === npc.deathDrop)) {
-        npcList.unshift({ itemDebug: npc.deathDrop, qty: '1', note: 'always' });
+      if (!npcList.some(d => d.itemDebug === defaultDrop)) {
+        npcList.unshift({ itemDebug: defaultDrop, qty: '1', minQty: 1, maxQty: 1, note: 'always' });
         byNpc.set(npc.debug, npcList);
       }
-      const itemList = byItem.get(npc.deathDrop) ?? [];
+      const itemList = byItem.get(defaultDrop) ?? [];
       if (!itemList.some(d => d.npcDebug === npc.debug)) {
         itemList.push({ npcDebug: npc.debug, qty: '1', note: 'always' });
-        byItem.set(npc.deathDrop, itemList);
+        byItem.set(defaultDrop, itemList);
       }
     }
     return rs2CombatDropCache;
@@ -840,11 +1280,51 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     }
     for (const [id, debug] of pack.byId) {
       if (!objCache.has(debug)) {
+        if (debug.startsWith('cert_')) {
+          const base = objCache.get(debug.slice(5));
+          if (base) {
+            objCache.set(debug, {
+              debug,
+              id,
+              name: base.name,
+              normName: base.normName,
+              cost: base.cost,
+              members: base.members,
+              stackable: true,
+              noted: true,
+              edible: false,
+              bonuses: [],
+              iops: [],
+            });
+            continue;
+          }
+        }
         const display = debug.replace(/_/g, ' ');
         objCache.set(debug, { debug, id, name: display, normName: norm(display), cost: 0, members: false, stackable: false, edible: false, bonuses: [], iops: [] });
       }
     }
     return objCache;
+  };
+
+  let objsByIdCache: Map<number, ObjEntry> | undefined;
+  const getObjsById = (): Map<number, ObjEntry> => {
+    if (objsByIdCache) return objsByIdCache;
+    objsByIdCache = new Map();
+    for (const o of getObjs().values()) {
+      if (o.id !== undefined) objsByIdCache.set(o.id, o);
+    }
+    return objsByIdCache;
+  };
+
+  let objsByNormNameCache: Map<string, ObjEntry> | undefined;
+  const getObjsByNormName = (): Map<string, ObjEntry> => {
+    if (objsByNormNameCache) return objsByNormNameCache;
+    objsByNormNameCache = new Map();
+    for (const o of getObjs().values()) {
+      const prev = objsByNormNameCache.get(o.normName);
+      if (!prev || (prev.noted && !o.noted)) objsByNormNameCache.set(o.normName, o);
+    }
+    return objsByNormNameCache;
   };
 
   let spellsCache: SpellEntry[] | undefined;
@@ -1518,7 +1998,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
       const matched = [...objs.values()]
         .map(o => ({ o, score: scoreMatch(qNorm, terms, o.normName, o.debug) }))
         .filter(x => x.score > 0)
-        .sort((a, b) => b.score - a.score || a.o.name.localeCompare(b.o.name));
+        .sort((a, b) => b.score - a.score || Number(Boolean(a.o.noted)) - Number(Boolean(b.o.noted)) || a.o.name.localeCompare(b.o.name));
 
       if (matched.length === 0) return `No rev-289 item found matching "${itemQuery}".`;
 
@@ -1530,11 +2010,14 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
 
       const lines: string[] = [];
       const top = matched[0]!.score >= 90
-        ? matched.filter(m => m.o.normName === matched[0]!.o.normName).slice(0, 2)
+        ? matched.filter(m => m.o.normName === matched[0]!.o.normName && !m.o.noted).slice(0, 2)
         : matched.slice(0, 3);
+      const selected = top.length > 0 ? top : matched.slice(0, 2);
 
-      for (const { o } of top) {
-        lines.push(`=== ${o.name} (id ${o.id ?? '?'}, cost ${o.cost} gp${o.members ? ', members' : ''}) ===`);
+      for (const { o } of selected) {
+        const notedTag = o.noted ? ', noted' : '';
+        const alchTag = o.cost >= 500 ? `, high alch ${Math.floor(o.cost * 0.6)} gp` : '';
+        lines.push(`=== ${o.name} (id ${o.id ?? '?'}, cost ${o.cost} gp${alchTag}${notedTag}${o.members ? ', members' : ''}) ===`);
 
         // 1. Shops
         const sellers = sellersByItem.get(o.debug) ?? [];
@@ -1563,7 +2046,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
           lines.push('- Ground spawns: none');
         }
 
-        // 3. NPC drops
+        // 3. NPC drops (direct + shared drop tables)
         const rawDrops = drops.byItem.get(o.debug) ?? [];
         const npcDrops: { label: string; tiles: WorldTile[] }[] = [];
         for (const d of rawDrops) {
@@ -1592,7 +2075,47 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
             lines.push(`- Dropped by: ${nd.label}${loc}`);
           }
           if (sortedDrops.length > 6) lines.push(`  (+${sortedDrops.length - 6} more NPCs)`);
-        } else {
+        }
+
+        const sharedSources: string[] = [];
+        for (const [kind, itemSet] of drops.sharedTableItems) {
+          if (!itemSet.has(o.debug)) continue;
+          const matchingNpcs: { n: NpcEntry; tiles: WorldTile[]; rate: number }[] = [];
+          const seenNpc = new Set<string>();
+          const seenName = new Set<string>();
+          for (const [subj, refs] of drops.tablesByNpc) {
+            const hit = refs.find(r => r.kind === kind);
+            if (!hit) continue;
+            const rate = hit.weight && hit.denom ? hit.weight / hit.denom : 0;
+            const list = subj.startsWith('_') ? (npcsByCategory.get(subj.slice(1)) ?? []) : [npcs.get(subj)].filter((x): x is NpcEntry => Boolean(x));
+            for (const n of list) {
+              if (seenNpc.has(n.debug)) continue;
+              const tiles = n.id !== undefined ? (spawns.npc.get(n.id) ?? []) : [];
+              if (tiles.length === 0) continue;
+              seenNpc.add(n.debug);
+              matchingNpcs.push({ n, tiles, rate });
+            }
+          }
+          matchingNpcs.sort((a, b) => {
+            if (nearPos) {
+              const da = Math.min(...a.tiles.map(t => tileDistance(t, nearPos)));
+              const db = Math.min(...b.tiles.map(t => tileDistance(t, nearPos)));
+              if (da !== db) return da - db;
+            }
+            return b.rate - a.rate || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999) || a.n.name.localeCompare(b.n.name);
+          });
+          const distinct = matchingNpcs.filter(x => {
+            if (seenName.has(x.n.normName)) return false;
+            seenName.add(x.n.normName);
+            return true;
+          });
+          const sample = distinct.slice(0, 5).map(x => `${x.n.name}${x.n.combatLevel ? ` (lvl ${x.n.combatLevel})` : ''}`).join(', ');
+          sharedSources.push(`${SHARED_TABLE_SOURCE_LABELS[kind]}${sample ? ` — e.g. ${sample}${distinct.length > 5 ? ` (+${distinct.length - 5} more)` : ''}` : ''}`);
+        }
+        for (const s of sharedSources) {
+          lines.push(`- Shared drop table: ${s}`);
+        }
+        if (npcDrops.length === 0 && sharedSources.length === 0) {
           lines.push('- Dropped by: none found in drop scripts');
         }
       }
@@ -1606,16 +2129,63 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
       if (terms.length === 0) return 'Give an NPC name to inspect.';
 
       const npcs = getNpcs();
-      const matched = [...npcs.values()]
-        .map(n => ({ n, score: scoreMatch(qNorm, terms, n.normName, n.debug) }))
-        .filter(x => x.score > 0)
-        .sort((a, b) => b.score - a.score || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999) || a.n.name.localeCompare(b.n.name));
-
-      if (matched.length === 0) return `No rev-289 NPC found matching "${npcQuery}".`;
-
       const spawns = getSpawns();
       const drops = getDrops();
       const objs = getObjs();
+      const hasSpawns = (n: NpcEntry) => n.id !== undefined && (spawns.npc.get(n.id)?.length ?? 0) > 0;
+
+      const matched = [...npcs.values()]
+        .map(n => ({ n, score: scoreMatch(qNorm, terms, n.normName, n.debug) }))
+        .filter(x => x.score > 0)
+        .sort((a, b) =>
+          b.score - a.score
+          || Number(hasSpawns(b.n)) - Number(hasSpawns(a.n))
+          || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999)
+          || a.n.name.localeCompare(b.n.name),
+        );
+
+      if (matched.length === 0) return `No rev-289 NPC found matching "${npcQuery}".`;
+
+      const mergeDropsForNpc = (n: NpcEntry) => {
+        const rawDrops = [
+          ...(drops.byNpc.get(n.debug) ?? []),
+          ...(n.category ? (drops.byNpc.get(`_${n.category}`) ?? []) : []),
+        ];
+        const merged = new Map<string, DropItem>();
+        for (const d of rawDrops) {
+          const prev = merged.get(d.itemDebug);
+          if (!prev) {
+            merged.set(d.itemDebug, { ...d });
+          } else {
+            prev.minQty = Math.min(prev.minQty, d.minQty);
+            prev.maxQty = Math.max(prev.maxQty, d.maxQty);
+            prev.qty = prev.minQty === prev.maxQty ? String(prev.maxQty) : `${prev.minQty}-${prev.maxQty}`;
+            if (d.note === 'always') prev.note = 'always';
+            if (d.weight !== undefined && d.denom !== undefined) {
+              if (prev.denom === d.denom && prev.weight !== undefined) prev.weight += d.weight;
+              else if (prev.denom === undefined) { prev.weight = d.weight; prev.denom = d.denom; }
+            }
+          }
+        }
+        const rawTables = [
+          ...(drops.tablesByNpc.get(n.debug) ?? []),
+          ...(n.category ? (drops.tablesByNpc.get(`_${n.category}`) ?? []) : []),
+        ];
+        const mergedTables = new Map<DropTableKind, SharedDropTableRef>();
+        for (const t of rawTables) {
+          const prev = mergedTables.get(t.kind);
+          if (!prev) {
+            mergedTables.set(t.kind, { ...t });
+          } else {
+            if (t.multiRoll) prev.multiRoll = true;
+            if (t.weight !== undefined && t.denom !== undefined) {
+              if (prev.denom === t.denom && prev.weight !== undefined) prev.weight += t.weight;
+              else if (prev.denom === undefined) { prev.weight = t.weight; prev.denom = t.denom; }
+            }
+          }
+        }
+        return { drops: [...merged.values()], tables: [...mergedTables.values()] };
+      };
 
       const lines: string[] = [];
       for (const { n } of matched.slice(0, 3)) {
@@ -1653,24 +2223,175 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         const tiles = n.id !== undefined ? (spawns.npc.get(n.id) ?? []) : [];
         lines.push(`- Spawns (${tiles.length}): ${formatTilesSummary(tiles, undefined, 4)}`);
 
-        const dropItems = [
-          ...(drops.byNpc.get(n.debug) ?? []),
-          ...(n.category ? (drops.byNpc.get(`_${n.category}`) ?? []) : []),
-        ];
-        if (dropItems.length > 0) {
-          const unique = new Map<string, DropItem>();
-          for (const d of dropItems) if (!unique.has(d.itemDebug)) unique.set(d.itemDebug, d);
-          const formatted = [...unique.values()].slice(0, 10).map(d => {
-            const itemName = objs.get(d.itemDebug)?.name ?? d.itemDebug;
-            return `${itemName}${d.note ? ` (${d.note})` : ''}`;
-          });
-          lines.push(`- Notable drops: ${formatted.join(', ')}${unique.size > 10 ? ` (+${unique.size - 10} more)` : ''}`);
-        } else {
+        const { drops: npcDrops, tables } = mergeDropsForNpc(n);
+        const alwaysDrops = npcDrops.filter(d => d.note === 'always');
+        const otherDrops = npcDrops.filter(d => d.note !== 'always');
+
+        if (alwaysDrops.length === 0 && tables.length === 0 && otherDrops.length === 0) {
           lines.push('- Notable drops: none recorded');
+        } else {
+          if (alwaysDrops.length > 0) {
+            const formatted = alwaysDrops.map(d => {
+              const o = objs.get(d.itemDebug);
+              const qtyStr = formatQtyRange(d.minQty, d.maxQty, d.qty);
+              const val = o && o.cost >= 100 ? `, ${formatGp(o.cost)} gp` : '';
+              return `${displayObjName(o, d.itemDebug)}${qtyStr ? ` ${qtyStr}` : ''} (always${val})`;
+            });
+            lines.push(`- Always drops: ${formatted.join(', ')}`);
+          }
+          if (tables.length > 0) {
+            const formatted = tables.map(t => {
+              const label = SHARED_TABLE_LABELS[t.kind];
+              const prob = formatProb(t.weight, t.denom, t.kind.startsWith('clue_'));
+              const multi = t.multiRoll ? 'multi' : '';
+              const meta = [multi, prob].filter(Boolean).join(', ');
+              return meta ? `${label} (${meta})` : label;
+            });
+            lines.push(`- Drop tables: ${formatted.join(', ')}`);
+          }
+          if (otherDrops.length > 0) {
+            const ranked = otherDrops
+              .map(d => ({ d, o: objs.get(d.itemDebug), score: scoreDropValue(d.itemDebug, objs.get(d.itemDebug), d.maxQty, d.weight, d.denom) }))
+              .sort((a, b) => b.score - a.score || (b.o?.cost ?? 0) - (a.o?.cost ?? 0) || a.d.itemDebug.localeCompare(b.d.itemDebug));
+            const formatted = ranked.slice(0, 15).map(({ d, o }) => {
+              const qtyStr = formatQtyRange(d.minQty, d.maxQty, d.qty);
+              const tags = formatDropTags(d.itemDebug, o, d.weight, d.denom);
+              return `${displayObjName(o, d.itemDebug)}${qtyStr ? ` ${qtyStr}` : ''}${tags.length ? ` (${tags.join(', ')})` : ''}`;
+            });
+            lines.push(`- Notable drops: ${formatted.join(', ')}${ranked.length > 15 ? ` (+${ranked.length - 15} more)` : ''}`);
+          }
         }
       }
 
       return clipLines(lines);
+    },
+
+    describeGroundItems(items) {
+      if (!hasContent || !items.length) return null;
+      const byId = getObjsById();
+      const byName = getObjsByNormName();
+      const notable: { label: string; score: number; distance: number }[] = [];
+      for (const g of items) {
+        if (g.reachable === false) continue;
+        const o = byId.get(g.id) ?? byName.get(norm(g.name));
+        const dbg = o?.debug ?? norm(g.name).replace(/ /g, '_');
+        const unitCost = o?.cost ?? 0;
+        const estValue = dbg === 'coins' ? g.count : unitCost * Math.max(1, g.count);
+        const isNotable =
+          estValue >= 100
+          || (dbg === 'coins' && g.count >= 10)
+          || isHerbDebug(dbg)
+          || HERBLORE_SECONDARY_DEBUGS.has(dbg)
+          || isRuneDebug(dbg)
+          || isEssenceDebug(dbg)
+          || isGemDebug(dbg)
+          || isClueDebug(dbg)
+          || isKeyOrTalismanDebug(dbg)
+          || isValuableBoneDebug(dbg)
+          || isBarOrOreDebug(dbg)
+          || isAmmoDebug(dbg)
+          || dbg.startsWith('dragonhide')
+          || Boolean(o?.noted)
+          || Boolean(o?.edible)
+          || (Boolean(o?.stackable) && g.count >= 5);
+        if (!isNotable) continue;
+        const score = scoreDropValue(dbg, o, g.count);
+        const tags: string[] = [];
+        if (isHerbDebug(dbg)) tags.push('herb');
+        if (isClueDebug(dbg)) tags.push('clue');
+        if (isKeyOrTalismanDebug(dbg)) tags.push('key/talisman');
+        if (dbg !== 'coins' && unitCost >= 500) {
+          tags.push(`${formatGp(estValue)} gp / alch ${formatGp(Math.floor(unitCost * 0.6))}`);
+        } else if (dbg !== 'coins' && estValue >= 100) {
+          tags.push(`${formatGp(estValue)} gp`);
+        }
+        if (o?.edible) tags.push(o.heals !== undefined ? `food +${o.heals} HP` : 'food');
+        if (o?.noted) tags.push('noted');
+        else if (o?.stackable || dbg === 'coins') tags.push('stack');
+        tags.push(`${g.distance}t`);
+        const qtyStr = g.count > 1 ? ` x${g.count}` : '';
+        notable.push({ label: `${o ? o.name : g.name}${qtyStr} (${tags.join(', ')})`, score, distance: g.distance });
+      }
+      if (notable.length === 0) return null;
+      notable.sort((a, b) => b.score - a.score || a.distance - b.distance);
+      const shown = notable.slice(0, 8).map(n => n.label);
+      const more = notable.length > shown.length ? ` (+${notable.length - shown.length} more)` : '';
+      const line = `Notable ground loot: ${shown.join(', ')}${more}`;
+      return line.length > 350 ? `${line.slice(0, 346)}...` : line;
+    },
+
+    npcLootSummary(npcName: string) {
+      if (!hasContent || !npcName.trim()) return null;
+      const { qNorm, terms } = queryTerms(npcName);
+      if (terms.length === 0) return null;
+      const npcs = getNpcs();
+      const spawns = getSpawns();
+      const drops = getDrops();
+      const objs = getObjs();
+      const hasSpawns = (n: NpcEntry) => n.id !== undefined && (spawns.npc.get(n.id)?.length ?? 0) > 0;
+      const best = [...npcs.values()]
+        .map(n => ({ n, score: scoreMatch(qNorm, terms, n.normName, n.debug) }))
+        .filter(x => x.score >= 80)
+        .sort((a, b) =>
+          b.score - a.score
+          || Number(hasSpawns(b.n)) - Number(hasSpawns(a.n))
+          || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999),
+        )[0]?.n;
+      if (!best) return null;
+      const rawDrops = [
+        ...(drops.byNpc.get(best.debug) ?? []),
+        ...(best.category ? (drops.byNpc.get(`_${best.category}`) ?? []) : []),
+      ];
+      const rawTables = [
+        ...(drops.tablesByNpc.get(best.debug) ?? []),
+        ...(best.category ? (drops.tablesByNpc.get(`_${best.category}`) ?? []) : []),
+      ];
+      if (rawDrops.length === 0 && rawTables.length === 0) return null;
+
+      const merged = new Map<string, DropItem>();
+      for (const d of rawDrops) {
+        const prev = merged.get(d.itemDebug);
+        if (!prev) merged.set(d.itemDebug, { ...d });
+        else {
+          prev.minQty = Math.min(prev.minQty, d.minQty);
+          prev.maxQty = Math.max(prev.maxQty, d.maxQty);
+          prev.qty = prev.minQty === prev.maxQty ? String(prev.maxQty) : `${prev.minQty}-${prev.maxQty}`;
+          if (d.note === 'always') prev.note = 'always';
+        }
+      }
+      const always = [...merged.values()].filter(d => d.note === 'always');
+      const other = [...merged.values()].filter(d => d.note !== 'always');
+      const parts: string[] = [];
+      if (always.length > 0) parts.push(`Always: ${always.map(d => displayObjName(objs.get(d.itemDebug), d.itemDebug)).join(', ')}`);
+      if (rawTables.length > 0) {
+        const seenKind = new Set<DropTableKind>();
+        const tLabels: string[] = [];
+        for (const t of rawTables) {
+          if (seenKind.has(t.kind)) continue;
+          seenKind.add(t.kind);
+          const short = t.kind === 'herb' ? 'Herbs'
+            : t.kind === 'jewel' ? 'Gems/Rare'
+              : t.kind === 'ultrarare' ? 'RDT'
+                : t.kind === 'clue_easy' ? 'Easy clue'
+                  : t.kind === 'clue_medium' ? 'Medium clue'
+                    : 'Hard clue';
+          tLabels.push(short);
+        }
+        parts.push(`Tables: ${tLabels.join(', ')}`);
+      }
+      if (other.length > 0) {
+        const top = other
+          .map(d => ({ d, o: objs.get(d.itemDebug), score: scoreDropValue(d.itemDebug, objs.get(d.itemDebug), d.maxQty, d.weight, d.denom) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5)
+          .map(({ d, o }) => {
+            const qtyStr = formatQtyRange(d.minQty, d.maxQty, d.qty);
+            return `${displayObjName(o, d.itemDebug)}${qtyStr ? ` ${qtyStr}` : ''}`;
+          });
+        parts.push(`Notable: ${top.join(', ')}`);
+      }
+      const line = `Drops for ${best.name}: ${parts.join('; ')}`;
+      return line.length > 220 ? `${line.slice(0, 216)}...` : line;
     },
   };
 }

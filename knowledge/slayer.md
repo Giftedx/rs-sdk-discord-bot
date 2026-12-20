@@ -4,6 +4,7 @@ Checked against the server code (vendor/rs-sdk at 871cca19a, `skill_slayer/` and
 
 - Slayer is active on this server. Talk to a **Slayer Master** (`Talk-to`) for a monster assignment. Each on-task kill gives Slayer XP equal to the monster's hitpoints times this server's **10x** Slayer rate; off-task kills give 0 Slayer XP.
 - Your first task also grants an **Enchanted gem** (`Activate` to check your current task, kills remaining, tips, and best Slayer Master). When you finish, the game sends: `"You've completed your task, return to a Slayer Master."`
+- Many Slayer monsters drop valuable unidentified herbs, runes, noted rune essence, clue scrolls, and rare gear (plus food on some tasks). Call `inspect_npc` before preparing so you bring the right supplies and leave inventory space for loot.
 - Main Slayer dungeons: **Slayer Tower** (NW of Canifis, entrance double doors around `(3428, 3535)`, needs Priest in Peril for Morytania) and **Fremennik Slayer Dungeon** (near Rellekka, cave entrance at `(2796, 3615)` teleporting to `(2808, 10002)`).
 
 ## Slayer Masters

@@ -413,6 +413,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           const stateSummary = s
             ? [
                 s.player ? `Place: ${formatPlace(s.player.worldX, s.player.worldZ, s.player.level)}` : null,
+                ctx.worldData?.describeGroundItems?.(s.groundItems ?? []) ?? null,
                 formatWorldStateSummary(s),
               ].filter(Boolean).join('\n')
             : ctx.gameState().slice(0, 1_500);

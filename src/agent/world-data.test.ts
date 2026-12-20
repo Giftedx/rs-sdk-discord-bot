@@ -308,4 +308,191 @@ describe('world-data', () => {
     expect(chicken).toContain('Feather');
     expect(chicken).toContain('Raw shrimps');
   });
+
+  test('loot intelligence: shared drop tables, clue rolls, noted items, null death_drop, default bones, ground loot and summary', () => {
+    const dir = makeFixture();
+    writeFileSync(join(dir, 'pack', 'obj.pack'), [
+      readFileSync(join(dir, 'pack', 'obj.pack'), 'utf8').trim(),
+      '199=unidentified_guam',
+      '207=unidentified_ranarr',
+      '1617=uncut_diamond',
+      '1147=rune_med_helm',
+      '1436=blankrune',
+      '1437=cert_blankrune',
+      '995=coins',
+      '563=lawrune',
+      '379=lobster',
+      '175=bolt',
+    ].join('\n') + '\n');
+    writeFileSync(join(dir, 'scripts', 'core', 'configs', 'loot.obj'), [
+      '[unidentified_guam]',
+      'name=Herb',
+      'cost=0',
+      'members=yes',
+      '[unidentified_ranarr]',
+      'name=Herb',
+      'cost=0',
+      'members=yes',
+      '[uncut_diamond]',
+      'name=Uncut diamond',
+      'cost=200',
+      '[rune_med_helm]',
+      'name=Rune med helm',
+      'cost=19200',
+      '[blankrune]',
+      'name=Rune essence',
+      'cost=4',
+      '[coins]',
+      'name=Coins',
+      'cost=1',
+      'stackable=yes',
+      '[lawrune]',
+      'name=Law rune',
+      'cost=240',
+      'stackable=yes',
+      '[lobster]',
+      'name=Lobster',
+      'cost=150',
+      'iop1=Eat',
+      '[bolt]',
+      'name=Bolt',
+      'cost=2',
+      'stackable=yes',
+    ].join('\n'));
+    writeFileSync(join(dir, 'pack', 'npc.pack'), [
+      readFileSync(join(dir, 'pack', 'npc.pack'), 'utf8').trim(),
+      '50=test_monster',
+      '51=test_spider',
+    ].join('\n') + '\n');
+    writeFileSync(join(dir, 'scripts', 'core', 'configs', 'loot.npc'), [
+      '[test_monster]',
+      'name=Test monster',
+      'vislevel=40',
+      'hitpoints=50',
+      'attack=20',
+      'strength=20',
+      'defence=20',
+      'op2=Attack',
+      '[test_spider]',
+      'name=Test spider',
+      'vislevel=5',
+      'hitpoints=10',
+      'param=death_drop,null',
+      'op2=Attack',
+    ].join('\n'));
+    writeFileSync(join(dir, 'scripts', 'core', 'scripts', 'loot.rs2'), [
+      '[proc,randomherb]()(namedobj, int)',
+      'return (unidentified_ranarr, 1);',
+      '[proc,randomjewel]()(namedobj, int)',
+      'return (uncut_diamond, 1);',
+      '[proc,ultrarare_getitem]()(namedobj, int)',
+      'return (rune_med_helm, 1);',
+      '[ai_queue3,test_monster]',
+      'gosub(npc_death);',
+      'if (npc_findhero = ^false) {',
+      '    return;',
+      '}',
+      'obj_add(npc_coord, npc_param(death_drop), 1, ^lootdrop_duration);',
+      'obj_add(npc_coord, lobster, 1, ^lootdrop_duration);',
+      '~trail_hardcluedrop(128, npc_coord);',
+      'if (random(512) = 0) {',
+      '    obj_add(npc_coord, rune_med_helm, 1, ^lootdrop_duration);',
+      '    return;',
+      '}',
+      'def_int $random = random(128);',
+      'if ($random < 10) {',
+      '    obj_add(npc_coord, cert_blankrune, 30, ^lootdrop_duration);',
+      '} else if ($random < 30) {',
+      '    obj_add(npc_coord, ~randomherb, ^lootdrop_duration);',
+      '} else if ($random < 40) {',
+      '    obj_add(npc_coord, bolt, ~random_range(2, 12), ^lootdrop_duration);',
+      '} else if ($random < 45) {',
+      '    obj_add(npc_coord, ~randomjewel, ^lootdrop_duration);',
+      '} else if ($random < 47) {',
+      '    obj_add(npc_coord, ~ultrarare_getitem, ^lootdrop_duration);',
+      '}',
+      '[ai_queue3,test_spider]',
+      'gosub(npc_death);',
+      'obj_add(npc_coord, npc_param(death_drop), 1, ^lootdrop_duration);',
+    ].join('\n'));
+
+    const wd = createWorldData(dir);
+    const mon = wd.inspectNpc('test monster', 30);
+    expect(mon).toContain('Bones (always)');
+    expect(mon).toContain('Lobster (always');
+    expect(mon).toContain('Herb table (unidentified herbs) (~20/128)');
+    expect(mon).toContain('Gem/Rare table (~5/128)');
+    expect(mon).toContain('Rare drop table');
+    expect(mon).toContain('Hard clue scroll (1/128)');
+    expect(mon).toContain('Rune med helm (1/512, 19.2k gp / alch 11.5k)');
+    expect(mon).toContain('Rune essence (noted) x30');
+    expect(mon).toContain('Bolt x2-12');
+
+    const spider = wd.inspectNpc('test spider', 10);
+    expect(spider).not.toContain('null (always)');
+
+    const lootLine = wd.describeGroundItems?.([
+      { id: 526, name: 'Bones', count: 1, distance: 1 },
+      { id: 1147, name: 'Rune med helm', count: 1, distance: 3 },
+      { id: 207, name: 'Herb', count: 1, distance: 2 },
+      { id: 1617, name: 'Uncut diamond', count: 1, distance: 4, reachable: false },
+    ]) ?? '';
+    expect(lootLine).toContain('Notable ground loot:');
+    expect(lootLine).toContain('Rune med helm (19.2k gp / alch 11.5k, 3t)');
+    expect(lootLine).toContain('Herb (herb, 2t)');
+    expect(lootLine).not.toContain('Uncut diamond');
+    expect(lootLine).not.toContain('Bones');
+
+    expect(wd.describeGroundItems?.([{ id: 526, name: 'Bones', count: 1, distance: 1 }])).toBeNull();
+    expect(wd.npcLootSummary?.('test monster')).toContain('Drops for Test monster:');
+  });
+
+  test.skipIf(!existsSync(join(REAL_CONTENT, 'pack', 'obj.pack')))('real rev-289 loot intelligence: skeleton, chaos druid, abyssal demon, black dragon, giant spider, shared tables', () => {
+    const wd = createWorldData(REAL_CONTENT);
+
+    const skel = wd.inspectNpc('skeleton', 30);
+    expect(skel.indexOf('skeleton_unagressive')).toBeGreaterThan(-1);
+    expect(skel).not.toContain('skull_skeleton');
+    expect(skel).toContain('Bones (always)');
+    expect(skel).toContain('Herb table');
+    expect(skel).toContain('Gem/Rare table');
+    expect(skel).toContain('Coins x2-48');
+    expect(skel.length).toBeLessThanOrEqual(3_500);
+
+    const druid = wd.inspectNpc('chaos druid', 30);
+    expect(druid).toContain('Herb table');
+    expect(druid).toContain('Gem/Rare table');
+    expect(druid).toContain('Law rune');
+
+    const abyssal = wd.inspectNpc('abyssal demon', 100);
+    expect(abyssal).toContain('Ashes (always)');
+    expect(abyssal).toContain('Abyssal whip');
+    expect(abyssal).toContain('1/512');
+    expect(abyssal).toContain('Rune essence (noted)');
+    expect(abyssal).toContain('Lobster');
+    expect(abyssal).toContain('food');
+    expect(abyssal).toContain('Herb table');
+    expect(abyssal).toContain('Rare drop table');
+
+    const dragon = wd.inspectNpc('black dragon', 100);
+    expect(dragon).toContain('Dragon bones (always)');
+    expect(dragon).toContain('Dragonhide (always)');
+    expect(dragon).toContain('Hard clue scroll (1/128)');
+    expect(dragon).toContain('Rare drop table');
+
+    const spider = wd.inspectNpc('giant spider', 10);
+    expect(spider).not.toContain('null (always)');
+
+    const hill = wd.inspectNpc('hill giant', 40);
+    expect(hill).toContain('Big bones (always)');
+    expect(hill).toContain('Limpwurt root');
+    expect(hill).toContain('Herb table');
+
+    const ranarr = wd.findItemSource('unidentified ranarr', { x: 3222, z: 3218 });
+    expect(ranarr).toContain('Shared drop table: Herb table (~randomherb)');
+
+    const diamond = wd.findItemSource('uncut diamond', { x: 3222, z: 3218 });
+    expect(diamond).toContain('Shared drop table: Gem/Rare table (~randomjewel)');
+    expect(diamond).toContain('Rare drop table (~ultrarare_getitem)');
+  }, 30_000);
 });

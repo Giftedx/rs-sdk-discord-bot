@@ -12,6 +12,7 @@ import {
   fail,
   hasTool,
   hpRatio,
+  lootNearby,
   maxHp,
   messageTally,
   nearestBank,
@@ -961,5 +962,66 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
       expect(typeof s.area).toBe('string');
       expect(s.area.length).toBeGreaterThan(0);
     }
+  });
+
+  test('lootNearby filters useful loot, handles stackables at 28/28, eatForSpace, unreachable, and failures without looping', async () => {
+    const pickedNames: string[] = [];
+    const eatenNames: string[] = [];
+    let inv: any[] = [
+      ...Array.from({ length: 27 }, (_, i) => ({ slot: i, id: 900 + i, name: 'Junk', count: 1 })),
+      { slot: 27, id: 995, name: 'Coins', count: 10 },
+    ];
+    let ground: any[] = [
+      { id: 526, name: 'Bones', count: 1, x: 3200, z: 3200, distance: 1, reachable: true },
+      { id: 1617, name: 'Uncut diamond', count: 1, x: 3202, z: 3200, distance: 2, reachable: false },
+      { id: 995, name: 'Coins', count: 25, x: 3201, z: 3200, distance: 1, reachable: true },
+      { id: 207, name: 'Herb', count: 1, x: 3202, z: 3201, distance: 2, reachable: true },
+    ];
+    const makeSdk = (override: Partial<HelperSdk> = {}) => ({
+      getState: () => ({ player: alivePlayer(), inventory: inv, groundItems: ground }),
+      getInventory: () => inv,
+      scanGroundItems: async () => ground,
+      waitForTicks: async () => {},
+      ...override,
+    }) as unknown as HelperSdk;
+    const makeBot = (failId?: number) => ({
+      pickupItem: async (target: any) => {
+        if (target.id === failId) return { success: false, message: 'cant reach', reason: 'cant_reach' };
+        pickedNames.push(target.name);
+        ground = ground.filter(g => !(g.id === target.id && g.x === target.x && g.z === target.z));
+        return { success: true };
+      },
+      eatFood: async (food: any) => {
+        eatenNames.push(food.name);
+        inv = inv.filter(i => i.slot !== food.slot);
+        return { success: true };
+      },
+    });
+
+    // At 28/28, Coins stacks so it is picked; Herb cannot stack so it is skippedFull; Bones ignored by default; Diamond unreachable.
+    const r1 = await lootNearby(makeBot(), makeSdk(), { maxItems: 5 });
+    expect(pickedNames).toEqual(['Coins']);
+    expect(r1.picked.map(p => p.name)).toEqual(['Coins']);
+    expect(r1.skippedFull).toBe(1);
+    expect(r1.failed).toBe(0);
+
+    // With eatForSpace and a Lobster in inventory, eats Lobster to make room for Herb.
+    inv[0] = { slot: 0, id: 379, name: 'Lobster', count: 1 };
+    const r2 = await lootNearby(makeBot(), makeSdk(), { eatForSpace: true, maxItems: 3 });
+    expect(eatenNames).toEqual(['Lobster']);
+    expect(r2.picked.map(p => p.name)).toEqual(['Herb']);
+
+    // Failed pickup is only attempted once per call (no loop).
+    ground = [{ id: 563, name: 'Law rune', count: 2, x: 3201, z: 3201, distance: 1, reachable: true }];
+    inv = [];
+    const r3 = await lootNearby(makeBot(563), makeSdk(), { maxItems: 5 });
+    expect(r3.failed).toBe(1);
+    expect(r3.picked).toEqual([]);
+
+    // stopOnCombat halts immediately.
+    const r4 = await lootNearby(makeBot(), makeSdk({
+      getState: () => ({ player: { ...alivePlayer(), combat: { inCombat: true, targetIndex: 1, targetType: 'npc', lastDamageTick: 0 } }, inventory: [], groundItems: ground }),
+    }), { stopOnCombat: true });
+    expect(r4.picked).toEqual([]);
   });
 });

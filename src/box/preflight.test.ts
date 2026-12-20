@@ -763,6 +763,7 @@ describe('M4 & M5 regression tests', () => {
       'helpers.exitVarrockGate(sdk);',
       'helpers.crossGuardedGate(sdk, { x: 3264, z: 3405 });',
       'helpers.walkExact(sdk, { x: 3200, z: 3200 });',
+      'helpers.lootNearby(bot, sdk, { waitTicks: 2 });',
     ].join('\n'));
     expect(res.warnings).toEqual([
       'helpers.crossTollGate() returns a Promise and appears unawaited.',
@@ -770,6 +771,8 @@ describe('M4 & M5 regression tests', () => {
       'helpers.exitVarrockGate() returns a Promise and appears unawaited.',
       'helpers.crossGuardedGate() returns a Promise and appears unawaited.',
       'helpers.walkExact() returns a Promise and appears unawaited.',
+      'helpers.lootNearby() returns a Promise and appears unawaited.',
     ]);
+    expect(res.errors).toEqual([]);
   });
 });

@@ -55,6 +55,8 @@ export interface HelperBot {
   openDoor?(target?: NearbyLoc | string | RegExp): Promise<{ success: boolean; message?: string; door?: NearbyLoc }>;
   interactLoc?(target: NearbyLoc | string | RegExp, option?: number | string | RegExp): Promise<{ success: boolean; message?: string; reason?: string }>;
   talkTo?(target: NearbyNpc | string | RegExp): Promise<{ success: boolean; message?: string }>;
+  pickupItem?(target: GroundItem | string | RegExp): Promise<{ success: boolean; message?: string; reason?: string }>;
+  eatFood?(target?: InventoryItem | string | RegExp): Promise<{ success: boolean; message?: string }>;
   dismissBlockingUI?(): Promise<void>;
 }
 
@@ -1643,6 +1645,154 @@ export async function scanSummary(
         distance: g.distance,
       })),
   };
+}
+
+// ============ Smart Looting ============
+
+/** Default matcher for broadly useful rev-289 combat/Slayer loot. */
+export const DEFAULT_LOOT_PATTERN = /^(?:coins|herb|unidentified .+|uncut .+|dragonstone|diamond|ruby|emerald|sapphire|clue scroll.*|tooth half of a key|loop half of a key|.*talisman|[a-z]+ rune|rune essence|pure essence|feather|big bones|dragon bones|babydragon bones|.*dragonhide|limpwurt root|snape grass|white berries|red spiders' eggs|unicorn horn dust|(?:iron|steel|mithril|adamant|rune) (?:arrow|bolts|dart|javelin|knife).*|(?:coal|silver ore|gold ore|mithril ore|adamantite ore|runite ore|steel bar|mithril bar|adamantite bar|runite bar)|(?:mithril|adamant|rune|dragon|mystic|abyssal|granite) .+|lobster|swordfish|shark|tuna|salmon|trout|monkfish|chocolate cake|cake|jug of wine)$/i;
+
+const STACKABLE_LOOT_NAME_RE = /^(?:coins|[a-z]+ rune|feather|.*(?:arrow|bolts|dart|javelin|knife).*|rune essence|pure essence)$/i;
+const DEFAULT_FOOD_NAME_RE = /^(?:shark|swordfish|lobster|tuna|salmon|trout|pike|sardine|herring|shrimps|anchovies|meat|cooked .+|chocolate cake|cake|bread|meat pie|apple pie|redberry pie|jug of wine|kebab|stew|curry)$/i;
+
+export type LootMatcher = RegExp | string | readonly (RegExp | string)[] | ((item: GroundItem) => boolean);
+
+export interface LootOptions {
+  /** Which ground items to collect. Default: `DEFAULT_LOOT_PATTERN`. */
+  match?: LootMatcher;
+  /** Items to skip even if they match. */
+  ignore?: LootMatcher;
+  /** Maximum tile distance from the player. Default 8. */
+  radius?: number;
+  /** Maximum pickup attempts per call. Default 6. */
+  maxItems?: number;
+  /** Optional game ticks to wait before scanning (e.g. 2 right after a kill). Default 0. */
+  waitTicks?: number;
+  /** Keep at least this many free slots for non-stackable loot. Default 0. */
+  reserveSlots?: number;
+  /** Stop looting immediately if the player enters combat. Default false. */
+  stopOnCombat?: boolean;
+  /** When inventory has no free slot for a non-stackable drop, eat one matching food item to free a slot. */
+  eatForSpace?: boolean | RegExp;
+  deadline?: number;
+  startLifeId?: number;
+  protections?: WalkOptions['protections'];
+  log?: (line: string) => void;
+}
+
+export interface LootResult {
+  picked: Array<{ name: string; id: number; count: number }>;
+  skippedFull: number;
+  failed: number;
+}
+
+function compileLootMatcher(m: LootMatcher | undefined): ((item: GroundItem) => boolean) | null {
+  if (!m) return null;
+  if (typeof m === 'function') return m;
+  const list = Array.isArray(m) ? m : [m];
+  const testers = list.map(entry => {
+    if (entry instanceof RegExp) {
+      return (item: GroundItem) => { entry.lastIndex = 0; return entry.test(item.name); };
+    }
+    const low = entry.trim().toLowerCase();
+    return (item: GroundItem) => item.name.toLowerCase().includes(low);
+  });
+  return (item: GroundItem) => testers.some(fn => fn(item));
+}
+
+function canStackIntoInventory(g: GroundItem, inv: readonly InventoryItem[]): boolean {
+  const existing = inv.find(i => i.id === g.id);
+  if (!existing) return false;
+  return existing.count > 1 || g.count > 1 || STACKABLE_LOOT_NAME_RE.test(g.name);
+}
+
+/**
+ * Scans nearby ground items and picks up matching useful loot while respecting inventory space,
+ * stackables (coins/runes/arrows/noted stacks still fit at 28/28), optional eat-for-space,
+ * protections, deadlines, and per-tile retry tracking so failed pickups never loop.
+ */
+export async function lootNearby(
+  bot: Pick<HelperBot, 'pickupItem' | 'eatFood'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getInventory'> & Partial<HelperSdk>,
+  opts: LootOptions = {},
+): Promise<LootResult> {
+  const picked: LootResult['picked'] = [];
+  let skippedFull = 0;
+  let failed = 0;
+  if (!bot.pickupItem) return { picked, skippedFull, failed };
+
+  const matchFn = compileLootMatcher(opts.match ?? DEFAULT_LOOT_PATTERN)!;
+  const ignoreFn = compileLootMatcher(opts.ignore);
+  const radius = Math.max(1, opts.radius ?? 8);
+  const maxItems = Math.max(1, opts.maxItems ?? 6);
+  const reserveSlots = Math.max(0, opts.reserveSlots ?? 0);
+  const log = opts.log ?? console.log;
+  const foodRe = opts.eatForSpace instanceof RegExp
+    ? opts.eatForSpace
+    : (opts.eatForSpace === true ? DEFAULT_FOOD_NAME_RE : null);
+
+  if (opts.waitTicks && opts.waitTicks > 0 && typeof sdk.waitForTicks === 'function') {
+    await waitTicks(sdk, opts.waitTicks, { deadline: opts.deadline });
+  }
+
+  const attempted = new Set<string>();
+  const shouldStop = () =>
+    (opts.deadline !== undefined && Date.now() >= opts.deadline)
+    || !isAlive(sdk, opts.startLifeId)
+    || isFleeing(opts.protections)
+    || shouldWrapUp(3_000)
+    || (opts.stopOnCombat === true && Boolean(sdk.getState()?.player?.combat?.inCombat));
+
+  for (let attempt = 0; attempt < maxItems; attempt++) {
+    if (shouldStop()) break;
+    const rawGround = typeof sdk.scanGroundItems === 'function'
+      ? await sdk.scanGroundItems(radius)
+      : (sdk.getGroundItems?.() ?? sdk.getState()?.groundItems ?? []);
+    const inv = sdk.getInventory?.() ?? sdk.getState()?.inventory ?? [];
+    const freeSlots = Math.max(0, 28 - inv.length);
+
+    const candidates = rawGround
+      .filter(g => g.reachable !== false && g.distance <= radius)
+      .filter(g => !attempted.has(`${g.id}@${g.x},${g.z}`))
+      .filter(g => matchFn(g) && !(ignoreFn?.(g) ?? false))
+      .sort((a, b) => a.distance - b.distance);
+
+    if (candidates.length === 0) break;
+
+    let target: GroundItem | null = null;
+    for (const g of candidates) {
+      if (freeSlots > reserveSlots || canStackIntoInventory(g, inv)) {
+        target = g;
+        break;
+      }
+      if (foodRe && bot.eatFood) {
+        const food = inv.find(i => { foodRe.lastIndex = 0; return foodRe.test(i.name); });
+        if (food) {
+          const ate = await bot.eatFood(food);
+          if (ate.success) {
+            target = g;
+            break;
+          }
+        }
+      }
+      skippedFull++;
+      attempted.add(`${g.id}@${g.x},${g.z}`);
+    }
+    if (!target || shouldStop()) break;
+
+    const key = `${target.id}@${target.x},${target.z}`;
+    attempted.add(key);
+    const res = await bot.pickupItem(target);
+    if (res.success) {
+      picked.push({ name: target.name, id: target.id, count: target.count });
+    } else {
+      failed++;
+      if (res.reason === 'inventory_full') skippedFull++;
+      log(`loot ${target.name}: ${res.message ?? res.reason ?? 'failed'}`);
+    }
+  }
+
+  return { picked, skippedFull, failed };
 }
 
 // ============ Safe Waypoints & Walking ============

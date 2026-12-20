@@ -1166,4 +1166,45 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     }
     fx.db.close();
   });
+
+  test('injects rev-289 drop facts for NPC and item drop questions', async () => {
+    const prompts: string[] = [];
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async (params: unknown) => {
+        const p = params as { system?: string; messages?: { content: string }[] };
+        if (p.system?.includes('You sort messages')) {
+          return { content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+        }
+        prompts.push(p.messages?.[0]?.content ?? '');
+        return { content: [{ type: 'text', text: '{"answer":"Skeletons drop bones and herbs.","action":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    Object.assign(fx.ctx, {
+      worldData: {
+        checkRev289Names: () => [],
+        lookupGameData: () => 'No rev-289 game data match.',
+        findItemSource: (item: string) => item.toLowerCase().includes('ranarr')
+          ? '=== Herb (id 207) ===\n- Shared drop table: Herb table (~randomherb)'
+          : `No rev-289 item found matching "${item}".`,
+        inspectNpc: (npc: string) => npc.toLowerCase().includes('skeleton')
+          ? '=== Skeleton ===\n- Always drops: Bones (always)\n- Drop tables: Herb table (unidentified herbs)'
+          : `No rev-289 NPC found matching "${npc}".`,
+      },
+    });
+    const mkMsg = (id: string, userId = 'u1') => ({
+      id, channel: {}, author: { id: userId, username: 'Haggis' }, member: { displayName: 'Haggis', roles: [] },
+      react: async () => {},
+      reply: async () => {},
+    }) as unknown as Message;
+
+    await fx.router.onMessage(mkMsg('m-drop1', 'u1'), 'what do skeletons drop?', true, async () => [], 'rs-bot');
+    await fx.router.onMessage(mkMsg('m-drop2', 'u2'), 'what drops unidentified ranarr?', true, async () => [], 'rs-bot');
+    expect(prompts.length).toBe(2);
+    expect(prompts[0]).toContain('Server code:\n=== Skeleton ===');
+    expect(prompts[0]).toContain('Herb table (unidentified herbs)');
+    expect(prompts[1]).toContain('Server code:\n=== Herb (id 207) ===');
+    expect(prompts[1]).toContain('Shared drop table: Herb table (~randomherb)');
+    fx.db.close();
+  });
 });
