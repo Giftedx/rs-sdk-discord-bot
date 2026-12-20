@@ -396,9 +396,11 @@ function questHints(): Map<string, QuestHints> {
       for (let j = i + 1; j < lines.length && /^\s*\/\/\s*(?!\d+[a-z]?\.\s)/.test(lines[j]!); j++) {
         step += ` ${lines[j]!.trim().replace(/^\/\/\s*/, '')}`;
       }
-      // The fortress run puts its ladder coordinates in opLoc/climb calls, outside the
-      // numbered comments. Keep both crossings in the lookup, including the door-side check.
-      if (f === 'quest-blackknight.ts' && step.startsWith('4. ')) {
+      // Omit private examples of a resumed run from the public step text.
+      step = step.replace(/ \(e\.g\. [^)]+ live resume\)/g, '');
+      if (f === 'quest-cog.ts' && step.startsWith('2. ')) {
+        steps.push('2. Descend the tower ladder. Wear Ice Gloves to pick up the hot black cog, then use the black spindle by the ladder. The SDK has no useItemOnGroundItem for pouring water on the cog.');
+      } else if (f === 'quest-blackknight.ts' && step.startsWith('4. ')) {
         steps.push(
           "4. From the entrance push the wall from (3016,3516). "
           + "Climb up at (3015,3519), up at (3016,3519), then down at (3017,3516). "
@@ -458,6 +460,18 @@ function questHints(): Map<string, QuestHints> {
         steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
       }
     }
+    // This route uses stage guards rather than numbered comments.
+    if (f === 'quest-fenk.ts') {
+      steps.push(
+        '1. At (3551,3550) interview with Dr Fenkenstrain. Choose braindead and grave-digging.',
+        '2. Search the upstairs bookcases at (3542,3558) and (3555,3558). Choose Joy of Gravedigging and Maggot Avoidance. Join the amulets.',
+        '3. Dig at (3608,3491) with a spade. Use the star amulet on the memorial at (3578,3527). Defeat an experiment for the mausoleum key. Unlock the west door, climb out and dig the three graves near (3504,3577).',
+        '4. Buy a brain at the Canifis inn (3492,3474) and put it in the head. Hand the body parts to the doctor. Bring thread for the stitches.',
+        '5. Ask the gardener for the shed key. Take the brush from the cupboard and extend it with three canes. Sweep the upstairs west chimney at (3544,3555).',
+        '6. Cast a conductor at a furnace using the mould and a silver bar. Take the balcony ladder and repair the conductor at (3548,3536).',
+        '7. Get the tower key from the doctor. Talk to the monster upstairs, return and pickpocket the Ring of Charos from the doctor.',
+      );
+    }
     const tiles: Record<string, [number, number]> = {};
     for (const m of text.matchAll(/const ([A-Z][A-Z0-9_]*)\s*=\s*\{\s*(?:id:\s*\d+,\s*)?x:\s*(\d+),\s*z:\s*(\d+)/g)) {
       tiles[m[1]!] = [Number(m[2]), Number(m[3])];
@@ -470,6 +484,7 @@ function questHints(): Map<string, QuestHints> {
     // The test preset details ("every skill 99; items from a helper") describe rs-sdk-bot's test account, not the
     // quest: keep only the place before the first semicolon of that parenthesis.
     const summaryText = summary.join(' ').replace(/\s+/g, ' ').trim()
+      .replace(/ from preset quest_druid \(beside Kaqemeex,[^)]*\)/, ' (beside Kaqemeex)')
       .replace(/ from preset quest_[a-z0-9_]+ \(([^;)]*)[^)]*\)/, ' ($1)');
     out.set(folder, {
       name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
@@ -480,6 +495,8 @@ function questHints(): Map<string, QuestHints> {
           'Before entering West Ardougne, collect snape grass 231 from the ground at (2906,3297), (2907,3295) or (2917,3274). Skip the locked druid tower. Buy chocolate from Wydin (3014,3204). Use a pestle and mortar on the bar and an empty bucket on a cow (m45_51.jm2, cakes.rs2, cow_milking.rs2).',
           'If already in West Ardougne, open and descend the manhole (2529,3303), then climb the mud pile (2561,9738). Return via the garden dig and sewer pipe with the mask on. The wall doors are not the route.',
         ]
+        : f === 'quest-hero.ts' || f === 'quest-legends.ts'
+        ? []
         : isSeaSlug
         ? ['Requires Firemaking 30. Light the torch after the island trip. Sailing puts it out.']
         : isArena
@@ -494,17 +511,12 @@ function questHints(): Map<string, QuestHints> {
 }
 const hints = questHints();
 const questsFile: Any[] = readJson(join(kDir, 'quests.json'));
-// The public server can lead the knowledge export. SDK 27c3a176 quest.constant
-// defines completion and QP. fenk_fenkenstrain.rs2:35-39 awards XP in tenths.
 if (!questsFile.some(q => q.varp === 'fenk_quest')) {
-  questsFile.push({
-    folder: 'quest_fenk', varp: 'fenk_quest', complete: 8, questPoints: 2,
-    xp: [{ skill: 'thieving', xp: 1000 }], src: 'scripts/general/scripts/quests.rs2:290',
-  });
+  throw new Error('Use an rs-sdk-bot knowledge export that includes Creature of Fenkenstrain.');
 }
 const questsOut = {
-  _about: about('rs-sdk-bot knowledge/quests.json (varps, quest points, XP from the server content) + scripts/generated/quest-*.ts header and step comments (rs-sdk-bot, verified by live runs); names from the server quest journals', {
-    note: 'hints.steps are the proven order of a scripted run; tiles are [x, z]. A step tile is where the run stood, not a map label.',
+  _about: about('rs-sdk-bot knowledge/quests.json (varps, quest points, XP from server content) + scripts/generated/quest-*.ts (route hints); names from the server quest journals', {
+    note: 'hints.steps describe scripted routes. Tiles are [x, z] and can be stand tiles or interaction targets.',
   }),
   quests: questsFile
     .map(q => {

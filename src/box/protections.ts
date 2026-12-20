@@ -105,8 +105,13 @@ const TRAIL_MAX_LEN = 12;
 const FALLBACK_FLEE_ANGLES = [Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2];
 const FALLBACK_FLEE_TILES = 6;
 
-const wildyLevel = (x: number, z: number): number =>
-  z >= 3520 && z < 6400 && x >= 2944 && x <= 3392 ? Math.floor((z - 3520) / 8) + 1 : 0;
+// This job module must run standalone. Mirror shared/regions.ts and wilderness_zones.dbrow.
+const wildyLevel = (x: number, z: number, plane = 0): number => {
+  if (x < 2944 || x > 3391 || plane < 0 || plane > 3) return 0;
+  if (z >= 3520 && z < 6400) return Math.floor((z - 3520) / 8) + 1;
+  if (plane === 0 && z >= 9920 && z < 12800) return Math.floor((z - 9920) / 8) + 1;
+  return 0;
+};
 
 const canConsume = (item: InventoryItem): boolean => {
   if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;
@@ -181,13 +186,14 @@ export function fleeTarget(player: { worldX: number; worldZ: number }, attacker:
 }
 
 function fleeCandidates(
-  player: { worldX: number; worldZ: number },
+  player: { worldX: number; worldZ: number; level?: number },
   attacker: { x: number; z: number } | null,
   tiles: number,
   trail: ReadonlyArray<{ x: number; z: number }> = [],
 ): { x: number; z: number }[] {
-  const currentWildy = wildyLevel(player.worldX, player.worldZ);
-  const nearWildyBorder = currentWildy === 0 && player.worldZ >= 3510 && player.worldX >= 2944 && player.worldX <= 3392;
+  const levelAt = (x: number, z: number) => wildyLevel(x, z, player.level);
+  const currentWildy = levelAt(player.worldX, player.worldZ);
+  const nearWildyBorder = currentWildy === 0 && levelAt(player.worldX, player.worldZ + tiles) > 0;
   const primary = fleeTarget(player, attacker, tiles);
   const { ux, uz } = fleeUnitVector(player, attacker);
   const out: { x: number; z: number }[] = [];
@@ -206,8 +212,8 @@ function fleeCandidates(
     .filter(pt => {
       const dist = Math.hypot(pt.x - player.worldX, pt.z - player.worldZ);
       if (dist < 3) return false;
-      if (currentWildy > 0 && wildyLevel(pt.x, pt.z) >= currentWildy) return false;
-      if (nearWildyBorder && wildyLevel(pt.x, pt.z) > 0) return false;
+      if (currentWildy > 0 && levelAt(pt.x, pt.z) >= currentWildy) return false;
+      if (nearWildyBorder && levelAt(pt.x, pt.z) > 0) return false;
       return true;
     });
 
@@ -232,15 +238,15 @@ function fleeCandidates(
   if (currentWildy > 0) {
     // Put candidates with strictly lower Wilderness level ahead of deeper Wilderness tiles.
     out.sort((a, b) => {
-      const wa = wildyLevel(a.x, a.z);
-      const wb = wildyLevel(b.x, b.z);
+      const wa = levelAt(a.x, a.z);
+      const wb = levelAt(b.x, b.z);
       const sa = wa < currentWildy ? 0 : 1;
       const sb = wb < currentWildy ? 0 : 1;
       if (sa !== sb) return sa - sb;
       return wa - wb;
     });
   } else if (nearWildyBorder) {
-    out.sort((a, b) => (wildyLevel(a.x, a.z) > 0 ? 1 : 0) - (wildyLevel(b.x, b.z) > 0 ? 1 : 0));
+    out.sort((a, b) => (levelAt(a.x, a.z) > 0 ? 1 : 0) - (levelAt(b.x, b.z) > 0 ? 1 : 0));
   }
 
   return out;

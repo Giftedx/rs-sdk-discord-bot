@@ -3,7 +3,7 @@
 import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
 import type { NearbyMarker } from '../cards/route-map';
 import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
-import { isRealSkill } from '../events/diff';
+import { skillName } from '../shared/goal';
 import { hasVisible } from '../shared/sanitize';
 import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 
@@ -116,9 +116,19 @@ export function inventoryData(s: InfoState): InventoryCard {
   return bag;
 }
 
+function namedSkills(skills: InfoState['skills']) {
+  const seen = new Set<string>();
+  return skills.flatMap(skill => {
+    const name = skillName(skill.name);
+    if (!name || seen.has(name)) return [];
+    seen.add(name);
+    return [{ ...skill, name }];
+  });
+}
+
 export function skillsData(s: InfoState): SkillsCard {
   const out: SkillsCard = {
-    skills: s.skills.filter(k => isRealSkill(k.name)).slice(0, 24).map(k => ({
+    skills: namedSkills(s.skills).map(k => ({
       name: k.name,
       level: clampInt(k.level, 0, 126, 0),
       base: clampInt(k.baseLevel, 1, 126, 1),
@@ -302,9 +312,7 @@ export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMar
 export function statusCardData(s: InfoState, goal: string): StatusCard | null {
   const p = s.player;
   if (!p || typeof p.maxHp !== 'number' || !Number.isFinite(p.maxHp) || p.maxHp < 1) return null;
-  const skills = s.skills
-    .filter(k => isRealSkill(k.name))
-    .slice(0, 24)
+  const skills = namedSkills(s.skills)
     .map(k => ({
       name: k.name,
       level: clampInt(k.baseLevel, 1, 126, 1),

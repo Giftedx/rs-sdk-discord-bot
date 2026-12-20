@@ -123,6 +123,11 @@ function makeFixture(): string {
 }
 
 describe('world-data', () => {
+  test('uses exact NPC names and .jm2 spawn positions for missing world sites', () => {
+    const wd = createWorldData(makeFixture());
+    expect(wd.npcSpawns?.('NPC chicken')?.[0]).toContain('Lumbridge (3237,3235,0)');
+    expect(wd.npcSpawns?.('chick')).toEqual([]);
+  });
   test('sharedWorldData gives one instance per content directory', () => {
     const a = makeFixture();
     const b = makeFixture();

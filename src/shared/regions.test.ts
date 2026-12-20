@@ -11,7 +11,21 @@ describe('regions', () => {
     expect(wildernessLevel(3088, 3527)).toBe(1);
     expect(wildernessLevel(3088, 3528)).toBe(2);
     expect(wildernessLevel(3088, 3555)).toBe(5);
-    expect(wildernessLevel(3392, 3960)).toBe(56);
+    expect(wildernessLevel(3391, 3960)).toBe(56);
+    expect(wildernessLevel(3392, 3960)).toBe(0);
+    expect(wildernessLevel(3096, 9919)).toBe(0);
+    expect(wildernessLevel(3096, 9920)).toBe(1);
+    expect(wildernessLevel(3096, 9928)).toBe(2);
+    expect(wildernessLevel(3096, 9928, 1)).toBe(0);
+    expect(wildernessLevel(3096, 12800)).toBe(0);
+    expect(regionName(3096, 9928)).toBe('Wilderness (lvl 2)');
+    expect(formatPlace(3096, 9928, 1)).toBe('Underground/Dungeon, floor 1 (3096, 9928)');
+    expect(regionName(3512, 3480)).toBe('Canifis');
+    expect(regionName(3429, 3536, 2)).toBe('Slayer Tower');
+    expect(regionName(3551, 3550)).toBe("Fenkenstrain's Castle");
+    expect(regionName(3512, 3520)).toBe('Morytania');
+    expect(regionName(2666, 3675)).toBe('Rellekka');
+    expect(regionName(2852, 2955)).toBe('Shilo Village');
     // Underground dungeons with z >= 6400 are not surface Wilderness.
     expect(wildernessLevel(3096, 9867)).toBe(0);
   });
@@ -65,29 +79,21 @@ describe('regions', () => {
     expect(formatPlace(3096, 9867, 0)).toBe('Underground/Dungeon (3096, 9867)');
   });
 
-  test('BANKS includes all 15 canonical F2P and Members banks', () => {
-    expect(BANKS.length).toBe(15);
-    expect(BANKS.find(b => b.name === 'Lumbridge Castle')).toEqual({ name: 'Lumbridge Castle', x: 3208, z: 3220, plane: 2 });
-    expect(BANKS.find(b => b.name === 'Gnome Stronghold')).toEqual({ name: 'Gnome Stronghold', x: 2445, z: 3424, plane: 1, members: true });
-  });
-
-  test('nearestBank prefers plane 0 unless on Lumbridge Castle upper floors or Gnome Stronghold, and respects access boundaries', () => {
-    // Ground floor Lumbridge avoids toll-gated Al Kharid and upper-floor Lumbridge Castle, picking Draynor.
-    const fromLumbGround = nearestBank(3222, 3218, 0);
-    expect(fromLumbGround.name).toBe('Draynor');
-    expect(fromLumbGround.plane).toBe(0);
-
-    // Upper floor of Lumbridge Castle picks Lumbridge Castle top bank.
-    const fromLumbTop = nearestBank(3209, 3218, 2);
-    expect(fromLumbTop.name).toBe('Lumbridge Castle');
-    expect(fromLumbTop.plane).toBe(2);
-
+  test('coordinate hints use all 24 imported bank stand tiles and skip gated banks from outside', () => {
+    expect(BANKS.length).toBe(24);
+    expect(BANKS.find(b => b.name === 'Canifis')).toEqual({ name: 'Canifis', x: 3512, z: 3480, plane: 0, members: true });
+    expect(BANKS.find(b => b.name === 'Gnome Stronghold south')).toEqual({ name: 'Gnome Stronghold south', x: 2445, z: 3425, plane: 1, members: true });
+    expect(nearestBank(3551, 3550, 1).name).toBe('Canifis');
+    expect(nearestBank(3405, 3480).name).not.toBe('Canifis');
+    expect(nearestBank(2447, 3481, 1).name).toBe('Grand Tree');
+    expect(nearestBank(3222, 3218, 0).name).toBe('Draynor');
+    expect(nearestBank(3209, 3218, 2).name).toBe('Draynor');
     // Inside Al Kharid picks Al Kharid bank.
     expect(nearestBank(3280, 3180, 0).name).toBe('Al Kharid');
 
     // Inside Gnome Stronghold picks Gnome Stronghold bank (plane 1).
     const fromGnome = nearestBank(2450, 3420, 0);
-    expect(fromGnome.name).toBe('Gnome Stronghold');
+    expect(fromGnome.name).toBe('Gnome Stronghold south');
     expect(fromGnome.plane).toBe(1);
 
     // Outside Gnome Stronghold (e.g. East Ardougne) prefers plane 0 bank.

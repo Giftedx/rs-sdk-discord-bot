@@ -1,5 +1,6 @@
 // lookup_game_data kinds site, quest, skill and travel: answers from knowledge/world/*.json with their sources.
 import { islandOf, nearestBank, nearestSites, tollGateBetween, type HelperSdk } from '../box/helpers';
+import { sharedWorldData, type WorldData } from './world-data';
 import {
   normalizeName,
   parseSiteQuery,
@@ -32,7 +33,7 @@ const hasAll = (text: string, words: string[]): boolean => {
 
 export interface FactPosition { x: number; z: number; level?: number }
 
-function siteFacts(query: string, pos: FactPosition | undefined): string {
+function siteFacts(query: string, pos: FactPosition | undefined, wd?: WorldData): string {
   const from = pos ?? { x: 3222, z: 3218, level: 0 };
   const sdk = { getState: () => ({ player: { worldX: from.x, worldZ: from.z, level: from.level ?? 0 } }), getInventory: () => [] } as unknown as HelperSdk;
   const parsed = parseSiteQuery(query);
@@ -43,6 +44,10 @@ function siteFacts(query: string, pos: FactPosition | undefined): string {
     `Source: ${WORLD_SRC}, ${parsed.kind === null || parsed.kind === 'npc' ? 'npcs.json spawns (or sites.json)' : 'sites.json'}.`,
   ];
   if (rows.length === 0) {
+    if (parsed.kind === null || parsed.kind === 'npc') {
+      const spawns = (wd ?? sharedWorldData()).npcSpawns?.(query, from);
+      if (spawns?.length) return clip(['Source: SDK .jm2 NPC spawns (x,z,floor). Distances are straight-line estimates. Check access and avoid Wilderness.', ...spawns]);
+    }
     return [...head, `No site matches "${query}". Kinds: bank, fishing, tree, rock, range, furnace, anvil, shop, altar, spinning wheel, tanner, pickpocket, stall, water, sand pit, flax, pottery oven/wheel, rc altar, ruins, agility, or an NPC name. Add a filter word: "fishing shark", "willow trees", "iron rocks".`].join('\n');
   }
   const island = islandOf(from.x, from.z);
@@ -84,7 +89,7 @@ function questFacts(query: string, wk: WorldKnowledge): string {
   if (hits.length === 0) {
     return `No quest matches "${query}". Quests: ${quests.map(q => q.name).join(', ')}.`;
   }
-  const lines: string[] = [`Source: ${WORLD_SRC}, quests.json (varps and rewards from the server scripts; steps from rs-sdk-bot runs that completed the quest).`];
+  const lines: string[] = [`Source: ${WORLD_SRC}, quests.json (varps and rewards from the server scripts, steps from rs-sdk-bot routes).`];
   for (const q of hits.slice(0, 3)) {
     lines.push(`## ${q.name}${q.alias ? ` (${q.alias})` : ''}: ${q.qp} QP${q.xp.length ? `, ${q.xp.map(x => `${x.xp} ${x.skill} XP`).join(', ')}` : ''}; varp ${q.varp} = ${q.complete} when complete (${q.src})`);
     const h = q.hints;
@@ -148,9 +153,9 @@ function travelFacts(query: string, wk: WorldKnowledge): string {
 }
 
 /** Answers lookup_game_data for the world-knowledge kinds. `pos` ranks sites by path from the player. */
-export function lookupWorldFacts(kind: WorldFactKind, query: string, pos?: FactPosition, wk: WorldKnowledge = worldKnowledge()): string {
+export function lookupWorldFacts(kind: WorldFactKind, query: string, pos?: FactPosition, wk: WorldKnowledge = worldKnowledge(), wd?: WorldData): string {
   switch (kind) {
-    case 'site': return siteFacts(query, pos);
+    case 'site': return siteFacts(query, pos, wd);
     case 'quest': return questFacts(query, wk);
     case 'skill': return skillFacts(query, wk);
     case 'travel': return travelFacts(query, wk);

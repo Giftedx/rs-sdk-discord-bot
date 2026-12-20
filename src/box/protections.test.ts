@@ -547,12 +547,12 @@ describe('protections', () => {
     void bankOpen;
   });
 
-  test('wilderness flee strictly prefers lower wildernessLevel and trail backtrack tiles', async () => {
-    const npc = { kind: 'npc', index: 5, name: 'Skeleton', x: 3088, z: 3545, distance: 1, inCombat: true };
+  test.each([0, 6400])('wilderness flee prefers a lower bracket with offset %i', async offset => {
+    const npc = { kind: 'npc', index: 5, name: 'Skeleton', x: 3088, z: 3545 + offset, distance: 1, inCombat: true };
     const st = player(10, 10);
     // Walk north into deeper Wilderness along a trail: (3088, 3530) -> (3088, 3540) -> (3088, 3546)
     st.worldX = 3088;
-    st.worldZ = 3530;
+    st.worldZ = 3530 + offset;
     const walks: [number, number][] = [];
     const sdk = {
       getState: () => ({ tick: 20, player: { ...st } }),
@@ -572,9 +572,9 @@ describe('protections', () => {
 
     // Record trail while HP is full.
     await p.tick();
-    st.worldZ = 3540;
+    st.worldZ = 3540 + offset;
     await p.tick();
-    st.worldZ = 3546;
+    st.worldZ = 3546 + offset;
     await p.tick();
 
     // Now drop HP to 2/10 with no food while attacker is south (z=3545) — primary vector points north (deeper wildy),

@@ -680,6 +680,7 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       if (area) nearby.area = area;
       const landmarks = rows(o, 'landmarks', MAX_LANDMARKS, w, (k, kw) => {
         const icon = num(k, 'icon', kw, 0, MAP_FUNCTIONS.length - 1);
+        if (!MAP_FUNCTIONS[icon]) throw new CardDataError(`${kw}.icon: empty map cell`);
         const distance = num(k, 'distance', kw, 0, LANDMARK_RADIUS);
         return { icon, distance, ...(distance ? { bearing: num(k, 'bearing', kw, 0, 359) } : {}) };
       });

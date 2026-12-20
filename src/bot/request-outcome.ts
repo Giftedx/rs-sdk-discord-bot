@@ -1,7 +1,7 @@
 import type { InstructionResult } from '../agent/loop';
 import type { CompactState } from '../events/compact';
 import { singleAttempt } from '../shared/continuation';
-import { SKILL_NAMES } from '../shared/goal';
+import { skillName } from '../shared/goal';
 import type { RunningInstruction } from './guild-context';
 
 const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -48,7 +48,7 @@ export function checkCompletion(
 
   const level = /^(?:get|reach|train|raise|level)(?: us| me)?(?: to)? (?:level )?(\d{1,2}) ([a-z]+)$/.exec(text);
   const skill = /^(?:get|reach|train|raise|level) ([a-z]+) to (?:level )?(\d{1,2})$/.exec(text);
-  const key = SKILL_NAMES.find(k => k.toLowerCase() === (level?.[2] ?? skill?.[1]));
+  const key = skillName(level?.[2] ?? skill?.[1] ?? '');
   if (key) {
     const target = Number(level?.[1] ?? skill?.[2]);
     const actual = after?.skills[key]?.level;

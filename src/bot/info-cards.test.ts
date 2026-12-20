@@ -149,6 +149,14 @@ describe('card data from the state', () => {
     expect(() => validateCardData('skills', { skills: [{ ...card.skills[0], xp: -1 }] })).toThrow(CardDataError);
   });
 
+  test('skills and status share the canonical named skills without placeholders or repeated aliases', () => {
+    const s = state({ player: { combatLevel: 21, hp: 3, maxHp: 10 }, skills:
+      ['Slayer', 'Stat18', 'HP', 'Hitpoints', 'Runecrafting', 'Unknown'].map(name => ({ name, level: 1, baseLevel: 1 })) });
+    const expected = ['Slayer', 'Hitpoints', 'Runecraft'];
+    expect(skillsData(s).skills.map(k => k.name)).toEqual(expected);
+    expect(statusCardData(s, '')?.skills.map(k => k.name)).toEqual(expected);
+  });
+
   test('the skills card includes Slayer only when the client names it', () => {
     const skills = [{ name: 'Attack', level: 56, baseLevel: 56 }, { name: 'Stat18', level: 1, baseLevel: 1 }, { name: 'Stat19', level: 1, baseLevel: 1 }, { name: 'Runecraft', level: 1, baseLevel: 1 }];
     expect(skillsData(state({ skills })).skills.map(k => k.name)).toEqual(['Attack', 'Runecraft']);
