@@ -976,7 +976,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     writeFileSync(p('apparmor'), 'profile {}\n');
     writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
     chmodSync(p('bin/bun-stub'), 0o755);
-    stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else echo "root 0 644"; fi');
+    stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac; fi');
     stub(p, 'systemd-analyze', 'shift; printf "%s\\n" "$@" >"$VERIFY_LOG"; exit 0');
 
     const env = (extra: Record<string, string> = {}) => ({
@@ -1215,7 +1215,7 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     writeFileSync(p('apparmor'), 'profile {}\n');
     writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
     chmodSync(p('bin/bun-stub'), 0o755);
-    stub(p, 'stat', 'echo "root 0 644"');
+    stub(p, 'stat', 'case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac');
     stub(p, 'systemd-analyze', 'exit 0');
 
     // Unrelated masked system unit matching rs*.service must not be checked or fail.
