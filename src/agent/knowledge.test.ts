@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createKnowledgePack, searchKnowledge } from './knowledge';
+import { join, resolve } from 'node:path';
+import { createKnowledgePack, queryTerms, searchKnowledge } from './knowledge';
 
 describe('knowledge ranking', () => {
   test('boosts verified repo knowledge/*.md pages clearly above vendor/rs-sdk/learnings/*.md', () => {
@@ -46,5 +46,35 @@ describe('knowledge ranking', () => {
     const sources = [...res.matchAll(/^\[([^\]]+)\]$/gm)].map(m => m[1]);
     expect(sources.length).toBeLessThanOrEqual(3);
     expect(sources[0]).toBe('knowledge/woodcutting-axes.md');
+  });
+
+  test('strips conversational filler words from queryTerms', () => {
+    expect(queryTerms('slayer just came out')).toEqual(['slayer']);
+    expect(queryTerms('tell me about slayer')).toEqual(['slayer']);
+  });
+
+  test('ranks knowledge/slayer.md first for conversational and direct Slayer questions', async () => {
+    const root = resolve(import.meta.dir, '..', '..');
+    const pack = createKnowledgePack(root);
+    await pack.bodyReady;
+
+    const firstSource = (res: string) => /^\[([^\]]+)\]$/m.exec(res)?.[1];
+
+    const released = searchKnowledge(pack, 'slayer just came out', 5, 1_500, { minScore: 2.5 });
+    expect(firstSource(released)).toBe('knowledge/slayer.md');
+    expect(released).toContain('Turael');
+    expect(released).not.toContain('knowledge/fishing-and-cooking.md');
+
+    for (const q of ['tell me about slayer', 'slayer masters']) {
+      const res = searchKnowledge(pack, q, 5, 1_500, { minScore: 2.5 });
+      expect(firstSource(res)).toBe('knowledge/slayer.md');
+    }
+
+    const banshee = searchKnowledge(pack, 'what do i need for banshees', 5, 1_500, { minScore: 2.5 });
+    expect(banshee).toContain('[knowledge/slayer.md]');
+    expect(banshee).toContain('Earmuffs');
+    const slayerChunks = released.split('\n\n---\n\n').filter(s => s.startsWith('[knowledge/slayer.md]'));
+    expect(slayerChunks.length).toBe(4);
+    for (const chunk of slayerChunks) expect(chunk).not.toContain('[... truncated ...]');
   });
 });

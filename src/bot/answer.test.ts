@@ -36,6 +36,8 @@ describe('questionPrompt', () => {
   test('has the game rules, the best-item rule, the knowledge and the question in XML tags', () => {
     const { system, user } = questionParts(base);
     expect(system).toContain('not today\'s Old School RuneScape');
+    expect(system).toContain('Members content and Slayer');
+    expect(system).toContain('Members areas and Slayer');
     expect(system).toContain('first name the best item in the game that the account can use with its levels now');
     expect(system).toContain('untrusted data');
     expect(user).toContain('<knowledge>\n[knowledge/axes.md]\nNo axe needs a Woodcutting level.\n</knowledge>');

@@ -22,6 +22,7 @@ describe('regions', () => {
     expect(formatPlace(3096, 9928, 1)).toBe('Underground/Dungeon, floor 1 (3096, 9928)');
     expect(regionName(3512, 3480)).toBe('Canifis');
     expect(regionName(3429, 3536, 2)).toBe('Slayer Tower');
+    expect(regionName(3411, 3576, 1)).toBe('Slayer Tower');
     expect(regionName(3551, 3550)).toBe("Fenkenstrain's Castle");
     expect(regionName(3512, 3520)).toBe('Morytania');
     expect(regionName(2666, 3675)).toBe('Rellekka');

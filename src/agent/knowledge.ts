@@ -40,7 +40,7 @@ function ownKnowledgeFiles(rootDir: string): string[] {
   return existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.md')).map(f => join(dir, f)).sort() : [];
 }
 
-const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me', 'my', 'the', 'and', 'for', 'how', 'who', 'what', 'where', 'which', 'can', 'get', 'buy', 'sell', 'sells', 'find', 'with', 'from', 'are', 'any', 'does', 'near', 'best', 'its', 'you', 'there']);
+const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me', 'my', 'the', 'and', 'for', 'how', 'who', 'what', 'where', 'which', 'can', 'get', 'buy', 'sell', 'sells', 'find', 'with', 'from', 'are', 'any', 'does', 'near', 'best', 'its', 'you', 'there', 'about', 'tell', 'just', 'came', 'come', 'out', 'now', 'has', 'have', 'had', 'been', 'was', 'were', 'did', 'will', 'would', 'could', 'should', 'that', 'this', 'these', 'those', 'they', 'them', 'their', 'then', 'than', 'also', 'still', 'really', 'please', 'know', 'want', 'need', 'got', 'some', 'here', 'like', 'your', 'our', 'but', 'not', 'when', 'why', 'too', 'very', 'already']);
 // A plural is cut so that "axes" finds "axe" and "bodies" finds "body".
 export const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
   : t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);

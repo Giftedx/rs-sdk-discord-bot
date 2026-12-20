@@ -46,7 +46,7 @@ interface RegionBox {
 }
 
 const SURFACE_REGIONS: readonly RegionBox[] = [
-  { name: 'Slayer Tower', minX: 3400, maxX: 3455, minZ: 3520, maxZ: 3570 },
+  { name: 'Slayer Tower', minX: 3400, maxX: 3455, minZ: 3520, maxZ: 3580 },
   { name: "Fenkenstrain's Castle", minX: 3536, maxX: 3576, minZ: 3530, maxZ: 3575 },
   { name: 'Canifis', minX: 3470, maxX: 3535, minZ: 3460, maxZ: 3519 },
   { name: 'Morytania', minX: 3440, maxX: 3775, minZ: 3136, maxZ: 3583 },
