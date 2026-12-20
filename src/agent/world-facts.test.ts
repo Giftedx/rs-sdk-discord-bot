@@ -48,6 +48,12 @@ describe('lookupWorldFacts', () => {
     expect(route).not.toContain('(more; narrow the query)');
   });
 
+  test('Creature of Fenkenstrain uses its quest journal and completion reward', () => {
+    expect(lookupWorldFacts('quest', 'Fenkenstrain')).toContain(
+      '## Creature of Fenkenstrain: 2 QP, 1000 thieving XP; varp fenk_quest = 8 when complete',
+    );
+  });
+
   test('Plague City gives both sewer directions and a ground source before the tower detour', () => {
     const route = lookupWorldFacts('quest', 'Plague City');
     expect(route).toContain('(2906,3297)');

@@ -53,6 +53,18 @@ describe('parseGoalInput', () => {
     expect(parseGoalInput({ metric: 'coins', target: 1_000_000 }, T0, 900)?.key).toBe('Coins');
   });
 
+  test('Slayer goals require a named skill reading, never the legacy Stat18 slot', () => {
+    const skill = (name: string) => state({ skills: [{ name, baseLevel: 10, experience: 980 }] });
+    expect(skillName('Stat18')).toBeNull();
+    for (const metric of ['skill_level', 'skill_xp']) {
+      const target = metric === 'skill_level' ? 10 : 980;
+      const goal = parseGoalInput({ metric, key: 'slayer', target }, T0, 900)!;
+      expect(goal.key).toBe('Slayer');
+      expect(goalProgress(goal, skill('Stat18'), null)).toBeNull();
+      expect(goalProgress(goal, skill('Slayer'), null)).toMatchObject({ current: target, met: true });
+    }
+  });
+
   test('fills autopilot defaults and caps the hours and the timeout', () => {
     const g = parseGoalInput({ metric: 'coins', target: 10, autopilot: { script: 'sell-fish' } }, T0, 600)!;
     expect(g.autopilot).toEqual({ script: 'sell-fish', timeoutS: 600, maxHours: AUTOPILOT_DEFAULT_HOURS, startedAt: T0, runs: 0, failures: 0 });

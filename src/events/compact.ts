@@ -24,8 +24,8 @@ export interface CompactState {
   deathTick?: number | null;
 }
 
-// The 2004 game has two unused skill slots, "Stat18" and "Stat19" (server engine/data/symbols/stat.sym).
-// The game state lists them, but they are not skills: no card or total counts them.
+// Clients report slot 18 as either "Slayer" or the placeholder "Stat18".
+// Count named skills only, so a placeholder never adds a level to a card or total.
 export const isRealSkill = (name: string): boolean => !/^stat\d+$/i.test(name.trim());
 
 /** Extracts the unified compact state from a world snapshot. Returns null when out of game or uninitialized. */

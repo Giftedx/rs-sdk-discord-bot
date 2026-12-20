@@ -7,6 +7,13 @@ const vendorTest = test.skipIf(!existsSync(new URL('../../vendor/rs-sdk/server/c
 const level = (skill: string, n: number, from = n - 1) => cardUnlocks('level_up',
   validateCardData('level_up', { skill, from, level: n, xp: xpForLevel(n) }));
 
+vendorTest('Slayer unlocks use the installed content only', () => {
+  const script = new URL('../../vendor/rs-sdk/server/content/scripts/levelup/scripts/levelup_unlocks_slayer.rs2', import.meta.url);
+  const rows = level('Slayer', 5);
+  if (existsSync(script)) expect(rows[0]).toMatchObject({ level: 5, label: 'Kill Crawling Hands', items: [4133] });
+  else expect(rows).toEqual([]);
+});
+
 vendorTest('a level jump uses the actual object pairs and shows the highest two crossed unlocks', () => {
   expect(level('Fishing', 41, 29).map(r => [r.level, r.label, r.items, r.remaining])).toEqual([
     [40, 'Catch Lobsters', [377, 301], undefined],

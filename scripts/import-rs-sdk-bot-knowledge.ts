@@ -494,6 +494,14 @@ function questHints(): Map<string, QuestHints> {
 }
 const hints = questHints();
 const questsFile: Any[] = readJson(join(kDir, 'quests.json'));
+// The public server can lead the knowledge export. SDK 27c3a176 quest.constant
+// defines completion and QP. fenk_fenkenstrain.rs2:35-39 awards XP in tenths.
+if (!questsFile.some(q => q.varp === 'fenk_quest')) {
+  questsFile.push({
+    folder: 'quest_fenk', varp: 'fenk_quest', complete: 8, questPoints: 2,
+    xp: [{ skill: 'thieving', xp: 1000 }], src: 'scripts/general/scripts/quests.rs2:290',
+  });
+}
 const questsOut = {
   _about: about('rs-sdk-bot knowledge/quests.json (varps, quest points, XP from the server content) + scripts/generated/quest-*.ts header and step comments (rs-sdk-bot, verified by live runs); names from the server quest journals', {
     note: 'hints.steps are the proven order of a scripted run; tiles are [x, z]. A step tile is where the run stood, not a map label.',
@@ -503,7 +511,8 @@ const questsOut = {
       const h = hints.get(q.folder);
       const hintName = h?.name;
       const id = q.folder.replace(/^quest_/, '');
-      const title = names.get(q.folder) ?? hintName;
+      // fenk_castle.rs2 opens a letter ("Rologarric,") before fenk_journal.rs2 in file order.
+      const title = id === 'fenk' ? 'Creature of Fenkenstrain' : names.get(q.folder) ?? hintName;
       return {
         id,
         name: title ?? questTabNames.get(id) ?? id,
