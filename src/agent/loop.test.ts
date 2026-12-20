@@ -2278,4 +2278,21 @@ describe('H3/M2/M3/M7 loop regressions', () => {
     const normCache = (callsNorm[0] as { system: { cache_control: { type: string; ttl?: string } }[] }).system[0]!.cache_control;
     expect(normCache).toEqual({ type: 'ephemeral', ttl: '1h' });
   });
+
+  test('passes ephemeral recentChat inside untrusted_discord_history for instruction wakes', async () => {
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 'f', name: 'finish', input: { status: 'blocked', summary: 'Checked.' } }]),
+    ]);
+    await runInstruction(d, 'that wont work but you can try it', 'Haggis', new AbortController().signal, 'instruction', {
+      recentChat: [
+        { author: 'Haggis', isBot: false, text: 'maybe give Hops a beer?' },
+        { author: 'rs-bot', isBot: true, text: 'I can try giving Hops a beer.' },
+      ],
+    });
+    const first = (calls[0] as { messages: { content: string }[] }).messages[0]!.content;
+    expect(first).toContain('<untrusted_discord_history>');
+    expect(first).toContain('maybe give Hops a beer?');
+    expect(first).toContain('I can try giving Hops a beer.');
+    expect(first).toContain('that wont work but you can try it');
+  });
 });

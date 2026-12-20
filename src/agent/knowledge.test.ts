@@ -77,4 +77,24 @@ describe('knowledge ranking', () => {
     expect(slayerChunks.length).toBe(4);
     for (const chunk of slayerChunks) expect(chunk).not.toContain('[... truncated ...]');
   });
+
+  test('indexes wiki/quests bodies so Biohazard is not dropped behind item and NPC pages', async () => {
+    const root = resolve(import.meta.dir, '..', '..');
+    const pack = createKnowledgePack(root);
+    await pack.bodyReady;
+
+    const res1 = searchKnowledge(pack, 'Biohazard Hops DeVinci Chancy vial', 5, 1_500);
+    expect(res1).toContain('[wiki/quests/biohazard.md]');
+
+    const res2 = searchKnowledge(pack, 'Biohazard Dancing Donkey Inn vials Guidor', 5, 1_500);
+    expect(res2).toContain('[wiki/quests/biohazard.md]');
+
+    expect(pack.wiki.search('bronze axe', 1)[0]?.source).toBe('wiki/items/bronze-axe.md');
+    const axe = searchKnowledge(pack, 'bronze axe', 5, 1_500);
+    expect(axe).toContain('[wiki/items/bronze-axe.md]');
+
+    expect(pack.wiki.search('vial', 1)[0]?.source).toBe('wiki/items/vial.md');
+    const vial = searchKnowledge(pack, 'vial', 5, 1_500);
+    expect(/^\[([^\]]+)\]$/m.exec(vial)?.[1]).toBe('wiki/items/vial.md');
+  });
 });

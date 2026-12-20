@@ -1,7 +1,7 @@
 // Read-only lazy rev-289 game-data lookup and script name verification derived from vendor/rs-sdk/server/content.
 // Zero disk writes; falls back gracefully to empty indices when contentDir is missing.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { Spells } from '../../vendor/rs-sdk/sdk/spells';
 import { regionName } from '../shared/regions';
 import { parseDbrowFile, parseIniBlocks, readCachedDbrows, readMergedObjFiles } from './content-parser';
@@ -22,6 +22,7 @@ export interface ShopSource {
 export interface WorldData {
   npcSpawns?(query: string, near?: { x: number; z: number }): string[];
   shopCatalog?(): readonly ShopSource[];
+  searchScripts?(query: string): string;
   checkRev289Names(code: string): string[];
   lookupGameData(query: string, kind?: LookupKind): string;
   findItemSource(itemQuery: string, nearPos?: { x: number; z: number }): string;
@@ -489,6 +490,81 @@ function scoreMatch(queryNorm: string, terms: readonly string[], nameNorm: strin
   if (hits === 0) return 0;
   if (hits === terms.length) return 30 + exactWordHits * 5 - nameNorm.length * 0.05;
   return hits * 8 + exactWordHits * 2;
+}
+
+interface Rs2Block {
+  relPath: string;
+  lowerPath: string;
+  isQuest: boolean;
+  startLine: number;
+  endLine: number;
+  header: string;
+  lowerHeader: string;
+  text: string;
+  lowerText: string;
+}
+
+const QUOTED_PHRASE_RE = /"([^"]{3,})"|'([^']{3,})'/g;
+const RS2_HEADER_RE = /^\[[^\]]+\]/;
+const SCRIPT_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'is', 'it', 'he', 'she', 'be', 'by', 'as',
+  'or', 'and', 'for', 'not', 'no', 'do', 'does', 'did', 'my', 'me', 'we', 'us', 'you', 'your',
+  'with', 'from', 'that', 'this', 'have', 'has', 'had', 'are', 'was', 'were',
+]);
+
+function extractQuotedPhrases(query: string): string[] {
+  const out: string[] = [];
+  for (const m of query.matchAll(QUOTED_PHRASE_RE)) {
+    const p = norm(m[1] ?? m[2] ?? '');
+    if (p) out.push(p);
+  }
+  return [...new Set(out)];
+}
+
+function splitRs2Blocks(file: string, scriptsDir: string): Rs2Block[] {
+  const relPath = relative(scriptsDir, file).replace(/\\/g, '/');
+  const lowerPath = relPath.toLowerCase();
+  const isQuest = lowerPath.startsWith('quests/');
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+  const blocks: Rs2Block[] = [];
+  let startLine = -1;
+  let header = '';
+  let buf: string[] = [];
+
+  const flush = (endLine: number) => {
+    if (startLine < 0 || !header) return;
+    while (buf.length > 0 && buf[buf.length - 1]!.trim() === '') buf.pop();
+    const actualEnd = startLine + Math.max(0, buf.length - 1);
+    const text = buf.join('\n');
+    blocks.push({
+      relPath,
+      lowerPath,
+      isQuest,
+      startLine,
+      endLine: Math.max(startLine, Math.min(endLine, actualEnd)),
+      header,
+      lowerHeader: header.toLowerCase(),
+      text,
+      lowerText: text.toLowerCase(),
+    });
+    startLine = -1;
+    header = '';
+    buf = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (RS2_HEADER_RE.test(line)) {
+      flush(i);
+      startLine = i + 1;
+      header = line.trim();
+      buf = [line];
+    } else if (startLine >= 0) {
+      buf.push(line);
+    }
+  }
+  flush(lines.length);
+  return blocks;
 }
 
 function queryTerms(query: string): { qNorm: string; terms: string[] } {
@@ -1057,6 +1133,20 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     return shopCache;
   };
 
+  let rs2BlocksCache: Rs2Block[] | undefined;
+  const getRs2Blocks = (): Rs2Block[] => {
+    if (rs2BlocksCache) return rs2BlocksCache;
+    rs2BlocksCache = [];
+    if (!hasContent) return rs2BlocksCache;
+    const files = walkExts(scriptsDir, ['.rs2'], new Set())['.rs2'] ?? [];
+    for (const file of files) {
+      try {
+        rs2BlocksCache.push(...splitRs2Blocks(file, scriptsDir));
+      } catch { /* skip unreadable file */ }
+    }
+    return rs2BlocksCache;
+  };
+
   let spawnsCache: { obj: Map<number, WorldTile[]>; npc: Map<number, WorldTile[]> } | undefined;
   const getSpawns = () => {
     if (spawnsCache) return spawnsCache;
@@ -1189,6 +1279,83 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         }
       }
       return catalog = rows;
+    },
+    searchScripts(query: string): string {
+      if (!hasContent) return 'Game data content directory is unavailable.';
+      const { qNorm, terms: rawTerms } = queryTerms(query);
+      if (rawTerms.length === 0) return 'Give a quest name, NPC name, or game dialogue/message to search in rev-289 .rs2 scripts.';
+      const significantTerms = rawTerms.filter(t => !SCRIPT_STOP_WORDS.has(t));
+      const terms = significantTerms.length > 0 ? significantTerms : rawTerms;
+      const phrases = extractQuotedPhrases(query);
+      const multiPhrase = rawTerms.length >= 2 && qNorm.length >= 6 && !phrases.includes(qNorm) ? qNorm : null;
+      const rawWords = qNorm.split(/[^a-z0-9]+/).filter(Boolean);
+      const bigrams: string[] = [];
+      for (let i = 0; i + 1 < rawWords.length; i++) {
+        const a = rawWords[i]!;
+        const b = rawWords[i + 1]!;
+        if (SCRIPT_STOP_WORDS.has(a) && SCRIPT_STOP_WORDS.has(b)) continue;
+        bigrams.push(`${a} ${b}`);
+      }
+      const expandedDebugs = new Set<string>();
+      const termSet = new Set(terms);
+      for (const n of getNpcs().values()) {
+        if (!n.normName || !n.debug) continue;
+        if (n.normName === qNorm || (n.normName.length >= 3 && (termSet.has(n.normName) || phrases.includes(n.normName)))) {
+          expandedDebugs.add(n.debug.toLowerCase());
+        }
+      }
+      const blocks = getRs2Blocks();
+      const scored: { b: Rs2Block; score: number }[] = [];
+      for (const b of blocks) {
+        let score = 0;
+        for (const p of phrases) {
+          if (b.lowerText.includes(p)) score += 120;
+        }
+        if (multiPhrase && b.lowerText.includes(multiPhrase)) score += 120;
+        for (const bg of bigrams) {
+          if (b.lowerText.includes(bg)) score += 45;
+        }
+        for (const dbg of expandedDebugs) {
+          if (b.lowerHeader.includes(dbg)) score += 60;
+        }
+        let allTermsMatched = true;
+        let matchedAnyTerm = false;
+        for (const t of terms) {
+          const inHeader = b.lowerHeader.includes(t);
+          const inPath = b.lowerPath.includes(t);
+          const inBody = b.lowerText.includes(t);
+          if (inHeader) score += 25;
+          if (inPath) score += 15;
+          if (inBody) score += 8;
+          if (inHeader || inPath || inBody) matchedAnyTerm = true;
+          else allTermsMatched = false;
+        }
+        if (!matchedAnyTerm && score === 0) continue;
+        if (score > 0 && b.isQuest) score += 5;
+        if (allTermsMatched && terms.length > 0) score += 40;
+        scored.push({ b, score });
+      }
+      if (scored.length === 0) return `No rev-289 server script match for "${query}".`;
+      scored.sort((a, b) => b.score - a.score || a.b.relPath.localeCompare(b.b.relPath) || a.b.startLine - b.b.startLine);
+      const lines: string[] = ['Source: vendor/rs-sdk/server/content/scripts (rev-289 .rs2 scripts)'];
+      let used = lines[0]!.length;
+      let included = 0;
+      for (const { b } of scored.slice(0, 3)) {
+        const heading = `=== ${b.relPath}:${b.startLine}-${b.endLine} ===`;
+        const blockLen = heading.length + 1 + b.text.length + 1;
+        if (included > 0 && used + blockLen > MAX_OUTPUT_CHARS - 24) {
+          if (included < 2) {
+            lines.push(heading);
+            lines.push(...b.text.split('\n'));
+          }
+          break;
+        }
+        lines.push(heading);
+        lines.push(...b.text.split('\n'));
+        used += blockLen;
+        included++;
+      }
+      return clipLines(lines);
     },
     checkRev289Names(code: string): string[] {
       if (!hasContent || !code) return [];

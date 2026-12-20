@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { lookupWorldFacts } from './world-facts';
+import { lookupWorldFacts, matchQuestFacts } from './world-facts';
 
 const LUMBRIDGE = { x: 3222, z: 3218 };
 const CATHERBY = { x: 2810, z: 3440 };
@@ -92,6 +92,19 @@ describe('lookupWorldFacts', () => {
     expect(shark).toContain('fishing 76: Raw shark');
     expect(shark).toContain('tool Harpoon');
     expect(lookupWorldFacts('skill', 'burnt meat')).toContain('cooking 0: Cooked meat -> Burnt meat, 0 XP');
+  });
+
+  test('Biohazard quest hints include vial assignments, gate confiscation, and Elena replacement without truncation', () => {
+    const bio = lookupWorldFacts('quest', 'Biohazard');
+    expect(bio).toContain('Chancy -> Liquid honey');
+    expect(bio).toContain('DeVinci -> Ethenea');
+    expect(bio).toContain('Hops -> Sulphuric broline');
+    expect(bio).toContain('confiscates carried vials');
+    expect(bio).toContain("I'm afraid I've lost some of the stuff that you gave me...");
+    expect(bio).not.toContain('maps/m39_51....');
+    expect(bio).not.toContain('(more; narrow the query)');
+    expect(matchQuestFacts('Biohazard')).toContain('Chancy -> Liquid honey');
+    expect(matchQuestFacts('bronze axe')).toBeNull();
   });
 
   test('travel: Karamja boats and the Al Kharid toll', () => {

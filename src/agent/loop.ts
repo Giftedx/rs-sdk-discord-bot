@@ -84,7 +84,7 @@ export async function runInstruction(
   const planHint = route ? `Available walk_route plan: ${walkDescription(route)}`
     : steps ? `Available run_steps plan: ${stepsDescription(steps)}` : '';
   const context = [wakeContextBlock(deps, wake), facts, planHint].filter(Boolean).join('\n\n');
-  const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context) }];
+  const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context, options.recentChat) }];
   const systemCacheControl: Anthropic.Beta.BetaTextBlockParam['cache_control'] =
     wake === 'review' ? { type: 'ephemeral' } : { type: 'ephemeral', ttl: '1h' };
   const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [

@@ -162,6 +162,7 @@ function makeRouterFixture(opts: {
     recentFrames: [],
     pendingAlerts: [],
     current: null,
+    instructionHistory: new Map(),
     clean: (t: string) => t,
     cleanUntrusted: (t: string) => t,
     log: () => {},
@@ -1098,6 +1099,71 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     expect(replies[0]?.content).toBe('Slayer is active. Talk to Turael in Burthorpe.');
     expect(logs.some(l => l.includes('small model hit max_tokens=1024 (output=1024)'))).toBe(true);
     expect(logs.some(l => l.includes('quick answer: unparseable model reply') && l.includes('asking again'))).toBe(true);
+    fx.db.close();
+  });
+
+  test('stores recent Discord history for queued instructions and clears it on cancel', async () => {
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async () => ({
+        content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction","card":null}' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+        model: 'claude-haiku-5-5',
+      }),
+    });
+    const history = [
+      { id: 'h1', author: 'Haggis', isBot: false, text: 'what about giving Hops a beer?' },
+      { id: 'h2', author: 'rs-bot', isBot: true, text: 'I can test giving Hops a beer at the inn.' },
+    ];
+    const msg = {
+      id: 'm-follow', channel: {}, author: { id: 'u1', username: 'Haggis' }, member: { displayName: 'Haggis', roles: [] },
+      react: async () => {},
+      reply: async () => {},
+    } as unknown as Message;
+    await fx.router.onMessage(msg, 'that wont work but you can try it', true, async () => history, 'rs-bot');
+    const queued = fx.db.listQueue(fx.ctx.guildCfg.name)[0]!;
+    expect(fx.ctx.instructionHistory?.get(queued.id)).toEqual(history);
+
+    await fx.router.onReaction({ messageId: 'm-follow', userId: 'u1', userIsBot: false, emoji: '❌' });
+    expect(fx.ctx.instructionHistory?.has(queued.id)).toBe(false);
+    fx.db.close();
+  });
+
+  test('quick answer includes verified quest facts for direct and follow-up quest questions', async () => {
+    const prompts: string[] = [];
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async (params: unknown) => {
+        const p = params as { system?: string; messages?: { content: string }[] };
+        if (p.system?.includes('You sort messages')) {
+          return { content: [{ type: 'text', text: '{"to_bot":true,"kind":"question","card":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+        }
+        prompts.push(p.messages?.[0]?.content ?? '');
+        return { content: [{ type: 'text', text: '{"answer":"Chancy takes Liquid honey, DeVinci Ethenea, Hops Sulphuric broline.","action":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    const mkMsg = (id: string, userId = 'u1') => ({
+      id, channel: {}, author: { id: userId, username: 'Haggis' }, member: { displayName: 'Haggis', roles: [] },
+      react: async () => {},
+      reply: async () => {},
+    }) as unknown as Message;
+
+    await fx.router.onMessage(mkMsg('m-bio1', 'u1'), 'who gets which vial in Biohazard?', true, async () => [], 'rs-bot');
+    await fx.router.onMessage(
+      mkMsg('m-bio2', 'u2'),
+      'how do we recover vials for this quest?',
+      true,
+      async () => [{ id: 'h1', author: 'rs-bot', isBot: true, text: 'In Biohazard you need all 3 vials.' }],
+      'rs-bot',
+    );
+    expect(prompts.length).toBe(2);
+    for (const p of prompts) {
+      expect(p).toContain('Chancy -> Liquid honey');
+      expect(p).toContain('DeVinci -> Ethenea');
+      expect(p).toContain('Hops -> Sulphuric broline');
+      expect(p).toContain("I'm afraid I've lost some of the stuff that you gave me...");
+    }
     fx.db.close();
   });
 });

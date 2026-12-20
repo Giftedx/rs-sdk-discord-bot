@@ -214,21 +214,54 @@ export type WikiIndex = ReturnType<typeof createWikiIndex>;
  */
 export interface KnowledgePack { learnings: KnowledgeChunk[]; wiki: WikiIndex; bodyReady?: Promise<number>; wield?: WieldRules; }
 
+const BOLD_ENTITY_RE = /\*\*([^*]+)\*\*/g;
+const GENERIC_QUEST_CELL = new Set(['npc / location', 'where to find', 'detail', 'info', 'npc', 'location', 'difficulty', 'length', 'quest points']);
 /**
- * Reads the item and shop pages in parallel and adds their body lines to the index. Also reads
- * the skill pages and adds their heading words. Returns the number of item and shop pages with
- * body lines.
+ * The entity words of a quest wiki page: bolded NPCs, items and locations plus the rows of the
+ * "## Key NPCs & Locations" table, so searches naming quest characters or locations find the quest.
+ */
+function wikiQuestBodyText(text: string): string {
+  const out: string[] = [];
+  let inKeyTable = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^##\s+/.test(line)) {
+      inKeyTable = /^##\s+Key NPCs/i.test(line);
+      continue;
+    }
+    if (inKeyTable && line.startsWith('|')) {
+      if (/^\|[\s|:-]+\|$/.test(line)) continue;
+      for (const cell of line.split('|').map(c => c.trim()).filter(Boolean)) {
+        if (!GENERIC_QUEST_CELL.has(cell.toLowerCase())) out.push(cell);
+      }
+      continue;
+    }
+    for (const m of line.matchAll(BOLD_ENTITY_RE)) {
+      const entity = m[1]!.trim();
+      if (entity && !GENERIC_QUEST_CELL.has(entity.toLowerCase())) out.push(entity);
+    }
+  }
+  return out.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Reads the item, shop, and quest pages in parallel and adds their body lines to the index. Also
+ * reads the skill pages and adds their heading words. Returns the number of pages with body lines.
  */
 async function loadWikiBodies(wiki: WikiIndex, pages: WikiPage[], read: (file: string) => Promise<string> = f => readFile(f, 'utf8'), concurrency = 32): Promise<number> {
-  const todo = pages.map((p, i) => ({ p, i })).filter(({ p }) => /^wiki\/(items|shops|skills)\//.test(p.source));
+  const todo = pages.map((p, i) => ({ p, i })).filter(({ p }) => /^wiki\/(items|shops|skills|quests)\//.test(p.source));
   let next = 0;
   let found = 0;
   const worker = async () => {
     while (next < todo.length) {
       const { p, i } = todo[next++]!;
       const skill = p.source.startsWith('wiki/skills/');
+      const quest = p.source.startsWith('wiki/quests/');
       let text = '';
-      try { const raw = await read(p.file); text = skill ? wikiHeadingText(raw) : wikiBodyText(raw); } catch { /* the page was removed */ }
+      try {
+        const raw = await read(p.file);
+        text = skill ? wikiHeadingText(raw) : quest ? wikiQuestBodyText(raw) : wikiBodyText(raw);
+      } catch { /* the page was removed */ }
       if (!text) continue;
       if (skill) wiki.addHeadings(i, text);
       else { wiki.addBody(i, text); found++; }

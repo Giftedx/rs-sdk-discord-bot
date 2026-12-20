@@ -929,9 +929,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const usdCap = chainIn
         ? Math.max(0, Math.min(cfg.maxInstructionUsd, cfg.continueMaxUsd - db.requestSpend(guildCfg.name, chainIn.rootId)))
         : cfg.maxInstructionUsd;
+      const recentChat = wake === 'instruction' ? ctx.instructionHistory?.get(row.id) : undefined;
+      ctx.instructionHistory?.delete(row.id);
       const result: InstructionResult = wake === 'continue' && !validRoot
         ? { summary: 'I cannot recover the original limits. Please send the full request again.', turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'finished', finishStatus: 'blocked', lastFrame: null }
-        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent' })
+        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', ...(recentChat?.length ? { recentChat } : {}) })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
@@ -1099,6 +1101,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();
       ctx.pendingAlerts.length = 0;
+      ctx.instructionHistory?.delete(row.id);
       ctx.script = null;
       ctx.current = null;
       ctx.step = null;

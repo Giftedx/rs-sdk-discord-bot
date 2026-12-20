@@ -101,9 +101,17 @@ export interface AgentDeps {
   recordQuest?(name: string, priorDialogue?: string): { added: boolean; at: number } | Promise<{ added: boolean; at: number }>;
 }
 
+export interface ChatHistoryLine {
+  author: string;
+  isBot: boolean;
+  text: string;
+}
+
 export interface RunOptions {
   /** Start on deps.escalationModel, for example for a watchdog or trigger wake. */
   escalateFromStart?: boolean;
+  /** Ephemeral recent Discord channel lines before an `instruction` wake (never persisted). */
+  recentChat?: readonly ChatHistoryLine[];
 }
 
 /** What a job changed in the game, as the orchestrator measured it from the state before and after. */

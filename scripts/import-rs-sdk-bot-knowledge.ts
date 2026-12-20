@@ -643,8 +643,28 @@ function questHints(): Map<string, QuestHints> {
           '4. Open the crate room door at (2636,3323). Open the lock at (2634,3323). Set K U R T from A A A A. '
           + 'Click component 765 ten times, 766 six times, 768 nine times and 770 seven times. Submit with 774.'
         );
+      } else if (f === 'quest-biohazard.ts' && step.startsWith('7. ')) {
+        steps.push(
+          "7. Nurse's cupboard gives doctors' gown (doors.rs2). Upstairs sick mourner dies with key; unlock gate, search crate for distillator (7). Hut door loc_1530 at (2519,3275, maps/m39_51.jm2)."
+        );
+      } else if (f === 'quest-biohazard.ts' && step.startsWith('9. ')) {
+        steps.push(
+          '9. Walk to Rimmington (teleport destroys sample). Chemist door (2932,3213): "It\'s ok, I\'m Elena\'s friend.", "I just need some touch paper for a guy called Guidor." (12). '
+          + 'Give boys (2933,3218): Chancy -> Liquid honey, DeVinci -> Ethenea, Hops -> Sulphuric broline.'
+        );
+      } else if (f === 'quest-biohazard.ts' && step.startsWith('10. ')) {
+        steps.push(
+          '10. Varrock east gate (3264,3405): guard confiscates carried vials (sample/touch paper pass). Collect vials at Dancing Donkey Inn (3271,3390). '
+          + 'Wrong vial ruins it and locks dialogue: ask Elena "I\'m afraid I\'ve lost some of the stuff that you gave me..." (elena.rs2:31). '
+          + 'Wear priest gown/robe past Guidor\'s wife (3282,3382); Guidor (3285,3381, 14).'
+        );
       } else {
-        steps.push(step.length > 360 ? `${step.slice(0, 357)}...` : step);
+        if (step.length > 800) {
+          const safe = truncateSentences(splitCompleteSentences(step), 800).join(' ');
+          steps.push(safe || step.slice(0, 797).replace(/\s+\S*$/, ''));
+        } else {
+          steps.push(step);
+        }
       }
     }
     // This route uses stage guards rather than numbered comments.

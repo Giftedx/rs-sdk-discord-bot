@@ -6,6 +6,7 @@ import {
 } from 'discord.js';
 import { requestedWalk, requiresWalkMode } from '../agent/walk';
 import { searchKnowledge } from '../agent/knowledge';
+import { lookupWorldFacts } from '../agent/world-facts';
 import { xpChartData } from '../cards/xp-chart';
 import { xpGains } from '../discord/posts';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
@@ -18,6 +19,7 @@ import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
 import { parseContinuation } from '../shared/continuation';
 import { asBuffer, errText } from '../shared/runtime';
+import { worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
@@ -41,6 +43,7 @@ const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 256;
 const MAX_PENDING_CONFIRMS_PER_USER = 4;
+const MAX_INSTRUCTION_HISTORY = 64;
 const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?\s+(?:my\s+|the\s+|your\s+)?(?:inv(?:entory)?|bag|backpack|bank|gear|equipment|items?|all|everything|notes?|scripts?)|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
 
 // A failed sort drops a plain message. During an API outage that is every message, so the guild
@@ -303,7 +306,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     return ADMIT_TEXT[reason];
   };
-  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; resumeId?: number; expiresAt: number }>();
+  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; resumeId?: number; history?: ChannelLine[]; expiresAt: number }>();
   let confirmSeq = 0;
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
 
@@ -578,10 +581,40 @@ export function createGuildRouter(ctx: GuildContext) {
     return ids.length > 0 ? `**Threads:** ${ids.map(id => `<#${id}>`).join(' · ')}` : null;
   }
 
+  function matchQuestForQuestion(text: string, history: readonly ChannelLine[]): string | null {
+    const quests = worldKnowledge().quests();
+    const normWords = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const findIn = (raw: string): string[] => {
+      const hay = ` ${normWords(raw)} `;
+      const matches: string[] = [];
+      for (const q of quests) {
+        const name = normWords(q.name);
+        if (name.length >= 4 && hay.includes(` ${name} `)) matches.push(q.name);
+      }
+      return matches;
+    };
+    const directHits = findIn(text);
+    if (directHits.length === 1) return directHits[0]!;
+    if (directHits.length === 0 && /\bquest\b/i.test(text)) {
+      const recent = history.slice(-2).map(l => l.text).join(' ');
+      const histHits = findIn(recent);
+      if (histHits.length === 1) return histHits[0]!;
+    }
+    return null;
+  }
+
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<QuickAnswer> {
     if (budget.overCap()) return { text: capReachedMessage(), action: null };
     let knowledge = '';
     try { knowledge = searchKnowledge(ctx.knowledge, text.slice(0, 1_000), 5, 1_500, { minScore: 2.5 }); } catch (err) { log(`knowledge search failed: ${errText(err)}`); }
+    try {
+      const questName = matchQuestForQuestion(text, history);
+      if (questName) {
+        const qFacts = lookupWorldFacts('quest', questName);
+        const hasBase = knowledge && knowledge !== 'No match.' && knowledge !== 'Give some search words.';
+        knowledge = hasBase ? `${qFacts}\n\n---\n\n${knowledge}` : qFacts;
+      }
+    } catch (err) { log(`quest lookup failed: ${errText(err)}`); }
     const summary = ctx.gameStateSummary?.() ?? null;
     let questLine = '';
     try {
@@ -644,7 +677,9 @@ export function createGuildRouter(ctx: GuildContext) {
     if (row.wake !== 'instruction' && row.wake !== 'continue') return false;
     const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
     if (!isRequester && !operatorAuthorized) return false;
-    return db.cancelWaiting(row.id);
+    const cancelled = db.cancelWaiting(row.id);
+    if (cancelled) ctx.instructionHistory?.delete(row.id);
+    return cancelled;
   }
 
   /** The player request of a row: its own id, or the root id of a continuation. Null for other wakes. */
@@ -747,7 +782,18 @@ export function createGuildRouter(ctx: GuildContext) {
     await interaction.reply({ content: goalText(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
-  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number): number {
+  function rememberInstructionHistory(id: number, history?: readonly ChannelLine[]): void {
+    const map = ctx.instructionHistory;
+    if (!map || !history?.length) return;
+    while (map.size >= MAX_INSTRUCTION_HISTORY) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    map.set(id, history.slice(-6));
+  }
+
+  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number, history?: readonly ChannelLine[]): number {
     clearOffers();
     admit.commit(userId);
     const id = db.raw.transaction(() => {
@@ -756,6 +802,7 @@ export function createGuildRouter(ctx: GuildContext) {
       if (resumeId) db.markResumed(resumeId, next);
       return next;
     })();
+    rememberInstructionHistory(id, history);
     void ctx.card?.update();
     ctx.runNext();
     return id;
@@ -793,6 +840,7 @@ export function createGuildRouter(ctx: GuildContext) {
     text: string;
     messageId?: string;
     resumeId?: number;
+    history?: readonly ChannelLine[];
   }): DestructiveConfirmOutcome | null {
     if (!cfg.confirmDestructive || guildCfg.allowedRoleId !== null || !DESTRUCTIVE_RE.test(req.text)) {
       return null;
@@ -821,6 +869,7 @@ export function createGuildRouter(ctx: GuildContext) {
       text: req.text,
       ...(req.resumeId ? { resumeId: req.resumeId } : {}),
       ...(req.messageId ? { messageId: req.messageId } : {}),
+      ...(req.history?.length ? { history: req.history.slice(-6) } : {}),
       expiresAt: now + CONFIRM_TTL_MS,
     });
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1106,6 +1155,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if ((offers.get(uid)?.expiresAt ?? 0) <= Date.now()) offers.delete(uid);
     const offer = offers.get(uid);
     let resumeId: number | undefined;
+    let acceptedOffer = false;
     const approval = offerReply(text);
     const target = message.reference?.messageId;
     const line = target ? history.find(l => l.id === target) : history.at(-1);
@@ -1141,6 +1191,7 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       text = offer.action;
+      acceptedOffer = true;
     } else if (addr.kind === 'question') {
       await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
       return;
@@ -1161,7 +1212,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
     // Consume only after admission, before any await. A cooldown can be retried.
     offers.delete(uid);
-    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id, ...(resumeId ? { resumeId } : {}) });
+    const chatHistory = acceptedOffer ? undefined : history;
+    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id, ...(resumeId ? { resumeId } : {}), ...(chatHistory ? { history: chatHistory } : {}) });
     if (confirmOutcome) {
       if (confirmOutcome.kind === 'limit') {
         await refuse(confirmOutcome.content, 'limit');
@@ -1175,7 +1227,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     const wasBusy = ctx.current !== null;
-    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId);
+    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId, chatHistory);
     const startedNow = !wasBusy && ctx.current?.row.id === id;
     const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : startedNow ? '✅' : '⏳';
     await message.react(reactEmoji).catch(() => {});
@@ -1358,7 +1410,7 @@ export function createGuildRouter(ctx: GuildContext) {
       await clearConfirmButtons('This request expired or was already resumed.');
       return;
     }
-    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId, pending.resumeId);
+    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId, pending.resumeId, pending.history);
     await clearConfirmButtons(cleanUntrusted(`Confirmed and queued: ${ok.text}`));
   }
 

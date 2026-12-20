@@ -261,6 +261,32 @@ describe('world-data', () => {
     const zombie = wd.inspectNpc('zombie', 10);
     expect(zombie).toContain('Bronze med helm');
     expect(zombie).toContain('Iron axe');
+
+    const devinci = wd.searchScripts?.('not sufficiently moved to talk') ?? '';
+    expect(devinci).toContain('quests/quest_biohazard/scripts/devinci.rs2');
+    expect(devinci).toContain('devinci_ethenea');
+    expect(devinci).toContain('^devinci_correct');
+    expect(devinci).toContain('[opnpc1,artist2]');
+
+    const hopsByMsg = wd.searchScripts?.('fit state to talk') ?? '';
+    expect(hopsByMsg).toContain('quests/quest_biohazard/scripts/hops.rs2');
+    expect(hopsByMsg).toContain('hops_sulphuricbroline');
+    expect(hopsByMsg).toContain('^hops_correct');
+    expect(hopsByMsg).toContain('[opnpc1,drunk2]');
+
+    const hopsByNpc = wd.searchScripts?.('Hops') ?? '';
+    expect(hopsByNpc).toContain('quests/quest_biohazard/scripts/hops.rs2');
+    expect(hopsByNpc).toContain('[opnpc1,drunk1]');
+    expect(hopsByNpc).toContain('[opnpc1,drunk2]');
+
+    const chancy = wd.searchScripts?.('Chancy') ?? '';
+    expect(chancy).toContain('quests/quest_biohazard/scripts/chancy.rs2');
+    expect(chancy).toContain('[opnpc1,gambler1]');
+    expect(chancy).toContain('[opnpc1,gambler2]');
+    expect(chancy).toContain('chancy_liquidhoney');
+
+    expect(wd.searchScripts?.('zzzznonexistentscriptphrase')).toContain('No rev-289 server script match');
+    expect(createWorldData(join(tmpdir(), 'missing-world-data-dir')).searchScripts?.('Hops')).toContain('unavailable');
     // This test reads the real content from the disk: 0.7 s with a warm file cache, and more than
     // the default 5 s with a cold one.
   }, 30_000);

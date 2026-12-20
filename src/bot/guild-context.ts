@@ -21,6 +21,7 @@ import type { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import type { GoalProgress, GoalSpec } from '../shared/goal';
 import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
+import type { ChannelLine } from './addressee';
 import type { BotConfig } from './config';
 import type { IdleLogout } from './idle-logout';
 import type { InfoKind, InfoState } from './info-cards';
@@ -101,6 +102,8 @@ export interface GuildContext {
   recentFrames: { at: number; png: Uint8Array }[];
   pendingAlerts: string[];
   current: RunningInstruction | null;
+  /** Ephemeral recent Discord channel lines per queued instruction id (never persisted). */
+  instructionHistory?: Map<number, ChannelLine[]>;
 
   clean(text: string): string;
   /** clean() plus broken masked links and wrapped bare URLs: for AI- and game-derived message bodies. */

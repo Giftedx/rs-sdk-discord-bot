@@ -82,13 +82,7 @@ function siteFacts(query: string, pos: FactPosition | undefined, wd?: WorldData)
 const questMatches = (q: WorldQuest, words: string[]): boolean =>
   hasAll(`${q.name} ${q.alias ?? ''} ${q.id} ${q.varp}`, words);
 
-function questFacts(query: string, wk: WorldKnowledge): string {
-  const words = terms(query);
-  const quests = wk.quests();
-  const hits = words.length ? quests.filter(q => questMatches(q, words)) : [];
-  if (hits.length === 0) {
-    return `No quest matches "${query}". Quests: ${quests.map(q => q.name).join(', ')}.`;
-  }
+function formatQuestFacts(hits: readonly WorldQuest[]): string {
   const lines: string[] = [`Source: ${WORLD_SRC}, quests.json (varps and rewards from the server scripts, steps from rs-sdk-bot routes).`];
   for (const q of hits.slice(0, 3)) {
     lines.push(`## ${q.name}${q.alias ? ` (${q.alias})` : ''}: ${q.qp} QP${q.xp.length ? `, ${q.xp.map(x => `${x.xp} ${x.skill} XP`).join(', ')}` : ''}; varp ${q.varp} = ${q.complete} when complete (${q.src})`);
@@ -105,6 +99,25 @@ function questFacts(query: string, wk: WorldKnowledge): string {
     lines.push(`(from ${h.file})`);
   }
   return clip(lines);
+}
+
+/** Returns formatted quest facts only when 1–2 quests match `query` (avoids hijacking broad lookups). */
+export function matchQuestFacts(query: string, wk: WorldKnowledge = worldKnowledge()): string | null {
+  const words = terms(query);
+  if (words.length === 0) return null;
+  const hits = wk.quests().filter(q => questMatches(q, words));
+  if (hits.length === 0 || hits.length > 2) return null;
+  return formatQuestFacts(hits);
+}
+
+function questFacts(query: string, wk: WorldKnowledge): string {
+  const words = terms(query);
+  const quests = wk.quests();
+  const hits = words.length ? quests.filter(q => questMatches(q, words)) : [];
+  if (hits.length === 0) {
+    return `No quest matches "${query}". Quests: ${quests.map(q => q.name).join(', ')}.`;
+  }
+  return formatQuestFacts(hits);
 }
 
 function skillFacts(query: string, wk: WorldKnowledge): string {

@@ -15,7 +15,7 @@ import { readSeedSource } from './seed';
 import { type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
 import type { AgentDeps, AgentJobResult, ItemLedgerEntry, ToolResult } from './types';
 import { sharedWorldData, type LookupKind, type WorldData } from './world-data';
-import { lookupWorldFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
+import { lookupWorldFacts, matchQuestFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
 
 /** Explicit allowlist of tools available during a `review` wake. */
 export const REVIEW_TOOLS = new Set([
@@ -150,10 +150,10 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     { name: 'lookup_api', description: 'Look up rs-sdk method details, runtime rails (helpers, protections, Spells, PRAYER_NAMES, FindOptions), and Result/State TypeScript types from the full SDK API reference.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     {
       name: 'lookup_game_data',
-      description: 'Look up exact rev-289 server facts (items, NPCs, world objects, shops, spells) derived directly from server configs. World kinds, each answer citing its source: site = the 5 nearest places by path from the player with stand tiles (query "bank", "fishing shark", "willow trees", "iron rocks", "furnace", or an NPC such as "imp"); quest = rewards and proven steps ("Imp Catcher"); skill = level and XP per action ("shark", "burnt meat"); travel = boats, carts, tolls and gates ("Karamja", "Al Kharid").',
+      description: 'Look up exact rev-289 server facts (items, NPCs, world objects, shops, spells) derived directly from server configs. World kinds, each answer citing its source: site = the 5 nearest places by path from the player with stand tiles (query "bank", "fishing shark", "willow trees", "iron rocks", "furnace", or an NPC such as "imp"); quest = rewards and proven steps ("Imp Catcher"); skill = level and XP per action ("shark", "burnt meat"); travel = boats, carts, tolls and gates ("Karamja", "Al Kharid"); script = rev-289 server .rs2 script logic for an NPC, quest, or exact game dialogue/message (e.g. "Hops", "not sufficiently moved to talk").',
       input_schema: obj({
         query: { type: 'string' },
-        kind: { type: 'string', enum: ['all', 'item', 'npc', 'loc', 'shop', 'spell', 'site', 'quest', 'skill', 'travel'], description: 'Optional filter: all, item, npc, loc, shop, spell, site, quest, skill, or travel.' },
+        kind: { type: 'string', enum: ['all', 'item', 'npc', 'loc', 'shop', 'spell', 'site', 'quest', 'skill', 'travel', 'script'], description: 'Optional filter: all, item, npc, loc, shop, spell, site, quest, skill, travel, or script.' },
       }, ['query']),
     },
     {
@@ -769,13 +769,27 @@ export async function executeToolCall(
     case 'lookup_game_data': {
       const q = str(input.query).replace(/\s+/g, ' ').trim();
       if (q) deps.onProgress(`Looking up game data for "${q.slice(0, 60)}".`);
+      if (input.kind === 'script') {
+        content = wd.searchScripts?.(str(input.query)) ?? 'Server script lookup is unavailable.';
+        break;
+      }
       if (WORLD_FACT_KINDS.includes(input.kind as WorldFactKind)) {
         const pos = deps.playerPos?.();
         content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z, ...(pos.level !== undefined ? { level: pos.level } : {}) } : undefined, undefined, wd);
         break;
       }
       const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';
-      content = wd.lookupGameData(str(input.query), kind);
+      const base = wd.lookupGameData(str(input.query), kind);
+      if (kind === 'all') {
+        const quest = matchQuestFacts(str(input.query));
+        if (quest) {
+          content = base.startsWith('No rev-289 ')
+            ? quest
+            : `${quest}\n\n${base}`.slice(0, 3_500);
+          break;
+        }
+      }
+      content = base;
       break;
     }
     case 'find_source': {

@@ -241,6 +241,39 @@ describe('tools registry and execution', () => {
     ]);
   });
 
+  test('lookup_game_data returns quest facts for kind "all" and delegates kind "script" to searchScripts', async () => {
+    const calls: string[] = [];
+    const fakeWd: WorldData = {
+      checkRev289Names: () => [],
+      lookupGameData: (q, k) => { calls.push(`lookup:${q}:${k}`); return `[Loc] Dummy (id 2038, biohazarddummy)`; },
+      findItemSource: () => '',
+      inspectNpc: () => '',
+      searchScripts: q => { calls.push(`script:${q}`); return '=== quests/quest_biohazard/scripts/hops.rs2:1-17 ==='; },
+    };
+    const { deps } = makeDeps({ worldData: fakeWd });
+    const ctx = makeCtx(deps);
+
+    const bio = String((await executeToolCall('lookup_game_data', { query: 'Biohazard' }, ctx)).content);
+    expect(bio).toContain('Chancy -> Liquid honey');
+    expect(bio).toContain('[Loc] Dummy');
+
+    const script = String((await executeToolCall('lookup_game_data', { query: 'fit state to talk', kind: 'script' }, ctx)).content);
+    expect(script).toContain('hops.rs2');
+    expect(calls).toEqual(['lookup:Biohazard:all', 'script:fit state to talk']);
+
+    const noScriptWd: WorldData = {
+      checkRev289Names: () => [],
+      lookupGameData: () => 'No rev-289 game data match for "Biohazard".',
+      findItemSource: () => '',
+      inspectNpc: () => '',
+    };
+    const noScriptCtx = makeCtx(makeDeps({ worldData: noScriptWd }).deps);
+    expect(String((await executeToolCall('lookup_game_data', { query: 'Hops', kind: 'script' }, noScriptCtx)).content)).toContain('unavailable');
+    const onlyQuest = String((await executeToolCall('lookup_game_data', { query: 'Biohazard' }, noScriptCtx)).content);
+    expect(onlyQuest).toContain('Chancy -> Liquid honey');
+    expect(onlyQuest).not.toContain('No rev-289');
+  });
+
   test('hashFailure normalizes ticks, coordinates, and numbers across identical failures', () => {
     const a = hashFailure('run_code', { code: 'bad()' }, 'exit:1:Failed on tick 104 at (3210, 3420) HP 9/10\n── State ──\nTick: 104');
     const b = hashFailure('run_code', { code: 'bad()' }, 'exit:1:Failed on tick 299 at (3215, 3422) HP 4/10\n── State ──\nTick: 299');

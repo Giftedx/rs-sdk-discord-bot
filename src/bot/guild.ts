@@ -297,6 +297,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     recentFrames: [],
     pendingAlerts: [],
     current: null,
+    instructionHistory: new Map(),
 
     clean,
     cleanUntrusted,
