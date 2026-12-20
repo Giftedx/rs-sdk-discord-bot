@@ -3,8 +3,9 @@
 // that the server runs, so they cannot drift from the game the way the hand-written wiki did.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readCachedDbrows, walkContentFiles } from './content-parser';
 import {
-  fitPage, isIgnoredObj, mergeTierRows, METALS, objParamNum, parseMetal, walk,
+  fitPage, isIgnoredObj, mergeTierRows, METALS, objParamNum, parseMetal,
   type ObjConfig, type WieldRequirement,
 } from './wield';
 
@@ -134,17 +135,7 @@ export function armourPages(objs: Map<string, ObjConfig>, bySym: ReadonlyMap<str
 
 /** The dbrow rows of every .dbrow file under a folder: one map of column -> values per row. */
 function readRows(dir: string): Map<string, string[][]>[] {
-  const rows: Map<string, string[][]>[] = [];
-  for (const f of walk(dir, '.dbrow')) {
-    let cur: Map<string, string[][]> | null = null;
-    for (const line of readFileSync(f, 'utf8').split(/\r?\n/)) {
-      if (/^\[/.test(line)) { cur = new Map(); rows.push(cur); continue; }
-      const m = /^data=([a-z_]+),(.*)$/.exec(line);
-      if (!m || !cur) continue;
-      (cur.get(m[1]!) ?? cur.set(m[1]!, []).get(m[1]!)!).push(m[2]!.split(',').map(s => s.trim()));
-    }
-  }
-  return rows;
+  return readCachedDbrows(dir).map(r => r.data);
 }
 
 /**
@@ -159,7 +150,7 @@ export function foodPages(scriptsDir: string, objs: Map<string, ObjConfig>): Pag
   }
   // Food made from parts (a topped pizza) has its level in a .struct: param=product and
   // param=levelrequired. The higher level wins, as the cook step and the make step both apply.
-  for (const f of walk(join(scriptsDir, 'skill_cooking'), '.struct')) {
+  for (const f of walkContentFiles(join(scriptsDir, 'skill_cooking'), '.struct')) {
     for (const block of readFileSync(f, 'utf8').split(/^\[/m)) {
       const product = /^param=product,([a-z0-9_]+)\s*$/m.exec(block)?.[1];
       const level = Number(/^param=levelrequired,(\d+)\s*$/m.exec(block)?.[1] ?? NaN);

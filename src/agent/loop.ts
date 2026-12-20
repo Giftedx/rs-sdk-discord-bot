@@ -9,7 +9,7 @@ import {
   MAX_RETRY_AFTER_MS, MAX_TRANSIENT_RETRIES, MAX_TURN_TIMEOUT_RETRIES, MONTH_CAP_SUMMARY, parseRetryAfterMs,
   sanitizeApiErrorSummary, TRANSIENT_BASE_MS, turnTimeoutOf,
 } from './api-errors';
-import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults } from './compaction';
+import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults, stripThinkingBlocks } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
 import { directShopping, orderTool, resolveOrder, reviewData, reviewPrompt, reviewTools } from './shop-order';
@@ -17,7 +17,7 @@ import type { ShopStep } from './shops';
 import { requestedSteps, runSteps, stepsDescription } from './steps';
 import { requestedWalk, requiresWalkMode, walkDescription, walkRoute } from './walk';
 import { parseContinuation, singleAttempt } from '../shared/continuation';
-import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor } from './tools';
+import { executeToolCall, FINAL_TURN_TOOLS, hashFailure, maxJobS, READ_ONLY_TOOLS, REVIEW_ONLY_TOOLS, REVIEW_TOOLS, toolsFor, type ToolRunOutcome } from './tools';
 import type {
   AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult,
   MessageParam, ModelMessage, ModelParams, RunOptions, ToolResult, WakeKind,
@@ -69,12 +69,6 @@ export async function runInstruction(
   // high-relevance knowledge search first. A wake (timer, trigger, review) has the AI's own note as its
   // text, so it gets none.
   const request = wake === 'continue' ? parseContinuation(instruction)?.request ?? instruction : instruction;
-  const facts = wake === 'instruction' || wake === 'continue' ? knowledgeBlock(deps.knowledge, request) : '';
-  const context = [wakeContextBlock(deps, wake), facts].filter(Boolean).join('\n\n');
-  const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context) }];
-  const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
-    { type: 'text', text: systemPrompt(deps.apiReference, { wake, personality: deps.store.readPersonality() }), cache_control: { type: 'ephemeral', ttl: '1h' } },
-  ];
   const fromStart = !!((options.escalateFromStart || wake === 'review') && deps.escalationModel);
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
@@ -86,6 +80,16 @@ export async function runInstruction(
     deps.interactionState && deps.playerPos && deps.worldData?.shopCatalog;
   const shopping = canOrder && directShopping(request);
   let order: ShopStep[] | null = null;
+  const facts = wake === 'instruction' || wake === 'continue' ? knowledgeBlock(deps.knowledge, request) : '';
+  const planHint = route ? `Available walk_route plan: ${walkDescription(route)}`
+    : steps ? `Available run_steps plan: ${stepsDescription(steps)}` : '';
+  const context = [wakeContextBlock(deps, wake), facts, planHint].filter(Boolean).join('\n\n');
+  const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context) }];
+  const systemCacheControl: Anthropic.Beta.BetaTextBlockParam['cache_control'] =
+    wake === 'review' ? { type: 'ephemeral' } : { type: 'ephemeral', ttl: '1h' };
+  const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
+    { type: 'text', text: systemPrompt(deps.apiReference, { wake, personality: deps.store.readPersonality() }), cache_control: systemCacheControl },
+  ];
   const tools = toolsFor(deps).filter(t => {
     if (wake === 'review') return REVIEW_TOOLS.has(t.name);
     if (itinerary || steps || shopping) return READ_ONLY_TOOLS.has(t.name) || t.name === 'finish';
@@ -95,13 +99,13 @@ export async function runInstruction(
   if (route) {
     tools.push({
       name: 'walk_route',
-      description: walkDescription(route),
+      description: 'Execute and verify the requested walking route listed in the prompt, step by step, then stop. Walking is on foot. Use only if all legs and limits match, otherwise finish blocked.',
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     });
   }
   if (steps) tools.push({
     name: 'run_steps',
-    description: stepsDescription(steps),
+    description: 'Execute and verify the full ordered step plan listed in the prompt, then stop. No other actions. Use only if all steps and limits match, otherwise finish blocked.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },
   });
   if (canOrder) tools.push(orderTool);
@@ -138,11 +142,22 @@ export async function runInstruction(
     return done('Stopped by a user.', 'aborted');
   };
 
+  const switchModel = (nextModel: string) => {
+    if (nextModel === model) return;
+    stripThinkingBlocks(messages);
+    model = nextModel;
+  };
+  const checkLimits = (): InstructionResult | null => {
+    if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
+    if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
+    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    return null;
+  };
+
   const executeSteps = async (plan: NonNullable<typeof steps>) => {
     if (signal.aborted) return stopped();
-    if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
-      return done('The request limit was reached before the first step.', 'error');
-    }
+    const limitHit = checkLimits();
+    if (limitHit) return limitHit;
     const result = await runSteps(deps, plan, signal, leftMs, maxS)
       .catch(() => ({ ok: false, summary: 'I could not verify the steps after a game error.' }));
     if (signal.aborted) return stopped();
@@ -152,9 +167,8 @@ export async function runInstruction(
 
   while (true) {
     if (signal.aborted) return stopped();
-    if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-    if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
-    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    const limitHit = checkLimits();
+    if (limitHit) return limitHit;
     if (turns >= deps.maxTurns) return done('I ran out of steps before finishing. Please try again with a smaller step!', 'turn_cap');
     turns++;
     // The final turn keeps the same `tools` (an edit of the tool set invalidates every earlier thinking block);
@@ -202,13 +216,17 @@ export async function runInstruction(
             if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
             continue;
           }
+          if (leftMs() - 50 <= 0) {
+            if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
+            return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+          }
         }
         break;
       }
     }
     if (callErr !== null) {
       if (deps.spend.overCap() || isMonthlySpendCapError(callErr)) return done(MONTH_CAP_SUMMARY, 'month_cap');
-      if (isPromptTooLongError(callErr) && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
+      if (!order && isPromptTooLongError(callErr) && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
         turns--;
         continue;
@@ -226,7 +244,7 @@ export async function runInstruction(
 
     if (response.stop_reason === 'refusal') return done('I cannot carry out this request as asked.', 'refusal');
     if (response.stop_reason === 'model_context_window_exceeded') {
-      if (!contextCompactedOnce && compactMessagesForOverflow(messages)) {
+      if (!order && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
         turns--;
         continue;
@@ -290,6 +308,7 @@ export async function runInstruction(
       let content: ToolResult['content'];
       let isError = false;
       let jobFailureDetail: string | null = null;
+      let evidenceKind: ToolRunOutcome['evidence'];
       const action = use.name === 'run_code' || use.name === 'run_script';
       if (action) {
         entryDenied = false;
@@ -307,9 +326,8 @@ export async function runInstruction(
         if (use.name === 'shop_order') throw new Error('Submit a single order before any game actions.');
         if (use.name === 'run_steps' && steps) return executeSteps(steps);
         if (use.name === 'walk_route' && route) {
-          if (usd >= deps.maxInstructionUsd || deps.spend.overCap() || leftMs() <= 0) {
-            return done('The request limit was reached before the walk.', 'error');
-          }
+          const walkLimitHit = checkLimits();
+          if (walkLimitHit) return walkLimitHit;
           const walk = await walkRoute(deps, route, signal, leftMs, maxS)
             .catch(() => ({ ok: false, summary: 'I could not verify the walk after a game error.' }));
           if (signal.aborted) return stopped();
@@ -317,12 +335,13 @@ export async function runInstruction(
         }
         const out = await executeToolCall(use.name, input, {
           deps, signal, maxS, usd, leftMs, escalated,
-          onEscalate: nextModel => { escalated = true; model = nextModel; },
+          onEscalate: nextModel => { escalated = true; switchModel(nextModel); },
           onFrame: png => { lastFrame = png; },
         });
         content = out.content;
         isError = out.isError;
         jobFailureDetail = out.jobFailureDetail;
+        evidenceKind = out.evidence;
         if (out.entryDenied) entryDenied = true;
         if (out.evidence === 'change') changedBy = use.name;
         if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
@@ -354,8 +373,16 @@ export async function runInstruction(
       if (finished === null && use !== cutOff) {
         const failDetail = isError ? (typeof content === 'string' ? content : 'error') : jobFailureDetail;
         if (failDetail !== null) {
-          observedAt = 0;
-          acted = false;
+          const invalidatesObservation = jobFailureDetail !== null || action ||
+            evidenceKind === 'action' || evidenceKind === 'state' || evidenceKind === 'change' || evidenceKind === 'timeout' ||
+            use.name === 'game_state' || use.name === 'record_quest' || use.name === 'set_goal' ||
+            use.name === 'set_timer' || use.name === 'cancel_timer' ||
+            use.name === 'save_script' || use.name === 'edit_script' || use.name === 'restore_script' ||
+            use.name === 'delete_script' || use.name === 'archive_script';
+          if (invalidatesObservation) {
+            observedAt = 0;
+            acted = false;
+          }
           const h = hashFailure(use.name, input, failDetail);
           consecutiveFailures = h === lastFailureHash ? consecutiveFailures + 1 : 1;
           lastFailureHash = h;
@@ -367,7 +394,7 @@ export async function runInstruction(
           } else if (consecutiveFailures >= 3) {
             if (!escalated && deps.escalationModel && (!deps.canEscalate || deps.canEscalate())) {
               escalated = true;
-              model = deps.escalationModel;
+              switchModel(deps.escalationModel);
               consecutiveFailures = 0;
               lastFailureHash = null;
               lastFailureTool = null;

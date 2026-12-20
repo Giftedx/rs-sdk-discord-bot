@@ -49,9 +49,9 @@ let bank: { name: string; x: number; z: number; plane: number } | null = null;
 if (bankArg.toLowerCase() === 'nearest bank') {
   bank = helpers.nearestBank(sdk);
 } else {
-  const pt = helpers.resolveDestination(bankArg, sdk);
+  const pt = helpers.resolvePlace(bankArg, sdk);
   if (!pt) return helpers.fail(`unknown bank "${bankArg}"`);
-  bank = { name: bankArg, x: pt.x, z: pt.z, plane: 0 };
+  bank = { name: pt.label || bankArg, x: pt.x, z: pt.z, plane: pt.plane ?? 0 };
 }
 if (!bank) return helpers.fail('could not resolve bank');
 

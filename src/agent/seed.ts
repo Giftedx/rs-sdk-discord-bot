@@ -22,9 +22,13 @@ const SEED_META: Record<string, Omit<SaveScriptMeta, 'origin'>> = {
   'bank-deposit-all': {
     category: 'banking',
     tags: ['bank', 'deposit', 'inventory'],
-    argsDoc: '{ keep?: string | RegExp } (pattern of item names to keep)',
+    argsDoc: '{ bank?: string, keep?: string | RegExp | string[], replaceKeep?: boolean, depositFood?: boolean }',
   },
-  'restock-tools': { category: 'shopping', tags: ['tools', 'shop', 'axe', 'pickaxe', 'net'], argsDoc: 'none' },
+  'restock-tools': {
+    category: 'shopping',
+    tags: ['tools', 'shop', 'axe', 'pickaxe', 'net'],
+    argsDoc: '{ tools?: string | string[] } (axe, pickaxe, small fishing net, hammer, tinderbox)',
+  },
   'chop-and-bank': { category: 'woodcutting', tags: ['woodcutting', 'logs', 'bank'], argsDoc: 'none' },
   'fish-and-cook': { category: 'fishing', tags: ['fishing', 'cooking', 'food', 'shrimps'], argsDoc: 'none' },
   'mine-and-bank': { category: 'mining', tags: ['mining', 'ore', 'bank'], argsDoc: 'none' },

@@ -313,4 +313,27 @@ describe('store', () => {
     expect(s.appendDiary('2026-12-01: Caught shrimps')).toBe('2026-12-03 08:00 Caught shrimps');
     expect(s.appendDiary('2026-12-01 - Mined copper')).toBe('2026-12-03 08:00 Mined copper');
   });
+
+  test('M5: preserves origin on unchanged save, clears metadata with empty values, deduplicates notes archive, and exposes readScriptMeta', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-m5-'));
+    const fixedNow = new Date('2026-12-03T08:00:00Z');
+    const s = createStore(dir, () => fixedNow);
+    s.saveScript('walk', 'Walk', 'return 1;', { origin: 'seed', category: 'travel', tags: ['safe'], argsDoc: '{ x, z }' });
+    expect(s.readScriptMeta('walk')).toMatchObject({ origin: 'seed', category: 'travel', tags: ['safe'], argsDoc: '{ x, z }' });
+    // Re-saving identical source keeps origin=seed and allows clearing category/tags/argsDoc.
+    s.saveScript('walk', 'Walk', 'return 1;', { category: '', tags: [], argsDoc: '' });
+    const meta = s.readScriptMeta('walk');
+    expect(meta.origin).toBe('seed');
+    expect(meta.category).toBeUndefined();
+    expect(meta.tags).toBeUndefined();
+    expect(meta.argsDoc).toBeUndefined();
+    expect(() => s.readScriptMeta('missing')).toThrow(StoreError);
+
+    // Two allowShrink writes at the exact same timestamp both stay in notes-archive with -2 suffix.
+    s.writeNotes('a'.repeat(300));
+    s.writeNotes('b'.repeat(300), { allowShrink: true });
+    s.writeNotes('c'.repeat(50), { allowShrink: true });
+    const archives = require('node:fs').readdirSync(join(dir, 'notes-archive')).sort();
+    expect(archives).toEqual(['notes-20261203T080000Z-2.md', 'notes-20261203T080000Z.md']);
+  });
 });

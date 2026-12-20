@@ -50,10 +50,9 @@ if (count(/^bronze bar$/i) > 0 && helpers.hasTool(sdk, /^hammer$/i) && !helpers.
   if (wa === 'ok') {
     for (let i = 0; i < 28 && Date.now() < deadline && !helpers.shouldWrapUp(10_000) && !isFleeing() && count(/^bronze bar$/i) > 0; i++) {
       if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; smelted ${smelted}, smithed ${smithed}`;
-      const before = count(/^bronze bar$/i);
       const sr = await bot.smithAtAnvil(product);
       if (!sr.success) break;
-      smithed += Math.max(1, before - count(/^bronze bar$/i));
+      smithed++;
     }
   }
 } else if (count(/^bronze bar$/i) > 0 && !helpers.shouldWrapUp(20_000) && !isFleeing()) {

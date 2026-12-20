@@ -256,7 +256,30 @@ describe('world-data', () => {
     expect(wiz).toContain('Dark wizard');
     expect(wiz).toContain('Aggressive: YES');
     expect(wiz.length).toBeLessThanOrEqual(3_500);
+
+    // H1: delegated @label drop tables (zombie_unarmed -> @unarmed_zombie) must be extracted.
+    const zombie = wd.inspectNpc('zombie', 10);
+    expect(zombie).toContain('Bronze med helm');
+    expect(zombie).toContain('Iron axe');
     // This test reads the real content from the disk: 0.7 s with a warm file cache, and more than
     // the default 5 s with a cold one.
   }, 30_000);
+
+  test('H1: extractFromBody follows delegated @label/gosub drops and stays cycle-safe', () => {
+    const dir = makeFixture();
+    writeFileSync(join(dir, 'scripts', 'core', 'scripts', 'drops.rs2'), [
+      '[ai_queue3,_chicken]',
+      '@chicken_delegated;',
+      '[label,chicken_delegated]',
+      'gosub(chicken_nested);',
+      'obj_add(npc_coord, feather, 15, ^lootdrop_duration);',
+      '[proc,chicken_nested]',
+      'obj_add(npc_coord, raw_shrimp, 1, ^lootdrop_duration);',
+      '@chicken_delegated;',
+    ].join('\n'));
+    const wd = createWorldData(dir);
+    const chicken = wd.inspectNpc('chicken', 10);
+    expect(chicken).toContain('Feather');
+    expect(chicken).toContain('Raw shrimps');
+  });
 });

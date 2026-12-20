@@ -67,4 +67,36 @@ describe('isAccountLimitError', () => {
     expect(sanitizeApiErrorSummary(err)).toBe('The AI request was rejected (invalid input or context limit).');
     expect(isAccountLimitError(new Error('You have reached your specified API usage limits'))).toBe(false);
   });
+
+  test('H2: 402 credit limit is recognized as an account limit (non-transient)', () => {
+    const err = new Error('HTTP 402: Your credit balance is too low');
+    expect(isAccountLimitError(err)).toBe(true);
+    expect(isTransientApiError(err)).toBe(false);
+  });
+});
+
+describe('H2: transient connection and cause-chain errors', () => {
+  test('APIConnectionError, socket/DNS codes (direct or on cause), and fetch/socket text are transient', () => {
+    const connErr = Object.assign(new Error('Connection error.'), { name: 'APIConnectionError' });
+    expect(isTransientApiError(connErr)).toBe(true);
+
+    for (const code of ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']) {
+      expect(isTransientApiError(Object.assign(new Error('boom'), { code }))).toBe(true);
+      expect(isTransientApiError(new Error('wrapped', { cause: Object.assign(new Error('inner'), { code }) }))).toBe(true);
+    }
+
+    expect(isTransientApiError(new Error('fetch failed'))).toBe(true);
+    expect(isTransientApiError(new Error('socket hang up'))).toBe(true);
+  });
+
+  test('cause timeouts are recognized as timeouts', () => {
+    const err = new Error('Request failed', { cause: Object.assign(new Error('timed out'), { name: 'TimeoutError' }) });
+    expect(isTransientApiError(err)).toBe(true);
+    expect(sanitizeApiErrorSummary(err)).toBe('The AI request timed out. Please try again.');
+  });
+
+  test('APIUserAbortError and AbortError are never transient', () => {
+    expect(isTransientApiError(Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' }))).toBe(false);
+    expect(isTransientApiError(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(false);
+  });
 });

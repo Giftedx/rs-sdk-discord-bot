@@ -134,8 +134,12 @@ describe('runInstruction', () => {
         { playerPos: () => ({ x: 3210, z: 3211 }) });
       await runInstruction(d, 'Walk to (3212,3213) via (3211,3212), ' + tail + '. Walk only.', 'alice', new AbortController().signal);
       const tool = (calls[0] as { tools: { name: string; description: string }[] }).tools.find(t => t.name === 'walk_route');
+      const firstMsg = (calls[0] as { messages: { content: string }[] }).messages[0]!.content;
       if (tail.includes('collect')) expect(tool).toBeUndefined();
-      else expect(tool?.description).toContain('walk to (3211, 3212), then walk to (3212, 3213), then walk to (3214, 3215)');
+      else {
+        expect(tool?.description).not.toContain('3211, 3212');
+        expect(firstMsg).toContain('walk to (3211, 3212), then walk to (3212, 3213), then walk to (3214, 3215)');
+      }
     }
   });
 
@@ -2192,5 +2196,86 @@ describe('save_script input', () => {
     await runInstruction(d, 'x', 'alice', new AbortController().signal);
     expect(d.store.readScript('walk-to')).toContain('walkTo(3, 4)');
     expect(d.store.listScripts().find(s => s.name === 'walk-to')?.knownGoodAt).toBeUndefined();
+  });
+});
+
+describe('H3/M2/M3/M7 loop regressions', () => {
+  test('H3: strips thinking blocks when model switches via escalate or 3x auto-escalation', async () => {
+    const { d, calls } = deps([
+      reply([
+        { type: 'thinking', thinking: 'hmm', signature: 'sig-1' },
+        { type: 'tool_use', id: 'e1', name: 'escalate', input: { reason: 'hard' } },
+      ]),
+      reply([{ type: 'tool_use', id: 'f1', name: 'finish', input: { status: 'blocked', summary: 'Done.' } }]),
+    ], { escalationModel: 'claude-opus-5-6' });
+    const r = await runInstruction(d, 'check', 'alice', new AbortController().signal);
+    expect(r.escalated).toBe(true);
+    const turn2Messages = (calls[1] as { messages: { role: string; content: unknown }[] }).messages;
+    const hasThinking = turn2Messages.some(m => Array.isArray(m.content) && m.content.some(b => (b as { type?: string }).type === 'thinking'));
+    expect(hasThinking).toBe(false);
+
+    const { d: d2, calls: calls2 } = deps([
+      reply([{ type: 'thinking', thinking: 'auto1', signature: 's1' }, { type: 'tool_use', id: 'a1', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 'a2', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 'a3', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 'f2', name: 'finish', input: { status: 'blocked', summary: 'Done.' } }]),
+    ], { escalationModel: 'claude-opus-5-6', frame: async () => null });
+    const r2 = await runInstruction(d2, 'look', 'alice', new AbortController().signal);
+    expect(r2.escalated).toBe(true);
+    const turn4Messages = (calls2[3] as { messages: { role: string; content: unknown }[] }).messages;
+    const hasThinking2 = turn4Messages.some(m => Array.isArray(m.content) && m.content.some(b => (b as { type?: string }).type === 'thinking'));
+    expect(hasThinking2).toBe(false);
+  });
+
+  test('M2: benign read/notes/look error does not clear prior observedAt', async () => {
+    const { d } = deps([
+      reply([{ type: 'tool_use', id: 'gs', name: 'game_state', input: {} }]),
+      reply([{ type: 'tool_use', id: 'lk', name: 'look', input: {} }]),
+      reply([{ type: 'tool_use', id: 'fn', name: 'finish', input: { status: 'done', summary: 'Checked HP 10/10.' } }]),
+    ], { frame: async () => null });
+    const r = await runInstruction(d, 'check my HP', 'alice', new AbortController().signal);
+    expect(r.finishStatus).toBe('done');
+  });
+
+  test('M3: walk_route checks exact spend_cap and time_cap stop reasons', async () => {
+    const { d } = deps([
+      reply([{ type: 'tool_use', id: 'w', name: 'walk_route', input: {} }]),
+    ], {
+      playerPos: () => ({ x: 3210, z: 3210 }),
+      maxInstructionUsd: 0.0001,
+    });
+    const r = await runInstruction(d, 'Walk to (3212,3213). Walk only.', 'alice', new AbortController().signal);
+    expect(r.stopReason).toBe('spend_cap');
+
+    let t = 0;
+    const { d: dTime } = deps([
+      reply([{ type: 'tool_use', id: 'w', name: 'walk_route', input: {} }]),
+    ], {
+      playerPos: () => ({ x: 3210, z: 3210 }),
+      now: () => t,
+      maxInstructionMs: 100,
+      callModel: async () => {
+        t = 200;
+        return reply([{ type: 'tool_use', id: 'w', name: 'walk_route', input: {} }]);
+      },
+    });
+    const rTime = await runInstruction(dTime, 'Walk to (3212,3213). Walk only.', 'alice', new AbortController().signal);
+    expect(rTime.stopReason).toBe('time_cap');
+  });
+
+  test('M7: review wake omits ttl 1h on system cache_control while normal wakes keep it', async () => {
+    const { d, calls } = deps([
+      reply([{ type: 'tool_use', id: 'f', name: 'finish', input: { status: 'done', summary: 'Reviewed.' } }]),
+    ]);
+    await runInstruction(d, REVIEW_TEXT, 'system', new AbortController().signal, 'review');
+    const reviewCache = (calls[0] as { system: { cache_control: { type: string; ttl?: string } }[] }).system[0]!.cache_control;
+    expect(reviewCache).toEqual({ type: 'ephemeral' });
+
+    const { d: dNorm, calls: callsNorm } = deps([
+      reply([{ type: 'tool_use', id: 'f', name: 'finish', input: { status: 'blocked', summary: 'Done.' } }]),
+    ]);
+    await runInstruction(dNorm, 'hi', 'alice', new AbortController().signal, 'instruction');
+    const normCache = (callsNorm[0] as { system: { cache_control: { type: string; ttl?: string } }[] }).system[0]!.cache_control;
+    expect(normCache).toEqual({ type: 'ephemeral', ttl: '1h' });
   });
 });

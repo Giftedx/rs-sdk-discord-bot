@@ -8,7 +8,7 @@ type Product = { name: string; id: number; ceiling: number; quantity?: number; s
 // normal stock. Reserve the worst single-unit price at positive stock using
 // shop.rs2 price_mod, including depleted thread (100 normal, 20 per thousand).
 const needle = { name: 'Needle', id: 1733, ceiling: 1 };
-const thread = { name: 'Thread', id: 1734, ceiling: 3 };
+const thread = { name: 'Thread', id: 1734, ceiling: 3, stackable: true };
 const sellers = [
   { name: 'Fancy dress shop owner', id: 554, x: 3281, z: 3398, title: 'Fancy Clothes Store',
     products: [needle, thread] },

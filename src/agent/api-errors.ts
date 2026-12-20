@@ -58,17 +58,39 @@ function extractApiStatus(err: unknown): number | null {
   const status = (err as { status?: unknown }).status;
   if (typeof status === 'number' && Number.isFinite(status)) return status;
   const msg = errorText(err);
-  const m = /\b(400|401|403|429|500|502|503|504|529)\b/.exec(msg);
+  const m = /\b(400|401|402|403|429|500|502|503|504|529)\b/.exec(msg);
   return m ? Number(m[1]) : null;
+}
+
+const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+const NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']);
+
+function errorCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
+function errorChain(err: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let cur: unknown = err;
+  for (let i = 0; i < 4 && cur && typeof cur === 'object'; i++) {
+    if (chain.includes(cur)) break;
+    chain.push(cur);
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return chain;
 }
 
 function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const name = (err as { name?: unknown }).name;
-  if (name === 'TimeoutError' || name === 'APIConnectionTimeoutError' || name === 'TurnTimeoutError') return true;
-  const code = (err as { code?: unknown }).code;
-  if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') return true;
-  if (err instanceof Error && name !== 'AbortError' && /\btimed?\s*out\b/i.test(err.message)) return true;
+  for (const node of errorChain(err)) {
+    const name = (node as { name?: unknown }).name;
+    if (name === 'TimeoutError' || name === 'APIConnectionTimeoutError' || name === 'TurnTimeoutError') return true;
+    const code = errorCode(node);
+    if (code !== null && TIMEOUT_CODES.has(code)) return true;
+    if (node instanceof Error && name !== 'AbortError' && /\btimed?\s*out\b/i.test(node.message)) return true;
+  }
   return false;
 }
 
@@ -112,14 +134,25 @@ export function parseRetryAfterMs(err: unknown, nowMs: number): number | null {
 }
 
 export function isTransientApiError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const name = (err as { name?: unknown }).name;
+    if (name === 'APIUserAbortError' || name === 'AbortError') return false;
+  }
+  if (isAccountLimitError(err)) return false;
   if (isTimeoutError(err)) return true;
   const status = extractApiStatus(err);
   if (status === 429 || status === 529 || status === 500 || status === 502 || status === 503 || status === 504) return true;
   if (err && typeof err === 'object') {
+    const name = (err as { name?: unknown }).name;
+    if (name === 'APIConnectionError') return true;
+    for (const node of errorChain(err)) {
+      const code = errorCode(node);
+      if (code !== null && NETWORK_CODES.has(code)) return true;
+    }
     const type = (err as { error?: { type?: unknown } }).error?.type;
     if (type === 'rate_limit_error' || type === 'overloaded_error' || type === 'api_error') return true;
   }
-  return /\b(rate[_\s-]?limit|overloaded)\b/i.test(errorText(err));
+  return /\b(rate[_\s-]?limit|overloaded|fetch failed|socket hang up)\b/i.test(errorText(err));
 }
 
 export function sanitizeApiErrorSummary(err: unknown): string {

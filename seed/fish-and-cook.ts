@@ -26,14 +26,14 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
   if (sdk.getInventory().length >= 28) {
     if (count(/^raw /i) === 0) break;
   } else {
-    const wSpot = await helpers.safeWalkTo(bot, sdk, SPOT, { deadline, startLifeId, protections: prot });
+    const wSpot = await helpers.safeWalkTo(bot, sdk, SPOT, { deadline, startLifeId, stopOnCombat: true, protections: prot });
     if (wSpot === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
     if (wSpot !== 'ok') break;
     let idle = 0;
-    while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && sdk.getInventory().length < 28 && idle < 5) {
+    while (Date.now() < deadline && helpers.timeLeftMs() > 0 && !helpers.shouldWrapUp() && !isFleeing() && sdk.getInventory().length < 28 && idle < 5) {
       if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
       const spot = sdk.getState()?.nearbyNpcs
-        .filter(n => /fishing\s*spot/i.test(n.name) && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
+        .filter(n => /fishing\s*spot/i.test(n.name) && n.reachable !== false && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
         .sort((a, b) => a.distance - b.distance)[0];
       if (!spot) { idle++; await helpers.waitTicks(sdk, 3, { deadline }); continue; }
       const before = count(/^raw /i);
@@ -48,7 +48,7 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
   if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
   if (count(/^raw /i) === 0 || helpers.shouldWrapUp(20_000) || isFleeing()) break;
 
-  const wFire = await helpers.safeWalkTo(bot, sdk, FIRE, { deadline, startLifeId, protections: prot });
+  const wFire = await helpers.safeWalkTo(bot, sdk, FIRE, { deadline, startLifeId, stopOnCombat: true, protections: prot });
   if (wFire === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
   if (wFire !== 'ok') break;
   let tries = 0;
@@ -67,7 +67,8 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
     const newlyBurnt = Math.max(0, count(/^burnt /i) - beforeBurnt);
     cooked += Math.max(0, rawUsed - newlyBurnt);
   }
-  for (let d = 0; d < 28 && Date.now() < deadline && !isFleeing(); d++) {
+  for (let d = 0; d < 28 && Date.now() < deadline && helpers.timeLeftMs() > 0 && !helpers.shouldWrapUp(5_000) && !isFleeing(); d++) {
+    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
     const burnt = sdk.findInventoryItem(/^burnt /i);
     if (!burnt) break;
     const dr = await bot.dropItem(burnt, -1);

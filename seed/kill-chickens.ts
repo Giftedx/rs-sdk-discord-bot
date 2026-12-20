@@ -35,14 +35,17 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && kills
     30_000,
   ).then(() => true, () => false);
   await bot.dismissBlockingUI?.();
-  if (!helpers.isAlive(sdk, startLifeId) || isFleeing()) break;
+  if (!helpers.isAlive(sdk, startLifeId) || isFleeing() || helpers.shouldWrapUp() || helpers.timeLeftMs() <= 0) break;
   if (!gone) { misses++; continue; }
   kills++;
   misses = 0;
   await helpers.waitTicks(sdk, 2, { deadline });
   if (sdk.getInventory().length < 28 || feathers() > 0) {
     const loot = (await sdk.scanGroundItems()).filter(g => /^feather$/i.test(g.name) && g.distance <= 6).slice(0, 3);
-    for (const g of loot) await bot.pickupItem(g);
+    for (const g of loot) {
+      if (!helpers.isAlive(sdk, startLifeId) || isFleeing() || helpers.shouldWrapUp() || helpers.timeLeftMs() <= 0) break;
+      await bot.pickupItem(g);
+    }
   }
 }
 const full = sdk.getInventory().length >= 28 && feathers() === 0 ? ' (inventory full: no room for feathers)' : '';

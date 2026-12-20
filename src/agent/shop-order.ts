@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import { islandOf } from '../box/helpers';
 import { regionName, wildernessLevel } from '../shared/regions';
 import type { ShopStep } from './shops';
 import type { WorldData } from './world-data';
@@ -6,7 +7,7 @@ import type { WorldData } from './world-data';
 // This only restricts competing action tools for clear purchases. Players
 // can still phrase orders in other ways and the model can choose shop_order.
 export function directShopping(request: string): boolean {
-  if (/\b(?:sell|selling|bank|deposit|withdraw|craft|equip|wear|quest|cook|deliver)\b/i.test(request)) return false;
+  if (/\b(?:sell|selling|bank|deposit|withdraw|craft|equip|wear|quest|cook|deliver|ge|grand exchange|mine|mining|chop|woodcut\w*|fish|fishing|smith\w*|smelt\w*|fight|kill|train|cast|alch\w*|teleport\w*|fletch\w*|burn|firemak\w*|bury|thiev\w*|pickpocket\w*|dungeon|cave|underground|cellar|upstairs)\b/i.test(request)) return false;
   return /\b(?:buy|purchase|shop for|shopping)\b/i.test(request) ||
     (/\b(?:pick (?:me |us )?up|stock up on|grab|get|need|want|fetch|bring)\b/i.test(request) &&
       /\b(?:shop|store|seller|trader|merchant|shopkeeper|spend|budget|cost|(?:for|under|within|at most|up to) \w+ (?:gp|coins?))\b/i.test(request));
@@ -65,9 +66,11 @@ export function resolveOrder(input: unknown, world: WorldData, here: { x: number
     lines.push({ name: clean(line.name), quantity: line.quantity, unitCap: line.unitCap });
   }
   const distance = (s: typeof here) => Math.hypot(here.x - s.x, here.z - s.z);
+  const startIsland = islandOf(here.x, here.z);
   const sources = (world.shopCatalog?.() ?? []).filter(s => {
     const title = clean(s.title), town = clean(regionName(s.x, s.z));
     if (wildernessLevel(s.x, s.z) > 0 || s.z >= 6400) return false;
+    if (islandOf(s.x, s.z) !== startIsland) return false;
     if (area && ![town, title].some(t => (' ' + t + ' ').includes(' ' + area + ' '))) return false;
     return !seller || clean(s.name) === seller || title === seller ||
       (seller === 'general store' && title.endsWith('general store'));

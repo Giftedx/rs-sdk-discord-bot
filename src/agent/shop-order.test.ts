@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { sharedWorldData } from './world-data';
-import { resolveOrder } from './shop-order';
+import { directShopping, resolveOrder } from './shop-order';
 
 const shops = sharedWorldData();
 const here = { x: 3253, z: 3420 };
@@ -37,4 +37,32 @@ test('derives matching NPC names, prices and stock beyond the original sellers',
   expect(steps?.[2]).toMatchObject({ product: { id: 556, quantity: 10 } });
   expect(resolveOrder({ ...order, seller: undefined, area: 'Varrock' }, shops, here)?.[0]?.merchant.title)
     .toBe('Varrock General Store');
+});
+
+test('H5: directShopping excludes GE, follow-up skill verbs, and dungeon/upstairs phrases', () => {
+  expect(directShopping('Buy a pot from Varrock general store')).toBe(true);
+  for (const excluded of [
+    'Buy a rune scimitar from the GE',
+    'Buy iron ore from the grand exchange',
+    'Buy a pickaxe and mine copper',
+    'Buy an axe then chop oaks',
+    'Buy feathers and fish trout',
+    'Buy a hammer and smith daggers',
+    'Buy bronze bars and smelt',
+    'Buy food and kill goblins',
+    'Buy runes and cast fire strike',
+    'Buy runes and alch yew longbows',
+    'Buy runes and teleport to Varrock',
+    'Buy a tinderbox and burn logs',
+    'Buy a spade in the dungeon',
+    'Buy a rope in the cave cellar',
+    'Buy a vial upstairs',
+  ]) {
+    expect(directShopping(excluded)).toBe(false);
+  }
+});
+
+test('H5: resolveOrder excludes shops on a different island', () => {
+  // Karamja coordinates (2900, 3150) must not resolve to mainland Varrock General Store.
+  expect(resolveOrder(order, shops, { x: 2900, z: 3150 })).toBeNull();
 });

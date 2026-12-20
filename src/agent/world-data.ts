@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Spells } from '../../vendor/rs-sdk/sdk/spells';
 import { regionName } from '../shared/regions';
+import { parseDbrowFile, parseIniBlocks, readCachedDbrows, readMergedObjFiles } from './content-parser';
 
 export type LookupKind = 'all' | 'item' | 'npc' | 'loc' | 'shop' | 'spell';
 
@@ -231,27 +232,6 @@ function readPack(file: string): { byId: Map<number, string>; byDebug: Map<strin
     byDebug.set(dbg, id);
   }
   return { byId, byDebug };
-}
-
-function parseIniBlocks(file: string, onBlock: (debug: string, lines: string[]) => void): void {
-  let debug = '';
-  let lines: string[] = [];
-  const flush = () => {
-    if (debug) onBlock(debug, lines);
-    debug = '';
-    lines = [];
-  };
-  for (const raw of readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('//')) continue;
-    if (line.startsWith('[') && line.endsWith(']') && line.length > 2) {
-      flush();
-      debug = line.slice(1, -1);
-      continue;
-    }
-    if (debug) lines.push(line);
-  }
-  flush();
 }
 
 function parseJm2Section(text: string, sectionHeader: string, baseX: number, baseZ: number, withCount: boolean, out: Map<number, WorldTile[]>): void {
@@ -665,8 +645,6 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     }
 
     const extractFromBody = (subject: string, body: string, seen: Set<string>) => {
-      if (seen.has(subject)) return;
-      seen.add(subject);
       for (const m of body.matchAll(/obj_add\([^,]+,\s*([a-z0-9_]+)\s*,\s*([^,)]+)/g)) {
         const itemDebug = m[1]!;
         if (itemDebug === 'npc_param') continue;
@@ -683,8 +661,12 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         }
       }
       for (const m of body.matchAll(/(?:@|gosub\()([a-z0-9_]+)/g)) {
-        const sub = procs.get(m[1]!);
-        if (sub && !/^npc_death$/.test(m[1]!)) extractFromBody(subject, sub, seen);
+        const procName = m[1]!;
+        if (seen.has(procName) || /^npc_death$/.test(procName)) continue;
+        const sub = procs.get(procName);
+        if (!sub) continue;
+        seen.add(procName);
+        extractFromBody(subject, sub, seen);
       }
     };
     for (const t of dropTriggers) {
@@ -733,16 +715,13 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     if (!hasContent) return healMapCache;
     const consDir = join(scriptsDir, 'player', 'configs', 'consumption');
     if (!existsSync(consDir)) return healMapCache;
-    for (const file of walkExts(consDir, ['.dbrow'], new Set())['.dbrow'] ?? []) {
-      parseIniBlocks(file, (_dbg, lines) => {
-        let hp = 0;
-        const items: string[] = [];
-        for (const l of lines) {
-          if (l.startsWith('data=stat_heal,hitpoints,')) hp = num(l.split(',')[2], 0);
-          else if (l.startsWith('data=consumable,')) items.push(l.slice(16).trim());
-        }
-        if (hp > 0) for (const it of items) healMapCache!.set(it, hp);
-      });
+    for (const row of readCachedDbrows(consDir)) {
+      const hpRow = row.data.get('stat_heal')?.find(h => h[0] === 'hitpoints');
+      const hp = num(hpRow?.[1], 0);
+      if (hp <= 0) continue;
+      for (const c of row.data.get('consumable') ?? []) {
+        if (c[0]) healMapCache.set(c[0], hp);
+      }
     }
     return healMapCache;
   };
@@ -754,57 +733,33 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     if (!hasContent) return objCache;
     const pack = getPacks().obj;
     const heals = getHealMap();
-    for (const file of getConfigFiles()['.obj'] ?? []) {
-      const ignored = /[\\/](macro events|_test)[\\/]/.test(file);
-      parseIniBlocks(file, (debug, lines) => {
-        if (ignored && !pack.byDebug.has(debug)) return;
-        const existing = objCache!.get(debug);
-        const params: Record<string, string> = {};
-        let name = existing?.name ?? '';
-        let cost = existing?.cost ?? 0;
-        let members = existing?.members ?? false;
-        let stackable = existing?.stackable ?? false;
-        let wearpos = existing?.wearpos;
-        const iops = existing ? [...existing.iops] : [];
-
-        for (const l of lines) {
-          if (l.startsWith('name=')) name = l.slice(5).trim();
-          else if (l.startsWith('cost=')) cost = num(l.slice(5).trim(), 0);
-          else if (l === 'members=yes') members = true;
-          else if (l === 'stackable=yes') stackable = true;
-          else if (l.startsWith('wearpos=')) wearpos = l.slice(8).trim();
-          else if (/^iop[1-5]=/.test(l)) {
-            const op = l.slice(5).trim();
-            if (op && !iops.includes(op)) iops.push(op);
-          } else if (l.startsWith('param=')) {
-            const rest = l.slice(6);
-            const comma = rest.indexOf(',');
-            if (comma > 0) params[rest.slice(0, comma)] = rest.slice(comma + 1).trim();
-          }
-        }
-        const finalName = name || debug.replace(/_/g, ' ');
-        const bonuses = [...(existing?.bonuses ?? [])];
-        for (const [key, label] of BONUS_KEYS) {
-          const v = num(params[key], 0);
-          if (v !== 0) bonuses.push(`${label} ${v > 0 ? `+${v}` : v}`);
-        }
-        if (params.attackrate) bonuses.push(`speed ${params.attackrate}`);
-        const heal = heals.get(debug);
-        const edible = iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined || (existing?.edible ?? false);
-        objCache!.set(debug, {
-          debug,
-          id: pack.byDebug.get(debug),
-          name: finalName,
-          normName: norm(finalName),
-          cost,
-          members,
-          stackable,
-          wearpos,
-          edible,
-          heals: heal ?? existing?.heals,
-          bonuses: [...new Set(bonuses)],
-          iops,
-        });
+    const merged = readMergedObjFiles(
+      getConfigFiles()['.obj'] ?? [],
+      (debug, file) => /[\\/](macro events|_test)[\\/]/.test(file) && !pack.byDebug.has(debug),
+    );
+    for (const [debug, o] of merged) {
+      const finalName = o.name || debug.replace(/_/g, ' ');
+      const bonuses: string[] = [];
+      for (const [key, label] of BONUS_KEYS) {
+        const v = num(o.params[key], 0);
+        if (v !== 0) bonuses.push(`${label} ${v > 0 ? `+${v}` : v}`);
+      }
+      if (o.params.attackrate) bonuses.push(`speed ${o.params.attackrate}`);
+      const heal = heals.get(debug);
+      const edible = o.iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined;
+      objCache.set(debug, {
+        debug,
+        id: pack.byDebug.get(debug),
+        name: finalName,
+        normName: norm(finalName),
+        cost: o.cost ?? 0,
+        members: o.members === 'yes',
+        stackable: o.stackable === 'yes',
+        wearpos: o.wearpos,
+        edible,
+        heals: heal,
+        bonuses,
+        iops: o.iops,
       });
     }
     for (const [id, debug] of pack.byId) {
@@ -822,6 +777,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     spellsCache = [];
     if (!hasContent) return spellsCache;
     const bySym = new Map<string, SpellEntry>();
+    const seenNormNames = new Set<string>();
     const constMap = new Map<string, { key: string; id: number }>();
     for (const [k, id] of Object.entries(Spells)) {
       constMap.set(k.toLowerCase(), { key: k, id });
@@ -832,50 +788,42 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     ];
     for (const f of dbrows) {
       if (!existsSync(f)) continue;
-      parseIniBlocks(f, (blockDebug, lines) => {
-        if (!lines.some(l => l === 'table=magic_spell_table')) return;
-        let sym = '';
-        let name = '';
-        let level = 1;
-        let members = false;
-        let maxHit: number | undefined;
-        let xp: number | undefined;
+      for (const row of parseDbrowFile(f)) {
+        if (row.table !== 'magic_spell_table') continue;
+        const sym = (row.data.get('spell')?.[0]?.[0] ?? '').replace(/^\^/, '');
+        const name = row.data.get('name')?.[0]?.[0] ?? '';
+        const level = num(row.data.get('levelrequired')?.[0]?.[0], 1);
+        const memRaw = row.data.get('members')?.[0]?.[0];
+        const members = memRaw === 'true' || memRaw === 'yes';
+        const maxHitRaw = row.data.get('maxhit')?.[0]?.[0];
+        const maxHit = maxHitRaw !== undefined ? num(maxHitRaw, 0) : undefined;
+        const xpRaw = row.data.get('experience')?.[0]?.[0];
+        const xp = xpRaw !== undefined ? num(xpRaw, 0) / 10 : undefined;
         let teleCoord: WorldTile | undefined;
+        const teleRaw = row.data.get('tele_coord')?.[0]?.[0];
+        if (teleRaw) {
+          const m = /^(\d+)_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(teleRaw);
+          if (m) teleCoord = { level: Number(m[1]), x: Number(m[2]) * 64 + Number(m[4]), z: Number(m[3]) * 64 + Number(m[5]) };
+        }
         const runes: string[] = [];
-        for (const l of lines) {
-          if (!l.startsWith('data=')) continue;
-          const rest = l.slice(5);
-          const comma = rest.indexOf(',');
-          if (comma < 0) continue;
-          const key = rest.slice(0, comma);
-          const val = rest.slice(comma + 1).trim();
-          if (key === 'spell') sym = val.replace(/^\^/, '');
-          else if (key === 'name') name = val;
-          else if (key === 'levelrequired') level = num(val, 1);
-          else if (key === 'members') members = val === 'true' || val === 'yes';
-          else if (key === 'maxhit') maxHit = num(val, 0);
-          else if (key === 'experience') xp = num(val, 0) / 10;
-          else if (key === 'runesrequired') {
-            const parts = val.split(',').map(s => s.trim());
-            for (let i = 0; i + 1 < parts.length; i += 2) {
-              const r = parts[i]!;
-              const c = parts[i + 1]!;
-              if (r && r !== 'null' && c && c !== 'null') runes.push(`${c}x ${r.replace(/rune$/, ' rune').replace(/_/g, ' ')}`);
-            }
-          } else if (key === 'tele_coord') {
-            const m = /^(\d+)_(\d+)_(\d+)_(\d+)_(\d+)$/.exec(val);
-            if (m) teleCoord = { level: Number(m[1]), x: Number(m[2]) * 64 + Number(m[4]), z: Number(m[3]) * 64 + Number(m[5]) };
+        for (const parts of row.data.get('runesrequired') ?? []) {
+          for (let i = 0; i + 1 < parts.length; i += 2) {
+            const r = parts[i]!;
+            const c = parts[i + 1]!;
+            if (r && r !== 'null' && c && c !== 'null') runes.push(`${c}x ${r.replace(/rune$/, ' rune').replace(/_/g, ' ')}`);
           }
         }
-        const debug = sym || blockDebug;
+        const debug = sym || row.debug;
         const constInfo = constMap.get(debug) ?? constMap.get(`teleport_${debug}`) ?? constMap.get(debug.replace(/^teleport_(.+)$/, '$1_teleport'));
         const finalName = name || debug.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const normName = norm(finalName);
+        seenNormNames.add(normName);
         bySym.set(debug, {
           debug,
           constKey: constInfo?.key,
           componentId: constInfo?.id,
           name: finalName,
-          normName: norm(finalName),
+          normName,
           level,
           members,
           runes,
@@ -883,7 +831,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
           xp,
           teleCoord,
         });
-      });
+      }
     }
     const magicIf = join(scriptsDir, 'skill_magic', 'interfaces', 'magic.if');
     if (existsSync(magicIf)) {
@@ -891,10 +839,12 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         const level = Number(m[1]);
         const name = m[2]!.trim();
         const n = norm(name);
-        if (![...bySym.values()].some(s => s.normName === n)) {
-          const constInfo = constMap.get(n.replace(/\s+/g, '_'));
-          bySym.set(n.replace(/\s+/g, '_'), {
-            debug: n.replace(/\s+/g, '_'),
+        if (!seenNormNames.has(n)) {
+          seenNormNames.add(n);
+          const key = n.replace(/\s+/g, '_');
+          const constInfo = constMap.get(key);
+          bySym.set(key, {
+            debug: key,
             constKey: constInfo?.key,
             componentId: constInfo?.id,
             name,
@@ -1165,6 +1115,39 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     return namePoolsCache;
   };
 
+  let sellersByItemCache: Map<string, { shop: ShopEntry; count: number; tiles: WorldTile[] }[]> | undefined;
+  const getSellersByItem = () => {
+    if (sellersByItemCache) return sellersByItemCache;
+    sellersByItemCache = new Map();
+    const shops = getShops();
+    const spawns = getSpawns();
+    for (const sh of shops.values()) {
+      const tiles: WorldTile[] = [];
+      for (const ow of sh.owners) {
+        if (ow.npcId !== undefined) tiles.push(...(spawns.npc.get(ow.npcId) ?? []));
+      }
+      for (const st of sh.stock) {
+        let list = sellersByItemCache.get(st.itemDebug);
+        if (!list) { list = []; sellersByItemCache.set(st.itemDebug, list); }
+        list.push({ shop: sh, count: st.count, tiles });
+      }
+    }
+    return sellersByItemCache;
+  };
+
+  let npcsByCategoryCache: Map<string, NpcEntry[]> | undefined;
+  const getNpcsByCategory = () => {
+    if (npcsByCategoryCache) return npcsByCategoryCache;
+    npcsByCategoryCache = new Map();
+    for (const n of getNpcs().values()) {
+      if (!n.category) continue;
+      let list = npcsByCategoryCache.get(n.category);
+      if (!list) { list = []; npcsByCategoryCache.set(n.category, list); }
+      list.push(n);
+    }
+    return npcsByCategoryCache;
+  };
+
   let catalog: ShopSource[] | undefined;
   return {
     npcSpawns(query, near) {
@@ -1372,24 +1355,11 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
 
       if (matched.length === 0) return `No rev-289 item found matching "${itemQuery}".`;
 
-      const shops = getShops();
       const spawns = getSpawns();
       const drops = getDrops();
       const npcs = getNpcs();
-
-      // Index shops by itemDebug.
-      const sellersByItem = new Map<string, { shop: ShopEntry; count: number; tiles: WorldTile[] }[]>();
-      for (const sh of shops.values()) {
-        const tiles: WorldTile[] = [];
-        for (const ow of sh.owners) {
-          if (ow.npcId !== undefined) tiles.push(...(spawns.npc.get(ow.npcId) ?? []));
-        }
-        for (const st of sh.stock) {
-          const list = sellersByItem.get(st.itemDebug) ?? [];
-          list.push({ shop: sh, count: st.count, tiles });
-          sellersByItem.set(st.itemDebug, list);
-        }
-      }
+      const sellersByItem = getSellersByItem();
+      const npcsByCategory = getNpcsByCategory();
 
       const lines: string[] = [];
       const top = matched[0]!.score >= 90
@@ -1432,8 +1402,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         for (const d of rawDrops) {
           if (d.npcDebug.startsWith('_')) {
             const cat = d.npcDebug.slice(1);
-            for (const n of npcs.values()) {
-              if (n.category !== cat) continue;
+            for (const n of npcsByCategory.get(cat) ?? []) {
               const t = n.id !== undefined ? (spawns.npc.get(n.id) ?? []) : [];
               npcDrops.push({ label: `${n.name} (qty ${d.qty}${d.note ? `, ${d.note}` : ''})`, tiles: t });
             }

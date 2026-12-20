@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { stripThinkingBlocks } from './compaction';
+import { compactMessagesForOverflow, pruneOldToolResults, stripThinkingBlocks } from './compaction';
 import type { MessageParam } from './types';
 
 const history = (messages: unknown[]): MessageParam[] => messages as MessageParam[];
@@ -51,5 +51,43 @@ describe('stripThinkingBlocks', () => {
     const before = structuredClone(messages);
     expect(stripThinkingBlocks(messages)).toBe(false);
     expect(messages).toEqual(before);
+  });
+});
+
+describe('M1: thinking-aware pruning and overflow compaction', () => {
+  test('compactMessagesForOverflow strips thinking blocks when they dominate context size', () => {
+    const messages = history([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: [
+        { type: 'thinking', thinking: 't'.repeat(20_000), signature: 'sig-big' },
+        { type: 'text', text: 'short reply' },
+      ] },
+      { role: 'user', content: 'next' },
+    ]);
+    expect(compactMessagesForOverflow(messages)).toBe(true);
+    expect(messages[1]).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'short reply' }] } as MessageParam);
+  });
+
+  test('pruneOldToolResults deducts thinkingChars once an edit occurs instead of over-omitting later turns', () => {
+    const messages = history([
+      { role: 'user', content: 'start' },
+      { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'x'.repeat(50_000), signature: 'sig-1' },
+        { type: 'tool_use', id: 't1', name: 'run_code', input: {} },
+      ] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a'.repeat(5_000) }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'run_code', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: 'b'.repeat(5_000) }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't3', name: 'run_code', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't3', content: 'c'.repeat(5_000) }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't4', name: 'run_code', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't4', content: 'd'.repeat(1_000) }] },
+    ]);
+    // Total is 66k (> 60k trigger): first trim cuts t1 (~2.5k), deducting 50k thinking drops total well below 30k target,
+    // so t2 must NOT be aggressively compacted down to OMITTED_TOOL_TEXT.
+    expect(pruneOldToolResults(messages, 2, 30_000, 60_000)).toBe(true);
+    const t2 = (messages[4]!.content as { content: string }[])[0]!.content;
+    expect(t2).not.toBe('(older tool result omitted)');
+    expect(t2.length).toBeGreaterThan(1_000);
   });
 });

@@ -22,6 +22,14 @@ const wantedKeys = Array.isArray(rawTools)
     ? new Set(rawTools.split(',').map(t => t.trim().toLowerCase()).filter(Boolean))
     : null;
 
+const knownKeys = new Set(TOOLS.map(t => t.key));
+if (wantedKeys) {
+  const unknown = [...wantedKeys].filter(k => !knownKeys.has(k));
+  if (unknown.length > 0) {
+    return helpers.fail(`unknown tool(s): ${unknown.join(', ')}; known: ${[...knownKeys].join(', ')}`);
+  }
+}
+
 const missing = TOOLS.filter(t => (!wantedKeys || wantedKeys.has(t.key)) && !helpers.hasTool(sdk, t.has));
 if (missing.length === 0) return 'all requested tools are already present';
 if (!helpers.hasTool(sdk, /^coins$/i)) {
@@ -43,5 +51,8 @@ for (const tool of missing) {
   await bot.closeShop();
   if (buy.success) bought.push(tool.key);
   else failed.push(`${tool.key} (${buy.message ?? 'buy failed'})`);
+}
+if (bought.length === 0 && failed.length > 0) {
+  return helpers.fail(`restocked [none]; failed [${failed.join(', ')}]`);
 }
 return `restocked [${bought.join(', ') || 'none'}]` + (failed.length > 0 ? `; failed [${failed.join(', ')}]` : '');

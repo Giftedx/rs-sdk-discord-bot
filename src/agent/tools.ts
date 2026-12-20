@@ -12,7 +12,7 @@ import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
-import { filterListedScripts, type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
+import { type ListedScript, type SaveScriptMeta, type ScriptListFilter, type ScriptOutcome } from './store';
 import type { AgentDeps, AgentJobResult, ItemLedgerEntry, ToolResult } from './types';
 import { sharedWorldData, type LookupKind, type WorldData } from './world-data';
 import { lookupWorldFacts, WORLD_FACT_KINDS, type WorldFactKind } from './world-facts';
@@ -482,12 +482,23 @@ const ageText = (ms: number): string => {
   return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
 };
 
+const seedHashCache = new Map<string, string | null>();
+function seedSourceHash(seedDir: string, name: string): string | null {
+  const key = `${seedDir}\0${name}`;
+  if (seedHashCache.has(key)) return seedHashCache.get(key) ?? null;
+  const seed = readSeedSource(seedDir, name);
+  const hash = seed === null ? null : createHash('sha256').update(seed).digest('hex');
+  seedHashCache.set(key, hash);
+  return hash;
+}
+
 /** "seed" when the script equals the shipped seed of its name, "seed (modified)" when it differs, else null. */
 function seedLabel(name: string, source: () => string, seedDir: string): string | null {
-  const seed = readSeedSource(seedDir, name);
-  if (seed === null) return null;
+  const seedHash = seedSourceHash(seedDir, name);
+  if (seedHash === null) return null;
   try {
-    return source().replace(/\r\n/g, '\n') === seed ? 'seed' : 'seed (modified)';
+    const curHash = createHash('sha256').update(source().replace(/\r\n/g, '\n')).digest('hex');
+    return curHash === seedHash ? 'seed' : 'seed (modified)';
   } catch {
     return null;
   }
@@ -675,9 +686,15 @@ export async function executeToolCall(
       }
       if (source === 'archive') {
         deps.store.restoreArchivedScript(input.name);
+        let warnings: string[] = [];
+        try {
+          warnings = wd.checkRev289Names(deps.store.readScript(input.name));
+        } catch { /* restored file check is advisory */ }
         deps.onScriptChanged?.(input.name);
         deps.onProgress(`Restored script \`${input.name}\` from the archive.`);
-        content = 'Restored from archive.';
+        content = warnings.length > 0
+          ? `Restored from archive. Preflight warnings:\n- ${warnings.join('\n- ')}`
+          : 'Restored from archive.';
         break;
       }
       let arg: string | number | undefined;
@@ -716,8 +733,7 @@ export async function executeToolCall(
       if (typeof input.category === 'string' && input.category.trim()) filter.category = input.category.trim();
       if (typeof input.tag === 'string' && input.tag.trim()) filter.tag = input.tag.trim();
       const hasFilter = Object.keys(filter).length > 0;
-      const rawList = deps.store.listScripts(hasFilter ? filter : undefined);
-      const list = hasFilter ? filterListedScripts(rawList, filter) : rawList;
+      const list = deps.store.listScripts(hasFilter ? filter : undefined);
       if (list.length === 0) {
         content = hasFilter ? 'No matching saved scripts.' : 'No saved scripts.';
         break;
@@ -755,7 +771,7 @@ export async function executeToolCall(
       if (q) deps.onProgress(`Looking up game data for "${q.slice(0, 60)}".`);
       if (WORLD_FACT_KINDS.includes(input.kind as WorldFactKind)) {
         const pos = deps.playerPos?.();
-        content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z } : undefined, undefined, wd);
+        content = lookupWorldFacts(input.kind as WorldFactKind, str(input.query), pos ? { x: pos.x, z: pos.z, ...(pos.level !== undefined ? { level: pos.level } : {}) } : undefined, undefined, wd);
         break;
       }
       const kind = typeof input.kind === 'string' ? (input.kind as LookupKind) : 'all';
@@ -863,7 +879,10 @@ export async function executeToolCall(
       if (spec?.autopilot) {
         const name = spec.autopilot.script;
         deps.store.readScript(name);
-        if (deps.store.listScripts().find(s => s.name === name)?.knownGoodAt === undefined) {
+        const hasKnownGood = typeof deps.store.readScriptMeta === 'function'
+          ? deps.store.readScriptMeta(name).knownGoodAt !== undefined
+          : deps.store.listScripts().find(s => s.name === name)?.knownGoodAt !== undefined;
+        if (!hasKnownGood) {
           warn = ' Warning: this script has no known-good run. Two failed runs in a row stop the autopilot.';
         }
       }
@@ -900,6 +919,6 @@ export async function executeToolCall(
   }
 
   if (!isError && name === 'record_quest') evidence = 'state';
-  if (!isError && ['set_goal', 'set_timer', 'save_script', 'edit_script', 'restore_script'].includes(name)) evidence = 'change';
+  if (!isError && ['set_goal', 'set_timer', 'save_script', 'edit_script', 'restore_script', 'delete_script', 'archive_script'].includes(name)) evidence = 'change';
   return { content, isError, jobFailureDetail, ...(evidence ? { evidence } : {}), ...(entryDenied ? { entryDenied } : {}), finished, ...(finishStatus ? { finishStatus } : {}) };
 }

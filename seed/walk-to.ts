@@ -21,7 +21,8 @@ const res = await helpers.safeWalkTo(bot, sdk, target, {
 });
 const end = sdk.getState()?.player;
 const actual = '(' + end?.worldX + ',' + end?.worldZ + ')';
-if (res !== 'ok' || !end || end.level !== startPlayer.level ||
+const expectedLevel = 'plane' in target && typeof target.plane === 'number' ? target.plane : (startPlayer.level ?? 0);
+if (res !== 'ok' || !end || (end.level ?? 0) !== expectedLevel ||
     Math.max(Math.abs(end.worldX - target.x), Math.abs(end.worldZ - target.z)) > tolerance) {
   return helpers.fail('did not reach ' + label + ' from (' + startPlayer.worldX + ',' + startPlayer.worldZ + ') at ' + actual + ' (' + res + ') ' + last);
 }

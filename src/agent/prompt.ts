@@ -217,8 +217,11 @@ function firstSentenceOf(desc: string): string {
  * - splits out verbose `## Result and state types` (available on demand via `lookup_api`);
  * - trims verbose table descriptions when large so the sheet stays ~10 KB.
  */
+const compactApiCache = new Map<string, string>();
 function compactApiReference(apiReference: string): string {
   if (!apiReference.trim()) return '';
+  const cached = compactApiCache.get(apiReference);
+  if (cached !== undefined) return cached;
   const typesIdx = apiReference.indexOf('\n## Result and state types');
   const headPart = typesIdx >= 0 ? apiReference.slice(0, typesIdx) : apiReference;
   let lines = sanitizeApiLines(headPart.split(/\r?\n/), true);
@@ -242,6 +245,8 @@ function compactApiReference(apiReference: string): string {
   if (typesIdx >= 0) {
     compact += '\n\n(Result/State types and full method docs omitted to save context; call `lookup_api(query)` when needed.)';
   }
+  if (compactApiCache.size > 16) compactApiCache.clear();
+  compactApiCache.set(apiReference, compact);
   return compact;
 }
 
@@ -298,29 +303,31 @@ function fitSectionChunk(body: string, terms: readonly string[], budget: number)
   return out.join('\n').toWellFormed();
 }
 
-/** Searches the full `apiReference` + Runtime Rails (minus policy-blocked PvP/trade entries) by heading/method/type name. */
-export function lookupApi(apiReference: string, query: string, maxChars = 4_000): string {
-  const cleanQuery = query.trim().toLowerCase();
-  const terms = cleanQuery.split(/[^a-z0-9_]+/).filter(t => t.length >= 2);
-  if (terms.length === 0) return 'Give a method or type name to look up (e.g. "AttackResult", "openBank", "BotWorldState", "Spells").';
+interface ApiSection {
+  title: string;
+  titlePlain: string;
+  body: string;
+  lowerBody: string;
+}
+
+const apiSectionsCache = new Map<string, ApiSection[]>();
+function parsedApiSections(apiReference: string): ApiSection[] {
+  const cached = apiSectionsCache.get(apiReference);
+  if (cached) return cached;
   const combined = `${apiReference}\n\n${RUNTIME_RAILS_REFERENCE}`;
   const cleanLines = sanitizeApiLines(combined.split(/\r?\n/), false);
-  const sections: { title: string; body: string; score: number }[] = [];
+  const sections: ApiSection[] = [];
   let curTitle = '';
   let curLines: string[] = [];
   const flush = () => {
     const body = curLines.join('\n').trim();
     if (!body) { curLines = []; return; }
-    const titlePlain = curTitle.replace(/^#{2,3}\s+/, '').trim().toLowerCase();
-    const lowerBody = body.toLowerCase();
-    let score = 0;
-    if (titlePlain === cleanQuery) score += 60;
-    for (const t of terms) {
-      if (titlePlain === t) score += 40;
-      else if (titlePlain.includes(t)) score += 12;
-      if (lowerBody.includes(t)) score += 2;
-    }
-    if (score > 0) sections.push({ title: curTitle, body, score });
+    sections.push({
+      title: curTitle,
+      titlePlain: curTitle.replace(/^#{2,3}\s+/, '').trim().toLowerCase(),
+      body,
+      lowerBody: body.toLowerCase(),
+    });
     curLines = [];
   };
   for (const line of cleanLines) {
@@ -331,6 +338,27 @@ export function lookupApi(apiReference: string, query: string, maxChars = 4_000)
     curLines.push(line);
   }
   flush();
+  if (apiSectionsCache.size > 16) apiSectionsCache.clear();
+  apiSectionsCache.set(apiReference, sections);
+  return sections;
+}
+
+/** Searches the full `apiReference` + Runtime Rails (minus policy-blocked PvP/trade entries) by heading/method/type name. */
+export function lookupApi(apiReference: string, query: string, maxChars = 4_000): string {
+  const cleanQuery = query.trim().toLowerCase();
+  const terms = cleanQuery.split(/[^a-z0-9_]+/).filter(t => t.length >= 2);
+  if (terms.length === 0) return 'Give a method or type name to look up (e.g. "AttackResult", "openBank", "BotWorldState", "Spells").';
+  const sections: { title: string; body: string; score: number }[] = [];
+  for (const s of parsedApiSections(apiReference)) {
+    let score = 0;
+    if (s.titlePlain === cleanQuery) score += 60;
+    for (const t of terms) {
+      if (s.titlePlain === t) score += 40;
+      else if (s.titlePlain.includes(t)) score += 12;
+      if (s.lowerBody.includes(t)) score += 2;
+    }
+    if (score > 0) sections.push({ title: s.title, body: s.body, score });
+  }
   if (sections.length === 0) return `No API reference match for "${query}".`;
   sections.sort((a, b) => b.score - a.score);
   const out: string[] = [];

@@ -92,31 +92,28 @@ const trimToolText = (s: string, maxChars = MAX_OLD_TEXT_CHARS, head = 1_500, ta
     ? s
     : `${s.slice(0, head).toWellFormed()}\n[... ${s.length - head - tail} characters trimmed from earlier turn ...]\n${s.slice(-tail).toWellFormed()}`;
 
-function assistantMessageChars(msg: MessageParam): number {
-  if (msg.role !== 'assistant') return 0;
-  if (typeof msg.content === 'string') return msg.content.length;
-  if (!Array.isArray(msg.content)) return 0;
+function contextChars(messages: MessageParam[]): { total: number; thinkingChars: number } {
   let total = 0;
-  for (const raw of msg.content) {
-    const block = raw as { type?: unknown; input?: unknown; text?: unknown; thinking?: unknown };
-    if (block.type === 'tool_use' && block.input && typeof block.input === 'object') {
-      try {
-        total += JSON.stringify(block.input).length;
-      } catch { /* ignore */ }
-    } else if (block.type === 'text' && typeof block.text === 'string') {
-      total += block.text.length;
-    } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
-      total += block.thinking.length;
-    }
-  }
-  return total;
-}
-
-function toolContextChars(messages: MessageParam[]): number {
-  let total = 0;
+  let thinkingChars = 0;
   for (const m of messages) {
     if (m.role === 'assistant') {
-      total += assistantMessageChars(m);
+      if (typeof m.content === 'string') {
+        total += m.content.length;
+      } else if (Array.isArray(m.content)) {
+        for (const raw of m.content) {
+          const block = raw as { type?: unknown; input?: unknown; text?: unknown; thinking?: unknown };
+          if (block.type === 'tool_use' && block.input && typeof block.input === 'object') {
+            try {
+              total += JSON.stringify(block.input).length;
+            } catch { /* ignore */ }
+          } else if (block.type === 'text' && typeof block.text === 'string') {
+            total += block.text.length;
+          } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+            total += block.thinking.length;
+            thinkingChars += block.thinking.length;
+          }
+        }
+      }
       continue;
     }
     if (m.role !== 'user') continue;
@@ -141,7 +138,7 @@ function toolContextChars(messages: MessageParam[]): number {
       }
     }
   }
-  return total;
+  return { total, thinkingChars };
 }
 
 /** Rewrites tool_result texts of the given turns. Returns true when any text changed. */
@@ -216,9 +213,20 @@ export function pruneOldToolResults(
   targetChars = PRUNE_TARGET_TOOL_CHARS,
   triggerChars = MAX_TOTAL_TOOL_CHARS,
 ): boolean {
-  let total = toolContextChars(messages);
+  const counts = contextChars(messages);
+  let total = counts.total;
+  const thinkingChars = counts.thinkingChars;
   if (total <= triggerChars) return false;
   let edited = false;
+  let thinkingDeducted = false;
+  const markEdited = (changed: boolean) => {
+    if (!changed) return;
+    edited = true;
+    if (!thinkingDeducted) {
+      thinkingDeducted = true;
+      total -= thinkingChars;
+    }
+  };
 
   const userTurnIndices: number[] = [];
   const assistantTurnIndices: number[] = [];
@@ -239,10 +247,13 @@ export function pruneOldToolResults(
       const changed = rewriteToolResultTexts(messages, oldUserIndices, s => {
         if (stopWhenUnderBudget && total <= targetChars) return null;
         const next = transform(s);
-        total -= s.length - next.length;
+        if (next !== s) {
+          total -= s.length - next.length;
+          markEdited(true);
+        }
         return next;
       });
-      edited ||= changed;
+      markEdited(changed);
     };
 
     compactPass(s => trimToolText(s), false);
@@ -255,28 +266,30 @@ export function pruneOldToolResults(
       messages,
       oldAssistantIndices,
       () => total <= targetChars,
-      saved => { total -= saved; },
+      saved => { total -= saved; markEdited(true); },
     );
-    edited ||= changed;
+    markEdited(changed);
   }
   return afterEdit(messages, edited);
 }
 
 /**
  * Overflow compaction: strips images and prunes old turns; if `keepTurns = 1` freed < 20% of
- * serialized bytes, falls back to `keepTurns = 0` and trims remaining large inputs/results to
- * head+tail summaries. Any edit also removes every thinking block. Returns true only when
- * serialized `messages` actually shrank.
+ * serialized bytes, falls back to `keepTurns = 0`, trims remaining large inputs/results to
+ * head+tail summaries, and strips thinking blocks if still < 20% freed. Any edit also removes
+ * every thinking block. Returns true only when serialized `messages` actually shrank.
  */
 export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
   const original = JSON.stringify(messages);
   const before = original.length;
-  pruneOldImages(messages, 0, 0);
-  pruneOldToolResults(messages, 1, 10_000, 0);
-  const afterKeep1 = JSON.stringify(messages).length;
-  if (before - afterKeep1 < before * 0.2) {
-    pruneOldToolResults(messages, 0, 10_000, 0);
-    if (before - JSON.stringify(messages).length < before * 0.2) {
+  const threshold = before * 0.2;
+  let edited = pruneOldImages(messages, 0, 0);
+  if (pruneOldToolResults(messages, 1, 10_000, 0)) edited = true;
+  let current = JSON.stringify(messages);
+  if (before - current.length < threshold) {
+    if (pruneOldToolResults(messages, 0, 10_000, 0)) edited = true;
+    current = JSON.stringify(messages);
+    if (before - current.length < threshold) {
       const allUserIndices: number[] = [];
       const allAssistantIndices: number[] = [];
       for (let i = 0; i < messages.length; i++) {
@@ -284,24 +297,32 @@ export function compactMessagesForOverflow(messages: MessageParam[]): boolean {
         if (m.role === 'user' && Array.isArray(m.content)) allUserIndices.push(i);
         else if (m.role === 'assistant' && Array.isArray(m.content)) allAssistantIndices.push(i);
       }
-      rewriteToolResultTexts(messages, allUserIndices, s => trimToolText(s, COMPACT_OLD_TEXT_CHARS, 150, 100));
-      compactAssistantToolInputs(messages, allAssistantIndices, () => false, () => {});
+      if (rewriteToolResultTexts(messages, allUserIndices, s => trimToolText(s, COMPACT_OLD_TEXT_CHARS, 150, 100))) edited = true;
+      if (compactAssistantToolInputs(messages, allAssistantIndices, () => false, () => {})) edited = true;
+      current = JSON.stringify(messages);
     }
-    if (before - JSON.stringify(messages).length < before * 0.2) {
+    if (before - current.length < threshold) {
       for (const m of messages) {
         if (m.role === 'user' && typeof m.content === 'string' && m.content.length > 2_000) {
           m.content = trimToolText(m.content, 2_000, 800, 600);
+          edited = true;
         } else if (m.role === 'assistant' && Array.isArray(m.content)) {
           for (const raw of m.content) {
             const b = raw as { type?: unknown; text?: unknown };
             if (b.type === 'text' && typeof b.text === 'string' && b.text.length > 1_000) {
               b.text = trimToolText(b.text, 1_000, 400, 300);
+              edited = true;
             }
           }
         }
       }
+      current = JSON.stringify(messages);
+    }
+    if (before - current.length < threshold) {
+      if (stripThinkingBlocks(messages)) edited = true;
     }
   }
-  afterEdit(messages, JSON.stringify(messages) !== original);
-  return JSON.stringify(messages).length < before;
+  if (edited) stripThinkingBlocks(messages);
+  current = JSON.stringify(messages);
+  return current.length < before;
 }

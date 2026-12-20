@@ -55,7 +55,7 @@ export function queryTerms(query: string): string[] {
 }
 
 /** One wiki page in the compact index: the path and the words of its file name. */
-interface WikiEntry { source: string; file: string; words: string[]; }
+interface WikiEntry { source: string; file: string; dir: string; words: string[]; }
 
 /** A wiki page for the index. `body` is the short text of its body lines (see wikiBodyText). */
 export interface WikiPage { source: string; file: string; body?: string; headings?: string }
@@ -122,10 +122,23 @@ const countIndexHits = (index: Map<string, number[]>, terms: readonly string[]):
  * and the NPCs that drop it, and a shop page names its town.
  */
 export function createWikiIndex(pages: WikiPage[], read: (file: string) => string = f => readFileSync(f, 'utf8')) {
-  const entries: WikiEntry[] = pages.map(p => ({ source: p.source, file: p.file, words: textWords(basename(p.file, '.md')) }));
+  const entries: WikiEntry[] = pages.map(p => ({
+    source: p.source,
+    file: p.file,
+    dir: p.source.split('/')[1] ?? '',
+    words: textWords(basename(p.file, '.md')),
+  }));
+  const titles = new Map<string, number[]>();
   const body = new Map<string, number[]>();
   const heads = new Map<string, number[]>();
   const bySource = new Map(entries.map(e => [e.source, e.file]));
+  entries.forEach((e, i) => {
+    for (const w of new Set(e.words)) {
+      const list = titles.get(w);
+      if (!list) titles.set(w, [i]);
+      else if (list[list.length - 1] !== i) list.push(i);
+    }
+  });
   pages.forEach((p, i) => { if (p.body) addToIndex(body, i, p.body); if (p.headings) addToIndex(heads, i, p.headings); });
   return {
     size: entries.length,
@@ -151,27 +164,33 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       if (dirs.size > 0 && terms.some(t => !Object.hasOwn(CATEGORY, t))) terms = terms.filter(t => !Object.hasOwn(CATEGORY, t));
       else dirs.clear();
       if (terms.length === 0) return [];
+      const termSet = new Set(terms);
+      const titleCandidates = countIndexHits(titles, terms);
       const bodyHits = countIndexHits(body, terms);
       const headHits = countIndexHits(heads, terms);
+      const candidateIndices = new Set<number>([...titleCandidates.keys(), ...bodyHits.keys(), ...headHits.keys()]);
       const scored: { e: WikiEntry; score: number }[] = [];
-      entries.forEach((e, i) => {
+      for (const i of candidateIndices) {
+        const e = entries[i]!;
         let hit = 0;
-        for (const w of e.words) if (terms.includes(w)) hit++;
+        if (titleCandidates.has(i)) {
+          for (const w of e.words) if (termSet.has(w)) hit++;
+        }
         const b = bodyHits.get(i) ?? 0;
         const h = headHits.get(i) ?? 0;
-        if (hit === 0 && b === 0 && h === 0) return;
+        if (hit === 0 && b === 0 && h === 0) continue;
         // All words of the title are in the query: an exact page, such as "bronze axe". Less
         // when the query has more words: "fishing net" is not the Fishing skill page.
         const exact = hit > 0 && hit === e.words.length ? (hit === terms.length ? 15 : 5) : 0;
-        const inDir = dirs.size > 0 && dirs.has(e.source.split('/')[1] ?? '') ? 6 : 0;
+        const inDir = dirs.size > 0 && dirs.has(e.dir) ? 6 : 0;
         // A body word counts less than a title word. A skill-page heading word ("axe" on the
         // Woodcutting page) counts more than one title word plus one body word ("axe" in
         // "bronze axe", sold by "Bob's Brilliant Axes"): that page has the table of all the axes.
         // An exact title ("bronze axe") still comes first.
         const score = hit * 10 + exact - (hit > 0 ? e.words.length : 0) + b * 4 + h * 15 + inDir;
-        if (minScore > 0 && score < minScore) return;
+        if (minScore > 0 && score < minScore) continue;
         scored.push({ e, score });
-      });
+      }
       scored.sort((a, b) => b.score - a.score || a.e.source.localeCompare(b.e.source));
       const out: (KnowledgeChunk & { score: number })[] = [];
       for (const { e, score } of scored.slice(0, limit)) {
@@ -256,13 +275,21 @@ export function createKnowledgePack(rootDir: string): KnowledgePack {
 
 const isPack = (k: KnowledgeChunk[] | KnowledgePack): k is KnowledgePack => !Array.isArray(k);
 
-// The words of a learning chunk and their stems, made once per chunk: a search reads them for every term.
-const wordCache = new WeakMap<KnowledgeChunk, { words: string[]; stems: string[] }>();
-function chunkWords(c: KnowledgeChunk): { words: string[]; stems: string[] } {
+// The words of a learning chunk, their stems, and filename words, made once per chunk.
+const wordCache = new WeakMap<KnowledgeChunk, { words: string[]; stems: string[]; fileWords: string[]; partFactor: number; isRepoKnowledge: boolean }>();
+function chunkWords(c: KnowledgeChunk) {
   let w = wordCache.get(c);
   if (!w) {
     const words = c.text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    w = { words, stems: words.map(stem) };
+    const part = Number(/-part(\d+)\.md$/.exec(c.source)?.[1] ?? 1);
+    w = {
+      words,
+      stems: words.map(stem),
+      fileWords: textWords(basename(c.source, '.md')),
+      // At least 0.5: a part past 7 must stay findable.
+      partFactor: Math.max(0.5, 1 - 0.08 * (part - 1)),
+      isRepoKnowledge: c.source.startsWith('knowledge/'),
+    };
     wordCache.set(c, w);
   }
   return w;
@@ -411,7 +438,7 @@ export function searchKnowledge(
   const minScore = opts.minScore ?? 0;
   const scored = chunks
     .map((c, i) => {
-      const fileWords = textWords(basename(c.source, '.md'));
+      const { fileWords, partFactor, isRepoKnowledge } = chunkWords(c);
       let score = 0;
       counts[i]!.forEach((n, k) => {
         const t = stemmed[k]!;
@@ -420,11 +447,9 @@ export function searchKnowledge(
         score += (n * 2.2 / (n + 1.2)) * weight[k]! + (inName ? 2 * weight[k]! : 0);
       });
       // A long generated page splits into parts, best items first: on a near tie, part 1 wins.
-      const part = Number(/-part(\d+)\.md$/.exec(c.source)?.[1] ?? 1);
-      // At least 0.5: a part past 7 must stay findable.
-      const rawScore = score * Math.max(0.5, 1 - 0.08 * (part - 1));
+      const rawScore = score * partFactor;
       // Repo-verified knowledge/*.md pages take precedence over vendor/rs-sdk/learnings/*.md.
-      const rankScore = rawScore * (c.source.startsWith('knowledge/') ? 2.0 : 1.0);
+      const rankScore = rawScore * (isRepoKnowledge ? 2.0 : 1.0);
       return { c, rawScore, rankScore };
     })
     .filter(s => s.rawScore > minScore)

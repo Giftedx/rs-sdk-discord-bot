@@ -2,8 +2,9 @@
 // The wiki "Level Requirement" row is the item's levelrequire param, which the server reads only
 // as the Mining level of a pickaxe and the Firemaking level of a log. So the wiki cannot tell
 // which skill a wield needs, and for axes and pickaxes its number is not the wield level.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readMergedObjFiles, walkContentFiles } from './content-parser';
 
 /** The wield rule of each wiki item page, by page source ("wiki/items/rune-axe.md"). */
 export type WieldRules = Record<string, string>;
@@ -63,14 +64,7 @@ export function wieldRule(label: string, args: string[]): string | null {
 const slugify = (n: string) => n.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 export function walk(dir: string, ext: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out;
-  // Sorted: the order of readdirSync differs between file systems, and the pages must not.
-  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  for (const e of entries) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) walk(p, ext, out); else if (e.name.endsWith(ext)) out.push(p);
-  }
-  return out;
+  return walkContentFiles(dir, ext, out);
 }
 
 /**
@@ -133,20 +127,19 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
 /** The fields of one [obj] config that the weapon table needs. A param line counts as a field. */
 export interface ObjConfig { name?: string; wearpos?: string; category?: string; members?: string; params: Record<string, string>; file: string }
 
-/** Reads every .obj config under the scripts folder: symbol -> fields. */
+/** Reads every .obj config under the scripts folder: symbol -> fields (merged across sections). */
 export function readObjs(scriptsDir: string): Map<string, ObjConfig> {
+  const merged = readMergedObjFiles(walkContentFiles(scriptsDir, '.obj'));
   const objs = new Map<string, ObjConfig>();
-  for (const f of walk(scriptsDir, '.obj')) {
-    let cur: ObjConfig | null = null;
-    for (const line of readFileSync(f, 'utf8').split(/\r?\n/)) {
-      const m = /^\[([a-z0-9_]+)\]/.exec(line);
-      if (m) { cur = { params: {}, file: f }; objs.set(m[1]!, cur); continue; }
-      if (!cur) continue;
-      const p = /^param=([a-z_]+),(.*)$/.exec(line);
-      if (p) { cur.params[p[1]!] = p[2]!.trim(); continue; }
-      const kv = /^(name|wearpos|category|members)=(.*)$/.exec(line);
-      if (kv) cur[kv[1] as 'name'] = kv[2]!.trim();
-    }
+  for (const [sym, o] of merged) {
+    objs.set(sym, {
+      ...(o.name !== undefined ? { name: o.name } : {}),
+      ...(o.wearpos !== undefined ? { wearpos: o.wearpos } : {}),
+      ...(o.category !== undefined ? { category: o.category } : {}),
+      ...(o.members !== undefined ? { members: o.members } : {}),
+      params: o.params,
+      file: o.file,
+    });
   }
   return objs;
 }

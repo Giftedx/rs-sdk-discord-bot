@@ -466,4 +466,27 @@ describe('the item ledger and record_quest tools', () => {
     expect(recorded).toEqual(['The Restless Ghost', "Black Knight's Fortress", 'Imp Catcher', "Cook's Assistant"]);
     await expect(executeToolCall('record_quest', { name: '' }, ctx)).rejects.toThrow('The quest name is empty');
   });
+
+  test('H4/M2: restore_script(archive) runs checkRev289Names and delete_script/archive_script report change evidence', async () => {
+    const checked: string[] = [];
+    const { deps } = makeDeps({
+      worldData: {
+        checkRev289Names: code => {
+          checked.push(code);
+          return code.includes('Bronze hatchet') ? ['"Bronze hatchet" is not an exact rev-289 item name'] : [];
+        },
+        lookupGameData: () => '',
+        findItemSource: () => '',
+        inspectNpc: () => '',
+      },
+    });
+    deps.store.saveScript('hatchet', 'Use hatchet', 'await bot.equipItem("Bronze hatchet");');
+    const arch = await executeToolCall('archive_script', { name: 'hatchet', reason: 'test' }, makeCtx(deps));
+    expect(arch.evidence).toBe('change');
+    const rest = await executeToolCall('restore_script', { name: 'hatchet', source: 'archive' }, makeCtx(deps));
+    expect(checked.length).toBeGreaterThan(0);
+    expect(String(rest.content)).toContain('Bronze hatchet');
+    const del = await executeToolCall('delete_script', { name: 'hatchet' }, makeCtx(deps));
+    expect(del.evidence).toBe('change');
+  });
 });

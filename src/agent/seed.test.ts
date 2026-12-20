@@ -763,4 +763,47 @@ describe('seed script behavior fixes', () => {
     // Re-running seedStore finds no changes.
     expect(seedStore(store, SEED_DIR, record)).toEqual([]);
   });
+
+  test('M6: smelt-and-smith counts items smithed, restock-tools rejects unknown tools and fails when 0 bought, bank-deposit-all checks plane', async () => {
+    const smithInv: { slot: number; id: number; name: string }[] = Array.from({ length: 5 }, (_, i) => ({ slot: i, id: 4, name: 'Bronze bar' }));
+    smithInv.push({ slot: 5, id: 3, name: 'Hammer' });
+    const smithRes = await runSeed('smelt-and-smith', {
+      walkTo: async () => ({ success: true }),
+      dismissBlockingUI: async () => {},
+      smithAtAnvil: async () => {
+        // Platebody consumes 5 bars in 1 smith call -> smithed must be 1, not 5.
+        smithInv.splice(0, 5);
+        return { success: true };
+      },
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => smithInv,
+      findInventoryItem: (re: RegExp) => smithInv.find(i => re.test(i.name)) ?? null,
+    }, { product: 'bronze platebody' });
+    expect(smithRes).toContain('smithed 1x bronze platebody');
+
+    const badTool = await runSeed('restock-tools', {}, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => [],
+    }, { tools: ['dragon_axe'] });
+    expect(badTool).toMatchObject({ __jobOutcome: 'fail', ok: false });
+
+    const failBuy = await runSeed('restock-tools', {
+      walkTo: async () => ({ success: true }),
+      openShop: async () => ({ success: false, message: 'closed' }),
+    }, {
+      getState: () => ({ player: { worldX: 3222, worldZ: 3218, isDead: false, lifeId: 1 } }),
+      getInventory: () => [{ slot: 0, id: 995, name: 'Coins' }],
+      findInventoryItem: (re: RegExp) => (re.test('Coins') ? { slot: 0, id: 995, name: 'Coins' } : null),
+      findEquipmentItem: () => null,
+    }, { tools: ['axe'] });
+    expect(failBuy).toMatchObject({ __jobOutcome: 'fail', ok: false });
+
+    // bank-deposit-all preserves plane from resolvePlace (Gnome Stronghold south bank is plane 1).
+    const planeMismatch = await runSeed('bank-deposit-all', {}, {
+      getState: () => ({ player: { worldX: 2445, worldZ: 3425, level: 0, isDead: false, lifeId: 1 } }),
+      getInventory: () => [],
+    }, { bank: 'gnome stronghold south bank' });
+    expect(planeMismatch).toContain('cannot walk to a surface bank from level 0');
+  });
 });

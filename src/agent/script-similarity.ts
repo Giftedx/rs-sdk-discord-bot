@@ -61,35 +61,72 @@ export interface SimilarScript {
 
 const COORD_TOLERANCE = 3;
 
-/** Scores how much `a` looks like `b`, from 0 to 1, with readable reasons. */
-export function scriptSimilarity(a: ScriptProfile, b: ScriptProfile): SimilarScript {
+interface ScriptFeatures {
+  name: string;
+  nameTokens: Set<string>;
+  descTokens: Set<string>;
+  uniqueCoords: { x: number; z: number; key: string }[];
+  litTokens: Set<string>;
+}
+
+function extractFeatures(p: ScriptProfile): ScriptFeatures {
+  const seen = new Set<string>();
+  const uniqueCoords: { x: number; z: number; key: string }[] = [];
+  for (const c of coordinates(p.code)) {
+    const key = `${c.x},${c.z}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueCoords.push({ x: c.x, z: c.z, key });
+  }
+  return {
+    name: p.name,
+    nameTokens: wordTokens(p.name),
+    descTokens: wordTokens(p.description),
+    uniqueCoords,
+    litTokens: literalNames(p.code),
+  };
+}
+
+function scoreFeatures(a: ScriptFeatures, b: ScriptFeatures): SimilarScript {
   const reasons: string[] = [];
-  const nameSim = jaccard(wordTokens(a.name), wordTokens(b.name));
+  const nameSim = jaccard(a.nameTokens, b.nameTokens);
   if (nameSim.shared.length > 0) reasons.push(`name shares ${nameSim.shared.slice(0, 4).join(', ')}`);
-  const descSim = jaccard(wordTokens(a.description), wordTokens(b.description));
+  const descSim = jaccard(a.descTokens, b.descTokens);
   if (descSim.shared.length >= 2) reasons.push(`description shares ${descSim.shared.slice(0, 4).join(', ')}`);
 
-  const ca = coordinates(a.code);
-  const cb = coordinates(b.code);
-  const sharedCoords = ca.filter(p => cb.some(q => Math.abs(p.x - q.x) <= COORD_TOLERANCE && Math.abs(p.z - q.z) <= COORD_TOLERANCE));
-  const uniqueShared = [...new Set(sharedCoords.map(p => `${p.x},${p.z}`))];
-  const coordScore = ca.length === 0 || cb.length === 0 ? 0 : Math.min(1, uniqueShared.length / Math.min(new Set(ca.map(p => `${p.x},${p.z}`)).size, 3));
+  const ca = a.uniqueCoords;
+  const cb = b.uniqueCoords;
+  const uniqueShared: string[] = [];
+  if (ca.length > 0 && cb.length > 0) {
+    for (const p of ca) {
+      if (cb.some(q => Math.abs(p.x - q.x) <= COORD_TOLERANCE && Math.abs(p.z - q.z) <= COORD_TOLERANCE)) {
+        uniqueShared.push(p.key);
+      }
+    }
+  }
+  const coordScore = ca.length === 0 || cb.length === 0 ? 0 : Math.min(1, uniqueShared.length / Math.min(ca.length, 3));
   if (uniqueShared.length > 0) reasons.push(`same coordinates ${uniqueShared.slice(0, 3).map(c => `(${c.replace(',', ', ')})`).join(' ')}`);
 
-  const litSim = jaccard(literalNames(a.code), literalNames(b.code));
+  const litSim = jaccard(a.litTokens, b.litTokens);
   if (litSim.shared.length >= 2) reasons.push(`same names in code: ${litSim.shared.slice(0, 5).join(', ')}`);
 
   const score = 0.3 * nameSim.score + 0.2 * descSim.score + 0.25 * coordScore + 0.25 * litSim.score;
   return { name: b.name, score: Math.round(score * 100) / 100, reasons };
 }
 
+/** Scores how much `a` looks like `b`, from 0 to 1, with readable reasons. */
+export function scriptSimilarity(a: ScriptProfile, b: ScriptProfile): SimilarScript {
+  return scoreFeatures(extractFeatures(a), extractFeatures(b));
+}
+
 export const SIMILARITY_THRESHOLD = 0.3;
 
 /** The existing scripts that look like `candidate`, most similar first (at most `limit`). */
 export function findSimilarScripts(candidate: ScriptProfile, existing: readonly ScriptProfile[], limit = 3): SimilarScript[] {
+  const candFeatures = extractFeatures(candidate);
   return existing
     .filter(e => e.name !== candidate.name)
-    .map(e => scriptSimilarity(candidate, e))
+    .map(e => scoreFeatures(candFeatures, extractFeatures(e)))
     .filter(s => s.score >= SIMILARITY_THRESHOLD && s.reasons.length > 0)
     .sort((x, y) => y.score - x.score || x.name.localeCompare(y.name))
     .slice(0, limit);

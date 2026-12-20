@@ -574,6 +574,11 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       return readFileSync(p, 'utf8');
     },
 
+    readScriptMeta(name: string): ScriptMeta {
+      if (!existsSync(scriptPath(name))) throw new StoreError(`no script named ${name}`);
+      return readMeta(name);
+    },
+
     /** The versions of a script that can be restored, newest first, with their changelog notes. */
     listVersions(name: string): { v: number; current: boolean; knownGood: boolean; note?: string; at?: number }[] {
       if (!existsSync(scriptPath(name))) throw new StoreError(`no script named ${name}`);
@@ -611,7 +616,7 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       const category = meta?.category !== undefined ? cleanShortField(meta.category, 40) : prev.category;
       const tags = meta?.tags !== undefined ? cleanTags(meta.tags) : prev.tags;
       const argsDoc = meta?.argsDoc !== undefined ? cleanShortField(meta.argsDoc, 200) : prev.argsDoc;
-      const origin = meta?.origin ?? (prev.origin === 'seed' ? 'ai' : prev.origin);
+      const origin = meta?.origin ?? (!changed ? prev.origin : prev.origin === 'seed' ? 'ai' : prev.origin);
       const lineage: LineageEntry[] = [...(base.lineage ?? [])];
       const archived: string[] = [];
       for (const r of replaces) {
@@ -621,13 +626,13 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       const next: ScriptMeta = {
         ...base,
         description: line,
-        ...(category ? { category } : {}),
-        ...(tags ? { tags } : {}),
-        ...(argsDoc ? { argsDoc } : {}),
-        ...(origin ? { origin } : {}),
         ...(lineage.length > 0 ? { lineage: lineage.slice(-MAX_LINEAGE) } : {}),
         ...(changed ? {} : { updatedAt: now().getTime() }),
       };
+      if (category) next.category = category; else delete next.category;
+      if (tags) next.tags = tags; else delete next.tags;
+      if (argsDoc) next.argsDoc = argsDoc; else delete next.argsDoc;
+      if (origin) next.origin = origin; else delete next.origin;
       writeMeta(name, next);
       pruneVersions(name, next);
       return { ...pf, version: next.version ?? 1, similar, archived };
@@ -682,11 +687,11 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       const next: ScriptMeta = {
         ...base,
         ...(description ? { description } : {}),
-        ...(category ? { category } : {}),
-        ...(tags ? { tags } : {}),
-        ...(argsDoc ? { argsDoc } : {}),
-        ...(origin ? { origin } : {}),
       };
+      if (category) next.category = category; else delete next.category;
+      if (tags) next.tags = tags; else delete next.tags;
+      if (argsDoc) next.argsDoc = argsDoc; else delete next.argsDoc;
+      if (origin) next.origin = origin; else delete next.origin;
       writeMeta(name, next);
       pruneVersions(name, next);
       return { errors: [], warnings: [...new Set([...pf.warnings, ...extraWarnings])], version: next.version ?? 1 };
@@ -762,7 +767,18 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       const entry = listArchive().find(a => a.name === name);
       if (!entry) throw new StoreError(`no archived script named ${name}`);
       const folder = join(archiveDir, entry.folder);
-      for (const f of readdirSync(folder)) renameSync(join(folder, f), join(scriptsDir, f));
+      const archivedMain = join(folder, `${name}.ts`);
+      if (!existsSync(archivedMain)) throw new StoreError(`archived script ${name} is missing ${name}.ts`);
+      validateCode(readSource(archivedMain));
+      const allowedName = new RegExp(`^${name}\\.(?:ts|json|good\\.ts|v[1-9]\\d{0,6}\\.ts)$`);
+      const toMove = readdirSync(folder).filter(f => allowedName.test(f));
+      if (!toMove.includes(`${name}.ts`)) throw new StoreError(`archived script ${name} is missing ${name}.ts`);
+      for (const f of toMove) {
+        if (existsSync(join(scriptsDir, f))) {
+          throw new StoreError(`cannot restore ${name}: target file ${f} already exists in scripts directory`);
+        }
+      }
+      for (const f of toMove) renameSync(join(folder, f), join(scriptsDir, f));
       try { rmdirSync(folder); } catch { /* leave an unexpected leftover in place */ }
       const meta = readMeta(name);
       delete meta.archivedAt;
@@ -773,12 +789,16 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
 
     /** Records that a review wake looked at the current source of each script. Returns the names it marked. */
     markReviewed(names: readonly string[]): string[] {
+      const unique = [...new Set(names)];
+      const targets: { name: string; path: string }[] = [];
+      for (const name of unique) {
+        const p = scriptPath(name);
+        if (existsSync(p)) targets.push({ name, path: p });
+      }
       const at = now().getTime();
       const out: string[] = [];
-      for (const name of new Set(names)) {
-        const p = scriptPath(name);
-        if (!existsSync(p)) continue;
-        writeMeta(name, { ...readMeta(name), reviewedAt: at, reviewHash: sourceHash(readSource(p)) });
+      for (const { name, path } of targets) {
+        writeMeta(name, { ...readMeta(name), reviewedAt: at, reviewHash: sourceHash(readSource(path)) });
         out.push(name);
       }
       return out;
@@ -820,8 +840,10 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
           mkdirSync(notesArchiveDir, { recursive: true });
           const d = now();
           const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-          writeAtomic(join(notesArchiveDir, `notes-${stamp}.md`), prev);
-          const old = readdirSync(notesArchiveDir).filter(f => /^notes-\d{8}T\d{6}Z\.md$/.test(f)).sort();
+          let archiveFile = join(notesArchiveDir, `notes-${stamp}.md`);
+          for (let i = 2; existsSync(archiveFile); i++) archiveFile = join(notesArchiveDir, `notes-${stamp}-${i}.md`);
+          writeAtomic(archiveFile, prev);
+          const old = readdirSync(notesArchiveDir).filter(f => /^notes-\d{8}T\d{6}Z(?:-\d+)?\.md$/.test(f)).sort();
           for (const f of old.slice(0, Math.max(0, old.length - MAX_NOTES_ARCHIVES))) rmSync(join(notesArchiveDir, f), { force: true });
         }
         // The peak goes down before the notes do: a crash between the two never leaves a peak that refuses the next write.

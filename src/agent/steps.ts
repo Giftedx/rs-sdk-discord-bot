@@ -182,13 +182,38 @@ function verified(s: Step, a: State, b: State, id?: number): boolean {
       matchesDelta(a.inventory, b.inventory, s.recipe.input, -1, [s.recipe.output, 1], [1734, thread]);
   }
   if ('item' in s) {
-    const n = s.kind === 'withdraw' || s.kind === 'unequip' ? s.amount : -s.amount;
-    if (id === undefined || !matchesDelta(a.inventory, b.inventory, id, n)) return false;
+    if (id === undefined) return false;
     if (s.kind === 'deposit' || s.kind === 'withdraw') {
-      return a.bank.isOpen && b.bank.isOpen && matchesDelta(a.bank.items, b.bank.items, id, -n) &&
+      const n = s.kind === 'withdraw' ? s.amount : -s.amount;
+      return a.bank.isOpen && b.bank.isOpen &&
+        matchesDelta(a.inventory, b.inventory, id, n) &&
+        matchesDelta(a.bank.items, b.bank.items, id, -n) &&
         matchesDelta(a.equipment, b.equipment);
     }
-    return !a.bank.isOpen && !b.bank.isOpen && matchesDelta(a.equipment, b.equipment, id, -n);
+    if (a.bank.isOpen || b.bank.isOpen) return false;
+    if (s.kind === 'unequip') {
+      const moved = count(a.equipment, id) - count(b.equipment, id);
+      return moved >= s.amount &&
+        matchesDelta(a.inventory, b.inventory, id, moved) &&
+        matchesDelta(a.equipment, b.equipment, id, -moved);
+    }
+    // Equip: allow stackable ammo (whole stack moves) and slot swaps (previous worn item moves to inventory).
+    const moved = count(a.inventory, id) - count(b.inventory, id);
+    if (moved < s.amount || count(b.equipment, id) - count(a.equipment, id) !== moved) return false;
+    const eqDelta = new Map<number, number>();
+    const invDelta = new Map<number, number>();
+    for (const i of a.equipment) eqDelta.set(i.id, (eqDelta.get(i.id) ?? 0) - i.count);
+    for (const i of b.equipment) eqDelta.set(i.id, (eqDelta.get(i.id) ?? 0) + i.count);
+    for (const i of a.inventory) invDelta.set(i.id, (invDelta.get(i.id) ?? 0) - i.count);
+    for (const i of b.inventory) invDelta.set(i.id, (invDelta.get(i.id) ?? 0) + i.count);
+    const allIds = new Set([...eqDelta.keys(), ...invDelta.keys()]);
+    for (const k of allIds) {
+      const eq = eqDelta.get(k) ?? 0;
+      const inv = invDelta.get(k) ?? 0;
+      if (inv !== -eq) return false;
+      if (k !== id && eq > 0) return false;
+    }
+    return true;
   }
   if (!matchesDelta(a.inventory, b.inventory) || !matchesDelta(a.equipment, b.equipment)) return false;
   if (s.kind === 'open') return !a.bank.isOpen && b.bank.isOpen;

@@ -200,4 +200,46 @@ describe('review marks', () => {
     s.editScript('walk', 'return 1;', 'return 2;');
     expect(s.listScripts()[0]!.reviewedUnchangedAt).toBeUndefined();
   });
+
+  test('M5: markReviewed validates all names before writing any file', () => {
+    const s = createStore(tmp('review-atomic-'));
+    s.saveScript('walk', 'Walk', 'return 1;');
+    expect(() => s.markReviewed(['walk', '../bad'])).toThrow(StoreError);
+    expect(s.listScripts()[0]!.reviewedUnchangedAt).toBeUndefined();
+  });
+});
+
+describe('H4: restoreArchivedScript validation', () => {
+  test('validates archived code, restricts moved entries, and rejects target collisions', () => {
+    const dir = tmp('restore-guard-');
+    const s = createStore(dir);
+    s.saveScript('safe', 'Safe', 'return 1;');
+    s.archiveScript('safe', 'retired');
+    const entry = s.listArchivedScripts()[0]!;
+    const folder = join(dir, 'scripts', 'archive', entry.folder);
+
+    // Extra unexpected file in the archive folder must NOT be moved to scriptsDir.
+    writeFileSync(join(folder, 'unexpected.ts'), '// stray');
+    // Colliding live version file must abort before moving anything.
+    writeFileSync(join(dir, 'scripts', 'safe.json'), '{}');
+    expect(() => s.restoreArchivedScript('safe')).toThrow(/already exists/);
+    expect(existsSync(join(dir, 'scripts', 'safe.ts'))).toBe(false);
+    expect(existsSync(join(folder, 'safe.ts'))).toBe(true);
+
+    // Removing the collision allows restore, while ignoring unexpected.ts.
+    require('node:fs').rmSync(join(dir, 'scripts', 'safe.json'));
+    s.restoreArchivedScript('safe');
+    expect(existsSync(join(dir, 'scripts', 'safe.ts'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'unexpected.ts'))).toBe(false);
+    expect(existsSync(join(folder, 'unexpected.ts'))).toBe(true);
+
+    // Corrupt/invalid archived code must be rejected before moving anything.
+    s.saveScript('bad', 'Bad', 'return 1;');
+    s.archiveScript('bad', 'retired');
+    const badEntry = s.listArchivedScripts().find(a => a.name === 'bad')!;
+    const badFolder = join(dir, 'scripts', 'archive', badEntry.folder);
+    writeFileSync(join(badFolder, 'bad.ts'), '// Bad\nconst x = {;');
+    expect(() => s.restoreArchivedScript('bad')).toThrow(StoreError);
+    expect(existsSync(join(dir, 'scripts', 'bad.ts'))).toBe(false);
+  });
 });
