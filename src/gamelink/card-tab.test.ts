@@ -490,6 +490,7 @@ describe('card tab timeout recovery', () => {
       const src = fn.toString();
       if (src.includes('typeof')) return true;
       if (src.includes('loadSkillIcons')) return 19;
+      if (src.includes('getBoundingClientRect')) return [{ x: 10, y: 20, size: 32 }];
       if (src.includes('renderCard')) return renderHeight;
       if (src.includes('clearCard')) return undefined;
       throw new Error(`unexpected evaluate fn: ${src}`);
@@ -519,6 +520,28 @@ describe('card tab timeout recovery', () => {
   }
 
   const sheets = { staticons: 'data:image/png;base64,AA==', staticons2: 'data:image/png;base64,AA==' };
+
+  test('another draw can use Chromium while a dialogue encodes and close cancels the encoder', async () => {
+    const { browser, getCreated } = fakeBrowser(async () => new Uint8Array(ONE_PIXEL_PNG));
+    const started = Promise.withResolvers<void>();
+    const tab = await openCardTab(browser, {
+      skillSheets: sheets,
+      encodeDialogue: async ({ png }, signal) => {
+        started.resolve();
+        return new Promise(resolve => signal!.addEventListener('abort', () => resolve(png), { once: true }));
+      },
+    });
+    const dialogue = tab.draw('dialogue', { lines: [{ player: false, speaker: 'Guide', text: 'Hello.', sequence: 588 }] });
+    try {
+      await started.promise;
+      const next = await tab.draw('level_up', SAMPLE_CARDS.level_up);
+      expect(next[0]).toBe(0x89);
+      expect(getCreated()).toBe(1);
+    } finally {
+      await tab.close();
+    }
+    expect((await dialogue)[0]).toBe(0x89);
+  });
 
   test('recovers on a fresh page after a hung screenshot', async () => {
     const { browser, getCreated, closedPages } = fakeBrowser(idx =>

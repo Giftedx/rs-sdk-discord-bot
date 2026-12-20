@@ -1,22 +1,12 @@
 import { asBuffer } from '../shared/runtime';
 import { isPng, type QuestEntry } from './schema';
+import { renderWorker } from './render-worker';
 
 type Images = Record<string, Uint8Array>;
 
-function render(sealOnly = false): Promise<Images> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./quest-art-worker.ts', import.meta.url).href);
-    const timer = setTimeout(() => finish(), 2500);
-    function finish(images?: Images) {
-      clearTimeout(timer);
-      worker.terminate();
-      if (images) resolve(images);
-      else reject(new Error('Cannot render quest art'));
-    }
-    worker.onerror = () => finish();
-    worker.onmessage = event => finish(event.data);
-    worker.postMessage(sealOnly);
-  });
+function render(sealOnly = false, signal?: AbortSignal): Promise<Images> {
+  return renderWorker<Images>(() => new Worker(new URL('./quest-art-worker.ts', import.meta.url).href),
+    sealOnly, 2500, 'Cannot render quest art', signal);
 }
 
 export async function questSeal() {
@@ -25,11 +15,11 @@ export async function questSeal() {
 }
 
 // Share one cold render across callers. Send only requested images to the card page.
-export function questArt(load = render) {
+export function questArt(load = render, signal?: AbortSignal) {
   let pending: Promise<Map<string, string>> | undefined;
   return async (entries: readonly QuestEntry[]) => {
     if (!entries.length) return {};
-    pending ??= load().then(images => {
+    pending ??= load(false, signal).then(images => {
       const icons = new Map<string, string>();
       for (const [name, png] of Object.entries(images)) {
         if (isPng(png)) icons.set(name, 'data:image/png;base64,' + asBuffer(png).toString('base64'));

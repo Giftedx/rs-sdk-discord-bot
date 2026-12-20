@@ -1,7 +1,7 @@
 import type { Browser, HTTPRequest, Page } from 'puppeteer';
 import { asBuffer, bounded, withDeadline } from '../shared/runtime';
 import { renderChathead } from '../cards/chathead';
-import { animateDialogue } from '../cards/dialogue-animation';
+import { animateDialogue, type DialogueAnimation } from '../cards/dialogue-animation';
 import { npcPortraits } from '../cards/npc-portraits';
 import { questArt } from '../cards/quest-art';
 import { IconCache, type IconCacheOptions } from '../cards/icons';
@@ -23,6 +23,7 @@ import {
 
 export interface CardTabOptions extends IconCacheOptions {
   drawTimeoutMs?: number;
+  encodeDialogue?: typeof animateDialogue;
   /** Recycle the card tab Page after this many successful draws (0 disables). Default: DEFAULT_RECYCLE_AFTER_DRAWS. */
   recycleAfterDraws?: number;
   /** The skill icon sheets. Default: read from the vendor submodule. */
@@ -69,8 +70,9 @@ export const DEFAULT_RECYCLE_AFTER_DRAWS = 100;
 
 export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): Promise<CardTab> {
   const icons = new IconCache(opts);
-  const portraits = npcPortraits();
-  const journal = questArt();
+  const lifetime = new AbortController();
+  const portraits = npcPortraits(undefined, lifetime.signal);
+  const journal = questArt(undefined, lifetime.signal);
   const drawTimeoutMs = opts.drawTimeoutMs ?? DEFAULT_CARD_DRAW_TIMEOUT_MS;
   const recycleAfterDraws = opts.recycleAfterDraws ?? DEFAULT_RECYCLE_AFTER_DRAWS;
   const sheets = opts.skillSheets ?? loadSkillSheets();
@@ -82,7 +84,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
   function receiptPortrait(head: NonNullable<CardDataMap['instruction_receipt']['chathead']>) {
     const key = JSON.stringify(head);
     if (portrait?.key === key) return portrait.png;
-    const png = renderChathead(head).then(images => 'data:image/png;base64,' + asBuffer(images.png).toString('base64'));
+    const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(2500)]);
+    const png = renderChathead(head, deadline).then(images => 'data:image/png;base64,' + asBuffer(images.png).toString('base64'));
     portrait = { key, png };
     void png.catch(() => { if (portrait?.png === png) portrait = undefined; });
     return png;
@@ -154,6 +157,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
 
   // One page draws one card at a time.
   let chain: Promise<unknown> = Promise.resolve();
+  // One encoder per tab. It uses only the captured pixels and portrait rectangles.
+  let encoding: Promise<unknown> = Promise.resolve();
   let pending = 0;
   const lastViewport = new WeakMap<Page, { width: number; height: number }>();
 
@@ -163,7 +168,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     iconMap: Record<string, string>,
     frame?: Uint8Array | null,
     isStale: () => boolean = () => false,
-  ): Promise<Uint8Array> {
+  ): Promise<Uint8Array | DialogueAnimation> {
     if (closed) throw new Error('card tab is closed');
     const activePage = await ensurePage(isStale);
     // The game tab opens a new page when it starts and each time it parks, and that page takes
@@ -202,7 +207,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
       (window as unknown as { clearCard?: () => void }).clearCard?.();
     }).catch(() => {});
     const still = new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
-    if (card && portraits?.some(Boolean)) return animateDialogue({ card, png: still, portraits }).catch(() => still);
+    if (card && portraits?.some(Boolean)) return { card, png: still, portraits };
     return still;
   }
 
@@ -308,7 +313,12 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
           }
         });
         chain = run.catch(() => {});
-        return await run;
+        const result = await run;
+        if (result instanceof Uint8Array) return result;
+        const gif = encoding.then(() => closed ? result.png :
+          (opts.encodeDialogue ?? animateDialogue)(result, lifetime.signal)).catch(() => result.png);
+        encoding = gif;
+        return await gif;
       } finally {
         pending--;
       }
@@ -316,6 +326,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
     close() {
       if (closing) return closing;
       closed = true;
+      lifetime.abort();
       const p = page;
       page = null;
       closing = p ? p.close().catch(() => {}) : Promise.resolve();
