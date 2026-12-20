@@ -31,3 +31,36 @@ test('client models give distinct transparent dialogue heads and standing creatu
     expect(png.data.some((v, i) => i % 4 === 3 && v === 255)).toBeTrue();
   }
 }, 15_000);
+
+test('pre-aborted signal skips rendering and cache hits refresh LRU order', async () => {
+  const batches: number[][] = [];
+  const load = npcPortraits(async ids => {
+    batches.push(ids);
+    return {};
+  });
+  // Pre-aborted signal must skip queueing and rendering completely.
+  const abortedLoad = npcPortraits(async ids => {
+    batches.push(ids);
+    return {};
+  }, AbortSignal.abort());
+  expect(await abortedLoad([{ npcId: 1 }])).toEqual({});
+  expect(batches).toEqual([]);
+
+  // Fill cache with 128 entries (0..127), in batches of 8.
+  for (let start = 0; start < 128; start += 8) {
+    await load(Array.from({ length: 8 }, (_, i) => ({ npcId: start + i })));
+  }
+  const before = batches.length;
+  // Touch entry 0 so it becomes most recently used; entry 1 is now LRU.
+  await load([{ npcId: 0 }]);
+  expect(batches.length).toBe(before);
+  // Insert entry 128, evicting entry 1 (not entry 0).
+  await load([{ npcId: 128 }]);
+  expect(batches.length).toBe(before + 1);
+  // Entry 0 must still be cached; entry 1 must trigger a re-render.
+  await load([{ npcId: 0 }]);
+  expect(batches.length).toBe(before + 1);
+  await load([{ npcId: 1 }]);
+  expect(batches.length).toBe(before + 2);
+  expect(batches.at(-1)).toEqual([1]);
+});

@@ -1,4 +1,5 @@
 import { asBuffer } from '../shared/runtime';
+import { contentIndex } from './model-scene';
 import { isPng, type QuestEntry } from './schema';
 import { renderWorker } from './render-worker';
 
@@ -6,7 +7,7 @@ type Images = Record<string, Uint8Array>;
 
 function render(sealOnly = false, signal?: AbortSignal): Promise<Images> {
   return renderWorker<Images>(() => new Worker(new URL('./quest-art-worker.ts', import.meta.url).href),
-    sealOnly, 2500, 'Cannot render quest art', signal);
+    sealOnly ? { sealOnly: true } : { sealOnly: false, assets: contentIndex() }, 8_000, 'Cannot render quest art', signal);
 }
 
 export async function questSeal() {

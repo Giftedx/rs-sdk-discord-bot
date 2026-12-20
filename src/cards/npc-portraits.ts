@@ -16,16 +16,21 @@ export function npcPortraits(render = renderBatch, signal?: AbortSignal) {
   return async (rows: readonly { npcId?: number }[]) => {
     const ids = [...new Set(rows.map(n => n.npcId).filter((id): id is number =>
       id !== undefined && Number.isInteger(id) && id >= 0 && id < 65536))].slice(0, 8);
-    if (ids.some(id => !cache.has(id))) {
-      const limit = AbortSignal.timeout(2500);
-      const deadline = signal ? AbortSignal.any([signal, limit]) : limit;
+    const refresh = (id: number, value: string | null) => {
+      cache.delete(id);
+      cache.set(id, value);
+    };
+    if (ids.some(id => !cache.has(id)) && !signal?.aborted) {
       pending = pending.then(async () => {
+        if (signal?.aborted) return;
         const missing = ids.filter(id => !cache.has(id));
         if (!missing.length) return;
+        const limit = AbortSignal.timeout(2500);
+        const deadline = signal ? AbortSignal.any([signal, limit]) : limit;
         const images = await render(missing, deadline);
         for (const id of missing) {
           const png = images[id];
-          cache.set(id, png && isPng(png) ? 'data:image/png;base64,' + asBuffer(png).toString('base64') : null);
+          refresh(id, png && isPng(png) ? 'data:image/png;base64,' + asBuffer(png).toString('base64') : null);
           if (cache.size > 128) cache.delete(cache.keys().next().value!);
         }
       }).catch(() => {}); // A failed worker can retry on the next inspection.
@@ -33,7 +38,9 @@ export function npcPortraits(render = renderBatch, signal?: AbortSignal) {
     }
     const icons: Record<string, string> = {};
     for (const id of ids) {
-      const src = cache.get(id);
+      if (!cache.has(id)) continue;
+      const src = cache.get(id)!;
+      refresh(id, src);
       if (src) icons['npc:' + id] = src;
     }
     return icons;

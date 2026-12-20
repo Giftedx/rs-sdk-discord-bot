@@ -354,4 +354,48 @@ describe('IconCache', () => {
     expect(await c.get(999_999)).toStartWith('data:image/png;base64,');
     expect(f.calls).toHaveLength(5);
   });
+
+  test('short-budget caller never poisons a concurrent full-timeout get()', async () => {
+    let calls = 0;
+    const fn: FetchLike = async (_url, init) => {
+      calls++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve({
+            ok: true,
+            headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+            arrayBuffer: async () => PNG.slice().buffer,
+          });
+        }, 80);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('aborted'));
+        });
+      });
+    };
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn, timeoutMs: 3_000 });
+    const [shortOut, fullOut] = await Promise.all([
+      c.getMany([42], { budgetMs: 25 }),
+      c.get(42),
+    ]);
+    expect(shortOut).toEqual({});
+    expect(fullOut).toStartWith('data:image/png;base64,');
+    expect(calls).toBe(2);
+  });
+
+  test('aborted stream whose cancel() hangs does not stall readLimited()', async () => {
+    const fn: FetchLike = async () => ({
+      ok: true,
+      headers: { get: n => (n === 'content-type' ? 'image/png' : null) },
+      body: new ReadableStream<Uint8Array>({
+        start() {},
+        cancel: () => new Promise<void>(() => {}),
+      }),
+      arrayBuffer: async () => { throw new Error('should stream'); },
+    });
+    const c = new IconCache({ iconHost: 'http://game:8888', fetch: fn, timeoutMs: 3_000 });
+    const t0 = Date.now();
+    expect(await c.getMany([7], { budgetMs: 25 })).toEqual({});
+    expect(Date.now() - t0).toBeLessThan(250);
+  });
 });

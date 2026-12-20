@@ -173,4 +173,49 @@ describe('card renderer', () => {
     await renderCard('instruction_receipt', { ...base, durationMs: 4_320_000 }, {});
     expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('1h 12m · ');
   });
+
+  test('rejects non-PNG data URLs (such as SVG) across all icon reads and uses null-prototype lookup maps', async () => {
+    const { root, renderCard } = makeFakeDom();
+    const svg = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+    const png = 'data:image/png;base64,AAAA';
+
+    // instruction_receipt: portrait, quest:*, rosette, and ended lookup safety
+    await renderCard('instruction_receipt', {
+      ...SAMPLE_CARDS.instruction_receipt,
+      ended: '__proto__',
+      questCompletions: [{ name: 'Imp Catcher', qp: 1 }],
+    }, { portrait: svg, rosette: svg, 'quest:Imp Catcher': svg });
+    expect(root.querySelectorAll('img')).toHaveLength(0);
+    expect(findByClass(root, 'kicker')[0]!.textContent).toBe('Request complete');
+
+    await renderCard('instruction_receipt', {
+      ...SAMPLE_CARDS.instruction_receipt,
+      ended: 'constructor',
+      questCompletions: [{ name: 'Imp Catcher', qp: 1 }],
+    }, { portrait: png, rosette: png, 'quest:Imp Catcher': png });
+    expect(root.querySelectorAll('img').map(i => i.src)).toEqual([png, png, png]);
+    expect(findByClass(root, 'kicker')[0]!.textContent).toBe('Request complete');
+
+    // dialogue: portrait and npc:*
+    await renderCard('dialogue', {
+      lines: [
+        { player: true, speaker: 'You', text: 'Hi' },
+        { player: false, speaker: 'Hans', npcId: 0, text: 'Hello' },
+      ],
+    }, { portrait: svg, 'npc:0': svg });
+    expect(root.querySelectorAll('img')).toHaveLength(0);
+
+    // quests: rosette and quest:*
+    await renderCard('quests', {
+      completed: [{ name: 'Imp Catcher', qp: 1 }],
+      totalQuests: 1,
+      questPoints: 1,
+      totalQp: 1,
+    }, { rosette: svg, 'quest:Imp Catcher': svg });
+    expect(root.querySelectorAll('img')).toHaveLength(0);
+
+    // live_status: STATE_LABELS lookup safety
+    await renderCard('live_status', { state: 'constructor', headline: 'Checking' }, {});
+    expect(collectText(findByClass(root, 'pill')[0]!)).toEqual(['STATUS']);
+  });
 });

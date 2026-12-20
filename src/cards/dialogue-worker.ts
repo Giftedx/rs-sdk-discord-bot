@@ -1,7 +1,7 @@
 import { GIFEncoder, applyPalette, quantize } from 'gifenc';
 import { PNG } from 'pngjs';
 import type { DialogueAnimation } from './dialogue-animation';
-import { definitions, draw, loadFrames, modelScene, pack, playerHead } from './model-scene';
+import { definitions, draw, loadFrames, modelScene, pack, playerHead, type ContentIndex } from './model-scene';
 
 type Scene = Awaited<ReturnType<typeof modelScene>>;
 type Rect = NonNullable<DialogueAnimation['portraits'][number]>;
@@ -9,7 +9,7 @@ type Pose = { primary: number; secondary?: number; delay: number };
 
 // IfType.getTempModel applies the expression and then the mouth track. The
 // interface advances after delay + 1 client cycles, each lasting 20 ms.
-function sequences(scene: Scene, { lines }: DialogueAnimation['card']) {
+function sequences(scene: Scene, { lines }: DialogueAnimation['card'], assets?: ContentIndex) {
   const names = pack('seq');
   const speech = new Map<number, string>();
   for (const { sequence } of lines) {
@@ -17,7 +17,7 @@ function sequences(scene: Scene, { lines }: DialogueAnimation['card']) {
     const name = names.get(sequence);
     if (name && /^(?:short)?chat[a-z]+[1-4]$/.test(name)) speech.set(sequence, name);
   }
-  const defs = definitions('seq', new Set(speech.values()));
+  const defs = definitions('seq', new Set(speech.values()), assets);
   const ids = new Map([...pack('anim')].map(([id, name]) => [name, id]));
   const tracks = new Map<number, Pose[]>();
   const wanted = new Set<number>();
@@ -35,7 +35,7 @@ function sequences(scene: Scene, { lines }: DialogueAnimation['card']) {
     if (poses.length && !seq['frame' + (poses.length + 1)]) tracks.set(id, poses);
   }
   scene.Frames.init(ids.size);
-  loadFrames(scene, [...wanted]);
+  loadFrames(scene, [...wanted], assets);
   for (const poses of tracks.values()) for (const pose of poses) {
     pose.delay = 20 * (1 + (pose.delay || scene.Frames.list[pose.primary]?.delay || 1));
   }
@@ -75,7 +75,7 @@ function renderTrack(scene: Scene, model: ReturnType<Scene['assemble']>, player:
       for (let j = 0; j < pixels.length; j++) {
         const x = Math.round((left + right) / 2 + (j % size - (size - 1) / 2) * step);
         const y = Math.round((top + bottom) / 2 + (Math.floor(j / size) - (size - 1) / 2) * step);
-        pixels[j] = view.pixels[y * view.w + x];
+        pixels[j] = x >= 0 && x < view.w && y >= 0 && y < view.w ? view.pixels[y * view.w + x] : 0;
       }
       frames.set(view, pixels);
     }
@@ -96,27 +96,41 @@ function writeFace(gif: ReturnType<typeof GIFEncoder>, rect: Rect, pixels: Uint8
   descriptor.setUint16(3, rect.y, true);
 }
 
-async function animate({ png, card, portraits }: DialogueAnimation) {
-  const scene = await modelScene();
-  const tracks = sequences(scene, card);
+async function animate({ png, card, portraits, assets }: DialogueAnimation & { assets?: ContentIndex }) {
+  const scene = await modelScene(assets);
+  const tracks = sequences(scene, card, assets);
   if (!tracks.size) return null;
   const names = pack('npc');
-  const npcs = definitions('npc', new Set(card.lines.flatMap(l => names.get(l.npcId ?? -1) ?? [])));
+  const npcs = definitions('npc', new Set(card.lines.flatMap(l => names.get(l.npcId ?? -1) ?? [])), assets);
   const { width, height, data } = PNG.sync.read(Buffer.from(png));
   const palette = quantize(data, 256);
   const base = applyPalette(data, palette);
   const clips: { rect: Rect; frames: { patch: Uint8Array; delay: number }[] }[] = [];
+  let playerModel: ReturnType<Scene['assemble']> | undefined;
+  const npcModels = new Map<number, ReturnType<Scene['assemble']>>();
   for (const [index, line] of card.lines.entries()) {
     const rect = portraits[index], poses = tracks.get(line.sequence ?? -1);
     if (!rect || !poses) continue;
     const { x, y, size } = rect;
     if (size <= 0 || size > 256 || x < 1 || y < 0 || x + size > width || y + size > height) continue;
     try {
-      const def = npcs.get(names.get(line.npcId ?? -1) ?? '');
-      if (line.player ? !card.chathead : !def?.head1) continue;
-      const model = line.player ? playerHead(scene, card.chathead!) : scene.assemble([{
-        def: def!, models: Object.keys(def!).filter(k => /^head\d+$/.test(k)).map(k => def![k]),
-      }]);
+      let model: ReturnType<Scene['assemble']> | undefined;
+      if (line.player) {
+        if (!card.chathead) continue;
+        playerModel ??= playerHead(scene, card.chathead, assets);
+        model = playerModel;
+      } else {
+        const npcId = line.npcId ?? -1;
+        model = npcModels.get(npcId);
+        if (!model) {
+          const def = npcs.get(names.get(npcId) ?? '');
+          if (!def?.head1) continue;
+          model = scene.assemble([{
+            def, models: Object.keys(def).filter(k => /^head\d+$/.test(k)).map(k => def[k]),
+          }]);
+          npcModels.set(npcId, model);
+        }
+      }
       const views = renderTrack(scene, model, line.player, poses, size);
       const patches = new Map<Int32Array, Uint8Array>();
       const frames = views.map(({ pixels, delay }) => {
@@ -151,7 +165,7 @@ async function animate({ png, card, portraits }: DialogueAnimation) {
   return gif.bytes();
 }
 
-self.onmessage = async (event: MessageEvent<DialogueAnimation>) => {
+self.onmessage = async (event: MessageEvent<DialogueAnimation & { assets?: ContentIndex }>) => {
   try { postMessage(await animate(event.data)); }
   catch { postMessage(null); }
 };

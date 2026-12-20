@@ -436,7 +436,7 @@ export const CARD_PAGE_SCRIPT = `
       }
       meta.push(fmt(d.turns) + (d.turns === 1 ? ' turn' : ' turns'));
       meta.push('$' + Number(d.costUsd).toFixed(2));
-      var titles = { failed: 'Request failed', stopped: 'Request stopped', continuing: 'Continuing', blocked: 'Needs your input', incomplete: 'Unfinished', unsuccessful: 'Unsuccessful', unverified: 'Unverified', reply: 'Reply' };
+      var titles = Object.assign(Object.create(null), { failed: 'Request failed', stopped: 'Request stopped', continuing: 'Continuing', blocked: 'Needs your input', incomplete: 'Unfinished', unsuccessful: 'Unsuccessful', unverified: 'Unverified', reply: 'Reply' });
       head(c, titles[d.ended] || 'Request complete', meta.join(DOT));
       if (d.ended === 'failed' || d.ended === 'stopped') c.firstChild.firstChild.classList.add('red');
       if (frame) { var v = el('div','view'); v.appendChild(img(frame, 'Game view')); c.appendChild(v); }
@@ -444,14 +444,15 @@ export const CARD_PAGE_SCRIPT = `
       chat.appendChild(line('clamp clamp3', [[(d.by || 'Request') + ': ', 'who'], [d.instruction, 'said']]));
       var summary = el('div','game clamp clamp11',d.summary);
       var reply = el('div','reply');
-      if (icons.portrait) {
-        reply.appendChild(img(icons.portrait,'Player portrait'));
+      var portrait = iconSrc(icons, 'portrait');
+      if (portrait) {
+        reply.appendChild(img(portrait,'Player portrait'));
         reply.appendChild(summary);
         chat.appendChild(reply);
       } else chat.appendChild(summary);
       c.appendChild(chat);
       // Keep the full width for long replies. Never let optional art hide the outcome.
-      if (icons.portrait && summary.scrollHeight > 116) reply.replaceWith(summary);
+      if (portrait && summary.scrollHeight > 116) reply.replaceWith(summary);
       var MAX = 8;
       var list = [];
       (d.skills || []).forEach(function(x){
@@ -472,16 +473,17 @@ export const CARD_PAGE_SCRIPT = `
         c.appendChild(box);
       }
       var wins = el('div','quest-wins');
+      var rosette = iconSrc(icons, 'rosette');
       (d.questCompletions || []).forEach(function(q){
         var row = el('div','quest-win');
-        var src = icons['quest:' + q.name];
+        var src = iconSrc(icons, 'quest:' + q.name);
         if (src) row.appendChild(img(src, q.name));
         var words = css(el('div'), 'flex:1;min-width:0');
         words.appendChild(el('div','caption','Quest complete'));
         words.appendChild(el('div','title',q.name));
         row.appendChild(words);
         if (q.qp) row.appendChild(el('span','value','+' + q.qp + ' QP'));
-        if (icons.rosette) row.appendChild(img(icons.rosette, 'Quest seal'));
+        if (rosette) row.appendChild(img(rosette, 'Quest seal'));
         wins.appendChild(row);
       });
       if (wins.children.length) {
@@ -630,7 +632,7 @@ export const CARD_PAGE_SCRIPT = `
     head(c, 'Recent dialogue', d.lines.length + (d.lines.length === 1 ? ' page' : ' pages'));
     d.lines.forEach(function(line){
       var row = el('div', line.player ? 'chat player' : 'chat');
-      var src = line.player ? icons.portrait : icons['npc:' + line.npcId];
+      var src = line.player ? iconSrc(icons, 'portrait') : iconSrc(icons, 'npc:' + line.npcId);
       if (src) row.appendChild(img(src,line.speaker));
       var words = el('div','words');
       words.appendChild(el('div','speaker',line.speaker));
@@ -1020,7 +1022,8 @@ export const CARD_PAGE_SCRIPT = `
       right += DOT + fmt(d.questPoints) + (d.totalQp ? ' / ' + fmt(d.totalQp) : '') + ' QP';
     }
     head(c, 'Quest journal', right);
-    if (icons.rosette) c.firstChild.firstChild.prepend(img(icons.rosette, 'Quest seal'));
+    var rosette = iconSrc(icons, 'rosette');
+    if (rosette) c.firstChild.firstChild.prepend(img(rosette, 'Quest seal'));
     if (count > 72) c.classList.add('dense');
     if (d.totalQuests) {
       c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
@@ -1032,7 +1035,7 @@ export const CARD_PAGE_SCRIPT = `
       var g = el('div','qgrid');
       d.completed.forEach(function(q){
         var t = el('div',latest && q.date === latest ? 'qt recent' : 'qt');
-        var src = icons['quest:' + q.name];
+        var src = iconSrc(icons, 'quest:' + q.name);
         if (src && count <= 72) t.appendChild(img(src, q.name));
         t.appendChild(el('span','qn',q.name));
         if (q.qp !== undefined && q.qp > 0) t.appendChild(el('span','qp','+' + q.qp + (count > 72 ? '' : ' QP')));
@@ -1049,7 +1052,7 @@ export const CARD_PAGE_SCRIPT = `
     else c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
   };
 
-  var STATE_LABELS = { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' };
+  var STATE_LABELS = Object.assign(Object.create(null), { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' });
   R.live_status = function(c, d, icons, frame){
     var h = el('div','head');
     var hl = el('div','head-left');

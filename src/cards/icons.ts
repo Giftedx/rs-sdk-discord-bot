@@ -78,8 +78,11 @@ async function readLimited(body: ReadableStream<Uint8Array>, maxBytes: number, s
     }
     return out;
   } catch (err) {
+    if (signal?.aborted) {
+      void reader.cancel().catch(() => {});
+      throw err;
+    }
     await reader.cancel().catch(() => {});
-    if (signal?.aborted) throw err;
     return null;
   } finally {
     if (onAbort) signal?.removeEventListener('abort', onAbort);
@@ -159,14 +162,18 @@ export class IconCache {
     }
     const failed = this.failedAt.get(id);
     if (failed !== undefined && this.now() - failed < this.retryAfterMs) return { url: null, serverDown: false };
+    const isFullTimeout = maxWaitMs >= this.timeoutMs;
     let p = this.inflight.get(id);
     if (!p) {
       const effectiveTimeout = Math.max(1, Math.min(this.timeoutMs, maxWaitMs));
-      p = this.load(id, effectiveTimeout, poisonOnAbort).finally(() => this.inflight.delete(id));
-      this.inflight.set(id, p);
+      p = this.load(id, effectiveTimeout, poisonOnAbort);
+      if (isFullTimeout) {
+        p = p.finally(() => this.inflight.delete(id));
+        this.inflight.set(id, p);
+      }
       return p;
     }
-    if (maxWaitMs >= this.timeoutMs) return p;
+    if (isFullTimeout) return p;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([

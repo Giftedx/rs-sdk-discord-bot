@@ -1,7 +1,7 @@
 // Build one small in-memory atlas from the pinned quest scripts. No player data
 // or file names come from Discord. Model drawing uses worker-local client buffers.
 import { worldKnowledge } from '../shared/world-knowledge';
-import { content, definitions, draw, modelScene, read, toPng } from './model-scene';
+import { content, definitions, draw, modelScene, read, toPng, type ContentIndex } from './model-scene';
 
 const root = 'scripts/quests/';
 const scrollModels = (suffix = '') => read(root + 'interfaces/questscroll' + suffix + '.if').split(/^\[/m);
@@ -18,8 +18,11 @@ function scrollObjects() {
   return objects;
 }
 
-async function render(sealOnly: boolean) {
-  const scene = await modelScene();
+async function render(sealOnly: boolean, assets?: ContentIndex) {
+  const sealAssets: ContentIndex | undefined = sealOnly
+    ? { models: new Map([['if_rosette', 'models/interface/if_rosette.ob2']]), defs: { npc: [], seq: [], idk: [], obj: [] }, anims: [] }
+    : assets;
+  const scene = await modelScene(sealAssets);
   const images: Record<string, Uint8Array> = {};
   function paint(key: string, def: Record<string, string>, pitch: number, yaw: number, distance: number) {
     const model = scene.assemble([{ def, models: [def.model] }]);
@@ -36,7 +39,7 @@ async function render(sealOnly: boolean) {
   if (sealOnly) return images;
   const quests = worldKnowledge().quests();
   const objects = scrollObjects();
-  const defs = definitions('obj', new Set(objects.values()));
+  const defs = definitions('obj', new Set(objects.values()), assets);
   for (const { id, name } of quests) {
     try {
       // These three quests open custom interfaces instead of displaying the
@@ -53,4 +56,9 @@ async function render(sealOnly: boolean) {
   return images;
 }
 
-self.onmessage = async (event: MessageEvent<boolean>) => postMessage(await render(event.data).catch(() => null));
+type QuestArtRequest = boolean | { sealOnly: boolean; assets?: ContentIndex };
+self.onmessage = async (event: MessageEvent<QuestArtRequest>) => {
+  const sealOnly = typeof event.data === 'boolean' ? event.data : Boolean(event.data.sealOnly);
+  const assets = typeof event.data === 'boolean' ? undefined : event.data.assets;
+  postMessage(await render(sealOnly, assets).catch(() => null));
+};

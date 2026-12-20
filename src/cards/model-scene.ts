@@ -1,5 +1,5 @@
 // Import only inside an isolated card worker. Model, Pix2D and Pix3D use global buffers.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import type { Chathead } from '../shared/chathead';
@@ -17,15 +17,46 @@ async function client(name: string) {
   return (await import(join(server, 'webclient/src', name + '.ts'))).default;
 }
 
-export async function modelScene() {
+type DefKind = 'npc' | 'seq' | 'idk' | 'obj';
+export interface ContentIndex {
+  models: Map<string, string>;
+  defs: Record<DefKind, string[]>;
+  anims: string[];
+}
+
+let cachedIndex: ContentIndex | undefined;
+
+export function contentIndex(): ContentIndex {
+  if (cachedIndex) return cachedIndex;
+  const models = new Map<string, string>();
+  const defs: Record<DefKind, string[]> = { npc: [], seq: [], idk: [], obj: [] };
+  const anims: string[] = [];
+  if (existsSync(content)) {
+    for (const path of new Bun.Glob('models/**/*.ob2').scanSync({ cwd: content })) {
+      models.set(path.split(/[\\/]/).pop()!.slice(0, -4), path);
+    }
+    for (const kind of ['npc', 'seq', 'idk', 'obj'] as const) {
+      for (const path of new Bun.Glob('scripts/**/*.' + kind).scanSync({ cwd: content })) defs[kind].push(path);
+    }
+    for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) anims.push(path);
+  }
+  return (cachedIndex = { models, defs, anims });
+}
+
+export async function modelScene(assets?: ContentIndex) {
   const colours = (await import(join(server, 'engine/src/util/ColorConversion.ts'))).default;
   const Model = await client('dash3d/Model');
   const Pix2D = await client('graphics/Pix2D');
   const Pix3D = await client('dash3d/Pix3D');
   const Frames = await client('dash3d/AnimFrame');
-  const paths = new Map<string, string>();
-  for (const path of new Bun.Glob('models/**/*.ob2').scanSync({ cwd: content })) {
-    paths.set(path.split(/[\\/]/).pop()!.slice(0, -4), path);
+  let paths: Map<string, string>;
+  if (assets) {
+    paths = assets.models;
+  } else {
+    paths = new Map<string, string>();
+    for (const path of new Bun.Glob('models/**/*.ob2').scanSync({ cwd: content })) {
+      paths.set(path.split(/[\\/]/).pop()!.slice(0, -4), path);
+    }
   }
   // The client adds random jitter to brightness. Keep colours stable on every render.
   const random = Math.random;
@@ -60,10 +91,11 @@ export async function modelScene() {
 type Definition = Record<string, string>;
 type Scene = Awaited<ReturnType<typeof modelScene>>;
 
-export function definitions(kind: 'npc' | 'seq' | 'idk' | 'obj', names: Set<string>) {
+export function definitions(kind: DefKind, names: Set<string>, assets?: ContentIndex) {
   const found = new Map<string, Definition>();
   if (!names.size) return found;
-  for (const path of new Bun.Glob('scripts/**/*.' + kind).scanSync({ cwd: content })) {
+  const files = assets ? assets.defs[kind] : new Bun.Glob('scripts/**/*.' + kind).scanSync({ cwd: content });
+  for (const path of files) {
     for (const block of read(path).split(/^\[/m)) {
       const key = block.split(']', 1)[0];
       if (!names.has(key)) continue;
@@ -76,7 +108,7 @@ export function definitions(kind: 'npc' | 'seq' | 'idk' | 'obj', names: Set<stri
 
 // The client assigns frame numbers independently of the files that contain them.
 // Load the standing poses and optional player sequence in one pass.
-export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence?: number[]) {
+export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence?: number[], assets?: ContentIndex) {
   const ready = new Set([...defs.values()].filter(d => !d.head1 && d.readyanim).map(d => d.readyanim));
   const frames = new Map<string, number>();
   const byName = new Map([...pack('anim')].map(([id, name]) => [name, id]));
@@ -85,7 +117,7 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence
     scene.Frames.unpack(new Uint8Array(readFileSync(join(content, 'models/_animset/anim_166.anim'))));
   }
   if (!ready.size) return frames;
-  for (const [name, seq] of definitions('seq', ready)) {
+  for (const [name, seq] of definitions('seq', ready, assets)) {
     const frame = byName.get(seq.frame1);
     if (frame !== undefined) frames.set(name, frame);
     if (sequence) {
@@ -95,12 +127,13 @@ export function idleFrames(scene: Scene, defs: Map<string, Definition>, sequence
       }
     }
   }
-  loadFrames(scene, [...frames.values(), ...(sequence ?? [])]);
+  loadFrames(scene, [...frames.values(), ...(sequence ?? [])], assets);
   return frames;
 }
 
-export function loadFrames(scene: Scene, wanted: number[]) {
-  for (const path of new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content })) {
+export function loadFrames(scene: Scene, wanted: number[], assets?: ContentIndex) {
+  const files = assets ? assets.anims : new Bun.Glob('models/_animset/*.anim').scanSync({ cwd: content });
+  for (const path of files) {
     if (wanted.every(id => scene.Frames.list[id])) break;
     scene.Frames.unpack(new Uint8Array(readFileSync(join(content, path))));
   }
@@ -167,8 +200,8 @@ export function draw(scene: Scene, render: () => void) {
   return { pixels, w, x0, x1, y0, y1 };
 }
 
-export function playerHead(scene: Scene, head: Chathead) {
-  const model = scene.assemble(playerParts([head.hat, head.cape, head.hair, head.jaw]).map(({ def }) => {
+export function playerHead(scene: Scene, head: Chathead, assets?: ContentIndex) {
+  const model = scene.assemble(playerParts([head.hat, head.cape, head.hair, head.jaw], assets).map(({ def }) => {
     const key = head.gender === 1 ? 'womanhead' : 'manhead';
     return { def, models: [def.head1, def[key], def[key + '2']].filter(Boolean) };
   }));
@@ -185,13 +218,13 @@ export function toPng({ pixels, w, x0, x1, y0, y1 }: ReturnType<typeof draw>, si
   for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
     const x = Math.round((x0 + x1) / 2 + (i - (width - 1) / 2) * step);
     const y = Math.round((y0 + y1) / 2 + (j - (height - 1) / 2) * step);
-    const c = pixels[y * w + x];
+    const c = x >= 0 && x < w && y >= 0 && y < w ? pixels[y * w + x] : 0;
     if (c) png.data.writeUInt32BE(((c << 8) | 255) >>> 0, 4 * (j * width + i));
   }
   return PNG.sync.write(png);
 }
 
-export function playerParts(parts: number[]) {
+export function playerParts(parts: number[], assets?: ContentIndex) {
   const kits = pack('idk'), items = pack('obj');
   const pieces = parts.filter(Boolean).map(code => {
     const item = code >= 512;
@@ -200,7 +233,7 @@ export function playerParts(parts: number[]) {
     return { item, name };
   });
   const defs = (item: boolean) => definitions(item ? 'obj' : 'idk',
-    new Set(pieces.filter(p => p.item === item).map(p => p.name)));
+    new Set(pieces.filter(p => p.item === item).map(p => p.name)), assets);
   const worn = defs(true), body = defs(false);
   return pieces.map(({ item, name }) => {
     const def = (item ? worn : body).get(name);

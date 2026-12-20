@@ -2,11 +2,11 @@ import { PNG } from 'pngjs';
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { CARD_DEVICE_SCALE, CARD_SIZES } from './schema';
 import type { Outfit } from '../shared/outfit';
-import { idleFrames, modelScene, outfitViews, pack, playerParts, toPng } from './model-scene';
+import { idleFrames, modelScene, outfitViews, pack, playerParts, toPng, type ContentIndex } from './model-scene';
 
-async function render({ gender, parts, colours, ready }: Outfit, background?: Uint8Array) {
-  const scene = await modelScene();
-  const m = scene.assemble(playerParts(parts).map(({ item, def }) => {
+async function render({ gender, parts, colours, ready }: Outfit, background?: Uint8Array, assets?: ContentIndex) {
+  const scene = await modelScene(assets);
+  const m = scene.assemble(playerParts(parts, assets).map(({ item, def }) => {
     const key = gender ? 'womanwear' : 'manwear';
     if (!(item ? def[key] : def.model1)) throw new Error('Missing outfit model');
     const [first, offset] = item ? def[key].split(',') : [def.model1];
@@ -20,7 +20,7 @@ async function render({ gender, parts, colours, ready }: Outfit, background?: Ui
   const seq = pack('seq').get(ready);
   if (!seq) throw new Error('Unknown standing pose');
   const sequence: number[] = [];
-  const frame = idleFrames(scene, new Map([['player', { readyanim: seq }]]), background ? sequence : undefined).get(seq);
+  const frame = idleFrames(scene, new Map([['player', { readyanim: seq }]]), background ? sequence : undefined, assets).get(seq);
   if (frame === undefined || !scene.Frames.list[frame]) throw new Error('Missing standing pose');
   const poses = background ? sequence.filter(id => scene.Frames.list[id]) : [frame];
   const count = background ? 40 : 1;
@@ -85,7 +85,9 @@ function turntable(background: Uint8Array, views: ReturnType<typeof outfitViews>
   const blank = palette.length;
   const table = [...palette, [0,0,0]];
   const gif = GIFEncoder();
+  const left = origin % width, topY = Math.floor(origin / width);
   const patch = new Uint8Array(span * tall * 4);
+  const rect = new Uint8Array(span * tall);
   for (const [index, { pixels }] of views.entries()) {
     for (let y = 0; y < tall; y++) {
       const sy = Math.round((top + bottom)/2 + (y - (tall-1)/2) * step);
@@ -97,19 +99,30 @@ function turntable(background: Uint8Array, views: ReturnType<typeof outfitViews>
       }
     }
     const paint = applyPalette(patch, palette);
-    const frame = index ? new Uint8Array(base.length).fill(blank) : base.slice();
     for (let y = 0; y < tall; y++) for (let x = 0; x < span; x++) {
-      const i = y*span + x, at = origin + y*width + x;
-      frame[at] = patch[i*4+3] ? paint[i] : base[at];
+      const i = y * span + x;
+      rect[i] = patch[i * 4 + 3] ? paint[i] : base[origin + y * width + x];
     }
-    gif.writeFrame(frame, width, height, { palette: index ? undefined : table, delay: index ? 100 : 850,
-      transparent: true, transparentIndex: blank, dispose: 1, repeat: 0 });
+    if (index === 0) {
+      const frame = base.slice();
+      for (let y = 0; y < tall; y++) frame.set(rect.subarray(y * span, (y + 1) * span), origin + y * width);
+      gif.writeFrame(frame, width, height, { palette: table, delay: 850,
+        transparent: true, transparentIndex: blank, dispose: 1, repeat: 0 });
+    } else {
+      const offset = gif.bytesView().length + 8;
+      gif.writeFrame(rect, span, tall, { delay: 100, transparent: false, transparentIndex: 0, dispose: 1, repeat: 0 });
+      const out = gif.bytesView();
+      if (out[offset] !== 0x2c) throw new Error('Missing GIF image descriptor');
+      const descriptor = new DataView(out.buffer, out.byteOffset + offset);
+      descriptor.setUint16(1, left, true);
+      descriptor.setUint16(3, topY, true);
+    }
   }
   gif.finish();
   return gif.bytes();
 }
 
-self.onmessage = async (event: MessageEvent<{ outfit: Outfit; background?: Uint8Array }>) => {
-  try { postMessage(await render(event.data.outfit, event.data.background)); }
+self.onmessage = async (event: MessageEvent<{ outfit: Outfit; background?: Uint8Array; assets?: ContentIndex }>) => {
+  try { postMessage(await render(event.data.outfit, event.data.background, event.data.assets)); }
   catch { postMessage(null); }
 };
