@@ -7,7 +7,7 @@ import {
   parseBoxUser, parseOptionalSnowflake, readGuildsFile, SNOWFLAKE, type Config,
 } from '../shared/config';
 import {
-  DEFAULT_GAMELINK_SOCKET, parseGuildsFile,
+  parseGuildsFile,
   type GamelinkClientConfig, type GuildConfig,
 } from '../shared/game-config';
 import { CONTINUE_DEFAULT_MAX_STEPS, CONTINUE_DEFAULT_MAX_USD } from '../shared/continuation';

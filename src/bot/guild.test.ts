@@ -1735,7 +1735,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     let resumeResolve!: () => void;
     const inWrapUp = new Promise<void>(r => { resumeResolve = r; });
 
-    const { sh, gCfg, db, discord, channelSent, channelEdits, setState } = makeFixture({
+    const { sh, gCfg, db, discord, channelEdits, setState } = makeFixture({
       cards: false,
       confirmDestructive: true,
       stateSnapshot: {

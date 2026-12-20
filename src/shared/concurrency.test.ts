@@ -212,12 +212,58 @@ describe('createRateLimit', () => {
     expect(zeroNowCalls).toBe(0);
 
     // Throttles expired-key sweeps when >= 256 keys are tracked until windowMs passes or cap is reached.
-    let sweepNow = 0;
-    const throttled = createRateLimit(1, 10_000, () => sweepNow, 1_000);
-    for (let i = 0; i < 300; i++) expect(throttled(`k${i}`)).toBe(true);
-    sweepNow = 20_000;
-    expect(throttled('fresh-1')).toBe(true);
-    expect(throttled('fresh-1')).toBe(false);
+    const origDelete = Map.prototype.delete;
+    let captureDeletes = false;
+    const evictedKeys: string[] = [];
+    Map.prototype.delete = function (key: unknown): boolean {
+      if (captureDeletes && typeof key === 'string' && key.startsWith('old-')) evictedKeys.push(key);
+      return origDelete.call(this, key);
+    };
+    try {
+      let sweepNow = 0;
+      const cap = 270;
+      const throttled = createRateLimit(1, 10_000, () => sweepNow, cap);
+      for (let i = 0; i < 200; i++) expect(throttled(`old-${i}`)).toBe(true);
+      sweepNow = 5_000;
+      for (let i = 0; i < 57; i++) expect(throttled(`mid-${i}`)).toBe(true);
+      // The 257th call ran the initial sweep at sweepNow = 5_000 (nothing expired yet).
+
+      // Advance past old-* expiry while staying inside windowMs from the last sweep (5_000 + 10_000).
+      sweepNow = 12_000;
+      captureDeletes = true;
+      for (let i = 0; i < 5; i++) expect(throttled(`new-${i}`)).toBe(true);
+      captureDeletes = false;
+      expect(evictedKeys).toEqual([]);
+
+      // Once windowMs elapses after the last sweep (t = 15_000), expired keys are evicted.
+      sweepNow = 15_000;
+      captureDeletes = true;
+      expect(throttled('after-window')).toBe(true);
+      captureDeletes = false;
+      expect(evictedKeys.length).toBe(200);
+      expect(throttled('new-0')).toBe(false);
+      expect(throttled('after-window')).toBe(false);
+
+      // Reaching cap inside windowMs forces a sweep and evicts expired keys immediately.
+      evictedKeys.length = 0;
+      sweepNow = 0;
+      const capped = createRateLimit(1, 10_000, () => sweepNow, cap);
+      for (let i = 0; i < 200; i++) expect(capped(`old-${i}`)).toBe(true);
+      sweepNow = 5_000;
+      for (let i = 0; i < 57; i++) expect(capped(`mid-${i}`)).toBe(true);
+      sweepNow = 12_000;
+      captureDeletes = true;
+      for (let i = 0; i < cap - 257; i++) expect(capped(`fill-${i}`)).toBe(true);
+      expect(evictedKeys).toEqual([]);
+      // Next call sees size === cap and sweeps old-* even though windowMs has not elapsed since t = 5_000.
+      expect(capped('at-cap')).toBe(true);
+      captureDeletes = false;
+      expect(evictedKeys.length).toBe(200);
+      expect(capped('mid-0')).toBe(false);
+      expect(capped('at-cap')).toBe(false);
+    } finally {
+      Map.prototype.delete = origDelete;
+    }
   });
 });
 

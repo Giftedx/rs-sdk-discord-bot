@@ -125,7 +125,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
       BOT_ALLOW_UNSANDBOXED: '1',
       DATA_DIR: dataDir,
     },
-    loadConfig: (e, r) => ({
+    loadConfig: (e, _r) => ({
       game: { serverHost: 'game.example.org', gatewayUrl: 'wss://game.example.org/gateway', botPageUrl: 'https://game.example.org/bot', fps: 15, proxyPort: 7790, account: { name: 'hero1', password: 'pw' }, chromePath: null },
       guilds: [{ name: 'main', channelId: '123456789012345678', allowedRoleId: 'role-ok', game: { serverHost: 'game.example.org', gatewayUrl: 'wss://game.example.org/gateway', botPageUrl: 'https://game.example.org/bot', fps: 15, proxyPort: 7790, account: { name: 'hero1', password: 'pw' }, chromePath: null }, dataDir, boxUser: null }],
       discordToken: e.DISCORD_TOKEN ?? 'tok',
@@ -460,7 +460,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           setTimeout(() => { bodyResolved = true; resolve(12); }, 15);
         }),
       }) as never,
-      startGuild: async (sh, g) => {
+      startGuild: async (_sh, g) => {
         bodyReadyWhenGuildStarted = bodyResolved;
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,

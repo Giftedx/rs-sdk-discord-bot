@@ -1,7 +1,6 @@
 // The wake rules of docs/design.md section 6, as pure logic. The caller feeds one tick per guild
 // with the newest compact state, the queue facts and the clock, and carries out the actions.
 // A job end needs no rule here: the agent loop already waits for the job.
-import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { compactState, detectDeath, type CompactState } from '../events/compact';
 import { WAKE_KINDS, type EventKind, type WakeKind } from '../shared/runtime';
 

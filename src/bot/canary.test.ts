@@ -14,7 +14,6 @@ import { startProtections, type ProtectionBot, type ProtectionSdk, type Protecti
 import { validateJobCode } from '../box/preflight';
 import { wrapJobCode } from '../box/job-runner';
 import { MainPosts, xpGains } from '../discord/posts';
-import { STATUS_ID } from '../discord/status-card';
 import { connectGameLink } from '../gamelink/client';
 import type { GameLink, GuildLink } from '../gamelink/link';
 import { createActionPolicy, LOGOUT_COMPONENT } from '../gamelink/policy';
