@@ -33,7 +33,7 @@ Check that the line for `vendor/rs-sdk` starts with a space and the [pinned revi
 
 The GitHub ZIP omits the SDK. For [sample cards](cards.md#render-the-cards) or [queue tests](#choose-a-check), skip the SDK.
 
-For game files without Git, download the [matching rs-sdk archive](https://github.com/MaxBittker/rs-sdk/archive/3506b20cc767c6284375fb30390cb47b098d2c12.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
+For game files without Git, download the [matching rs-sdk archive](https://github.com/Giftedx/rs-sdk/archive/871cca19a474bb0fafa6e6dbcec760489d99d5cf.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
 
 - `vendor/rs-sdk/sdk/formatter.ts`
 - `vendor/rs-sdk/server/engine/package.json`
@@ -159,7 +159,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `knowledge/` | Game reference pages (`knowledge/*.md`) and structured quest, travel and skill data (`knowledge/world/`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
-| `vendor/rs-sdk/` | The rs-sdk submodule, pinned at commit `3506b20`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
+| `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-*.png`). |
 

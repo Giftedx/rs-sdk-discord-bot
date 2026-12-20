@@ -1,6 +1,6 @@
 # Woodcutting axes: which axe can I use
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at 871cca19a). Where this page disagrees with
 wiki/skills/woodcutting.md or a wiki axe page, this page is correct.
 
 ## Chopping with an axe

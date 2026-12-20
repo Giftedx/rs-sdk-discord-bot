@@ -1,6 +1,6 @@
 # Magic: runes and enchanted jewellery
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at 871cca19a). Where this page disagrees with
 wiki/skills/magic.md, this page is correct.
 
 ## Which rune each spell type uses

@@ -29,11 +29,12 @@ async function render({ gender, parts, colours, ready }: Outfit, background?: Ui
     copy.prepareAnim();
     copy.calculateNormals(64, 850, -30, -50, -30, true);
     copy.animate(poses[Math.floor(i * poses.length * 2 / count) % poses.length]);
-    // Revision 289 labels 1–4 are toes and heels, 5–6 the lower legs. The
+    // The shared human skeleton assigns toes and heels 28–31 and lower legs 18–19. The
     // standing pose lifts one boot. Keep the bind height at the soles and
     // blend back to the animated pose up the shins, preserving the stance.
     for (let v = 0; v < m.numPoints; v++) {
-      if (m.vertexLabel[v] < 1 || m.vertexLabel[v] > 6) continue;
+      const label = m.vertexLabel[v];
+      if (label !== 18 && label !== 19 && (label < 28 || label > 31)) continue;
       const weight = Math.min(1, Math.max(0, (m.pointY[v] + 40) / 30));
       copy.pointY[v] += Math.round((m.pointY[v] - copy.pointY[v]) * weight);
     }

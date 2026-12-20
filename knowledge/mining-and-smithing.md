@@ -1,6 +1,6 @@
 # Mining and smithing
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at 871cca19a). Where this page disagrees with
 wiki/skills/mining.md or wiki/skills/smithing.md, this page is correct. The rock locations come
 from the map files (`server/content/maps/m*_*.jm2`), read with a script.
 

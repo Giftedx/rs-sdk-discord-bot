@@ -1,6 +1,6 @@
 # Dangerous zones and aggressive NPCs
 
-Checked against the server code (vendor/rs-sdk at 3506b20cc, `all.npc`, `npc/scripts/`, `area_wilderness/`, and `area_draynor/`).
+Checked against the server code (vendor/rs-sdk at 871cca19a, `all.npc`, `npc/scripts/`, `area_wilderness/`, and `area_draynor/`).
 
 The generated wiki pages list several hazardous NPCs as `Aggressive: No` because they use `huntmode=ranged` or `huntmode=cowardly` instead of `huntmode=aggressive`. Treat all entries below as hostile.
 
