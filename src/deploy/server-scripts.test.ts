@@ -382,6 +382,16 @@ test.skipIf(!bash)('alert handles an empty stamp file, validates env readability
     expect(playerGuild.out).toContain('player channel');
     expect(existsSync(p('curl.log'))).toBe(false);
 
+    // Relative GUILDS_FILE resolves against APP_DIR regardless of cwd.
+    const relGuild = run([script('server-alert.sh'), 'rs-gamelink.service'], {
+      PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), GUILDS_FILE: 'guilds.json', ALERT_WAIT_SEC: '0',
+      SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), CURL_LOG: p('curl.log'), UNIT_STATE: 'failed',
+    }, tmpdir());
+    expect(relGuild.code).toBe(0);
+    expect(relGuild.out).toContain('player channel');
+    expect(existsSync(p('curl.log'))).toBe(false);
+
     const emptyStamp = run([script('server-alert.sh'), 'rs-gamelink.service'], {
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
       APP_DIR: p('.'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0',
@@ -815,6 +825,11 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     expect(badPerm.code).toBe(1);
     expect(badPerm.out).toContain('must be root');
     expect(badPerm.out).toContain('unsafe mode 777');
+
+    const noExec = run([script('server-deploy-check.sh')], env({ STAT_OUT: 'root 0 644' }));
+    expect(noExec.code).toBe(1);
+    expect(noExec.out).toContain('DRIFT rs-server-firewall');
+    expect(noExec.out).toContain('missing owner execute bit');
 
     // Newly added repo unit missing from SYSTEMD_DIR is flagged.
     writeFileSync(p('repo/deploy/systemd/rs-new-feature.service'), '[Unit]\nDescription=new\n');

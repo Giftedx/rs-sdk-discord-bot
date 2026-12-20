@@ -328,7 +328,7 @@ After you create `rsbox`, run these steps as root on the server. Phase `prepare`
 - `systemctl kill -s USR1 rs-gamelink` reconnects every proxy to the gateway immediately. It tries direct port `7443` first, then the relay URL.
 - The bot takes `DATA_DIR/bot.lock` (mode `600`) and reclaims a dead process’s lock. A second bot on that `DATA_DIR` exits with code 2 and `start refused: another bot runs (pid <pid>, lock <path>)`.
 - Gamelink locks each socket with an adjacent file. It uses `gamelink.lock` for `gamelink.sock` and `<name>.lock` for `<name>.sock` under `rs-gamelink@.service`.
-- Gamelink rotates the `bootToken` at startup and after each job (`POST /guilds/:name/job`). It waits up to 30 seconds for in-flight actions (`POST /guilds/:name/idle`). It exposes `GET /health`, `GET /events` (SSE) and `GET /guilds/:name/portrait`.
+- Gamelink rotates the `bootToken` at startup and after each job (`POST /guilds/:name/job`). It waits up to 30 seconds for in-flight actions (`POST /guilds/:name/idle`). It exposes `GET /health`, `GET /events` (SSE), and `GET /guilds/:name/{portrait,outfit,chathead}`.
 - After `"Invalid username or password"`, `"account has been disabled"`, `"need a members account"`, or `"standing in a members-only area"`, the tab enters `login_refused` and stops retries until gamelink restarts or receives `SIGHUP`.
 
 ### Optional: socket-activated `rs-boxd`

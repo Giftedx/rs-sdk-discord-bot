@@ -87,12 +87,13 @@ compare_sha() {
   fi
 }
 
-# check_root_entry <label> <path> <missing kind> <f|d>: the path must exist, must not be a
-# symbolic link, must be a regular file (f) or a directory (d), must be owned by root, and must
-# not be group/world writable or setuid/setgid. Returns 1 after it reports drift, so that a
-# caller can refuse to use the path; a caller that only reports appends || true.
+# check_root_entry <label> <path> <missing kind> <f|d> [require_exec]: the path must exist, must not
+# be a symbolic link, must be a regular file (f) or a directory (d), must be owned by root, and must
+# not be group/world writable or setuid/setgid. With require_exec=1, the owner execute bit must also
+# be set. Returns 1 after it reports drift, so that a caller can refuse to use the path; a caller that
+# only reports appends || true.
 check_root_entry() {
-  local label="$1" path="$2" missing_kind="$3" type="$4" info owner uid mode ok=1
+  local label="$1" path="$2" missing_kind="$3" type="$4" require_exec="${5:-0}" info owner uid mode ok=1
   if [ ! -e "$path" ] && [ ! -L "$path" ]; then
     fail_msg "$label: missing $missing_kind $path"
     return 1
@@ -124,6 +125,10 @@ check_root_entry() {
     fail_msg "$label: $path has unsafe mode $mode (must not be group/world writable or setuid/setgid)"
     ok=0
   fi
+  if [ "$require_exec" -eq 1 ] && (( (8#$mode & 0100) == 0 )); then
+    fail_msg "$label: $path has mode $mode (missing owner execute bit)"
+    ok=0
+  fi
   if [ "$ok" -ne 1 ]; then
     return 1
   fi
@@ -153,7 +158,7 @@ fi
 for f in "$SBIN_DIR"/rs-server-*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   name="${f##*/}"
-  check_root_file "$name" "$f" "binary/script" || true
+  check_root_entry "$name" "$f" "binary/script" f 1 || true
 done
 
 # This script runs as root, and the version check runs BUN_BIN. It runs it only when BUN_BIN and

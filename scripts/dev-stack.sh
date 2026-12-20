@@ -76,7 +76,7 @@ wait_for() {
   echo "$what ready"
 }
 
-http_ok() { [ "$(curl -s -o /dev/null -w '%{http_code}' "$BOT_PAGE_URL" || true)" = 200 ]; }
+http_ok() { [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$BOT_PAGE_URL" || true)" = 200 ]; }
 
 # A WebSocket upgrade answered with "101 Switching Protocols" proves the gateway accepts
 # connections. curl then waits on the open socket until -m stops it (exit 28), so ignore its exit code.
@@ -146,7 +146,7 @@ case "${1:-start}" in
     wait_for "$BOT_PAGE_URL" http_ok
     # shellcheck disable=SC2016  # wait_for expands $SERVER
     wait_for "webclient bundle" '[ -s "$SERVER/webclient/out/bot/client.js" ]'
-    start_part gateway "$SERVER/gateway" "GATEWAY_HOSTNAME=127.0.0.1 bun run gateway"
+    start_part gateway "$SERVER/gateway" "GATEWAY_HOSTNAME=127.0.0.1 AGENT_PORT=$GATEWAY_PORT bun run gateway"
     wait_for "ws://localhost:$GATEWAY_PORT" ws_ok
     trap - INT TERM
     echo "dev stack ready"

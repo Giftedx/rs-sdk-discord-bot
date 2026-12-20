@@ -60,6 +60,7 @@ if [ -z "$token" ] || ! [[ "$channel" =~ ^[0-9]{17,20}$ ]]; then echo "rs-alert:
 if [ "$channel" = "$(read_env DISCORD_CHANNEL_ID)" ]; then echo "rs-alert: ALERT_CHANNEL_ID is the player channel; no Discord message" >&2; exit 0; fi
 guilds_file="${GUILDS_FILE:-$(read_env GUILDS_FILE)}"
 if [ -n "$guilds_file" ]; then
+  [[ "$guilds_file" = /* || "$guilds_file" =~ ^[A-Za-z]:/ ]] || guilds_file="$APP_DIR/$guilds_file"
   [ -r "$guilds_file" ] || { echo "rs-alert: GUILDS_FILE $guilds_file is not readable" >&2; exit 1; }
   if tr -d '\n\r' < "$guilds_file" | grep -Eq "\"channelId\"[[:space:]]*:[[:space:]]*\"$channel\""; then
     echo "rs-alert: ALERT_CHANNEL_ID is a player channel in $guilds_file; no Discord message" >&2

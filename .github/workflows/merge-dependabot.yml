@@ -32,6 +32,12 @@ jobs:
           base=$(jq -r '.pull_requests[0].base.sha' <<<"$run")
           repo="repos/$GITHUB_REPOSITORY"
           pr=$(gh api "$repo/pulls/$id")
+          for _ in 1 2 3; do
+            mergeable=$(jq -r '.mergeable' <<<"$pr")
+            [ "$mergeable" != "null" ] && break
+            sleep 5
+            pr=$(gh api "$repo/pulls/$id")
+          done
           jq -e --arg sha "$sha" --arg base "$base" --arg repo "$GITHUB_REPOSITORY" '
             .user.login == "dependabot[bot]" and .user.type == "Bot" and
             .base.ref == "main" and .base.sha == $base and

@@ -75,7 +75,7 @@ The project makes no security guarantee. An allowed action can still lose items 
 The default host, `rs-sdk.maxbittker.com`, belongs to the upstream maintainer. Use the [local stack](docs/development.md#local-stack) for development. For your own game server, [configure the game URLs](docs/development.md#configuration).
 
 - Ask the maintainer before you connect an AI bot. Permission for another bot does not cover yours. Only then set `RS_ALLOW_DEMO=1`.
-- Use one account. Avoid idle sessions and chat spam. The bot defaults to logout after 60 idle minutes.
+- Use one account. Avoid idle sessions and chat spam. The bot defaults to logout after 30 idle minutes.
 - The demo world offers no guarantee of uptime or saved progress.
 
 ## Contribute or get help

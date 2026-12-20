@@ -134,7 +134,7 @@ The [CI workflow](../.github/workflows/ci.yml) has three jobs. Both platform job
 
 The browser job relaxes the AppArmor restriction on user namespaces on a temporary runner. Keep the restriction on a server. Use the [dedicated AppArmor profile](deploy-server.md#the-apparmor-profile).
 
-A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity.
+A separate workflow (`.github/workflows/audit.yml`) runs `bun audit --audit-level=high` every Monday and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity. `.github/dependabot.yml` checks SHA-pinned actions and `bun.lock` packages (ignoring `puppeteer` and `puppeteer-core`) daily. `.github/workflows/merge-dependabot.yml` triggers on `workflow_run` after `CI` succeeds for a `dependabot/` pull request from this repository; it grants `contents: write` only on that job, never checks out or runs PR code, retries briefly only while `.mergeable` is `null`, checks author (`dependabot[bot]`), `main` base, SHAs, clean mergeable state, and passing `check`, `windows`, and `browser-tests` jobs, and squash-merges the PR.
 
 Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your own machine.
 
@@ -147,7 +147,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `src/orchestrator/` | The SQLite database, the wake rules and the budget. |
 | `src/box/` | The job runner, `rs-boxd` socket launcher, the job cgroup, static preflight/validation, the built-in protections, and walking helpers. |
 | `src/discord/` | The status card, the adventure log, the gallery, the posts, the queue votes and the discord.js adapters. |
-| `src/cards/` | The templates of the drawn cards, the item icons and the XP chart. |
+| `src/cards/` | The templates of the drawn cards, the item icons, the XP chart, and six worker-based render pipelines (chathead, outfit, dialogue animation, NPC portraits, quest art, and route map). |
 | `src/events/` | Shared compact state (`compact.ts`) and snapshot diffing (`diff.ts`) that makes events. |
 | `src/shared/` | Configuration and multi-guild loaders (`config.ts`, `game-config.ts`), the `JOB_*` limits that the bot and `rs-boxd` share (`job-limits.ts`), the lock files of the bot and gamelink (`pid-lock.ts`), `sd-notify.ts`, the sanitizer of Discord text, and the secret helpers of the scripts. |
 | `src/gamelink/` | The action policy, the proxy, the game tab, the card tab, the Unix socket service (`/health`, `/events` SSE), and the re-login delay. |
@@ -268,6 +268,7 @@ Scripts that you run:
 | `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. With `BOXD_SOCKET` set, the jobs go through `rs-boxd`, and it also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status`. | Linux | none. Run as the bot user with `BOX_USER=<user>`, plus `BOXD_SOCKET=<socket>` for `rs-boxd`, while the bot is stopped (a job of the bot and a job of the check break each other). | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |
 | `scripts/seed-check.ts` | Runs each seed script on the local stack as a job, with a short limit. | Linux (WSL2 included), local stack only | none. Optional: `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR`. | One JSON line per script and a summary line, `seed-check-<name>.txt` |
+| `scripts/import-rs-sdk-bot-knowledge.ts` | Imports rev-289 world knowledge from an `rs-sdk-bot` checkout into `knowledge/world/*.json`. | any | `<rs-sdk-bot path>`, optional `--content`, `--out` | Sorted, deterministic JSON files in `knowledge/world/` |
 
 [running-the-bot.md](running-the-bot.md) describes `scripts/bot-smoke.ts`. [deploy-server.md](deploy-server.md) describes the other `scripts/server-*.sh` scripts.
 
