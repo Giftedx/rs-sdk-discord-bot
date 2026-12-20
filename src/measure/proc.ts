@@ -142,7 +142,8 @@ export function computeSampleDelta(
   // already in `before`, so they come off again.
   const roots = new Set(opts.roots ?? []);
   for (const [pid, b] of before) {
-    if (after.has(pid) || roots.has(pid) || opts.stillRunning?.(pid, b.start)) continue;
+    const a = after.get(pid);
+    if ((a && a.start === b.start) || roots.has(pid) || opts.stillRunning?.(pid, b.start)) continue;
     deltaTicks -= b.ticks;
   }
   return { deltaTicks: Math.max(0, deltaTicks), cpuProcesses };

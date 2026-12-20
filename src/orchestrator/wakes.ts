@@ -21,8 +21,11 @@ export function parseNotesReviewHour(value: string | undefined): number | null {
 }
 
 function nonPosKey(s: CompactState): string {
-  let xp = 0;
-  for (const k of Object.values(s.skills)) xp += k.xp;
+  let xp = s.xp;
+  if (xp === undefined) {
+    xp = 0;
+    for (const k of Object.values(s.skills)) xp += k.xp;
+  }
   const inv = Object.keys(s.inventory).sort().map(k => `${k}:${s.inventory[k]}`).join(',');
   const eq = s.equipment ? Object.keys(s.equipment).sort().map(k => `${k}:${s.equipment![k]}`).join(',') : '';
   return `${xp}|${s.plane ?? s.level ?? 0}|${s.bankOpen ? 1 : 0}|${inv}|${eq}|`;
@@ -185,7 +188,7 @@ interface GuildState {
   lastCombatAt: number | null;
   lastDeathAt: number | null;
   lastReportedDeathTick: number | null;
-  pendingDeathWake: { text: string; at: number } | null;
+  pendingDeathWake: { text: string } | null;
   jobWasRunning: boolean;
   lastJobId: number | null;
   nonPosProgress: string | null;
@@ -368,7 +371,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
             || (t.kind === 'low_hp' && (criticalHp || (fighting && input.hasFood === false)))
           );
           if (t.kind === 'death' && (!input.jobRunning || input.wrappingUp)) {
-            g.pendingDeathWake = { text: t.text, at: now };
+            g.pendingDeathWake = { text: t.text };
           }
           if (t.kind !== 'low_hp' || willAbort) {
             actions.push({ type: 'event', event: t.kind, text: t.text });

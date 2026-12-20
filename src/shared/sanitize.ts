@@ -18,6 +18,19 @@ export function resolveSecrets(secrets: SecretSource): string[] {
   return raw.filter((s): s is string => typeof s === 'string' && s.length > 0);
 }
 
+const REGEX_CACHE_CAP = 64;
+const secretRegexCache = new Map<string, RegExp>();
+const xmlRegexCache = new Map<string, { closed: RegExp; opener: RegExp }>();
+
+function cacheGetSet<V>(cache: Map<string, V>, key: string, build: () => V): V {
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const val = build();
+  if (cache.size >= REGEX_CACHE_CAP) cache.delete(cache.keys().next().value as string);
+  cache.set(key, val);
+  return val;
+}
+
 /**
  * Redacts secrets longest-first, deduplicated, and case-insensitively in a single pass so
  * shorter secrets cannot partially strip longer ones or re-match replacement markers.
@@ -32,8 +45,9 @@ export function redactSecrets(
   const ordered = [...new Set(resolveSecrets(secrets).filter(s => s.length >= minLength))]
     .sort((a, b) => b.length - a.length);
   if (ordered.length === 0) return text;
-  const re = new RegExp(ordered.map(escapeRe).join('|'), 'gi');
-  return text.replace(re, replacement);
+  const key = JSON.stringify(ordered);
+  const re = cacheGetSet(secretRegexCache, key, () => new RegExp(ordered.map(escapeRe).join('|'), 'gi'));
+  return text.replace(re, () => replacement);
 }
 
 /**
@@ -77,7 +91,10 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
   const well = text.toWellFormed();
   if (well.length <= max) return well;
   const cps = Array.from(well);
-  return cps.length > max ? `${cps.slice(0, Math.max(0, max - ellipsis.length)).join('')}${ellipsis}` : cps.join('');
+  if (cps.length <= max) return well;
+  const ell = Array.from(ellipsis.toWellFormed());
+  if (ell.length >= max) return ell.slice(0, max).join('');
+  return `${cps.slice(0, max - ell.length).join('')}${ell.join('')}`;
 }
 
 // Invisible characters an AI skips: format characters (zero-width space, soft hyphen, direction
@@ -92,18 +109,22 @@ const INVISIBLE = '\\p{Cf}\\p{Default_Ignorable_Code_Point}';
  * before a newline, `<U+200B/tag>` or `</ta<U+00AD>g>` must not read as the end of the data block.
  */
 export function wrapXmlData(tag: string, content: string): string {
-  // The tag name, with any run of invisible characters allowed between its code points.
-  const t = Array.from(tag, escapeRe).join(`[${INVISIBLE}]*`);
-  // Spaces and invisible characters around the slash.
-  const gap = `[\\s${INVISIBLE}]*`;
-  // Only an ASCII letter, digit, '_' or '-' makes it a different tag. The lookahead turns case
-  // folding off: under the i and u flags [A-Za-z] (and \w) also match the Kelvin sign and long s.
-  const end = '(?-i:(?![A-Za-z0-9_-]))';
-  // A closing tag that ends on its own line becomes one escaped tag (attributes or junk dropped).
-  const closed = new RegExp(`<${gap}/${gap}${t}${end}[^>\\n]*>`, 'giu');
-  // Any opener left over (no '>' on its line, or at the end) is escaped and the text after it kept.
-  const opener = new RegExp(`<${gap}/${gap}${t}${end}`, 'giu');
-  const safe = content.replace(closed, `&lt;/${tag}&gt;`).replace(opener, `&lt;/${tag}`);
+  const { closed, opener } = cacheGetSet(xmlRegexCache, tag, () => {
+    // The tag name, with any run of invisible characters allowed between its code points.
+    const t = Array.from(tag, escapeRe).join(`[${INVISIBLE}]*`);
+    // Spaces and invisible characters around the slash.
+    const gap = `[\\s${INVISIBLE}]*`;
+    // Only an ASCII letter, digit, '_' or '-' makes it a different tag. The lookahead turns case
+    // folding off: under the i and u flags [A-Za-z] (and \w) also match the Kelvin sign and long s.
+    const end = '(?-i:(?![A-Za-z0-9_-]))';
+    return {
+      // A closing tag that ends on its own line becomes one escaped tag (attributes or junk dropped).
+      closed: new RegExp(`<${gap}/${gap}${t}${end}[^>\\n]*>`, 'giu'),
+      // Any opener left over (no '>' on its line, or at the end) is escaped and the text after it kept.
+      opener: new RegExp(`<${gap}/${gap}${t}${end}`, 'giu'),
+    };
+  });
+  const safe = content.replace(closed, () => `&lt;/${tag}&gt;`).replace(opener, () => `&lt;/${tag}`);
   return `<${tag}>\n${safe}\n</${tag}>`;
 }
 
@@ -143,14 +164,13 @@ export function neutralizeLinks(text: string): string {
 // Replaces each name in any letter case, as a whole word. The game shows the account name with
 // a capital letter, so a plain match would miss it.
 export function redactNames(text: string, names: readonly string[], replacement: string): string {
-  let out = text;
-  for (const n of names) {
-    // Account names match ^[a-z0-9]{1,12}$ (src/shared/config.ts), so they need no escape.
-    if (n.length < 3 || !/^[a-z0-9]+$/i.test(n)) continue;
-    const re = new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`, 'gi');
-    out = out.replace(re, replacement);
-  }
-  return out;
+  // Account names match ^[a-z0-9]{1,12}$ (src/shared/config.ts), so they need no escape.
+  const ordered = [...new Set(
+    names.filter(n => n.length >= 3 && /^[a-z0-9]+$/i.test(n)).map(n => n.toLowerCase()),
+  )].sort((a, b) => b.length - a.length);
+  if (ordered.length === 0) return text;
+  const re = new RegExp(`(?<![A-Za-z0-9_])(?:${ordered.join('|')})(?![A-Za-z0-9_])`, 'gi');
+  return text.replace(re, () => replacement);
 }
 
 /**

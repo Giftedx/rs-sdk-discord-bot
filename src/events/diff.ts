@@ -184,6 +184,10 @@ export function createDeathEnricher(opts: { holdMs?: number; now?: () => number 
         out.push(withLost(base, before, s));
         markEmitted(currentTick);
       } else if (!pending || (currentTick !== null && pending.deathTick !== currentTick)) {
+        if (pending && !isDuplicateTick(pending.deathTick)) {
+          out.push(pending.e);
+          markEmitted(pending.deathTick);
+        }
         pending = { e: base, at: now(), before, deathTick: currentTick };
       }
     }

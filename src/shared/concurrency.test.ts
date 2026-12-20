@@ -201,6 +201,23 @@ describe('createRateLimit', () => {
     expect(lru('u4')).toBe(true);
     expect(lru('u1')).toBe(false);
     expect(lru('u2')).toBe(true);
+
+    // max <= 0 rejects immediately without calling now() or mutating state.
+    let zeroNowCalls = 0;
+    const denyAll = createRateLimit(0, 10_000, () => { zeroNowCalls++; return 1; });
+    expect(denyAll('x')).toBe(false);
+    expect(zeroNowCalls).toBe(0);
+    const denyNeg = createRateLimit(-1, 10_000, () => { zeroNowCalls++; return 1; });
+    expect(denyNeg('x')).toBe(false);
+    expect(zeroNowCalls).toBe(0);
+
+    // Throttles expired-key sweeps when >= 256 keys are tracked until windowMs passes or cap is reached.
+    let sweepNow = 0;
+    const throttled = createRateLimit(1, 10_000, () => sweepNow, 1_000);
+    for (let i = 0; i < 300; i++) expect(throttled(`k${i}`)).toBe(true);
+    sweepNow = 20_000;
+    expect(throttled('fresh-1')).toBe(true);
+    expect(throttled('fresh-1')).toBe(false);
   });
 });
 
@@ -396,5 +413,43 @@ describe('createShutdownLifecycle', () => {
     await new Promise(r => setTimeout(r, 50));
     expect(capFired).toBe(false);
     expect(exits).toEqual([0]);
+  });
+
+  test('cleanup resolving while onCap is running does not cut off onCap or call exit twice', async () => {
+    const events: string[] = [];
+    const exits: number[] = [];
+    let releaseCleanup!: () => void;
+    let releaseOnCap!: () => void;
+    let onCapStarted!: () => void;
+    const onCapStartPromise = new Promise<void>(r => { onCapStarted = r; });
+
+    const lc = createShutdownLifecycle({
+      capMs: 10,
+      capOnCapMs: 500,
+      cleanup: () => new Promise<void>(r => { releaseCleanup = r; }),
+      onCap: async () => {
+        events.push('onCap:start');
+        onCapStarted();
+        await new Promise<void>(r => { releaseOnCap = r; });
+        events.push('onCap:end');
+      },
+      exit: code => {
+        exits.push(code);
+        events.push(`exit:${code}`);
+      },
+    });
+
+    const shutting = lc.shutdown(2);
+    await onCapStartPromise;
+    // cleanup resolves right in the middle of onCap().
+    releaseCleanup();
+    await new Promise(r => setTimeout(r, 15));
+    expect(exits).toEqual([]);
+    expect(events).toEqual(['onCap:start']);
+
+    releaseOnCap();
+    await shutting;
+    expect(exits).toEqual([2]);
+    expect(events).toEqual(['onCap:start', 'onCap:end', 'exit:2']);
   });
 });

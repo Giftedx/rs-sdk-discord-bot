@@ -85,6 +85,12 @@ export function parseGuildsFile(
     if (!GUILD_NAME.test(name)) throw new ConfigError(`${at}: name must match ${GUILD_NAME.source}`);
     const channelId = typeof e.channelId === 'string' ? e.channelId : '';
     if (!SNOWFLAKE.test(channelId)) throw new ConfigError(`${at}: channelId must be a Discord channel ID`);
+    if (e.allowedRoleId !== undefined && e.allowedRoleId !== null && typeof e.allowedRoleId !== 'string') {
+      throw new ConfigError(`${at}: allowedRoleId must be a string or null`);
+    }
+    if (e.allowEveryone !== undefined && typeof e.allowEveryone !== 'boolean') {
+      throw new ConfigError(`${at}: allowEveryone must be true or false`);
+    }
     const role = access(`${at}: allowedRoleId`, typeof e.allowedRoleId === 'string' ? e.allowedRoleId : null, e.allowEveryone === true);
     const operatorRoleId = e.operatorRoleId !== undefined
       ? parseOptionalSnowflake(e.operatorRoleId, `${at}: operatorRoleId`)
@@ -94,6 +100,9 @@ export function parseGuildsFile(
     }
     const passwordEnv = typeof e.passwordEnv === 'string' ? e.passwordEnv : '';
     if (!ENV_NAME.test(passwordEnv)) throw new ConfigError(`${at}: passwordEnv must be the name of an environment variable`);
+    if (e.dataSubdir !== undefined && typeof e.dataSubdir !== 'string') {
+      throw new ConfigError(`${at}: dataSubdir must be a string`);
+    }
     const dataSubdir = typeof e.dataSubdir === 'string' ? e.dataSubdir : name;
     if (!GUILD_NAME.test(dataSubdir)) throw new ConfigError(`${at}: dataSubdir must match ${GUILD_NAME.source}`);
     if (dataSubdir === 'revision-changed') throw new ConfigError(`${at}: dataSubdir cannot be "revision-changed"`);

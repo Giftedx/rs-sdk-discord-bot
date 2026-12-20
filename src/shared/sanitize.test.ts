@@ -22,6 +22,10 @@ describe('redactSecrets', () => {
     expect(redactSecrets('my secret value', ['secret'])).toBe('my <secret> value');
   });
 
+  test('does not expand replacement patterns like $& or $1 in redactSecrets', () => {
+    expect(redactSecrets('pw=topsecret', ['topsecret'], { replacement: '$&-$1-$$' })).toBe('pw=$&-$1-$$');
+  });
+
   test('supports dynamic secret provider functions', () => {
     let current = 'alpha-1111';
     const provider = () => [current, 'beta-2222'];
@@ -73,6 +77,12 @@ describe('sanitizeDiscordText', () => {
 
   test('redactNames ignores names shorter than 3 chars', () => {
     expect(redactNames('ab and abc', ['ab', 'abc'], 'X')).toBe('ab and X');
+  });
+
+  test('redactNames is single-pass longest-first and prevents double replacement and $& expansion', () => {
+    expect(redactNames('account met character', ['account', 'character'], 'my character')).toBe('my character met my character');
+    expect(redactNames('acc and account and ACCOUNT', ['acc', 'account', 'ACCOUNT'], 'account')).toBe('account and account and account');
+    expect(redactNames('hero1 and hero', ['hero', 'hero1'], '$&')).toBe('$& and $&');
   });
 
   test('text from the AI or the game can be posted without masked links or link previews', () => {
@@ -278,8 +288,13 @@ describe('code-point and visibility helpers', () => {
     expect(sliceCodePoints('abc', 0)).toBe('');
     expect(sliceCodePoints('abc', -1)).toBe('');
     expect(capCodePoints('a😀bc', 3)).toBe('a😀…');
+    expect(capCodePoints('a😀b', 3)).toBe('a😀b');
     expect(capCodePoints('abc', 3)).toBe('abc');
     expect(capCodePoints('abcdef', 4, '..')).toBe('ab..');
+    // Measures ellipsis in code points and caps output to max even when ellipsis exceeds max.
+    expect(capCodePoints('abcdef', 3, '😀')).toBe('ab😀');
+    expect(capCodePoints('abcdef', 2, '...')).toBe('..');
+    expect(capCodePoints('abcdef', 1, '😀x')).toBe('😀');
     expect(capCodePoints('abc', 0)).toBe('');
   });
 

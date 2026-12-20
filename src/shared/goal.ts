@@ -166,8 +166,10 @@ export function readGoalSpec(raw: unknown): GoalSpec | null {
   const g = raw as Record<string, unknown>;
   if (!(GOAL_METRICS as readonly string[]).includes(g.metric as string)) return null;
   if (typeof g.key !== 'string' || typeof g.target !== 'number' || typeof g.startedAt !== 'number') return null;
+  if (!Number.isInteger(g.target) || g.target < 1 || g.target > MAX_TARGET) return null;
+  if (g.metric === 'skill_level' && (g.target < 2 || g.target > 99)) return null;
   const ap = g.autopilot as Record<string, unknown> | null | undefined;
-  const autopilot: Autopilot | null = ap && typeof ap === 'object' && typeof ap.script === 'string'
+  const autopilot: Autopilot | null = ap && typeof ap === 'object' && typeof ap.script === 'string' && SCRIPT_NAME.test(ap.script)
     && typeof ap.timeoutS === 'number' && typeof ap.maxHours === 'number' && typeof ap.startedAt === 'number'
     ? {
         script: ap.script,
@@ -237,7 +239,7 @@ export function goalProgress(
   const out: GoalProgress = { current: m.shown, target: goal.target, pct, met };
   if (m.skillXp !== undefined) out.skillXp = m.skillXp;
   const span = now - goal.startedAt;
-  if (!met && goal.baseline !== null && span > 0 && m.value > goal.baseline) {
+  if (!met && goal.baseline !== null && span > 0 && m.value > goal.baseline && m.targetValue > m.value) {
     const rate = (m.value - goal.baseline) / span;
     out.etaMs = Math.round((m.targetValue - m.value) / rate);
   }

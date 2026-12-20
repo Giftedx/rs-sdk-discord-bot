@@ -283,10 +283,18 @@ test('F-016: computeSampleDelta handles PID reuse and non-monotonic tick clampin
   const after = new Map([
     // Same start, slightly lower ticks -> clamped to 0
     [10, { ticks: 195, start: 100 }],
-    // Reused PID (different starttime) -> counts entire new tick total
+    // Reused PID (different starttime) -> counts new 30 ticks AND subtracts reaped old child's 500 ticks
     [11, { ticks: 30, start: 999 }],
   ]);
-  expect(computeSampleDelta(before, after)).toEqual({ deltaTicks: 30, cpuProcesses: 2 });
+  expect(computeSampleDelta(before, after)).toEqual({ deltaTicks: 0, cpuProcesses: 2 });
+  // When the old PID 11 was a root reaped outside the tree, its 500 pre-window ticks are not subtracted.
+  expect(computeSampleDelta(before, after, { roots: [11] })).toEqual({ deltaTicks: 30, cpuProcesses: 2 });
+  // When parent 10 reaps old child 11 (absorbing 500 pre-window ticks) and a new child reuses PID 11 (30 ticks), delta is 30.
+  const afterWithReap = new Map([
+    [10, { ticks: 700, start: 100 }],
+    [11, { ticks: 30, start: 999 }],
+  ]);
+  expect(computeSampleDelta(before, afterWithReap)).toEqual({ deltaTicks: 30, cpuProcesses: 2 });
 });
 
 test('F-016: readProcInfo returns null for nonexistent PID and Linux-only helpers enforce platform or read /proc', async () => {

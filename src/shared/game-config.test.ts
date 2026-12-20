@@ -143,6 +143,13 @@ describe('parseGuildsFile', () => {
       validEntry({ boxUser: 'Bad User' }),
       validEntry({ gamelinkSocket: 'relative/path.sock' }),
       validEntry({ gamelinkSocket: 123 }),
+      validEntry({ dataSubdir: 123 }),
+      validEntry({ dataSubdir: null }),
+      validEntry({ allowedRoleId: 123 }),
+      validEntry({ allowedRoleId: true }),
+      validEntry({ allowEveryone: 'true' }),
+      validEntry({ allowEveryone: 1 }),
+      validEntry({ allowEveryone: null }),
     ]) {
       expect(() => parseGuildsFile(JSON.stringify([badEntry]), baseEnv, '/data', null)).toThrow(ConfigError);
     }

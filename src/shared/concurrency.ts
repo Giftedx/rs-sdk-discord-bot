@@ -101,10 +101,13 @@ export function createRateLimit(
 ) {
   const cap = Math.max(1, maxTrackedKeys);
   const seen = new Map<string, number[]>();
+  let lastSweepAt = -Infinity;
   return (key: string): boolean => {
+    if (max <= 0) return false;
     const t = now();
     const cutoff = t - windowMs;
-    if (seen.size >= 256 || seen.size >= cap) {
+    if (seen.size >= cap || (seen.size >= 256 && t - lastSweepAt >= windowMs)) {
+      lastSweepAt = t;
       for (const [k, times] of seen) {
         if (times.length === 0 || times[times.length - 1]! <= cutoff) seen.delete(k);
       }
@@ -211,8 +214,17 @@ export function createShutdownLifecycle(opts: {
       if (shutdownPromise) return shutdownPromise;
       shutdownPromise = (async () => {
         startupAbort.abort();
+        let capFired = false;
+        let exited = false;
+        let capDone: Promise<void> | null = null;
+        const exitOnce = () => {
+          if (exited) return;
+          exited = true;
+          opts.exit(code);
+        };
         const cap = setTimeout(() => {
-          void (async () => {
+          capFired = true;
+          capDone = (async () => {
             try {
               if (opts.onCap) {
                 let t: ReturnType<typeof setTimeout> | undefined;
@@ -222,7 +234,7 @@ export function createShutdownLifecycle(opts: {
                 ]).finally(() => clearTimeout(t));
               }
             } finally {
-              opts.exit(code);
+              exitOnce();
             }
           })();
         }, opts.capMs);
@@ -238,7 +250,11 @@ export function createShutdownLifecycle(opts: {
         } finally {
           clearTimeout(cap);
         }
-        opts.exit(code);
+        if (capDone) {
+          await capDone;
+        } else if (!capFired) {
+          exitOnce();
+        }
       })();
       return shutdownPromise;
     },

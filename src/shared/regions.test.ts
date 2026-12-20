@@ -90,6 +90,12 @@ describe('regions', () => {
     expect(nearestBank(3209, 3218, 2).name).toBe('Draynor');
     // Inside Al Kharid picks Al Kharid bank.
     expect(nearestBank(3280, 3180, 0).name).toBe('Al Kharid');
+    // Duel Arena bank (3381, 3268) and Al Kharid mine (3300, 3300) are inside Al Kharid bounds
+    // (Duel Arena is closer to the mine than Varrock East or Al Kharid bank).
+    expect(nearestBank(3381, 3268, 0).name).toBe('Duel Arena');
+    expect(nearestBank(3300, 3300, 0).name).toBe('Duel Arena');
+    // Southern Morytania must not leak into Al Kharid / Duel Arena banks.
+    expect(['Al Kharid', 'Shantay Pass bank chest', 'Duel Arena']).not.toContain(nearestBank(3500, 3200, 0).name);
 
     // Inside Gnome Stronghold picks Gnome Stronghold bank (plane 1).
     const fromGnome = nearestBank(2450, 3420, 0);

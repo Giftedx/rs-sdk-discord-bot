@@ -347,4 +347,22 @@ describe('createDeathEnricher', () => {
       { kind: 'death', killer: 'Rat' },
     ]);
   });
+
+  test('emits prior pending death before overwriting with a second death at hp <= 0', () => {
+    const enrich = createDeathEnricher({ holdMs: 60_000, now: () => 0 });
+    enrich([], snap({ hp: 10, deathTick: null }), 'Goblin');
+    // First death at hp 0 held pending for tick 500.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 0, deathTick: 500 }), undefined)).toEqual([]);
+    // Second death at hp 0 for tick 600 flushes tick 500 immediately and marks it emitted.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 0, deathTick: 600 }), 'Dragon')).toEqual([
+      { kind: 'death', killer: 'Goblin' },
+    ]);
+    // Duplicate of tick 500 is now suppressed while still at hp 0.
+    expect(enrich([{ kind: 'death' }], snap({ hp: 0, deathTick: 500 }), undefined)).toEqual([]);
+    // Second pending death (600) emits cleanly on respawn (and duplicate 500 stays suppressed).
+    expect(enrich([{ kind: 'death' }], snap({ hp: 10, deathTick: 500 }), undefined)).toEqual([
+      { kind: 'death', killer: 'Dragon' },
+    ]);
+    expect(enrich.flushAndReset()).toEqual([]);
+  });
 });

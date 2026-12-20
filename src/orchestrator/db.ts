@@ -284,7 +284,7 @@ export const ACTIVE_WAKE_SQL = "SELECT 1 FROM instructions INDEXED BY instructio
 const MAX_RESTARTS = 3;
 
 // Retain the whole spend chain while a queued or interrupted step can still run.
-const ACTIVE_CHAIN = `SELECT 1 FROM instructions AS active
+const ACTIVE_CHAIN = `SELECT 1 FROM instructions AS active INDEXED BY instructions_queue
   WHERE active.guild = instructions.guild AND active.wake = 'continue'
     AND active.status IN ('waiting', 'running')
     AND (active.text GLOB 'Continue request #' || instructions.id || ' *'
@@ -349,6 +349,7 @@ export function openDb(path: string, now: () => number = Date.now) {
   // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
   db.exec('PRAGMA secure_delete = ON;');
   migrate(db);
+  ensurePerformanceIndexes(db);
   chmodDbFiles(path);
 
   let spendVer = 0;
@@ -434,7 +435,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /** Whether the member has any kept instruction row in the guild, in any status. */
     hasInstructionFrom(guild: string, userId: string): boolean {
-      return db.query('SELECT 1 FROM instructions WHERE guild = ? AND user_id = ? LIMIT 1').get(guild, userId) !== null;
+      return db.query("SELECT 1 FROM instructions WHERE guild = ? AND user_id = ? AND status IN ('waiting', 'running', 'done', 'stopped') LIMIT 1").get(guild, userId) !== null;
     },
     isPaused(guild: string): boolean {
       const cached = pausedCache.get(guild);
@@ -471,7 +472,9 @@ export function openDb(path: string, now: () => number = Date.now) {
       return row.ended;
     },
     saveRequestOutcome(id: number, root: number, outcome: string): void {
-      db.query('INSERT OR REPLACE INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?)').run(id, root, outcome);
+      db.query(
+        'INSERT INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?) ON CONFLICT (instruction_id) DO UPDATE SET root_id = excluded.root_id, outcome = excluded.outcome',
+      ).run(id, root, outcome);
     },
     linkReceipt(id: number, messageId: string): void {
       db.query('UPDATE request_results SET receipt_id = ? WHERE instruction_id = ?').run(messageId, id);
@@ -538,22 +541,24 @@ export function openDb(path: string, now: () => number = Date.now) {
       const ms = Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? Math.round(opts.durationMs) : 0;
       const xp = typeof opts.xpGained === 'number' && Number.isFinite(opts.xpGained) && opts.xpGained > 0 ? Math.round(opts.xpGained) : 0;
       const at = opts.at ?? now();
-      db.query(`
-        INSERT INTO script_stats (guild, name, runs, successes, total_ms, total_xp, last_run_at)
-        VALUES (?, ?, 1, ?, ?, ?, ?)
-        ON CONFLICT (guild, name) DO UPDATE SET
-          runs = script_stats.runs + 1,
-          successes = script_stats.successes + excluded.successes,
-          total_ms = script_stats.total_ms + excluded.total_ms,
-          total_xp = script_stats.total_xp + excluded.total_xp,
-          last_run_at = excluded.last_run_at
-      `).run(guild, name, opts.ok ? 1 : 0, ms, xp, at);
-      // Undefined means no comparable snapshots. Null means comparable with no observed change.
-      if (opts.effect !== undefined) db.query(`
-        INSERT INTO script_effects (guild, name, samples, changed, last_effect) VALUES (?, ?, 1, ?, ?)
-        ON CONFLICT (guild, name) DO UPDATE SET samples = samples + 1,
-          changed = changed + excluded.changed, last_effect = excluded.last_effect
-      `).run(guild, name, opts.effect ? 1 : 0, opts.effect);
+      db.transaction(() => {
+        db.query(`
+          INSERT INTO script_stats (guild, name, runs, successes, total_ms, total_xp, last_run_at)
+          VALUES (?, ?, 1, ?, ?, ?, ?)
+          ON CONFLICT (guild, name) DO UPDATE SET
+            runs = script_stats.runs + 1,
+            successes = script_stats.successes + excluded.successes,
+            total_ms = script_stats.total_ms + excluded.total_ms,
+            total_xp = script_stats.total_xp + excluded.total_xp,
+            last_run_at = excluded.last_run_at
+        `).run(guild, name, opts.ok ? 1 : 0, ms, xp, at);
+        // Undefined means no comparable snapshots. Null means comparable with no observed change.
+        if (opts.effect !== undefined) db.query(`
+          INSERT INTO script_effects (guild, name, samples, changed, last_effect) VALUES (?, ?, 1, ?, ?)
+          ON CONFLICT (guild, name) DO UPDATE SET samples = samples + 1,
+            changed = changed + excluded.changed, last_effect = excluded.last_effect
+        `).run(guild, name, opts.effect ? 1 : 0, opts.effect);
+      })();
     },
     listScriptStats(guild: string): ScriptStatRow[] {
       return (db.query('SELECT * FROM script_stats LEFT JOIN script_effects USING (guild, name) WHERE guild = ? ORDER BY runs DESC, name ASC').all(guild) as Raw[]).map(r => ({
@@ -662,7 +667,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     requestQuests(guild: string, root: number, current: number): number {
       return (db.query(`
         SELECT COUNT(*) AS n FROM events
-        WHERE guild = ? AND type = 'quest' AND json_valid(data)
+        WHERE guild = ? AND type = 'quest' AND type NOT IN ('item_gain', 'wake_skipped') AND json_valid(data)
           AND json_extract(data, '$.instructionId') IN (
             SELECT ? UNION ALL SELECT instruction_id FROM request_results WHERE root_id = ?
           )
@@ -806,8 +811,10 @@ export function openDb(path: string, now: () => number = Date.now) {
       db.transaction(() => {
         for (const it of items) {
           const name = it.name.trim().slice(0, MAX_LEDGER_ITEM_CHARS).toWellFormed();
-          if (!name || !Number.isFinite(it.count) || it.count <= 0) continue;
-          add.run(guild, name, rx, rz, plane, src, Math.round(it.count), time, time);
+          if (!name || !Number.isFinite(it.count)) continue;
+          const count = Math.round(it.count);
+          if (count <= 0) continue;
+          add.run(guild, name, rx, rz, plane, src, count, time, time);
         }
       })();
     },
@@ -899,6 +906,24 @@ export type OrchestratorDb = ReturnType<typeof openDb>;
 
 function userVersion(db: Database): number {
   return (db.query('PRAGMA user_version').get() as { user_version: number }).user_version;
+}
+
+function ensurePerformanceIndexes(db: Database): void {
+  const existing = db.query(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('spend_instruction', 'instructions_finished_player', 'events_guild_type_time')",
+  ).all() as { name: string }[];
+  if (existing.length === 3) return;
+  const tables = db.query(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('spend', 'instructions', 'events')",
+  ).all() as { name: string }[];
+  if (tables.length < 3) return;
+  db.transaction(() => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS spend_instruction ON spend (instruction_id);
+      CREATE INDEX IF NOT EXISTS instructions_finished_player ON instructions (guild, ended_at DESC, id DESC) WHERE wake IN ('instruction', 'continue') AND status IN ('done', 'stopped');
+      CREATE INDEX IF NOT EXISTS events_guild_type_time ON events (guild, type, time);
+    `);
+  }).immediate();
 }
 
 function migrate(db: Database): void {

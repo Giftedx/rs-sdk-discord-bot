@@ -253,11 +253,18 @@ export function placeLabel(areas: readonly WorldArea[], x: number, z: number): s
 const filterTerms = (filter: string): string[] =>
   normalizeName(filter).split(' ').filter(w => w && !/^(the|a|an|at|in|near|to|for|of|nearest|closest|where|can|i|is|are)$/.test(w));
 
+const siteTextCache = new WeakMap<WorldSite, string>();
+
 /** Text a site filter is matched against: name, area, feature names and fishing catches. */
 function siteText(s: WorldSite): string {
-  const parts = [s.name, s.area, s.near ?? '', ...Object.keys(s.what)];
-  for (const m of s.fish ?? []) parts.push(m.op, ...m.tool, ...m.catches.map(c => c[0]));
-  return normalizeName(parts.join(' '));
+  let text = siteTextCache.get(s);
+  if (text === undefined) {
+    const parts = [s.name, s.area, s.near ?? '', ...Object.keys(s.what)];
+    for (const m of s.fish ?? []) parts.push(m.op, ...m.tool, ...m.catches.map(c => c[0]));
+    text = normalizeName(parts.join(' '));
+    siteTextCache.set(s, text);
+  }
+  return text;
 }
 
 const termMatches = (text: string, term: string): boolean => {
@@ -269,15 +276,23 @@ const termMatches = (text: string, term: string): boolean => {
 /** Sites of `kind` (or any kind when null) whose text holds every filter word. */
 export function matchSites(sites: readonly WorldSite[], kind: string | null, filter = ''): WorldSite[] {
   const terms = filterTerms(filter);
-  return sites.filter(s => (!kind || s.kind === kind) && terms.every(t => termMatches(siteText(s), t)));
+  return sites.filter(s => {
+    if (kind && s.kind !== kind) return false;
+    if (terms.length === 0) return true;
+    const text = siteText(s);
+    return terms.every(t => termMatches(text, t));
+  });
 }
 
 /** NPC spawn lists whose name matches `name` exactly, else every name that contains it. */
 export function matchNpcs(npcs: Readonly<Record<string, NpcSpawn[]>>, name: string): [string, NpcSpawn[]][] {
   const key = normalizeName(name);
   if (!key) return [];
-  const exact = npcs[key] ?? (key.endsWith('s') ? npcs[key.slice(0, -1)] : undefined);
-  if (exact) return [[npcs[key] ? key : key.slice(0, -1), exact]];
+  if (Object.hasOwn(npcs, key) && npcs[key] !== undefined) return [[key, npcs[key]!]];
+  if (key.endsWith('s')) {
+    const singular = key.slice(0, -1);
+    if (Object.hasOwn(npcs, singular) && npcs[singular] !== undefined) return [[singular, npcs[singular]!]];
+  }
   return Object.entries(npcs).filter(([n]) => normalizeName(n).includes(key)).slice(0, 8);
 }
 

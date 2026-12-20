@@ -107,7 +107,7 @@ const inGnomeStronghold = (x: number, z: number): boolean =>
   x >= 2368 && x <= 2500 && z >= 3380 && z <= 3520;
 
 const inAlKharid = (x: number, z: number): boolean =>
-  x >= 3267 && z < 3230;
+  (x >= 3267 && x <= 3391 && z <= 3330) || (x >= 3150 && x <= 3391 && z < 3136);
 
 const onKaramja = (x: number, z: number): boolean =>
   x >= 2750 && x <= 2960 && z >= 2880 && z <= 3199;

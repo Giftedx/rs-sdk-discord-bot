@@ -989,4 +989,101 @@ describe('the item ledger and the finished quests', () => {
     expect(d.finishedQuests('g1')).toHaveLength(1);
     d.close();
   });
+
+  test('addItemGains rounds before checking count <= 0', () => {
+    const d = openDb(':memory:');
+    d.addItemGains('g1', [{ name: 'Logs', count: 0.4 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    expect(d.itemLedger('g1', 'Logs')).toEqual([]);
+    d.addItemGains('g1', [{ name: 'Logs', count: 0.6 }], { x: 3200, z: 3200, plane: 0 }, 'manual');
+    expect(d.itemLedger('g1', 'Logs').map(r => r.total)).toEqual([1]);
+    d.close();
+  });
+
+  test('ensurePerformanceIndexes creates indexes idempotently without bumping SCHEMA_VERSION and plans use them', () => {
+    const file = tmpFile();
+    const d = openDb(file);
+    expect(d.schemaVersion()).toBe(13);
+    const indexes = (d.raw.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
+    for (const idx of ['spend_instruction', 'instructions_finished_player', 'events_guild_type_time']) {
+      expect(indexes).toContain(idx);
+    }
+
+    const captured: { sql: string; params: unknown[] }[] = [];
+    const origQuery = d.raw.query.bind(d.raw);
+    const spyQuery = ((sql: string) => {
+      const stmt = origQuery(sql);
+      return {
+        get: (...args: unknown[]) => {
+          captured.push({ sql, params: args });
+          return stmt.get(...(args as Parameters<typeof stmt.get>));
+        },
+        all: (...args: unknown[]) => {
+          captured.push({ sql, params: args });
+          return stmt.all(...(args as Parameters<typeof stmt.all>));
+        },
+        run: (...args: unknown[]) => {
+          captured.push({ sql, params: args });
+          return stmt.run(...(args as Parameters<typeof stmt.run>));
+        },
+        finalize: () => stmt.finalize(),
+      };
+    }) as typeof d.raw.query;
+
+    const planFor = (fn: () => void, match: string): string => {
+      captured.length = 0;
+      d.raw.query = spyQuery;
+      try {
+        fn();
+      } finally {
+        d.raw.query = origQuery;
+      }
+      const hit = captured.find(c => c.sql.includes(match));
+      expect(hit).toBeDefined();
+      const stmt = origQuery(`EXPLAIN QUERY PLAN ${hit!.sql}`);
+      try {
+        const rows = stmt.all(...(hit!.params as never[])) as { detail: string }[];
+        return rows.map(r => r.detail).join('\n');
+      } finally {
+        stmt.finalize();
+      }
+    };
+
+    expect(planFor(() => d.lastFinishedInstruction('g1'), 'ORDER BY ended_at DESC')).toContain('instructions_finished_player');
+    expect(planFor(() => d.countEventsSince('g1', 'quest', 0), 'FROM events WHERE guild = ? AND type = ?')).toContain('events_guild_type_time');
+    expect(planFor(() => d.pruneOldSpend(100), 'DELETE FROM spend')).toContain('instructions_queue');
+    expect(planFor(() => d.pruneOldInstructions(100), 'DELETE FROM instructions')).toContain('instructions_queue');
+    expect(planFor(() => d.hasInstructionFrom('g1', 'u1'), 'user_id = ?')).toContain('instructions_guild_status_user');
+    const rqPlan = planFor(() => d.requestQuests('g1', 1, 1), "type = 'quest'");
+    expect(rqPlan).toMatch(/events_guild_type_time|events_visible_guild_id/);
+
+    d.close();
+
+    // Reopening with all 3 indexes already present succeeds cleanly.
+    const d2 = openDb(file);
+    expect(d2.schemaVersion()).toBe(13);
+    d2.close();
+  });
+
+  test('saveRequestOutcome preserves receipt_id and resumed_by on conflict update', () => {
+    const d = openDb(':memory:');
+    const id = d.enqueueInstruction('g1', 'alice', 'first');
+    const nextId = d.enqueueInstruction('g1', 'alice', 'second');
+    d.saveRequestOutcome(id, id, 'incomplete');
+    d.linkReceipt(id, 'receipt-123');
+    d.markResumed(id, nextId);
+    d.saveRequestOutcome(id, id, 'done');
+    const row = d.raw.query('SELECT root_id, outcome, receipt_id, resumed_by FROM request_results WHERE instruction_id = ?').get(id) as {
+      root_id: number; outcome: string; receipt_id: string | null; resumed_by: number | null;
+    };
+    expect(row).toEqual({ root_id: id, outcome: 'done', receipt_id: 'receipt-123', resumed_by: nextId });
+    d.close();
+  });
+
+  test('recordScriptRun rolls back script_stats if script_effects write fails', () => {
+    const d = openDb(':memory:');
+    d.raw.exec("CREATE TRIGGER fail_effects BEFORE INSERT ON script_effects BEGIN SELECT RAISE(ABORT, 'boom'); END;");
+    expect(() => d.recordScriptRun('g1', 'test-script', { ok: true, durationMs: 1_000, effect: 'ok' })).toThrow(/boom/);
+    expect(d.listScriptStats('g1')).toEqual([]);
+    d.close();
+  });
 });

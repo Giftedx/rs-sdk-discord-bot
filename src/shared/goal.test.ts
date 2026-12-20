@@ -80,6 +80,15 @@ describe('parseGoalInput', () => {
     expect(readGoalSpec(JSON.parse(JSON.stringify(g)))).toEqual(g);
     expect(readGoalSpec({ metric: 'nope' })).toBeNull();
     expect(readGoalSpec(null)).toBeNull();
+    expect(readGoalSpec({ ...g, target: 0 })).toBeNull();
+    expect(readGoalSpec({ ...g, target: -5 })).toBeNull();
+    expect(readGoalSpec({ ...g, target: 1.5 })).toBeNull();
+    expect(readGoalSpec({ ...g, target: 2_147_483_648 })).toBeNull();
+    expect(readGoalSpec({ metric: 'skill_level', key: 'Fishing', target: 1, baseline: null, startedAt: T0, autopilot: null })).toBeNull();
+    expect(readGoalSpec({ metric: 'skill_level', key: 'Fishing', target: 100, baseline: null, startedAt: T0, autopilot: null })).toBeNull();
+    const badAp = readGoalSpec({ ...g, autopilot: { ...g.autopilot!, script: '../bad name!' } });
+    expect(badAp).not.toBeNull();
+    expect(badAp!.autopilot).toBeNull();
   });
 });
 
@@ -123,6 +132,10 @@ describe('goalProgress', () => {
     const p = goalProgress(g, state(), { items: [{ name: 'Shark', count: 320 }] }, T0 + HOUR)!;
     expect(p.etaMs).toBe(Math.round(1.6 * HOUR));
     expect(goalProgress(spec({ baseline: 340 }), state(), { items: [{ name: 'Shark', count: 320 }] }, T0 + HOUR)?.etaMs).toBeUndefined();
+    // skill_level where XP already exceeds targetValue must not emit negative/zero etaMs.
+    const lvl = spec({ metric: 'skill_level', key: 'Fishing', target: 60, baseline: 1_000 });
+    const lvlState = state({ skills: [{ name: 'Fishing', baseLevel: 59, experience: xpForLevel(60) + 500 }] });
+    expect(goalProgress(lvl, lvlState, null, T0 + HOUR)?.etaMs).toBeUndefined();
   });
 
   test('goalBaseline stores XP for a skill level goal', () => {

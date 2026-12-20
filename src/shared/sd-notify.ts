@@ -69,7 +69,7 @@ function defaultLoadLibc(): LibcNotifySymbols {
 function defaultSpawnFallback(socketPath: string, state: string): boolean {
   try {
     const res = Bun.spawnSync(['systemd-notify', state], {
-      env: { ...process.env, NOTIFY_SOCKET: socketPath },
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', NOTIFY_SOCKET: socketPath },
       stdin: 'ignore',
       stdout: 'ignore',
       stderr: 'ignore',

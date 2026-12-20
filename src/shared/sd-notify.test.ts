@@ -182,6 +182,34 @@ describe('sd-notify', () => {
     expect(_unused).toBeNull();
   });
 
+  test('defaultSpawnFallback passes only minimal PATH and NOTIFY_SOCKET env', () => {
+    const origSpawnSync = Bun.spawnSync;
+    const origSecret = process.env.TEST_SD_NOTIFY_SECRET;
+    let capturedEnv: Record<string, string | undefined> | undefined;
+    process.env.TEST_SD_NOTIFY_SECRET = 'do-not-leak';
+    Bun.spawnSync = ((_cmd: unknown, opts?: { env?: Record<string, string | undefined> }) => {
+      capturedEnv = opts?.env;
+      return { exitCode: 0 } as ReturnType<typeof Bun.spawnSync>;
+    }) as typeof Bun.spawnSync;
+    try {
+      const ok = sdNotify('READY=1', {
+        platform: 'linux',
+        env: { NOTIFY_SOCKET: '/run/systemd/notify' },
+        loadLibc: () => { throw new Error('dlopen failed'); },
+      });
+      expect(ok).toBe(true);
+      expect(capturedEnv).toEqual({
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        NOTIFY_SOCKET: '/run/systemd/notify',
+      });
+      expect('TEST_SD_NOTIFY_SECRET' in (capturedEnv ?? {})).toBe(false);
+    } finally {
+      Bun.spawnSync = origSpawnSync;
+      if (origSecret === undefined) delete process.env.TEST_SD_NOTIFY_SECRET;
+      else process.env.TEST_SD_NOTIFY_SECRET = origSecret;
+    }
+  });
+
   test('startWatchdog returns null when NOTIFY_SOCKET or WATCHDOG_USEC is missing/invalid', () => {
     expect(startWatchdog({ env: {} })).toBeNull();
     expect(startWatchdog({ env: { NOTIFY_SOCKET: '/run/systemd/notify' } })).toBeNull();
