@@ -30,7 +30,7 @@ describe('personality and diary', () => {
     expect(tail.at(-1)).toEndWith('entry 249');
     expect(s.diaryTail(10).length).toBe(10);
     expect(s.diaryTail(0)).toEqual([]);
-  });
+  }, 30_000); // 252 safe writes to the disk
 
   test('notes_search finds notes and diary lines with their file and line', () => {
     const s = createStore(tmp('ns-'), () => new Date('2026-11-27T10:00:00Z'));

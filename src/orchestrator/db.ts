@@ -3,6 +3,7 @@
 import { chmodSync } from 'node:fs';
 import { Database } from 'bun:sqlite';
 import type { EventKind, WakeKind } from '../shared/runtime';
+import { parseContinuation } from '../shared/continuation';
 
 export type DbEventType = EventKind | 'low_hp' | 'inventory_full' | 'watchdog' | 'wake_skipped' | 'boot';
 export type { EventKind, WakeKind };
@@ -438,6 +439,20 @@ export function openDb(path: string, now: () => number = Date.now) {
   db.exec('PRAGMA secure_delete = ON;');
   migrate(db);
   ensurePerformanceIndexes(db);
+
+  /** Ends a waiting row. It never ran, so the result that it was to take further is open again. */
+  const endWaiting = (id: number, summary: string): boolean => {
+    const row = db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE id = ? AND status = 'waiting' RETURNING wake, text").get(now(), summary, id) as { wake: string; text: string } | null;
+    if (!row) return false;
+    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(id);
+    // The step before promised this one.
+    const root = row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
+    if (root !== undefined) {
+      db.query(`UPDATE request_results SET outcome = 'stopped' WHERE outcome = 'continuing'
+        AND instruction_id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)`).run(root);
+    }
+    return true;
+  };
   chmodDbFiles(path);
 
   let spendVer = 0;
@@ -602,9 +617,10 @@ export function openDb(path: string, now: () => number = Date.now) {
     markResumed(step: number, id: number): void {
       db.query('UPDATE request_results SET resumed_by = ? WHERE instruction_id = ? AND resumed_by IS NULL').run(id, step);
     },
-    resumedFrom(id: number): (InstructionRow & { outcome: string }) | null {
-      const r = db.query('SELECT i.*, r.outcome FROM instructions i JOIN request_results r ON r.instruction_id = i.id WHERE r.resumed_by = ?').get(id) as Raw | null;
-      return r ? { ...toInstruction(r), outcome: r.outcome as string } : null;
+    /** The result that this row takes further, with the request that it belongs to. */
+    resumedFrom(id: number): (InstructionRow & { outcome: string; rootId: number }) | null {
+      const r = db.query('SELECT i.*, r.outcome, r.root_id FROM instructions i JOIN request_results r ON r.instruction_id = i.id WHERE r.resumed_by = ?').get(id) as Raw | null;
+      return r ? { ...toInstruction(r), outcome: r.outcome as string, rootId: r.root_id as number } : null;
     },
     /** The newest player instruction (or continuation of one) of the guild that ended (done or stopped), or null. */
     lastFinishedInstruction(guild: string): (InstructionRow & { outcome?: string }) | null {
@@ -617,7 +633,11 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /** Stops every waiting row of this wake kind. Returns the count. */
     cancelWaitingWakes(guild: string, wake: WakeKind, summary: string): number {
-      return db.query("UPDATE instructions INDEXED BY instructions_queue SET status = 'stopped', ended_at = ?, summary = ? WHERE guild = ? AND status = 'waiting' AND wake = ?").run(now(), summary, guild, wake).changes;
+      return db.transaction(() => {
+        const rows = db.query("SELECT id FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status = 'waiting' AND wake = ?").all(guild, wake) as { id: number }[];
+        for (const { id } of rows) endWaiting(id, summary);
+        return rows.length;
+      })();
     },
     addQueueVote(instructionId: number, userId: string): boolean {
       return db.query('INSERT OR IGNORE INTO queue_votes (instruction_id, user_id, created_at) VALUES (?, ?, ?)').run(instructionId, userId, now()).changes === 1;
@@ -708,15 +728,16 @@ export function openDb(path: string, now: () => number = Date.now) {
       db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id);
     },
     /** Stops one waiting instruction. Returns false when it is not waiting. */
-    cancelWaiting(id: number): boolean {
-      return db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = \'Removed from the queue.\' WHERE id = ? AND status = \'waiting\'').run(now(), id).changes === 1;
+    cancelWaiting(id: number, summary = 'Removed from the queue.'): boolean {
+      return db.transaction(() => endWaiting(id, summary))();
     },
     /**
      * A clean stop cut this instruction: it goes back to waiting now, so the restart does not
-     * count toward MAX_RESTARTS. Returns false when the row is not running.
+     * count toward MAX_RESTARTS. Returns false when the row is not running. The row keeps started_at:
+     * a waiting row that has it did a part of its work before.
      */
     requeueAfterShutdown(id: number): boolean {
-      return db.query('UPDATE instructions SET status = \'waiting\', started_at = NULL WHERE id = ? AND status = \'running\'').run(id).changes === 1;
+      return db.query('UPDATE instructions SET status = \'waiting\' WHERE id = ? AND status = \'running\'').run(id).changes === 1;
     },
     /**
      * After a restart no instruction runs. Each running row goes back to waiting, and returns the
@@ -727,7 +748,7 @@ export function openDb(path: string, now: () => number = Date.now) {
         db.query('UPDATE instructions SET restarts = restarts + 1 WHERE status = \'running\'').run();
         db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = ? WHERE status = \'running\' AND restarts >= ?')
           .run(now(), `Stopped: the bot restarted ${MAX_RESTARTS} times while this ran.`, MAX_RESTARTS);
-        return db.query('UPDATE instructions SET status = \'waiting\', started_at = NULL WHERE status = \'running\'').run().changes;
+        return db.query('UPDATE instructions SET status = \'waiting\' WHERE status = \'running\'').run().changes;
       })();
     },
 
@@ -773,12 +794,15 @@ export function openDb(path: string, now: () => number = Date.now) {
     /** Count server alerts from this request only. Another player can act between steps. */
     requestQuests(guild: string, root: number, current: number): number {
       return (db.query(`
+        WITH RECURSIVE roots (id) AS (
+          SELECT ? UNION SELECT r.root_id FROM request_results r JOIN roots ON r.resumed_by = roots.id
+        )
         SELECT COUNT(*) AS n FROM events
         WHERE guild = ? AND type = 'quest' AND type NOT IN ('item_gain', 'wake_skipped') AND json_valid(data)
           AND json_extract(data, '$.instructionId') IN (
-            SELECT ? UNION ALL SELECT instruction_id FROM request_results WHERE root_id = ?
+            SELECT ? UNION ALL SELECT instruction_id FROM request_results WHERE root_id IN (SELECT id FROM roots)
           )
-      `).get(guild, current, root) as { n: number }).n;
+      `).get(root, guild, current) as { n: number }).n;
     },
     /** The count of events of one type and guild at or after `since`. For the quests goal metric. */
     countEventsSince(guild: string, type: DbEventType, since: number): number {

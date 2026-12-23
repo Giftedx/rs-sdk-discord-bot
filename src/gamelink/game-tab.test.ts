@@ -175,6 +175,17 @@ describe('game tab', () => {
     ]);
   }, T);
 
+  browserTest('the open dialogue gives full lines, not the 50 characters of the client', async () => {
+    await tab();
+    const page = await gamePage();
+    const line = "Excellent, you're doing great. Your new task is to kill 45 Goblins.";
+    expect(await page.evaluate(text => {
+      const gc = (window as any).gameClient;
+      gc.chatInterface.constructor.list = [{ type: 4, text: 'Turael' }, { type: 4, text }];
+      return gc.debugDialogComponents().map((c: { text: string }) => c.text);
+    }, line)).toEqual(['Turael', line]);
+  }, T);
+
   browserTest('chathead reads the current player without opening a dialogue', async () => {
     const t = await tab();
     const page = await gamePage();

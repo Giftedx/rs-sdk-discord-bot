@@ -26,6 +26,7 @@ describe('store', () => {
     s.saveScript('fish', 'Fish', 'return 2;');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     s.markScriptRun('fish', true);
+    expect(() => s.deleteScript('fishes')).toThrow('no script named fishes');
     s.deleteScript('fish');
     s.saveScript('fish', 'Fish', 'return 3;');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();

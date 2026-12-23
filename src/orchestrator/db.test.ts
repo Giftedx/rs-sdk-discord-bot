@@ -110,8 +110,50 @@ describe('orchestrator db', () => {
     const a = db.enqueueInstruction('g1', 'alice', 'one');
     db.startInstruction(a);
     expect(db.recoverAfterRestart()).toBe(1);
-    expect(db.getInstruction(a)).toMatchObject({ status: 'waiting', startedAt: null });
+    // The start time stays: it shows that a part of the work happened before.
+    expect(db.getInstruction(a)).toMatchObject({ status: 'waiting', startedAt: expect.any(Number) });
     expect(db.recoverAfterRestart()).toBe(0);
+  });
+
+  test('a result is open again when the row that takes it further never runs', () => {
+    const db = openDb(':memory:');
+    const step = (text: string, outcome: string, wake: 'instruction' | 'continue' = 'instruction', root?: number) => {
+      const id = db.enqueueInstruction('g1', 'alice', text, wake, { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Half.', 0);
+      db.saveRequestOutcome(id, root ?? id, outcome);
+      return id;
+    };
+    const a = step('bank 20 oak logs', 'blocked');
+    const again = db.enqueueInstruction('g1', 'alice', 'bank 20 oak logs', 'instruction', { userId: 'u1' });
+    db.markResumed(a, again);
+    expect(db.resumedFrom(again)).toMatchObject({ id: a, rootId: a });
+    expect(db.resumeTarget('g1', a)).toBeNull();
+    expect(db.cancelWaiting(again)).toBe(true);
+    expect(db.resumeTarget('g1', a)).toMatchObject({ id: a });
+
+    for (const end of [(id: number) => { db.cancelWaiting(id); }, () => { db.cancelWaitingWakes('g1', 'continue', 'Stopped: the bot was paused.'); }]) {
+      const b = step('complete 3 quests', 'continuing');
+      const c = step(`Continue request #${b} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continuing', 'continue', b);
+      const next = db.enqueueInstruction('g1', 'alice', `Continue request #${b} (step 2 of 6): complete 3 quests\nLast step: Two.`, 'continue', { userId: 'u1' });
+      expect(db.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
+      end(next);
+      expect(db.getInstruction(next)!.status).toBe('stopped');
+      expect([b, c].map(id => db.requestOutcome(id))).toEqual(['continuing', 'stopped']);
+      expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: c, request: 'complete 3 quests' }]);
+    }
+  });
+
+  test('the quests of an ended request count for the request that takes it further', () => {
+    const db = openDb(':memory:');
+    const a = db.enqueueInstruction('g1', 'alice', 'complete 3 quests');
+    db.saveRequestOutcome(a, a, 'blocked');
+    const b = db.enqueueInstruction('g1', 'alice', 'complete 3 quests');
+    db.markResumed(a, b);
+    db.addEvent('g1', 'quest', 'Quest complete!', { instructionId: a });
+    db.addEvent('g1', 'quest', 'Quest complete!', { instructionId: b });
+    expect(db.requestQuests('g1', b, b)).toBe(2);
+    expect(db.requestQuests('g1', a, a)).toBe(1);
   });
 
   test('recoverAfterRestart stops a row that was running at 3 restarts', () => {

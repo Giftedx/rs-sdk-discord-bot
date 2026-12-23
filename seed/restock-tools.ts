@@ -38,12 +38,14 @@ if (!helpers.hasTool(sdk, /^coins$/i)) {
 
 const bought: string[] = [];
 const failed: string[] = [];
+// A run that bought nothing is no success.
+const end = (text: string) => (bought.length > 0 ? text : helpers.fail(text));
 for (const tool of missing) {
   if (Date.now() >= deadline || helpers.shouldWrapUp(20_000) || isFleeing()) break;
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; bought ${bought.join(', ') || 'none'}`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; bought ${bought.join(', ') || 'none'}`);
   if (sdk.getInventory().length >= 28) { failed.push(`${tool.key} (inventory full)`); break; }
   const wr = await helpers.safeWalkTo(bot, sdk, tool.place, { deadline, startLifeId, protections: prot });
-  if (wr === 'dead') return `lost player state or died; bought ${bought.join(', ') || 'none'}`;
+  if (wr === 'dead') return end(`lost player state or died; bought ${bought.join(', ') || 'none'}`);
   if (wr !== 'ok') { failed.push(`${tool.key} (walk ${wr})`); continue; }
   const open = await bot.openShop(tool.npc);
   if (!open.success) { failed.push(`${tool.key} (shop: ${open.message ?? 'closed'})`); continue; }
@@ -52,7 +54,4 @@ for (const tool of missing) {
   if (buy.success) bought.push(tool.key);
   else failed.push(`${tool.key} (${buy.message ?? 'buy failed'})`);
 }
-if (bought.length === 0 && failed.length > 0) {
-  return helpers.fail(`restocked [none]; failed [${failed.join(', ')}]`);
-}
-return `restocked [${bought.join(', ') || 'none'}]` + (failed.length > 0 ? `; failed [${failed.join(', ')}]` : '');
+return end(`restocked [${bought.join(', ') || 'none'}]` + (failed.length > 0 ? `; failed [${failed.join(', ')}]` : ''));

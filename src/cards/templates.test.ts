@@ -205,7 +205,7 @@ describe('card page', () => {
     expect(CARD_SIZES.nearby.height).toBe(900);
     expect(CARD_SIZES.equipment.height).toBe(440);
     expect(CARD_SIZES.prayer.height).toBe(480);
-    expect(CARD_SIZES.instruction_receipt.height).toBe(1060);
+    expect(CARD_SIZES.instruction_receipt.height).toBe(1180);
     const chart = validateCardData('xp_chart', {
       title: 'Last 24 hours, UTC',
       labels: ['00:00', '12:00'],

@@ -207,8 +207,8 @@ describe('seed script behavior fixes', () => {
     };
     const res = await runSeed('kill-chickens', bot, sdk);
     expect(attacked).toEqual([2]);
-    expect(res).toContain('killed 0 chickens');
-    expect(res).toContain('inventory full: no room for feathers');
+    expect(res).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('killed 0 chickens') });
+    expect(res).toMatchObject({ reason: expect.stringContaining('inventory full: no room for feathers') });
   });
 
   test('chop-and-bank rejects battleaxe and takes ROUTE_TO_TREES when west of Lumbridge', async () => {
@@ -233,7 +233,7 @@ describe('seed script behavior fixes', () => {
     }, sdk);
     expect(walks.slice(0, 4)).toEqual([[3092, 3260], [3110, 3260], [3150, 3260], [3230, 3270]]);
     expect(chops).toBe(5);
-    expect(res).toContain('chopped 0 logs');
+    expect(res).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('chopped 0 logs') });
   });
 
   test('mine-and-bank guards missing player state and skips return walk on final trip', async () => {
@@ -368,7 +368,7 @@ describe('seed script behavior fixes', () => {
       findInventoryItem: (re: RegExp) => inv.find(i => re.test(i.name)) ?? null,
       findEquipmentItem: () => null,
     });
-    expect(resChop).toContain('lost player state or died');
+    expect(resChop).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('lost player state or died') });
 
     let fishLife = 1;
     const fishInv: { slot: number; id: number; name: string }[] = [
@@ -388,7 +388,7 @@ describe('seed script behavior fixes', () => {
       findInventoryItem: (re: RegExp) => fishInv.find(i => re.test(i.name)) ?? null,
       waitForCondition: async () => true,
     });
-    expect(resFish).toContain('lost player state or died');
+    expect(resFish).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('lost player state or died') });
 
     // Anchovies are counted in fish-and-cook summary when cooked.
     const fishDoneInv = [
@@ -464,7 +464,7 @@ describe('seed script behavior fixes', () => {
       getState: () => ({ player: { worldX: 3200, worldZ: 3200, level: 2, isDead: false, lifeId: 1 } }),
       getInventory: () => [],
     });
-    expect(resUpstairs).toContain('cannot walk to a surface bank');
+    expect(resUpstairs).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('cannot walk to a surface bank') });
   });
 
   test('B-08: skip-tutorial, restock-tools, and smelt-and-smith seeds run cleanly with helpers', async () => {
@@ -522,6 +522,19 @@ describe('seed script behavior fixes', () => {
       waitForCondition: async () => true,
     }, { product: 'bronze dagger' });
     expect(smithRes).toContain('smelted 1 bronze bars, smithed 1x bronze dagger');
+  });
+
+  test('safeWaypoints keeps the SE Varrock mine clear of the south gate and sends only Varrock trips past Varrock West', () => {
+    const mine = { x: 3285, z: 3365 };
+    for (const far of [{ x: 2946, z: 3368 }, { x: 3013, z: 3355 }, { x: 2895, z: 3445 }, { x: 3185, z: 3436 }]) {
+      expect(helpers.safeWaypoints(mine, far)[0]).toEqual({ x: 3270, z: 3380 });
+      expect(helpers.safeWaypoints(far, mine).at(-2)).toEqual({ x: 3270, z: 3380 });
+    }
+    const west = { x: 3175, z: 3415 }, lumbridge = { x: 3222, z: 3218 };
+    for (const [end, wanted] of [[{ x: 3094, z: 3491 }, false], [{ x: 3082, z: 3420 }, false], [{ x: 3185, z: 3436 }, true]] as const) {
+      expect(helpers.safeWaypoints(lumbridge, end).some(p => p.x === west.x && p.z === west.z)).toBe(wanted);
+      expect(helpers.safeWaypoints(end, lumbridge).some(p => p.x === west.x && p.z === west.z)).toBe(wanted);
+    }
   });
 
   test('F-013: safeWaypoints routes around Draynor Dark Wizard and Jail Guard hazard zone', () => {
@@ -703,7 +716,7 @@ describe('seed script behavior fixes', () => {
     expect(walks.slice(0, expectedRoute.length)).toEqual(expectedRoute);
     expect(walks.every(([x, z]) => !(x >= 3200 && x <= 3245 && z >= 3350 && z <= 3385))).toBe(true);
     expect(chops).toBe(5);
-    expect(res).toContain('chopped 0 logs');
+    expect(res).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('chopped 0 logs') });
 
     // Combat mid-walk from Varrock (worldX >= 3160) aborts safely before chopping.
     let inCombat = false;
@@ -718,7 +731,7 @@ describe('seed script behavior fixes', () => {
       findEquipmentItem: () => null,
     });
     expect(combatChops).toBe(0);
-    expect(combatRes).toContain('attacked on the way to the trees');
+    expect(combatRes).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('attacked on the way to the trees') });
   });
 
   test('F-027: bank-deposit-all returns cleanly without calling openBank when safeWalkTo fails', async () => {
@@ -737,8 +750,7 @@ describe('seed script behavior fixes', () => {
       getInventory: () => inv,
     });
     expect(openBankCalls).toBe(0);
-    expect(res).toContain('failed');
-    expect(res).not.toContain('could not open');
+    expect(res).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringMatching(/^could not reach the .+: failed$/) });
   });
 
   test('readSeedSource returns normalized source for valid seeds and null for missing/invalid names', () => {
@@ -762,6 +774,25 @@ describe('seed script behavior fixes', () => {
     expect(walk.argsDoc).toContain('place');
     // Re-running seedStore finds no changes.
     expect(seedStore(store, SEED_DIR, record)).toEqual([]);
+  });
+
+  test('smelt-and-smith with bars and no hammer counts the bars that it banked', async () => {
+    const run = (works: boolean) => {
+      let inv = [{ slot: 0, id: 2349, name: 'Bronze bar' }];
+      return runSeed('smelt-and-smith', {
+        walkTo: async () => ({ success: true }),
+        openBank: async () => ({ success: works }),
+        depositItem: async () => { inv = []; return { success: true }; },
+        closeBank: async () => ({ success: true }),
+      }, {
+        getState: () => ({ player: { worldX: 3185, worldZ: 3436, isDead: false, lifeId: 1, combat: { inCombat: false } } }),
+        getInventory: () => inv,
+        findInventoryItem: () => null,
+        findEquipmentItem: () => null,
+      });
+    };
+    expect(await run(true)).toContain('0 bars held');
+    expect(await run(false)).toMatchObject({ __jobOutcome: 'fail' });
   });
 
   test('M6: smelt-and-smith counts items smithed, restock-tools rejects unknown tools and fails when 0 bought, bank-deposit-all checks plane', async () => {
@@ -804,6 +835,6 @@ describe('seed script behavior fixes', () => {
       getState: () => ({ player: { worldX: 2445, worldZ: 3425, level: 0, isDead: false, lifeId: 1 } }),
       getInventory: () => [],
     }, { bank: 'gnome stronghold south bank' });
-    expect(planeMismatch).toContain('cannot walk to a surface bank from level 0');
+    expect(planeMismatch).toMatchObject({ __jobOutcome: 'fail', reason: expect.stringContaining('cannot walk to a surface bank from level 0') });
   });
 });

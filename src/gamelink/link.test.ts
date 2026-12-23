@@ -376,6 +376,7 @@ describe('openLocalGameLink', () => {
   });
 
   test('coalesces concurrent frame()/portrait(), exposes serverHost, rotates bootToken on job end, and stops store on logout', async () => {
+    const gate: boolean[] = [];
     let frameCalls = 0;
     let portraitCalls = 0;
     let releaseFrame!: (v: Uint8Array) => void;
@@ -422,7 +423,7 @@ describe('openLocalGameLink', () => {
         }),
         startProxy: async () => ({
           port: 7790,
-          setJobActive: () => {},
+          setJobActive: on => { gate.push(on); },
           rotateBootToken: () => `rotated-${++rotated}`,
           upstreamConnected: () => true,
           status: () => ({ connected: true, lastError: null, reconnects: 0, gateway: 'direct' }),
@@ -473,6 +474,16 @@ describe('openLocalGameLink', () => {
     expect(inactiveRes).toEqual({ bootToken: 'rotated-1' });
     expect(g.bootToken).toBe('rotated-1');
     expect(g.bootToken).not.toBe(beforeToken);
+
+    // A job that ends while its start waits for the journal leaves the gate closed.
+    const late = g.journal!('Biohazard');
+    await Bun.sleep(5);
+    gate.length = 0;
+    const starting = g.setJobActive(true);
+    await g.setJobActive(false);
+    closePage();
+    await Promise.all([late, starting]);
+    expect(gate).toEqual([false, false]);
 
     g.startFrames();
     expect(g.framesActive()).toBe(true);
@@ -571,6 +582,19 @@ describe('openLocalGameLink', () => {
     emitRawState('{"hp":99}', 2_000);
     expect(g.rawState?.()).toEqual({ json: '{"hp":99}', at: 2_000 });
     expect(g.state()).toEqual({ state: { hp: 99 }, at: 2_000 });
+
+    // The client sends no items with a closed bank. The state keeps those that the bank last had.
+    const bank = (open: boolean, items: unknown[]) => `{"inGame":true,"bank":{"isOpen":${open},"items":${JSON.stringify(items)},"noteMode":false}}`;
+    const lobsters = [{ slot: 0, id: 379, name: 'Lobster', count: 486 }];
+    emitRawState(bank(false, []), 2_001);
+    expect(g.state()!.state).toMatchObject({ bank: { isOpen: false, items: [] } });
+    emitRawState(bank(true, lobsters), 2_002);
+    emitRawState(bank(false, []), 2_003);
+    expect(g.state()!.state).toEqual({ inGame: true, bank: { isOpen: false, items: lobsters, noteMode: false } });
+    expect(JSON.parse(g.rawState!()!.json)).toEqual(g.state()!.state);
+    emitRawState(bank(true, []), 2_004);
+    emitRawState(bank(false, []), 2_005);
+    expect(g.state()!.state).toMatchObject({ bank: { isOpen: false, items: [] } });
 
     // G-06: forceClose uses pb.forceKill().
     await link.forceClose!();

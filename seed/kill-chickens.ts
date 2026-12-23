@@ -49,4 +49,6 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && kills
   }
 }
 const full = sdk.getInventory().length >= 28 && feathers() === 0 ? ' (inventory full: no room for feathers)' : '';
-return `killed ${kills} chickens, picked up ${feathers() - startFeathers} feathers${full}`;
+const summary = `killed ${kills} chickens, picked up ${feathers() - startFeathers} feathers${full}`;
+// A run that did nothing is no success.
+return kills > 0 ? summary : helpers.fail(summary);

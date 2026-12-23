@@ -21,6 +21,9 @@
       chatInterface = new (class { static list = []; })();
       history = [];
       getDialogHistory() { return this.history; }
+      debugDialogComponents() {
+        return this.chatInterface.constructor.list.flatMap((c, id) => c.type === 4 ? [{ id, type: 4, text: c.text.substring(0, 50) }] : []);
+      }
       captureDialogToHistory() {
         if (this.chatModalId !== this.history[0]?.interfaceId) this.history.unshift({ interfaceId: this.chatModalId });
       }

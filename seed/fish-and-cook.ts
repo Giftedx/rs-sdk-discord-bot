@@ -11,6 +11,8 @@ let caught = 0;
 let cooked = 0;
 let rounds = 0;
 
+// A run that did nothing is no success.
+const end = (text: string) => (caught + cooked > 0 ? text : helpers.fail(text));
 const startPlayer = sdk.getState()?.player;
 if (!startPlayer) return helpers.fail('no player state');
 const startLifeId = startPlayer.lifeId;
@@ -22,16 +24,16 @@ if (sdk.getInventory().length >= 28 && count(/^raw /i) === 0) {
 }
 
 while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && rounds < MAX_ROUNDS) {
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
   if (sdk.getInventory().length >= 28) {
     if (count(/^raw /i) === 0) break;
   } else {
     const wSpot = await helpers.safeWalkTo(bot, sdk, SPOT, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-    if (wSpot === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+    if (wSpot === 'dead') return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
     if (wSpot !== 'ok') break;
     let idle = 0;
     while (Date.now() < deadline && helpers.timeLeftMs() > 0 && !helpers.shouldWrapUp() && !isFleeing() && sdk.getInventory().length < 28 && idle < 5) {
-      if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+      if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
       const spot = sdk.getState()?.nearbyNpcs
         .filter(n => /fishing\s*spot/i.test(n.name) && n.reachable !== false && n.optionsWithIndex.some(o => /^net$/i.test(o.text)))
         .sort((a, b) => a.distance - b.distance)[0];
@@ -45,15 +47,15 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
       if (got > 0) { caught += got; idle = 0; } else idle++;
     }
   }
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
   if (count(/^raw /i) === 0 || helpers.shouldWrapUp(20_000) || isFleeing()) break;
 
   const wFire = await helpers.safeWalkTo(bot, sdk, FIRE, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-  if (wFire === 'dead') return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+  if (wFire === 'dead') return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
   if (wFire !== 'ok') break;
   let tries = 0;
   while (Date.now() < deadline && !helpers.shouldWrapUp(10_000) && !isFleeing() && count(/^raw /i) > 0 && tries++ < 40) {
-    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+    if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
     const source = sdk.findNearbyLoc(/^(range|fireplace|fire|cooking pot)$/i);
     const raw = sdk.findInventoryItem(/^raw /i);
     if (!source || !raw) break;
@@ -68,7 +70,7 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
     cooked += Math.max(0, rawUsed - newlyBurnt);
   }
   for (let d = 0; d < 28 && Date.now() < deadline && helpers.timeLeftMs() > 0 && !helpers.shouldWrapUp(5_000) && !isFleeing(); d++) {
-    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; caught ${caught}, cooked ${cooked}`;
+    if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; caught ${caught}, cooked ${cooked}`);
     const burnt = sdk.findInventoryItem(/^burnt /i);
     if (!burnt) break;
     const dr = await bot.dropItem(burnt, -1);
@@ -76,4 +78,4 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && round
   }
   rounds++;
 }
-return `caught ${caught}, cooked ${cooked} (burnt ones dropped), ${count(/^(shrimps|anchovies)$/i)} shrimps/anchovies held after ${rounds} rounds`;
+return end(`caught ${caught}, cooked ${cooked} (burnt ones dropped), ${count(/^(shrimps|anchovies)$/i)} shrimps/anchovies held after ${rounds} rounds`);

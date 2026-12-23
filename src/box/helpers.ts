@@ -1677,7 +1677,7 @@ export async function scanSummary(
 // ============ Smart Looting ============
 
 /** Default matcher for broadly useful rev-289 combat/Slayer loot. */
-export const DEFAULT_LOOT_PATTERN = /^(?:coins|herb|unidentified .+|uncut .+|dragonstone|diamond|ruby|emerald|sapphire|clue scroll.*|tooth half of a key|loop half of a key|.*talisman|[a-z]+ rune|rune essence|pure essence|feather|big bones|dragon bones|babydragon bones|.*dragonhide|limpwurt root|snape grass|white berries|red spiders' eggs|unicorn horn dust|(?:iron|steel|mithril|adamant|rune) (?:arrow|bolts|dart|javelin|knife).*|(?:coal|silver ore|gold ore|mithril ore|adamantite ore|runite ore|steel bar|mithril bar|adamantite bar|runite bar)|(?:mithril|adamant|rune|dragon|mystic|abyssal|granite) .+|lobster|swordfish|shark|tuna|salmon|trout|monkfish|chocolate cake|cake|jug of wine)$/i;
+export const DEFAULT_LOOT_PATTERN = /^(?:coins|herb|unidentified .+|uncut .+|dragonstone|diamond|ruby|emerald|sapphire|clue scroll.*|(?:tooth |loop )?half of a key|shield (?:left|right) half|.*talisman|[a-z]+ rune|rune essence|pure essence|feather|big bones|dragon bones|babydragon bones|.*dragonhide|limpwurt root|snape grass|white berries|red spiders' eggs|unicorn horn dust|(?:iron|steel|mithril|adamant|rune) (?:arrow|bolts|dart|javelin|knife).*|(?:coal|silver ore|gold ore|mithril ore|adamantite ore|runite ore|steel bar|mithril bar|adamantite bar|runite bar)|(?:mithril|adamant|rune|dragon|mystic|abyssal|granite) .+|lobster|swordfish|shark|tuna|salmon|trout|monkfish|chocolate cake|cake|jug of wine)$/i;
 
 const STACKABLE_LOOT_NAME_RE = /^(?:coins|[a-z]+ rune|feather|.*(?:arrow|bolts|dart|javelin|knife).*|rune essence|pure essence)$/i;
 // One bite must free the slot. Cakes and pies have more bites, and wine, stew and curry leave a container.
@@ -1930,10 +1930,18 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return [{ x: 3280, z: 3324 }, to];
   }
 
+  // SE Varrock mine <-> the west: stay north of z=3380, away from the Dark Wizards at the south gate.
+  const seMine = (p: HelperPoint) => p.x >= 3240 && p.z >= 3350 && p.z < 3390;
+  const west = (p: HelperPoint) => p.x <= 3210 && p.z >= 3320;
+  if (seMine(from) && west(to)) return [{ x: 3270, z: 3380 }, { x: 3250, z: 3395 }, { x: 3230, z: 3410 }, { x: 3210, z: 3425 }, to];
+  if (west(from) && seMine(to)) return [{ x: 3210, z: 3425 }, { x: 3230, z: 3410 }, { x: 3250, z: 3395 }, { x: 3270, z: 3380 }, to];
+
   // The north-south rules below avoid the Varrock south gate. When the northern end is Falador or further west
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
   const northEnd = from.z >= to.z ? from : to;
   if (northEnd.x < 3060) return [to];
+  // Edgeville and Barbarian Village are west of this tile: only Varrock needs it.
+  const varrockWest = northEnd.x >= 3150 ? [{ x: 3175, z: 3415 }] : [];
 
   // South (Lumbridge / Draynor) -> Varrock / Edgeville (avoid Varrock South Gate Dark Wizards at ~3225, 3368)
   if (from.z < 3320 && to.z >= 3350) {
@@ -1951,13 +1959,13 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
       return dedupeWaypoints([
         ...safeWaypoints(from, { x: 3150, z: 3270 }),
         { x: 3120, z: 3360 },
-        { x: 3175, z: 3415 },
+        ...varrockWest,
         to,
       ]);
     }
     return from.x > 3155
-      ? [{ x: 3230, z: 3270 }, { x: 3150, z: 3270 }, { x: 3120, z: 3360 }, { x: 3175, z: 3415 }, to]
-      : [{ x: 3150, z: 3270 }, { x: 3120, z: 3360 }, { x: 3175, z: 3415 }, to];
+      ? [{ x: 3230, z: 3270 }, { x: 3150, z: 3270 }, { x: 3120, z: 3360 }, ...varrockWest, to]
+      : [{ x: 3150, z: 3270 }, { x: 3120, z: 3360 }, ...varrockWest, to];
   }
 
   // Varrock / Edgeville -> South (Lumbridge / Draynor)
@@ -1974,23 +1982,15 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     }
     if (to.x <= 3150) {
       return dedupeWaypoints([
-        { x: 3175, z: 3415 },
+        ...varrockWest,
         { x: 3120, z: 3360 },
         { x: 3150, z: 3270 },
         ...safeWaypoints({ x: 3150, z: 3270 }, to),
       ]);
     }
     return to.x > 3155
-      ? [{ x: 3175, z: 3415 }, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, { x: 3230, z: 3270 }, to]
-      : [{ x: 3175, z: 3415 }, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, to];
-  }
-
-  // SE Varrock mine <-> Varrock West (stay north of z=3380 inside east/center Varrock)
-  if (from.x >= 3265 && from.z >= 3350 && from.z < 3390 && to.x <= 3210 && to.z >= 3410) {
-    return [{ x: 3270, z: 3380 }, { x: 3250, z: 3395 }, { x: 3230, z: 3410 }, { x: 3210, z: 3425 }, to];
-  }
-  if (from.x <= 3210 && from.z >= 3410 && to.x >= 3265 && to.z >= 3350 && to.z < 3390) {
-    return [{ x: 3210, z: 3425 }, { x: 3230, z: 3410 }, { x: 3250, z: 3395 }, { x: 3270, z: 3380 }, to];
+      ? [...varrockWest, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, { x: 3230, z: 3270 }, to]
+      : [...varrockWest, { x: 3120, z: 3360 }, { x: 3150, z: 3270 }, to];
   }
 
   return [to];

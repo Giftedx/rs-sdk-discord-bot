@@ -282,8 +282,10 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         if (face) iconMap.portrait = face;
         if (closed) throw new Error('card tab is closed');
         // The timeout runs inside the queue so waiting behind another draw does not exhaust it; on a
-        // timeout the stuck page is discarded and replaced so later draws cannot wedge.
-        const run = chain.then(async () => {
+        // timeout the stuck page is discarded and replaced so later draws cannot wedge. A capture can hang
+        // when a page of the game tab opens during it, so the card gets one more draw on the new page. Two
+        // draws take less time than the client waits (client.ts).
+        const attempt = async (again: boolean): Promise<Uint8Array | DialogueAnimation> => {
           if (closed) throw new Error('card tab is closed');
           let timedOut = false;
           try {
@@ -344,6 +346,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
                   recoveryStale = true;
                   /* next draw will retry initPage */
                 }
+                if (again && page && !closed) return attempt(false);
               }
             } else if (!(err instanceof CardDataError)) {
               const broken = page;
@@ -353,7 +356,8 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
             }
             throw err;
           }
-        });
+        };
+        const run = chain.then(() => attempt(true));
         chain = run.then(() => {}, () => {});
         const result = await run;
         if (result instanceof Uint8Array) return result;

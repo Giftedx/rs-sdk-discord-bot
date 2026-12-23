@@ -30,14 +30,19 @@ export function createPageReader() {
   let pageId: string | undefined;
   let last = Number.NEGATIVE_INFINITY;
   let open: (Page & { key: string }) | null = null;
+  // The page of the state before. A click on "continue" gives the same page a new ID while the client waits.
+  let shown: string | null = null;
   // The place of a page in the history, and its first place.
   const moved = new Map<number, Pick<Page, 'tick' | 'observationId'>>();
   return (s: Source): readonly Page[] => {
     const history = s.recentDialogs ?? [];
     const page = openPage(s.dialog);
-    if (page && s.dialog!.pageId !== pageId) {
+    const key = page && keyOf(page);
+    const clicked = s.dialog?.isWaiting === true && key === shown;
+    shown = key;
+    if (page && key && clicked) pageId = s.dialog!.pageId;
+    if (page && key && s.dialog!.pageId !== pageId) {
       pageId = s.dialog!.pageId;
-      const key = keyOf(page);
       // The history can have the page in the same state. Then there is nothing to add.
       const there = history.some(p => keyOf(p) === key && orderOf(p) > last);
       open = there ? null : { ...page, key, tick: s.tick, ...(s.revision !== undefined ? { observationId: s.revision } : {}) };

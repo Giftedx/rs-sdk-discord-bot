@@ -38,6 +38,24 @@ export interface GamelinkHealthSnapshot {
   }>;
 }
 
+// The client sends the bank items only while the bank is open. A visit shorter than one poll of the bot would
+// make a withdrawal look like a gain, so a state with a closed bank carries the items that the bank last had.
+const OPEN_BANK = '"bank":{"isOpen":true,';
+const CLOSED_BANK = '"bank":{"isOpen":false,"items":[]';
+export function createBankMemory(): (json: string) => string {
+  let items: string | null = null;
+  return json => {
+    if (json.includes(OPEN_BANK)) {
+      try {
+        const bank = (JSON.parse(json) as { bank?: { items?: unknown } }).bank;
+        if (Array.isArray(bank?.items)) items = JSON.stringify(bank.items);
+      } catch { /* the reader of the state reports a bad one */ }
+      return json;
+    }
+    return items === null ? json : json.replace(CLOSED_BANK, () => CLOSED_BANK.slice(0, -2) + items);
+  };
+}
+
 export type GameLinkEventKind = 'status' | 'state' | 'frame';
 export interface GameLinkEvent {
   type: GameLinkEventKind;
@@ -354,6 +372,7 @@ async function startLocalGuild(
   let sup: Supervisor | null = null;
   let proxy: ProxyHandle | null = null;
   const UNPARSED = Symbol('unparsed');
+  const withBank = createBankMemory();
   let lastRawState: string | null = null;
   let lastParsedState: unknown = UNPARSED;
   let lastStateAt = 0;
@@ -400,7 +419,7 @@ async function startLocalGuild(
       listenPort: g.game.proxyPort,
       policy: createActionPolicy(),
       onRawState: (json, at) => {
-        lastRawState = json;
+        lastRawState = withBank(json);
         lastParsedState = UNPARSED;
         lastStateAt = at;
         stateSeq++;
@@ -529,7 +548,8 @@ async function startLocalGuild(
     async setJobActive(active) {
       jobActive = active;
       if (active) await journalTail;
-      const jobActions = prx.setJobActive(active);
+      // A job can end in that wait. The late start must not open the gate again.
+      const jobActions = prx.setJobActive(jobActive);
       if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
       emitEvent('status');
       return { bootToken: currentBootToken, ...(typeof jobActions === 'number' ? { jobActions } : {}) };

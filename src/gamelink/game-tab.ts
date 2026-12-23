@@ -345,7 +345,8 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
             ingame?: unknown; sceneState?: unknown; setTargetedFramerate?: unknown;
             captureDialogToHistory?(): void;
             getDialogHistory?(): { interfaceId: number; speechSeq?: number; speechNpc?: number }[];
-            chatInterface?: { constructor: { list?: { model1Type: number; model1Id: number; modelAnim: number }[] } };
+            debugDialogComponents?(): { id: number; type: number; text: string }[];
+            chatInterface?: { constructor: { list?: { model1Type: number; model1Id: number; modelAnim: number; text?: unknown }[] } };
           };
         }).gameClient;
         if (gc?.ingame === true && gc.sceneState === 2) {
@@ -374,6 +375,18 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
               if (!player && Number.isInteger(model.model1Id) && model.model1Id >= 0 && model.model1Id < 65535) {
                 page.speechNpc = model.model1Id;
               }
+            };
+          }
+          // The client cuts each line of the open dialogue to 50 characters. A Slayer Master names the task
+          // after that, so the state gets the full line.
+          const parts = gc.debugDialogComponents;
+          if (parts && gc.chatInterface && !Object.hasOwn(gc, 'debugDialogComponents')) {
+            gc.debugDialogComponents = function () {
+              const list = this.chatInterface?.constructor.list;
+              return parts.call(this).map(c => {
+                const full = c.type === 4 && c.text.length === 50 ? list?.[c.id]?.text : null;
+                return typeof full === 'string' && full.startsWith(c.text) ? { ...c, text: full.slice(0, 500) } : c;
+              });
             };
           }
           return true;

@@ -4,10 +4,25 @@ import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import {
   buildReceipt, cardFor, cardLastEvent, cardView, createItemIdBook,
-  endedOf, friendlyTabNote, receiptChanges, receiptEvent, RESTING_CARD_NOTE, restingCardNote, tabLine, WAKE_LABELS, wakeLabel, receiptLines, RECEIPT_LINES_MAX,
+  endedOf, friendlyTabNote, observeBank, type BankObservations, receiptChanges, receiptEvent, RESTING_CARD_NOTE, restingCardNote, tabLine, WAKE_LABELS, wakeLabel, receiptLines, RECEIPT_LINES_MAX,
 } from './receipt';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
+
+test('the items of a closed bank give the counts from before and after a visit that the bot did not see', () => {
+  const see = (...looks: [boolean, number][]) => {
+    const bank: BankObservations = {};
+    for (const [isOpen, n] of looks) observeBank(bank, { bank: { isOpen, items: n ? [{ id: 1521, name: 'Oak logs', count: n }] : [] } } as never);
+    return { opened: bank.opened === true, twice: bank.first !== bank.last, change: (bank.last?.get('Oak logs') ?? 0) - (bank.first?.get('Oak logs') ?? 0) };
+  };
+  expect(see([false, 5], [false, 5])).toEqual({ opened: false, twice: false, change: 0 });
+  expect(see([false, 5], [false, 25])).toEqual({ opened: false, twice: true, change: 20 });
+  expect(see([true, 5], [false, 25])).toEqual({ opened: true, twice: true, change: 20 });
+  // Nothing from before: one look, after the deposit, proves nothing.
+  expect(see([false, 0], [true, 25], [true, 25], [false, 25])).toEqual({ opened: true, twice: false, change: 0 });
+  // With the counts from before, an open bank with the same counts shows that nothing moved.
+  expect(see([false, 5], [true, 5])).toEqual({ opened: true, twice: true, change: 0 });
+});
 
 describe('cardView', () => {
   const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };

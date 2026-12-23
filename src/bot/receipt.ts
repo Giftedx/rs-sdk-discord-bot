@@ -234,16 +234,28 @@ export function bankCountMap(items: readonly { name: string; count: number }[]):
   return m;
 }
 
-/** Only compare open bank observations from this wake. The saved bank can predate the request. */
+/** The bank at the start and at the end of a request. A closed bank carries the items that it last had. */
 export interface BankObservations {
+  opened?: boolean;
+  /** `first` is from before the work. A first look at an open bank can come after the transfer. */
+  before?: boolean;
   first?: Map<string, number>;
   last?: Map<string, number>;
 }
 
-export function observeBank(bank: BankObservations | undefined, state: InfoState | null): void {
-  if (!bank || !state?.bank?.isOpen) return;
-  const counts = bankCountMap(state.bank.items);
-  bank.first ??= counts;
+/** `start`: no work was done before this state. */
+export function observeBank(bank: BankObservations | undefined, state: InfoState | null, start = false): void {
+  if (!bank || !state?.bank) return;
+  const { isOpen, items } = state.bank;
+  if (isOpen) bank.opened = true;
+  else if (!items.length) return;
+  const counts = bankCountMap(items);
+  if (!bank.first) {
+    bank.first = counts;
+    bank.before = start || !isOpen;
+  }
+  // The same counts prove "nothing changed" only for a bank that is open, with counts from before the work.
+  if (!(isOpen && bank.before) && bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n)) return;
   bank.last = counts;
 }
 

@@ -157,7 +157,7 @@ export function bankSeen(s: InfoState): BankSeen | null {
 export function geSeen(s: InfoState): GeSeen | null {
   if (!s.ge?.isOpen) return null;
   return {
-    offers: s.ge.offers.filter(o => hasVisible(o.name)).slice(0, 8).map(o => {
+    offers: s.ge.offers.filter(o => hasVisible(o.name)).slice(0, 12).map(o => {
       const id = validId(o.item);
       const quantity = clampInt(o.quantity, 1, 2_147_483_647, 1);
       return {

@@ -452,7 +452,7 @@ test('killAllAsync uses sleepAsync on cgroup.kill path and fails on remaining PI
   expect(syncCalls).toBe(0);
   expect(asyncDelays).toEqual([25]);
 
-  // Persistent PID after REAP_POLLS returns ok: false naming the PID.
+  // A PID that stays for the whole wait (3 s) returns ok: false naming the PID.
   const stuckDelays: number[] = [];
   const r2 = prepareJobCgroup({
     root,
@@ -467,7 +467,7 @@ test('killAllAsync uses sleepAsync on cgroup.kill path and fails on remaining PI
   expect(kr.ok).toBe(false);
   if (!kr.ok) expect(kr.reason).toContain('5678');
   expect(syncCalls).toBe(0);
-  expect(stuckDelays).toEqual([25, 25, 25]);
+  expect(stuckDelays).toEqual(Array(120).fill(25));
 
   // Write failure returns ok: false without sleeping.
   const writeFailDelays: number[] = [];

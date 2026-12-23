@@ -792,6 +792,20 @@ export function sharedWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
   return wd;
 }
 
+// Attacks that a server script rolls itself, so no NPC field or spell names the damage. By debug name, or by
+// _category. Sources: dragon.rs2, metal_dragon.rs2, elvarg.rs2, king_black_dragon.rs2, kalphite_queen.rs2 and
+// skill_slayer/scripts/npcs. A gaze takes a part of the Hitpoints level, so its maximum is that of level 99.
+const FIRE = { max: 50, text: 'dragonfire 50, or 5 with a Dragonfire shield' };
+const gaze = (max: number, percent: number, gear: string) => ({ max, text: `${percent}% of the Hitpoints level without ${gear}` });
+const SCRIPTED_HITS: Record<string, { max: number; text: string }> = {
+  green_dragon: FIRE, blue_dragon: FIRE, red_dragon: FIRE, black_dragon: FIRE, bronze_dragon: FIRE, iron_dragon: FIRE, steel_dragon: FIRE,
+  elvarg: { max: 70, text: 'dragonfire 70, or 10 with a Dragonfire shield' },
+  king_dragon: { max: 65, text: 'dragonfire 65, or 15 with a Dragonfire shield' },
+  kalphite_queen: { max: 31, text: 'magic and ranged 31' }, kalphite_flyingqueen: { max: 31, text: 'magic and ranged 31' },
+  _slayer_aberrant_specter: { max: 14, text: 'always 14 without a Nose peg, or up to 8 with it' },
+  slayer_banshee_1: gaze(9, 10, 'Earmuffs'), _slayer_basilisk: gaze(12, 13, 'a Mirror shield'), slayer_cockatrice: gaze(11, 12, 'a Mirror shield'),
+};
+
 export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
   const hasContent = !!contentDir && existsSync(join(contentDir, 'pack'));
   const scriptsDir = join(contentDir, 'scripts');
@@ -1364,6 +1378,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     return spawnsCache;
   };
 
+  const scriptedHit = (n: NpcEntry) => SCRIPTED_HITS[n.debug] ?? (n.category ? SCRIPTED_HITS[`_${n.category}`] : undefined);
   const getDrops = () => getRs2CombatAndDrops();
   const npcMagicMax = (n: NpcEntry) => {
     const attacks = getRs2CombatAndDrops().magicAttacks;
@@ -1676,12 +1691,14 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
           if (n.combatLevel !== undefined) parts.push(`combat ${n.combatLevel}`);
           if (n.hitpoints !== undefined) parts.push(`HP ${n.hitpoints}`);
           const magicMax = npcMagicMax(n);
-          const maxHit = Math.max(n.maxHit, magicMax);
+          const scripted = scriptedHit(n);
+          const maxHit = Math.max(n.maxHit, magicMax, scripted?.max ?? 0);
           if (maxHit > 0) {
             const modes: string[] = [];
             if (n.meleeMaxHit > 0) modes.push(`melee ${n.meleeMaxHit}`);
             if (n.rangedMaxHit > 0) modes.push(`ranged ${n.rangedMaxHit}`);
             if (magicMax > 0) modes.push(`magic ${magicMax}`);
+            if (scripted) modes.push(scripted.text);
             parts.push(`max hit ${maxHit} (${modes.join('/')})`);
           }
           if (n.aggressive) parts.push(`aggressive (range ${n.huntRange}${n.tooStrong ? ', skips >2x lvl' : ', always'})`);
@@ -1897,12 +1914,14 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         lines.push(`- Stats: Atk ${n.attack}, Str ${n.strength}, Def ${n.defence}, Ranged ${n.ranged}, Magic ${n.magic}; attack rate ${n.attackRate} ticks`);
 
         const magicMax = npcMagicMax(n);
-        const maxHit = Math.max(n.maxHit, magicMax);
+        const scripted = scriptedHit(n);
+        const maxHit = Math.max(n.maxHit, magicMax, scripted?.max ?? 0);
         if (maxHit > 0) {
           const modes: string[] = [];
           if (n.meleeMaxHit > 0) modes.push(`melee ${n.meleeMaxHit}`);
           if (n.rangedMaxHit > 0) modes.push(`ranged ${n.rangedMaxHit}`);
           if (magicMax > 0) modes.push(`magic ${magicMax}`);
+          if (scripted) modes.push(scripted.text);
           lines.push(`- Est. max hit: ${maxHit} (${modes.join(', ')})`);
         } else {
           lines.push('- Est. max hit: 0');

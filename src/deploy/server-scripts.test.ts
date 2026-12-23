@@ -81,7 +81,7 @@ function fwEnv(p: (n: string) => string, extra: Record<string, string> = {}) {
   return {
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
     LOG: p('log'), RESOLV_CONF: p('resolv.conf'), GAMELINK_ENV: p('gamelink.env'), GETENT_OUT: GETENT,
-    GAMELINK_ACCOUNT_ENV: p('no-account.env'), GAMELINK_ETC: p('no-gamelink-etc'),
+    GAMELINK_ACCOUNT_ENV: p('no-account.env'), GAMELINK_ETC: p('no-gamelink-etc'), GAME_SEEN: p('game-hosts'),
     CHAIN_EXISTS: '', GAME_RULE: '', RS_SERVER_HOST: '', ...extra,
   };
 }
@@ -545,6 +545,9 @@ test.skipIf(!bash)('server-backup uses bun:sqlite VACUUM INTO fallback, backs up
 
     stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
     stub(p, 'stat', 'case "$1 $2" in "-c %U") echo rsbot ;; "-c %s") wc -c < "$3" | tr -d " " ;; *) exit 1 ;; esac');
+    // A file goes away during the first copy of the data.
+    stub(p, 'cp', `case "$*" in *app/data*) [ -e "${p('gone')}" ] || { : >"${p('gone')}"; /bin/cp "$@"; exit 1; } ;; esac
+exec /bin/cp "$@"`);
     stub(p, 'chown', 'exit 0');
     stub(p, 'runuser', 'while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"');
     const r = run([script('server-backup.sh')], {
@@ -557,6 +560,8 @@ test.skipIf(!bash)('server-backup uses bun:sqlite VACUUM INTO fallback, backs up
       KEEP: '2',
     }, dir);
     expect(r.code).toBe(0);
+    // The first copy of data/ lost a file that went away.
+    expect(r.out).toContain('a file changed during the copy; copying again');
     expect(r.out).toContain('VACUUM INTO (bun:sqlite)');
     expect(r.out).toContain('skipped non-regular entries in data/');
     expect(r.out).toContain('deleted old backup rs-discord-bot-20260101T000000Z.tar.gz');
@@ -1432,6 +1437,32 @@ test.skipIf(!bash)('server-firewall game-egress reads per-guild GAMELINK_ETC/*.e
     expect(log).not.toContain('203.0.113.99');
     expect(log).not.toContain('6443');
     expect(log).not.toContain('5443');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('a game host with no answer from DNS keeps its last addresses, and the others get their new ones', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'getent', 'case "$2" in new.example.org) printf "203.0.113.10 STREAM\\n" ;; esac');
+    writeFileSync(p('gamelink.env'), 'RS_SERVER_HOST=new.example.org\nRS_GATEWAY_URL=wss://down.example.org/ws\n');
+    mkdirSync(p('gl-etc'));
+    writeFileSync(p('gl-etc/down.env'), 'RS_SERVER_HOST=down.example.org\n');
+    // The last run: both hosts answered, and the first one had another address.
+    writeFileSync(p('game-hosts'), 'new.example.org 203.0.113.9\ndown.example.org 203.0.113.5\ndown.example.org 2001:db8::5\n');
+    const refresh = () => {
+      writeFileSync(p('log'), '');
+      const r = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GAMELINK_ETC: p('gl-etc'), CHAIN_EXISTS: '1', GAME_RULE: '1' }));
+      expect(r.code).toBe(0);
+      return { out: r.out, ips: [...readFileSync(p('log'), 'utf8').matchAll(/-d (\S+)\/\d+ -p tcp -m multiport/g)].map(m => m[1]) };
+    };
+    // The old address of the host that answers goes away, also when the other host stays down.
+    for (let i = 0; i < 2; i++) {
+      const r = refresh();
+      expect(r.out).toContain('down.example.org does not resolve');
+      expect(r.ips).toEqual(['203.0.113.10', '203.0.113.5', '2001:db8::5']);
+    }
+    stub(p, 'getent', 'printf "203.0.113.10 STREAM\\n"');
+    expect(refresh().ips).toEqual(['203.0.113.10']);
   });
 }, 30_000);
 

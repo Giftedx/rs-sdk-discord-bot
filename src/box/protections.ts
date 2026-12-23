@@ -113,9 +113,12 @@ const wildyLevel = (x: number, z: number, plane = 0): number => {
   return 0;
 };
 
+// Quest items with an "Eat" option that hurt: nightshade.rs2 (15) and quest_itwatchtower.rs2 (4).
+const HARMFUL_FOOD = /^(?:nightshade|rock cake)$/;
 const canConsume = (item: InventoryItem): boolean => {
-  if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;
   const key = item.name.toLowerCase();
+  if (HARMFUL_FOOD.test(key)) return false;
+  if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;
   return Object.hasOwn(FOOD_HEAL, key) && item.optionsWithIndex.some(o => /^drink$/i.test(o.text));
 };
 
@@ -213,12 +216,15 @@ function fleeCandidates(
     }
   };
 
-  // Prefer recent trail tiles at least 3 tiles away (and strictly safer if in Wilderness).
+  // Prefer recent trail tiles: the account walked there, so the way is open. In the Wilderness each one must be
+  // safer. Elsewhere it must be a full flight away and not on the side of the attacker, else the next flight
+  // goes back into the fight.
   const trailBacktrack = [...trail]
     .reverse()
     .filter(pt => {
       const dist = Math.hypot(pt.x - player.worldX, pt.z - player.worldZ);
       if (dist < 3) return false;
+      if (currentWildy === 0 && (dist < tiles || (attacker && (pt.x - player.worldX) * ux + (pt.z - player.worldZ) * uz <= 0))) return false;
       if (currentWildy > 0 && levelAt(pt.x, pt.z) >= currentWildy) return false;
       if (nearWildyBorder && levelAt(pt.x, pt.z) > 0) return false;
       return true;

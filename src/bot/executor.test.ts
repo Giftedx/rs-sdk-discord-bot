@@ -1180,7 +1180,7 @@ describe('continue mode', () => {
     }
   });
 
-  const stock = { coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1,
+  const stock = { bankId: 995, coins: 10, bank: 40, open: false, worn: true, x: 3253, z: 3420, life: 1,
     npc: '', npcId: 0, reachable: true, distance: 2, shop: false, title: 'Fancy Clothes Store', price: 1, shelf: 3, chisel: 1,
     leather: 1, needle: 1, thread: 1, boots: 0, equipped: false, xp: 100, rough: 2, gems: 0, reply: false, dialogue: false };
   async function runSequence(text: string, initial: Partial<typeof stock>, actions: Partial<typeof stock>[],
@@ -1222,7 +1222,7 @@ describe('continue mode', () => {
         { id: 1623, name: 'Uncut sapphire', count: s.rough }, { id: 1607, name: 'Sapphire', count: s.gems },
         { id: 1755, name: 'Chisel', count: s.chisel }].filter(i => i.count),
       equipment: [...(s.worn ? [gloves] : []), ...(s.equipped ? [boots] : [])],
-      bank: { isOpen: s.open, items: s.open ? [{ ...coins, count: s.bank }] : [] },
+      bank: { isOpen: s.open, items: s.open ? [{ ...coins, id: s.bankId, count: s.bank }] : [] },
     } as unknown as BotWorldState);
     ctx.runner.run = async (code, _, __, opts) => {
       const a = opts?.args as { kind?: string } | undefined;
@@ -1241,6 +1241,11 @@ describe('continue mode', () => {
       return { outcome, observed, toolNames, summary: db.getInstruction(id)?.summary, items: ctx.lastReceipt?.inventory ?? [] };
     } finally { await executor.stopRunning(); db.close(); }
   }
+
+  test('a deposit of notes counts: the bank keeps them as the item of the same name', async () => {
+    const r = await runSequence('Deposit 1 coin, then close the bank and stop.', { open: true, bankId: 440 }, [{ coins: 9, bank: 41 }, { open: false }]);
+    expect(r).toMatchObject({ outcome: 'done', observed: ['deposit', 'close'] });
+  });
 
   test('ordered interactions verify both directions of a bank round trip before closing', async () => {
     const text = 'Deposit 1 coin, then withdraw 1 coin, then close the bank and stop.';
@@ -1540,7 +1545,7 @@ describe('continue mode', () => {
       ['Bank 1 coin', 1, 0, 'done'],
       ['Deposit 1 oak log', 1, 0, 'done'],
       ['Bank 2 coins', 1, 0, 'unsuccessful'],
-      ['Bank 1 shark', 1, 0, 'unsuccessful'],
+      ['Bank 1 shark', 1, 0, 'unverified'],
       ['Bank 20 oak logs', 19, 0, 'unsuccessful'],
       ['Bank 20 oak logs', 20, 0, 'done'],
       ['Buy a tinderbox for up to 5 coins', 0, 6, 'unsuccessful'],
@@ -1608,6 +1613,35 @@ describe('continue mode', () => {
         expect([request, step, db.requestOutcome(last.id)]).toEqual([request, 2, expected]);
       } finally { await executor.stopRunning(); db.close(); }
     }
+  });
+
+  test('the work from before counts when a player takes a request further, and a restart never makes it a failure', async () => {
+    let banked = 50, adds = [12, 8];
+    const replies: Finish[] = [{ summary: 'Banked 12. Which axe next?', status: 'blocked' }, { summary: 'Banked the rest.', status: 'done' }];
+    const { ctx, db } = stepContext(async () => finishReply(replies.shift()!));
+    ctx.runner.run = async () => { banked += adds.shift()!; return { exitCode: 0, output: 'Success.', timedOut: false, aborted: false, durationMs: 5 }; };
+    ctx.freshState = () => ({
+      tick: 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }], inventory: [], equipment: [],
+      bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: banked }] },
+    } as unknown as BotWorldState);
+    const executor = createGuildExecutor(ctx);
+    const ask = async (prepare: (id: number) => void = () => {}) => {
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Bank 20 oak logs');
+      prepare(id);
+      executor.runNext();
+      await settle(db, ctx);
+      return id;
+    };
+    try {
+      const first = await ask();
+      expect(db.requestOutcome(first)).toBe('blocked');
+      expect(db.requestOutcome(await ask(id => db.markResumed(first, id)))).toBe('done');
+      // The bot stopped in the middle: its first 12 are in no count.
+      adds = [8];
+      replies.push({ summary: 'Banked the rest.', status: 'done' });
+      expect(db.requestOutcome(await ask(id => { db.startInstruction(id); db.requeueAfterShutdown(id); }))).toBe('unverified');
+    } finally { await executor.stopRunning(); db.close(); }
   });
 
   test('a low bank count after a restart between steps is unverified, not unsuccessful', async () => {

@@ -87,6 +87,9 @@ const REQUIRED = ['memory', 'pids'];
 const SUB_CGROUP_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const REAP_POLLS = 3;
 const REAP_DELAY_MS = 25;
+// The kernel ends a killed process only when it gets CPU time. Many busy children of a job share its CPU limit,
+// so the last of them can need far longer than the synchronous wait. This wait ends as soon as none is left.
+const ASYNC_REAP_POLLS = 3_000 / REAP_DELAY_MS;
 
 const defaultSleepSync = (ms: number) => {
   if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -346,7 +349,7 @@ function jobCgroupAt(
         const wr = writeCgroupKill();
         if (!wr.ok) return wr;
         let cur = readProcsResult();
-        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
+        for (let r = 0; r < ASYNC_REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           await sleepAsync(REAP_DELAY_MS);
           cur = readProcsResult();
         }
@@ -356,7 +359,7 @@ function jobCgroupAt(
       // Give the kernel a brief window to reap signaled processes before checking remaining PIDs.
       if (attemptedSize > 0) {
         let cur = readProcsResult();
-        for (let r = 0; r < REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
+        for (let r = 0; r < ASYNC_REAP_POLLS && cur.ok && cur.value.length > 0; r++) {
           await sleepAsync(REAP_DELAY_MS);
           cur = readProcsResult();
         }
