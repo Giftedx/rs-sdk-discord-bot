@@ -12,15 +12,16 @@ export interface DiffOptions {
   bankDelta?: Record<string, number>;
 }
 
+// by: the display name of the player whose request did it. Only the posts get it, not the events table.
 export type GameEvent =
-  | { kind: 'level_up'; skill: string; from: number; level: number }
-  | { kind: 'total_level'; total: number }
+  | { kind: 'level_up'; skill: string; from: number; level: number; by?: string }
+  | { kind: 'total_level'; total: number; by?: string }
   // lost and killer are filled by the caller: the inventory before minus after, and the NPC that fought the player last.
   | { kind: 'death'; lost?: { name: string; count: number }[]; killer?: string }
   | { kind: 'item_gain'; items: { name: string; count: number }[] }
   | { kind: 'instruction_done'; instruction: string; outcome: string }
   // A quest ended: the server's "Quest complete!" message (src/events/quest.ts). The state has no quest name.
-  | { kind: 'quest' };
+  | { kind: 'quest'; by?: string };
 
 export const TOTAL_LEVEL_STEP = 25;
 // A respawn moves the player far. A walk between two snapshots does not.

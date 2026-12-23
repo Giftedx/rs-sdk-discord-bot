@@ -566,7 +566,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     const handle = await botPromise;
     expect(ctx.notifications).toEqual(['READY=1']);
     expect(slashRegistered).toHaveLength(1);
-    expect(slashRegistered[0]).toHaveLength(7);
+    expect(slashRegistered[0]).toHaveLength(8);
 
     // InteractionCreate dispatches isChatInputCommand() onto g.onCommand().
     ctx.clients[0]!.emit(Events.InteractionCreate, {

@@ -486,33 +486,92 @@ describe('orchestrator db: since queries', () => {
     d.close();
   });
 
-  test('topAdventurersSince ranks instruction requesters and maintenance prunes >24h item_gain only', () => {
+  test('story credits levels, quests and requests to players, and forgetPlayer takes a name out', () => {
+    let t = 1_000;
+    const d = openDb(tmpFile(), () => t);
+    expect(d.story('g1')).toEqual({ since: null, feats: [], party: [], players: 0 });
+    const robin = { user: 'RobinOld', userId: 'u1' };
+    d.addFeat('g1', { kind: 'level', name: 'Mining', value: 12, gain: 2 }, robin);
+    d.addFeat('g2', { kind: 'level', name: 'Mining', value: 90, gain: 9 }, { user: 'Other', userId: 'u9' });
+    t = 2_000;
+    d.addFeat('g1', { kind: 'request' }, { ...robin, user: 'Robin' });
+    d.addFeat('g1', { kind: 'quest', name: 'Imp Catcher' }, { user: 'Sam', userId: 'u2' });
+    // A row without a user ID and a death name nobody.
+    d.addFeat('g1', { kind: 'total', value: 100 }, { user: 'legacy', userId: null });
+    d.addFeat('g1', { kind: 'death' });
+    const story = d.story('g1');
+    expect(story.since).toBe(1_000);
+    expect(story.players).toBe(2);
+    expect(story.party).toEqual([
+      { name: 'Robin', levels: 2, quests: 0, requests: 1 },
+      { name: 'Sam', levels: 0, quests: 1, requests: 0 },
+    ]);
+    expect(story.feats.map(f => [f.kind, f.name, f.value, f.by])).toEqual([
+      ['death', '', 0, null], ['total', '', 100, null], ['quest', 'Imp Catcher', 0, 'Sam'], ['level', 'Mining', 12, 'RobinOld'],
+    ]);
+    expect(d.story('g1', { from: 1_500, feats: 1, party: 1 })).toMatchObject({ players: 2, party: [{ name: 'Sam' }], feats: [{ kind: 'death' }] });
+    // An old row has only a name. The player who comes back with that name gets it.
+    d.raw.query("INSERT INTO feats (guild, at, kind, user) VALUES ('g1', 500, 'request', 'Kit'), ('g1', 600, 'request', 'Noa')").run();
+    expect(d.story('g1').players).toBe(4);
+    d.addFeat('g1', { kind: 'request' }, { user: 'Kit', userId: 'u3' });
+    expect(d.story('g1').party.find(p => p.name === 'Kit')?.requests).toBe(2);
+    expect(d.forgetPlayer('g1', 'u4', 'Noa')).toBe(1);
+    expect(d.forgetPlayer('g1', 'u3', 'Kit')).toBe(2);
+    expect(d.forgetPlayer('g1', 'u1')).toBe(2);
+    expect(d.story('g1').party.map(p => p.name)).toEqual(['Sam']);
+    expect(d.story('g1').feats.at(-1)).toMatchObject({ name: 'Mining', by: null });
+    expect(d.story('g2').players).toBe(1);
+    d.close();
+  });
+
+  test('the feats migration rebuilds the story from the rows that retention left', () => {
+    const file = tmpFile();
+    let t = 0;
+    const old = openDb(file, () => t);
+    const run = (user: string, userId: string | null, wake: 'instruction' | 'timer', from: number, to: number, outcome?: string) => {
+      t = from;
+      const id = old.enqueueInstruction('g1', user, 'x', wake, { userId });
+      old.startInstruction(id);
+      return { id, end: () => { t = to; old.finishInstruction(id, 'done', 'ok', 0); if (outcome) old.saveRequestOutcome(id, id, outcome); } };
+    };
+    const a = run('Robin', 'u1', 'instruction', 1_000, 5_000, 'done');
+    t = 2_000; old.addEvent('g1', 'level_up', 'x', { kind: 'level_up', skill: 'Mining', from: 10, level: 12 });
+    t = 2_500; old.addEvent('g1', 'death', 'x', { kind: 'death' });
+    t = 3_000; old.addEvent('g1', 'quest', 'x', { kind: 'quest' });
+    old.recordQuest('g1', 'Imp Catcher', a.id);
+    a.end();
+    const b = run('timer', null, 'timer', 6_000, 7_000);
+    t = 6_500; old.addEvent('g1', 'level_up', 'x', { kind: 'level_up', skill: 'Fishing', from: 4, level: 5 });
+    b.end();
+    t = 7_500; old.addEvent('g1', 'total_level', 'x', { kind: 'total_level', total: 100 });
+    old.raw.query('INSERT INTO events (guild, type, text, data, time) VALUES (?, ?, ?, ?, ?)').run('g1', 'level_up', 'x', '{broken', 7_600);
+    // The game announced no quest near this record: a player only confirmed an older one.
+    const c = run('Sam', 'u2', 'instruction', 9_000_000, 9_001_000, 'reply');
+    old.recordQuest('g1', 'Sheep Shearer', c.id);
+    c.end();
+    // Rows from before the user_id column: a player's row has a message, an operator's row has none.
+    old.setMessageId(run('Robin', null, 'instruction', 100, 200).id, 'm1');
+    old.setMessageId(run('Alex', null, 'instruction', 300, 400).id, 'm2');
+    run('operator', null, 'instruction', 500, 600);
+    old.raw.exec("UPDATE instructions SET status = 'done', ended_at = started_at + 100 WHERE status = 'running'");
+    old.raw.exec('DROP TABLE feats; PRAGMA user_version = 13;');
+    old.close();
+
+    const d = openDb(file);
+    expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
+    const story = d.story('g1');
+    expect(story.party).toEqual([{ name: 'Robin', levels: 2, quests: 1, requests: 2 }, { name: 'Alex', levels: 0, quests: 0, requests: 1 }]);
+    expect(story.feats.map(f => [f.kind, f.name, f.value, f.by, f.at])).toEqual([
+      ['quest', 'Sheep Shearer', 0, null, 9_000_000], ['total', '', 100, null, 7_500], ['level', 'Fishing', 5, null, 6_500],
+      ['quest', 'Imp Catcher', 0, 'Robin', 3_000], ['death', '', 0, null, 2_500], ['level', 'Mining', 12, 'Robin', 2_000],
+    ]);
+    d.close();
+  });
+
+  test('maintenance prunes >24h item_gain only', () => {
     const H = 3_600_000;
     let t = 100 * H;
     const d = openDb(tmpFile(), () => t);
-
-    // Seed instructions across guilds, wakes, and users (including renamed userId).
-    t = 100 * H;
-    d.enqueueInstruction('g1', 'AliceOld', 'old req', 'instruction', { userId: 'u1' });
-    t = 110 * H;
-    d.enqueueInstruction('g1', 'Bob', 'req 1', 'instruction', { userId: 'u2' });
-    d.enqueueInstruction('g1', 'Alice', 'req 2', 'instruction', { userId: 'u1' });
-    d.enqueueInstruction('g1', 'Alice', 'req 3', 'instruction', { userId: 'u1' });
-    d.enqueueInstruction('g1', 'Cara', 'req 4', 'instruction', { userId: 'u3' });
-    d.enqueueInstruction('g1', 'Bob', 'req 5', 'instruction', { userId: 'u2' });
-    d.enqueueInstruction('g1', 'timer', 'ignored timer', 'timer');
-    d.enqueueInstruction('g1', 'review', 'ignored review', 'review');
-    d.enqueueInstruction('g2', 'OtherGuild', 'req other', 'instruction', { userId: 'u9' });
-
-    expect(d.topAdventurersSince('g1', 105 * H, 2)).toEqual([
-      { name: 'Alice', count: 2 },
-      { name: 'Bob', count: 2 },
-    ]);
-    expect(d.topAdventurersSince('g1', 100 * H, 5)).toEqual([
-      { name: 'Alice', count: 3 },
-      { name: 'Bob', count: 2 },
-      { name: 'Cara', count: 1 },
-    ]);
 
     // Events: item_gain >24h should be pruned by maintenance(), while <24h item_gain and >24h non-item_gain stay.
     t = 100 * H;
@@ -1002,7 +1061,7 @@ describe('the item ledger and the finished quests', () => {
   test('ensurePerformanceIndexes creates indexes idempotently without bumping SCHEMA_VERSION and plans use them', () => {
     const file = tmpFile();
     const d = openDb(file);
-    expect(d.schemaVersion()).toBe(13);
+    expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
     const indexes = (d.raw.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
     for (const idx of ['spend_instruction', 'instructions_finished_player', 'events_guild_type_time']) {
       expect(indexes).toContain(idx);
@@ -1060,7 +1119,7 @@ describe('the item ledger and the finished quests', () => {
 
     // Reopening with all 3 indexes already present succeeds cleanly.
     const d2 = openDb(file);
-    expect(d2.schemaVersion()).toBe(13);
+    expect(d2.schemaVersion()).toBe(SCHEMA_VERSION);
     d2.close();
   });
 

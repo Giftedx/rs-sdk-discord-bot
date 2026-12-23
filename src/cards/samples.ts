@@ -9,7 +9,27 @@ const total = woodcutting.map((xp, i) => xp + firemaking[i]);
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 
 export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
-  level_up: { skill: 'Woodcutting', level: 31, xp: 8_033, from: 30, totalLevel: 214 },
+  story: {
+    day: 24, totalLevel: 1_012, quests: 58, players: 9,
+    party: [
+      { name: 'Robin', levels: 31, quests: 4, requests: 118 },
+      { name: 'Alex', levels: 12, quests: 2, requests: 40 },
+      { name: 'Sam', levels: 6, quests: 1, requests: 15 },
+      { name: 'Mika', levels: 3, quests: 0, requests: 9 },
+      { name: 'Kit', levels: 0, quests: 1, requests: 6 },
+      { name: 'Noa', levels: 0, quests: 0, requests: 3 },
+    ],
+    feats: [
+      { kind: 'level', name: 'Slayer', from: 38, value: 49, by: 'Robin', when: 'today' },
+      { kind: 'quest', name: 'Demon Slayer', by: 'Alex', when: 'today' },
+      { kind: 'total', value: 1_000, by: 'Robin', when: 'yesterday' },
+      { kind: 'level', name: 'Woodcutting', value: 60, when: 'yesterday' },
+      { kind: 'death', when: '20 Dec' },
+      { kind: 'quest', name: 'Imp Catcher', by: 'Kit', when: '19 Dec' },
+      { kind: 'level', name: 'Fishing', value: 40, by: 'Sam', when: '18 Dec' },
+    ],
+  },
+  level_up: { by: 'Robin', skill: 'Woodcutting', level: 31, xp: 8_033, from: 30, totalLevel: 214 },
   death: {
     place: 'Lumbridge swamp, south of the church',
     time: '2026-11-27 14:05 UTC',
@@ -33,14 +53,13 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   daily_recap: {
     date: '2026-11-27',
     counts: [
-      { label: 'instructions', value: 6 },
-      { label: 'level ups', value: 3 },
-      { label: 'deaths', value: 1 },
-      { label: 'xp gained', value: sum(total) },
-      { label: 'wakes', value: 41 },
-      { label: 'turns', value: 212 },
+      { label: 'Level-ups', value: 3 },
+      { label: 'Items', value: 212 },
+      { label: 'Deaths', value: 1 },
+      { label: 'Total XP', value: sum(total) },
     ],
     xp: [{ skill: 'Woodcutting', xp: sum(woodcutting) }, { skill: 'Firemaking', xp: sum(firemaking) }],
+    party: [{ name: 'Robin', levels: 2, quests: 0, requests: 4 }, { name: 'Alex', levels: 1, quests: 0, requests: 2 }],
   },
   status: {
     hp: 7,
@@ -176,6 +195,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     totalLevel: 312,
     combatLevel: 21,
     training: { name: 'Woodcutting', level: 31, xpPerHour: 14_200 },
+    slayer: { name: 'Cave bugs', left: 17 },
     queueLength: 2,
     queue: [
       { text: 'cook the raw trout at Lumbridge', user: 'alice', votes: 2 },

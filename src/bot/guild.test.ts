@@ -1666,7 +1666,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
       .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
     expect(allBtnIds).toEqual([
-      STATUS_ID, SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
+      STATUS_ID, 'story', SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
       QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
       PRAYER_BTN_ID, DIALOGUE_BTN_ID, HELP_BTN_ID,
     ]);
@@ -3135,8 +3135,21 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     await waitFor(() => fSingle.gallerySent.length > 0, 'the gallery milestone post');
     expect(fSingle.gallerySent).toHaveLength(1);
     expect((fSingle.gallerySent[0]!.files as { attachment: Uint8Array }[]).map(f => f.attachment)).toEqual([livePng, f2, f3]);
+    // The level goes into the story with the player's name, and the milestone post thanks the player.
+    const story = fSingle.db.story(fSingle.gCfg.name);
+    expect(story.feats).toMatchObject([{ kind: 'level', name: 'Attack', value: 10, by: 'alice' }]);
+    expect(story.party).toMatchObject([{ name: 'alice', levels: 10 - SAMPLE_STATE.skills.find(s => s.name === 'Attack')!.baseLevel }]);
+    // A death during a request names nobody.
+    fSingle.setState({ at: Date.now(), state: { ...SAMPLE_STATE, skills: [{ name: 'Attack', level: 10, baseLevel: 10, experience: 1154 }], player: { ...SAMPLE_STATE.player, hp: 0, maxHp: 10 } } });
+    gSingle.tick();
+    fSingle.setState({ at: Date.now(), state: { ...SAMPLE_STATE, skills: [{ name: 'Attack', level: 10, baseLevel: 10, experience: 1154 }] } });
+    gSingle.tick();
+    await waitFor(() => fSingle.db.story(fSingle.gCfg.name).feats.length === 2, 'the death');
+    expect(fSingle.db.story(fSingle.gCfg.name).feats[0]).toMatchObject({ kind: 'death', by: null });
     releaseSingle();
     await gSingle.stop();
+    // The stop sends the level post that waited for the merge window.
+    expect(fSingle.channelSent.map(m => m.content).join('\n')).toContain('Milestone: Attack 10! Thanks to alice.');
     fSingle.db.close();
   });
 

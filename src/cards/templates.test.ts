@@ -191,11 +191,14 @@ describe('card page', () => {
     }
   });
 
-  test('the page has a CSP that blocks network loads and uses no external font', () => {
+  test('the page has a CSP that blocks network loads and carries its own fonts', () => {
     expect(CARD_PAGE_HTML).toContain("default-src 'none'");
     expect(CARD_PAGE_HTML).toContain('img-src data:');
-    expect(CARD_PAGE_HTML).not.toMatch(/https?:\/\//);
-    expect(CARD_PAGE_HTML).not.toContain('@font-face');
+    // Booleans, so that a failure does not print the fonts.
+    expect(/https?:\/\//.test(CARD_PAGE_HTML)).toBe(false);
+    const fonts = CARD_PAGE_HTML.match(/@font-face\{[^}]{0,120}/g) ?? [];
+    expect(fonts).toHaveLength(3);
+    for (const f of fonts) expect(f).toContain('src:url(data:font/woff2;base64,');
   });
 
   test('CARD_SIZES bounds accommodate full-height cards and schema accepts prototype-named skills safely', () => {

@@ -175,6 +175,10 @@ export const SLASH_COMMANDS = [
     .addStringOption(o => o.setName('instruction').setDescription('What you want the character to do in-game').setRequired(false)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
+    .setName('story')
+    .setDescription('Show our story: the latest feats and the players who made them')
+    .addBooleanOption(o => o.setName('forget_me').setDescription('True to take your name out of the story').setRequired(false)),
+  new SlashCommandBuilder()
     .setName('goal')
     .setDescription('Show the goal, its progress and the autopilot')
     .addBooleanOption(o => o.setName('clear').setDescription('True to clear the goal and stop the autopilot').setRequired(false)),

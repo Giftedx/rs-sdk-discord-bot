@@ -8,11 +8,12 @@ import { skillName } from '../shared/goal';
 import { hasVisible } from '../shared/sanitize';
 import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 
-export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue';
-export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue'];
+export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue' | 'story';
+export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue', 'story'];
 
 // The words that ask for each card. The first match wins, so the narrow kinds come first.
 const PICK: [InfoKind, RegExp][] = [
+  ['story', /\b(?:(?:our|your) (?:story|history|party|feats)|hall of fame|who(?: has)? (?:helped|played)(?: (?:you|us))? (?:the )?most|(?:in|joined) (?:the|our) party)\b/i],
   ['dialogue', /\b(dialogues?|dialogs?|conversations?|what did .+ say)\b/i],
   ['ge', /\b(ge|grand exchange|exchange|offers?)\b/i],
   ['trade', /\b(trade|trading|traded)\b/i],

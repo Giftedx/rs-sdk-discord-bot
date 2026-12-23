@@ -60,6 +60,7 @@ export interface ViewInput {
   quests?: { done: number; total?: number };
   totalLevel?: number;
   combatLevel?: number;
+  slayer?: CardView['slayer'];
   showSpend?: boolean;
 }
 
@@ -148,6 +149,7 @@ export function cardView(v: ViewInput): CardView {
     ...(v.quests ? { quests: v.quests } : {}),
     ...(v.totalLevel !== undefined ? { totalLevel: v.totalLevel } : {}),
     ...(v.combatLevel !== undefined ? { combatLevel: v.combatLevel } : {}),
+    ...(v.slayer ? { slayer: v.slayer } : {}),
   };
 }
 
@@ -317,6 +319,7 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
         data: {
           skill: subject.skill, level: subject.level, xp: state?.skills[subject.skill]?.xp ?? 0, from: subject.from,
           ...(state && Object.keys(state.skills).length > 0 ? { totalLevel: totalLevel(state) } : {}),
+          ...(subject.by && hasVisible(subject.by) ? { by: subject.by } : {}),
         },
       };
     case 'death': {
@@ -341,8 +344,6 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
         { label: 'Level-ups', value: r.levelUps },
         ...(r.quests ? [{ label: 'Quests', value: r.quests }] : []),
         { label: 'Items', value: r.items },
-        // The card shows eight counts. A finished quest takes the place of the distinct loot.
-        ...(r.distinctItems !== undefined && !r.quests ? [{ label: 'Distinct loot', value: r.distinctItems }] : []),
         ...(r.coins !== undefined && r.coins > 0 ? [{ label: 'Coins', value: r.coins }] : []),
         { label: 'Deaths', value: r.deaths },
         { label: 'Instructions', value: r.instructions },
@@ -355,6 +356,7 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
           date: new Date(at.getTime() - 1).toISOString().slice(0, 10),
           counts: counts.slice(0, 8),
           ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill } : {}),
+          ...(r.party && r.party.length > 0 ? { party: r.party } : {}),
         },
       };
     }

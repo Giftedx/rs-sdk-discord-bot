@@ -1,25 +1,40 @@
 // Card page HTML, CSS, and client-side DOM renderer. The page script builds the DOM with
 // createElement and textContent only, because item names and player names are untrusted.
+import { readFileSync } from 'node:fs';
 import { MAP_FUNCTIONS } from './route-map';
 
-// The look is the game interface of 2004: brown stone panels, square corners, orange titles,
-// yellow numbers and a black text shadow, with the light parchment of the chat box.
-// The font is a system font: Arial, else Liberation Sans. The page loads no font file.
-const CSS = `
+// The page can load nothing, so each font goes into the style as a data URL. The fonts have the SIL
+// Open Font License (src/cards/fonts/*-OFL.txt). A letter that they lack, for example a Cyrillic
+// name, comes from Arial or Liberation Sans.
+const font = (family: string, weight: number, file: string, more = '') =>
+  `@font-face{font-family:"${family}";font-weight:${weight};${more}src:url(data:font/woff2;base64,${readFileSync(new URL(`./fonts/${file}`, import.meta.url)).toString('base64')}) format("woff2")}`;
+const FONTS = [
+  font('Chronicle', 700, 'grenze-gotisch-700.woff2'),
+  // 110%: this font has smaller letters than Arial at the same size.
+  font('Ledger', 700, 'alegreya-sans-700.woff2', 'size-adjust:110%;'),
+  font('Ledger', 500, 'alegreya-sans-500.woff2', 'size-adjust:110%;'),
+].join('\n');
+
+// The look is the game interface of 2004, told as a chronicle: brown stone panels with gold studs,
+// orange blackletter titles, yellow numbers and a black text shadow, with ink on parchment for
+// everything that a player or an NPC said.
+const CSS = `${FONTS}
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{background:#1d1a16;color:#fff;font:bold 15px/1.3 Arial,"Liberation Sans",Helvetica,sans-serif;font-feature-settings:"tnum" 1;overflow:hidden}
+html,body{background:#1d1a16;color:#fff;font:bold 15px/1.3 Ledger,Arial,"Liberation Sans",Helvetica,sans-serif;font-variant-numeric:lining-nums tabular-nums;overflow:hidden}
 .card{position:relative;width:100%;padding:10px;display:flex;flex-direction:column;gap:9px;overflow:hidden;text-shadow:1px 1px 0 #000;
-background:repeating-linear-gradient(45deg,rgba(255,255,255,.025) 0 2px,transparent 2px 6px),repeating-linear-gradient(-45deg,rgba(0,0,0,.07) 0 3px,transparent 3px 8px),#3e3529;
-border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17}
+background:repeating-linear-gradient(45deg,rgba(255,255,255,.022) 0 2px,transparent 2px 6px),repeating-linear-gradient(-45deg,rgba(0,0,0,.07) 0 3px,transparent 3px 8px),#3e3529;
+border:2px solid #000;box-shadow:inset 0 0 0 2px #7d6f58,inset 0 0 0 4px #221d17}
+.card:after{content:'';position:absolute;inset:1px;pointer-events:none;--s:radial-gradient(circle at 38% 34%,#ffe9a8 0 1px,#c8932f 2px,#5d3f10 3.4px,#1a1208 4px 4.6px,transparent 5px);
+background:var(--s) 0 0,var(--s) 100% 0,var(--s) 0 100%,var(--s) 100% 100%;background-size:10px 10px;background-repeat:no-repeat}
 .head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:2px 4px 0}
-.kicker{font-size:17px;color:#ff981f;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kicker{font:700 23px/1.12 Chronicle,Ledger,Arial,sans-serif;letter-spacing:.2px;color:#ff981f;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .card.death .kicker,.kicker.red{color:#ff3a2a}
 .meta{font-size:13px;color:#c9b98f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .well{background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:8px 10px;display:flex;flex-direction:column;gap:7px;min-width:0}
 .label{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:#ff981f}
 .label > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .label .v{color:#ffff00}
-.title{font-size:24px;line-height:1.15;color:#ffff00;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.title{font:700 27px/1.1 Chronicle,Ledger,Arial,sans-serif;color:#ffff00;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .title.one{-webkit-line-clamp:1}.title.red{color:#ff3a2a}
 .sub{color:#ffffff;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
 .sub.o{color:#ff981f}
@@ -35,22 +50,21 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .dialogue .speaker{color:#850d08;font-size:16px;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dialogue .long{font-size:12px}
 .dialogue .player .speaker{color:#192f88}
-.chat{background:linear-gradient(#e2d5b3,#d3c39b);border:2px solid #000;box-shadow:inset 0 0 0 2px #a8946a;color:#000;text-shadow:none;padding:7px 11px 8px;font-size:14px;line-height:1.38;display:flex;flex-direction:column;gap:3px}
-.chat .said{color:#0000e0}.chat .who{color:#000}.chat .game{color:#000;font-weight:normal}
-.chat .big{color:#000080;font-size:16px;text-align:center}.chat .mid{text-align:center}
+.chat{background:radial-gradient(130% 160% at 50% 0,transparent 55%,rgba(120,78,26,.28)),linear-gradient(#e8dcbb,#d6c69d);border:2px solid #000;box-shadow:inset 0 0 0 2px #a8946a;color:#1c1108;text-shadow:none;padding:7px 11px 8px;font-size:14px;line-height:1.38;display:flex;flex-direction:column;gap:3px}
+.chat .said{color:#14328c}.chat .who{color:#7a1a10}.chat .game{color:#1c1108;font-weight:500}
+.chat .big{color:#7a1a10;font:700 21px/1.15 Chronicle,Ledger,Arial,sans-serif;text-align:center}.chat .mid{text-align:center}
 .reply{display:flex;align-items:center;gap:10px;border-top:1px solid #b29e74;padding-top:5px;margin-top:3px}
 .reply img{width:78px;height:78px;flex:none;image-rendering:pixelated}
 .reply .game{flex:1;min-width:0;text-align:center;font-size:15px;line-height:1.28}
 .drops{display:flex;flex-wrap:wrap;gap:5px}
-.drop{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px 0 5px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;font-size:13.5px;white-space:nowrap;max-width:100%}
+.drop{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px 0 6px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;font-size:13.5px;white-space:nowrap;max-width:100%}
 .drop .nm{color:#fff;overflow:hidden;text-overflow:ellipsis}
 .drop img{width:24px;height:22px;object-fit:contain;image-rendering:pixelated;flex:none}
-.drop .ph{width:22px;height:20px;background:#14110d;flex:none}
 .drop .lv{color:#ffff00}
 .up{color:#00ff00}.down{color:#ff3a2a}
 .stats{display:grid;gap:6px}
 .stat{display:flex;flex-direction:column;gap:2px;padding:7px 10px;background:#2b251e;border:1px solid #14110d;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;min-width:0}
-.stat .v{font-size:21px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .v{font-size:20px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat .l{font-size:12.5px;color:#ff981f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{flex:none;display:inline-flex;align-items:center;justify-content:center}
 .badge img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;filter:drop-shadow(1px 1px 0 #000)}
@@ -247,6 +261,34 @@ border:2px solid #000;box-shadow:inset 0 0 0 2px #6e6352,inset 0 0 0 4px #221d17
 .qitem .qu{color:#c9b98f;font-size:12px;flex:none}.qitem .qv{color:#ffff00;font-size:12px;flex:none}
 .notice{background:#2b251e;border:1px solid #14110d;border-left:3px solid #ff981f;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:6px 10px;font-size:13px;line-height:1.32;color:#f5e6c4}
 .notice.error{border-left-color:#ff3a2a;color:#ffd4cf}.notice.info{border-left-color:#c9b98f;color:#e6dcc4}
+.story{padding:9px}
+.sheet{position:relative;padding:14px 20px 16px;color:#2b1a0a;text-shadow:none;border:2px solid #000;display:flex;flex-direction:column;gap:12px;
+background:radial-gradient(110% 80% at 50% 45%,transparent 60%,rgba(104,62,16,.42)),repeating-linear-gradient(91deg,rgba(110,72,24,.035) 0 1px,transparent 1px 5px),linear-gradient(#ecdfbd,#dccba0);
+box-shadow:inset 0 0 0 2px #a8946a,inset 0 0 0 5px #e6d8b2,inset 0 0 0 6px #b0894a}
+.sheet h1{font:700 45px/.95 Chronicle,Ledger,Arial,sans-serif;color:#7a1a10;text-align:center}
+.sheet .day{text-align:center;font-size:14px;color:#5a3d1c}
+.rule{display:flex;align-items:center;gap:9px;font:700 21px/1 Chronicle,Ledger,Arial,sans-serif;color:#7a1a10}
+.rule:before,.rule:after{content:'';flex:1;height:5px;border:solid #9c7434;border-width:1px 0}
+.crew{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}
+.nearby .kicker{font-size:19px}
+.crew.one{grid-template-columns:auto;justify-content:center}
+.crew.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.hero{display:flex;align-items:center;gap:9px;min-width:0;line-height:1.16}
+.hero svg{flex:none;width:40px;height:47px;filter:drop-shadow(1px 2px 1px rgba(40,20,0,.45))}
+.hero svg text{fill:#ffe9a8;font:700 25px Chronicle,Ledger,Arial,sans-serif;text-shadow:none}
+.hero .words{min-width:0;flex:1}
+.hero .hn{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hero .hd{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:500;color:#5a3d1c}
+.feats{display:flex;flex-direction:column}
+.feat{display:flex;align-items:center;gap:10px;min-height:31px;padding:3px 2px;border-bottom:1px solid rgba(122,80,30,.32)}
+.feat:last-child{border-bottom:0}
+.feat>img{width:24px;height:24px;object-fit:contain;image-rendering:pixelated;flex:none;filter:drop-shadow(1px 1px 0 rgba(40,20,0,.6))}
+.feat .mark{width:10px;height:10px;margin:0 7px;flex:none;background:#7a1a10;transform:rotate(45deg)}
+.feat .fn{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.feat .fb{flex:1;min-width:0;font-weight:500;font-size:14px;color:#5a3d1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.feat .fw{font-size:13px;font-weight:500;color:#5a3d1c;white-space:nowrap}
+.sheet .blank{text-align:center;font-weight:500;font-size:16px;padding:6px 0}
+.well .hero .hn{color:#fff}.well .hero .hd{color:#c9b98f}
 .foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 4px;font-size:12px;color:#c9b98f}
 .foot .fm{color:#ff981f;white-space:nowrap;flex:none}
 svg text{fill:#ff981f;font-size:11px;font-family:inherit;font-weight:bold}
@@ -422,7 +464,7 @@ export const CARD_PAGE_SCRIPT = `
   }
   function drop(lead, parts){
     var d = el('span','drop');
-    d.appendChild(lead);
+    if (lead) d.appendChild(lead);
     parts.forEach(function(p){ d.appendChild(el('span', p[1], p[0])); });
     return d;
   }
@@ -433,7 +475,72 @@ export const CARD_PAGE_SCRIPT = `
     return l;
   }
 
+  // The arms of a player: the name picks the colour and the pattern, so they stay the same.
+  var TINCTURES = ['#8c1f1a', '#1f4480', '#23613a', '#5c2d6b', '#332c28', '#94541a'];
+  var CHARGES = ['M20 1V46', 'M4 9L30 37', 'M8 31L20 19L32 31', 'M1 21H39', 'M20 1V46M1 21H39'];
+  function arms(name){
+    var sum = 7;
+    Array.from(name).forEach(function(ch){ sum = (sum * 31 + ch.codePointAt(0)) % 1000003; });
+    var svg = svgEl('svg', { viewBox: '0 0 40 47' });
+    var shape = 'M2 2H38V22C38 34 30 41 20 45.5C10 41 2 34 2 22Z';
+    svg.appendChild(svgEl('path', { d: shape, fill: TINCTURES[sum % TINCTURES.length] }));
+    svg.appendChild(svgEl('path', { d: CHARGES[Math.floor(sum / 7) % CHARGES.length], stroke: '#d9a441', 'stroke-width': 6, 'stroke-opacity': .38, fill: 'none' }));
+    svg.appendChild(svgEl('path', { d: shape, fill: 'none', stroke: '#1a1208', 'stroke-width': 3.6 }));
+    svg.appendChild(svgEl('path', { d: shape, fill: 'none', stroke: '#d9a441', 'stroke-width': 1.7 }));
+    var letter = svgEl('text', { x: 20, y: 29, 'text-anchor': 'middle' });
+    letter.textContent = (Array.from(name)[0] || '?').toUpperCase();
+    svg.appendChild(letter);
+    return svg;
+  }
+  function plural(n, word){ return n ? [fmt(n) + ' ' + word + (n === 1 ? '' : 's')] : []; }
+  function crew(list, cls){
+    var g = el('div', 'crew' + (cls || ''));
+    list.forEach(function(p){
+      var h = el('div','hero'), words = el('div','words');
+      h.appendChild(arms(p.name));
+      words.appendChild(el('div','hn',p.name));
+      var feats = plural(p.levels, 'level').concat(plural(p.quests, 'quest'));
+      if (feats.length) words.appendChild(el('div','hd',feats.join(DOT)));
+      if (p.requests) words.appendChild(el('div','hd',plural(p.requests, 'request')[0]));
+      h.appendChild(words);
+      g.appendChild(h);
+    });
+    return g;
+  }
+
   var R = Object.assign(Object.create(null), {
+    story: function(c, d, icons){
+      var sheet = el('div','sheet');
+      sheet.appendChild(el('h1','','Our Story'));
+      var facts = ['Day ' + fmt(d.day)];
+      if (d.totalLevel) facts.push('Total level ' + fmt(d.totalLevel));
+      if (d.quests) facts.push(plural(d.quests, 'quest')[0]);
+      sheet.appendChild(el('div','day',facts.join(DOT)));
+      if (d.party.length) {
+        sheet.appendChild(el('div','rule','The party'));
+        sheet.appendChild(crew(d.party, d.party.length === 1 ? ' one' : d.party.length === 2 || d.party.length === 4 ? ' two' : ''));
+        var rest = d.players - d.party.length;
+        if (rest > 0) sheet.appendChild(el('div','day','and ' + fmt(rest) + ' more'));
+      }
+      if (d.feats.length) {
+        sheet.appendChild(el('div','rule','Latest feats'));
+        var list = el('div','feats');
+        d.feats.forEach(function(f){
+          var row = el('div','feat');
+          var tab = SKILL_IMG['tab:' + (f.kind === 'total' ? 'skills' : f.kind === 'death' ? 'combat' : 'quests')];
+          var src = (f.kind === 'quest' && iconSrc(icons, 'quest:' + f.name)) || tab;
+          if (f.kind === 'level') row.appendChild(badge(f.name || '?', 24));
+          else row.appendChild(src ? img(src, f.kind) : el('span','mark'));
+          row.appendChild(el('span','fn', f.kind === 'level' ? f.name + ' ' + (f.from ? f.from + ARROW : '') + f.value : f.kind === 'total' ? 'Total level ' + fmt(f.value || 0) : f.kind === 'quest' ? f.name || 'A quest' : 'Oh dear, we died'));
+          row.appendChild(el('span','fb', f.by ? 'thanks to ' + f.by : ''));
+          row.appendChild(el('span','fw', f.when));
+          list.appendChild(row);
+        });
+        sheet.appendChild(list);
+      }
+      if (!d.party.length && !d.feats.length) sheet.appendChild(el('div','blank','The first page is empty. It starts with your first request.'));
+      c.appendChild(sheet);
+    },
     level_up: function(c, d, icons){
       head(c, 'Level up', d.totalLevel ? 'Total level ' + fmt(d.totalLevel) : null);
       var chat = el('div','chat');
@@ -443,6 +550,7 @@ export const CARD_PAGE_SCRIPT = `
       words.appendChild(el('div','big clamp clamp2','Congratulations, you just advanced ' + (/^[aeiou]/i.test(d.skill) ? 'an ' : 'a ') + d.skill + ' level.'));
       var lv = d.from && d.from < d.level - 1 ? 'Your ' + d.skill + ' level went from ' + d.from + ' to ' + d.level + '.' : 'Your ' + d.skill + ' level is now ' + d.level + '.';
       words.appendChild(el('div','mid clamp clamp2',lv));
+      if (d.by) words.appendChild(el('div','mid clamp clamp2','Thanks to ' + d.by + '.'));
       top.appendChild(words);
       chat.appendChild(top);
       c.appendChild(chat);
@@ -510,7 +618,7 @@ export const CARD_PAGE_SCRIPT = `
       (d.inventory || []).forEach(function(x){
         var src = iconSrc(icons, x.id);
         var n = x.after - x.before;
-        list.push(drop(src ? img(src, x.name) : el('span','ph'), [[x.name, 'nm'], [signed(n), n > 0 ? 'up' : n < 0 ? 'down' : '']]));
+        list.push(drop(src ? img(src, x.name) : null, [[x.name, 'nm'], [signed(n), n > 0 ? 'up' : n < 0 ? 'down' : '']]));
       });
       if (list.length) {
         var box = el('div','drops');
@@ -545,6 +653,11 @@ export const CARD_PAGE_SCRIPT = `
       head(c, 'Daily recap', 'Last 24 hours');
       c.appendChild(css(el('div','title one',nice), 'padding:0 4px'));
       c.appendChild(stats(d.counts.map(function(x){ return [x.display || fmt(x.value), x.label]; }), Math.min(4, Math.max(1, d.counts.length))));
+      if (d.party && d.party.length) {
+        var heroes = well('Heroes of the day');
+        heroes.appendChild(crew(d.party, ' two'));
+        c.appendChild(heroes);
+      }
       if (d.xp && d.xp.length) {
         var list = d.xp.slice().sort(function(a, b){ return b.xp - a.xp; });
         var total = list.reduce(function(a, x){ return a + x.xp; }, 0);
@@ -1015,7 +1128,7 @@ export const CARD_PAGE_SCRIPT = `
 
   var LINE = ['#ffff00','#00ff00','#ff981f','#5fb0ff'];
   R.xp_chart = function(c, d){
-    head(c, 'XP per hour', d.title);
+    head(c, 'Experience per hour', d.title);
     function color(s, i){ return LINE[i % LINE.length]; }
     var leg = el('div','legend');
     d.series.forEach(function(s, i){
@@ -1218,6 +1331,15 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(tr);
     }
 
+    if (d.slayer) {
+      var hunt = well();
+      hunt.classList.add('train');
+      hunt.appendChild(badge('Slayer', 20));
+      hunt.appendChild(el('span','tn','Slayer task' + DOT + d.slayer.name));
+      hunt.appendChild(el('span','tr',fmt(d.slayer.left) + ' left'));
+      c.appendChild(hunt);
+    }
+
     if (d.queue && d.queue.length) {
       var qw = well('Up Next', fmt(d.queueLength) + ' waiting');
       var ql = el('div','qlist');
@@ -1282,11 +1404,20 @@ export const CARD_PAGE_SCRIPT = `
     })).then(function(){ return Object.keys(SKILL_IMG).length; });
   };
 
+  // Some cards measure their text while they draw, so the page needs its fonts before the first card.
+  // A font that fails to load leaves the system font.
+  var fontsReady = document.fonts
+    ? Promise.all(Array.from(document.fonts, function(f){ return f.load().catch(function(){}); })) : Promise.resolve();
+
   // Draws the card and returns the height of its content in CSS pixels.
   // Optional PNG data URL for the game view, equipment portrait or nearby map.
   window.renderCard = function(kind, data, icons, frame){
     var draw = R[kind];
     if (!draw) throw new Error('unknown card kind');
+    return fontsReady.then(function(){ return paint(draw, kind, data, icons, frame); });
+  };
+
+  function paint(draw, kind, data, icons, frame){
     var root = document.getElementById('root');
     root.replaceChildren();
     var card = el('div','card ' + kind);
@@ -1306,7 +1437,7 @@ export const CARD_PAGE_SCRIPT = `
     return Promise.all(imgs.map(function(i){ return i.decode().catch(function(){}); })).then(function(){
       return Math.ceil(card.getBoundingClientRect().height);
     });
-  };
+  }
 
   window.clearCard = function(){
     var root = document.getElementById('root');
@@ -1318,8 +1449,8 @@ export const CARD_PAGE_SCRIPT = `
 })();
 `;
 
-// The CSP blocks every load except inline style, inline script and data: images.
+// The CSP blocks every load except inline style, inline script, data: images and data: fonts.
 export const CARD_PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>${CSS}</style></head><body><div id="root" style="width:100vw"></div>
 <script>${CARD_PAGE_SCRIPT}</script></body></html>`;

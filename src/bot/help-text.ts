@@ -90,6 +90,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       name: '🔘 What the buttons do',
       value: [
         '**Status**: private details, and buttons to cancel your requests',
+        '**Our Story**: our latest feats, and the players whose requests made them. `/story` shows it too.',
         '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and completed quests',
         '**Market (GE)**: the last market offers I saw · **Nearby**: local map, monsters, players and loot',
         '**Prayer** shows points, active prayers and unlock levels. **Equipment** shows my outfit turning. **Dialogue** shows recent NPC conversations.',
@@ -127,7 +128,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
   return {
     title: '🗺️ How to Play',
     description: [
-      'We all control **one adventurer** in a 2004-era RuneScape world. Tell me what you want in plain words, and the AI plays it for us, one request at a time.',
+      'We all control **one adventurer** in a 2004-era RuneScape world. Tell me what you want in plain words, and the AI plays it for us, one request at a time. Each level and quest that your request earns goes into **our story** with your name.',
       talkLine(h.readAll),
     ].join('\n'),
     color: 0xc8a165,

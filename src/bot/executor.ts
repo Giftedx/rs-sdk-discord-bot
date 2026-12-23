@@ -32,6 +32,7 @@ import { questsData, showCardKind, slayerLine } from './info-cards';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
+import { playerOf } from './story';
 import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
@@ -560,6 +561,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
       const r = db.recordQuest(guildCfg.name, name, cur.row.id);
       if (r.added) {
+        // An older quest that only a dialogue confirms is a feat of nobody in this request.
+        db.addFeat(guildCfg.name, { kind: 'quest', name }, priorDialogue ? null : playerOf(cur.row));
         if (!priorDialogue && cur.unrecordedQuests) {
           cur.unrecordedQuests--;
           (cur.questCompletions ??= []).push(name);
@@ -1008,6 +1011,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
         const ended = endedOf(outcome);
         if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
+        if (wake === 'instruction' && !['reply', 'failed', 'stopped'].includes(ended)) db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
         return { cont, outcome, ended };
       })();
       if (ctx.stopping) return;

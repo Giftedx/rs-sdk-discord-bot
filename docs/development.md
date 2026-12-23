@@ -165,6 +165,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-*.png`). |
+| `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |
 
 ## Configuration
 

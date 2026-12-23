@@ -15,6 +15,7 @@ import { STATUS_ID } from '../discord/status-card';
 import { periodBounds } from '../orchestrator/budget';
 import type { InstructionRow } from '../orchestrator/db';
 import type { CompactState as WakeState } from '../orchestrator/wakes';
+import { storyData, storyText } from './story';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
@@ -127,6 +128,7 @@ export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], st
   user_limit: `You already have ${DEFAULT_MAX_QUEUED_PER_USER} requests waiting in the queue — use /cancel (or react ❌) to cancel one first.`,
 };
 
+export const STORY_BTN_ID = 'story';
 export const SKILLS_BTN_ID = 'skills';
 export const INVENTORY_BTN_ID = 'inventory';
 export const EQUIPMENT_BTN_ID = 'equipment';
@@ -175,6 +177,7 @@ function buttonLabel(prefix: string, text: string): string {
 }
 
 const CARD_BUTTON_IDS = new Set<InfoKind>([
+  STORY_BTN_ID,
   SKILLS_BTN_ID,
   INVENTORY_BTN_ID,
   EQUIPMENT_BTN_ID,
@@ -428,6 +431,11 @@ export function createGuildRouter(ctx: GuildContext) {
     if (kind === 'dialogue') {
       const data = cur && dialogueData(cur, clean);
       return data ? { req: { kind, data }, facts: 'Recent NPC dialogue is on the attached card.' } : null;
+    }
+    if (kind === 'story') {
+      const levels = cur ? skillsData(cur).skills.reduce((n, k) => n + k.base, 0) : 0;
+      const data = storyData(db.story(guildCfg.name), { totalLevel: levels, quests: db.finishedQuests(guildCfg.name).length }, now, clean);
+      return { req: { kind, data }, facts: storyText(data) };
     }
     if (kind === 'quests') {
       const rows = db.finishedQuests(guildCfg.name);
@@ -1537,7 +1545,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   async function handleCardButton(
-    interaction: ButtonInteraction,
+    interaction: ButtonInteraction | ChatInputCommandInteraction,
     member: RoleCheckMember,
     userId: string | undefined,
     cardKind: InfoKind,
@@ -1550,10 +1558,6 @@ export function createGuildRouter(ctx: GuildContext) {
       await interaction.reply({ content: 'Wait a few seconds before requesting another card.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    if (!cfg.cards) {
-      await interaction.reply({ content: 'Cards are turned off.', flags: MessageFlags.Ephemeral }).catch(() => {});
-      return;
-    }
     const info = infoCard(cardKind);
     if (!info) {
       await interaction.reply({
@@ -1561,6 +1565,11 @@ export function createGuildRouter(ctx: GuildContext) {
         ...(cardKind === 'bank' ? { components: [checkBankRow()] } : {}),
         flags: MessageFlags.Ephemeral,
       }).catch(() => {});
+      return;
+    }
+    const factsReply = (lead: string) => ({ content: `${lead}${capCodePoints(clean(info.facts), 1_800)}`.trim(), allowedMentions: { parse: [] as [] } });
+    if (!cfg.cards) {
+      await interaction.reply({ ...factsReply(''), flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
@@ -1577,7 +1586,8 @@ export function createGuildRouter(ctx: GuildContext) {
     if (ctx.stopping) return;
     const payload = png
       ? { files: [pictureFile(png, inspectionFilename(info.req.kind, png), clean(info.facts))], allowedMentions: { parse: [] as [] } }
-      : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
+      // The facts still answer the player when the picture fails.
+      : factsReply('I could not draw that card right now.\n');
     if (deferred) await interaction.editReply(payload).catch(() => {});
     else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
   }
@@ -1901,6 +1911,20 @@ export function createGuildRouter(ctx: GuildContext) {
           return;
         }
         await interaction.reply({ content: clean(stopCurrentWork(ctx.current?.row.id ?? null).replyText), flags: MessageFlags.Ephemeral }).catch(() => {});
+        return;
+      }
+      case 'story': {
+        if (interaction.options?.getBoolean?.('forget_me') && userId) {
+          const changed = db.forgetPlayer(guildCfg.name, userId, author);
+          await interaction.reply({
+            content: changed > 0
+              ? 'Done. Your name is out of our story. It comes back when a request of yours does something new.'
+              : 'Your name is not in our story.',
+            flags: MessageFlags.Ephemeral,
+          }).catch(() => {});
+          return;
+        }
+        await handleCardButton(interaction, member, userId, 'story');
         return;
       }
       case 'pause': {

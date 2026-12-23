@@ -3,9 +3,9 @@ import { readChathead, type Chathead } from '../shared/chathead';
 import { xpForLevel } from '../shared/goal';
 import { LANDMARK_RADIUS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark } from './route-map';
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue' | 'story';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue', 'story'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -116,7 +116,43 @@ export interface CardItem {
   count: number;
 }
 
+/** What the requests of one player did for the account. */
+export interface PartyMember {
+  name: string;
+  levels: number;
+  quests: number;
+  requests: number;
+}
+
+export interface StoryFeat {
+  kind: 'level' | 'total' | 'quest' | 'death';
+  /** The skill or the quest. */
+  name?: string;
+  /** The new level or total level. */
+  value?: number;
+  /** The level at the start of the day, when the day gained more than one. */
+  from?: number;
+  /** The player whose request did it. */
+  by?: string;
+  /** Preformatted, for example "today" or "20 Dec". */
+  when: string;
+}
+
+export interface StoryCard {
+  /** Days since the first feat or request. The first day is 1. */
+  day: number;
+  totalLevel?: number;
+  quests?: number;
+  /** The number of players in the party. Can be more than party.length. */
+  players: number;
+  party: PartyMember[];
+  /** Newest first. */
+  feats: StoryFeat[];
+}
+
 export interface LevelUpCard {
+  /** The player whose request did it. */
+  by?: string;
   skill: string;
   level: number;
   xp: number;
@@ -177,6 +213,8 @@ export interface DailyRecapCard {
   counts: { label: string; value: number; display?: string }[];
   /** XP gained per skill. */
   xp?: { skill: string; xp: number }[];
+  /** The players whose requests made the day, most levels and quests first. */
+  party?: PartyMember[];
 }
 
 export type LiveStatusState = 'live' | 'idle' | 'resting' | 'paused' | 'offline';
@@ -213,6 +251,8 @@ export interface LiveStatusCard {
   totalLevel?: number;
   combatLevel?: number;
   training?: { name: string; level: number; xpPerHour: number };
+  /** The Slayer task, as the game last said it. */
+  slayer?: { name: string; left: number };
   queueLength: number;
   queue?: LiveStatusQueueItem[];
   note?: string;
@@ -259,6 +299,7 @@ export interface DialogueCard {
 }
 
 export interface CardDataMap {
+  story: StoryCard;
   dialogue: DialogueCard;
   level_up: LevelUpCard;
   death: DeathCard;
@@ -281,12 +322,13 @@ export interface CardDataMap {
 
 /** The width of each card and its largest height. The picture is as high as its content. */
 export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
+  story: { width: 560, height: 1000 },
   dialogue: { width: 560, height: 1100 },
   level_up: { width: 560, height: 460 },
   death: { width: 560, height: 400 },
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
   instruction_receipt: { width: 548, height: 1060 },
-  daily_recap: { width: 600, height: 560 },
+  daily_recap: { width: 600, height: 680 },
   status: { width: 720, height: 600 },
   // 548 matches instruction_receipt so the 512x334 game view renders crisp 1:1 inside its frame.
   live_status: { width: 548, height: 1120 },
@@ -355,6 +397,8 @@ const LIMITS = {
   tradeItems: 28,
   quests: 100,
   questName: 60,
+  party: 6,
+  feats: 8,
 };
 
 export const MAX_LEVEL = 99;
@@ -445,6 +489,11 @@ function questEntry(k: Obj, kw: string): QuestEntry {
   return entry;
 }
 
+function partyMember(p: Obj, pw: string): PartyMember {
+  const n = (key: string) => num(p, key, pw, 0, 1_000_000);
+  return { name: str(p, 'name', 32, pw).replace(/\n/g, ' '), levels: n('levels'), quests: n('quests'), requests: n('requests') };
+}
+
 // rs-sdk skill_fishing/scripts/fishing_spots. A single Net or Bait can be a quest spot.
 const fishingTools = new Map([
   ['Net / Bait', [303, 307]], ['Net / Harpoon', [305, 311]],
@@ -471,12 +520,36 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       out = { lines, ...(chathead ? { chathead } : {}) };
       break;
     }
+    case 'story': {
+      const story: StoryCard = {
+        day: num(o, 'day', w, 1, 100_000),
+        players: num(o, 'players', w, 0, 1_000_000),
+        party: rows(o, 'party', LIMITS.party, w, partyMember) ?? [],
+        feats: rows(o, 'feats', LIMITS.feats, w, (f, fw): StoryFeat => {
+          const kind = (['level', 'total', 'quest', 'death'] as const).find(k => k === f.kind);
+          if (!kind) throw new CardDataError(`${fw}.kind: unknown feat`);
+          const name = optStr(f, 'name', LIMITS.questName, fw);
+          const value = optNum(f, 'value', fw, 1, 3_000);
+          const from = optNum(f, 'from', fw, 1, 126);
+          const by = optStr(f, 'by', 32, fw);
+          return { kind, ...(from !== undefined ? { from } : {}), when: str(f, 'when', 20, fw), ...(name ? { name } : {}), ...(value !== undefined ? { value } : {}), ...(by ? { by } : {}) };
+        }) ?? [],
+      };
+      const total = optNum(o, 'totalLevel', w, 1, 3_000);
+      if (total !== undefined) story.totalLevel = total;
+      const quests = optNum(o, 'quests', w, 0, 500);
+      if (quests !== undefined) story.quests = quests;
+      out = story;
+      break;
+    }
     case 'level_up': {
       const l: LevelUpCard = { skill: str(o, 'skill', LIMITS.name, w), level: num(o, 'level', w, 1, 126), xp: num(o, 'xp', w, 0, 200_000_000) };
       const from = optNum(o, 'from', w, 1, 126);
       if (from !== undefined) l.from = from;
       const total = optNum(o, 'totalLevel', w, 1, 3_000);
       if (total !== undefined) l.totalLevel = total;
+      const by = optStr(o, 'by', 32, w);
+      if (by) l.by = by;
       const p = levelProgress(l.level, l.xp);
       if (p) l.progress = p;
       out = l;
@@ -536,6 +609,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       };
       const xp = rows(o, 'xp', LIMITS.skills, w, (k, kw) => ({ skill: str(k, 'skill', LIMITS.name, kw), xp: num(k, 'xp', kw, 0, 200_000_000) }));
       if (xp) d.xp = xp;
+      const party = rows(o, 'party', 4, w, partyMember);
+      if (party?.length) d.party = party;
       out = d;
       break;
     }
@@ -819,6 +894,11 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
           level: num(tr, 'level', tw, 1, 99),
           xpPerHour: num(tr, 'xpPerHour', tw, 0, 1_000_000_000),
         };
+      }
+      if (o.slayer !== undefined) {
+        const sw = `${w}.slayer`;
+        const task = obj(o.slayer, sw);
+        ls.slayer = { name: str(task, 'name', LIMITS.name, sw), left: num(task, 'left', sw, 1, 10_000) };
       }
       const qList = rows(o, 'queue', 3, w, (k, kw) => {
         const item: LiveStatusQueueItem = { text: str(k, 'text', 60, kw) };
