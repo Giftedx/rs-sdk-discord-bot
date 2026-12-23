@@ -495,4 +495,55 @@ describe('world-data', () => {
     expect(diamond).toContain('Shared drop table: Gem/Rare table (~randomjewel)');
     expect(diamond).toContain('Rare drop table (~ultrarare_getitem)');
   }, 30_000);
+
+  describe.if(existsSync(join(REAL_CONTENT, 'pack', 'obj.pack')))('with the pinned server content', () => {
+    test('an item answer names the common item first, one line per NPC name, and the odds', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      const bones = wd.findItemSource('Bones');
+      expect(bones.startsWith('=== Bones (id 526')).toBe(true);
+      const lines = bones.split('\n').filter(l => l.startsWith('- Dropped by: Al-Kharid warrior'));
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain('always');
+      expect(wd.findItemSource('Rune scimitar')).toContain('- Dropped by: Fire giant (lvl 86, 1/128)');
+    }, 30_000);
+
+    test('the shop price uses the sell multiplier of the shop', () => {
+      const bread = sharedWorldData(REAL_CONTENT).findItemSource('Bread');
+      expect(bread).toContain("Ardougne Baker's Stall. (Baker) \u2014 stock 10, price ~12 gp");
+      expect(bread).toContain("Jiminua's Jungle Store. (Jiminua) \u2014 stock 10, price ~18 gp");
+    }, 30_000);
+
+    test('a place above the ground is not called near when the item is in a dungeon', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      // Fire giants are at z 9886, which is 6400 north of the square above them.
+      const near = wd.findItemSource('Rune scimitar', { x: 2562, z: 3486 }).split('\n').find(l => l.includes('Fire giant'))!;
+      expect(near).toContain('(2562,9886,0)');
+      expect(near).not.toMatch(/\b6\d{3} tiles/);
+    }, 30_000);
+
+    test('paladins, trolls and metal dragons have drops', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      expect(wd.inspectNpc('Paladin')).toContain('Medium clue scroll (1/128)');
+      expect(wd.inspectNpc('Troll')).toContain('- Always drops: Big bones (always)');
+      expect(wd.inspectNpc('Bronze dragon')).toContain('Rune longsword (1/128');
+    }, 30_000);
+
+    test('NPCs with the same drops say so once', () => {
+      expect(sharedWorldData(REAL_CONTENT).inspectNpc('Guard')).toMatch(/- Drops: the same as id \d+/);
+    }, 30_000);
+
+    test('findNameIn finds a real name in a phrase and nothing in plain words', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      expect(wd.findNameIn!('item', 'a rune scimitar')).toBe('Rune scimitar');
+      expect(wd.findNameIn!('npc', 'which monster')).toBeNull();
+      expect(wd.findNameIn!('npc', '')).toBeNull();
+    }, 30_000);
+
+    test('the loot summary follows the NPC id and is null for an unknown name', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      expect(wd.npcLootSummary!('Paladin', 20)).toContain('Drops for Paladin');
+      expect(wd.npcLootSummary!('Paladin', 20)).toBe(wd.npcLootSummary!('Paladin', 20));
+      expect(wd.npcLootSummary!('No such monster')).toBeNull();
+    }, 30_000);
+  });
 });

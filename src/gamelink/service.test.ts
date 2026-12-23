@@ -1100,7 +1100,8 @@ describe('gamelink client timeouts and abort', () => {
     });
     try {
       const client = await connectGameLink({ socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], pollMs: 20, requestTimeoutMs: 5_000, log: l => logs.push(l) });
-      await Bun.sleep(50);
+      // A busy machine can need more than one poll period to send the second poll.
+      for (let i = 0; i < 300 && pollCount < 2; i++) await Bun.sleep(10);
       expect(pollCount).toBeGreaterThanOrEqual(2);
       const t0 = Date.now();
       await client.close();

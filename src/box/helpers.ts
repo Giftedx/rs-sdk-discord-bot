@@ -51,7 +51,8 @@ export interface HelperBot {
   depositItem(target: InventoryItem | string | RegExp, amount?: number): Promise<{ success: boolean; message?: string }>;
   openBank?(timeout?: number): Promise<{ success: boolean; message?: string }>;
   closeBank?(timeout?: number): Promise<{ success: boolean; message?: string }>;
-  withdrawItem?(target: BankItem | string | RegExp | number, amount?: number, options?: { asNote?: boolean }): Promise<{ success: boolean; message?: string; amountWithdrawn?: number; item?: InventoryItem }>;
+  closeInterface?(timeout?: number): Promise<{ success: boolean; message?: string }>;
+  withdrawItem?(target: BankItem | string | RegExp | number, amount?: number, options?: { asNote?: boolean }): Promise<{ success: boolean; message?: string; reason?: string; amountWithdrawn?: number; item?: InventoryItem }>;
   openDoor?(target?: NearbyLoc | string | RegExp): Promise<{ success: boolean; message?: string; door?: NearbyLoc }>;
   interactLoc?(target: NearbyLoc | string | RegExp, option?: number | string | RegExp): Promise<{ success: boolean; message?: string; reason?: string }>;
   talkTo?(target: NearbyNpc | string | RegExp): Promise<{ success: boolean; message?: string }>;
@@ -1269,14 +1270,20 @@ interface SailRouteSpec {
   boardPlankOnly?: boolean;
 }
 
+const CUSTOMS_OFFICER_RE = /customs officer/i;
+/** The customs officer west of this x stands in Brimhaven. That ship goes to Ardougne, every other one to Port Sarim. */
+const BRIMHAVEN_OFFICER_MAX_X = 2815;
+// The officer asks for a search, then for 30 coins. The last reply is "Ok.".
+const CUSTOMS_CHOICES = [/yes|pay|search|journey/i, /^ok\.?$/i];
+
 const SAIL_ROUTES: Record<string, SailRouteSpec> = {
   karamja: { npc: /captain tobias|seaman (?:lorris|thresnor)/i, choices: [/yes/i, /karamja/i] },
   'musa point': { npc: /captain tobias|seaman (?:lorris|thresnor)/i, choices: [/yes/i, /karamja/i] },
   entrana: { npc: /monk of entrana/i, choices: [/yes|okay|search/i, /entrana/i] },
-  'port sarim': { npc: /customs officer|monk of entrana/i, choices: [/yes|pay|search|journey/i, /port sarim/i] },
-  mainland: { npc: /customs officer|monk of entrana/i, choices: [/yes|pay|search|journey/i, /port sarim/i] },
+  'port sarim': { npc: /customs officer|monk of entrana/i, choices: [...CUSTOMS_CHOICES, /port sarim/i] },
+  mainland: { npc: /customs officer|monk of entrana/i, choices: [...CUSTOMS_CHOICES, /port sarim/i] },
   brimhaven: { npc: /captain barnaby|trader crewmember/i, choices: [/brimhaven/i, /yes|okay/i] },
-  ardougne: { npc: /captain barnaby|trader crewmember/i, choices: [/ardougne/i, /yes|okay/i] },
+  ardougne: { npc: /captain barnaby|trader crewmember|customs officer/i, choices: [/ardougne/i, /okay/i, ...CUSTOMS_CHOICES] },
   catherby: { npc: /trader crewmember/i, choices: [/catherby/i, /yes|okay/i] },
   khazard: { npc: /trader crewmember/i, choices: [/khazard/i, /yes|okay/i] },
   crandor: { npc: /ned/i, choices: [/yes|sail/i] },
@@ -1405,6 +1412,14 @@ export async function sail(
     return { ok: false, destination: destLabel, message: `No sailor NPC found for ${destLabel}` };
   }
 
+  const key = normalizeDestKey(destLabel);
+  if (CUSTOMS_OFFICER_RE.test(npc.name) && (key === 'port sarim' || key === 'ardougne')) {
+    const goesTo = start.worldX < BRIMHAVEN_OFFICER_MAX_X ? 'ardougne' : 'port sarim';
+    if (goesTo !== key) {
+      return { ok: false, destination: destLabel, message: `This customs officer sails to ${goesTo}, not to ${key}. No coins were paid.` };
+    }
+  }
+
   const startX = start.worldX;
   const startZ = start.worldZ;
   if (typeof bot.talkTo === 'function') {
@@ -1486,6 +1501,14 @@ export async function ensureBank(
     return { ok: false, bank, message: `${bank.name} bank is on another island from ${formatPlace(p.worldX, p.worldZ)}; sail first (helpers.sail)` };
   }
 
+  // bot.openBank reports success for any open interface, so an open shop would pass as a bank.
+  if (sdk.getState()?.interface?.isOpen && typeof bot.closeInterface === 'function') {
+    const closed = await bot.closeInterface();
+    if (!closed.success) {
+      return { ok: false, bank, message: `Could not close the open interface before banking: ${closed.message ?? 'unknown reason'}` };
+    }
+  }
+
   if (opts.walk !== false && bank) {
     const dist = Math.hypot(bank.x - p.worldX, bank.z - p.worldZ);
     if (bank.plane !== (p.level ?? 0) || p.worldZ >= 6400) {
@@ -1539,6 +1562,7 @@ export async function withdrawItems(
 
   const withdrew: string[] = [];
   const missing: string[] = [];
+  const partial: string[] = [];
   const bankItems = sdk.getBankItems?.() ?? sdk.getState()?.bank?.items ?? [];
 
   let timedOut = false;
@@ -1564,7 +1588,11 @@ export async function withdrawItems(
     }
     const r = await bot.withdrawItem(match, spec.amount ?? 1, { asNote: spec.asNote });
     if (!r.success) {
-      missing.push(match.name);
+      // A partial fill put items in the inventory. Report them, and still fail a required item.
+      if ((r.amountWithdrawn ?? 0) > 0) {
+        withdrew.push(match.name);
+        partial.push(`${match.name} x${r.amountWithdrawn} of ${spec.amount === -1 ? 'all' : spec.amount ?? 1}`);
+      } else missing.push(match.name);
       if (!spec.optional) {
         return { ok: false, withdrew, missing, message: r.message ?? `Failed to withdraw ${match.name}` };
       }
@@ -1586,7 +1614,7 @@ export async function withdrawItems(
     ok: true,
     withdrew,
     missing,
-    message: `Withdrew ${withdrew.length} item(s)${missing.length ? `; skipped missing: ${missing.join(', ')}` : ''}`,
+    message: `Withdrew ${withdrew.length} item(s)${partial.length ? `; only part of: ${partial.join(', ')}` : ''}${missing.length ? `; skipped missing: ${missing.join(', ')}` : ''}`,
   };
 }
 
@@ -1653,7 +1681,8 @@ export async function scanSummary(
 export const DEFAULT_LOOT_PATTERN = /^(?:coins|herb|unidentified .+|uncut .+|dragonstone|diamond|ruby|emerald|sapphire|clue scroll.*|tooth half of a key|loop half of a key|.*talisman|[a-z]+ rune|rune essence|pure essence|feather|big bones|dragon bones|babydragon bones|.*dragonhide|limpwurt root|snape grass|white berries|red spiders' eggs|unicorn horn dust|(?:iron|steel|mithril|adamant|rune) (?:arrow|bolts|dart|javelin|knife).*|(?:coal|silver ore|gold ore|mithril ore|adamantite ore|runite ore|steel bar|mithril bar|adamantite bar|runite bar)|(?:mithril|adamant|rune|dragon|mystic|abyssal|granite) .+|lobster|swordfish|shark|tuna|salmon|trout|monkfish|chocolate cake|cake|jug of wine)$/i;
 
 const STACKABLE_LOOT_NAME_RE = /^(?:coins|[a-z]+ rune|feather|.*(?:arrow|bolts|dart|javelin|knife).*|rune essence|pure essence)$/i;
-const DEFAULT_FOOD_NAME_RE = /^(?:shark|swordfish|lobster|tuna|salmon|trout|pike|sardine|herring|shrimps|anchovies|meat|cooked .+|chocolate cake|cake|bread|meat pie|apple pie|redberry pie|jug of wine|kebab|stew|curry)$/i;
+// One bite must free the slot. Cakes and pies have more bites, and wine, stew and curry leave a container.
+const DEFAULT_FOOD_NAME_RE = /^(?:shark|swordfish|lobster|tuna|salmon|trout|pike|cod|mackerel|bass|sardine|herring|shrimps|anchovies|meat|cooked .+|slice of cake|chocolate slice|bread|kebab)$/i;
 
 export type LootMatcher = RegExp | string | readonly (RegExp | string)[] | ((item: GroundItem) => boolean);
 
@@ -1736,6 +1765,8 @@ export async function lootNearby(
   }
 
   const attempted = new Set<string>();
+  let canEat = foodRe !== null && bot.eatFood !== undefined;
+  const heldItems = () => sdk.getInventory?.() ?? sdk.getState()?.inventory ?? [];
   const shouldStop = () =>
     (opts.deadline !== undefined && Date.now() >= opts.deadline)
     || !isAlive(sdk, opts.startLifeId)
@@ -1748,7 +1779,7 @@ export async function lootNearby(
     const rawGround = typeof sdk.scanGroundItems === 'function'
       ? await sdk.scanGroundItems(radius)
       : (sdk.getGroundItems?.() ?? sdk.getState()?.groundItems ?? []);
-    const inv = sdk.getInventory?.() ?? sdk.getState()?.inventory ?? [];
+    const inv = heldItems();
     const freeSlots = Math.max(0, 28 - inv.length);
 
     const candidates = rawGround
@@ -1765,15 +1796,15 @@ export async function lootNearby(
         target = g;
         break;
       }
-      if (foodRe && bot.eatFood) {
-        const food = inv.find(i => { foodRe.lastIndex = 0; return foodRe.test(i.name); });
-        if (food) {
-          const ate = await bot.eatFood(food);
-          if (ate.success) {
-            target = g;
-            break;
-          }
+      if (canEat) {
+        const food = inv.find(i => { foodRe!.lastIndex = 0; return foodRe!.test(i.name); });
+        const ate = food ? await bot.eatFood!(food) : null;
+        if (ate?.success && heldItems().length < inv.length) {
+          target = g;
+          break;
         }
+        // No food, a failed bite or a bite that kept its slot: do not eat again for the next item.
+        canEat = false;
       }
       skippedFull++;
       attempted.add(`${g.id}@${g.x},${g.z}`);
@@ -1784,6 +1815,8 @@ export async function lootNearby(
     attempted.add(key);
     const res = await bot.pickupItem(target);
     if (res.success) {
+      // Identical items can lie on one tile. Only a failed pickup blocks the tile.
+      attempted.delete(key);
       picked.push({ name: target.name, id: target.id, count: target.count });
     } else {
       failed++;

@@ -325,8 +325,10 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
       const totalXp = (r.xpBySkill ?? []).reduce((sum, x) => sum + Math.max(0, Math.round(x.xp)), 0);
       const counts: { label: string; value: number; display?: string }[] = [
         { label: 'Level-ups', value: r.levelUps },
+        ...(r.quests ? [{ label: 'Quests', value: r.quests }] : []),
         { label: 'Items', value: r.items },
-        ...(r.distinctItems !== undefined ? [{ label: 'Distinct loot', value: r.distinctItems }] : []),
+        // The card shows eight counts. A finished quest takes the place of the distinct loot.
+        ...(r.distinctItems !== undefined && !r.quests ? [{ label: 'Distinct loot', value: r.distinctItems }] : []),
         ...(r.coins !== undefined && r.coins > 0 ? [{ label: 'Coins', value: r.coins }] : []),
         { label: 'Deaths', value: r.deaths },
         { label: 'Instructions', value: r.instructions },
@@ -368,6 +370,7 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
   }
   const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
-  const cut = t.slice(0, max - 1);
+  // The cut can land inside an emoji. Drop the half that is left.
+  const cut = t.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
 }

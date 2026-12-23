@@ -2237,6 +2237,20 @@ describe('H3/M2/M3/M7 loop regressions', () => {
     expect(r.finishStatus).toBe('done');
   });
 
+  test('a read that comes with finish does not hide the read before it', async () => {
+    const run = async (first: boolean) => {
+      const read = (id: string) => ({ type: 'tool_use' as const, id, name: 'game_state', input: {} });
+      const { d } = deps([
+        ...(first ? [reply([read('g1')])] : []),
+        reply([read('g2'), { type: 'tool_use', id: 'fn', name: 'finish', input: { status: 'done', summary: 'Checked HP 10/10.' } }]),
+      ]);
+      return (await runInstruction(d, 'check my HP', 'alice', new AbortController().signal)).finishStatus;
+    };
+    expect(await run(true)).toBe('done');
+    // The AI wrote this summary before it saw any state.
+    expect(await run(false)).not.toBe('done');
+  });
+
   test('M3: walk_route checks exact spend_cap and time_cap stop reasons', async () => {
     const { d } = deps([
       reply([{ type: 'tool_use', id: 'w', name: 'walk_route', input: {} }]),

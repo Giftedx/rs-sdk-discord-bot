@@ -221,6 +221,25 @@ describe('cardFor', () => {
   });
 });
 
+describe('recap quests and last-event cuts', () => {
+  test('a recap with finished quests shows them, keeps the spend and stays within eight counts', () => {
+    const recap = { levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, quests: 2, spendUsd: 1.25 };
+    const c = cardFor({ kind: 'recap', recap }, null, null, new Date('2026-12-23T12:00:00Z'));
+    if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
+    const labels = c.data.counts.map(x => x.label);
+    expect(labels).toEqual(['Level-ups', 'Quests', 'Items', 'Coins', 'Deaths', 'Instructions', 'Total XP', 'Spend']);
+    expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
+  });
+
+  test('a cut never leaves half of an emoji', () => {
+    for (let pad = 80; pad < 92; pad++) {
+      const cut = cardLastEvent([{ type: 'death', text: 'a'.repeat(pad) + '\u{1F41F}'.repeat(10) }])!;
+      expect(cut.isWellFormed()).toBe(true);
+      expect(cut.length).toBeLessThanOrEqual(90);
+    }
+  });
+});
+
 describe('cardLastEvent', () => {
   test('skips item gains, shortens a finished request, cuts long text at a word', () => {
     expect(cardLastEvent([{ type: 'item_gain', text: 'Got 1 x Logs.' }, { type: 'level_up', text: 'Woodcutting level 62 (was 61).' }])).toBe('Woodcutting level 62 (was 61).');

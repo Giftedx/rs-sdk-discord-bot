@@ -345,7 +345,10 @@ export async function runInstruction(
         if (out.entryDenied) entryDenied = true;
         if (out.evidence === 'change') changedBy = use.name;
         if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
-        if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) observedAt = turns;
+        if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) {
+          // Keep the first read after an action. A read that comes with finish must not hide it.
+          observedAt ||= turns;
+        }
         if (out.finished !== null) {
           if ((steps || shopping) && out.finishStatus !== 'blocked' && !(shopping && out.finishStatus === 'unsuccessful')) {
             return done('I could not verify the steps.', 'finished', 'unverified');

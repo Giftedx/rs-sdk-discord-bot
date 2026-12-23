@@ -846,6 +846,29 @@ describe('autopilot runs', () => {
     } finally { await executor.stopRunning(); t.db.close(); }
   });
 
+  test('a death or critical HP during a run ends the autopilot and wakes the AI once', async () => {
+    const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'fishing', timedOut: false, aborted: true, durationMs: 50 }), { once: true });
+    }));
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const id = t.db.enqueueInstruction(t.ctx.guildCfg.name, 'autopilot', 'Autopilot run', 'autopilot');
+      executor.runNext();
+      await until(() => t.ctx.current?.job != null, 3_000);
+      t.ctx.current!.job!.abort('The account died (HP 0).');
+      await until(() => t.db.getInstruction(id)?.status === 'done' && t.ctx.current?.row.id !== id, 3_000);
+      expect(t.spec()!.autopilot).toBeNull();
+      expect(t.db.getInstruction(id)!.summary).toContain('The autopilot is off: a safety stop ended the run.');
+      const queued = t.db.raw.query("SELECT text FROM instructions WHERE wake = 'trigger'").all() as { text: string }[];
+      expect(queued.length).toBe(1);
+      expect(queued[0]!.text).toContain('The account died (HP 0).');
+      expect(queued[0]!.text).toContain('Make the account safe first');
+      expect(queued[0]!.text).not.toContain('failed runs in a row');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
   test('a user stop during a run ends the autopilot and does not count as a failure', async () => {
     const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'stopped', timedOut: false, aborted: true, durationMs: 5 }), { once: true });
@@ -1460,6 +1483,61 @@ describe('continue mode', () => {
         expect([request, db.requestOutcome(id)]).toEqual([request, expected]);
       } finally { await executor.stopRunning(); db.close(); }
     }
+  });
+
+  test('a gather or deposit request counts the items of every step', async () => {
+    for (const [request, gains, deposits, expected] of [
+      ['Catch 10 shrimps', [6, 4], [0, 0], 'done'],
+      ['Catch 11 shrimps', [6, 4], [0, 0], 'unverified'],
+      ['Bank 20 oak logs', [0, 0], [12, 8], 'done'],
+      ['Bank 21 oak logs', [0, 0], [12, 8], 'unsuccessful'],
+    ] as const) {
+      let step = 0;
+      let banked = 50;
+      const { ctx, db } = stepContext(async () => {
+        step++;
+        return finishReply({ summary: 'Step ' + step + '.', status: step === 1 ? 'more' : 'done' });
+      });
+      ctx.runner.run = async () => {
+        banked += deposits[step]!;
+        ctx.current!.gainedItems!['Raw shrimps'] = gains[step]!;
+        return { exitCode: 0, output: 'Success.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      ctx.freshState = () => ({
+        tick: 10 + step, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+        skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }], inventory: [], equipment: [],
+        bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: banked }] },
+      } as unknown as BotWorldState);
+      const executor = createGuildExecutor(ctx);
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        const last = db.raw.query('SELECT MAX(id) AS id FROM instructions').get() as { id: number };
+        expect([request, step, db.requestOutcome(last.id)]).toEqual([request, 2, expected]);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('a low bank count after a restart between steps is unverified, not unsuccessful', async () => {
+    let banked = 50;
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'Banked the rest.', status: 'done' }));
+    ctx.runner.run = async () => { banked += 8; return { exitCode: 0, output: 'Success.', timedOut: false, aborted: false, durationMs: 5 }; };
+    ctx.freshState = () => ({
+      tick: 10, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
+      skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }], inventory: [], equipment: [],
+      bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: banked }] },
+    } as unknown as BotWorldState);
+    const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Bank 20 oak logs');
+    db.startInstruction(root);
+    db.finishInstruction(root, 'done', 'Banked 12.', 0);
+    const next = db.enqueueInstruction(ctx.guildCfg.name, 'alice', `Continue request #${root} (step 1 of 6): Bank 20 oak logs\nLast step: Banked 12.`, 'continue');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(db.requestOutcome(next)).toBe('unverified');
+    } finally { await executor.stopRunning(); db.close(); }
   });
 
   test('a player instruction that finishes with "more" gets continuation steps until "done"', async () => {

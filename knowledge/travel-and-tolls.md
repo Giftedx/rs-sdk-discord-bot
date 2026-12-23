@@ -12,9 +12,10 @@ Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/worl
 ## Boats
 
 - Port Sarim to Karamja (Musa Point): Captain Tobias (3028, 3216), Seaman Lorris or Seaman Thresnor. Choose "Yes please.", fare 30 coins. You land on the ship deck (floor 1); cross the gangplank to get off (sailors.rs2).
-- Karamja to Port Sarim: a Customs officer near (2953, 3147), fare 30 coins.
+- Karamja (Musa Point) to Port Sarim: a Customs officer near (2953, 3147), fare 30 coins. The officer takes Karamja rum away.
+- Brimhaven to East Ardougne: a Customs officer near (2772, 3225), fare 30 coins. This ship does not go to Port Sarim (customs_officer.rs2).
 - Port Sarim to Entrana: Monk of Entrana (3045, 3236), free, but no weapons or armour may be carried.
-- In a job: `helpers.sail(bot, sdk, 'karamja')`, `'port sarim'` or `'entrana'` talks to the sailor, answers, pays and gets off the ship.
+- In a job: `helpers.sail(bot, sdk, 'karamja')`, `'port sarim'`, `'ardougne'` or `'entrana'` talks to the sailor, answers, pays and gets off the ship.
 
 ## Banks
 

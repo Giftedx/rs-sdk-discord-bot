@@ -227,7 +227,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const combatTarget = p?.combat?.inCombat
       ? last.state.nearbyNpcs.find(n => n.index === p.combat.targetIndex)
       : undefined;
-    const targetDropsLine = combatTarget ? (worldData.npcLootSummary?.(combatTarget.name) ?? null) : null;
+    const targetDropsLine = combatTarget ? (worldData.npcLootSummary?.(combatTarget.name, combatTarget.id) ?? null) : null;
     const text = formatWorldState(last.state, Date.now() - last.at, { brief: true });
     const body = [placeLine, targetDropsLine, lootLine, ...optLines, text].filter(Boolean).join('\n');
     return body.length > 8_000 ? `${body.slice(0, 8_000).toWellFormed()}\n[... cut ...]` : body.toWellFormed();

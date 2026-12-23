@@ -606,43 +606,42 @@ export function createGuildRouter(ctx: GuildContext) {
   function matchDropFactsForQuestion(text: string): string | null {
     const wd = ctx.worldData;
     if (!wd || isPersonalStateQuestion(text)) return null;
-    if (!/\b(?:drop|drops|dropped|loot|drop table|get)\b/i.test(text)) return null;
+    if (!/\b(?:drops?|dropped|loot|where)\b/i.test(text)) return null;
 
     const cleanTarget = (raw: string) => raw.replace(/[?!.,'"]+$/g, '').trim();
-    const npcPatterns = [
-      /\bwhat\s+(?:do|does|can|will)\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40}?)\s+(?:usually\s+)?drop\b/i,
-      /\b([a-z][a-z0-9 '’-]{1,40}?)\s+drop\s+table\b/i,
-      /\b(?:what\s+are\s+(?:the\s+)?)?([a-z][a-z0-9 '’-]{1,40}?)\s+drops\b/i,
-    ];
-    for (const re of npcPatterns) {
-      const m = re.exec(text);
-      if (!m) continue;
-      const npc = cleanTarget(m[1]!).replace(/s$/i, (s, off, str) => (str.slice(0, off).length >= 3 && !/(?:ss|us|is)$/i.test(str) ? '' : s));
-      const query = cleanTarget(m[1]!);
-      if (query.length < 2) continue;
-      let facts = wd.inspectNpc(query);
-      if (facts.startsWith('No rev-289 NPC found') && npc !== query && npc.length >= 2) {
-        facts = wd.inspectNpc(npc);
-      }
-      if (!facts.startsWith('No rev-289 ') && !facts.startsWith('Game data content')) {
-        return `Server code:\n${facts.slice(0, 1_500)}`;
-      }
-    }
+    // A loose lookup of a phrase such as "which monster" gives facts about an unrelated NPC, and the
+    // small model then repeats them. So the phrase must hold a name that the game has.
+    const nameIn = (kind: 'item' | 'npc', raw: string): string | null => {
+      const phrase = cleanTarget(raw);
+      if (phrase.length < 2) return null;
+      return wd.findNameIn ? wd.findNameIn(kind, phrase) : phrase;
+    };
+    const found = (facts: string): string | null =>
+      facts.startsWith('No rev-289 ') || facts.startsWith('Game data content')
+        ? null
+        : `Server code:\n${facts.slice(0, 1_500).toWellFormed()}`;
+    const player = ctx.freshState()?.player;
 
     const itemPatterns = [
-      /\b(?:who|what|which\s+(?:npc|monster|mob)s?)\s+drops?\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
-      /\bwhere\s+(?:do|can)\s+(?:i|we|you)\s+get\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
-      /\bwhere\s+to\s+get\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
+      /\b(?:who|what|which\s+(?:npc|monster|mob|enemy|creature)s?)\s+drops?\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’()-]{1,40})/i,
+      /\bwhere\s+(?:do|can|could|should)\s+(?:i|we|you)\s+(?:get|find|buy)\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’()-]{1,40})/i,
+      /\bwhere\s+to\s+(?:get|find|buy)\s+(?:a|an|the|some)?\s*([a-z][a-z0-9 '’()-]{1,40})/i,
     ];
     for (const re of itemPatterns) {
-      const m = re.exec(text);
-      if (!m) continue;
-      const item = cleanTarget(m[1]!);
-      if (item.length < 2) continue;
-      const facts = wd.findItemSource(item);
-      if (!facts.startsWith('No rev-289 ') && !facts.startsWith('Game data content')) {
-        return `Server code:\n${facts.slice(0, 1_500)}`;
-      }
+      const item = nameIn('item', re.exec(text)?.[1] ?? '');
+      const facts = item && found(wd.findItemSource(item, player ? { x: player.worldX, z: player.worldZ } : undefined));
+      if (facts) return facts;
+    }
+
+    const npcPatterns = [
+      /\bwhat\s+(?:loot\s+|items?\s+)?(?:do|does|can|will)\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40}?)\s+(?:usually\s+)?drop\b/i,
+      /\b([a-z][a-z0-9 '’-]{1,40}?)\s+(?:drop\s+table|drops|loot)\b/i,
+      /\b(?:drops?|drop\s+table|loot)\s+(?:of|from|for)\s+(?:a|an|the)?\s*([a-z][a-z0-9 '’-]{1,40})/i,
+    ];
+    for (const re of npcPatterns) {
+      const npc = nameIn('npc', re.exec(text)?.[1] ?? '');
+      const facts = npc && found(wd.inspectNpc(npc, player?.combatLevel));
+      if (facts) return facts;
     }
     return null;
   }
