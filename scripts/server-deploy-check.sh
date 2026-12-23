@@ -24,6 +24,7 @@ APPARMOR_FILE="${APPARMOR_FILE:-/etc/apparmor.d/rsbot-chrome-for-testing}"
 SYSTEMD_ANALYZE="${SYSTEMD_ANALYZE:-systemd-analyze}"
 BUN_BIN="${BUN_BIN:-/usr/local/bin/bun}"
 STAT="${STAT:-stat}"
+FIND="${FIND:-find}"
 BOXD_LIB_DIR="${BOXD_LIB_DIR:-/usr/local/lib/rs-boxd}"
 # The root-owned copy that rs-boxd.service runs: src/box/boxd.ts and every module it imports, at
 # the same paths under BOXD_LIB_DIR. src/deploy/ops.test.ts checks that this is the import closure.
@@ -290,6 +291,24 @@ for repo_unit in "$APP_DIR/deploy/systemd"/{rs-,rsbox-,rsgame-}*.{service,timer,
     fi
   fi
 done
+
+# rs-gamelink runs the checkout as rsgame, which is not the owner of it. A file that others cannot
+# read stops the unit at its next start, so report it before the restart. data/, secrets/ and the env
+# file stay private. A symbolic link has no mode of its own, so find checks only files and directories.
+if [ "$mode" = split ]; then
+  declare -a run_paths=()
+  for rel in src vendor node_modules package.json tsconfig.json bunfig.toml; do
+    [ -e "$APP_DIR/$rel" ] && run_paths+=("$APP_DIR/$rel")
+  done
+  if ! unreadable="$("$FIND" "$APP_DIR" -maxdepth 0 ! -perm -005 -print &&
+    "$FIND" "${run_paths[@]}" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -print)"; then
+    fail_msg "read-access: cannot list the files under $APP_DIR"
+  elif [ -n "$unreadable" ]; then
+    fail_msg "read-access: rsgame cannot read $(wc -l <<<"$unreadable" | tr -d ' ') path(s), first: $(head -n 1 <<<"$unreadable")"
+  else
+    say "ok     read-access (rsgame can read the code)"
+  fi
+fi
 
 declare -a verify_units=()
 for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do

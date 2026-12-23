@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
 import { xpChartData } from '../cards/xp-chart';
-import { MainPosts, isMajorTotalLevel, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, recapText, xpGains } from './posts';
+import { MainPosts, isMajorTotalLevel, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, postText, recapText, xpGains } from './posts';
 
 const T0 = Date.UTC(2026, 0, 1, 10, 0, 0);
 
@@ -211,6 +211,15 @@ describe('MainPosts merge and recap from the events table', () => {
     await Promise.resolve();
     await posts.onEvent({ kind: 'death' });
     expect(sent).toHaveLength(1);
+  });
+
+  test('a merged post thanks the player who reached the highest level, and a quest post thanks its player', async () => {
+    const up = (from: number, level: number, by?: string) => ({ kind: 'level_up' as const, skill: 'Mining', from, level, ...(by ? { by } : {}) });
+    expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10, 'Sam')])).toEqual([up(8, 10, 'Sam')]);
+    expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10)])[0]).not.toHaveProperty('by');
+    expect(postText({ kind: 'quest', by: '@everyone' })).toBe('📜🎉 Quest complete! Another one for the quest log. Thanks to @\u200beveryone.');
+    expect(postText({ kind: 'quest' })).toEndWith('Nice work, team!');
+    expect(postText({ kind: 'total_level', total: 100, by: 'Smith, J' })).toBe('🏆 Total level 100! Thanks to Smith, J.');
   });
 
   test('stop drops waiting level-ups; flushLevels posts them', async () => {
@@ -470,7 +479,7 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent[0]).toContain('Last 24 hours:');
   });
 
-  test('recapText fixes singular/plural, omits zero-count noise, and includes sanitized topAdventurers and levels', () => {
+  test('recapText fixes singular/plural, omits zero-count noise, and names the heroes of the day safely', () => {
     const text = recapText({
       levelUps: 1,
       items: 0,
@@ -479,22 +488,25 @@ describe('MainPosts merge and recap from the events table', () => {
       spendUsd: null,
       totalLevel: 975,
       combatLevel: 112,
-      topAdventurers: [
-        { name: '@everyone <@123> [phish](https://evil.invalid/x)', count: 12 },
-        { name: 'Bob', count: 5 },
+      party: [
+        { name: '@everyone <@123> [phish](https://evil.invalid/x)', levels: 2, quests: 1, requests: 12 },
+        { name: 'Bob', levels: 0, quests: 0, requests: 1 },
+        { name: 'Idle', levels: 0, quests: 0, requests: 0 },
       ],
     });
     expect(text).toContain('Last 24 hours: 1 level-up, 1 instruction.');
     expect(text).toContain('Total level 975, Combat 112.');
     expect(text).toContain('@\u200beveryone');
     expect(text).toContain('<\u200b@123>');
-    expect(text).toContain('Bob (5)');
+    expect(text).toContain('(2 levels, 1 quest, 12 requests)');
+    expect(text).toContain('Bob (1 request)');
+    expect(text).not.toContain('Idle');
     expect(text).not.toContain('deaths');
     expect(text).not.toContain('items');
     expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
   });
 
-  test('posts major total_level milestones and formats recap with topAdventurersSince and levelsSummary', async () => {
+  test('posts major total_level milestones and formats recap with partySince and levelsSummary', async () => {
     const timers = new FakeTimers(T0);
     const sent: string[] = [];
     const posts = new MainPosts({
@@ -505,7 +517,7 @@ describe('MainPosts merge and recap from the events table', () => {
       log: () => {},
       mergeWindowSec: 0,
       eventsSince: () => [{ time: T0 - 100, type: 'instruction_done', data: { kind: 'instruction_done', instruction: 'chop', outcome: 'done' } }],
-      topAdventurersSince: () => [{ name: 'Alice secret99 @everyone', count: 4 }, { name: 'myacct', count: 2 }],
+      partySince: () => [{ name: 'Alice secret99 @everyone', levels: 0, quests: 0, requests: 4 }, { name: 'myacct', levels: 3, quests: 0, requests: 2 }],
       levelsSummary: () => ({ totalLevel: 500, combatLevel: 65 }),
     });
     expect(await posts.onEvent({ kind: 'total_level', total: 25 })).toBe(false);
@@ -517,7 +529,7 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent[1]).not.toContain('secret99');
     expect(sent[1]).not.toContain('@everyone');
     expect(sent[1]).toContain('Total level 500, Combat 65.');
-    expect(sent[1]).toContain('Top adventurers: Alice <secret> @\u200beveryone (4), my character (2).');
+    expect(sent[1]).toContain('Heroes of the day: Alice <secret> @\u200beveryone (4 requests), my character (3 levels, 2 requests).');
   });
 });
 

@@ -24,7 +24,7 @@ The fit rule of this project uses scenario `all`. An account fits if `MemAvailab
 | Software | Bun 1.3.14, Chrome for Testing 148.0.7778.97 with its sandbox on, rs-sdk at commit `3506b20` |
 | Game server | The rs-sdk demo world (`rs-sdk.maxbittker.com`), one account |
 
-`scripts/server-bootstrap.sh` prepared the machine, as [deploy-server.md](deploy-server.md) describes. These numbers come from an earlier Bun 1.3.14 and Chrome 148.0.7778.97 run. `package.json` and `scripts/server-bootstrap.sh` now pin Bun 1.4.5 and Chrome 158.0.8127.88.
+`scripts/server-bootstrap.sh` prepared the machine, as [deploy-server.md](deploy-server.md) describes. These numbers come from an earlier Bun 1.3.14 and Chrome 148.0.7778.97 run. `package.json` and `scripts/server-bootstrap.sh` now pin Bun 1.5.0 and Chrome 160.0.8195.19.
 
 ## Method
 

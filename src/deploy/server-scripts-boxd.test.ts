@@ -42,7 +42,7 @@ function deployCheckFixture(p: (n: string) => string) {
   writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
   writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
   writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
-  writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+  writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.5.0\n');
   for (const rel of BOXD_FILES) {
     mkdirSync(p(`repo/${rel}/..`), { recursive: true });
     writeFileSync(p(`repo/${rel}`), `// ${rel}\n`);
@@ -76,7 +76,7 @@ function deployCheckFixture(p: (n: string) => string) {
   writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
   writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
   writeFileSync(p('apparmor'), 'profile {}\n');
-  writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho 1.4.5\n');
+  writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho 1.5.0\n');
   chmodSync(p('bin/bun-stub'), 0o755);
   stub(p, 'stat', 'for a; do last="$a"; done; if [ -n "${BAD_STAT_PATH:-}" ] && [ "$last" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else echo "root 0 755"; fi');
   stub(p, 'systemd-analyze', 'exit 0');
@@ -88,6 +88,30 @@ function deployCheckFixture(p: (n: string) => string) {
     ...extra,
   });
 }
+
+test.skipIf(!bash)('server-deploy-check reports code that the gamelink user cannot read', () => {
+  withDir(p => {
+    const env = deployCheckFixture(p);
+    expect(run([script('server-deploy-check.sh')], env()).out).toContain('ok     read-access');
+
+    stub(p, 'find-stub', 'case "$*" in *-maxdepth*) ;; *) echo "$APP_DIR/src/gamelink/link.ts"; echo "$APP_DIR/src/gamelink/main.ts";; esac');
+    const closed = run([script('server-deploy-check.sh')], env({ FIND: p('bin/find-stub') }));
+    expect(closed.code).toBe(1);
+    expect(closed.out).toContain('DRIFT read-access: rsgame cannot read 2 path(s), first: ');
+    expect(closed.out).toContain('src/gamelink/link.ts');
+
+    stub(p, 'find-stub', 'exit 1');
+    expect(run([script('server-deploy-check.sh')], env({ FIND: p('bin/find-stub') })).out).toContain('DRIFT read-access: cannot list');
+
+    // The real modes: Windows has no such bits.
+    if (process.platform !== 'win32') {
+      chmodSync(p('repo/src/box/boxd.ts'), 0o640);
+      const real = run([script('server-deploy-check.sh')], env());
+      expect(real.out).toContain('DRIFT read-access: rsgame cannot read 1 path(s), first: ');
+      expect(real.code).toBe(1);
+    }
+  });
+});
 
 test.skipIf(!bash)('server-deploy-check reports drift of the root-owned rs-boxd copy only when rs-boxd.service is installed', () => {
   withDir(p => {
@@ -207,7 +231,7 @@ test.skipIf(!bash)('server-deploy-check never runs a BUN_BIN that it flags as a 
   withDir(p => {
     const env = deployCheckFixture(p);
     // A Bun stand-in that leaves a marker when it runs.
-    writeFileSync(p('bin/bun-marker'), '#!/usr/bin/env bash\necho ran >>"$BUN_MARKER"\necho 1.4.5\n');
+    writeFileSync(p('bin/bun-marker'), '#!/usr/bin/env bash\necho ran >>"$BUN_MARKER"\necho 1.5.0\n');
     chmodSync(p('bin/bun-marker'), 0o755);
     const marker = p('bun-ran');
     const check = (extra: Record<string, string>) => {
@@ -235,7 +259,7 @@ test.skipIf(!bash)('server-deploy-check never runs a BUN_BIN that it flags as a 
 
     // A root-owned regular file that only root can write is run for its version.
     const ok = check({ BUN_BIN: p('bin/bun-marker') });
-    expect(ok.out).toContain('ok     bun-version (1.4.5)');
+    expect(ok.out).toContain('ok     bun-version (1.5.0)');
     expect(ok.code).toBe(0);
     expect(ok.ran).toBe(true);
   });
@@ -262,9 +286,9 @@ function bunPrepareFixture(p: (n: string) => string, dir: string) {
   for (const d of ['bin', 'home/.bun/bin', 'usr-local-bin', 'tmp']) mkdirSync(p(d), { recursive: true });
   writeFileSync(p('bun-linux-x64.zip'), 'stub-bun-zip');
   const zipSha = new Bun.CryptoHasher('sha256').update(readFileSync(join(dir, 'bun-linux-x64.zip'))).digest('hex');
-  const verified = '#!/bin/sh\necho 1.4.5\n';
+  const verified = '#!/bin/sh\necho 1.5.0\n';
   // An older binary in the home of rsbot, which rsbot can rewrite.
-  const rsbotOwned = '#!/bin/sh\necho "$0" >>"$TROJAN_LOG"\necho 1.4.5\n';
+  const rsbotOwned = '#!/bin/sh\necho "$0" >>"$TROJAN_LOG"\necho 1.5.0\n';
   writeFileSync(p('home/.bun/bin/bun'), rsbotOwned);
   chmodSync(p('home/.bun/bin/bun'), 0o755);
 

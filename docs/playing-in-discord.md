@@ -67,6 +67,8 @@ An operator can manage work without that role.
 | `/stop` | Player or operator | Stops current work and cancels queued continuations, even for other players. |
 | `/goal` | Player or operator | Shows the goal that the AI set. For measurable goals, it also shows progress and autopilot status. |
 | `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. An active player instruction can continue. |
+| `/story` | Player or operator | Shows our story: the latest feats and the players whose requests made them. |
+| `/story forget_me:true` | Anyone | Takes your name out of the story. It comes back when a request of yours does something new. |
 | `/pause` | Operator | Switches between pause and resume. Use `/pause paused:true` to pause or `/pause paused:false` to resume. |
 
 **Autopilot** repeats a saved script without a model call. If another request runs between repeats, `/stop` can leave autopilot active.
@@ -97,11 +99,13 @@ The bot normally pins the public status card. It checks for changes every 15 sec
 **Active** is the request that runs now. **Goal** is the longer goal of the account, when there is one.
 The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
 When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
+During a Slayer task, the card shows the monster and the number left.
 During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
 
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
+- **Our Story** shows what the channel did with the account: levels, quests and deaths, each with its day. A feat carries the name of the player whose request did it. Autopilot feats and deaths name nobody. The party lists up to six players.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.
 - **Equipment** shows a rotating view of the outfit. Open it again after a gear change.

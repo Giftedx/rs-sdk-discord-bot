@@ -198,10 +198,11 @@ describe('cardFor', () => {
     const r = { instruction: 'chop', summary: 'ok', turns: 3, costUsd: 0.1 };
     expect(cardFor(e, null, r, at)).toEqual({ kind: 'instruction_receipt', data: r });
   });
-  test('recap and events without a card; daily recap includes Total XP, Spend, distinct loot and coins', () => {
+  test('recap and events without a card; daily recap includes Total XP, Spend, coins and the party', () => {
     const recap = {
       levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, spendUsd: 1.25,
       xpBySkill: [{ skill: 'Woodcutting', xp: 4_000 }, { skill: 'Firemaking', xp: 500 }],
+      party: [{ name: 'Robin', levels: 2, quests: 0, requests: 1 }],
     };
     const c = cardFor({ kind: 'recap', recap }, null, null, at);
     expect(c?.kind).toBe('daily_recap');
@@ -209,13 +210,13 @@ describe('cardFor', () => {
     expect(c.data.counts).toEqual([
       { label: 'Level-ups', value: 2 },
       { label: 'Items', value: 50 },
-      { label: 'Distinct loot', value: 4 },
       { label: 'Coins', value: 1_200 },
       { label: 'Deaths', value: 0 },
       { label: 'Instructions', value: 1 },
       { label: 'Total XP', value: 4_500 },
       { label: 'Spend', value: 125, display: '$1.25' },
     ]);
+    expect(c.data.party).toEqual(recap.party);
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
     expect(cardFor({ kind: 'total_level', total: 50 }, null, null, at)).toBeNull();
   });

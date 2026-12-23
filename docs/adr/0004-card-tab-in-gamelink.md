@@ -8,7 +8,7 @@ Drawn cards (`src/cards/`) render retro stone-panel HTML/CSS/SVG templates using
 
 - **Run a separate headless Chromium browser in `rsbot`**: isolates card rendering from `rsgame` and the game password, but roughly doubles browser RAM (~600 MB Pss per Chromium tree) and prevents `rs-discord-bot.service` from blocking `/opt/rs-chrome`, `/dev/shm`, and user namespaces (`RestrictNamespaces=yes` with `rs-boxd`).
 - **Pure-Node/canvas software rendering in `rsbot`**: avoids Chromium in `rsbot`, but introduces native graphics dependencies and diverges from browser CSS/SVG layout and `image-rendering: pixelated` output.
-- **Second Chromium tab inside `rsgame` (`card-tab.ts`)**: reuses gamelink's existing sandboxed browser process while keeping the card page isolated from the network (`about:blank` + `setContent`, CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'`, request interception blocking non-`about:`/`data:` requests, and `textContent`-only DOM construction for untrusted names).
+- **Second Chromium tab inside `rsgame` (`card-tab.ts`)**: reuses gamelink's existing sandboxed browser process while keeping the card page isolated from the network (`about:blank` + `setContent`, CSP `default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'`, request interception blocking non-`about:`/`data:` requests, and `textContent`-only DOM construction for untrusted names).
 
 ## Consequences
 

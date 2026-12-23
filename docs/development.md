@@ -42,7 +42,7 @@ If you see an extra `rs-sdk-…` folder, the files are one level too deep. A ZIP
 
 ## Tools
 
-- Use Bun 1.4.5 to match CI. For a dedicated host, see [server prerequisites](deploy-server.md#before-you-start).
+- Use Bun 1.5.0 to match CI. For a dedicated host, see [server prerequisites](deploy-server.md#before-you-start).
 - The type check (`bun run typecheck`) and the tests (`bun test`) run on Windows and on Linux. macOS is not tested.
 - On Windows, the tests that need bash, Linux, or Unix sockets skip: the bash-gated server-script tests in `src/deploy/`, the Linux-only tests in `src/measure/proc.test.ts` and `src/shared/sd-notify.test.ts`, and individual Unix-only tests such as the socket-mode test in `src/gamelink/service.test.ts`.
 - When Chrome is installed on Windows, `bun test` also tries the browser tests (`src/gamelink/game-tab.test.ts` and `src/gamelink/card-tab.test.ts`). No CI job runs them on Windows: job `windows` sets `RS_SKIP_BROWSER_TESTS=1`. The [launch options test](../src/gamelink/launch-options.test.ts) checks the Windows loopback port. Run the [card preview](cards.md#render-the-cards) to check the browser itself.
@@ -65,10 +65,10 @@ If you see an extra `rs-sdk-…` folder, the files are one level too deep. A ZIP
    The two `fonts-noto` packages give the cards their emoji and the Chinese, Japanese and Korean letters in player names.
 
    The package names with `t64` exist on Ubuntu 24.04 and later. On an older release, use the same names without `t64`.
-3. As your non-root user, install Bun. If you already have Bun 1.4.5, skip this step.
+3. As your non-root user, install Bun. If you already have Bun 1.5.0, skip this step.
 
    ```bash
-   curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh && bash /tmp/bun-install.sh bun-v1.4.5
+   curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh && bash /tmp/bun-install.sh bun-v1.5.0
    export PATH="$HOME/.bun/bin:$PATH"
    ```
 
@@ -165,6 +165,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-*.png`). |
+| `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |
 
 ## Configuration
 
@@ -307,7 +308,7 @@ bash scripts/dev-stack.sh stop
 ### Expected output
 
 ```json
-{"gitCommit":"0123456789abcdef0123456789abcdef01234567","chromePath":"/opt/rs-chrome/158.0.8127.88/chrome-linux64/chrome","chromeVersion":"Chrome/158.0.8127.88","mode":"local","childExitCode":0,"childSawState":true,"tapFrames":62,"upstreamConnects":1,"passwordInChildEnv":false,"framePngBytes":231214,"actionResultsFromGateway":1,"actionResultsFromProxy":0}
+{"gitCommit":"0123456789abcdef0123456789abcdef01234567","chromePath":"/opt/rs-chrome/160.0.8195.19/chrome-linux64/chrome","chromeVersion":"Chrome/160.0.8195.19","mode":"local","childExitCode":0,"childSawState":true,"tapFrames":62,"upstreamConnects":1,"passwordInChildEnv":false,"framePngBytes":231214,"actionResultsFromGateway":1,"actionResultsFromProxy":0}
 ```
 
 | Field | Meaning |

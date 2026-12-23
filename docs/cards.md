@@ -1,6 +1,6 @@
 # Discord cards
 
-[Play in Discord](playing-in-discord.md) · [Skills](#check-progress) · [Daily recap](#catch-up-on-the-day) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
+[Play in Discord](playing-in-discord.md) · [Our Story](#remember-who-helped) · [Skills](#check-progress) · [Daily recap](#catch-up-on-the-day) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
 
 These PNGs come from the [card tab](../src/gamelink/card-tab.ts) and [sample data](../src/cards/samples.ts).
 The examples use invented requests, times, costs and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
@@ -57,13 +57,27 @@ Gold marks show the latest recording date in UTC. This can include quests that t
 The receipt can show up to three new quest completions with their points and the game's red rosette.
 It needs a fresh completion alert and a new name that matches the quest list. Confirming an older quest adds it to the journal only.
 
+## Remember who helped
+
+One account, many players. **Our Story** keeps the levels, quests and deaths of the account, with the player whose request led to each one.
+
+<a href="assets/card-story.png"><img src="assets/card-story.png" width="560" alt="Sample story, day 24. Six players of nine with their levels, quests and requests. The latest feats start with Slayer 38 to 49, thanks to Robin."></a>
+
+Choose **Our Story** on the status card, use `/story` or ask `show our story`.
+Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line.
+A feat of autopilot, a timer or a trigger has no name. A death has no name either.
+After an upgrade, the story starts with the events and requests that the database still holds. An old request without a user ID names a player only if one known player used that display name.
+A player can remove their name with `/story forget_me:true`.
+
+A milestone post thanks the player too. The daily recap lists up to four heroes of the day.
+
 ## Check progress
 
 Choose **Skills** on the status card for a private view. A pair of numbers shows the current and base levels.
 The bars show XP toward the next base level. A temporary boost or drain changes only the first number.
 **Closest level** skips skills with no XP and skills at level 99. The bot uses the XP table from the rs-sdk game client.
 
-<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 406. Herblore needs 28 XP to reach level 17.">
+<img src="assets/card-skills.png" width="560" alt="Sample Skills card with total level 450. Herblore needs 28 XP to reach level 17.">
 
 **Closest unlocks** ranks up to three trained skills by the XP still needed for their next unlock.
 The card reads the game's level-up messages and uses the same item pictures, spellbook icons and prayers.
@@ -78,16 +92,16 @@ Missing game files leave the usual skill numbers and XP bars in place.
 
 ## Catch up on the day
 
-The daily recap counts events. The chart shows when the account earned XP.
+The daily recap counts events and names the players whose requests did the most. The chart shows when the account earned XP.
 The [operator settings](running-the-bot.md#settings-reference) control the recap time in UTC.
 
-<img src="assets/card-daily-recap.png" width="600" alt="Daily recap. Six instructions, three level ups, one death and 55,200 XP.">
+<img src="assets/card-daily-recap.png" width="600" alt="Sample recap. Three level-ups, one death and 55,200 XP. Robin and Alex are the heroes of the day.">
 
 <img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Woodcutting contributed 44,640 XP and Firemaking contributed 10,560 XP to the total of 55,200.">
 
 ## Render the cards
 
-Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is enough. On Ubuntu, install the [Chrome libraries](development.md#prepare-linux-or-wsl2-ubuntu) first.
+Use Bun 1.5.0 and a non-root account. A [source ZIP](../README.md#try-it) is enough. On Ubuntu, install the [Chrome libraries](development.md#prepare-linux-or-wsl2-ubuntu) first.
 
 1. From the project root, install the dependencies and Chrome for Testing.
 
@@ -96,25 +110,15 @@ Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    bunx puppeteer browsers install chrome
    ```
 
-2. Open a fresh terminal in the same folder. Leave `CARD_ICON_HOST` and `RS_SKIP_BROWSER_TESTS` unset. The test uses a local server for placeholder icons. It needs no game login or Discord access.
+2. Draw the cards. The command needs no game login or Discord access. To use another folder, add its path.
 
-   **Bash**
-
-   ```bash
-   CARD_PNG_DIR=measurements/cards bun --no-env-file test src/gamelink/card-tab.test.ts -t 'draws each card at its width'
+   ```sh
+   bun run cards
    ```
 
-   **PowerShell**
+3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 19 card types. A repeat run replaces files with the same names.
 
-   ```powershell
-   $env:CARD_PNG_DIR = 'measurements/cards'
-   bun --no-env-file test src/gamelink/card-tab.test.ts -t 'draws each card at its width'
-   Remove-Item Env:CARD_PNG_DIR
-   ```
-
-3. Check for one passing test. Open `measurements/cards/live_status.png` and `measurements/cards/instruction_receipt.png`. The [test](../src/gamelink/card-tab.test.ts) writes one PNG for each of the 18 card types. A repeat run replaces files with the same names.
-
-If you see a skip or a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
+If you see a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
 
 ## All card types
@@ -125,7 +129,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Private `/status` or **Status** | `status` |
-| Status card buttons | `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
+| Status card buttons | `story`, `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

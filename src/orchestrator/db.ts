@@ -102,6 +102,35 @@ export interface FinishedQuestRow {
   instructionId: number | null;
 }
 
+export type FeatKind = 'level' | 'total' | 'quest' | 'death';
+
+/** One lasting moment of the account. `by` is the player whose request did it, or null. */
+export interface FeatRow {
+  kind: FeatKind;
+  /** The skill or the quest. Empty for a death and a total level. */
+  name: string;
+  /** The new level or the new total level. */
+  value: number;
+  /** The number of levels that a level feat gained. */
+  gain: number;
+  by: string | null;
+  at: number;
+}
+
+/** What the requests of one player did for the account. */
+export interface PartyRow { name: string; levels: number; quests: number; requests: number }
+
+export interface Story {
+  /** The time of the oldest feat or request, or null when nothing happened yet. */
+  since: number | null;
+  /** Newest first. */
+  feats: FeatRow[];
+  /** Most levels and quests first, then most requests. */
+  party: PartyRow[];
+  /** The number of players in the party. Can be more than party.length. */
+  players: number;
+}
+
 /** The most finished quests that one guild keeps. The game has fewer quests; the cap stops a flood of invented names. */
 export const MAX_FINISHED_QUESTS = 200;
 const MAX_LEDGER_ITEM_CHARS = 100;
@@ -270,6 +299,47 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS reset_effects AFTER UPDATE OF runs ON script_stats WHEN NEW.runs = 0 BEGIN
      DELETE FROM script_effects WHERE guild = OLD.guild AND name = OLD.name;
    END;`,
+  // The feats: levels, quests, deaths and requests, each with the player whose request did it. No age
+  // limit. The backfill reads what the event and instruction retention left. It names a player only
+  // for a moment inside one of their requests, and for a quest only when the game announced it then.
+  // A death names nobody. Rows from before the user_id column have only a display name. They get
+  // the ID of the one player who used that name later, else they name nobody: a display name proves no
+  // identity. An operator's row has no Discord message and no ID, so it names nobody too.
+  `CREATE TABLE IF NOT EXISTS feats (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     guild TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('level','total','quest','death','request')),
+     name TEXT NOT NULL DEFAULT '',
+     value INTEGER NOT NULL DEFAULT 0,
+     gain INTEGER NOT NULL DEFAULT 1,
+     user_id TEXT,
+     user TEXT
+   );
+   CREATE INDEX IF NOT EXISTS feats_guild_at ON feats (guild, at);
+   INSERT INTO feats (guild, at, kind, name, value, gain, user_id, user)
+   SELECT m.guild, m.at, m.kind, m.name, m.value, m.gain, i.user_id, i.user FROM (
+     SELECT guild, time AS at, CASE type WHEN 'level_up' THEN 'level' WHEN 'total_level' THEN 'total' ELSE 'death' END AS kind,
+       COALESCE(json_extract(data, '$.skill'), '') AS name,
+       COALESCE(json_extract(data, '$.level'), json_extract(data, '$.total'), 0) AS value,
+       MAX(1, COALESCE(json_extract(data, '$.level') - json_extract(data, '$.from'), 1)) AS gain,
+       CASE WHEN type <> 'death' THEN (SELECT id FROM instructions r WHERE r.guild = events.guild AND r.started_at <= events.time
+         AND COALESCE(r.ended_at, events.time) >= events.time ORDER BY r.started_at DESC LIMIT 1) END AS run
+     FROM events WHERE guild IS NOT NULL AND type IN ('level_up', 'total_level', 'death') AND json_valid(data)
+     UNION ALL
+     SELECT guild, at, 'quest', name, 0, 1, CASE WHEN EXISTS (SELECT 1 FROM events e WHERE e.guild = q.guild
+       AND e.type = 'quest' AND e.time BETWEEN q.at - 900000 AND q.at) THEN instruction_id END
+     FROM finished_quests q
+     UNION ALL
+     SELECT guild, ended_at, 'request', '', 0, 1, id FROM instructions LEFT JOIN request_results ON instruction_id = id
+     WHERE wake = 'instruction' AND status = 'done' AND ended_at IS NOT NULL AND COALESCE(outcome, '') NOT IN ('reply', 'failed')
+   ) m LEFT JOIN instructions i ON i.id = m.run AND ((i.wake IN ('instruction', 'continue') AND i.user_id IS NOT NULL)
+     OR (i.wake = 'instruction' AND i.message_id IS NOT NULL))
+   ORDER BY m.at;
+   UPDATE feats SET user_id = (SELECT MIN(user_id) FROM instructions i WHERE i.guild = feats.guild AND i.user = feats.user AND i.user_id IS NOT NULL)
+   WHERE user IS NOT NULL AND user_id IS NULL
+     AND (SELECT COUNT(DISTINCT user_id) FROM instructions i WHERE i.guild = feats.guild AND i.user = feats.user) = 1;
+   UPDATE feats SET user = NULL WHERE user_id IS NULL;`,
 ];
 
 // Lower runs first. A continuation and an autopilot run come after every waiting instruction, so players
@@ -589,17 +659,30 @@ export function openDb(path: string, now: () => number = Date.now) {
     deleteScriptStats(guild: string, name: string): boolean {
       return db.query('DELETE FROM script_stats WHERE guild = ? AND name = ?').run(guild, name).changes > 0;
     },
-    topAdventurersSince(guild: string, sinceMs: number, limit = 5): { name: string; count: number }[] {
-      const cap = Number.isFinite(limit) ? Math.max(0, Math.min(100, Math.floor(limit))) : 5;
-      if (cap === 0) return [];
-      return (db.query(`
-        SELECT user AS name, COUNT(*) AS count, MAX(id) AS latest_id
-        FROM instructions
-        WHERE guild = ? AND wake = 'instruction' AND created_at >= ?
-        GROUP BY COALESCE(user_id, user)
-        ORDER BY count DESC, name ASC
-        LIMIT ?
-      `).all(guild, sinceMs, cap) as { name: string; count: number }[]).map(r => ({ name: r.name, count: r.count }));
+    /** Keeps one moment of the account for good, with the player whose request did it. */
+    addFeat(guild: string, feat: { kind: FeatKind | 'request'; name?: string; value?: number; gain?: number }, by?: { user: string; userId: string | null } | null): void {
+      const credit = by?.userId ? by : null;
+      db.query('INSERT INTO feats (guild, at, kind, name, value, gain, user_id, user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(guild, now(), feat.kind, feat.name ?? '', feat.value ?? 0, feat.gain ?? 1, credit?.userId ?? null, credit?.user ?? null);
+    },
+    /** The story of the account: its newest feats and the players who made them, from `from` on. */
+    story(guild: string, opts: { from?: number; feats?: number; party?: number } = {}): Story {
+      const from = opts.from ?? 0;
+      const feats = db.query(`SELECT kind, name, value, gain, user AS "by", at FROM feats
+        WHERE guild = ? AND at >= ? AND kind <> 'request' ORDER BY at DESC, id DESC LIMIT ?`).all(guild, from, opts.feats ?? 300) as FeatRow[];
+      // MAX(id) makes SQLite take `user` from the newest row, so a renamed player shows the new name.
+      const party = (db.query(`SELECT user AS name, MAX(id) AS newest,
+          SUM(CASE kind WHEN 'level' THEN gain ELSE 0 END) AS levels, SUM(kind = 'quest') AS quests, SUM(kind = 'request') AS requests
+        FROM feats WHERE guild = ? AND at >= ? AND user_id IS NOT NULL GROUP BY user_id
+        ORDER BY levels + quests DESC, requests DESC, newest DESC`).all(guild, from) as (PartyRow & { newest: number })[])
+        .filter(p => p.levels + p.quests + p.requests > 0)
+        .map(({ name, levels, quests, requests }) => ({ name, levels, quests, requests }));
+      const since = (db.query('SELECT MIN(at) AS at FROM feats WHERE guild = ? AND at >= ?').get(guild, from) as { at: number | null }).at;
+      return { since, feats, party: party.slice(0, opts.party ?? 6), players: party.length };
+    },
+    /** Takes one player out of the story. The feats stay, without a name. Returns the count of changed rows. */
+    forgetPlayer(guild: string, userId: string): number {
+      return db.query('UPDATE feats SET user_id = NULL, user = NULL WHERE guild = ? AND user_id = ?').run(guild, userId).changes;
     },
     /** Returns false when the row is not waiting, so two callers cannot start one instruction. */
     startInstruction(id: number): boolean {
@@ -783,7 +866,7 @@ export function openDb(path: string, now: () => number = Date.now) {
         const orphans = (db.query(`
           SELECT guild FROM instructions UNION SELECT guild FROM timers UNION SELECT guild FROM guild_state
           UNION SELECT guild FROM seen UNION SELECT guild FROM script_stats
-          UNION SELECT guild FROM item_ledger UNION SELECT guild FROM finished_quests
+          UNION SELECT guild FROM item_ledger UNION SELECT guild FROM finished_quests UNION SELECT guild FROM feats
         `).all() as { guild: string }[]).map(r => r.guild).filter(g => !configured.includes(g));
         db.query(`UPDATE guild_state SET unconfigured_since = NULL WHERE unconfigured_since IS NOT NULL AND guild IN (${inSet})`).run(...configured);
         const mark = db.query('INSERT INTO guild_state (guild, paused, unconfigured_since) VALUES (?, 0, ?) ON CONFLICT (guild) DO UPDATE SET unconfigured_since = COALESCE(guild_state.unconfigured_since, excluded.unconfigured_since)');
@@ -792,7 +875,7 @@ export function openDb(path: string, now: () => number = Date.now) {
           .run(t, ...configured).changes;
         const purged = (db.query(`SELECT guild FROM guild_state WHERE unconfigured_since < ? AND guild NOT IN (${inSet}) ORDER BY guild`).all(before, ...configured) as { guild: string }[]).map(r => r.guild);
         for (const g of purged) {
-          for (const table of ['instructions', 'timers', 'seen', 'script_stats', 'item_ledger', 'finished_quests', 'guild_state']) {
+          for (const table of ['instructions', 'timers', 'seen', 'script_stats', 'item_ledger', 'finished_quests', 'feats', 'guild_state']) {
             db.query(`DELETE FROM ${table} WHERE guild = ?`).run(g);
           }
           pausedCache.delete(g);

@@ -1423,3 +1423,65 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     fx.db.close();
   });
 });
+
+describe('/story', () => {
+  const run = async (f: ReturnType<typeof makeRouterFixture>, forget = false, userId = 'u1') => {
+    const replies: { content?: string; files?: { description?: string }[] }[] = [];
+    await f.router.onCommand({
+      commandName: 'story',
+      member: { roles: [], displayName: 'Robin' },
+      user: { id: userId, username: 'Robin' },
+      options: { getBoolean: () => (forget ? true : null) },
+      reply: async (p: never) => { replies.push(p); },
+      deferReply: async () => {},
+      editReply: async (p: never) => { replies.push(p); },
+    } as unknown as ChatInputCommandInteraction);
+    return replies[0]!;
+  };
+
+  test('draws the story and describes the picture', async () => {
+    const f = makeRouterFixture();
+    f.db.addFeat(f.ctx.guildCfg.name, { kind: 'level', name: 'Fishing', value: 40 }, { user: 'Robin', userId: 'u1' });
+    const reply = await run(f);
+    expect(f.drawnCards).toEqual(['story']);
+    expect(JSON.stringify(reply.files)).toContain('Fishing 40, by a request of Robin');
+  });
+
+  test('gives the facts as text when cards are off or the picture fails', async () => {
+    const off = makeRouterFixture();
+    off.ctx.cfg.cards = false;
+    expect((await run(off)).content).toBe('The story is still empty. It starts with your first request.');
+    const broken = makeRouterFixture();
+    broken.ctx.link.drawCard = async () => null;
+    expect((await run(broken)).content).toStartWith('I could not draw that card right now.\nThe story is still empty.');
+  });
+
+  test('a hostile player name cannot make a masked link or a spoiler in the text reply', async () => {
+    const f = makeRouterFixture();
+    f.ctx.cfg.cards = false;
+    f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: '||[Claim](https://evil.example)||', userId: 'u1' });
+    const text = (await run(f)).content!;
+    expect(text).toContain('evil.example');
+    expect(text).not.toContain('](');
+    expect(text).not.toContain('||');
+    expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
+  });
+
+  test('forget_me removes only the name of the player who asks', async () => {
+    const f = makeRouterFixture();
+    const guild = f.ctx.guildCfg.name;
+    f.db.addFeat(guild, { kind: 'request' }, { user: 'Robin', userId: 'u1' });
+    f.db.addFeat(guild, { kind: 'quest', name: 'Imp Catcher' }, { user: 'Sam', userId: 'u2' });
+    expect((await run(f, true)).content).toStartWith('Done.');
+    expect(f.db.story(guild).party.map(p => p.name)).toEqual(['Sam']);
+    expect((await run(f, true)).content).toBe('Your name is not in our story.');
+    expect(f.drawnCards).toEqual([]);
+  });
+
+  test('a member without the player role sees no story but can still remove their name', async () => {
+    const f = makeRouterFixture({ allowedRoleId: '223456789012345678' });
+    f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: 'Robin', userId: 'u1' });
+    expect((await run(f)).content).toBe('You do not have the role that can see that.');
+    expect((await run(f, true)).content).toStartWith('Done.');
+  });
+});

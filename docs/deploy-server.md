@@ -39,7 +39,7 @@ Run each command on your own machine from the root of your clone. Root must neve
    ssh <user>@<server> 'sudo bash -c "$(cat)" bootstrap facts' < scripts/server-bootstrap.sh
    ```
 
-1. Prepare the server. This phase installs packages and creates `rsbot` and `/home/rsbot/repo.git`. It installs Bun 1.4.5 at `/usr/local/bin/bun` for root and gives `rsbot` a copy. Check for `prepare done`.
+1. Prepare the server. This phase installs packages and creates `rsbot` and `/home/rsbot/repo.git`. It installs Bun 1.5.0 at `/usr/local/bin/bun` for root and gives `rsbot` a copy. Check for `prepare done`.
 
    ```bash
    ssh <user>@<server> 'sudo bash -c "$(cat)" bootstrap prepare' < scripts/server-bootstrap.sh
@@ -170,7 +170,7 @@ ssh <user>@<server> 'sudo bash -s -- [--apply]' < scripts/server-chrome-prune.sh
 | `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. Without `RS_BOT_PAGE_URL`, it builds `https://<RS_SERVER_HOST>/bot` from the host as the bot reads it, and stops with an error that names `RS_SERVER_HOST` when the value is not a host name. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `RESTART_FILE` (`/opt/rs-discord-bot/data/revision-restart` by default, consumed by root `ExecStartPost=+` to `try-restart` `rs-gamelink.service` and active `rs-gamelink@*.service` instances). |
 | `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. |
 | `scripts/server-chrome-prune.sh` | Run over SSH as root | Lists (or deletes with `--apply`) unused versions under `/opt/rs-chrome` and stale `.download.*` directories older than 60 minutes, preserving versions in `RS_CHROME_PATH` or active `/proc` mappings. |
-| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. It also checks the required units of split or one-process mode and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
+| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. In split mode it checks that `rsgame` can read `src/`, `vendor/`, `node_modules/` and the package files, because one closed file stops `rs-gamelink` at its next start. It also checks the required units of split or one-process mode and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
 
 ## Choose one-process or split mode
 
@@ -560,7 +560,7 @@ Run these commands from the root of your local clone with the target commit on `
 
 4. If `scripts/server-firewall.sh`, `scripts/server-backup.sh`, or `scripts/server-restore-test.sh` changed, install its `/usr/local/sbin/` copy again ([Deploy scripts](#deploy-scripts)). If a file in `deploy/systemd/` changed, install it again from your clone with its command from the steps above (the same `ssh ... sudo tee` line), then run `ssh <user>@<server> 'sudo systemctl daemon-reload'`. For a full restart with `rs-boxd`, install its copy again in step 6 while the bot is stopped.
 5. If `CHROME_VERSION` in `scripts/server-bootstrap.sh` or the AppArmor profile (`deploy/apparmor/rsbot-chrome-for-testing`, a copy of the profile text in that script) changed, run phase `chrome`. If `BUN_VERSION` changed, run phase `prepare`: it installs the new root-owned `/usr/local/bin/bun` from the archive that it checks against `BUN_ZIP_SHA256`, and gives `rsbot` a copy. Running units keep the old binary until step 6 restarts them.
-6. Restart the services. Stop the bot first, while gamelink still responds:
+6. Restart the services. In split mode, first run the drift check of step 7. If it reports `read-access`, do not restart: open the files that it names, or run step 3 again. Then stop the bot, while gamelink still responds:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl stop rs-discord-bot'
@@ -602,7 +602,7 @@ An update can migrate `bot.sqlite` to a newer schema, and an older build then re
 | Phase | Runs as | Changes |
 |---|---|---|
 | `facts` | root | Prints CPU count, memory, disk, kernel, OS, and two sysctl values. Changes nothing. |
-| `prepare` | root | Installs `git`, `unzip`, `curl`, `ca-certificates`, and Chrome libraries via `apt`. Creates `rsbot` with no sudo right. Installs Bun 1.4.5 (verified against `BUN_ZIP_SHA256`) as the root-owned `/usr/local/bin/bun` (mode `755`) and gives `rsbot` a copy in `/home/rsbot/.bun/bin`. Creates `/home/rsbot/repo.git`. |
+| `prepare` | root | Installs `git`, `unzip`, `curl`, `ca-certificates`, and Chrome libraries via `apt`. Creates `rsbot` with no sudo right. Installs Bun 1.5.0 (verified against `BUN_ZIP_SHA256`) as the root-owned `/usr/local/bin/bun` (mode `755`) and gives `rsbot` a copy in `/home/rsbot/.bun/bin`. Creates `/home/rsbot/repo.git`. |
 | `install <branch>` | root, and `rsbot` | Clones or resets `/opt/rs-discord-bot` (owner `rsbot`, mode `755`) with submodules. It sets `umask 022`, so `rsgame` and `rsbox` can read the new files. Creates `secrets/` (mode `700`) and `measurements/raw/`. Runs `bun install --frozen-lockfile` with `PUPPETEER_SKIP_DOWNLOAD=1` and removes `/home/rsbot/.cache/puppeteer`. |
 | `chrome` | root | Downloads Chrome for Testing to `/opt/rs-chrome/<version>/chrome-linux64/` (`root:root` `755`/`644`, `/opt/rs-chrome` `0750` `root:<group>`), verifies `CHROME_ZIP_SHA256`, installs and loads `/etc/apparmor.d/rsbot-chrome-for-testing`, writes `RS_CHROME_PATH` to `server.env` (and updates `/etc/rs-gamelink/gamelink.env` if present), and adds `server.env` sourcing to `/home/rsbot/.profile`. |
 | `create-account-env <account>` | `rsbot` | Writes `/opt/rs-discord-bot/secrets/account.env` (mode `600`) once. |
@@ -625,7 +625,7 @@ Chrome for Testing publishes no SHA-256 checksums. `CHROME_ZIP_SHA256` in `scrip
 
 ```bash
 cd "$(mktemp -d)"
-url=https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-linux64.zip
+url=https://storage.googleapis.com/chrome-for-testing-public/160.0.8195.19/linux64/chrome-linux64.zip
 curl -fsSL -o chrome-linux64.zip "$url"
 openssl dgst -md5 -binary chrome-linux64.zip | base64
 curl -sI "$url" | grep -i x-goog-hash

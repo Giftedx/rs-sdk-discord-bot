@@ -12,6 +12,7 @@ import { pictureFile } from '../discord/adapters';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
 import { compactState as eventState } from '../events/diff';
+import type { SlayerTask } from '../events/slayer';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
@@ -27,10 +28,11 @@ import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
-import { questsData, showCardKind } from './info-cards';
+import { questsData, showCardKind, slayerLine } from './info-cards';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
+import { playerOf } from './story';
 import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
@@ -201,6 +203,8 @@ export function wakeContextText(v: {
   scriptsIndex?: string | null;
   /** The names of the finished quests, newest first. */
   finishedQuests?: readonly string[];
+  /** The slayerLine() of the account. */
+  slayer?: string | null;
 }): string {
   const quests = finishedQuestsLine(v.finishedQuests);
   return [
@@ -213,7 +217,8 @@ export function wakeContextText(v: {
       ? [`Timers: ${v.timers.slice(0, 5).map(t => `#${t.id} at ${new Date(t.due).toISOString().slice(11, 16)} UTC (${t.note.replace(/\s+/g, ' ').slice(0, 60)})`).join('; ')}.`]
       : []),
     `Game tab: ${v.tab}.`,
-    v.hp ? `HP ${v.hp.hp}/${v.hp.maxHp}.` : 'No fresh game state.',
+    // The first states after a login can come before the first Hitpoints update.
+    !v.hp ? 'No fresh game state.' : v.hp.maxHp > 0 ? `HP ${v.hp.hp}/${v.hp.maxHp}.` : 'HP is not known yet.',
     ...(v.position ? [`Position ${v.position.x}, ${v.position.z}, level ${v.position.plane}.`] : []),
     ...(v.place ? [`Place: ${v.place}.`] : []),
     ...(v.nearestBank
@@ -222,6 +227,7 @@ export function wakeContextText(v: {
     ...(v.inventoryUsed !== null ? [`Inventory ${v.inventoryUsed}/28.`] : []),
     ...(v.routineOnly ? ['The budget is low: do only routine work, keep it short.'] : []),
     ...(quests ? [quests] : []),
+    ...(v.slayer ? [v.slayer] : []),
     ...(v.scriptsIndex ? [v.scriptsIndex] : []),
   ].join(' ');
 }
@@ -363,6 +369,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       routineOnly: budget.status().routineOnly,
       scriptsIndex,
       finishedQuests: finishedQuestNames(),
+      slayer: slayerLine(db.getSeen<SlayerTask | null>(guildCfg.name, 'slayer'), Date.now()),
     });
   }
 
@@ -554,6 +561,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
       const r = db.recordQuest(guildCfg.name, name, cur.row.id);
       if (r.added) {
+        // An older quest that only a dialogue confirms is a feat of nobody in this request.
+        db.addFeat(guildCfg.name, { kind: 'quest', name }, priorDialogue ? null : playerOf(cur.row));
         if (!priorDialogue && cur.unrecordedQuests) {
           cur.unrecordedQuests--;
           (cur.questCompletions ??= []).push(name);
@@ -1002,6 +1011,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
         const ended = endedOf(outcome);
         if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
+        if (wake === 'instruction' && !['reply', 'failed', 'stopped'].includes(ended)) db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
         return { cont, outcome, ended };
       })();
       if (ctx.stopping) return;

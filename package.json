@@ -21,7 +21,7 @@
     "self-hosted"
   ],
   "engines": {
-    "bun": ">=1.4.5"
+    "bun": ">=1.5.0"
   },
   "homepage": "https://github.com/Giftedx/rs-sdk-discord-bot#readme",
   "repository": {
@@ -39,22 +39,23 @@
     "check": "bun run typecheck && bun run lint:boundaries && bun test --parallel",
     "stack:start": "bash scripts/dev-stack.sh start",
     "stack:stop": "bash scripts/dev-stack.sh stop",
+    "cards": "bun --no-env-file scripts/draw-cards.ts",
     "bot": "bun --no-env-file src/bot/main.ts",
     "gamelink": "bun --no-env-file src/gamelink/main.ts"
   },
   "devDependencies": {
-    "@swc/core": "^1.16.31",
-    "@types/bun": "~1.4.5",
+    "@swc/core": "^1.16.32",
+    "@types/bun": "~1.5.0",
     "@types/pngjs": "6.0.5",
     "dependency-cruiser": "^18.9.1",
     "typescript": "^7"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.23.0",
+    "@anthropic-ai/sdk": "^1.25.0",
     "discord.js": "^14.28.1",
     "gifenc": "1.0.3",
     "pngjs": "7.0.0",
-    "puppeteer": "^25"
+    "puppeteer": "^26"
   },
   "overrides": {
     "zod": "^4.6.7"

@@ -212,6 +212,18 @@ _Avoid_: persona, system prompt
 The record of item gains that the bot saw, added up per item, 8x8-tile region and source, which answers where and how the account got an item.
 _Avoid_: loot log, drop table, item history
 
+**Feat**:
+A lasting moment of the **account**: a new level, a round total level, a finished quest, a death or a completed **instruction**. It names the player whose request did it. A feat from **autopilot**, a timer or a trigger names nobody, and neither does a death.
+_Avoid_: achievement, event, milestone
+
+**Party**:
+The players whose requests made the **feats** of an account, ordered by levels and quests, then by requests.
+_Avoid_: leaderboard, top adventurers, team
+
+**Story**:
+The history that a channel makes with its account: its **feats** and its **party**. It has no age limit.
+_Avoid_: timeline, activity feed, adventure log
+
 **Finished quests**:
 The list of in-game RuneScape quests that the AI recorded as complete for a guild (distinct from a bot **goal**), shown in the wake context and on the `quests` card.
 _Avoid_: quest log, quest journal

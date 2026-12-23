@@ -1,6 +1,6 @@
 // Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
 // A hard limit caps milestone, death, and receipt posts per hour. Quest posts, goal announcements and the daily recap are exempt (exemptCap = true); DISCORD_RECAP_HOUR_UTC sets the recap hour.
-import { isValidSkillEntry, type SkillSample, type XpChartCard } from '../cards/schema';
+import { isValidSkillEntry, type PartyMember, type SkillSample, type XpChartCard } from '../cards/schema';
 import { xpChartData } from '../cards/xp-chart';
 import { eventText, type GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
@@ -69,8 +69,8 @@ export interface MainPostsOptions {
   silent?: boolean;
   /** A close picture of the character. A death post attaches it after the card. */
   portrait?: () => Promise<Uint8Array | null>;
-  /** Top Discord requesters since a time in ms, most requests first. */
-  topAdventurersSince?: (sinceMs: number) => { name: string; count: number }[];
+  /** The players whose requests did something since a time in ms, most levels and quests first. */
+  partySince?: (sinceMs: number) => PartyMember[];
   /** Optional account summary levels for the daily recap. */
   levelsSummary?: () => { totalLevel?: number; combatLevel?: number } | null;
 }
@@ -91,8 +91,8 @@ export interface Recap {
   events?: number;
   /** XP gained per skill, most first. */
   xpBySkill?: { skill: string; xp: number }[];
-  /** Top Discord contributors in the period, most requests first. */
-  topAdventurers?: { name: string; count: number }[];
+  /** The players whose requests made the period, most levels and quests first. */
+  party?: PartyMember[];
   totalLevel?: number;
   combatLevel?: number;
 }
@@ -124,7 +124,8 @@ export function mergeLevelUps(list: LevelUp[]): LevelUp[] {
   const by = new Map<string, LevelUp>();
   for (const e of list) {
     const m = by.get(e.skill);
-    by.set(e.skill, m ? { ...m, from: Math.min(m.from, e.from), level: Math.max(m.level, e.level) } : { ...e });
+    // The thanks go to the player whose request reached the highest level.
+    by.set(e.skill, m ? { ...(e.level >= m.level ? e : m), from: Math.min(m.from, e.from) } : { ...e });
   }
   return [...by.values()];
 }
@@ -141,9 +142,16 @@ function milestonePhrase(e: LevelUp, levels: readonly number[]): string {
   return m === e.level ? `${e.skill} ${e.level}` : `${e.skill} ${m} (now ${e.level})`;
 }
 
+/** " Thanks to Robin and Sam." for the players whose requests did it, or nothing. */
+function thanks(by: (string | undefined)[]): string {
+  const names = [...new Set(by.map((n) => cleanAdventurerName(n ?? '')).filter(Boolean))].slice(0, 3);
+  const last = names.pop();
+  return last ? ` Thanks to ${names.length > 0 ? `${names.join(', ')} and ` : ''}${last}.` : '';
+}
+
 function levelsText(list: LevelUp[], levels: readonly number[]): string {
   const hit = list.filter((e) => passedMilestone(e, levels) !== null);
-  return `🎉 Milestone: ${hit.map((e) => milestonePhrase(e, levels)).join(', ')}!`;
+  return `🎉 Milestone: ${hit.map((e) => milestonePhrase(e, levels)).join(', ')}!${thanks(hit.map((e) => e.by))}`;
 }
 
 /** True for major total-level milestones promoted to the main channel and gallery. */
@@ -160,10 +168,10 @@ export function isMilestone(e: GameEvent, levels: readonly number[] = MILESTONE_
 }
 
 export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): string {
-  if (e.kind === 'level_up') return `🎉 Milestone: ${milestonePhrase(e, levels)}!`;
-  if (e.kind === 'total_level') return `🏆 Total level ${e.total}!`;
+  if (e.kind === 'level_up') return levelsText([e], levels);
+  if (e.kind === 'total_level') return `🏆 Total level ${e.total}!${thanks([e.by])}`;
   if (e.kind === 'instruction_done') return `Receipt: ${eventText(e)}`;
-  if (e.kind === 'quest') return '📜🎉 Quest complete! Another one for the quest log. Nice work, team!';
+  if (e.kind === 'quest') return `📜🎉 Quest complete! Another one for the quest log.${thanks([e.by]) || ' Nice work, team!'}`;
   return eventText(e);
 }
 
@@ -211,13 +219,15 @@ export function recapText(r: Recap): string {
     lvlParts.push(`Combat ${r.combatLevel}`);
   }
   if (lvlParts.length > 0) sections.push(`${lvlParts.join(', ')}.`);
-  const top = (r.topAdventurers ?? [])
-    .filter((a) => Number.isFinite(a.count) && a.count > 0)
-    .map((a) => ({ name: cleanAdventurerName(a.name), count: Math.round(a.count) }))
-    .filter((a) => a.name.length > 0);
-  if (top.length > 0) {
-    sections.push(`Top adventurers: ${top.map((a) => `${a.name} (${a.count})`).join(', ')}.`);
-  }
+  const heroes = (r.party ?? []).map((p) => {
+    const deeds = [
+      ...(p.levels > 0 ? [plural(p.levels, 'level')] : []),
+      ...(p.quests > 0 ? [plural(p.quests, 'quest')] : []),
+      ...(p.requests > 0 ? [plural(p.requests, 'request')] : []),
+    ].join(', ');
+    return { name: cleanAdventurerName(p.name), deeds };
+  }).filter((p) => p.name && p.deeds);
+  if (heroes.length > 0) sections.push(`Heroes of the day: ${heroes.map((p) => `${p.name} (${p.deeds})`).join(', ')}.`);
   if (sections.length === 0) return 'Last 24 hours: quiet day.';
   return parts.length > 0 ? sections.join(' ') : `Last 24 hours: ${sections.join(' ')}`;
 }
@@ -465,22 +475,12 @@ export class MainPosts {
         this.o.log(`posts: cannot read spend: ${errText(err)}`);
       }
     }
-    if (this.o.topAdventurersSince) {
+    if (this.o.partySince) {
       try {
-        const names = this.o.names ?? [];
-        const embedNames = this.o.embedNames ?? names.length > 0;
-        const rawTop = this.o.topAdventurersSince(now - DAY);
-        const top = rawTop
-          .filter((a) => Number.isFinite(a.count) && a.count > 0)
-          .map((a) => {
-            const flat = a.name.toWellFormed().replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/[*`~|]/g, '').trim();
-            const safe = flat ? sanitizeDiscordText(flat, this.o.secrets, names, 'my character', 32, embedNames, true) : '';
-            return { name: safe, count: Math.round(a.count) };
-          })
-          .filter((a) => a.name.length > 0);
-        if (top.length > 0) r.topAdventurers = top;
+        const party = this.o.partySince(now - DAY);
+        if (party.length > 0) r.party = party;
       } catch (err) {
-        this.o.log(`posts: cannot read top adventurers: ${errText(err)}`);
+        this.o.log(`posts: cannot read the party: ${errText(err)}`);
       }
     }
     if (this.o.levelsSummary) {

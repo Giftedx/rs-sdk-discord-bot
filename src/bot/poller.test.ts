@@ -305,6 +305,33 @@ describe('item gains and quest completions for the item ledger and the finished 
     fx.db.close();
   });
 
+  test('a Slayer task is saved, noted on the instruction and told to the AI when it ends', () => {
+    const fx = makePollerFixture();
+    const alerts: string[] = [];
+    const lines: string[] = [];
+    fx.ctx.pushAlert = a => { alerts.push(a); };
+    fx.ctx.advLog = { add: (l: string) => { lines.push(l); } } as unknown as GuildContext['advLog'];
+    const saved = () => fx.db.getSeen(fx.ctx.guildCfg.name, 'slayer')?.value;
+    const speech = { interfaceId: 4887, tick: 20, text: ['Turael', 'Your new task is to kill 20 Bats.'] };
+    const done = { type: 0, text: "You've completed your task, return to a Slayer Master.", sender: '', tick: 30, fromSelf: false };
+    fx.setTab('in_game');
+    fx.setState(makeWorldState({ gameMessages: [], recentDialogs: [] }));
+    fx.poller.tick();
+    fx.ctx.current = { agent: true, row: { id: 4 } } as unknown as GuildContext['current'];
+    fx.setState(makeWorldState({ gameMessages: [], recentDialogs: [speech] } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    expect(saved()).toEqual({ name: 'Bats', left: 20 });
+    expect(alerts).toEqual([]);
+    fx.setState(makeWorldState({ gameMessages: [done], recentDialogs: [speech] } as unknown as Partial<BotWorldState>));
+    fx.poller.tick();
+    fx.poller.tick();
+    expect(saved()).toEqual({ name: 'Bats', left: 0 });
+    expect(fx.ctx.current?.slayer).toEqual(['assigned', 'done']);
+    expect(alerts).toHaveLength(1);
+    expect(lines).toEqual(['🗡️ New Slayer task: Bats, 20 to kill.', '🗡️ Slayer task complete: Bats.']);
+    fx.db.close();
+  });
+
   test('a quest completion during an instruction asks the AI to call record_quest; none without an AI run', () => {
     const fx = makePollerFixture();
     const alerts: string[] = [];

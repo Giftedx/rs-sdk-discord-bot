@@ -3,6 +3,7 @@
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
+import { createSlayerWatcher, nextSlayerTask, type SlayerEvent, type SlayerTask } from '../events/slayer';
 import { goalSummary } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -62,6 +63,7 @@ export function createGuildPoller(ctx: GuildContext) {
   const nowFn = ctx.now ?? Date.now;
   const enrichDeaths = createDeathEnricher();
   const quests = createQuestWatcher();
+  const slayer = createSlayerWatcher();
   const lastSeenJson: Record<SeenKey, string> = { bank: '', ge: '', shop: '', trade: '' };
   let prevEvents: CompactState | null = null;
   let prevBankItems: Map<string, number> | null = null;
@@ -107,9 +109,26 @@ export function createGuildPoller(ctx: GuildContext) {
     }
   }
 
+  function noteSlayer(e: SlayerEvent): void {
+    try {
+      const task = nextSlayerTask(db.getSeen<SlayerTask | null>(guildName, 'slayer')?.value ?? null, e);
+      db.setSeen(guildName, 'slayer', task);
+      if (e.kind === 'done') ctx.advLog?.add(`🗡️ Slayer task complete${task?.name ? `: ${task.name}` : ''}.`);
+      else if (e.kind === 'assigned') ctx.advLog?.add(`🗡️ New Slayer task: ${e.name}, ${e.count} to kill.`);
+    } catch (err) {
+      log(`slayer task not saved: ${errText(err)}`);
+    }
+    if (e.kind !== 'done' && e.kind !== 'assigned') return;
+    if (ctx.current) (ctx.current.slayer ??= []).push(e.kind);
+    if (e.kind === 'done' && ctx.current?.agent) {
+      ctx.pushAlert('The game said that the Slayer task is complete. More kills do not count until a Slayer Master gives a new task.');
+    }
+  }
+
   function flushSession(canEmit: boolean): void {
     prevBankItems = null;
     quests.reset();
+    slayer.reset();
     wakes.resetSession?.(guildName);
     const flushed = enrichDeaths.flushAndReset();
     if (canEmit) {
@@ -274,6 +293,7 @@ export function createGuildPoller(ctx: GuildContext) {
         ctx.current.unrecordedQuests = (ctx.current.unrecordedQuests ?? 0) + finished;
         ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
       }
+      for (const e of slayer.observe(state.gameMessages ?? [], state.recentDialogs ?? [])) noteSlayer(e);
       prevEvents = cs;
       sessionFlushed = false;
     }

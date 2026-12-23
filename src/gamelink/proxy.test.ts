@@ -546,6 +546,37 @@ test('a refused login doubles the delay up to the cap, logs the error text, and 
   for (const l of lines) expect(l).not.toContain('real-pw');
 });
 
+test('a gateway outage slows the retries, logs one line for each try, and a connect ends it', async () => {
+  const lines: string[] = [];
+  const gw = await startFakeGateway({ down: true });
+  cleanups.push(() => gw.stop());
+  const proxy = await startProxy({
+    upstreamUrl: gw.url, directUpstreamUrl: 'ws://127.0.0.1:1', account: 'abc123', password: 'real-pw', bootToken: 'tok',
+    listenPort: 0, policy: createActionPolicy(), reconnectDelayMs: () => 20, log: l => lines.push(l),
+  });
+  cleanups.push(() => proxy.stop());
+  await waitFor(() => delaysIn(lines).length >= 8, 5_000);
+  // The fourth failed try starts the outage. The wait then doubles twice and stays there.
+  expect(delaysIn(lines).slice(0, 8)).toEqual([20, 20, 20, 20, 40, 80, 80, 80]);
+  const from = lines.findIndex(l => l.includes('no gateway after 4 tries ('));
+  expect(from).toBeGreaterThan(0);
+  expect(lines.slice(from).every(l => /no gateway after \d+ tries \(.+\): reconnect to the gateway in \d+ ms$/.test(l))).toBe(true);
+
+  // An operator reconnect starts again at the normal wait.
+  lines.length = 0;
+  proxy.reconnect();
+  await waitFor(() => delaysIn(lines).length >= 1);
+  expect(delaysIn(lines)[0]).toBe(20);
+  await waitFor(() => delaysIn(lines).length >= 5, 5_000);
+  gw.down = false;
+  await waitFor(() => proxy.upstreamConnected(), 5_000);
+  expect(lines.at(-1)).toMatch(/connected to the gateway \(relay\) after \d+ failed tries$/);
+  lines.length = 0;
+  gw.dropConnection();
+  await waitFor(() => delaysIn(lines).length >= 1);
+  expect(delaysIn(lines)[0]).toBe(20);
+});
+
 test('the log redacts the password in a gateway error text', async () => {
   const lines: string[] = [];
   const { proxy } = await setup({ rejectPassword: true, rejectError: 'bad password real-pw\nline2', log: l => lines.push(l) });

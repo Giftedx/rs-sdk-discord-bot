@@ -21,6 +21,7 @@ import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { currentSkill, STATUS_ID, StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
 import { eventText, isRealSkill, type GameEvent } from '../events/diff';
+import type { SlayerTask } from '../events/slayer';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
@@ -40,9 +41,10 @@ import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
+import { featOf, partyData, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -359,6 +361,16 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     emit(e: GameEvent, ownMessage = false, requester?: string, deathFrame?: Promise<Uint8Array | null> | null, at?: { x: number; z: number; plane: number }): void {
       const data = e.kind === 'quest' && ctx.current ? { ...e, instructionId: ctx.current.row.id } : e;
       db.addEvent(g.name, e.kind, eventText(e), data);
+      const player = playerOf(ctx.current?.row);
+      const feat = featOf(e);
+      if (feat) {
+        try {
+          // A death names nobody: the story thanks players and blames none.
+          db.addFeat(g.name, feat, e.kind === 'death' ? null : player);
+        } catch (err) {
+          log(`feat not saved: ${errText(err)}`);
+        }
+      }
       if (e.kind === 'item_gain') {
         if (at) {
           try {
@@ -388,7 +400,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         void ctx.gallery.onEvent(e, e.kind === 'death' ? deathFrame : undefined, extraFrames);
       }
       if (ownMessage) ctx.posts?.record(e);
-      else void ctx.posts?.onEvent(e);
+      else void ctx.posts?.onEvent(player && (e.kind === 'level_up' || e.kind === 'total_level' || e.kind === 'quest') ? { ...e, by: clean(player.user) } : e);
     },
     async draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null> {
       const req = cardFor(subject, ctx.prevEvents(), ctx.lastReceipt, new Date(), ctx.itemIds.get, clean);
@@ -456,11 +468,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const gp = ctx.goalProgress();
     const xpSamples = skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now());
     const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
-    // Row 1: [Status] [Skills] [Inventory] [Equipment] [Bank]
-    // Row 2: [Quests] [Market (GE)] [Nearby] [Adventure Log ↗] [Gallery ↗]
-    // Row 3: [Prayer] [Dialogue] [How to Play]
+    // Row 1: [Status] [Our Story] [Skills] [Inventory] [Equipment]
+    // Row 2: [Bank] [Quests] [Market (GE)] [Nearby] [Adventure Log ↗]
+    // Row 3: [Gallery ↗] [Prayer] [Dialogue] [How to Play]
     const buttons: CardButton[] = [
       { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
+      { id: STORY_BTN_ID, label: 'Our Story', emojiId: sh.art?.id('quest_complete') ?? sh.art?.id('quests') },
       { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
       { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
       { id: EQUIPMENT_BTN_ID, label: 'Equipment', emojiId: sh.art?.id('equipment') },
@@ -487,6 +500,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       : 0;
     const combatLevel = p && Number.isFinite(p.combatLevel) && p.combatLevel > 0 ? p.combatLevel : undefined;
     const doneQuests = db.finishedQuests(g.name).length;
+    const slayer = db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value;
     const frame = ctx.initialFrame ?? link.latestFrame()?.png ?? null;
 
     return cardView({
@@ -509,6 +523,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       queueItems,
       readAll: cfg.readAll,
       ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
+      ...(slayer && slayer.left > 0 ? { slayer: { name: clean(slayer.name), left: slayer.left } } : {}),
       quests: { done: doneQuests, ...(totalQuestsCache !== undefined ? { total: totalQuestsCache } : {}) },
       ...(totalLevel > 0 ? { totalLevel } : {}),
       ...(combatLevel !== undefined ? { combatLevel } : {}),
@@ -647,7 +662,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: since => skillSamples(since),
-        topAdventurersSince: since => db.topAdventurersSince(g.name, since),
+        partySince: since => partyData(db.story(g.name, { from: since, feats: 0, party: 4 }).party, clean),
         levelsSummary: () => {
           const s = freshState() ?? (lastGame()?.state ?? null);
           if (!s) return null;

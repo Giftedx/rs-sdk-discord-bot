@@ -553,6 +553,14 @@ describe('wakeContextText goal and last instruction', () => {
     expect(text.startsWith('Goal: 500 cooked sharks — 340/500 (68%), autopilot shark-combo run 7, ETA ~2h. Last instruction: "fish 500 sharks \'now\'" → Caught 20 sharks. Queue: empty.')).toBe(true);
   });
 
+  test('the Slayer task is in the context, and HP that did not arrive yet is not shown as 0/0', () => {
+    const text = wakeContextText({ ...base, hp: { hp: 0, maxHp: 0 }, slayer: 'Slayer task: Bats.' });
+    expect(text).toContain('HP is not known yet.');
+    expect(text).not.toContain('0/0');
+    expect(text).toContain('Slayer task: Bats.');
+    expect(wakeContextText({ ...base, hp: { hp: 9, maxHp: 10 } })).toContain('HP 9/10.');
+  });
+
   test('a review wake context (no queue) omits the last instruction', () => {
     const text = wakeContextText({
       ...base,
@@ -655,13 +663,14 @@ describe('the item ledger and finished quests in the executor', () => {
     });
     const g = ctx.guildCfg.name;
     db.recordQuest(g, 'Imp Catcher', null);
-    const id = db.enqueueInstruction(g, 'alice', 'finish quests');
+    const id = db.enqueueInstruction(g, 'alice', 'finish quests', 'instruction', { userId: 'u1' });
     const executor = createGuildExecutor(ctx);
     try {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(turn).toBe(5);
       expect(db.finishedQuests(g).map(q => q.name).sort()).toEqual(['Imp Catcher', 'Tree Gnome Village']);
+      expect(db.story(g).feats).toMatchObject([{ kind: 'quest', name: 'Tree Gnome Village', by: 'alice' }]);
       expect(ctx.lastReceipt?.questCompletions).toEqual([{ name: 'Tree Gnome Village', qp: 2 }]);
     } finally {
       await executor.stopRunning();
@@ -689,12 +698,13 @@ describe('the item ledger and finished quests in the executor', () => {
       ],
     } as unknown as BotWorldState);
     const g = ctx.guildCfg.name;
-    const id = db.enqueueInstruction(g, 'alice', 'check old quests');
+    const id = db.enqueueInstruction(g, 'alice', 'check old quests', 'instruction', { userId: 'u1' });
     const executor = createGuildExecutor(ctx);
     try {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(db.finishedQuests(g).map(q => q.name)).toEqual(['Imp Catcher']);
+      expect(db.story(g).feats).toMatchObject([{ kind: 'quest', name: 'Imp Catcher', by: null }]);
       expect(ctx.lastReceipt?.questCompletions).toBeUndefined();
       expect(db.countEventsSince(g, 'quest', 0)).toBe(0);
     } finally {

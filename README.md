@@ -1,12 +1,12 @@
 # Channel Plays
 
-**A self-hosted Discord bot for one shared [rs-sdk](https://github.com/MaxBittker/rs-sdk) account.** Your channel gives instructions in plain words and votes on what comes next. An AI plays on a 2004 RuneScape-style game server and reports back in Discord.
+**A self-hosted Discord bot for one shared [rs-sdk](https://github.com/MaxBittker/rs-sdk) account.** One hero, many hands. Your channel gives instructions in plain words and votes on what comes next. An AI plays on a 2004 RuneScape-style game server, reports back in Discord and remembers who helped.
 
 [**Play in Discord**](docs/playing-in-discord.md) · [**Try it locally**](#try-it) · [**Host a guild**](#3-host-a-guild-discord-server) · [**Contribute**](CONTRIBUTING.md) · [All guides](docs/README.md)
 
 <img src="docs/assets/banner.svg" width="850" alt="Channel Plays. Three people suggest chopping trees, training Fishing and banking logs for one shared character.">
 
-[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.4.5](https://img.shields.io/badge/Bun-1.4.5-f5b841)](docs/development.md#tools) [MIT licence](LICENSE) · [Live checks and gaps](docs/roadmap.md)
+[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.5.0](https://img.shields.io/badge/Bun-1.5.0-f5b841)](docs/development.md#tools) [MIT licence](LICENSE) · [Live checks and gaps](docs/roadmap.md)
 
 ## See it in Discord
 
@@ -17,6 +17,10 @@ The bot edits **Working on** as it plays. While Robin waits, another player can 
 <a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. The example shows 14 model turns and $0.37."></a>
 
 In this [example](src/cards/samples.ts), the bot spent one coin and stopped with 20 logs. The time and cost are sample values. [See the status card, skills and daily recap](docs/cards.md).
+
+<a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="480" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, the latest feats thank them by name."></a>
+
+**Our Story** keeps the levels and quests of the account, with the player whose request led to each one. [How it works](docs/cards.md#remember-who-helped).
 
 - **Already in a guild with the bot?** Try `/help` for examples at your level. Requests are public. [Send an instruction or ask a question](docs/playing-in-discord.md#try-your-first-request).
 - **Slash commands and buttons.** Use `/status` for a private view. On the normally pinned status card, choose **Nearby** for a map or **Dialogue** for recent conversations. [Explore the controls](docs/playing-in-discord.md#read-the-status-card).
@@ -29,7 +33,7 @@ For a local preview, choose **1** or **2**. Both work without a Discord token, r
 
 ### 1. Try a vote with Bun alone
 
-Use **Code → Download ZIP** on GitHub. Extract the archive. Open a terminal in the folder with `package.json`. Use Bun 1.4.5 with Bash or PowerShell 7.3 or later.
+Use **Code → Download ZIP** on GitHub. Extract the archive. Open a terminal in the folder with `package.json`. Use Bun 1.5.0 with Bash or PowerShell 7.3 or later.
 
 ```sh
 bun --no-env-file -e '
@@ -44,7 +48,7 @@ Expect `[ 1, 3, 2 ]`. One vote moved request 3 ahead of request 2. This calls th
 
 | What you want to see | Start here |
 | --- | --- |
-| 18 sample PNGs on Windows or Linux | [Render the cards](docs/cards.md#render-the-cards) with the same ZIP and sandboxed Chrome. |
+| 19 sample PNGs on Windows or Linux | Run `bun run cards` with the same ZIP and sandboxed Chrome. [Steps](docs/cards.md#render-the-cards). |
 | The bot handling requests and restarts | [Clone with the SDK](docs/development.md#game-files) and [run a simulation](docs/development.md#choose-a-check) with fake Discord and gateway endpoints. |
 | Jobs in a local game on Linux or WSL2 | [Run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model uses the game and draws a receipt. |
 

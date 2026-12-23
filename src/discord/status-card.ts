@@ -81,6 +81,8 @@ export interface CardView {
   noteTone?: 'warn' | 'error' | 'info';
   /** Completed quest count vs total known quests. */
   quests?: { done: number; total?: number };
+  /** The open Slayer task, as the game last said it. */
+  slayer?: { name: string; left: number };
   /** Total skill level across all skills. */
   totalLevel?: number;
   /** Player combat level. */
@@ -361,6 +363,7 @@ export function buildLiveStatusData(
     ...(v.totalLevel !== undefined ? { totalLevel: v.totalLevel } : {}),
     ...(v.combatLevel !== undefined ? { combatLevel: v.combatLevel } : {}),
     ...(skill ? { training: { name: skill.name, level: skill.level, xpPerHour: skill.xpPerHour } } : {}),
+    ...(v.slayer ? { slayer: { name: cap(v.slayer.name, 40) || 'Slayer task', left: v.slayer.left } } : {}),
     queueLength: Math.max(0, v.queueLength),
     ...(queue.length > 0 ? { queue } : {}),
     ...(note ? { note, noteTone: v.noteTone ?? 'warn' } : {}),

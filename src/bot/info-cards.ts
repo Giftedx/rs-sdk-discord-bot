@@ -2,16 +2,18 @@
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
 import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
 import type { NearbyMarker } from '../cards/route-map';
+import type { SlayerTask } from '../events/slayer';
 import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
 import { skillName } from '../shared/goal';
 import { hasVisible } from '../shared/sanitize';
 import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 
-export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue';
-export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue'];
+export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue' | 'story';
+export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue', 'story'];
 
 // The words that ask for each card. The first match wins, so the narrow kinds come first.
 const PICK: [InfoKind, RegExp][] = [
+  ['story', /\b(?:(?:our|your) (?:story|history|party|feats)|hall of fame|who(?: has)? (?:helped|played)(?: (?:you|us))? (?:the )?most|(?:in|joined) (?:the|our) party)\b/i],
   ['dialogue', /\b(dialogues?|dialogs?|conversations?|what did .+ say)\b/i],
   ['ge', /\b(ge|grand exchange|exchange|offers?)\b/i],
   ['trade', /\b(trade|trading|traded)\b/i],
@@ -170,6 +172,16 @@ export function geSeen(s: InfoState): GeSeen | null {
       };
     }),
   };
+}
+
+/** The Slayer task as one fact line, or null when the game never named one. */
+export function slayerLine(seen: { time: number; value: SlayerTask | null } | null, now: number): string | null {
+  const task = seen?.value;
+  if (!seen || !task) return null;
+  const when = ago(now - seen.time);
+  return task.left > 0
+    ? `Slayer task: ${task.name}, ${task.left} to kill when the game last said it, ${when}. The enchanted gem gives the count now.`
+    : `Slayer task: none. The last one${task.name ? ` (${task.name})` : ''} was finished ${when}.`;
 }
 
 /** A time span in words, for example "5 minutes ago". */

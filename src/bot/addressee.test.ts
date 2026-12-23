@@ -63,6 +63,13 @@ describe('classifyMessage', () => {
     expect(calls2).toBe(2);
     expect(logged2[1]).toBe(`message sort failed: unparseable model reply (200 chars: "${'x'.repeat(80)}")`);
   });
+  test('a reply without its last brace is read when both decisions are in it', () => {
+    expect(parseAddressee('{"to_bot": true, "kind": "question", "card": null', false)).toEqual({ toBot: true, kind: 'question', card: null });
+    expect(parseAddressee('{"to_bot": false, "kind": "none"', false)).toEqual({ toBot: false, kind: 'none' });
+    // The kind is lost here, so the sort must not guess "question".
+    expect(parseAddressee('{"to_bot": true', true)).toEqual({ toBot: true, kind: 'instruction' });
+    expect(parseAddressee('{"to_bot": true, "kind": "ques', false)).toEqual({ toBot: false, kind: 'none' });
+  });
   test('classifyMessageWithSystem separates static instructions from XML-wrapped data', async () => {
     let got: { system: string; user: string } | null = null;
     const r = await classifyMessageWithSystem(input, async parts => { got = parts; return '{"to_bot": true, "kind": "question", "card": null}'; });
