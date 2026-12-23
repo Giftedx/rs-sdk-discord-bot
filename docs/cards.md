@@ -87,7 +87,7 @@ The [operator settings](running-the-bot.md#settings-reference) control the recap
 
 ## Render the cards
 
-Use Bun 1.4.5 and a non-root account. A [source ZIP](../README.md#try-it) is enough. On Ubuntu, install the [Chrome libraries](development.md#prepare-linux-or-wsl2-ubuntu) first.
+Use Bun 1.5.0 and a non-root account. A [source ZIP](../README.md#try-it) is enough. On Ubuntu, install the [Chrome libraries](development.md#prepare-linux-or-wsl2-ubuntu) first.
 
 1. From the project root, install the dependencies and Chrome for Testing.
 

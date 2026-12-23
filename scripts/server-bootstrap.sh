@@ -41,8 +41,8 @@ set -euo pipefail
 # The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
 export LC_ALL=C
 
-BUN_VERSION=1.4.5
-BUN_ZIP_SHA256=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+BUN_VERSION=1.5.0
+BUN_ZIP_SHA256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 BUN_ZIP_URL=https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip
 BUN_BIN=/usr/local/bin/bun
 APP_USER=rsbot
@@ -232,8 +232,8 @@ install_app() {
 #   https://storage.googleapis.com/chrome-for-testing-public/<version>/linux64/chrome-linux64.zip
 # on your machine, compare `openssl dgst -md5 -binary <zip> | base64` with the md5 of
 # `curl -sI <url> | grep x-goog-hash`, put `sha256sum <zip>` in CHROME_ZIP_SHA256, and run phase chrome.
-CHROME_VERSION=158.0.8127.88
-CHROME_ZIP_SHA256=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
+CHROME_VERSION=160.0.8195.19
+CHROME_ZIP_SHA256=ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88
 CHROME_ZIP_URL=https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-linux64.zip
 CHROME_ROOT=/opt/rs-chrome
 PROFILE_NAME=rsbot-chrome-for-testing

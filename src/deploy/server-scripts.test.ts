@@ -748,7 +748,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
     writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
     writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
-    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.5.0\n');
     const splitUnits: Record<string, string> = {
       'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
       'rs-gamelink.service': '[Unit]\nDescription=test\n',
@@ -780,7 +780,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
     writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
     writeFileSync(p('apparmor'), 'profile {}\n');
-    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "${BUN_VER_OUT:-1.4.5}"\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "${BUN_VER_OUT:-1.5.0}"\n');
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'echo "${STAT_OUT:-root 0 755}"');
     stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
@@ -798,7 +798,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     expect(ok.out).toContain('ok     unit:rsbox-egress.service');
     expect(ok.out).toContain('ok     unit:rsbox-egress-watch.timer');
     expect(ok.out).toContain('ok     unit:rsgame-egress.service');
-    expect(ok.out).toContain('ok     bun-version (1.4.5)');
+    expect(ok.out).toContain('ok     bun-version (1.5.0)');
     expect(ok.out).toContain('deploy check passed');
 
     writeFileSync(p('sbin/rs-server-firewall'), 'fw-stale\n');
@@ -819,7 +819,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
 
     const badBun = run([script('server-deploy-check.sh')], env({ BUN_VER_OUT: '1.3.0' }));
     expect(badBun.code).toBe(1);
-    expect(badBun.out).toContain("version '1.3.0' != expected '1.4.5'");
+    expect(badBun.out).toContain("version '1.3.0' != expected '1.5.0'");
 
     const badPerm = run([script('server-deploy-check.sh')], env({ STAT_OUT: 'rsbot 1000 777' }));
     expect(badPerm.code).toBe(1);
@@ -865,9 +865,9 @@ test.skipIf(!bash || !timeoutBin || swapTools.some(([, path]) => !path))('server
       writeFileSync(p('sbin/rs-server-firewall'), same['scripts/server-firewall.sh']!);
       writeFileSync(p('sbin/rs-server-backup'), same['scripts/server-backup.sh']!);
       writeFileSync(p('sbin/rs-server-restore-test'), same['scripts/server-restore-test.sh']!);
-      writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+      writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.5.0\n');
       // Outside the checkout: what a symbolic link swapped in for the bootstrap names.
-      writeFileSync(p('elsewhere.sh'), 'BUN_VERSION=1.4.5\n');
+      writeFileSync(p('elsewhere.sh'), 'BUN_VERSION=1.5.0\n');
       for (const name of ['rs-discord-bot.service', 'rs-gamelink.service', 'rsbox-egress.service', 'rsbox-egress-watch.service',
         'rsbox-egress-watch.timer', 'rsgame-egress.service', 'rsgame-egress-refresh.service', 'rsgame-egress.timer', 'rs-alert@.service',
         'rs-backup.service', 'rs-backup.timer', 'rs-revision-check.service', 'rs-revision-check.timer', 'rs-restore-test.service', 'rs-restore-test.timer']) {
@@ -876,7 +876,7 @@ test.skipIf(!bash || !timeoutBin || swapTools.some(([, path]) => !path))('server
       }
       writeFileSync(p('repo/deploy/apparmor/rsbot-chrome-for-testing'), 'profile {}\n');
       writeFileSync(p('apparmor'), 'profile {}\n');
-      writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho 1.4.5\n');
+      writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho 1.5.0\n');
       chmodSync(p('bin/bun-stub'), 0o755);
       stub(p, 'stat', 'echo "root 0 755"');
       stub(p, 'systemd-analyze', 'exit 0');
@@ -941,7 +941,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
     writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
     writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
-    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.5.0\n');
     const splitUnits: Record<string, string> = {
       'rs-discord-bot.service': '[Unit]\nDescription=bot\n',
       'rs-gamelink.service': '[Unit]\nDescription=test\n',
@@ -974,7 +974,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
     writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
     writeFileSync(p('apparmor'), 'profile {}\n');
-    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.5.0"\n');
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac; fi');
     stub(p, 'systemd-analyze', 'shift; printf "%s\\n" "$@" >"$VERIFY_LOG"; exit 0');
@@ -1181,7 +1181,7 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     writeFileSync(p('repo/scripts/server-firewall.sh'), 'fw-v1\n');
     writeFileSync(p('repo/scripts/server-backup.sh'), 'bk-v1\n');
     writeFileSync(p('repo/scripts/server-restore-test.sh'), 'rt-v1\n');
-    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.4.5\n');
+    writeFileSync(p('repo/scripts/server-bootstrap.sh'), 'BUN_VERSION=1.5.0\n');
     const commonUnits: Record<string, string> = {
       'rsbox-egress.service': '[Unit]\nDescription=box egress\n',
       'rsbox-egress-watch.service': '[Unit]\nDescription=box watch\n',
@@ -1213,7 +1213,7 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     writeFileSync(p('sbin/rs-server-backup'), 'bk-v1\n');
     writeFileSync(p('sbin/rs-server-restore-test'), 'rt-v1\n');
     writeFileSync(p('apparmor'), 'profile {}\n');
-    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.4.5"\n');
+    writeFileSync(p('bin/bun-stub'), '#!/usr/bin/env bash\necho "1.5.0"\n');
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac');
     stub(p, 'systemd-analyze', 'exit 0');

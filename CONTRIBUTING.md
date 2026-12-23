@@ -18,7 +18,7 @@ For a broken link or unclear step, [report a documentation problem](https://gith
 ## Setup
 
 1. [Clone with the pinned SDK](docs/development.md#fresh-clone). For an existing clone, [check the submodule](docs/development.md#existing-clone-without-the-sdk).
-2. Use Bun 1.4.5. For the local game, follow the [Linux or WSL2 instructions](docs/development.md#prepare-linux-or-wsl2-ubuntu).
+2. Use Bun 1.5.0. For the local game, follow the [Linux or WSL2 instructions](docs/development.md#prepare-linux-or-wsl2-ubuntu).
 3. From the project root, install the dependencies and Chrome for Testing.
 
 ```sh

@@ -6,7 +6,7 @@
 
 <img src="docs/assets/banner.svg" width="850" alt="Channel Plays. Three people suggest chopping trees, training Fishing and banking logs for one shared character.">
 
-[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.4.5](https://img.shields.io/badge/Bun-1.4.5-f5b841)](docs/development.md#tools) [MIT licence](LICENSE) · [Live checks and gaps](docs/roadmap.md)
+[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.5.0](https://img.shields.io/badge/Bun-1.5.0-f5b841)](docs/development.md#tools) [MIT licence](LICENSE) · [Live checks and gaps](docs/roadmap.md)
 
 ## See it in Discord
 
@@ -29,7 +29,7 @@ For a local preview, choose **1** or **2**. Both work without a Discord token, r
 
 ### 1. Try a vote with Bun alone
 
-Use **Code → Download ZIP** on GitHub. Extract the archive. Open a terminal in the folder with `package.json`. Use Bun 1.4.5 with Bash or PowerShell 7.3 or later.
+Use **Code → Download ZIP** on GitHub. Extract the archive. Open a terminal in the folder with `package.json`. Use Bun 1.5.0 with Bash or PowerShell 7.3 or later.
 
 ```sh
 bun --no-env-file -e '
