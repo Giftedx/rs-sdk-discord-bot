@@ -80,10 +80,13 @@ export function stripMentions(content: string, botIds?: readonly (string | null 
   return content.replace(re, '').trim();
 }
 
-/** Discord sends mentions and custom emoji as ids. People, the AI and the cards need the names. */
+/**
+ * Discord sends mentions and custom emoji as ids. People, the AI and the cards need the names.
+ * A user picks the own name, so it can hold an order for the AI. The name becomes one word of plain letters.
+ */
 export function readableMentions(content: string, nameOf: (id: string) => string | undefined): string {
   return content
-    .replace(/<@!?(\d+)>/g, (raw, id: string) => { const name = nameOf(id)?.replace(/\s+/g, ' ').trim(); return name ? `@${name}` : raw; })
+    .replace(/<@!?(\d+)>/g, (raw, id: string) => { const name = nameOf(id)?.normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 32).toWellFormed(); return name ? `@${name}` : raw; })
     .replace(/<a?(:\w{2,32}:)\d+>/g, '$1');
 }
 

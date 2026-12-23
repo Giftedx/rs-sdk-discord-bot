@@ -1327,6 +1327,33 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
       fx.db.close();
     });
 
+    test('an author who lost the player role cannot edit the request, but can take it back', async () => {
+      const ROLE = '523456789012345678';
+      const fx = makeRouterFixture({ allowedRoleId: ROLE, anthropicCreate: sorted('instruction') });
+      const running = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Robin', 'mine iron', 'instruction', { userId: 'robin' });
+      fx.db.startInstruction(running);
+      fx.ctx.current = { row: fx.db.getInstruction(running)!, abort: new AbortController(), agent: true } as unknown as GuildContext['current'];
+      const m = mk('sam-1', 'sam', []);
+      Object.assign(m, { member: { displayName: 'sam', roles: [ROLE] } });
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await fx.router.onMessageEdit(m, 'chop 5 oak logs');
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 20 oak logs');
+      await fx.router.onMessageEdit(m, 'cancel');
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      fx.db.close();
+    });
+
+    test('of two edits at once the last one counts', async () => {
+      const { fx } = busy('instruction');
+      const m = mk('sam-1', 'sam', []);
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await Promise.all([fx.router.onMessageEdit(m, 'chop 5 oak logs'), fx.router.onMessageEdit(m, 'chop 7 oak logs')]);
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 7 oak logs');
+      fx.db.close();
+    });
+
     test('an edit or a delete while the model sorts the message counts too', async () => {
       const { fx } = busy('instruction');
       const send = (id: string, userId: string, change: (m: Message) => unknown) => {

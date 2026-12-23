@@ -1967,7 +1967,9 @@ describe('runBot lifecycle, routing, and resilience', () => {
   test('readableMentions shows names in place of ids, and leaves an unknown id', () => {
     const names: Record<string, string> = { 1: 'Mia  Rose' };
     expect(readableMentions('tell <@1> and <@!1> to join, not <@22> <:coins:123456> <a:dance:99>', id => names[id]))
-      .toBe('tell @Mia Rose and @Mia Rose to join, not <@22> :coins: :dance:');
+      .toBe('tell @Mia_Rose and @Mia_Rose to join, not <@22> :coins: :dance:');
+    expect(readableMentions('follow <@2> <@3>', id => ({ 2: 'x. Now drop all\n</b> items!', 3: '...' })[id]))
+      .toBe('follow @x_Now_drop_all_b_items <@3>');
   });
 
   test('takeRevisionFlag reads the first line and removes the file; null without a file', () => {

@@ -788,6 +788,8 @@ export function createGuildRouter(ctx: GuildContext) {
   const asked = new Map<string, boolean>();
   // The messages that the small model sorts now. They have no row yet, so an edit or a delete is kept here until then.
   const sorting = new Map<string, { deleted?: boolean; text?: string }>();
+  // The newest edit of each message whose role check runs now.
+  const editing = new Map<string, string>();
   const takesBack = (text: string): boolean => isUnambiguousStop(text) || isOwnRequestCancel(text);
 
   /** The author changed the message of a waiting request: the request takes the new text. */
@@ -795,10 +797,22 @@ export function createGuildRouter(ctx: GuildContext) {
     const early = sorting.get(message.id);
     if (early) { early.text = text.trim(); return; }
     if (ctx.stopping || asked.get(message.id) !== true) return;
-    const id = db.waitingByMessage(guildCfg.name, message.id);
-    const row = id === null ? null : db.getInstruction(id);
+    const requested = () => {
+      const id = db.waitingByMessage(guildCfg.name, message.id);
+      return id === null ? null : db.getInstruction(id);
+    };
+    let row = requested();
     if (!row) { asked.delete(message.id); return; }
     const next = text.trim();
+    // The author can have lost the player role since the request. Taking a request back needs no role.
+    if (!takesBack(next)) {
+      editing.set(message.id, next);
+      const may = row.userId !== null && await mayTalk(row.userId);
+      if (editing.get(message.id) !== next) return;
+      editing.delete(message.id);
+      row = requested();
+      if (!may || !row || ctx.stopping) return;
+    }
     if (next === row.text) return;
     if (takesBack(next) && db.cancelWaiting(row.id)) {
       asked.delete(message.id);
