@@ -6,18 +6,20 @@ export interface FakeGateway {
   connectCount: number;                  // count of sdk_connect messages
   rejectPassword: boolean;               // answer sdk_connect with sdk_error; can change during a test
   silent: boolean;                       // never answer sdk_connect; can change during a test
+  down: boolean;                         // refuse new connections; can change during a test
   send(msg: object): void;               // to the proxy
   dropConnection(): void;
   stop(): Promise<void>;
 }
 
-export function startFakeGateway(opts: { rejectPassword?: boolean; silent?: boolean; rejectError?: string } = {}): Promise<FakeGateway> {
+export function startFakeGateway(opts: { rejectPassword?: boolean; silent?: boolean; rejectError?: string; down?: boolean } = {}): Promise<FakeGateway> {
   const sockets = new Set<ServerWebSocket<unknown>>();
 
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(req, srv) {
+      if (gw.down) return new Response('down', { status: 503 });
       if (srv.upgrade(req)) return undefined;
       return new Response('upgrade required', { status: 426 });
     },
@@ -51,6 +53,7 @@ export function startFakeGateway(opts: { rejectPassword?: boolean; silent?: bool
     connectCount: 0,
     rejectPassword: opts.rejectPassword ?? false,
     silent: opts.silent ?? false,
+    down: opts.down ?? false,
     send(msg) { for (const ws of sockets) ws.send(JSON.stringify(msg)); },
     dropConnection() { for (const ws of sockets) ws.close(); },
     // Not awaited: see the note in proxy.ts stop(). The listener closes synchronously.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, statusCardData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, slayerLine, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -94,6 +94,17 @@ describe('pickInfoCard', () => {
     const row = { name: 'Creature of Fenkenstrain', at: Date.UTC(2026, 11, 6) };
     expect(questsData([row])).toMatchObject({ questPoints: 2, totalQuests: 69, totalQp: 147 });
   });
+});
+
+test('slayerLine says when the count was seen, and that a finished task is no task', () => {
+  const now = 10 * 3_600_000;
+  expect(slayerLine(null, now)).toBeNull();
+  expect(slayerLine({ time: 0, value: null }, now)).toBeNull();
+  expect(slayerLine({ time: now - 7_200_000, value: { name: 'Bats', left: 20 } }, now))
+    .toBe('Slayer task: Bats, 20 to kill when the game last said it, 2 hours ago. The enchanted gem gives the count now.');
+  expect(slayerLine({ time: now - 300_000, value: { name: 'Bats', left: 0 } }, now))
+    .toBe('Slayer task: none. The last one (Bats) was finished 5 minutes ago.');
+  expect(slayerLine({ time: now - 300_000, value: { name: '', left: 0 } }, now)).toContain('The last one was finished');
 });
 
 describe('card data from the state', () => {

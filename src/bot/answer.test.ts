@@ -24,6 +24,10 @@ test('only the final plain proposal is actionable and acceptance never drops a c
     result: { text: 'Slayer is active.', action: null },
     parsed: true,
   });
+  expect(parseQuickAnswerRaw('{"answer":"Slayer is active.","action":null')).toEqual({
+    result: { text: 'Slayer is active.', action: null },
+    parsed: true,
+  });
   expect(parseQuickAnswerRaw('Plain answer.')).toEqual({
     result: { text: 'Plain answer.', action: null },
     parsed: true,

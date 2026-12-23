@@ -119,14 +119,19 @@ export function addresseePrompt(input: AddresseeInput): string {
 
 function parseAddresseeRaw(raw: string, direct: boolean): { result: Addressee; parsed: boolean } {
   const fallback: Addressee = direct ? { toBot: true, kind: 'instruction' } : { toBot: false, kind: 'none' };
-  const matches = [...raw.matchAll(/\{[^{}]*\}/g)];
-  for (let i = matches.length - 1; i >= 0; i--) {
+  const objects = [...raw.matchAll(/\{[^{}]*\}/g)].map(m => m[0]);
+  // The small model sometimes ends its reply before the last brace (seen on 20 Dec 2026).
+  const open = /\{[^{}]*$/.exec(raw)?.[0];
+  if (open) objects.push(open + '}');
+  for (let i = objects.length - 1; i >= 0; i--) {
     let v: unknown;
-    try { v = JSON.parse(matches[i]![0]); } catch { continue; }
+    try { v = JSON.parse(objects[i]!); } catch { continue; }
     if (typeof v !== 'object' || v === null) continue;
     const o = v as { to_bot?: unknown; kind?: unknown; card?: unknown };
     const kind = KINDS.includes(o.kind as MessageKind) ? (o.kind as MessageKind) : null;
     if (typeof o.to_bot !== 'boolean' && kind === null) continue;
+    // A cut reply can have lost its last field, so a repaired one needs both decisions.
+    if (open && i === objects.length - 1 && (typeof o.to_bot !== 'boolean' || kind === null)) continue;
     const toBot = direct || o.to_bot === true;
     if (!toBot) return { result: { toBot: false, kind: 'none' }, parsed: true };
     // For the bot but no request named ("rip lol" in reply to a death post): the cheap answer, never a game action.

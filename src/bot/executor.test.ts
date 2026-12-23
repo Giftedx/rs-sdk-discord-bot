@@ -553,6 +553,14 @@ describe('wakeContextText goal and last instruction', () => {
     expect(text.startsWith('Goal: 500 cooked sharks — 340/500 (68%), autopilot shark-combo run 7, ETA ~2h. Last instruction: "fish 500 sharks \'now\'" → Caught 20 sharks. Queue: empty.')).toBe(true);
   });
 
+  test('the Slayer task is in the context, and HP that did not arrive yet is not shown as 0/0', () => {
+    const text = wakeContextText({ ...base, hp: { hp: 0, maxHp: 0 }, slayer: 'Slayer task: Bats.' });
+    expect(text).toContain('HP is not known yet.');
+    expect(text).not.toContain('0/0');
+    expect(text).toContain('Slayer task: Bats.');
+    expect(wakeContextText({ ...base, hp: { hp: 9, maxHp: 10 } })).toContain('HP 9/10.');
+  });
+
   test('a review wake context (no queue) omits the last instruction', () => {
     const text = wakeContextText({
       ...base,

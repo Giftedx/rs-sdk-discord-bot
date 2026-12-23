@@ -2,6 +2,7 @@ import type { InstructionResult } from '../agent/loop';
 import type { CompactState } from '../events/compact';
 import { singleAttempt } from '../shared/continuation';
 import { skillName } from '../shared/goal';
+import { BANKS } from '../shared/regions';
 import type { RunningInstruction } from './guild-context';
 
 const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -34,12 +35,14 @@ const gathered = (items: Record<string, number>, verb: string, name: string): nu
 export interface StepProgress {
   gained: Record<string, number>;
   banked: Record<string, number>;
+  /** The Slayer tasks that the steps got and finished, in order. */
+  slayer?: RunningInstruction['slayer'];
   /** A restart lost the counts of an earlier step, so a low count proves nothing. */
   partial?: boolean;
 }
 
 /** Adds the gains and the bank change of the step that just ended to those of the earlier steps. */
-export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<RunningInstruction, 'gainedItems' | 'bank'>): StepProgress {
+export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<RunningInstruction, 'gainedItems' | 'bank' | 'slayer'>): StepProgress {
   const gained = { ...earlier?.gained };
   const banked = { ...earlier?.banked };
   for (const [name, n] of Object.entries(cur.gainedItems ?? {})) gained[name] = (gained[name] ?? 0) + n;
@@ -50,8 +53,19 @@ export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<Run
       if (change) banked[name] = (banked[name] ?? 0) + change;
     }
   }
-  return { gained, banked, ...(earlier?.partial ? { partial: true } : {}) };
+  const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
+  return { gained, banked, ...(slayer.length ? { slayer } : {}), ...(earlier?.partial ? { partial: true } : {}) };
 }
+
+/** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
+const AT_BANK_TILES = 10;
+/** The banks that a player can mean: "varrock west" gives one, "varrock" gives two and no words give all. */
+const namedBanks = (place: string) => {
+  // "seers" and "seers' village" both mean the bank "Seers' Village".
+  const stems = (s: string) => s.toLowerCase().replaceAll('’', "'").split(' ').filter(w => w && w !== 'village').map(w => w.replace(/'?s?'?$/, ''));
+  const words = stems(place);
+  return BANKS.filter(b => words.every(w => stems(b.name).includes(w)));
+};
 
 type Correction = Pick<InstructionResult, 'finishStatus' | 'summary'>;
 const unknown = (summary: string): Correction => ({ finishStatus: 'unverified', summary });
@@ -94,7 +108,7 @@ export function checkCompletion(
     return actual >= target ? null : missed(key + ' is level ' + actual + '. The requested level was ' + target + '.');
   }
 
-  const quests = /^(?:finish|complete|do) (\d+|a|one) quests?$/.exec(text);
+  const quests = /^(?:finish|complete|do) (\d+|an?|one|another|the)(?: (?:more|new|other))* quests?$/.exec(text);
   if (quests) {
     const count = questCount();
     const target = Number(quests[1]) || 1;
@@ -119,6 +133,37 @@ export function checkCompletion(
       return unknown('I could not verify that the withdrawn items reached the inventory.');
     }
     return null;
+  }
+
+  const visit = /^(?:go|walk|run|head|travel)(?: back)? to (?:(?:the|a|my|your|nearest|closest) )*(?:(.+?) )?bank$/.exec(text);
+  if (visit) {
+    const banks = namedBanks(visit[1] ?? '');
+    if (after && banks.length) {
+      const at = banks.some(b => b.plane === after.plane && Math.max(Math.abs(b.x - after.x), Math.abs(b.z - after.z)) <= AT_BANK_TILES);
+      return at ? null : unknown('The account ended at ' + after.x + ', ' + after.z + '. That is not at the requested bank.');
+    }
+  }
+
+  // "Bank everything" and "bank the oak logs" name no count. The bank must hold more and the backpack must hold none of it.
+  const store = /^(?:bank|deposit|store) (.+)$/.exec(text);
+  if (store) {
+    const what = withoutPlace(store[1]!).replace(/^(?:all )?(?:of )?(?:the |my |your |our )?/, '');
+    const all = /^(?:all|everything|it all|items|stuff|inventory|backpack|inv|loot)?$/.test(what);
+    const moved = Object.entries(addStepProgress(earlier, cur).banked).filter(([, n]) => n > 0);
+    if (after && (all ? moved.length > 0 : quantity(moved, what) > 0)) {
+      const kept = all ? after.slots ?? Object.keys(after.inventory).length : quantity(Object.entries(after.inventory), what);
+      return kept === 0 ? null : unknown('The bank holds more now, but the backpack still holds ' + kept + (all ? ' used slots.' : ' of them.'));
+    }
+  }
+
+  // Only the words of the game count: a Slayer Master names a task, and a system message ends it.
+  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
+  if (task && (task[2] || task[1] === 'get')) {
+    const seen = addStepProgress(earlier, cur).slayer ?? [];
+    const got = seen.indexOf('assigned');
+    const ok = task[1] !== 'get' ? seen.includes('done') : got >= 0 && (!task[3] || seen.indexOf('done', got) >= 0);
+    return ok ? null : unknown(task[1] === 'get' && got < 0
+      ? 'I did not see a Slayer Master give a new task.' : 'I did not see the game message that ends a Slayer task.');
   }
 
   const buy = /^buy (?:an? |one |1 )?(.+?) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);

@@ -19,6 +19,7 @@ import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
 import { parseContinuation } from '../shared/continuation';
+import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
 import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
@@ -27,7 +28,7 @@ import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type Qui
 import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
-  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, statusCardData, tradeData,
+  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, slayerLine, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
@@ -527,7 +528,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const p = s?.player;
     const tabNote = friendlyTabNote(link.tabStatus(), link.tabReason());
     const playerGameLine = p
-      ? `**Location:** ${formatPlace(p.worldX, p.worldZ, p.level)} · **HP:** ${p.hp}/${p.maxHp}${p.combat?.inCombat ? ' (in combat)' : ''} · **Combat:** lvl ${p.combatLevel}`
+      ? `**Location:** ${formatPlace(p.worldX, p.worldZ, p.level)} · **HP:** ${p.maxHp > 0 ? `${p.hp}/${p.maxHp}` : 'not known yet'}${p.combat?.inCombat ? ' (in combat)' : ''} · **Combat:** lvl ${p.combatLevel}`
       : `**Game:** ${tabNote ?? 'Connecting to the game...'}`;
 
     const healthLine = includeOperatorInfo ? ctx.getHealthSummary?.() ?? null : null;
@@ -542,10 +543,12 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     // clean() breaks every <#id> mention, so it runs on the lines before and after the Threads line,
     // and the bot's own thread mentions are joined after it.
+    const slayer = slayerLine(db.getSeen<SlayerTask | null>(guildCfg.name, 'slayer'), Date.now());
     const lastRequest = lastInstructionText(db.lastFinishedInstruction(guildCfg.name));
     const head = clean([
       `**Now:** ${nowText}${goalText}${pausedText}`,
       ...(!includeOperatorInfo ? [playerGameLine] : []),
+      ...(slayer ? [slayer.replace(/^Slayer task:/, '**Slayer task:**')] : []),
       ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest), 380)] : []),
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,

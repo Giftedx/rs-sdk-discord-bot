@@ -23,7 +23,10 @@ export function parseQuickAnswerRaw(raw: string): { result: QuickAnswer; parsed:
     return { result: { text: plain, action: offeredAction(plain) }, parsed: true };
   }
   try {
-    const value = JSON.parse(plain.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    const body = plain.replace(/^```(?:json)?\s*|\s*```$/g, '');
+    let value;
+    // The small model sometimes ends its reply before the last brace. A cut string stays unreadable.
+    try { value = JSON.parse(body); } catch { value = JSON.parse(body + '}'); }
     if (typeof value.answer === 'string' && value.answer.trim()) {
       const text = value.answer.trim();
       const action = value.action;

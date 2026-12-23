@@ -57,6 +57,8 @@ export interface RunningInstruction {
   unrecordedQuests?: number;
   /** Newly named server alerts in this instruction. Excludes checks on old quests. */
   questCompletions?: string[];
+  /** The Slayer tasks that this instruction got and finished, in order. */
+  slayer?: ('assigned' | 'done')[];
 }
 
 export interface GuildContext {

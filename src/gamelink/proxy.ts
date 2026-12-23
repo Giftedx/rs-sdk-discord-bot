@@ -150,6 +150,11 @@ export function rebuildAction(
   return out;
 }
 
+/** After this many failed tries in a row the gateway is down: wait longer, and log one line for each try. */
+const OUTAGE_AFTER_TRIES = 4;
+/** The longest wait in an outage, as a multiple of the normal wait (about one minute). */
+const OUTAGE_DELAY_FACTOR = 4;
+
 export const defaultReconnectDelayMs = (random: () => number = Math.random) => 11_000 + Math.floor(random() * 5_001);
 
 export const sha256Digest = (s: string): Buffer => createHash('sha256').update(s).digest();
@@ -394,6 +399,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   let reconnectTimer: unknown = null;
   let upstreamTimer: unknown = null;         // the handshake timeout, then the ping or the stale timer
   let refusals = 0;                          // consecutive refused logins
+  let failedTries = 0;                       // consecutive tries that ended before sdk_connected, refusals not counted
+  const outage = () => failedTries >= OUTAGE_AFTER_TRIES;
   let lastError: string | null = null;
   let attempts = 0;
   let lastConnected: string | null = null;   // last upstream sdk_connected, as received
@@ -507,8 +514,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     if (stopped || reconnectTimer !== null) return;
     refusals = refused ? refusals + 1 : 0;
     const base = reconnectDelayMs();
-    const delay = refused ? Math.min(base * 2 ** (refusals - 1), maxReconnectDelayMs) : base;
-    log(`reconnect to the gateway in ${delay} ms`);
+    const factor = refused ? 2 ** (refusals - 1) : Math.min(2 ** Math.max(0, failedTries - OUTAGE_AFTER_TRIES), OUTAGE_DELAY_FACTOR);
+    const delay = factor === 1 ? base : Math.min(base * factor, maxReconnectDelayMs);
+    log(outage() && !refused
+      ? `no gateway after ${failedTries} tries (${lastError}): reconnect to the gateway in ${delay} ms`
+      : `reconnect to the gateway in ${delay} ms`);
     reconnectTimer = timers.setTimeout(() => {
       reconnectTimer = null;
       if (!useDirect && directUrl !== null && !refused) {
@@ -516,7 +526,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         if (now() - directFailedAt >= directReprobeMs || relayConnectsSinceFallback >= directReprobeReconnects) {
           useDirect = true;
           relayConnectsSinceFallback = 0;
-          log('re-probing direct gateway');
+          if (!outage()) log('re-probing direct gateway');
         }
       }
       connectUpstream();
@@ -537,14 +547,17 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     failInFlight();
     notifyIdle();
     notifyStatus();
-    log(reason);
+    const fallBack = useDirect && !wasReady && !refused && !stopped;
+    // A try that falls back to the relay is not over yet.
+    failedTries = wasReady || refused ? 0 : fallBack ? failedTries : failedTries + 1;
+    if (!outage()) log(reason);
     try { ws.close(); } catch { /* already closed */ }
-    if (useDirect && !wasReady && !refused && !stopped) {
+    if (fallBack) {
       // The direct port did not answer: fall back to the relay at once.
       useDirect = false;
       directFailedAt = now();
       relayConnectsSinceFallback = 0;
-      log('the direct gateway did not connect; using the relay gateway');
+      if (!outage()) log('the direct gateway did not connect; using the relay gateway');
       connectUpstream();
       return;
     }
@@ -553,7 +566,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
 
   function connectUpstream() {
     if (stopped || upstream) return;
-    if (attempts++ > 0) log('connecting to the gateway again');
+    if (attempts++ > 0 && !outage()) log('connecting to the gateway again');
     const ws = new WebSocket(useDirect && directUrl !== null ? directUrl : opts.upstreamUrl);
     upstream = ws;
     upstreamReady = false;
@@ -674,7 +687,8 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           upstreamReady = true;
           refusals = 0;
           lastError = null;
-          log(`connected to the gateway (${route()})`);
+          log(`connected to the gateway (${route()})${outage() ? ` after ${failedTries} failed tries` : ''}`);
+          failedTries = 0;
           armPing();                           // ends the handshake timeout; staleMs waits for live state
           notifyStatus();
         } else {
@@ -933,6 +947,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (reconnectTimer !== null) { timers.clearTimeout(reconnectTimer); reconnectTimer = null; }
       useDirect = directUrl !== null;
       refusals = 0;
+      failedTries = 0;
       lastConnected = null;
       const ws = upstream;
       if (ws) {
