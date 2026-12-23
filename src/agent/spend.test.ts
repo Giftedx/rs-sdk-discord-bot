@@ -12,6 +12,8 @@ describe('costUsd', () => {
     expect(costUsd('claude-haiku-5-5', u)).toBeCloseTo(3);
     expect(costUsd('claude-sonnet-5-5', u)).toBeCloseTo(12);
     expect(costUsd('claude-opus-5-5', u)).toBeCloseTo(24);
+    expect(costUsd('claude-sonnet-5-6', u)).toBeCloseTo(12);
+    expect(costUsd('claude-opus-5-6', u)).toBeCloseTo(24);
     expect(costUsd('claude-opus-4-6', u)).toBeCloseTo(30);
     expect(costUsd('claude-sonnet-4-6-20260201', u)).toBeCloseTo(18);
     expect(costUsd('claude-haiku-4-5', u)).toBeCloseTo(6);

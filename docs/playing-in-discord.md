@@ -25,6 +25,8 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 | `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this instruction. |
 | `Find a way inside.` | Get inside. A single attempt at a locked door falls short. |
 
+You can also ask about the game. Try `where is the nearest anvil?`, `how far is Falador?`, `how strong is a black knight?` or `what level do I need for willow logs?`.
+
 If the bot offers to try the door, use Discord’s **Reply** on that answer. Say `yes` within two minutes.
 Only the player who asked can accept the latest offer, once. To specify a limit, send the full instruction instead.
 
@@ -79,17 +81,20 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 
 ## Vote, cancel or stop
 
-Use `/cancel` for a request that has yet to start. If you mention the bot and say `cancel`, it treats that as `/stop`.
+Use `/cancel` for a request that has yet to start. You can also mention the bot and say `cancel my request`, or reply `cancel` to the message of your request.
+If you mention the bot and say only `cancel`, it treats that as `/stop`.
 
 For votes and cancellations, react to the original message or the bot's public queue notice.
 
 - **👍 Vote.** Move another player's request up one place. Votes cannot displace automatic safety checks. Each player gets one vote per request. Votes survive a restart.
 - **❌ or ✖️ Cancel.** Remove your own request before it starts. You can also choose **Cancel** in **Status**.
+- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. After a bot restart, neither changes the request. Use `/cancel` then.
 - **Stop.** Once work starts, choose **Stop** on the **Working on** message to interrupt that request.
 
 ## Read the status card
 
-The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction.
+The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction. If somebody deletes the card, the bot posts a new one.
+**Active** is the request that runs now. **Goal** is the longer goal of the account, when there is one.
 The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
 When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
 During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
@@ -115,7 +120,7 @@ When available, **Adventure Log** opens the event thread. **Gallery** opens the 
 
 ## If nothing happens
 
-- **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused.
+- **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused. If your request waits for more than a minute, **Working on** arrives as a reply to your message.
 - **Missed message.** If the bot reads the whole channel, react 🤖 to your own missed message within 10 minutes. The bot can retry it once. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.

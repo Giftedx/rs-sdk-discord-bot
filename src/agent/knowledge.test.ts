@@ -97,4 +97,16 @@ describe('knowledge ranking', () => {
     const vial = searchKnowledge(pack, 'vial', 5, 1_500);
     expect(/^\[([^\]]+)\]$/m.exec(vial)?.[1]).toBe('wiki/items/vial.md');
   });
+
+  test('the wiki page of a quest is found by its name, alone or in a request', async () => {
+    const pack = createKnowledgePack(resolve(import.meta.dir, '..', '..'));
+    await pack.bodyReady;
+    for (const [name, page] of [
+      ['Waterfall Quest', 'waterfall-quest'], ["Heroes' Quest", 'heros-quest'], ['Lost City', 'lost-city'], ['Dragon Slayer', 'dragon-slayer'], ['Shield of Arrav', 'shield-of-arrav'],
+    ]) {
+      for (const query of [name!, `how do I start ${name}`, `complete ${name}`]) {
+        expect({ query, found: searchKnowledge(pack, query, 3).includes(`[wiki/quests/${page}.md]`) }).toEqual({ query, found: true });
+      }
+    }
+  });
 });

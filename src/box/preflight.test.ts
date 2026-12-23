@@ -775,4 +775,16 @@ describe('M4 & M5 regression tests', () => {
     ]);
     expect(res.errors).toEqual([]);
   });
+
+  test('a loop body without braces and semicolon ends at the next statement on a new line', () => {
+    const loop = (body: string) => preflightJobCode(`while (true) {\n${body}\n  await sdk.waitForTicks(1)\n}`).errors;
+    expect(loop('  for (const i of items) await bot.dropItem(i)\n  if (done) break')).toEqual([]);
+    expect(loop('  for (const i of items)\n    await bot.dropItem(i)\n  if (done) return 1')).toEqual([]);
+    for (const inner of [
+      '  for (const i of items)\n    if (i.x)\n      break',
+      '  for (const i of items)\n    break',
+      '  for (const i of items) if (i.x) f(i)\n  else\n  break',
+      '  for (const i of items)\n    for (const j of i)\n      if (j) break',
+    ]) expect(loop(inner).length).toBe(1);
+  });
 });

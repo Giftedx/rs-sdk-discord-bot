@@ -4,7 +4,7 @@ import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { redactNames, sanitizeDiscordText, sanitizeForDiscord } from '../shared/sanitize';
 import {
   buildReceipt, cardFor, cardLastEvent, cardView, createItemIdBook,
-  endedOf, friendlyTabNote, receiptChanges, receiptEvent, RESTING_CARD_NOTE, restingCardNote, tabLine, WAKE_LABELS, wakeLabel,
+  endedOf, friendlyTabNote, receiptChanges, receiptEvent, RESTING_CARD_NOTE, restingCardNote, tabLine, WAKE_LABELS, wakeLabel, receiptLines, RECEIPT_LINES_MAX,
 } from './receipt';
 
 const state = { hp: 5, maxHp: 10, x: 3222, z: 3218, plane: 0, skills: { Woodcutting: { level: 10, xp: 1200 } }, inventory: {}, inCombat: false };
@@ -302,4 +302,20 @@ describe('createItemIdBook', () => {
     book.learn([{ id: 4, name: 'b' }]);
     expect(book.get('b')).toBe(4);
   });
+});
+
+test('receiptLines counts the lines that the card draws, so a long list is not lost', () => {
+  expect(receiptLines('Done.')).toBe(1);
+  expect(receiptLines(Array.from({ length: 12 }, (_, i) => `${i + 1}. item`).join('\n'))).toBeGreaterThan(RECEIPT_LINES_MAX);
+  // 8 lines of 65 characters: fewer than 11 newlines and 600 characters, but 16 drawn lines.
+  expect(receiptLines(Array.from({ length: 8 }, () => 'x'.repeat(65)).join('\n'))).toBeGreaterThan(RECEIPT_LINES_MAX);
+  expect(receiptLines('\u9b5a'.repeat(40))).toBe(2);
+});
+
+test('the recap keeps the XP of every skill, so the list and the total agree', () => {
+  const xpBySkill = Array.from({ length: 15 }, (_, i) => ({ skill: `Skill${i}`, xp: 10 }));
+  const c = cardFor({ kind: 'recap', recap: { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill } as never }, null, null, new Date('2026-12-01T00:00:00Z'));
+  if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
+  expect(c.data.xp).toHaveLength(15);
+  expect(validateCardData('daily_recap', c.data)).toBeDefined();
 });

@@ -80,6 +80,17 @@ export function stripMentions(content: string, botIds?: readonly (string | null 
   return content.replace(re, '').trim();
 }
 
+/** Discord sends mentions and custom emoji as ids. People, the AI and the cards need the names. */
+export function readableMentions(content: string, nameOf: (id: string) => string | undefined): string {
+  return content
+    .replace(/<@!?(\d+)>/g, (raw, id: string) => { const name = nameOf(id)?.replace(/\s+/g, ' ').trim(); return name ? `@${name}` : raw; })
+    .replace(/<a?(:\w{2,32}:)\d+>/g, '$1');
+}
+
+/** The name of a user in the server of a message, from what Discord sent with it. */
+const mentionName = (m: { mentions?: Message['mentions'] }) => (id: string): string | undefined =>
+  m.mentions?.members?.get(id)?.displayName ?? m.mentions?.users.get(id)?.displayName;
+
 export interface BufferedChannelMessage<TMember = unknown> {
   id: string;
   author: string;
@@ -758,23 +769,34 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
       // The name people see and type for the bot in this server: its nickname, else its username.
       const botName = message.guild?.members.me?.displayName || client.user.username;
-      await g.onMessage(message, stripped, direct, loadHistory, botName)
+      await g.onMessage(message, readableMentions(stripped, mentionName(message)), direct, loadHistory, botName)
         .catch(err => log(`[${g.name}] message failed: ${errText(err)}`));
     });
 
     client.on(Events.MessageUpdate, (_oldMsg, newMsg) => {
       if (!byChannel.has(newMsg.channelId) || typeof newMsg.content !== 'string') return;
       historyBuffer.update(newMsg.channelId, newMsg.id, newMsg.content);
+      if (newMsg.author?.bot || !client.user) return;
+      const g = byChannel.get(newMsg.channelId)!;
+      const botRoleId = newMsg.guild?.members.me?.roles.botRole?.id ?? null;
+      void g.onMessageEdit(newMsg as Message, readableMentions(stripMentions(newMsg.content, [client.user.id, botRoleId]), mentionName(newMsg)))
+        .catch(err => log(`[${g.name}] message edit failed: ${errText(err)}`));
     });
 
     client.on(Events.MessageDelete, msg => {
-      if (!byChannel.has(msg.channelId)) return;
+      const g = byChannel.get(msg.channelId);
+      if (!g) return;
       historyBuffer.remove(msg.channelId, msg.id);
+      g.onMessageDelete(msg.id);
     });
 
     client.on(Events.MessageBulkDelete, (msgs, ch) => {
-      if (!byChannel.has(ch.id)) return;
-      for (const id of msgs.keys()) historyBuffer.remove(ch.id, id);
+      const g = byChannel.get(ch.id);
+      if (!g) return;
+      for (const id of msgs.keys()) {
+        historyBuffer.remove(ch.id, id);
+        g.onMessageDelete(id);
+      }
     });
 
     client.on(Events.MessageReactionAdd, async (reaction, user) => {

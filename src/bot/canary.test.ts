@@ -673,7 +673,7 @@ describe('E5 local-stack multi-feature canary', () => {
         tick: () => {},
         allowed: () => true,
         onMessage: async () => {},
-        onReaction: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {},
         onCommand: async () => {},
         setPaused: () => {},

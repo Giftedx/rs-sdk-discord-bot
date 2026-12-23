@@ -93,6 +93,8 @@ CHROME_LIBS=(
   "libcairo2"
   "libxshmfence1"
   "fonts-liberation"
+  "fonts-noto-cjk"
+  "fonts-noto-color-emoji"
 )
 
 pick_package() {

@@ -158,6 +158,23 @@ export function worldKnowledge(): WorldKnowledge {
 export const normalizeName = (raw: string): string =>
   raw.trim().toLowerCase().replace(/['’]/g, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
 
+/** The names that players and the wiki use, where the server journal spells the quest in another way. By quest id. */
+const COMMON_QUEST_NAMES: Record<string, string> = {
+  cook: "Cook's Assistant", hero: "Heroes' Quest", itexam: 'The Dig Site', itwatchtower: 'Watchtower', legends: "Legends' Quest",
+};
+
+/** WorldConfig.ts of the pinned server multiplies XP. The knowledge files and the wiki give the number before that. */
+export const XP_RATE_NOTE = 'XP numbers are base XP. This server gives 25 times as much (Slayer 10 times). Multiply before you work out how many actions a level needs.';
+
+/** One spelling of a quest name for a comparison: no case, no punctuation, "&" as "and", no "The". */
+export const questKey = (raw: string): string =>
+  normalizeName(raw.replace(/&/g, ' and ')).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^the /, '');
+
+/** Every name of a quest: the server name, the alias of the data and the common name. */
+export const questNames = (q: Pick<WorldQuest, 'name' | 'alias'> & { id?: string }): string[] =>
+  [q.name, q.alias, q.id !== undefined && Object.hasOwn(COMMON_QUEST_NAMES, q.id) ? COMMON_QUEST_NAMES[q.id] : undefined]
+    .filter((n): n is string => !!n);
+
 const KIND_ALIASES: [RegExp, string][] = [
   [/^(banks?|bank booth|banker)$/, 'bank'],
   [/^(fish|fishing|fishing spots?|spots?)$/, 'fishing-spot'],

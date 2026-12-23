@@ -120,7 +120,6 @@ export interface WalkOptions {
 
 export const SAFE_DESTINATIONS: Record<string, HelperPoint> = {
   lumbridge: { x: 3222, z: 3218 },
-  'lumbridge bank': { x: 3208, z: 3220 },
   'lumbridge spinning wheel': { x: 3209, z: 3213 },
   'lumbridge trees': { x: 3195, z: 3220 },
   'lumbridge cows': { x: 3253, z: 3290 },
@@ -1844,6 +1843,17 @@ function passesNearDraynorHazard(from: HelperPoint, to: HelperPoint): boolean {
     || distToSegment({ x: 3109, z: 3237 }, from, to) <= 16;
 }
 
+// The four Jail guards spawn at (3109, 3237), (3120, 3238), (3121, 3249) and (3127, 3248). They wander up to 5 tiles and attack
+// every player within 5 tiles, at any combat level. So the ways past the jail stay more than 10 tiles from each spawn.
+const NORTH_Z = 3260;
+const NORTH_EAST: HelperPoint = { x: 3150, z: NORTH_Z };
+// Without this point the shortest path from NORTH_EAST to the west cuts the corner at the jail.
+const NORTH_MID: HelperPoint = { x: 3110, z: NORTH_Z };
+const SHORE_WEST: HelperPoint = { x: 3114, z: 3210 };
+const SHORE_EAST: HelperPoint = { x: 3139, z: 3232 };
+const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > 3100 && p.x <= 3150;
+const onDraynorShore = (p: HelperPoint): boolean => p.z < 3238 && p.z >= 3200 && p.x >= 3075 && p.x <= 3100;
+
 function dedupeWaypoints(points: HelperPoint[]): HelperPoint[] {
   return points.filter((pt, idx) => idx === 0 || pt.x !== points[idx - 1]!.x || pt.z !== points[idx - 1]!.z);
 }
@@ -1853,52 +1863,61 @@ function dedupeWaypoints(points: HelperPoint[]): HelperPoint[] {
  * NPC hazard zones (Draynor Dark Wizards / jail guards, Varrock South Gate Dark Wizards).
  */
 export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[] {
-  if (Math.hypot(to.x - from.x, to.z - from.z) <= 20) return [to];
+  if (Math.hypot(to.x - from.x, to.z - from.z) <= 20) {
+    // Draynor bank <-> the fishing shore: east of the Dark Wizards who stand between them.
+    const byWizards = onDraynorShore(from) !== onDraynorShore(to) && Math.max(from.z, to.z) >= 3238 && Math.max(from.x, to.x) < 3100;
+    return byWizards ? [{ x: 3098, z: 3236 }, to] : [to];
+  }
 
-  // Lumbridge / East -> Draynor / Port Sarim (stay north z >= 3250 to avoid Dark Wizards & jail guards)
+  // The Draynor fishing shore has cliffs to its west and the Dark Wizards on the path from the north.
+  // The safe way in and out is along the shore, well south of the jail.
+  if (onDraynorShore(to) && !onDraynorShore(from)) {
+    return southOfJail(from) ? [SHORE_WEST, to] : dedupeWaypoints([...safeWaypoints(from, SHORE_EAST), SHORE_WEST, to]);
+  }
+  if (onDraynorShore(from) && !onDraynorShore(to)) {
+    return southOfJail(to) ? [SHORE_WEST, to] : dedupeWaypoints([SHORE_WEST, ...safeWaypoints(SHORE_EAST, to)]);
+  }
+  // Wizards' Tower and the shore <-> Draynor and the west: east of the jail, not past it.
+  if (southOfJail(from) && !southOfJail(to) && to.x <= 3150 && to.z >= 3200) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
+  if (southOfJail(to) && !southOfJail(from) && from.x <= 3150 && from.z >= 3200) return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, to]);
+
+  // Lumbridge / East -> Draynor / Port Sarim (stay north of the Dark Wizards and Jail guards)
   if (from.x > 3150 && from.z < 3320 && to.x <= 3150 && to.z < 3280) {
     return dedupeWaypoints([
       { x: 3230, z: 3270 },
-      { x: 3150, z: 3250 },
-      ...safeWaypoints({ x: 3150, z: 3250 }, to),
+      NORTH_EAST,
+      ...safeWaypoints(NORTH_EAST, to),
     ]);
   }
   // Draynor / Port Sarim -> Lumbridge / East
   if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3320) {
     return dedupeWaypoints([
-      ...safeWaypoints(from, { x: 3150, z: 3250 }),
+      ...safeWaypoints(from, NORTH_EAST),
       { x: 3230, z: 3270 },
       to,
     ]);
   }
 
-  // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north (z=3255) / west of 3075 around Dark Wizards (3084, 3236) & Jail Guards (3109, 3237)
-  if (from.x <= 3150 && to.x <= 3150 && (from.z < 3250 || to.z < 3250) && passesNearDraynorHazard(from, to)) {
+  // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north / west of 3075 around the Dark Wizards and Jail guards
+  if (from.x <= 3150 && to.x <= 3150 && (from.z < NORTH_Z || to.z < NORTH_Z) && passesNearDraynorHazard(from, to)) {
     const waypoints: HelperPoint[] = [];
-    const southWestPocket = (p: HelperPoint) => p.z < 3238 && p.x >= 3075 && p.x <= 3100;
+    if (from.x >= 3130 && to.x < NORTH_MID.x) waypoints.push(NORTH_MID);
     const clampNorthX = (x: number) => Math.min(Math.max(x, 3075), 3128);
 
-    if (southWestPocket(from)) {
-      waypoints.push({ x: 3072, z: Math.min(from.z, 3230) });
-      if (to.x >= 3075 || to.z >= 3250) waypoints.push({ x: 3072, z: 3255 });
-    } else if (from.x >= 3075 && from.z < 3250) {
-      waypoints.push({ x: clampNorthX(from.x), z: 3255 });
-      if (to.x < 3075) waypoints.push({ x: 3072, z: 3255 });
-    } else if (from.x < 3075 && from.z < 3250 && !southWestPocket(to)) {
-      waypoints.push({ x: 3072, z: 3255 });
+    if (from.x >= 3075 && from.z < NORTH_Z) {
+      waypoints.push({ x: clampNorthX(from.x), z: NORTH_Z });
+      if (to.x < 3075) waypoints.push({ x: 3072, z: NORTH_Z });
+    } else if (from.x < 3075 && from.z < NORTH_Z) {
+      waypoints.push({ x: 3072, z: NORTH_Z });
     }
 
-    if (southWestPocket(to)) {
-      if (!(from.x < 3075 && from.z < 3250) && !southWestPocket(from)) {
-        waypoints.push({ x: 3072, z: 3255 });
-      }
-      waypoints.push({ x: 3072, z: Math.min(to.z, 3230) });
-    } else if (to.x >= 3075 && to.z < 3250) {
-      waypoints.push({ x: clampNorthX(to.x), z: 3255 });
-    } else if (to.x < 3075 && to.z < 3250 && from.x >= 3075 && !southWestPocket(from)) {
-      waypoints.push({ x: 3072, z: 3255 });
+    if (to.x >= 3075 && to.z < NORTH_Z) {
+      waypoints.push({ x: clampNorthX(to.x), z: NORTH_Z });
+    } else if (to.x < 3075 && to.z < NORTH_Z && from.x >= 3075) {
+      waypoints.push({ x: 3072, z: NORTH_Z });
     }
 
+    if (to.x >= 3130 && from.x < NORTH_MID.x) waypoints.push(NORTH_MID);
     waypoints.push(to);
     return dedupeWaypoints(waypoints);
   }
@@ -1921,7 +1940,7 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     if (to.x >= 3265) {
       return from.x <= 3150
         ? dedupeWaypoints([
-            ...safeWaypoints(from, { x: 3150, z: 3250 }),
+            ...safeWaypoints(from, NORTH_EAST),
             { x: 3250, z: 3270 },
             { x: 3275, z: 3325 },
             to,
@@ -1948,8 +1967,8 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
         ? dedupeWaypoints([
             { x: 3275, z: 3325 },
             { x: 3250, z: 3270 },
-            { x: 3150, z: 3250 },
-            ...safeWaypoints({ x: 3150, z: 3250 }, to),
+            NORTH_EAST,
+            ...safeWaypoints(NORTH_EAST, to),
           ])
         : [{ x: 3275, z: 3325 }, { x: 3250, z: 3270 }, to];
     }
@@ -2204,7 +2223,7 @@ export async function walkRoute(
 ): Promise<WalkRouteResult> {
   const log = opts.log ?? console.log;
   const allowWilderness = opts.allowWilderness === true;
-  for (const pt of points) {
+  for (const [idx, pt] of points.entries()) {
     if (opts.deadline !== undefined && Date.now() >= opts.deadline) return 'deadline';
     if (!isAlive(sdk, opts.startLifeId)) return 'dead';
     if (isFleeing(opts.protections)) return 'fleeing';
@@ -2223,8 +2242,10 @@ export async function walkRoute(
     const time = Math.min((opts.deadline ?? Infinity) - Date.now(), timeLeftMs() - 3000);
     if (time <= 0) return 'deadline';
     const timeout = Math.min(time, opts.timeout ?? 120_000);
-    const walkPromise = opts.tolerance !== undefined || opts.timeout !== undefined || time < 120_000
-      ? bot.walkTo(pt.x, pt.z, opts.tolerance, { timeout })
+    // The caller's tolerance is for the destination. A waypoint on the way only gives the direction, and its tile can be blocked.
+    const tolerance = opts.tolerance !== undefined && idx < points.length - 1 ? Math.max(3, opts.tolerance) : opts.tolerance;
+    const walkPromise = tolerance !== undefined || opts.timeout !== undefined || time < 120_000
+      ? bot.walkTo(pt.x, pt.z, tolerance, { timeout })
       : bot.walkTo(pt.x, pt.z);
     const outcome = await raceWalkWithSignal(walkPromise, opts.protections?.signal);
     if (outcome.kind === 'fleeing' || isFleeing(opts.protections)) return 'fleeing';

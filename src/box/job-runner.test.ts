@@ -2133,4 +2133,42 @@ describe('job runner hardening (C6, C12, E2)', () => {
     expect(runner.isLockedOut()).toBe(true);
     expect(logs.some(l => l.includes('critical: cgroup kill fallback failed: async fallback failed'))).toBe(true);
   });
+
+  test('a job that ends itself at its limit is a timeout, and a long stderr does not hide the result', async () => {
+    const { createServer } = await import('node:net');
+    const root = fakeRootWithHelpers();
+    const answer = async (name: string, delayMs: number, result: Record<string, unknown>) => {
+      const sock = join(root, `${name}.sock`);
+      const srv = createServer(socket => {
+        socket.once('data', () => {
+          socket.write('{"type":"started","pid":124}\n');
+          setTimeout(() => {
+            socket.write(`${JSON.stringify({ type: 'result', stdout: '', stderr: '', stdoutDropped: 0, stderrDropped: 0, timedOut: false, aborted: false, durationMs: delayMs, ...result })}\n`);
+          }, delayMs);
+        });
+      });
+      await new Promise<void>(r => srv.listen(sock, r));
+      try {
+        const runner = createJobRunner({
+          rootDir: root, scratchDir: join(root, name), account: 'abc', bootToken: 'tok-1234', secrets: [], boxdSocket: sock,
+          proxy: { port: 1, setJobActive: () => {} },
+        });
+        return await runner.run('return 1;', 1_000);
+      } finally {
+        await new Promise<void>(r => srv.close(() => r()));
+      }
+    };
+    const [atLimit, early, finished, noisy] = await Promise.all([
+      answer('limit', 1_150, { exitCode: 1, stderr: 'Script timeout after 1000ms' }),
+      answer('early', 20, { exitCode: 1, stderr: 'TypeError' }),
+      answer('done', 1_150, { exitCode: 0 }),
+      answer('noisy', 20, { exitCode: 0, stdout: '── Result ──\nFAIL: no ore mined', stderr: 'warn: retry\n'.repeat(1_000) }),
+    ]);
+    expect(atLimit.timedOut).toBe(true);
+    expect(early.timedOut).toBe(false);
+    expect(finished.timedOut).toBe(false);
+    expect(noisy.output).toContain('FAIL: no ore mined');
+    expect(noisy.output).toContain('warn: retry');
+    expect(noisy.output.length).toBeLessThan(6_100);
+  });
 });

@@ -113,6 +113,24 @@ async function until(done: () => boolean, ms: number): Promise<void> {
 }
 
 describe('createGuildExecutor', () => {
+  test('a request that waited gets its progress message as a reply to the message that asked', async () => {
+    const { ctx, db } = makeContext(async () => ({ content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn',
+      usage: { input_tokens: 1, output_tokens: 1 }, model: 'claude-sonnet-5-5' }));
+    const sent: { content: string; reply?: unknown }[] = [];
+    ctx.channel = { send: async (p: { content: string }) => { sent.push(p); return { id: 'p', edit: async () => ({}) }; } } as unknown as TextChannel;
+    const exec = createGuildExecutor(ctx);
+    for (const [msg, ageMs] of [['old', 5 * 60_000], ['new', 0]] as const) {
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'sam', 'say hi', 'instruction', { userId: 'sam' });
+      db.setMessageId(id, msg);
+      db.raw.query('UPDATE instructions SET created_at = ? WHERE id = ?').run(Date.now() - ageMs, id);
+      exec.runNext();
+      await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
+    }
+    const starts = sent.filter(p => p.content.startsWith('**Working on**'));
+    expect(starts.map(p => p.reply)).toEqual([{ messageReference: 'old', failIfNotExists: false }, undefined]);
+    db.close();
+  });
+
   test('movement replaces the map on one Working on message until the receipt takes over', async () => {
     if (!existsSync(new URL('../../vendor/rs-sdk/server/content/maps/m43_49.jm2', import.meta.url))) return;
     const art = new GameArt();

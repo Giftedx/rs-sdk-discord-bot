@@ -407,6 +407,15 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' AND message_id = ?').get(guild, messageId) as { id: number } | null;
       return r?.id ?? null;
     },
+    /** The Discord message that asked for this row, or null. */
+    messageIdOf(id: number): string | null {
+      const r = db.query('SELECT message_id FROM instructions WHERE id = ?').get(id) as { message_id: string | null } | null;
+      return r?.message_id ?? null;
+    },
+    /** Changes the text of a request that still waits. False when it started or ended. */
+    updateWaitingText(id: number, text: string): boolean {
+      return db.query("UPDATE instructions SET text = ? WHERE id = ? AND status = 'waiting' AND wake = 'instruction'").run(text, id).changes > 0;
+    },
     /** The ids of the waiting rows, first to run first (urgent triggers first, then wakes, then instructions). */
     waitingOrder(guild: string): number[] {
       return (db.query(`SELECT id FROM instructions WHERE guild = ? AND status = 'waiting' ORDER BY ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id`).all(guild) as { id: number }[]).map(r => r.id);

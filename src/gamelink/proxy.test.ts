@@ -391,6 +391,25 @@ test('a second box replaces the first', async () => {
   expect(gw.connectCount).toBe(1);
 });
 
+test('an action in flight ends at once as disconnected when the gateway drops, on reconnect() and when the game client leaves', async () => {
+  for (const cut of ['drop', 'reconnect', 'client'] as const) {
+    const { gw, proxy } = await setup();
+    const box = await connectBox(proxy.port);
+    proxy.setJobActive(true);
+    box.ws.send(JSON.stringify(action('walkTo', 'walk-7')));
+    await waitFor(() => proxy.actionsInFlight() === 1);
+    if (cut === 'drop') gw.dropConnection();
+    else if (cut === 'reconnect') proxy.reconnect();
+    else gw.send({ type: 'sdk_error', error: 'Bot disconnected' });
+    await waitFor(() => box.msgs.some(m => m.type === 'sdk_action_result'));
+    const results = box.msgs.filter(m => m.type === 'sdk_action_result');
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ actionId: 'walk-7', result: { success: false, reason: 'disconnected' } });
+    expect(results[0].result.message).toContain('may or may not have run');
+    expect(proxy.actionsInFlight()).toBe(0);
+  }
+});
+
 test('reconnects upstream after a drop and keeps the box open', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);

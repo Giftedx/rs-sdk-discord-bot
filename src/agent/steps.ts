@@ -30,6 +30,8 @@ function recipeFor(clause: string) {
   const name = m[2]!.replace(/^leather armour$/, 'leather body');
   const recipe = recipes.find(r => !!r.button === !!leather &&
     (name === r.name || name === (r.name === 'ruby' ? 'rubies' : r.name + 's')));
+  // "cut sapphires" gives no count: one gem is not the request, and all of them is a guess.
+  if (recipe && !m[1] && name !== recipe.name) return null;
   return recipe && { recipe, amount: Number(m[1]) || 1 };
 }
 
@@ -43,7 +45,7 @@ type Step =
 
 // Only offer a terminal tool when the complete request has an ordered meaning.
 // The model chooses whether to use it, but cannot supply new steps or arguments.
-export function requestedSteps(request: string): Step[] | null {
+export function requestedSteps(request: string, bankIsOpen = false): Step[] | null {
   const text = request.toLowerCase().replaceAll('’', "'").trim().replace(/\s+/g, ' ')
     .replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
     .replace(/\(\s*(\d+)\s*,\s*(\d+)\s*\)/g, '($1,$2)');
@@ -107,7 +109,7 @@ export function requestedSteps(request: string): Step[] | null {
     const gear = /^(equip|wear|put on|unequip|take off|remove) (?:the |my )?(.+)$/.exec(clause);
     const item = transfer?.[3] ?? gear?.[2];
     if (!item || !/^[a-z0-9][a-z0-9 '()-]{0,59}$/.test(item) ||
-        /\b(?:if|unless|until|after|before|except|with|without|or|no|not|only|at|from|to|it|them)\b/.test(item)) return null;
+        /\b(?:if|unless|until|after|before|except|with|without|or|no|not|only|at|from|to|it|them|all|everything|every|each|best|your|some|any|full|a|an|different|something|anything|spare|other)\b/.test(item)) return null;
     if (transfer) steps.push({ kind: transfer[1] === 'withdraw' ? 'withdraw' : 'deposit', item, amount: Number(transfer[2]) });
     else steps.push({ kind: /^(equip|wear|put on)$/.test(gear![1]!) ? 'equip' : 'unequip', item, amount: 1 });
   }
@@ -115,6 +117,14 @@ export function requestedSteps(request: string): Step[] | null {
   if (quotes.length || (limits && specialized)) return null;
   if ((!specialized && steps.length < 2) || steps.length > 8 || !steps.some(s => s.kind !== 'walk' && s.kind !== 'exit')) return null;
   if (limits && steps.some(s => 'item' in s)) return null;
+  // Each step checks the bank window. A transfer while the bank is closed, or gear while it is open, always stops the plan half way. The usual tools can do such a request.
+  let bankOpen = bankIsOpen;
+  for (const s of steps) {
+    if (s.kind === 'open' || s.kind === 'close') {
+      if (bankOpen === (s.kind === 'open')) return null;
+      bankOpen = !bankOpen;
+    } else if ('item' in s ? bankOpen !== (s.kind === 'deposit' || s.kind === 'withdraw') : bankOpen) return null;
+  }
   return steps;
 }
 

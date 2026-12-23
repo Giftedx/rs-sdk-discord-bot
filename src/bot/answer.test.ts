@@ -8,7 +8,7 @@ test('only the final plain proposal is actionable and acceptance never drops a c
     'Shall I click <@123>?', 'Shall I **fish**?', 'Shall I read https://example.org?',
     'Shall I fish\nthen cook?', 'Shall I fish\u200b?', 'Shall I ' + 'a'.repeat(141) + '?',
   ]) expect(offeredAction(line)).toBeNull();
-  for (const yes of ['yes', 'Yep!', 'go ahead', 'yes please', 'yes dumb ass', 'yes, please do it', 'yeah go for it']) expect(offerReply(yes)).toBe('accept');
+  for (const yes of ['yes', 'Yep!', 'go ahead', 'yes please', 'yes dumb ass', 'yes, please do it', 'yeah go for it', 'yes thanks', 'yup', 'ok thank you', 'yes do it thanks', 'sure thing']) expect(offerReply(yes)).toBe('accept');
   for (const other of ['yes?', 'yes but walk only', 'yes stop', 'sure if you bank first']) expect(offerReply(other)).toBe('clarify');
   expect(offerReply('no')).toBeNull();
   expect(offeredAction('Want me to walk to (3200, 3120)?')).toBe('walk to (3200, 3120)');

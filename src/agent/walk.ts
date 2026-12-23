@@ -5,7 +5,8 @@ type Tile = { x: number; z: number };
 const tile = (p: Tile) => `(${p.x}, ${p.z})`;
 
 const walkStart = /^(?:(?:can|could|would) you\s+)?(?:please\s+)?walk\b\s*(?:to\b\s*)?/i;
-const noRun = /\b(?:walk(?:ing)? only|no running|without running|don['’]t run|do not run)\b/i;
+// "without running into the wizards" and "don't run out of feathers" are no limits on how to move.
+const noRun = /\b(?:walk(?:ing)? only|(?:no running|without running|don['’]t run|do not run)(?!\s+(?:into|out|low|away|past|across|over)\b))\b/i;
 
 // Keep this restriction even if the instruction isn't a standalone route.
 export function requiresWalkMode(text: string): boolean {
@@ -87,7 +88,7 @@ export function requestedWalk(text: string): WalkPlan | null {
       label = label.slice(separator[0].length);
     }
     if (label && (!strict || !/^[\w '’-]+$/.test(label) ||
-      /\b(?:near|around|by|and|then|if|after|before|unless|until|via|collect|pick|open|talk|use|buy|sell|deposit|withdraw|check|look|take|drop|equip|enter|climb)\b/i.test(label))) return null;
+      /\b(?:not|don['’]?t|never|avoid(?:ing)?|skip|except|instead|without|near|around|by|and|then|if|after|before|unless|until|via|collect|pick|open|talk|use|buy|sell|deposit|withdraw|check|look|take|drop|equip|enter|climb)\b/i.test(label))) return null;
     points.push({ x: Number(pair[1]), z: Number(pair[2]) });
     previous = pair.index + pair[0].length;
   }

@@ -388,7 +388,8 @@ function str(o: Obj, key: string, max: number, where: string): string {
   const clean = v
     .toWellFormed()
     .replace(/\r\n?/g, '\n')
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' ? '\n' : ' '))
+    // The joiner inside one emoji (a family, a flag) stays: without it the emoji falls apart.
+    .replace(/\p{Extended_Pictographic}[\ufe0f\u{1f3fb}-\u{1f3ff}]?\u200d(?=\p{Extended_Pictographic})|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' || c.endsWith('\u200d') && c.length > 1 ? c : ' '))
     .replace(/[ \t]*\n+[ \t]*/g, '\n')
     .replace(/\n{2,}/g, '\n')
     .trim();

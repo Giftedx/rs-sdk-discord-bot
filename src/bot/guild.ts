@@ -35,7 +35,7 @@ import { worldKnowledge } from '../shared/world-knowledge';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
-import { createGuildExecutor } from './executor';
+import { createGuildExecutor, rowDisplayText } from './executor';
 import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
@@ -492,7 +492,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
       goalProgress: gp?.progress ? { ...gp.progress, autopilot: gp.spec.autopilot !== null } : null,
-      running: cur?.row.text ?? null,
+      running: cur ? rowDisplayText(cur.row) : null,
+      request: cur && (cur.row.wake === 'instruction' || cur.row.wake === 'continue') ? rowDisplayText(cur.row) : null,
       step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       runEnergy: p?.runEnergy,
@@ -680,6 +681,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     allowed: router.allowed,
     onMessage: router.onMessage,
     onReaction: router.onReaction,
+    onMessageEdit: router.onMessageEdit,
+    onMessageDelete: router.onMessageDelete,
     onButton: router.onButton,
     onCommand: router.onCommand,
     setPaused: router.setPaused,

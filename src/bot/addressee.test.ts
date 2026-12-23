@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { addresseeParts, addresseePrompt, classifyMessage, classifyMessageWithSystem, isPlainStop, isUnambiguousStop, parseAddressee, shouldFastSkipAmbient } from './addressee';
+import { addresseeParts, addresseePrompt, classifyMessage, classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, parseAddressee, shouldFastSkipAmbient } from './addressee';
 
 const input = { botName: 'rs-bot', history: [{ author: 'ann', isBot: false, text: 'the bot is slow today' }], author: 'bob', text: 'go chop trees', direct: false };
 
@@ -73,9 +73,11 @@ describe('classifyMessage', () => {
   });
   test('a plain stop word and unambiguous stop phrases', () => {
     expect(['stop', '  Stop please', 'CANCEL that', 'halt!'].map(isPlainStop)).toEqual([true, true, true, true]);
-    expect(['stopwatch', 'please stop', 'go chop trees'].map(isPlainStop)).toEqual([false, false, false]);
+    expect(['stopwatch', 'please go chop trees', 'go chop trees'].map(isPlainStop)).toEqual([false, false, false]);
+    expect(['please stop', 'Please stop that now!', 'stop now please', 'stop, please'].map(isUnambiguousStop)).toEqual([true, true, true, true]);
+    expect(['please stop at 40 Fishing', 'stop when you have 20 logs'].map(isUnambiguousStop)).toEqual([false, false]);
     expect(['stop', '  Stop please!', 'cancel that.', 'halt now', 'stop it'].map(isUnambiguousStop)).toEqual([true, true, true, true, true]);
-    expect(['stop chopping trees', 'cancel the bank run', 'please stop'].map(isUnambiguousStop)).toEqual([false, false, false]);
+    expect(['stop chopping trees', 'cancel the bank run', 'please stop fishing'].map(isUnambiguousStop)).toEqual([false, false, false]);
   });
   test('shouldFastSkipAmbient skips replies/mentions to others and pure URL/emoji chatter', () => {
     expect(shouldFastSkipAmbient('hey', { hasOtherMentions: true, isReplyToOther: false })).toBe(true);
@@ -146,4 +148,13 @@ describe('classifyMessage', () => {
     expect(dedicated.system).toBe(shared.replace(NOT_SURE_NO, NOT_SURE_YES));
     expect(dedicated.user).toBe(addresseeParts(input).user);
   });
+});
+
+test('"cancel my request" aims at an own request, not at the current work', () => {
+  for (const t of ['cancel my request', 'please remove my last request', 'forget about my fishing one, cancel my queued instruction', 'cancel my turn']) {
+    expect(isOwnRequestCancel(t)).toBe(true);
+  }
+  for (const t of ['cancel', 'stop fishing', 'drop my logs', "don't cancel my request", 'cancel the request']) {
+    expect(isOwnRequestCancel(t)).toBe(false);
+  }
 });

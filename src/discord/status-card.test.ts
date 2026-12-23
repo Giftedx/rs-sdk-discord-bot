@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
-import { CARD_LEGEND, CARD_MARKER, STATUS_ID, StatusCard, buildLiveStatusData, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, renderCardHeader, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
+import { CARD_LEGEND, CARD_MARKER, STATUS_ID, StatusCard, buildLiveStatusData, cardIsGone, currentSkill, humanizeScriptName, isCard, renderCard, renderCardHeader, statusAlt, type CardChannel, type CardMessage, type CardView, type RecentMessage } from './status-card';
 
 class FakeChannel implements CardChannel {
   pinned: RecentMessage[] = [];
@@ -1182,5 +1182,43 @@ describe('live_status graphical pinned card mode', () => {
       prayer: { points: 5, level: 10, active: ['***', '   ', 'Smite'] },
     }, []);
     expect(dataEmpty.prayer?.active).toEqual(['Smite']);
+  });
+});
+
+describe('status card: request, goal and deletion', () => {
+  test('a running request and the goal of the account both show, on the card and in the text', () => {
+    const v: CardView = { ...view, goal: 'reach 10 attack', request: 'cook 5 shrimps' };
+    const data = buildLiveStatusData(v, []);
+    expect(data).toMatchObject({ headline: 'cook 5 shrimps', goal: { title: 'reach 10 attack' } });
+    const measured = { ...v, goalProgress: { current: 4, target: 10, pct: 40, met: false, autopilot: false } };
+    expect(buildLiveStatusData(measured, [])).toMatchObject({ headline: 'cook 5 shrimps', goal: { title: 'reach 10 attack', pct: 40 } });
+    for (const x of [v, measured]) {
+      const text = renderCard(x, []).content;
+      expect(text).toContain('**cook 5 shrimps**');
+      expect(text).toContain('reach 10 attack');
+    }
+    expect(statusAlt(data)).toContain('Status card. cook 5 shrimps. Step: fighting chickens. Goal: reach 10 attack.');
+  });
+
+  test('a refused login is the headline, not "Reconnecting"', () => {
+    const note = 'Game login refused. Check the account settings.';
+    const data = buildLiveStatusData({ ...view, running: false, stateKind: 'offline', note, noteTone: 'error' }, []);
+    expect(data.headline).toBe(note);
+    expect(data.note).toBeUndefined();
+  });
+
+  test('a deleted card comes back at once while nothing runs, and another message changes nothing', async () => {
+    const ch = new FakeChannel();
+    const card = new StatusCard({ channel: ch, view: () => ({ ...view, running: false }), secrets: [], timers: new FakeTimers(), log: () => {} });
+    await card.init();
+    expect(ch.sent).toHaveLength(1);
+    card.messageDeleted('other');
+    await card.update();
+    expect(ch.sent).toHaveLength(1);
+    card.messageDeleted('m1');
+    await card.update();
+    expect(ch.sent).toHaveLength(2);
+    expect(card.messageId).toBe('m2');
+    expect(ch.pins).toEqual(['m1', 'm2']);
   });
 });
