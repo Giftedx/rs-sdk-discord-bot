@@ -481,6 +481,36 @@ describe('the item ledger and record_quest tools', () => {
     await expect(executeToolCall('item_ledger', { item: ' ' }, makeCtx(deps))).rejects.toThrow('The item is empty');
   });
 
+  test('quest_journal gives the list, the steps of one quest, and says when a page is old or closed', async () => {
+    let page: { journal: { name: string; lines: { text: string; done: boolean }[] }; at: number; live: boolean } | null =
+      { journal: { name: 'Biohazard', lines: [{ text: 'I spoke to Elena.', done: true }, { text: 'Go to Guidor.', done: false }] }, at: now, live: true };
+    let list: { name: string; state: 'new' | 'started' | 'done' }[] | null =
+      [{ name: 'Biohazard', state: 'started' }, { name: 'Sea Slug Quest', state: 'new' }, { name: "Cook's Assistant", state: 'done' }];
+    const opened: string[] = [];
+    const { deps } = makeDeps({ quests: { list: async () => list, journal: async name => { opened.push(name); return page; } } });
+    const ctx = makeCtx(deps);
+    const call = async (name?: string) => String((await executeToolCall('quest_journal', name ? { name } : {}, ctx)).content);
+    expect(toolsFor({}).map(t => t.name)).not.toContain('quest_journal');
+    expect(toolsFor(deps).map(t => t.name)).toContain('quest_journal');
+    expect(READ_ONLY_TOOLS.has('quest_journal')).toBe(true);
+    expect(REVIEW_TOOLS.has('quest_journal')).toBe(false);
+    expect(await call()).toContain("In progress (1): Biohazard.\nFinished (1): Cook's Assistant.\nNot started (1): Sea Slug Quest.");
+    expect((await executeToolCall('quest_journal', {}, ctx)).evidence).toBe('state');
+    const steps = await call('the biohazard quest');
+    expect(steps).toContain('Biohazard: in progress.\nDone steps:\n- I spoke to Elena.\nOpen now:\n- Go to Guidor.');
+    expect(steps).toStartWith('<untrusted_game_state>');
+    await call('sea slug');
+    await call("The Cooks' Quest");
+    expect(opened).toEqual(['Biohazard', 'Sea Slug Quest', "Cook's Assistant"]);
+    page = { ...page!, live: false };
+    expect(await call('biohazard')).toContain('so it can be old');
+    page = null;
+    expect(await call('biohazard')).toContain('The page did not open.');
+    await expect(call('Cabin Fever')).rejects.toThrow('The game has no quest "Cabin Fever"');
+    list = null;
+    await expect(call('biohazard')).rejects.toThrow('not readable now');
+  });
+
   test('record_quest stores the game name of a known quest and accepts an unknown name as given', async () => {
     const recorded: string[] = [];
     const { deps } = makeDeps({

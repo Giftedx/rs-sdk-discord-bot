@@ -91,7 +91,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       value: [
         '**Status**: private details, and buttons to cancel your requests',
         '**Our Story**: our latest feats, and the players whose requests made them. `/story` shows it too.',
-        '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and completed quests',
+        '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and quests with their next steps',
         '**Market (GE)**: the last market offers I saw · **Nearby**: local map, monsters, players and loot',
         '**Prayer** shows points, active prayers and unlock levels. **Equipment** shows my outfit turning. **Dialogue** shows recent NPC conversations.',
         '**Adventure Log · Gallery**: a feed of events, and pictures of big moments',

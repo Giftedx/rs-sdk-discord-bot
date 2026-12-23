@@ -217,6 +217,7 @@ describe('MainPosts merge and recap from the events table', () => {
     const up = (from: number, level: number, by?: string) => ({ kind: 'level_up' as const, skill: 'Mining', from, level, ...(by ? { by } : {}) });
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10, 'Sam')])).toEqual([up(8, 10, 'Sam')]);
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10)])[0]).not.toHaveProperty('by');
+    expect(postText({ kind: 'quest', name: 'Biohazard' })).toBe('📜🎉 Quest complete: **Biohazard**! Nice work, team!');
     expect(postText({ kind: 'quest', by: '@everyone' })).toBe('📜🎉 Quest complete! Another one for the quest log. Thanks to @\u200beveryone.');
     expect(postText({ kind: 'quest' })).toEndWith('Nice work, team!');
     expect(postText({ kind: 'total_level', total: 100, by: 'Smith, J' })).toBe('🏆 Total level 100! Thanks to Smith, J.');

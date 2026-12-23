@@ -11,6 +11,7 @@ import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
+import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
@@ -181,6 +182,7 @@ function makeRouterFixture(opts: {
     runTick: () => {},
     runNext: () => {},
   } as unknown as GuildContext;
+  ctx.quests = createQuestBook(ctx);
 
   const router = createGuildRouter(ctx);
   ctx.infoCard = router.infoCard;
@@ -1064,7 +1066,8 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     } as unknown as Message;
     await fx.router.onMessage(msg, 'check what quests you have completed already', false, async () => [], 'bot');
     expect(fx.drawnCards).toEqual(['quests']);
-    expect(prompts[0]).toContain('Finished quests recorded (2 of');
+    expect(prompts[0]).toContain('Finished quests (2 of');
+    expect(prompts[0]!.split('Finished quests (2 of')).toHaveLength(2);
     expect(prompts[0]).toContain('Demon Slayer (3 QP), Imp Catcher (1 QP)');
     expect(replies[0]?.files?.map(f => f.name)).toEqual(['quests.png']);
     fx.db.close();

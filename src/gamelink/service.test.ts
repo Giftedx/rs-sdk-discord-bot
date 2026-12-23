@@ -37,6 +37,8 @@ function fakeGuild() {
     chathead: async () => ({ gender: 0, hat: 4263, cape: 0, hair: 0, jaw: 268, hairColour: 11, skinColour: 0 }),
     outfit: async () => ({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
       colours: [6798,12,25238,4626,4574,10275], ready: 808 }),
+    quests: async () => [{ name: 'Biohazard', state: 'started' }],
+    journal: async name => (name === 'Biohazard' ? { name, lines: [{ text: 'Go to Guidor.', done: false }] } : null),
     portrait: async () => { calls.push('portrait'); return PORTRAIT; },
     framesActive: () => framesOn,
     startFrames: () => { framesOn = true; calls.push('frames:start'); },
@@ -177,6 +179,10 @@ describe('gamelink socket', () => {
     expect(await c.chathead!()).toMatchObject({ hat: 4263, hair: 0, jaw: 268 });
     expect(await c.outfit!()).toEqual({ gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
       colours: [6798,12,25238,4626,4574,10275], ready: 808 });
+    expect(await c.quests!()).toEqual([{ name: 'Biohazard', state: 'started' }]);
+    expect(await c.journal!('Biohazard')).toEqual({ name: 'Biohazard', lines: [{ text: 'Go to Guidor.', done: false }] });
+    expect(await c.journal!('Dragon Slayer')).toBeNull();
+    await expect(c.journal!('x'.repeat(101))).rejects.toThrow('HTTP 400');
     expect(calls).toContain('portrait');
     expect(c.proxyStatus().gateway).toBe('direct');
   });

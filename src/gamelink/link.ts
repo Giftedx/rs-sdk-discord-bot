@@ -8,6 +8,7 @@ import { type CardDataMap, type CardKind, isCardFrame } from '../cards/schema';
 import type { Config } from '../shared/config';
 import type { Outfit } from '../shared/outfit';
 import type { Chathead } from '../shared/chathead';
+import type { QuestJournal, QuestLogEntry } from '../shared/quest-log';
 import { bounded, errText } from '../shared/runtime';
 import { launchBrowserWithProfile, sweepStaleProfiles, type ProfiledBrowser } from './browser-profile';
 import { openCardTab, type CardTab } from './card-tab';
@@ -47,6 +48,10 @@ export interface GameLinkEvent {
 export interface GuildLink {
   chathead?(): Promise<Chathead | null>;
   outfit?(): Promise<Outfit | null>;
+  // Where every quest stands, from the quest list of the game. Null out of the game.
+  quests?(): Promise<QuestLogEntry[] | null>;
+  // The journal page of one quest by its name in quests(). Null while a job runs, or when the page did not open.
+  journal?(name: string): Promise<QuestJournal | null>;
   readonly name: string;
   readonly account: string;
   readonly serverHost?: string;
@@ -424,6 +429,8 @@ async function startLocalGuild(
   let frameInFlight: Promise<Uint8Array | null> | null = null;
   let onDemandFrame: StoredFrame | null = null;
   let portraitInFlight: Promise<Uint8Array | null> | null = null;
+  let jobActive = false;
+  let journalTail: Promise<void> = Promise.resolve();
 
   async function frame(): Promise<Uint8Array | null> {
     const f = store.latest();
@@ -490,6 +497,17 @@ async function startLocalGuild(
       if (currentTabStatus() !== 'in_game' || !gameTab.outfit) return null;
       return gameTab.outfit();
     },
+    async quests() {
+      if (currentTabStatus() !== 'in_game' || !gameTab.quests) return null;
+      return gameTab.quests();
+    },
+    journal(name) {
+      // One page at a time. A job and a logout wait for the page to close.
+      const next = journalTail.then(() =>
+        jobActive || logoutInFlight || closing || currentTabStatus() !== 'in_game' || !gameTab.journal ? null : gameTab.journal(name));
+      journalTail = next.then(() => {}, () => {});
+      return next;
+    },
     async portrait() {
       if (currentTabStatus() !== 'in_game' || store.disabled) return null;
       if (portraitInFlight) return portraitInFlight;
@@ -509,6 +527,8 @@ async function startLocalGuild(
     startFrames: () => { store.start(); emitEvent('status'); },
     stopFrames: () => { store.stop(); emitEvent('status'); },
     async setJobActive(active) {
+      jobActive = active;
+      if (active) await journalTail;
       const jobActions = prx.setJobActive(active);
       if (!active && prx.rotateBootToken) currentBootToken = prx.rotateBootToken();
       emitEvent('status');
@@ -527,6 +547,7 @@ async function startLocalGuild(
       onDemandFrame = null;
       store.stop();
       try {
+        await journalTail;
         await supervisor.stop();
         const out = await gameTab.logout().catch(() => false);
         if (out && epoch === myEpoch && !closing) {

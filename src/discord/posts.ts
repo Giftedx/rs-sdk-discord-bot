@@ -171,7 +171,7 @@ export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEV
   if (e.kind === 'level_up') return levelsText([e], levels);
   if (e.kind === 'total_level') return `🏆 Total level ${e.total}!${thanks([e.by])}`;
   if (e.kind === 'instruction_done') return `Receipt: ${eventText(e)}`;
-  if (e.kind === 'quest') return `📜🎉 Quest complete! Another one for the quest log.${thanks([e.by]) || ' Nice work, team!'}`;
+  if (e.kind === 'quest') return `📜🎉 Quest complete${e.name ? `: **${e.name}**!` : '! Another one for the quest log.'}${thanks([e.by]) || ' Nice work, team!'}`;
   return eventText(e);
 }
 
@@ -266,7 +266,7 @@ function asEvent(row: StoredEvent): GameEvent | null {
       if (typeof o.instruction !== 'string' || typeof o.outcome !== 'string') return null;
       return d as GameEvent;
     case 'quest':
-      return { kind: 'quest' };
+      return typeof o.name === 'string' ? { kind: 'quest', name: o.name } : { kind: 'quest' };
     default:
       return null;
   }

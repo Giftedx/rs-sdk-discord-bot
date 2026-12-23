@@ -71,6 +71,15 @@ A player can remove their name with `/story forget_me:true`.
 
 A milestone post thanks the player too. The daily recap lists up to four heroes of the day.
 
+## Follow a quest
+
+Choose **Quests** on the status card or ask `what is the next step of the quest?`.
+The card shows up to three open quests as pages of the game's quest journal. The game strikes out a finished step. The dark lines are what is left to do.
+
+<img src="assets/card-quests.png" width="560" alt="Sample quest journal with 5 of 69 quests done. Biohazard has six finished steps and one open step. Witch's House and Sheep Shearer are also in progress.">
+
+The bot reads the pages after a request, when the account stands still. While the account rests, the card shows the last read and its age.
+
 ## Check progress
 
 Choose **Skills** on the status card for a private view. A pair of numbers shows the current and base levels.

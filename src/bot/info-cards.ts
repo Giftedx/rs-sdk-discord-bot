@@ -6,7 +6,6 @@ import type { SlayerTask } from '../events/slayer';
 import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
 import { skillName } from '../shared/goal';
 import { hasVisible } from '../shared/sanitize';
-import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 
 export type InfoKind = 'equipment' | 'inventory' | 'bank' | 'skills' | 'quests' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'frame' | 'xp_chart' | 'dialogue' | 'story';
 export const INFO_KINDS: readonly InfoKind[] = ['equipment', 'inventory', 'bank', 'skills', 'quests', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'frame', 'xp_chart', 'dialogue', 'story'];
@@ -341,83 +340,4 @@ export function statusCardData(s: InfoState, goal: string): StatusCard | null {
     skills,
     ...(items.length > 0 ? { items } : {}),
   };
-}
-
-type QuestMeta = Pick<WorldQuest, 'name' | 'alias' | 'qp'>;
-
-function questCatalog(given?: readonly QuestMeta[]): readonly QuestMeta[] | null {
-  if (given) return given;
-  try {
-    return worldKnowledge().quests();
-  } catch {
-    return null;
-  }
-}
-
-const questKey = (s: string) => normalizeName(s).replace(/^the /, '');
-
-function resolveQuestMeta(rawName: string, byKey: Map<string, QuestMeta>): QuestMeta | undefined {
-  return byKey.get(questKey(rawName));
-}
-
-function questEntries(
-  finished: readonly { name: string; at: number }[],
-  catalog?: readonly QuestMeta[],
-): { entries: QuestEntry[]; questPoints?: number; totalQuests?: number; totalQp?: number } {
-  const list = questCatalog(catalog);
-  const byKey = new Map<string, QuestMeta>();
-  if (list) {
-    for (const q of list) {
-      byKey.set(questKey(q.name), q);
-      if (q.alias) byKey.set(questKey(q.alias), q);
-    }
-  }
-  const entries = finished
-    .filter(q => hasVisible(q.name))
-    .map(q => {
-      const meta = resolveQuestMeta(q.name, byKey);
-      const entry: QuestEntry = { name: meta?.name ?? q.name };
-      if (meta && Number.isFinite(meta.qp) && meta.qp >= 0) entry.qp = meta.qp;
-      if (Number.isFinite(q.at) && q.at > 0) entry.date = new Date(q.at).toISOString().slice(0, 10);
-      return entry;
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  let questPoints: number | undefined;
-  let totalQuests: number | undefined;
-  let totalQp: number | undefined;
-  if (list) {
-    questPoints = entries.reduce((sum, e) => sum + (e.qp ?? 0), 0);
-    totalQuests = list.length;
-    totalQp = list.reduce((sum, q) => sum + (Number.isFinite(q.qp) ? q.qp : 0), 0);
-  }
-  return { entries, questPoints, totalQuests, totalQp };
-}
-
-/** Builds a QuestsCard from the recorded finished quests and the committed quest catalog. */
-export function questsData(
-  finished: readonly { name: string; at: number }[],
-  catalog?: readonly QuestMeta[],
-): QuestsCard {
-  const { entries, questPoints, totalQuests, totalQp } = questEntries(finished, catalog);
-  return {
-    completed: entries,
-    ...(questPoints !== undefined ? { questPoints } : {}),
-    ...(totalQuests !== undefined ? { totalQuests } : {}),
-    ...(totalQp !== undefined ? { totalQp } : {}),
-  };
-}
-
-/** One line of finished-quest facts for the answer prompt. */
-export function questsText(
-  finished: readonly { name: string; at: number }[],
-  catalog?: readonly QuestMeta[],
-): string {
-  const { entries, questPoints, totalQuests, totalQp } = questEntries(finished, catalog);
-  if (entries.length === 0) return 'Finished quests recorded: none yet.';
-  const head = totalQuests !== undefined && questPoints !== undefined && totalQp !== undefined
-    ? `Finished quests recorded (${entries.length} of ${totalQuests}, ${questPoints}/${totalQp} QP)`
-    : `Finished quests recorded (${entries.length})`;
-  const list = entries.map(e => (e.qp !== undefined && e.qp > 0 ? `${e.name} (${e.qp} QP)` : e.name)).join(', ');
-  return `${head}: ${list}.`;
 }

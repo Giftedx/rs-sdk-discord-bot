@@ -209,6 +209,43 @@ describe('game tab', () => {
     expect(await t.outfit!()).toBeNull();
   }, T);
 
+  browserTest('quests reads the list only when it shows, and journal closes the page that it opened', async () => {
+    const t = await tab();
+    const page = await gamePage();
+    expect(await t.quests!()).toBeNull();
+    await page.evaluate(() => {
+      const gc = (window as any).gameClient;
+      const list = gc.chatInterface.constructor.list;
+      const line = (id: number, text: string, colour = 0, buttonType = 0) => { list[id] = { id, type: 4, buttonType, text, colour, children: null, childY: null }; };
+      list[638] = { id: 638, type: 0, buttonType: 0, text: '', colour: 0, children: [7000, 7001], childY: [0, 0] };
+      line(7000, 'Quest Journal', 0xffb000);
+      list[7001] = { id: 7001, type: 0, buttonType: 0, text: '', colour: 0, children: [7002, 7003], childY: [0, 0] };
+      line(7002, 'Biohazard', 0xf8f800, 1);
+      line(7003, "Cook's Assistant", 0xf800, 1);
+      // The page gives its lines out of order. The place on the page decides.
+      list[8143] = { id: 8143, type: 0, buttonType: 0, text: '', colour: 0, children: [8146, 8145, 8147], childY: [30, 10, 50] };
+      line(8145, '@str@I spoke to Elena.');
+      line(8146, '@dbl@I must go to @dre@Guidor');
+      line(8147, 'qj51');
+      gc.mainModalId = gc.chatModalId = gc.sideModalId = -1;
+      gc.sideIcon = [-1, -1];
+      gc.clicks = 0;
+      // The first click gets lost, as in the tick that closes another page.
+      gc.clickComponent = (id: number) => { if (++gc.clicks > 1 && id === 7002) gc.mainModalId = 8134; return true; };
+      gc.closeBotModal = () => { gc.mainModalId = -1; return true; };
+    });
+    expect(await t.quests!()).toBeNull();
+    await page.evaluate(() => { (window as any).gameClient.sideIcon = [-1, 638]; });
+    expect(await t.quests!()).toEqual([{ name: 'Biohazard', state: 'started' }, { name: "Cook's Assistant", state: 'done' }]);
+    expect(await t.journal!('Biohazard')).toEqual({ name: 'Biohazard', lines: [{ text: 'I spoke to Elena.', done: true }, { text: 'I must go to Guidor', done: false }] });
+    expect(await page.evaluate(() => { const gc = (window as any).gameClient; return [gc.clicks, gc.mainModalId]; })).toEqual([2, -1]);
+    expect(await t.journal!('No Such Quest')).toBeNull();
+    // An open bank or dialogue stays open.
+    await page.evaluate(() => { (window as any).gameClient.chatModalId = 4882; });
+    expect(await t.journal!('Biohazard')).toBeNull();
+    expect(await page.evaluate(() => (window as any).gameClient.clicks)).toBe(2);
+  }, T);
+
   browserTest("frame('portrait') returns a PNG at 2x the portrait size", async () => {
     const t = await tab();
     expect(pngSize(await t.frame('portrait'))).toEqual([PORTRAIT_SIZE * 2, PORTRAIT_SIZE * 2]);

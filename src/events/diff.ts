@@ -21,7 +21,7 @@ export type GameEvent =
   | { kind: 'item_gain'; items: { name: string; count: number }[] }
   | { kind: 'instruction_done'; instruction: string; outcome: string }
   // A quest ended: the server's "Quest complete!" message (src/events/quest.ts). The state has no quest name.
-  | { kind: 'quest'; by?: string };
+  | { kind: 'quest'; name?: string; by?: string };
 
 export const TOTAL_LEVEL_STEP = 25;
 // A respawn moves the player far. A walk between two snapshots does not.
@@ -105,7 +105,7 @@ export function eventText(e: GameEvent): string {
     case 'instruction_done':
       return `Instruction ended (${e.outcome}): ${e.instruction}`;
     case 'quest':
-      return '📜 Quest complete!';
+      return e.name ? `📜 Quest complete: ${e.name}!` : '📜 Quest complete!';
   }
 }
 

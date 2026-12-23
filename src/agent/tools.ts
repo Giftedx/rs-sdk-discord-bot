@@ -8,7 +8,8 @@ import { FINISH_STATUSES, parseFinishStatus, type FinishStatus } from '../shared
 import { GOAL_METRICS, goalTarget, parseGoalInput } from '../shared/goal';
 import { formatPlace } from '../shared/regions';
 import { wrapXmlData } from '../shared/sanitize';
-import { questKey, questNames, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
+import type { QuestLogEntry } from '../shared/quest-log';
+import { questByName, questKey, type WorldQuest } from '../shared/world-knowledge';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
@@ -30,7 +31,7 @@ export const READ_ONLY_TOOLS = new Set([
   'search_knowledge', 'read_knowledge', 'lookup_api',
   'lookup_game_data', 'find_source', 'inspect_npc',
   'list_scripts', 'read_script', 'list_timers',
-  'item_ledger',
+  'item_ledger', 'quest_journal',
 ]);
 
 const DEFAULT_JOB_S = 300;
@@ -243,7 +244,7 @@ const OPTIONAL_TOOLS: Record<'set_timer' | 'list_timers' | 'cancel_timer' | 'pos
 
 /** The tools of one run: the base tools plus each optional tool that deps support. */
 export function toolsFor(
-  deps: Pick<AgentDeps, 'setTimer' | 'listTimers' | 'cancelTimer' | 'post' | 'setGoal' | 'escalationModel' | 'maxJobMin' | 'itemLedger' | 'recordQuest'>,
+  deps: Pick<AgentDeps, 'setTimer' | 'listTimers' | 'cancelTimer' | 'post' | 'setGoal' | 'escalationModel' | 'maxJobMin' | 'itemLedger' | 'recordQuest' | 'quests'>,
 ): Anthropic.Beta.BetaTool[] {
   const out = baseTools(maxJobS(deps.maxJobMin));
   if (deps.setTimer) out.push(OPTIONAL_TOOLS.set_timer);
@@ -258,7 +259,14 @@ export function toolsFor(
 
 // ---------- Item ledger and finished quests ----------
 
-const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTool> = {
+type MemoryTool = 'item_ledger' | 'record_quest' | 'quest_journal';
+
+const MEMORY_TOOLS: Record<MemoryTool, Anthropic.Beta.BetaTool> = {
+  quest_journal: {
+    name: 'quest_journal',
+    description: 'Read the quest journal of the game: the true stage of a quest on this account. With a name: which steps are done and what is open now. Without a name: every quest in progress, finished and not started. It opens the page in the game for about one second. That can stop fishing, mining or a fight, so do not call it while the account must keep going.',
+    input_schema: obj({ name: { type: 'string', description: 'The quest name, for example "Biohazard". Leave it out for the whole list.' } }, []),
+  },
   item_ledger: {
     name: 'item_ledger',
     description: 'Where and how this account got an item before: the item gains that the bot saw in the game (kept 90 days after the last gain), with the top places (the centre tile of each 8x8 area), counts, how (the saved script that ran, an instruction, or by hand) and the last time. Check it before you say that an item can not be obtained.',
@@ -266,7 +274,7 @@ const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTo
   },
   record_quest: {
     name: 'record_quest',
-    description: 'Name one quest after the orchestrator reports "Quest complete!". This updates the finished-quests list only. Only server events advance a quests goal.',
+    description: 'Name one quest after an alert asks for it. The bot records a finished quest itself when it can read the quest list of the game. This updates the finished-quests list only. Only server events advance a quests goal.',
     input_schema: obj({
       name: { type: 'string', description: 'The quest name, for example "The Restless Ghost".' },
       prior_dialogue: { type: 'string', description: 'Only for an older completion. Quote the full recent NPC dialogue (omit speaker name) confirming the quest was already finished before this wake.' },
@@ -274,9 +282,10 @@ const MEMORY_TOOLS: Record<'item_ledger' | 'record_quest', Anthropic.Beta.BetaTo
   },
 };
 
-function memoryToolsFor(deps: Pick<AgentDeps, 'itemLedger' | 'recordQuest'>): Anthropic.Beta.BetaTool[] {
+function memoryToolsFor(deps: Pick<AgentDeps, 'itemLedger' | 'recordQuest' | 'quests'>): Anthropic.Beta.BetaTool[] {
   return [
     ...(deps.itemLedger ? [MEMORY_TOOLS.item_ledger] : []),
+    ...(deps.quests ? [MEMORY_TOOLS.quest_journal] : []),
     ...(deps.recordQuest ? [MEMORY_TOOLS.record_quest] : []),
   ];
 }
@@ -311,25 +320,47 @@ export function formatItemLedger(query: string, rows: readonly ItemLedgerEntry[]
 
 /** The quest name of knowledge/world/quests.json that `raw` names (a missing "The" is fine), or null. */
 export function knownQuestName(raw: string, quests?: readonly Pick<WorldQuest, 'name' | 'alias'>[]): string | null {
-  const want = questKey(raw);
-  let list = quests;
-  try {
-    list ??= worldKnowledge().quests();
-  } catch {
-    return null;
-  }
-  for (const q of list) {
-    if (questNames(q).some(n => questKey(n) === want)) return q.name;
-  }
-  return null;
+  return (quests ? questByName(raw, quests) : questByName(raw))?.name ?? null;
 }
 
-async function executeMemoryTool(name: 'item_ledger' | 'record_quest', input: Record<string, unknown>, deps: AgentDeps): Promise<string> {
+/** The quest list of the game in one text: the open quests first. */
+function formatQuestList(list: readonly QuestLogEntry[]): string {
+  const names = (state: QuestLogEntry['state']) => list.filter(q => q.state === state).map(q => q.name);
+  const line = (label: string, all: string[]) => `${label} (${all.length}): ${all.join(', ') || 'none'}.`;
+  return [line('In progress', names('started')), line('Finished', names('done')), line('Not started', names('new'))].join('\n');
+}
+
+async function readJournal(input: Record<string, unknown>, quests: NonNullable<AgentDeps['quests']>, onProgress: AgentDeps['onProgress']): Promise<string> {
+  const list = await quests.list();
+  if (!list) throw new Error('The quest list is not readable now. The account must be in the game and past the tutorial.');
+  const raw = str(input.name).trim();
+  if (!raw) return wrapXmlData('untrusted_game_state', formatQuestList(list));
+  const given = cleanText(raw.replace(/\s+/g, ' '), 'The quest name', MAX_QUEST_NAME);
+  const want = questKey(knownQuestName(given) ?? given);
+  const entry = list.find(q => questKey(knownQuestName(q.name) ?? q.name) === want);
+  if (!entry) throw new Error(`The game has no quest "${given}". Call quest_journal without a name for all names.`);
+  onProgress(`Reading the journal page of ${entry.name}.`);
+  const page = await quests.journal(entry.name);
+  const state = { new: 'not started', started: 'in progress', done: 'finished' }[entry.state];
+  if (!page) return `${entry.name}: ${state}. The page did not open. Close any window or dialogue in the game, then call this again.`;
+  const steps = (done: boolean) => page.journal.lines.filter(l => l.done === done).map(l => `- ${l.text}`).join('\n') || '- none';
+  return wrapXmlData('untrusted_game_state', `${entry.name}: ${state}.${page.live ? '' : ` The page did not open now. This is the page of ${stamp(page.at)} UTC, so it can be old.`}
+Done steps:
+${steps(true)}
+Open now:
+${steps(false)}`);
+}
+
+async function executeMemoryTool(name: MemoryTool, input: Record<string, unknown>, deps: AgentDeps): Promise<string> {
   if (name === 'item_ledger') {
     if (!deps.itemLedger) throw new Error('item_ledger is not available.');
     const item = cleanText(str(input.item).replace(/\s+/g, ' '), 'The item', 100);
     deps.onProgress(`Checking the item ledger for "${item.slice(0, 60)}".`);
     return wrapXmlData('untrusted_game_state', formatItemLedger(item, await deps.itemLedger(item)));
+  }
+  if (name === 'quest_journal') {
+    if (!deps.quests) throw new Error('quest_journal is not available.');
+    return readJournal(input, deps.quests, deps.onProgress);
   }
   if (!deps.recordQuest) throw new Error('record_quest is not available.');
   const given = cleanText(str(input.name).replace(/\s+/g, ' '), 'The quest name', MAX_QUEST_NAME);
@@ -923,6 +954,7 @@ export async function executeToolCall(
       content = 'Finished.';
       break;
     case 'item_ledger':
+    case 'quest_journal':
     case 'record_quest':
       content = await executeMemoryTool(name, input, deps);
       break;
@@ -931,7 +963,7 @@ export async function executeToolCall(
       isError = true;
   }
 
-  if (!isError && name === 'record_quest') evidence = 'state';
+  if (!isError && (name === 'record_quest' || name === 'quest_journal')) evidence = 'state';
   if (!isError && ['set_goal', 'set_timer', 'save_script', 'edit_script', 'restore_script', 'delete_script', 'archive_script'].includes(name)) evidence = 'change';
   return { content, isError, jobFailureDetail, ...(evidence ? { evidence } : {}), ...(entryDenied ? { entryDenied } : {}), finished, ...(finishStatus ? { finishStatus } : {}) };
 }

@@ -5,8 +5,9 @@ import type { CompactState } from '../events/compact';
 import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
 
 const done = { summary: 'I did it.', stopReason: 'finished', finishStatus: 'done' } as unknown as InstructionResult;
+const noQuests = { count: () => 0, state: () => null };
 const check = (request: string, gainedItems: Record<string, number>, bank: RunningInstruction['bank'] = {}) =>
-  checkCompletion(request, { gainedItems, bank } as unknown as RunningInstruction, null, null, () => 0, done);
+  checkCompletion(request, { gainedItems, bank } as unknown as RunningInstruction, null, null, noQuests, done);
 
 describe('checkCompletion counts what a player asked for', () => {
   test('a place after the item is not a part of its name', () => {
@@ -37,7 +38,7 @@ describe('checkCompletion proves the short requests that players write', () => {
   const at = (x: number, z: number, inventory: Record<string, number> = {}, plane = 0) =>
     ({ x, z, plane, inventory, slots: Object.keys(inventory).length, skills: {} }) as unknown as CompactState;
   const run = (request: string, cur: Partial<RunningInstruction>, after: CompactState | null, quests = 0, earlier?: StepProgress) =>
-    checkCompletion(request, { gainedItems: {}, bank: {}, ...cur } as unknown as RunningInstruction, null, after, () => quests, done, earlier);
+    checkCompletion(request, { gainedItems: {}, bank: {}, ...cur } as unknown as RunningInstruction, null, after, { ...noQuests, count: () => quests }, done, earlier);
 
   test('going to a bank needs the account to end at that bank', () => {
     expect(run('go to bank', {}, at(3185, 3440))).toBeNull();
@@ -82,5 +83,23 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('do another quest', {}, null, 1)).toBeNull();
     expect(run('finish the quest', {}, null, 1)).toBeNull();
     expect(run('finish the quest', {}, null, 0)?.finishStatus).toBe('unverified');
+  });
+
+  test('the quest list of the game decides about a quest with a name', () => {
+    const ask = (request: string, stage: 'new' | 'started' | 'done' | null) =>
+      checkCompletion(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, null,
+        { count: () => 0, state: name => (/^(?:the )?biohazard(?: quest)?$/.test(name) ? stage : null) }, done);
+    expect(ask('Finish the Biohazard quest', 'done')).toBeNull();
+    expect(ask('complete biohazard', 'started')).toMatchObject({ finishStatus: 'unsuccessful', summary: expect.stringContaining('started, but not finished') });
+    expect(ask('start the biohazard quest', 'started')).toBeNull();
+    expect(ask('start biohazard', 'new')?.finishStatus).toBe('unsuccessful');
+    expect(ask('complete biohazard', null)?.finishStatus).toBe('unverified');
+    expect(ask('complete biohazard and sell the loot', 'done')?.finishStatus).toBe('unverified');
+  });
+
+  test('the report of the agent comes first, then what the bot could not check', () => {
+    expect(run('repair the bridge', {}, null)?.summary).toBe('I did it.\nI could not check this in the game.');
+    const bare = { ...done, summary: 'Done.' } as InstructionResult;
+    expect(checkCompletion('repair the bridge', { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, null, noQuests, bare)?.summary).toBe('I could not check this in the game.');
   });
 });

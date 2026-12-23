@@ -24,6 +24,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { ChannelLine } from './addressee';
 import type { BotConfig } from './config';
 import type { IdleLogout } from './idle-logout';
+import type { QuestBook } from './quests';
 import type { InfoKind, InfoState } from './info-cards';
 import type { BankObservations, CardRequest, createItemIdBook, Receipt } from './receipt';
 
@@ -85,6 +86,8 @@ export interface GuildContext {
   readonly now?: () => number;
   /** The idle logout and the login before work (src/bot/idle-logout.ts). */
   idle?: IdleLogout;
+  /** The quest list and the journal of the game (src/bot/quests.ts). */
+  quests: QuestBook;
 
   stopping: boolean;
   channel: TextChannel | null;

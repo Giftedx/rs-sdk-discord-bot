@@ -3,6 +3,7 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { JobResult } from '../box/job-runner';
 import type { FinishStatus } from '../shared/continuation';
 import type { GoalSpec } from '../shared/goal';
+import type { QuestJournal, QuestLogEntry } from '../shared/quest-log';
 import type { WakeKind } from '../shared/runtime';
 import type { KnowledgeChunk, KnowledgePack } from './knowledge';
 import type { SpendTracker } from './spend';
@@ -97,6 +98,11 @@ export interface AgentDeps {
   playerPos?(): { x: number; z: number; level?: number; lifeId?: number; combatLevel?: number } | null;
   /** When set, the AI gets item_ledger: the rows of the items whose name matches, most relevant first. */
   itemLedger?(item: string): ItemLedgerEntry[] | Promise<ItemLedgerEntry[]>;
+  /** When set, the AI gets quest_journal. list() is the quest list of the game. journal() opens one page of it. */
+  quests?: {
+    list(): Promise<QuestLogEntry[] | null>;
+    journal(name: string): Promise<{ journal: QuestJournal; at: number; live: boolean } | null>;
+  };
   /** When set, the AI gets record_quest. `added` is false when the quest was already recorded at `at`. */
   recordQuest?(name: string, priorDialogue?: string): { added: boolean; at: number } | Promise<{ added: boolean; at: number }>;
 }

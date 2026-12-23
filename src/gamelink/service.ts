@@ -5,6 +5,8 @@
 //   GET  /guilds/:name/state          newest raw state and its age in ms
 //   GET  /guilds/:name/outfit         Visible parts, colours, gender and standing pose or null
 //   GET  /guilds/:name/chathead       Seven appearance numbers or null
+//   GET  /guilds/:name/quests         {"quests"}: every quest with new, started or done, or null
+//   POST /guilds/:name/journal        {"name"}: {"journal"}: the steps of one quest, or null
 //   GET  /guilds/:name/frame          PNG: newest fresh frame or a new capture (?stored=1: stored only)
 //   GET  /guilds/:name/portrait       PNG: the game view around the player at 2x; 204 out of the game
 //   POST /guilds/:name/frames/start   POST /guilds/:name/frames/stop
@@ -417,6 +419,13 @@ async function route(ctx: RouteContext, req: Request): Promise<Response> {
     }
     case 'GET outfit':
       return json({ outfit: await g.outfit?.() ?? null });
+    case 'GET quests':
+      return json({ quests: await g.quests?.() ?? null });
+    case 'POST journal': {
+      const body = await readJson(req) as { name?: unknown } | undefined;
+      if (typeof body?.name !== 'string' || body.name.length === 0 || body.name.length > 100) return json({ error: 'name must be a quest name' }, 400);
+      return json({ journal: await g.journal?.(body.name) ?? null });
+    }
     case 'GET chathead':
       return json({ head: await g.chathead?.() ?? null });
     case 'GET frame': {

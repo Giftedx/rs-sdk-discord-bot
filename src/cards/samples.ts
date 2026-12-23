@@ -169,6 +169,17 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     { player: true, speaker: 'Adventurer', text: 'Yes. It was in the library.' },
   ] },
   quests: {
+    active: [
+      {
+        name: 'Biohazard', doneCount: 6, read: '4 minutes ago',
+        done: ["I've found Elena's Distillator and returned it to her", 'Elena gave me some chemicals to take to Guidor'],
+        next: ['The Varrock guards are out looking for someone carrying suspicious materials. I must smuggle the items to Guidor secretly'],
+      },
+      { name: 'Witch\'s House', doneCount: 1, done: ['A small boy has kicked his ball over the fence into the nearby garden, and I have agreed to retrieve it for him.'], next: ['I should find a way into the garden where the ball is'], read: '2 hours ago' },
+    ],
+    moreActive: ['Sheep Shearer'],
+    notStarted: 61,
+    read: '4 minutes ago',
     completed: [
       { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },
       { name: 'Ernest the Chicken', qp: 4, date: '2026-12-03' },

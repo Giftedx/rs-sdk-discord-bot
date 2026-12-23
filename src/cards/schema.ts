@@ -102,8 +102,25 @@ export interface QuestEntry {
   date?: string;
 }
 
+/** A quest in progress with the last finished steps and the open steps of its journal page. */
+export interface ActiveQuestEntry {
+  name: string;
+  done?: string[];
+  /** All finished steps, also those that the card leaves out. */
+  doneCount?: number;
+  next?: string[];
+  /** When the bot read the page, preformatted: "2 hours ago". */
+  read?: string;
+}
+
 export interface QuestsCard {
   completed: QuestEntry[];
+  active?: ActiveQuestEntry[];
+  /** The names of the other quests in progress. */
+  moreActive?: string[];
+  notStarted?: number;
+  /** When the bot read the quest list of the game. Absent when it never did. */
+  read?: string;
   questPoints?: number;
   totalQuests?: number;
   totalQp?: number;
@@ -342,7 +359,8 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   prayer: { width: 560, height: 480 },
   nearby: { width: 560, height: 900 },
   trade: { width: 560, height: 480 },
-  quests: { width: 560, height: 900 },
+  // Three journal pages and all 69 finished quests.
+  quests: { width: 560, height: 2500 },
 };
 
 /** The smallest height of a card picture. */
@@ -397,6 +415,9 @@ const LIMITS = {
   tradeItems: 28,
   quests: 100,
   questName: 60,
+  activeQuests: 3,
+  questSteps: 6,
+  questStep: 260,
   party: 6,
   feats: 8,
 };
@@ -795,6 +816,26 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
     case 'quests': {
       const completed = rows(o, 'completed', LIMITS.quests, w, questEntry) ?? [];
       const q: QuestsCard = { completed };
+      const steps = (k: Obj, key: string, kw: string) => arr(k, key, LIMITS.questSteps, kw, true)?.map((_, i, all) => str(all as unknown as Obj, String(i), LIMITS.questStep, kw + '.' + key));
+      const active = rows(o, 'active', LIMITS.activeQuests, w, (k, kw): ActiveQuestEntry => {
+        const e: ActiveQuestEntry = { name: str(k, 'name', LIMITS.questName, kw) };
+        const done = steps(k, 'done', kw);
+        if (done?.length) e.done = done;
+        const doneCount = optNum(k, 'doneCount', kw, 0, 100);
+        if (doneCount) e.doneCount = doneCount;
+        const next = steps(k, 'next', kw);
+        if (next?.length) e.next = next;
+        const read = optStr(k, 'read', LIMITS.time, kw);
+        if (read) e.read = read;
+        return e;
+      });
+      if (active?.length) q.active = active;
+      const more = arr(o, 'moreActive', LIMITS.quests, w, true)?.map((_, i, all) => str(all as unknown as Obj, String(i), LIMITS.questName, w + '.moreActive'));
+      if (more?.length) q.moreActive = more;
+      const notStarted = optNum(o, 'notStarted', w, 0, 500);
+      if (notStarted !== undefined) q.notStarted = notStarted;
+      const read = optStr(o, 'read', LIMITS.time, w);
+      if (read) q.read = read;
       const questPoints = optNum(o, 'questPoints', w, 0, 500);
       if (questPoints !== undefined) q.questPoints = questPoints;
       const totalQuests = optNum(o, 'totalQuests', w, 1, 500);

@@ -359,7 +359,8 @@ export async function runInstruction(
           const noStep = finishStatus === 'more' && (!acted || lastActionAt === turns);
           if (playerRequest && (unsupported || noStep)) {
             finishStatus = 'unverified';
-            finished = 'I could not verify the result against a tool response.';
+            // The report stays: the player asked what happened.
+            finished += '\nI could not check this in the game.';
           } else if (playerRequest && finishStatus === 'done' && entryDenied &&
             /\b(?:enter|inside|get in|way in|open|unlock|through)\b/i.test(request) &&
             !singleAttempt(request)) {

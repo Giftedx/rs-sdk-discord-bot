@@ -12,6 +12,7 @@ import { openDb } from '../orchestrator/db';
 import type { WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
+import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
 import { xpChartData } from '../cards/xp-chart';
 import { xpGains } from '../discord/posts';
@@ -159,6 +160,7 @@ function makePollerFixture() {
     runTick: () => {},
     runNext: () => {},
   } as unknown as GuildContext;
+  ctx.quests = createQuestBook(ctx);
 
   return {
     ctx,
@@ -332,7 +334,7 @@ describe('item gains and quest completions for the item ledger and the finished 
     fx.db.close();
   });
 
-  test('a quest completion during an instruction asks the AI to call record_quest; none without an AI run', () => {
+  test('a quest completion during an instruction asks the AI to call record_quest; none without an AI run', async () => {
     const fx = makePollerFixture();
     const alerts: string[] = [];
     fx.ctx.pushAlert = a => { alerts.push(a); };
@@ -343,23 +345,55 @@ describe('item gains and quest completions for the item ledger and the finished 
     // No instruction runs: the event is posted, but no alert waits for an AI.
     fx.setState(makeWorldState({ gameMessages: [questMessage(20)] } as unknown as Partial<BotWorldState>));
     fx.poller.tick();
+    await Bun.sleep(2);
     expect(alerts).toEqual([]);
 
     // An autopilot run has no AI to read the alert.
     fx.ctx.current = { agent: false, row: { id: 3 } } as unknown as GuildContext['current'];
     fx.setState(makeWorldState({ gameMessages: [questMessage(20), questMessage(30)] } as unknown as Partial<BotWorldState>));
     fx.poller.tick();
+    await Bun.sleep(2);
     expect(alerts).toEqual([]);
 
     fx.ctx.current = { agent: true, row: { id: 4 } } as unknown as GuildContext['current'];
     fx.setState(makeWorldState({ gameMessages: [questMessage(30), questMessage(40)] } as unknown as Partial<BotWorldState>));
     fx.poller.tick();
+    await Bun.sleep(2);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toContain('Quest complete!');
     expect(alerts[0]).toContain('record_quest');
     expect(fx.ctx.current?.unrecordedQuests).toBe(1);
     fx.poller.tick();
     expect(fx.ctx.current?.unrecordedQuests).toBe(1);
+    fx.db.close();
+  });
+
+  test('the poller reads the quest list after the login until the game gives it, and names a finished quest', async () => {
+    const fx = makePollerFixture();
+    const alerts: string[] = [];
+    const events: unknown[] = [];
+    let reads = 0;
+    let biohazard: 'started' | 'done' = 'started';
+    fx.ctx.pushAlert = a => { alerts.push(a); };
+    fx.ctx.emit = e => { events.push(e); };
+    Object.assign(fx.ctx.link, { quests: async () => (++reads < 3 ? null : [{ name: 'Biohazard', state: biohazard }]) });
+    fx.setTab('in_game');
+    fx.setState(makeWorldState({ gameMessages: [] }));
+    let now = Date.now();
+    Object.assign(fx.ctx, { now: () => now });
+    const poller = createGuildPoller(fx.ctx);
+    for (let i = 0; i < 12; i++) { now += 1_000; poller.tick(); await Bun.sleep(2); }
+    expect(reads).toBe(3);
+    expect(fx.ctx.quests.state('Biohazard')).toBe('started');
+
+    fx.ctx.current = { agent: true, startedAt: 0, row: fx.db.getInstruction(fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'alice', 'finish biohazard')) } as unknown as GuildContext['current'];
+    biohazard = 'done';
+    fx.setState(makeWorldState({ gameMessages: [questMessage(20)] } as unknown as Partial<BotWorldState>));
+    poller.tick();
+    await Bun.sleep(5);
+    expect(events).toContainEqual({ kind: 'quest', name: 'Biohazard' });
+    expect(alerts).toEqual(['Quest complete: Biohazard. The bot recorded it from the quest list of the game.']);
+    expect(fx.ctx.current).toMatchObject({ unrecordedQuests: 0, questCompletions: ['Biohazard'] });
     fx.db.close();
   });
 });

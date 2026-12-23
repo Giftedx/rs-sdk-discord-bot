@@ -57,6 +57,11 @@ function buildActivityKey(s: BotWorldState): string {
   ].join('|');
 }
 
+/** While a request runs, the quest list is read this often, so that the card shows a quest that just started. */
+const QUEST_LIST_MS = 60_000;
+/** The list fills a moment after the login. */
+const QUEST_LIST_RETRY_MS = 3_000;
+
 export function createGuildPoller(ctx: GuildContext) {
   const { cfg, guildCfg, db, wakes, budget, runner, link, log } = ctx;
   const guildName = guildCfg.name;
@@ -80,6 +85,9 @@ export function createGuildPoller(ctx: GuildContext) {
   let initialFrameSeenLatest: Uint8Array | null = null;
   let lastIdleFrameAt = 0;
   let lastBudgetKey: string | null = null;
+  // The list fills a moment after the login, so the poller asks again until it is there.
+  let questListRead = false;
+  let questListAt = 0;
 
   /**
    * Saves open bank/GE/shop/trade snapshots when changed; clears lastSeenJson when a window
@@ -125,7 +133,23 @@ export function createGuildPoller(ctx: GuildContext) {
     }
   }
 
+  /** The message has no quest name. The quest list of the game has it. */
+  function questsFinished(n: number): void {
+    const cur = ctx.current?.agent ? ctx.current : null;
+    if (cur) cur.unrecordedQuests = (cur.unrecordedQuests ?? 0) + n;
+    void ctx.quests.completed(n).then(names => {
+      void ctx.card?.update();
+      if (!cur || ctx.current !== cur) return;
+      // The quest list can show the quest before the message comes. So the count goes down here.
+      cur.unrecordedQuests = Math.max(0, (cur.unrecordedQuests ?? 0) - names.length);
+      ctx.pushAlert(names.length > 0
+        ? `Quest complete: ${names.join(', ')}. The bot recorded it from the quest list of the game.`
+        : 'The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
+    }).catch(err => log(`finished quest not saved: ${errText(err)}`));
+  }
+
   function flushSession(canEmit: boolean): void {
+    questListRead = false;
     prevBankItems = null;
     quests.reset();
     slayer.reset();
@@ -284,14 +308,11 @@ export function createGuildPoller(ctx: GuildContext) {
         }
       }
       const finished = quests.observe(state.gameMessages ?? []);
-      for (let i = 0; i < finished; i++) {
-        ctx.emit({ kind: 'quest' });
-        cardDirty = true;
-      }
-      // The state has no quest name, so the AI of the running instruction records it (finished quests).
-      if (finished > 0 && ctx.current?.agent) {
-        ctx.current.unrecordedQuests = (ctx.current.unrecordedQuests ?? 0) + finished;
-        ctx.pushAlert('The game said "Quest complete!". Call record_quest with the name of the quest that you finished.');
+      if (finished > 0) questsFinished(finished);
+      if (now - questListAt >= (questListRead ? QUEST_LIST_MS : QUEST_LIST_RETRY_MS) && (!questListRead || ctx.current !== null)) {
+        questListRead = true;
+        questListAt = now;
+        void ctx.quests.sync().then(list => { if (!list && link.quests) questListRead = false; }, () => { questListRead = false; });
       }
       for (const e of slayer.observe(state.gameMessages ?? [], state.recentDialogs ?? [])) noteSlayer(e);
       prevEvents = cs;

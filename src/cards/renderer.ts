@@ -217,6 +217,16 @@ background:var(--s) 0 0,var(--s) 100% 0,var(--s) 0 100%,var(--s) 100% 100%;backg
 .quests .qt.recent{background:#423724;box-shadow:inset 2px 0 #ffb340}
 .quests .recorded{justify-content:center;font-size:13px;color:#f4ce80;gap:7px}
 .quests .recorded:before{content:'';width:3px;height:13px;background:#ffb340}
+.page{padding:7px 14px 10px;border:1px solid #1a1208;color:#2a1a0a;text-shadow:none;background:radial-gradient(ellipse at 50% 40%,#e3cf9f,#d3ba84 68%,#b2935c);box-shadow:inset 0 0 0 1px #f0e0b6,inset 0 0 16px rgba(94,60,20,.5)}
+.page-top{display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(94,60,20,.45);padding-bottom:4px;margin-bottom:5px}
+.page-top img{width:26px;height:26px}
+.page-name{flex:1;min-width:0;font-size:19px;color:#7a120c;overflow-wrap:anywhere}
+.page-read,.step-count{font-size:12px;color:#6a4d26}
+.step{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:15px;line-height:1.3;overflow-wrap:anywhere;padding-left:15px;position:relative}
+.step:before{content:'';position:absolute;left:2px;top:7px;width:6px;height:6px;background:#7a120c;transform:rotate(45deg)}
+.step.done{color:#7d6237;text-decoration:line-through;font-size:13.5px}
+.step.done:before{background:#8f7446}
+.step-count{padding-left:15px}
 .quest-win{display:flex;align-items:center;gap:10px;padding:5px 10px;border:1px solid #16100a;background:linear-gradient(100deg,#433525,#292118 72%);box-shadow:inset 0 0 0 1px #a5803f}
 .quest-win img{width:45px;height:45px;flex:none}
 .quest-win .title{font-size:18px;line-height:1.2;color:#86f872;overflow-wrap:anywhere}
@@ -1174,9 +1184,26 @@ export const CARD_PAGE_SCRIPT = `
     c.appendChild(box);
   };
 
+  // A page of the quest journal: finished steps struck out, the open steps in dark ink.
+  function journalPage(q, icons){
+    var page = el('div','page');
+    var top = el('div','page-top');
+    var src = iconSrc(icons, 'quest:' + q.name);
+    if (src) top.appendChild(img(src, q.name));
+    top.appendChild(el('span','page-name',q.name));
+    if (q.read) top.appendChild(el('span','page-read','read ' + q.read));
+    page.appendChild(top);
+    var hidden = (q.doneCount || 0) - (q.done || []).length;
+    if (hidden > 0) page.appendChild(el('div','step-count',hidden + ' earlier step' + (hidden === 1 ? '' : 's') + ' done'));
+    (q.done || []).forEach(function(s){ page.appendChild(el('div','step done',s)); });
+    (q.next || []).forEach(function(s){ page.appendChild(el('div','step',s)); });
+    if (!q.next && !q.done) page.appendChild(el('div','step-count','Started. I have not read this page yet.'));
+    return page;
+  }
+
   R.quests = function(c, d, icons){
     var count = d.completed.length;
-    var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' completed' : count + ' completed';
+    var right = d.totalQuests ? count + ' / ' + d.totalQuests + ' done' : count + ' done';
     if (d.questPoints !== undefined) {
       right += DOT + fmt(d.questPoints) + (d.totalQp ? ' / ' + fmt(d.totalQp) : '') + ' QP';
     }
@@ -1187,9 +1214,11 @@ export const CARD_PAGE_SCRIPT = `
     if (d.totalQuests) {
       c.appendChild(bar(count / Math.max(1, d.totalQuests) * 100, '#00b400', 'thin'));
     }
+    (d.active || []).forEach(function(q){ c.appendChild(journalPage(q, icons)); });
+    if (d.moreActive) c.appendChild(el('div','more','Also in progress: ' + d.moreActive.join(', ')));
     var latest = d.completed.map(function(q){ return q.date; }).filter(function(s){ return /^\\d{4}-\\d{2}-\\d{2}$/.test(s); }).sort().pop();
     if (!count) {
-      c.appendChild(el('div','more','No completed quests recorded yet.'));
+      c.appendChild(el('div','more',d.active ? 'No finished quests yet. The first one is on its way.' : 'No finished quests yet. Ask me: "start Sheep Shearer".'));
     } else {
       var g = el('div','qgrid');
       d.completed.forEach(function(q){
@@ -1207,8 +1236,11 @@ export const CARD_PAGE_SCRIPT = `
         if (art && label.scrollWidth > label.clientWidth) art.remove();
       });
     }
-    if (latest) c.appendChild(el('div','recorded','Last recorded ' + latest + ' UTC' + DOT + 'Includes confirmed quest checks'));
-    else c.appendChild(css(el('div','more','Recorded from live completions and confirmed quest checks.'), 'padding:0 4px'));
+    var foot = [];
+    if (latest) foot.push('Newest: ' + latest);
+    if (d.notStarted) foot.push(d.notStarted + ' not started');
+    if (d.read) foot.push('Quest list read ' + d.read);
+    if (foot.length) c.appendChild(el('div','recorded',foot.join(DOT)));
   };
 
   var STATE_LABELS = Object.assign(Object.create(null), { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' });

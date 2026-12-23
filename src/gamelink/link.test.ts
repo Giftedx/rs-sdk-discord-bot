@@ -387,6 +387,8 @@ describe('openLocalGameLink', () => {
       onGone: () => {},
     };
     let rotated = 0;
+    const pages: string[] = [];
+    let closePage!: () => void;
     const link = await openLocalGameLink({
       guilds: [{ name: 'main', game: dummyConfig(7790) }],
       idleGuard: true,
@@ -401,6 +403,10 @@ describe('openLocalGameLink', () => {
           selfCheck: async () => {},
           inGame: async () => true,
           loginMessage: async () => null,
+          journal: name => {
+            pages.push(name);
+            return new Promise(r => { closePage = () => r({ name, lines: [{ text: 'x', done: false }] }); });
+          },
           frame: mode => {
             if (mode === 'portrait') {
               portraitCalls++;
@@ -448,8 +454,20 @@ describe('openLocalGameLink', () => {
     releasePortrait(sample);
     expect(await Promise.all([p1, p2])).toEqual([sample, sample]);
 
+    // A job waits until the journal page is closed, and no page opens while it runs.
+    const reading = g.journal!('Biohazard');
+    await Bun.sleep(5);
+    expect(pages).toEqual(['Biohazard']);
     const beforeToken = g.bootToken;
-    const activeRes = await g.setJobActive(true);
+    let active = false;
+    const activating = g.setJobActive(true).then(r => { active = true; return r; });
+    await Bun.sleep(5);
+    expect(active).toBe(false);
+    closePage();
+    expect(await reading).toMatchObject({ name: 'Biohazard' });
+    const activeRes = await activating;
+    expect(await g.journal!('Imp Catcher')).toBeNull();
+    expect(pages).toEqual(['Biohazard']);
     expect(activeRes).toEqual({ bootToken: beforeToken });
     const inactiveRes = await g.setJobActive(false);
     expect(inactiveRes).toEqual({ bootToken: 'rotated-1' });

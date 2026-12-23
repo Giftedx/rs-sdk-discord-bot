@@ -40,12 +40,12 @@ Only the player who asked can accept the latest offer, once. To specify a limit,
 | **Unfinished** | Read why the bot stopped. To resume, reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
 | **Unsuccessful** | The bot tried and fell short. Check what happened before you change the plan. |
-| **Unverified** | The bot lacks evidence. Check the account before you risk a repeat action. |
+| **Unverified** | You get the report, but the bot could not check it in the game. Look at the account before you repeat the action. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
 For a result the bot can check, give one clear target. Examples include `Get 40 Fishing` and `Bank 20 oak logs`.
 The bot needs two open bank readings during the step to check a deposit.
-If it cannot verify a request, it can show the agent's report under **Unverified**. Check the account before you repeat the action.
+For a quest, give its name: `Finish the Biohazard quest`. The quest list of the game then proves the result.
 
 The receipt shows changes to items you carry or wear. **Bank ·** marks a separate change in bank stock.
 If you collect a log and burn it in the same step, the receipt shows no extra log.
@@ -114,7 +114,7 @@ Players and operators can use these buttons for a private reply.
 - **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there.
   - Match the map symbols to the landmarks below the map. Arrows point from your tile toward each entry. **Here** means the same tile. The distance in tiles ignores obstacles.
   - The red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
-- **Quests** shows the quest journal. Gold marks highlight entries from the most recent day the bot recorded a quest, including checks on older quests. The pictures come from the game's completion scrolls. Check **Inventory** for items you actually received.
+- **Quests** shows the quest journal of the game. The open quests come first, with the finished steps struck out and the next step in dark ink. Each page says when the bot read it. The finished quests follow. A gold mark shows the newest ones.
 - **Bank** and **Market (GE)** show the last bank contents and Grand Exchange offers the bot saw. These can be out of date.
 
 If the bot has never seen the bank, **Go check the bank** queues a real trip. It requires player access.
