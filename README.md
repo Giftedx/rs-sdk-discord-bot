@@ -14,9 +14,13 @@
 
 The bot edits **Working on** as it plays. While Robin waits, another player can ask `What are you doing?` or vote 👍 on a waiting request.
 
-<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. The example shows 14 model turns and $0.37."></a>
+<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven. The example shows 14 model turns and $0.37."></a>
 
-In this [example](src/cards/samples.ts), the bot spent one coin and stopped with 20 logs. The time and cost are sample values. [See the status card, skills and daily recap](docs/cards.md).
+In this [example](src/cards/samples.ts), the bot spent one coin and stopped with 20 logs. **The game shows** lists what the bot checked in the game, not what the AI said. The time and cost are sample values. [See the status card, skills and daily recap](docs/cards.md).
+
+Each result ends with buttons for the next move. **What next?** opens a notice board with ideas that fit the account.
+
+<a href="docs/assets/card-board.png"><img src="docs/assets/card-board.png" width="480" alt="Sample notice board with five ideas, such as finish the Demon Slayer quest and get 61 Woodcutting. Each idea has its reason."></a>
 
 <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="480" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, the latest feats thank them by name."></a>
 
@@ -48,7 +52,7 @@ Expect `[ 1, 3, 2 ]`. One vote moved request 3 ahead of request 2. This calls th
 
 | What you want to see | Start here |
 | --- | --- |
-| 19 sample PNGs on Windows or Linux | Run `bun run cards` with the same ZIP and sandboxed Chrome. [Steps](docs/cards.md#render-the-cards). |
+| 20 sample PNGs on Windows or Linux | Run `bun run cards` with the same ZIP and sandboxed Chrome. [Steps](docs/cards.md#render-the-cards). |
 | The bot handling requests and restarts | [Clone with the SDK](docs/development.md#game-files) and [run a simulation](docs/development.md#choose-a-check) with fake Discord and gateway endpoints. |
 | Jobs in a local game on Linux or WSL2 | [Run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model uses the game and draws a receipt. |
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
@@ -178,6 +179,8 @@ function makeRouterFixture(opts: {
     draw: async () => PNG,
     prevEvents: () => null,
     rememberSeen: () => {},
+    deeds: createDeedsWatcher(),
+    ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
     runNext: () => {},
@@ -598,6 +601,141 @@ describe('createGuildRouter', () => {
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(1);
     expect(replies[1]!.content).toContain('Already on it');
     fx.db.close();
+  });
+
+  describe('the buttons under a result', () => {
+    type Sent = { content?: string; components?: { components: { data: { custom_id?: string } }[] }[]; files?: unknown[]; flags?: number };
+    function presser(fx: ReturnType<typeof makeRouterFixture>) {
+      const sent: Sent[] = [], updates: Sent[] = [], modals: { data: { custom_id?: string } }[] = [];
+      const base = (uid: string, customId: string) => ({
+        customId, user: { id: uid, username: uid }, member: { displayName: uid, roles: [] },
+        isButton: () => true, isFromMessage: () => true,
+        reply: async (p: Sent) => { sent.push(p); }, update: async (p: Sent) => { updates.push(p); },
+        deferReply: async () => {}, editReply: async (p: Sent) => { sent.push(p); },
+        // toJSON checks the form against the limits of Discord.
+        showModal: async (m: ModalBuilder) => { modals.push({ data: m.toJSON() }); },
+      });
+      return {
+        sent, updates, modals,
+        press: (uid: string, customId: string) => fx.router.onButton(base(uid, customId) as unknown as ButtonInteraction),
+        answer: (uid: string, customId: string, text: string) => fx.router.onModal({ ...base(uid, customId), isButton: () => false, fields: { getTextInputValue: () => text } } as unknown as ModalSubmitInteraction),
+      };
+    }
+    function result(fx: ReturnType<typeof makeRouterFixture>, request: string, outcome: string, status: 'done' | 'stopped' = 'done', uid = 'u1') {
+      const g = fx.ctx.guildCfg.name;
+      const id = fx.db.enqueueInstruction(g, uid, request, 'instruction', { userId: uid });
+      fx.db.startInstruction(id);
+      fx.db.finishInstruction(id, status, 'Which gate?', 0);
+      fx.db.saveRequestOutcome(id, id, outcome);
+      return id;
+    }
+
+    test('Continue works once, for any player, with the request as it was', async () => {
+      const fx = makeRouterFixture();
+      const p = presser(fx);
+      for (const [outcome, status] of [['unverified', 'done'], ['stopped', 'stopped'], ['failed', 'done'], ['unsuccessful', 'done'], ['incomplete', 'done']] as const) {
+        const id = result(fx, 'Chop 20 oak logs ' + outcome, outcome, status);
+        await p.press('u2' + outcome, 'next:' + id);
+        const [row] = fx.db.listQueue(fx.ctx.guildCfg.name);
+        expect([row!.text, row!.userId]).toEqual(['Chop 20 oak logs ' + outcome, 'u2' + outcome]);
+        expect(p.updates.at(-1)!.components).toEqual([]);
+        expect(fx.channelSent.at(-1)!.content).toContain(`by u2${outcome}: Chop 20 oak logs ${outcome}`);
+        fx.db.startInstruction(row!.id);
+        fx.db.finishInstruction(row!.id, 'done', '', 0);
+        await p.press('u3' + outcome, 'next:' + id);
+        expect(p.sent.at(-1)!.content).toContain('already picked up');
+        expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+      }
+      fx.db.close();
+    });
+
+    test('a button refuses a finished, foreign, old or invented result', async () => {
+      const fx = makeRouterFixture();
+      const p = presser(fx);
+      const done = result(fx, 'Dance', 'done');
+      const old = result(fx, 'Fish', 'unverified');
+      fx.db.raw.query('UPDATE instructions SET ended_at = ended_at - 86500000 WHERE id = ?').run(old);
+      const foreign = fx.db.enqueueInstruction('other', 'x', 'secret', 'instruction', { userId: 'x' });
+      fx.db.startInstruction(foreign);
+      fx.db.finishInstruction(foreign, 'done', '', 0);
+      fx.db.saveRequestOutcome(foreign, foreign, 'unverified');
+      for (const id of [done, old, foreign, 99_999, 'abc', '1e3', '-1', '']) await p.press('u' + id, 'next:' + id);
+      expect(p.sent).toHaveLength(8);
+      for (const s of p.sent) expect(s.content).toContain('That result is done');
+      await p.press('u9', 'idea:__proto__');
+      expect(p.sent.at(-1)!.content).toContain('no longer fits');
+      expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+      fx.db.close();
+    });
+
+    test('Answer opens a form, and the answer goes with the original request', async () => {
+      const fx = makeRouterFixture();
+      const p = presser(fx);
+      const id = result(fx, 'Find a way inside. Keep the key.', 'blocked');
+      await p.press('u2', 'next:' + id);
+      expect(p.sent.at(-1)!.content).toContain('I need your answer first');
+      await p.press('u2', 'answer:' + id);
+      expect(p.modals[0]!.data.custom_id).toBe('answer_form:' + id);
+      await p.answer('u2', 'answer_form:' + id, '  \n ');
+      expect(p.sent.at(-1)!.content).toContain('empty');
+      await p.answer('u2', 'answer_form:' + id, 'the west\ngate');
+      expect(fx.db.listQueue(fx.ctx.guildCfg.name).map(r => r.text)).toEqual(['Find a way inside. Keep the key.\nPlayer clarification: the west gate']);
+      await p.press('u3', 'answer:' + id);
+      expect(p.modals).toHaveLength(1);
+      expect(p.sent.at(-1)!.content).toContain('already answered');
+      // The request and the answer share the limit of one request.
+      const long = result(fx, 'x'.repeat(900), 'blocked');
+      await p.press('u4', 'answer:' + long);
+      expect(p.modals).toHaveLength(2);
+      const max = Number(/"max_length":(\d+)/.exec(JSON.stringify(p.modals[1]))![1]);
+      await p.answer('u4', 'answer_form:' + long, 'y'.repeat(max));
+      expect(fx.db.listQueue(fx.ctx.guildCfg.name).at(-1)!.text).toEndWith('y'.repeat(max));
+      await p.press('u4', 'answer:' + result(fx, 'x'.repeat(970), 'blocked'));
+      expect(p.sent.at(-1)!.content).toContain('too long for an answer');
+      fx.db.close();
+    });
+
+    test('a dangerous request asks again before it goes on', async () => {
+      const fx = makeRouterFixture({ confirmDestructive: true });
+      const p = presser(fx);
+      const id = result(fx, 'Drop everything', 'stopped', 'stopped');
+      await p.press('u2', 'next:' + id);
+      expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+      const confirm = p.sent.at(-1)!.components!.flatMap(r => r.components).map(c => c.data.custom_id!).find(c => c.startsWith(CONFIRM_INST_PREFIX))!;
+      expect(confirm).toBeDefined();
+      await p.press('u2', confirm);
+      expect(fx.db.listQueue(fx.ctx.guildCfg.name).map(r => r.text)).toEqual(['Drop everything']);
+      expect(fx.db.resumeTarget(fx.ctx.guildCfg.name, id)).toBeNull();
+      fx.db.close();
+    });
+
+    test('the notice board offers ideas, and a press sends the words of now', async () => {
+      const fx = makeRouterFixture();
+      fx.ctx.ideaFacts = () => ({ state: fx.ctx.freshState(), quests: { active: [], notStarted: [] }, slayer: { name: 'Banshees', left: 3 }, goal: null });
+      const p = presser(fx);
+      await p.press('u1', 'board');
+      const ids = p.sent[0]!.components!.flatMap(r => r.components).map(c => c.data.custom_id!);
+      expect(ids[0]).toBe('idea:slayer');
+      expect(ids).toHaveLength(5);
+      expect(p.sent[0]!.files).toHaveLength(1);
+      expect(fx.drawnCards).toEqual(['board']);
+      await p.press('u1', 'idea:slayer');
+      expect(fx.db.listQueue(fx.ctx.guildCfg.name).map(r => r.text)).toEqual(['Finish our Slayer task']);
+      fx.db.close();
+    });
+
+    test('a member without the player role gets no board, form or request', async () => {
+      const fx = makeRouterFixture({ allowedRoleId: '523456789012345678' });
+      const p = presser(fx);
+      const id = result(fx, 'Find a way inside', 'blocked');
+      for (const b of ['board', 'answer:' + id, 'next:' + id, 'idea:try:1']) await p.press('u2', b);
+      await p.answer('u2', 'answer_form:' + id, 'the west gate');
+      expect(p.sent).toHaveLength(5);
+      for (const s of p.sent) expect(s.content).toContain('player role');
+      expect(p.modals).toEqual([]);
+      expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
+      fx.db.close();
+    });
   });
 
   test('"Go check the bank" refuses a member without the player role and a full queue', async () => {

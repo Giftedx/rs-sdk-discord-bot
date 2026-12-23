@@ -3,6 +3,7 @@
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
+import { createPageReader } from '../events/speech';
 import { createSlayerWatcher, nextSlayerTask, type SlayerEvent, type SlayerTask } from '../events/slayer';
 import { goalSummary } from '../shared/goal';
 import { errText } from '../shared/runtime';
@@ -69,6 +70,7 @@ export function createGuildPoller(ctx: GuildContext) {
   const enrichDeaths = createDeathEnricher();
   const quests = createQuestWatcher();
   const slayer = createSlayerWatcher();
+  let pages = createPageReader();
   const lastSeenJson: Record<SeenKey, string> = { bank: '', ge: '', shop: '', trade: '' };
   let prevEvents: CompactState | null = null;
   let prevBankItems: Map<string, number> | null = null;
@@ -153,6 +155,7 @@ export function createGuildPoller(ctx: GuildContext) {
     prevBankItems = null;
     quests.reset();
     slayer.reset();
+    pages = createPageReader();
     wakes.resetSession?.(guildName);
     const flushed = enrichDeaths.flushAndReset();
     if (canEmit) {
@@ -314,7 +317,8 @@ export function createGuildPoller(ctx: GuildContext) {
         questListAt = now;
         void ctx.quests.sync().then(list => { if (!list && link.quests) questListRead = false; }, () => { questListRead = false; });
       }
-      for (const e of slayer.observe(state.gameMessages ?? [], state.recentDialogs ?? [])) noteSlayer(e);
+      ctx.deeds.observe(state, ctx.current);
+      for (const e of slayer.observe(state.gameMessages ?? [], pages(state))) noteSlayer(e);
       prevEvents = cs;
       sessionFlushed = false;
     }

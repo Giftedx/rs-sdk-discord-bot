@@ -133,6 +133,8 @@ export async function runInstruction(
   let warnedFinalTurn = false;
   const done = (summary: string, stopReason: InstructionResult['stopReason'], finishStatus?: InstructionResult['finishStatus']): InstructionResult =>
     ({ summary, turns, usd, model, escalated, stopReason, ...(finishStatus ? { finishStatus } : {}), lastFrame });
+  // The check of each step decided. The state at the end must not overrule it.
+  const unproven = (summary: string): InstructionResult => ({ ...done(summary, 'finished', 'unverified'), verifiedSteps: false });
   // The caller gives the reason as signal.reason: 'user' (someone said stop), 'time_cap'
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
@@ -162,7 +164,7 @@ export async function runInstruction(
       .catch(() => ({ ok: false, summary: 'I could not verify the steps after a game error.' }));
     if (signal.aborted) return stopped();
     return result.ok ? { ...done(result.summary, 'finished', 'done'), verifiedSteps: true }
-      : done(result.summary, 'finished', 'unverified');
+      : unproven(result.summary);
   };
 
   while (true) {
@@ -272,18 +274,18 @@ export async function runInstruction(
       .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (order) {
       if (uses.length !== 1 || uses[0]?.name !== 'approve_order' || response.stop_reason !== 'tool_use') {
-        return done('The proposed shop order did not match the full instruction. No purchase was made.', 'finished', 'unverified');
+        return unproven('The proposed shop order did not match the full instruction. No purchase was made.');
       }
       return executeSteps(order);
     }
     if (canOrder && uses.length > 1 && uses.some(u => u.name === 'shop_order')) {
-      return done('I could not check a shop order alongside other actions.', 'finished', 'unverified');
+      return unproven('I could not check a shop order alongside other actions.');
     }
     if (canOrder && uses.length === 1 && uses[0]?.name === 'shop_order' && response.stop_reason === 'tool_use' &&
         !lastActionAt && !changedBy && !finalWrapUpTurn) {
       const here = deps.playerPos?.();
       order = here && deps.worldData ? resolveOrder(uses[0].input, deps.worldData, here) : null;
-      if (!order) return done('I could not match the entire order to one shop within the requested limits. No purchase was made.', 'finished', 'unverified');
+      if (!order) return unproven('I could not match the entire order to one shop within the requested limits. No purchase was made.');
       deps.onProgress('Checking the shop, quantities and price limits against your request.');
       continue;
     }
@@ -350,7 +352,7 @@ export async function runInstruction(
         }
         if (out.finished !== null) {
           if ((steps || shopping) && out.finishStatus !== 'blocked' && !(shopping && out.finishStatus === 'unsuccessful')) {
-            return done('I could not verify the steps.', 'finished', 'unverified');
+            return unproven('I could not verify the steps.');
           }
           if (walkOnly && out.finishStatus !== 'blocked') return done('I could not verify this walking route.', 'error');
           finished = out.finished;

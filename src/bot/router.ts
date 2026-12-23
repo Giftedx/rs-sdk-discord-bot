@@ -1,8 +1,8 @@
 // Per-guild Discord message, reaction, slash-command, and button interaction router, plus info-card
 // data lookup, role caching, small-model classification/answering, and operator pause/cancel controls.
 import {
-  ActionRowBuilder, type AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
-  type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
+  ActionRowBuilder, type AttachmentBuilder, ButtonBuilder, ButtonStyle, LabelBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle,
+  type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message, type ModalSubmitInteraction,
 } from 'discord.js';
 import { requestedWalk, requiresWalkMode } from '../agent/walk';
 import { searchKnowledge } from '../agent/knowledge';
@@ -19,7 +19,7 @@ import { storyData, storyText } from './story';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
-import { parseContinuation } from '../shared/continuation';
+import { CLARIFICATION, parseContinuation } from '../shared/continuation';
 import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
 import { questsData, questsText } from './quests';
@@ -36,6 +36,9 @@ import {
 import { helpEmbed, welcomeText } from './help-text';
 import { dialogueData } from './dialogue';
 import { drawInspection, inspectionArt, inspectionFilename } from './inspection-art';
+import {
+  ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas,
+} from './next-moves';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
@@ -203,6 +206,15 @@ const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
   shop: "I haven't opened a shop yet — tell me to visit a shop and I'll check its stock!",
   trade: "I haven't had a trade screen open recently.",
 };
+
+const boardRow = (): ActionRowBuilder<ButtonBuilder>[] => [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  new ButtonBuilder().setCustomId(BOARD_BTN_ID).setLabel('What next?').setStyle(ButtonStyle.Primary),
+)];
+
+const FULL_WALK_MSG = 'Please send the complete walk in order with each tile and the no-running limit.';
+const resumedText = (request: string, answer?: string): string => request + (answer ? CLARIFICATION + answer : '');
+/** "What should we do next?" gets the notice board. */
+const BOARD_RE = /^(?:so |ok |now )?(?:what(?: else)? (?:should|can|shall|do) (?:we|i) do(?: next| now)?|what(?:['’]s| is)? next|(?:any )?ideas?(?: please)?|i(?:['’]?m| am) bored)[?.! ]*$/i;
 
 const checkBankRow = (): ActionRowBuilder<ButtonBuilder> => new ActionRowBuilder<ButtonBuilder>().addComponents(
   new ButtonBuilder().setCustomId(CHECK_BANK_BTN_ID).setLabel('🏦 Go check the bank').setStyle(ButtonStyle.Primary),
@@ -1346,7 +1358,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     // Only a message for the bot gets the one-time welcome: chat between people stays quiet.
-    if (takeWelcome(message.author.id)) await reply(welcomeText(cfg.readAll));
+    if (takeWelcome(message.author.id)) await reply(welcomeText(cfg.readAll), [], false, boardRow());
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
@@ -1376,20 +1388,20 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (follow && addr.kind === 'instruction') {
-      const candidates = db.resumeCandidates(guildCfg.name, target);
+      const candidates = db.resumeCandidates(guildCfg.name, target ? { target } : { userId: uid });
       const candidate = candidates[0];
       if (candidates.length !== 1 || !candidate || candidate.userId !== uid) {
-        await refuse('Which request? Reply to your unfinished result with “continue”, or send the full request with its limits.');
+        await refuse('Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.');
         return;
       }
       if (candidate.outcome === 'blocked' && !follow[1]) {
-        await refuse('I still need your choice. Reply “continue with …” and include the missing detail.');
+        await refuse('I still need your choice. Press **Answer** under the result, or reply “continue with …” and include the missing detail.');
         return;
       }
       resumeId = candidate.id;
-      text = candidate.request + (follow[1] ? '\nPlayer clarification: ' + follow[1] : '');
+      text = resumedText(candidate.request, follow[1]);
       if (requiresWalkMode(text) && !requestedWalk(text)) {
-        await refuse('Please send the complete walk in order with each tile and the no-running limit.');
+        await refuse(FULL_WALK_MSG);
         return;
       }
     } else if (approval === 'accept' || (approval === 'clarify' && addr.kind === 'instruction')) {
@@ -1472,6 +1484,11 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if ('sendTyping' in message.channel) await message.channel.sendTyping().catch(() => {});
+    if (BOARD_RE.test(text.trim())) {
+      const board = await boardReply();
+      await reply(board.content || 'Pick one, or tell me your own idea.', board.files, true, board.components);
+      return;
+    }
     const kind = cardHint !== undefined && cardHint !== null
       ? cardHint
       : (cardHint === undefined || isPersonalStateQuestion(text))
@@ -1635,7 +1652,7 @@ export function createGuildRouter(ctx: GuildContext) {
       await clearConfirmButtons(admitMessage(ok.reason, pending.userId));
       return;
     }
-    if (pending.resumeId && !db.canResume(pending.resumeId, guildCfg.name, pending.userId)) {
+    if (pending.resumeId && !db.resumeTarget(guildCfg.name, pending.resumeId)) {
       await clearConfirmButtons('This request expired or was already resumed.');
       return;
     }
@@ -1654,14 +1671,17 @@ export function createGuildRouter(ctx: GuildContext) {
       description: clean(raw.description),
       fields: raw.fields.map(f => ({ name: clean(f.name), value: clean(f.value) })),
     };
-    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    await interaction.reply({ embeds: [embed], components: watchOnly ? [] : boardRow(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
+  type Press = ButtonInteraction | ModalSubmitInteraction;
+
   /**
-   * Queues CHECK_BANK_INSTRUCTION for the member who pressed "Go check the bank", with the same role,
-   * rate, spend and queue checks as `/queue`, and the same public notice that others can vote on.
+   * Queues a request for the member who pressed a button, with the same role, rate, spend, queue and
+   * confirmation checks as `/queue`, and the same public notice that others can vote on. The request
+   * comes after the checks, because each press reads the game again.
    */
-  async function handleCheckBankButton(interaction: ButtonInteraction, member: RoleCheckMember, userId: string | undefined): Promise<void> {
+  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => { text: string; resumeId?: number; note?: string } | { refuse: string }): Promise<void> {
     const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (!allowed(member)) {
       await ephemeral(ROLE_REFUSAL_MSG);
@@ -1676,33 +1696,114 @@ export function createGuildRouter(ctx: GuildContext) {
       await ephemeral(capReachedMessage());
       return;
     }
-    const already = db.listQueue(guildCfg.name).find(r => r.text === CHECK_BANK_INSTRUCTION && (r.status === 'waiting' || r.status === 'running'));
-    if (already) {
-      await ephemeral(`Already on it: request #${already.id} sends me to the bank.`);
+    const wanted = request();
+    if ('refuse' in wanted) {
+      await ephemeral(wanted.refuse);
       return;
     }
-    const ok = admit.check(uid, CHECK_BANK_INSTRUCTION, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
+    const { resumeId } = wanted;
+    const already = db.listQueue(guildCfg.name).find(r => r.text === wanted.text && (r.status === 'waiting' || r.status === 'running'));
+    if (already) {
+      await ephemeral(`Already on it: request #${already.id} asks for the same.`);
+      return;
+    }
+    const ok = admit.check(uid, wanted.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
     if (!ok.ok) {
       await ephemeral(admitMessage(ok.reason, uid));
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
+    const confirm = createDestructiveConfirm({ userId: uid, author, text: ok.text, ...(resumeId ? { resumeId } : {}) });
+    if (confirm) {
+      if (confirm.kind === 'limit') await ephemeral(confirm.content);
+      else await interaction.reply({ ...confirm.payload, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
     clearOffers();
     admit.commit(uid);
-    const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
-    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${ok.text} · React 👍 to vote it up`);
+    const id = db.raw.transaction(() => {
+      const next = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
+      if (resumeId) db.markResumed(resumeId, next);
+      return next;
+    })();
+    const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);
+    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`);
     const pubSend = ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } })
       .then(pubMsg => {
         const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
         if (pubId) db.setMessageId(id, pubId);
       })
       .catch(() => {});
+    // A resumed result needs its button no more.
+    const spent = resumeId && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
     await Promise.all([
       pubSend,
-      ephemeral(`🏦 Queued (#${id}): ${ok.text}. Press **Bank** again after I get there.`),
+      spent ? spent.update({ components: [] }).catch(() => {})
+        : ephemeral(cleanUntrusted(`Queued (#${id}): ${preview}.${wanted.note ? ' ' + wanted.note : ''}`)),
     ]);
     void ctx.card?.update();
     ctx.runNext();
+  }
+
+  /** The request of a result that a button takes further. Anyone who may play may press it. */
+  function furtherRequest(id: number, answer?: string): { text: string; resumeId: number } | { refuse: string } {
+    const target = Number.isSafeInteger(id) ? db.resumeTarget(guildCfg.name, id) : null;
+    if (!target) return { refuse: 'That result is done, older than 24 hours or already picked up. Press **What next?** or send a new request.' };
+    if (target.outcome === 'blocked' && !answer) return { refuse: 'I need your answer first. Press **Answer** under the result.' };
+    const text = resumedText(target.request, answer);
+    return requiresWalkMode(text) && !requestedWalk(text) ? { refuse: FULL_WALK_MSG } : { text, resumeId: id };
+  }
+
+  async function openAnswerForm(interaction: ButtonInteraction, member: RoleCheckMember): Promise<void> {
+    const id = Number(interaction.customId.slice(ANSWER_BTN_PREFIX.length));
+    const target = Number.isSafeInteger(id) ? db.resumeTarget(guildCfg.name, id) : null;
+    // The answer goes behind the request, and both must fit into one request.
+    const room = target ? Math.min(300, MAX_INSTRUCTION_CHARS - resumedText(target.request, ' ').length) : 0;
+    const why = !allowed(member) ? ROLE_REFUSAL_MSG
+      : !target ? 'Somebody already answered, or the question is older than 24 hours.'
+      : room < 20 ? 'The request is too long for an answer. Send a new, shorter request with your choice in it.' : null;
+    if (why) {
+      await interaction.reply({ content: why, flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const question = clean(db.getInstruction(id)?.summary ?? '').replace(/\s+/g, ' ').trim();
+    const input = new TextInputBuilder().setCustomId(ANSWER_INPUT_ID).setStyle(TextInputStyle.Paragraph).setMaxLength(room).setRequired(true)
+      .setPlaceholder(capCodePoints(question, 90) || 'For example: use the west gate');
+    const label = new LabelBuilder().setLabel('What should I do?').setDescription('I keep your original request and its limits.').setTextInputComponent(input);
+    await interaction.showModal(new ModalBuilder().setCustomId(ANSWER_MODAL_PREFIX + id).setTitle('Answer the question').addLabelComponents(label)).catch(err => log(`answer form not shown: ${errText(err)}`));
+  }
+
+  async function onModal(interaction: ModalSubmitInteraction): Promise<void> {
+    if (ctx.stopping || !interaction.customId.startsWith(ANSWER_MODAL_PREFIX)) return;
+    const answer = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
+    await queueFromPress(interaction, interaction.member as RoleCheckMember, interaction.user?.id, () => answer
+      ? furtherRequest(Number(interaction.customId.slice(ANSWER_MODAL_PREFIX.length)), answer)
+      : { refuse: 'Your answer was empty.' });
+  }
+
+  /** The notice board: ideas that fit the account now, with a button for each. No model call. */
+  async function boardReply(): Promise<{ content: string; files: AttachmentBuilder[]; components: ActionRowBuilder<ButtonBuilder>[]; allowedMentions: { parse: [] } }> {
+    const ideas = nextIdeas(ctx.ideaFacts(), BOARD_SIZE);
+    const data = boardData(ideas, clean);
+    const facts = cleanUntrusted(boardText(data));
+    const png = cfg.cards ? await drawInspection(ctx, { req: { kind: 'board', data }, facts }) : null;
+    return {
+      content: png ? '' : neutralizeLinks(capDiscordText(facts, DISCORD_MAX - 2)),
+      files: png ? [pictureFile(png, 'board.png', `Notice board. ${facts}`)] : [],
+      components: ideaRow(ideas, true), allowedMentions: { parse: [] },
+    };
+  }
+
+  async function handleBoardButton(interaction: ButtonInteraction, member: RoleCheckMember, userId: string | undefined): Promise<void> {
+    const why = !allowed(member) ? ROLE_REFUSAL_MSG : buttonLimit(userId ?? 'anon') ? null : 'Wait a few seconds before requesting another card.';
+    if (why) {
+      await interaction.reply({ content: why, flags: MessageFlags.Ephemeral }).catch(() => {});
+      return;
+    }
+    const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true, () => false);
+    if (!deferred) return;
+    const board = await boardReply();
+    if (!ctx.stopping) await interaction.editReply(board).catch(err => log(`notice board not sent: ${errText(err)}`));
   }
 
   async function onButton(interaction: ButtonInteraction): Promise<void> {
@@ -1721,7 +1822,30 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (interaction.customId === CHECK_BANK_BTN_ID) {
-      await handleCheckBankButton(interaction, member, userId);
+      await queueFromPress(interaction, member, userId, () => ({ text: CHECK_BANK_INSTRUCTION, note: 'Press **Bank** again after I get there.' }));
+      return;
+    }
+
+    if (interaction.customId === BOARD_BTN_ID) {
+      await handleBoardButton(interaction, member, userId);
+      return;
+    }
+
+    if (interaction.customId.startsWith(CONTINUE_BTN_PREFIX)) {
+      await queueFromPress(interaction, member, userId, () => furtherRequest(Number(interaction.customId.slice(CONTINUE_BTN_PREFIX.length))));
+      return;
+    }
+
+    if (interaction.customId.startsWith(ANSWER_BTN_PREFIX)) {
+      await openAnswerForm(interaction, member);
+      return;
+    }
+
+    if (interaction.customId.startsWith(IDEA_BTN_PREFIX)) {
+      await queueFromPress(interaction, member, userId, () => {
+        const idea = ideaByKey(ctx.ideaFacts(), interaction.customId.slice(IDEA_BTN_PREFIX.length));
+        return idea ? { text: idea.text } : { refuse: 'That idea no longer fits our account. Press **What next?** for new ones.' };
+      });
       return;
     }
 
@@ -1979,6 +2103,7 @@ export function createGuildRouter(ctx: GuildContext) {
     onMessageDelete,
     onReaction,
     onButton,
+    onModal,
     onCommand,
     setPaused(paused: boolean): void {
       applyPaused(paused);

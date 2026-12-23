@@ -14,6 +14,7 @@ import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
+import { createDeedsWatcher, noDeeds } from './deeds';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -101,6 +102,8 @@ function makeContext(create: (params: unknown, opts: { signal?: AbortSignal; max
     emit: () => {},
     draw: async () => null,
     rememberSeen: () => {},
+    deeds: createDeedsWatcher(),
+    ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
     runNext: () => {},
@@ -1450,7 +1453,7 @@ describe('continue mode', () => {
       ['Get inside', 39, 'unverified'],
       ['Repair the bridge', 39, 'unverified'],
       ['Complete Witch’s House', 39, 'unverified'],
-      ['Get 40 Fishing and bank everything', 39, 'unverified'],
+      ['Get 40 Fishing and bank everything', 39, 'unsuccessful'],
       ['Get 40 Fishing', 39, 'unsuccessful'],
       ['Train Fishing to level 40', 40, 'done'],
       ['Get 40 Slayer', 40, 'unverified', 'Stat18'],
@@ -1482,6 +1485,30 @@ describe('continue mode', () => {
         expect(db.requestOutcome(id)).toBe(expected);
         expect(ctx.lastReceipt?.ended ?? 'done').toBe(expected);
         if (expected !== 'done') expect(channelMessages.at(-1)).not.toContain('Done.');
+      } finally { await executor.stopRunning(); db.close(); }
+    }
+  });
+
+  test('the game proves a report that the AI could not verify, and the result offers the next move', async () => {
+    for (const [request, kills, outcome, button] of [['Kill 2 cows', 2, 'done', 'board'], ['Kill 2 cows', 1, 'unverified', 'next:'], ['Kill 2 cows in Lumbridge without food', 2, 'unverified', 'next:'], ['Kill 2 cows, kill 1 cow, kill 2 cows, kill 1 cow, kill 2 cows, kill 1 cow without food', 2, 'unverified', 'next:']] as const) {
+      const { ctx, db } = stepContext(async () => finishReply({ summary: 'I fought some cows.', status: 'unverified' }));
+      const edits: unknown[] = [];
+      ctx.channel = { send: async () => ({ id: 'work', edit: async (p: unknown) => { edits.push(p); return {}; } }) } as unknown as TextChannel;
+      ctx.runner.run = async () => {
+        ctx.current!.deeds = { ...noDeeds(), felled: { Cow: kills } };
+        return { exitCode: 0, output: 'Fought.', timedOut: false, aborted: false, durationMs: 5 };
+      };
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', request);
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect([request, kills, db.requestOutcome(id)]).toEqual([request, kills, outcome]);
+        expect(ctx.lastReceipt!.proof![0]).toEqual(kills === 2 ? { state: 'yes', text: '2 cows fell' } : { state: 'unknown', text: 'I saw 1 of 2 cows fall.' });
+        if (/without/.test(request)) expect(ctx.lastReceipt!.proof!.at(-1)).toMatchObject({ state: 'unknown' });
+        expect(ctx.lastReceipt!.proof!.length).toBeLessThanOrEqual(5);
+        expect(ctx.lastReceipt!.summary).toBe('I fought some cows.');
+        expect(JSON.stringify(edits.at(-1))).toContain('"custom_id":"' + button);
       } finally { await executor.stopRunning(); db.close(); }
     }
   });

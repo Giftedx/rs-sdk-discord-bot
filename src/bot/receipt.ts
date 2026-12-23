@@ -156,6 +156,7 @@ export function cardView(v: ViewInput): CardView {
 export interface Receipt {
   chathead?: InstructionReceiptCard['chathead'];
   questCompletions?: InstructionReceiptCard['questCompletions'];
+  proof?: InstructionReceiptCard['proof'];
   by?: string;
   ended?: Exclude<Ended, 'done'>;
   instruction: string;

@@ -23,7 +23,9 @@ import type { GuildConfig } from '../shared/game-config';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { ChannelLine } from './addressee';
 import type { BotConfig } from './config';
+import type { createDeedsWatcher, Deeds } from './deeds';
 import type { IdleLogout } from './idle-logout';
+import type { IdeaFacts } from './next-moves';
 import type { QuestBook } from './quests';
 import type { InfoKind, InfoState } from './info-cards';
 import type { BankObservations, CardRequest, createItemIdBook, Receipt } from './receipt';
@@ -52,6 +54,10 @@ export interface RunningInstruction {
   gainedItems?: Record<string, number>;
   bank?: BankObservations;
   jobs?: number;
+  /** The XP by skill that this instruction gained. */
+  xp?: Record<string, number>;
+  /** Where the account stood, who spoke to it and what fell in its fights. */
+  deeds?: Deeds;
   /** Forwarded actions from the job, absent when the gamelink did not report a count. */
   jobActions?: number;
   /** Server completions in this wake that still need a name. */
@@ -63,6 +69,8 @@ export interface RunningInstruction {
 }
 
 export interface GuildContext {
+  /** Notes the deeds of the running instruction from every game state (src/bot/deeds.ts). */
+  readonly deeds: ReturnType<typeof createDeedsWatcher>;
   readonly cfg: BotConfig;
   readonly guildCfg: GuildConfig;
   readonly splitMode: boolean;
@@ -134,6 +142,8 @@ export interface GuildContext {
 
   prevEvents(): EventState | null;
   rememberSeen(s: InfoState): void;
+  /** What the ideas for the next request read (src/bot/next-moves.ts). */
+  ideaFacts(): IdeaFacts;
   infoCard(kind: InfoKind): Inspection | null;
   runTick(): void;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;

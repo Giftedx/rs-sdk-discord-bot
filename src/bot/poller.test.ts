@@ -11,6 +11,7 @@ import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import type { WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
@@ -156,6 +157,8 @@ function makePollerFixture() {
     draw: async () => null,
     prevEvents: () => null,
     rememberSeen: () => {},
+    deeds: createDeedsWatcher(),
+    ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
     runNext: () => {},

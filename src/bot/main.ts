@@ -824,6 +824,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       if (!g) return;
       if (interaction.isButton()) {
         await g.onButton(interaction).catch(err => log(`[${g.name}] button failed: ${errText(err)}`));
+      } else if (interaction.isModalSubmit?.()) {
+        await g.onModal(interaction).catch(err => log(`[${g.name}] answer failed: ${errText(err)}`));
       } else if (interaction.isChatInputCommand()) {
         await g.onCommand?.(interaction).catch(err => log(`[${g.name}] command failed: ${errText(err)}`));
       }

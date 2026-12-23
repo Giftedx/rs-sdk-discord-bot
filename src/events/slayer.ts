@@ -3,6 +3,7 @@
 // slayer_master.rs2 (a new task), slayer_gem.rs2 (the kills left) and slayer_task.rs2 (the last kill).
 import type { DialogEntry } from '../../vendor/rs-sdk/sdk/types';
 import type { QuestMessage } from './quest';
+import { NPC_PAGES, orderOf } from './speech';
 
 export type SlayerEvent =
   | { kind: 'assigned' | 'left'; name: string; count: number }
@@ -15,9 +16,6 @@ export interface SlayerTask {
 }
 
 type Dialog = Pick<DialogEntry, 'text' | 'tick' | 'observationId' | 'interfaceId'>;
-
-// npcchat1..4 in interface.pack. A player cannot write in these pages.
-const NPC_PAGES = new Set([4882, 4887, 4893, 4900]);
 
 /** The Slayer event of one page of NPC speech, or null. The first line is the speaker. */
 export function slayerSpeech(d: Dialog): SlayerEvent | null {
@@ -35,8 +33,6 @@ export function slayerSpeech(d: Dialog): SlayerEvent | null {
 /** True for the system message of the last kill. The same words in player chat do not count. */
 export const isSlayerDoneMessage = (m: QuestMessage): boolean =>
   m.type === 0 && !m.sender && !m.fromSelf && /^You've completed your task, return to a Slayer Master\.$/i.test(m.text.trim());
-
-const orderOf = (m: { tick: number; observationId?: number }): number => m.observationId ?? m.tick;
 
 /**
  * Gives the new Slayer events across consecutive states, oldest first. The first state after a start or a

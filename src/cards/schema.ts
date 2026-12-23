@@ -3,9 +3,9 @@ import { readChathead, type Chathead } from '../shared/chathead';
 import { xpForLevel } from '../shared/goal';
 import { LANDMARK_RADIUS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark } from './route-map';
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue' | 'story';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue' | 'story' | 'board';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue', 'story'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue', 'story', 'board'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -206,7 +206,25 @@ export interface ReceiptItem {
 
 const RECEIPT_STATES = ['done', 'stopped', 'failed', 'continuing', 'blocked', 'incomplete', 'unsuccessful', 'unverified', 'reply'] as const;
 
+/** One fact that the bot looked up in the game to check a request. */
+export interface ProofLine {
+  state: 'yes' | 'no' | 'unknown';
+  text: string;
+}
+
+/** One idea on the notice board, with a picture: a quest, a skill or a tab of the game. */
+export interface BoardNote {
+  title: string;
+  why: string;
+  icon?: { quest: string } | { skill: string } | { tab: string };
+}
+export interface BoardCard {
+  notes: BoardNote[];
+}
+
 export interface InstructionReceiptCard {
+  /** What the game showed about each part of the request. */
+  proof?: ProofLine[];
   chathead?: Chathead;
   /** Up to three newly recorded completions, separate from item and XP changes. */
   questCompletions?: QuestEntry[];
@@ -317,6 +335,7 @@ export interface DialogueCard {
 
 export interface CardDataMap {
   story: StoryCard;
+  board: BoardCard;
   dialogue: DialogueCard;
   level_up: LevelUpCard;
   death: DeathCard;
@@ -340,6 +359,7 @@ export interface CardDataMap {
 /** The width of each card and its largest height. The picture is as high as its content. */
 export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: number }>> = {
   story: { width: 560, height: 1000 },
+  board: { width: 640, height: 760 },
   dialogue: { width: 560, height: 1100 },
   level_up: { width: 560, height: 460 },
   death: { width: 560, height: 400 },
@@ -541,6 +561,19 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       out = { lines, ...(chathead ? { chathead } : {}) };
       break;
     }
+    case 'board': {
+      const notes = rows(o, 'notes', 5, w, (n, nw): BoardNote => {
+        const i = n.icon as Record<string, unknown> | undefined;
+        const kind = i && typeof i === 'object' ? (['quest', 'skill', 'tab'] as const).find(k => typeof i[k] === 'string') : undefined;
+        return {
+          title: str(n, 'title', 120, nw), why: str(n, 'why', 120, nw),
+          ...(kind ? { icon: { [kind]: str(i!, kind, LIMITS.questName, nw) } as BoardNote['icon'] } : {}),
+        };
+      });
+      if (!notes?.length) throw new CardDataError(`${w}.notes: empty`);
+      out = { notes };
+      break;
+    }
     case 'story': {
       const story: StoryCard = {
         day: num(o, 'day', w, 1, 100_000),
@@ -615,6 +648,12 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         return row;
       });
       if (inv) r.inventory = inv;
+      const proof = rows(o, 'proof', 5, w, (p, pw): ProofLine => {
+        const state = (['yes', 'no', 'unknown'] as const).find(s => s === p.state);
+        if (!state) throw new CardDataError(`${pw}.state: unknown proof state`);
+        return { state, text: str(p, 'text', 160, pw) };
+      });
+      if (proof?.length) r.proof = proof;
       out = r;
       break;
     }

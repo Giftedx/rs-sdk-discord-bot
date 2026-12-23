@@ -9,6 +9,15 @@ const total = woodcutting.map((xp, i) => xp + firemaking[i]);
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 
 export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
+  board: {
+    notes: [
+      { title: 'Finish the Demon Slayer quest', why: 'Ask Sir Prysin in the palace about the sword Silverlight', icon: { quest: 'Demon Slayer' } },
+      { title: 'Finish our Slayer task', why: 'Banshees: 23 left', icon: { skill: 'Slayer' } },
+      { title: 'Get 61 Woodcutting', why: '1,204 XP to go', icon: { skill: 'Woodcutting' } },
+      { title: 'Start and finish the Imp Catcher quest', why: 'New quest, 1 quest point', icon: { quest: 'Imp Catcher' } },
+      { title: 'Bank everything', why: '26 of 28 bag slots are full', icon: { tab: 'inventory' } },
+    ],
+  },
   story: {
     day: 24, totalLevel: 1_012, quests: 58, players: 9,
     party: [
@@ -47,6 +56,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     turns: 14,
     costUsd: 0.37,
     durationMs: 720_000,
+    proof: [{ state: 'yes', text: 'Bought: tinderbox for 1 gp' }, { state: 'yes', text: 'Oak logs +20' }],
     skills: [{ name: 'Woodcutting', before: 30, after: 31, xp: 750 }],
     inventory: [{ id: 1521, name: 'Oak logs', before: 0, after: 20 }, { id: 995, name: 'Coins', before: 120, after: 119 }, { id: 590, name: 'Tinderbox', before: 0, after: 1 }],
   },
