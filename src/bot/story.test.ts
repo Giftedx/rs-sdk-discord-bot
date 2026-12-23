@@ -31,17 +31,26 @@ describe('story', () => {
     const level = (name: string, value: number, by: string | null, at: number, gain = 1) => ({ kind: 'level' as const, name, value, gain, by, at });
     const feats = [
       level('Slayer', 49, 'Robin', NOW), level('Mining', 20, null, NOW), level('Slayer', 48, 'Sam', NOW - 1_000, 2), level('Slayer', 46, null, NOW - 2_000),
-      { ...level('', 1_200, 'Robin', NOW - 3_000), kind: 'total' as const }, { ...level('', 1_190, null, NOW - 4_000), kind: 'total' as const },
+      { ...level('', 1_200, 'Robin', NOW - 3_000), kind: 'total' as const }, { ...level('', 1_190, 'Sam', NOW - 4_000), kind: 'total' as const },
       { ...level('', 0, null, NOW - 5_000), kind: 'death' as const }, { ...level('', 0, null, NOW - 6_000), kind: 'death' as const },
       level('Slayer', 45, null, NOW - 86_400_000),
     ];
     expect(mergeFeats(feats).map(f => [f.kind, f.name, f.value, f.gain, f.by.length])).toEqual([
-      ['level', 'Slayer', 49, 4, 2], ['level', 'Mining', 20, 1, 0], ['total', '', 1_200, 1, 1], ['death', '', 0, 1, 0], ['death', '', 0, 1, 0],
+      ['level', 'Slayer', 49, 3, 2], ['level', 'Mining', 20, 1, 0], ['level', 'Slayer', 46, 1, 0], ['total', '', 1_200, 1, 1], ['death', '', 0, 1, 0], ['death', '', 0, 1, 0],
       ['level', 'Slayer', 45, 1, 0],
     ]);
     const data = storyData({ since: NOW, feats, party: [], players: 0 }, {}, NOW, same);
-    expect(data.feats[0]).toEqual({ kind: 'level', name: 'Slayer', value: 49, from: 45, by: '2 players', when: 'today' });
-    expect(storyText(data)).toContain('Slayer 45 to 49, by a request of 2 players (today)');
+    expect(data.feats[0]).toEqual({ kind: 'level', name: 'Slayer', value: 49, from: 46, by: '2 players', when: 'today' });
+    expect(storyText(data)).toContain('Slayer 46 to 49, by a request of 2 players (today)');
+  });
+
+  test('a line thanks a player only for the levels of that player', () => {
+    const level = (value: number, by: string | null) => ({ kind: 'level' as const, name: 'Slayer', value, gain: 1, by, at: NOW - 100 + value });
+    const lines = (feats: ReturnType<typeof level>[]) => storyData({ since: NOW, feats, party: [], players: 0 }, {}, NOW, same).feats.map(f => [f.from, f.value, f.by]);
+    expect(lines([level(30, 'Robin'), level(29, 'Robin'), level(28, null), level(27, null)])).toEqual([[28, 30, 'Robin'], [26, 28, undefined]]);
+    expect(lines([level(30, null), level(29, null), level(28, 'Robin')])).toEqual([[28, 30, undefined], [undefined, 28, 'Robin']]);
+    // The two parts of Robin have a level without a player between them, so they stay apart.
+    expect(lines([level(30, 'Robin'), level(29, null), level(28, 'Robin')])).toEqual([[undefined, 30, 'Robin'], [undefined, 29, undefined], [undefined, 28, 'Robin']]);
   });
 
   test('the card data is valid with hostile names, and an empty story has its own text', () => {

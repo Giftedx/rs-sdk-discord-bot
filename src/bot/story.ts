@@ -51,8 +51,9 @@ export function partyData(party: Story['party'], clean: (s: string) => string): 
 const FEATS_SHOWN = 8;
 
 /**
- * One line for each skill and day: eleven Slayer levels in a day are one feat, "Slayer 38 to 49".
- * Of the total levels of a day, the last one stays. `feats` is newest first.
+ * Joins the levels of a skill in a day: eleven Slayer levels are one feat, "Slayer 38 to 49".
+ * Levels with a player and levels without one stay apart, so a line thanks nobody for more than they gave.
+ * Of the total levels of a day, the last one stays, with its own player. `feats` is newest first.
  */
 export function mergeFeats(feats: FeatRow[]): (Omit<FeatRow, 'by'> & { by: string[] })[] {
   const out: ReturnType<typeof mergeFeats> = [];
@@ -61,8 +62,9 @@ export function mergeFeats(feats: FeatRow[]): (Omit<FeatRow, 'by'> & { by: strin
     const by = f.by === null ? [] : [f.by];
     const key = `${f.kind}:${f.name}:${Math.floor(f.at / DAY)}`;
     const line = f.kind === 'level' || f.kind === 'total' ? lines.get(key) : undefined;
-    if (line) {
-      if (f.kind === 'level') line.gain += f.gain;
+    if (line && f.kind === 'total') continue;
+    if (line && (line.by.length > 0) === (by.length > 0)) {
+      line.gain += f.gain;
       for (const name of by) if (!line.by.includes(name)) line.by.push(name);
       continue;
     }
