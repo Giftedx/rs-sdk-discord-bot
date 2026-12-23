@@ -1567,7 +1567,8 @@ export function createGuildRouter(ctx: GuildContext) {
       }).catch(() => {});
       return;
     }
-    const factsReply = (lead: string) => ({ content: `${lead}${capCodePoints(clean(info.facts), 1_800)}`.trim(), allowedMentions: { parse: [] as [] } });
+    // The facts hold names of players and text of the game. The cut can break a link, so the links go last.
+    const factsReply = (lead: string) => ({ content: lead + neutralizeLinks(capDiscordText(capCodePoints(cleanUntrusted(info.facts), 1_800), DISCORD_MAX - lead.length - 2)), allowedMentions: { parse: [] as [] } });
     if (!cfg.cards) {
       await interaction.reply({ ...factsReply(''), flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
@@ -1915,7 +1916,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       case 'story': {
         if (interaction.options?.getBoolean?.('forget_me') && userId) {
-          const changed = db.forgetPlayer(guildCfg.name, userId, author);
+          const changed = db.forgetPlayer(guildCfg.name, userId);
           await interaction.reply({
             content: changed > 0
               ? 'Done. Your name is out of our story. It comes back when a request of yours does something new.'

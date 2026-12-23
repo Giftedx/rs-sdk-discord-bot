@@ -66,7 +66,7 @@ One account, many players. **Our Story** keeps the levels, quests and deaths of 
 Choose **Our Story** on the status card, use `/story` or ask `show our story`.
 Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line.
 A feat of autopilot, a timer or a trigger has no name. A death has no name either.
-After an upgrade, the story starts with the events and requests that the database still holds.
+After an upgrade, the story starts with the events and requests that the database still holds. An old request without a user ID names a player only if one known player used that display name.
 A player can remove their name with `/story forget_me:true`.
 
 A milestone post thanks the player too. The daily recap lists up to four heroes of the day.

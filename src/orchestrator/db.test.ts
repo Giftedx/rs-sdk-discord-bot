@@ -510,13 +510,11 @@ describe('orchestrator db: since queries', () => {
       ['death', '', 0, null], ['total', '', 100, null], ['quest', 'Imp Catcher', 0, 'Sam'], ['level', 'Mining', 12, 'RobinOld'],
     ]);
     expect(d.story('g1', { from: 1_500, feats: 1, party: 1 })).toMatchObject({ players: 2, party: [{ name: 'Sam' }], feats: [{ kind: 'death' }] });
-    // An old row has only a name. The player who comes back with that name gets it.
-    d.raw.query("INSERT INTO feats (guild, at, kind, user) VALUES ('g1', 500, 'request', 'Kit'), ('g1', 600, 'request', 'Noa')").run();
-    expect(d.story('g1').players).toBe(4);
-    d.addFeat('g1', { kind: 'request' }, { user: 'Kit', userId: 'u3' });
-    expect(d.story('g1').party.find(p => p.name === 'Kit')?.requests).toBe(2);
-    expect(d.forgetPlayer('g1', 'u4', 'Noa')).toBe(1);
-    expect(d.forgetPlayer('g1', 'u3', 'Kit')).toBe(2);
+    // Another player with the same display name gets no feat of Robin and removes none.
+    d.addFeat('g1', { kind: 'request' }, { user: 'Robin', userId: 'u3' });
+    expect(d.story('g1').party.filter(p => p.name === 'Robin').map(p => [p.levels, p.requests])).toEqual([[2, 1], [0, 1]]);
+    expect(d.forgetPlayer('g1', 'u3')).toBe(1);
+    expect(d.story('g1').party[0]).toEqual({ name: 'Robin', levels: 2, quests: 0, requests: 1 });
     expect(d.forgetPlayer('g1', 'u1')).toBe(2);
     expect(d.story('g1').party.map(p => p.name)).toEqual(['Sam']);
     expect(d.story('g1').feats.at(-1)).toMatchObject({ name: 'Mining', by: null });
@@ -549,7 +547,7 @@ describe('orchestrator db: since queries', () => {
     const c = run('Sam', 'u2', 'instruction', 9_000_000, 9_001_000, 'reply');
     old.recordQuest('g1', 'Sheep Shearer', c.id);
     c.end();
-    // Rows from before the user_id column: a player's row has a message, an operator's row has none.
+    // Rows from before the user_id column: a display name without a known ID names nobody.
     old.setMessageId(run('Robin', null, 'instruction', 100, 200).id, 'm1');
     old.setMessageId(run('Alex', null, 'instruction', 300, 400).id, 'm2');
     run('operator', null, 'instruction', 500, 600);
@@ -560,7 +558,8 @@ describe('orchestrator db: since queries', () => {
     const d = openDb(file);
     expect(d.schemaVersion()).toBe(SCHEMA_VERSION);
     const story = d.story('g1');
-    expect(story.party).toEqual([{ name: 'Robin', levels: 2, quests: 1, requests: 2 }, { name: 'Alex', levels: 0, quests: 0, requests: 1 }]);
+    expect(story.party).toEqual([{ name: 'Robin', levels: 2, quests: 1, requests: 2 }]);
+    expect(d.raw.query("SELECT COUNT(*) AS n FROM feats WHERE user = 'Alex' OR (user IS NOT NULL AND user_id IS NULL)").get()).toEqual({ n: 0 });
     expect(story.feats.map(f => [f.kind, f.name, f.value, f.by, f.at])).toEqual([
       ['quest', 'Sheep Shearer', 0, null, 9_000_000], ['total', '', 100, null, 7_500], ['level', 'Fishing', 5, null, 6_500],
       ['quest', 'Imp Catcher', 0, 'Robin', 3_000], ['death', '', 0, null, 2_500], ['level', 'Mining', 12, 'Robin', 2_000],

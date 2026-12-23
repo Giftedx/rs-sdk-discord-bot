@@ -37,10 +37,13 @@ export function dayOf(at: number, now: number): string {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${year}`;
 }
 
+// A display name is any text. Without these signs it cannot format or hide the text around it.
+const playerName = (raw: string, clean: (s: string) => string): string => clean(raw).replace(/[*`~|\\]/g, '').replace(/\s+/g, ' ').trim();
+
 /** The party with names that are safe to show. */
 export function partyData(party: Story['party'], clean: (s: string) => string): PartyMember[] {
   return party.map(p => {
-    const name = clean(p.name).replace(/\s+/g, ' ').trim();
+    const name = playerName(p.name, clean);
     return { ...p, name: hasVisible(name) ? name : UNKNOWN_PLAYER };
   });
 }
@@ -78,7 +81,7 @@ export function storyData(story: Story, facts: StoryFacts, now: number, clean: (
     players: story.players,
     party: partyData(story.party, clean),
     feats: mergeFeats(story.feats).slice(0, FEATS_SHOWN).map((f): StoryFeat => {
-      const names = f.by.map(n => clean(n).replace(/\s+/g, ' ').trim()).filter(hasVisible);
+      const names = f.by.map(n => playerName(n, clean)).filter(hasVisible);
       const from = f.value - f.gain;
       return {
         kind: f.kind,

@@ -1456,6 +1456,17 @@ describe('/story', () => {
     expect((await run(broken)).content).toStartWith('I could not draw that card right now.\nThe story is still empty.');
   });
 
+  test('a hostile player name cannot make a masked link or a spoiler in the text reply', async () => {
+    const f = makeRouterFixture();
+    f.ctx.cfg.cards = false;
+    f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: '||[Claim](https://evil.example)||', userId: 'u1' });
+    const text = (await run(f)).content!;
+    expect(text).toContain('evil.example');
+    expect(text).not.toContain('](');
+    expect(text).not.toContain('||');
+    expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
+  });
+
   test('forget_me removes only the name of the player who asks', async () => {
     const f = makeRouterFixture();
     const guild = f.ctx.guildCfg.name;

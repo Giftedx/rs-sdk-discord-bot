@@ -146,8 +146,7 @@ Deleting a Discord message does not touch the database: the bot only drops the m
 ```sql
 DELETE FROM queue_votes WHERE user_id = '<user id>'
   OR instruction_id IN (SELECT id FROM instructions WHERE user_id = '<user id>');
-UPDATE feats SET user_id = NULL, user = NULL WHERE user_id = '<user id>'
-  OR (user_id IS NULL AND user = '<display name>');
+UPDATE feats SET user_id = NULL, user = NULL WHERE user_id = '<user id>';
 DELETE FROM instructions WHERE user_id = '<user id>'
   OR (user_id IS NULL AND wake = 'instruction' AND user = '<display name>');
 -- instruction_done events carry no user ID: find them by their text, then delete them by id.

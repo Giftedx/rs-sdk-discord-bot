@@ -302,9 +302,9 @@ const MIGRATIONS: string[] = [
   // The feats: levels, quests, deaths and requests, each with the player whose request did it. No age
   // limit. The backfill reads what the event and instruction retention left. It names a player only
   // for a moment inside one of their requests, and for a quest only when the game announced it then.
-  // A death names nobody. Rows from before the user_id column have only a display name: they keep it,
-  // with the ID of the one player who used that name later. An operator's row has no Discord message
-  // and no ID, so it names nobody.
+  // A death names nobody. Rows from before the user_id column have only a display name. They get
+  // the ID of the one player who used that name later, else they name nobody: a display name proves no
+  // identity. An operator's row has no Discord message and no ID, so it names nobody too.
   `CREATE TABLE IF NOT EXISTS feats (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      guild TEXT NOT NULL,
@@ -338,7 +338,8 @@ const MIGRATIONS: string[] = [
    ORDER BY m.at;
    UPDATE feats SET user_id = (SELECT MIN(user_id) FROM instructions i WHERE i.guild = feats.guild AND i.user = feats.user AND i.user_id IS NOT NULL)
    WHERE user IS NOT NULL AND user_id IS NULL
-     AND (SELECT COUNT(DISTINCT user_id) FROM instructions i WHERE i.guild = feats.guild AND i.user = feats.user) = 1;`,
+     AND (SELECT COUNT(DISTINCT user_id) FROM instructions i WHERE i.guild = feats.guild AND i.user = feats.user) = 1;
+   UPDATE feats SET user = NULL WHERE user_id IS NULL;`,
 ];
 
 // Lower runs first. A continuation and an autopilot run come after every waiting instruction, so players
@@ -661,8 +662,6 @@ export function openDb(path: string, now: () => number = Date.now) {
     /** Keeps one moment of the account for good, with the player whose request did it. */
     addFeat(guild: string, feat: { kind: FeatKind | 'request'; name?: string; value?: number; gain?: number }, by?: { user: string; userId: string | null } | null): void {
       const credit = by?.userId ? by : null;
-      // Old rows hold a display name without an ID. They go to the first player with that name who comes back.
-      if (credit) db.query('UPDATE feats SET user_id = ? WHERE guild = ? AND user = ? AND user_id IS NULL').run(credit.userId, guild, credit.user);
       db.query('INSERT INTO feats (guild, at, kind, name, value, gain, user_id, user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(guild, now(), feat.kind, feat.name ?? '', feat.value ?? 0, feat.gain ?? 1, credit?.userId ?? null, credit?.user ?? null);
     },
@@ -674,7 +673,7 @@ export function openDb(path: string, now: () => number = Date.now) {
       // MAX(id) makes SQLite take `user` from the newest row, so a renamed player shows the new name.
       const party = (db.query(`SELECT user AS name, MAX(id) AS newest,
           SUM(CASE kind WHEN 'level' THEN gain ELSE 0 END) AS levels, SUM(kind = 'quest') AS quests, SUM(kind = 'request') AS requests
-        FROM feats WHERE guild = ? AND at >= ? AND user IS NOT NULL GROUP BY COALESCE(user_id, 'name:' || user)
+        FROM feats WHERE guild = ? AND at >= ? AND user_id IS NOT NULL GROUP BY user_id
         ORDER BY levels + quests DESC, requests DESC, newest DESC`).all(guild, from) as (PartyRow & { newest: number })[])
         .filter(p => p.levels + p.quests + p.requests > 0)
         .map(({ name, levels, quests, requests }) => ({ name, levels, quests, requests }));
@@ -682,8 +681,8 @@ export function openDb(path: string, now: () => number = Date.now) {
       return { since, feats, party: party.slice(0, opts.party ?? 6), players: party.length };
     },
     /** Takes one player out of the story. The feats stay, without a name. Returns the count of changed rows. */
-    forgetPlayer(guild: string, userId: string, name = ''): number {
-      return db.query('UPDATE feats SET user_id = NULL, user = NULL WHERE guild = ? AND (user_id = ? OR (user_id IS NULL AND user = ?))').run(guild, userId, name).changes;
+    forgetPlayer(guild: string, userId: string): number {
+      return db.query('UPDATE feats SET user_id = NULL, user = NULL WHERE guild = ? AND user_id = ?').run(guild, userId).changes;
     },
     /** Returns false when the row is not waiting, so two callers cannot start one instruction. */
     startInstruction(id: number): boolean {
