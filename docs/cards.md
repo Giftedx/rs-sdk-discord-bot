@@ -11,11 +11,20 @@ The examples use invented requests, times, costs and XP. They omit game frames a
 
 <a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status. Autopilot is training Woodcutting from level 31 toward 40. Cooking trout comes before a quest check."></a>
 
-**When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs.
+**When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
 
-<a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP."></a>
+<a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP. Two facts have check marks, and a red seal says Proven."></a>
 
 Check [what each result means](playing-in-discord.md#read-the-result) before you repeat an instruction. Short replies can include the current portrait even if Discord shows an older avatar.
+
+## Pick the next move
+
+**What next?** opens the notice board. Each note is a request that fits the account now, with the reason below it. The buttons under the board send the requests.
+
+<a href="assets/card-board.png"><img src="assets/card-board.png" width="560" alt="Sample notice board with five notes: finish the Demon Slayer quest, finish our Slayer task, get 61 Woodcutting, start the Imp Catcher quest and bank everything."></a>
+
+The bot makes the ideas from the game state. It uses no model call. New quests on the board need no skill level and no other quest.
+In Discord, each note also shows a game picture.
 
 ## Inspect the account
 
@@ -125,7 +134,7 @@ Use Bun 1.5.0 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    bun run cards
    ```
 
-3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 19 card types. A repeat run replaces files with the same names.
+3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 20 card types. A repeat run replaces files with the same names.
 
 If you see a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
@@ -138,7 +147,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Private `/status` or **Status** | `status` |
-| Status card buttons | `story`, `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
+| Status card buttons | `board`, `story`, `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

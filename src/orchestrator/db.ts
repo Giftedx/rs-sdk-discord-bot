@@ -25,6 +25,24 @@ export function chmodDbFiles(
 
 export type InstructionStatus = 'waiting' | 'running' | 'done' | 'stopped';
 
+const DAY_MS = 86_400_000;
+
+/** A result that a player can take further, with the request that it belongs to. */
+export interface ResumeTarget {
+  id: number;
+  userId: string | null;
+  request: string;
+  outcome: string;
+}
+
+const RESUME_SQL = `
+  SELECT step.id, root.user_id AS userId, root.text AS request, r.outcome
+  FROM request_results r JOIN instructions step ON step.id = r.instruction_id
+  JOIN instructions root ON root.id = r.root_id
+  WHERE step.guild = ? AND root.guild = step.guild AND root.wake = 'instruction' AND step.user_id IS root.user_id
+    AND root.status IN ('done', 'stopped') AND step.status IN ('done', 'stopped')
+    AND r.outcome NOT IN ('done', 'reply', 'continuing') AND r.resumed_by IS NULL AND step.ended_at >= ?`;
+
 export interface InstructionRow {
   id: number;
   guild: string;
@@ -431,7 +449,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     close(): void { db.close(); },
     /** Periodic SQLite maintenance after hourly pruning. */
     maintenance(): void {
-      db.query("DELETE FROM events WHERE type = 'item_gain' AND time < ?").run(now() - 86_400_000);
+      db.query("DELETE FROM events WHERE type = 'item_gain' AND time < ?").run(now() - DAY_MS);
       const mode = (db.query('PRAGMA auto_vacuum').get() as { auto_vacuum: number } | null)?.auto_vacuum;
       if (mode === 2) db.exec('PRAGMA incremental_vacuum(512);');
       db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
@@ -566,23 +584,20 @@ export function openDb(path: string, now: () => number = Date.now) {
       const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
       return row?.outcome as string ?? null;
     },
-    // A personal, explicit new instruction may resume a recent choice. Never select by display name.
-    resumeCandidates(guild: string, target?: string): { id: number; userId: string; request: string; outcome: string }[] {
-      return db.query(`
-        SELECT step.id, root.user_id AS userId, root.text AS request, r.outcome
-        FROM request_results r JOIN instructions step ON step.id = r.instruction_id
-        JOIN instructions root ON root.id = r.root_id
-        WHERE step.guild = ? AND root.guild = step.guild AND root.wake = 'instruction'
-          AND step.user_id = root.user_id AND root.status = 'done' AND step.status = 'done'
-          AND r.outcome IN ('incomplete', 'blocked') AND r.resumed_by IS NULL AND step.ended_at >= ?
-          AND (? IS NULL OR ? IN (step.message_id, root.message_id, r.receipt_id))
-        ORDER BY step.ended_at DESC, step.id DESC LIMIT 2
-      `).all(guild, now() - 86_400_000, target ?? null, target ?? null) as { id: number; userId: string; request: string; outcome: string }[];
+    /**
+     * The results of the last 24 hours that a message can mean: the one it replies to, else the last result
+     * of this player. Never select by display name.
+     */
+    resumeCandidates(guild: string, by: { target: string } | { userId: string }): ResumeTarget[] {
+      const [where, value] = 'target' in by
+        ? ['? IN (step.message_id, root.message_id, r.receipt_id)', by.target]
+        : [`step.id = (SELECT x.instruction_id FROM request_results x JOIN instructions s ON s.id = x.instruction_id
+            WHERE s.guild = step.guild AND s.user_id = ? AND x.outcome <> 'reply' ORDER BY s.ended_at DESC, s.id DESC LIMIT 1)`, by.userId];
+      return db.query(`${RESUME_SQL} AND ${where} ORDER BY step.ended_at DESC, step.id DESC LIMIT 2`).all(guild, now() - DAY_MS, value) as ResumeTarget[];
     },
-    canResume(id: number, guild: string, userId: string): boolean {
-      return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
-        WHERE i.id = ? AND i.guild = ? AND i.user_id = ? AND i.ended_at >= ? AND r.resumed_by IS NULL`)
-        .get(id, guild, userId, now() - 86_400_000);
+    /** One result by the ID of its step, or null when it is done, too old or already resumed. */
+    resumeTarget(guild: string, id: number): ResumeTarget | null {
+      return db.query(`${RESUME_SQL} AND step.id = ?`).get(guild, now() - DAY_MS, id) as ResumeTarget | null;
     },
     markResumed(step: number, id: number): void {
       db.query('UPDATE request_results SET resumed_by = ? WHERE instruction_id = ? AND resumed_by IS NULL').run(id, step);

@@ -119,3 +119,6 @@ export function continuationDecision(i: ContinueInput): ContinueDecision {
     },
   };
 }
+
+/** Stands between a request and the answer that a player gave later. */
+export const CLARIFICATION = '\nPlayer clarification: ';

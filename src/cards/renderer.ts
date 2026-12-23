@@ -298,6 +298,29 @@ box-shadow:inset 0 0 0 2px #a8946a,inset 0 0 0 5px #e6d8b2,inset 0 0 0 6px #b089
 .feat .fb{flex:1;min-width:0;font-weight:500;font-size:14px;color:#5a3d1c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .feat .fw{font-size:13px;font-weight:500;color:#5a3d1c;white-space:nowrap}
 .sheet .blank{text-align:center;font-weight:500;font-size:16px;padding:6px 0}
+.proof{position:relative;padding:8px 14px 9px;gap:5px;color:#2b1a0a;text-shadow:none;border:2px solid #000;display:flex;flex-direction:column;background:linear-gradient(#ecdfbd,#dccba0);box-shadow:inset 0 0 0 2px #a8946a}
+.proof .rule{font-size:18px}
+.fact{display:flex;align-items:flex-start;gap:9px;font-size:14px;line-height:1.3}
+.fact svg{flex:none;width:17px;height:17px;margin-top:1px}
+.fact.unknown{font-weight:500;color:#5a3d1c}
+.fact span{min-width:0;overflow-wrap:anywhere}
+.proof.sealed{padding-right:92px;min-height:86px}
+.seal{position:absolute;right:13px;top:50%;width:70px;height:70px;transform:translateY(-50%) rotate(-11deg);filter:drop-shadow(1px 2px 1px rgba(40,20,0,.55))}
+.seal text{fill:#ffd9c2;font:700 17px Chronicle,Ledger,Arial,sans-serif;text-anchor:middle}
+.plank{position:relative;padding:14px 16px 20px;border:2px solid #000;display:flex;flex-direction:column;gap:14px;
+background:repeating-linear-gradient(0deg,transparent 0 62px,rgba(0,0,0,.5) 62px 64px,rgba(255,220,160,.09) 64px 65px),repeating-linear-gradient(1deg,rgba(0,0,0,.1) 0 1px,transparent 1px 5px,rgba(255,205,140,.05) 5px 6px,transparent 6px 11px),linear-gradient(#6b4a28,#54381d);
+box-shadow:inset 0 0 0 2px #8a6337,inset 0 0 0 5px #3a2612,inset 0 0 26px rgba(0,0,0,.55)}
+.plank h1{font:700 38px/1 Chronicle,Ledger,Arial,sans-serif;color:#ffe9a8;text-align:center;text-shadow:2px 2px 0 #000}
+.pins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 18px;padding:4px 6px 0}
+.pin{position:relative;display:flex;align-items:center;gap:11px;min-height:92px;min-width:0;padding:15px 13px 11px;color:#2b1a0a;text-shadow:none;background:radial-gradient(120% 120% at 50% 30%,transparent 55%,rgba(104,62,16,.36)),linear-gradient(#f0e4c4,#dccba0);box-shadow:3px 5px 7px rgba(0,0,0,.6),inset 0 0 0 1px #a8946a}
+.pin:nth-child(2n){transform:rotate(1deg)}.pin:nth-child(2n+1){transform:rotate(-.8deg)}
+.pin.wide{grid-column:1/-1;transform:rotate(-.3deg)}
+.pin:before{content:'';position:absolute;top:-6px;left:50%;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:radial-gradient(circle at 36% 30%,#ff9a86 0 12%,#c02a1c 40%,#5e0f08 78%);box-shadow:1px 3px 3px rgba(0,0,0,.6)}
+.pin .no{align-self:flex-start;font:700 30px/.9 Chronicle,Ledger,Arial,sans-serif;color:#7a1a10;flex:none}
+.pin>img{width:34px;height:34px;object-fit:contain;image-rendering:pixelated;flex:none;filter:drop-shadow(1px 1px 0 rgba(40,20,0,.6))}
+.pin .words{min-width:0;flex:1}
+.pin .want{font-size:16px;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+.pin .why{margin-top:3px;font-weight:500;font-size:13px;line-height:1.25;color:#5a3d1c;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .well .hero .hn{color:#fff}.well .hero .hd{color:#c9b98f}
 .foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 4px;font-size:12px;color:#c9b98f}
 .foot .fm{color:#ff981f;white-space:nowrap;flex:none}
@@ -518,7 +541,56 @@ export const CARD_PAGE_SCRIPT = `
     return g;
   }
 
+  var MARKS = { yes: ['M2 9.5 6.5 14 15 3.5', '#1f7a1a'], no: ['M3 3 14 14M14 3 3 14', '#b3200f'], unknown: ['M3 8.5h11', '#8a6a3a'] };
+  function mark(state){
+    var svg = svgEl('svg', { viewBox: '0 0 17 17' });
+    svg.appendChild(svgEl('path', { d: MARKS[state][0], fill: 'none', stroke: MARKS[state][1], 'stroke-width': 3.4 }));
+    return svg;
+  }
+  function seal(){
+    var svg = svgEl('svg', { viewBox: '0 0 70 70', 'class': 'seal' }), edge = '';
+    for (var i = 0; i < 40; i++) { var a = i * Math.PI / 20, r = i % 2 ? 33 : 30.5 + (i % 3); edge += (i ? 'L' : 'M') + (35 + r * Math.cos(a)).toFixed(1) + ' ' + (35 + r * Math.sin(a)).toFixed(1); }
+    svg.appendChild(svgEl('path', { d: edge + 'Z', fill: '#8e1c10', stroke: '#5e0f08', 'stroke-width': 1.5 }));
+    svg.appendChild(svgEl('circle', { cx: 35, cy: 35, r: 25.5, fill: '#a32616', stroke: '#6d140a', 'stroke-width': 1.6 }));
+    svg.appendChild(svgEl('path', { d: 'M14 27a23 23 0 0 1 31-14', fill: 'none', stroke: '#e0735f', 'stroke-width': 1.6 }));
+    var word = svgEl('text', { x: 35, y: 40.5 });
+    word.textContent = 'Proven';
+    svg.appendChild(word);
+    return svg;
+  }
+  function proof(d){
+    var box = el('div','proof');
+    box.appendChild(el('div','rule','The game shows'));
+    d.proof.forEach(function(p){
+      var row = el('div','fact ' + p.state);
+      row.appendChild(mark(p.state));
+      row.appendChild(el('span','clamp clamp2',p.text));
+      box.appendChild(row);
+    });
+    if (!d.ended && d.proof.every(function(p){ return p.state === 'yes'; })) { box.classList.add('sealed'); box.appendChild(seal()); }
+    return box;
+  }
+
   var R = Object.assign(Object.create(null), {
+    board: function(c, d, icons){
+      var wood = el('div','plank'), pins = el('div','pins');
+      wood.appendChild(el('h1','','What next?'));
+      d.notes.forEach(function(n, i){
+        var pin = el('div','pin' + (i === 0 && d.notes.length % 2 ? ' wide' : ''));
+        pin.appendChild(el('span','no',String(i + 1)));
+        var icon = n.icon || {};
+        var src = icon.quest ? iconSrc(icons, 'quest:' + icon.quest) || SKILL_IMG['tab:quests'] : SKILL_IMG['tab:' + icon.tab];
+        if (icon.skill) pin.appendChild(badge(icon.skill, 34));
+        else if (src) pin.appendChild(img(src, ''));
+        var words = el('div','words');
+        words.appendChild(el('div','want',n.title));
+        words.appendChild(el('div','why',n.why));
+        pin.appendChild(words);
+        pins.appendChild(pin);
+      });
+      wood.appendChild(pins);
+      c.appendChild(wood);
+    },
     story: function(c, d, icons){
       var sheet = el('div','sheet');
       sheet.appendChild(el('h1','','Our Story'));
@@ -617,6 +689,7 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(chat);
       // Keep the full width for long replies. Never let optional art hide the outcome.
       if (portrait && summary.scrollHeight > 116) reply.replaceWith(summary);
+      if (d.proof && d.proof.length) c.appendChild(proof(d));
       var MAX = 8;
       var list = [];
       (d.skills || []).forEach(function(x){

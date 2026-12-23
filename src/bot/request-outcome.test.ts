@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
-import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
+import { addStepProgress, judgeRequest, requestParts, type StepProgress } from './request-outcome';
+
+const checkCompletion = (...args: Parameters<typeof judgeRequest>) => judgeRequest(...args).correction;
 
 const done = { summary: 'I did it.', stopReason: 'finished', finishStatus: 'done' } as unknown as InstructionResult;
 const noQuests = { count: () => 0, state: () => null };
@@ -49,6 +51,8 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('go to draynor village bank', {}, at(3092, 3243))).toBeNull();
     expect(run('go to bank', {}, at(3222, 3218))?.finishStatus).toBe('unverified');
     expect(run('go to bank', {}, at(3185, 3440, {}, 1))?.finishStatus).toBe('unverified');
+    expect(run('walk to the bank in Draynor', {}, at(3092, 3243))).toBeNull();
+    expect(run('walk to the bank in Draynor', {}, at(3185, 3440))?.summary).toContain('not at the requested bank');
     expect(run('go to the atlantis bank', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
     expect(run('go to bank', {}, null)?.finishStatus).toBe('unverified');
   });
@@ -62,7 +66,10 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('bank the oak logs', { bank }, at(0, 0, { 'Oak logs': 3 }))?.summary).toContain('still holds 3 of them');
     expect(run('bank everything', {}, at(0, 0))?.finishStatus).toBe('unverified');
     expect(run('bank the lobsters', { bank }, at(0, 0))?.finishStatus).toBe('unverified');
-    expect(run('bank and then check your slayer task', { bank }, at(0, 0))?.finishStatus).toBe('unverified');
+    expect(run('bank and then check your slayer task', { bank }, at(0, 0))).toBeNull();
+    expect(run('bank and then check your slayer task', {}, at(0, 0))?.finishStatus).toBe('unverified');
+    expect(run('bank everything in pack and worn', { bank }, at(0, 0))).toBeNull();
+    expect(run('bank everything in pack and worn', { bank }, { ...at(0, 0), equipment: { 'Iron helm': 1 } })?.summary).toContain('still holds 1');
   });
 
   test('a Slayer task needs the words of the game, in the right order', () => {
@@ -95,6 +102,98 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(ask('start biohazard', 'new')?.finishStatus).toBe('unsuccessful');
     expect(ask('complete biohazard', null)?.finishStatus).toBe('unverified');
     expect(ask('complete biohazard and sell the loot', 'done')?.finishStatus).toBe('unverified');
+  });
+
+  // Each line: the request, what the game showed, the start, the end. Most are requests that players typed.
+  const cow = { trail: [], talked: ['Doric'], hit: { Cow: 9 }, felled: { Cow: 3 } };
+  const trail = (...spots: [number, number][]) => ({ trail: spots.map(([x, z]) => ({ x, z, plane: 0 })), talked: [], hit: {}, felled: {} });
+  const logs = { first: new Map(), last: new Map([['Willow logs', 27]]) };
+  const empty = at(3222, 3218);
+  const proven: [string, Partial<RunningInstruction>, CompactState | null, CompactState | null, string][] = [
+    ['i just did, i said: walk to ardy north bank', {}, null, at(2616, 3332), 'At the bank: Ardougne North'],
+    ['please go to the bank for me', {}, null, at(3185, 3440), 'At the bank: Varrock West'],
+    ['bank everything', {}, empty, empty, 'The backpack is empty. It was empty before'],
+    ['Leave the dungeon', {}, null, at(3222, 3218), 'On the surface: Lumbridge (3222, 3218)'],
+    ['look for a way out of the dungeon', {}, null, at(3222, 3218), 'On the surface'],
+    ['go back into the dungeon, then walk to varrock west bank', { deeds: trail([3222, 3218], [3237, 9860], [3185, 3440]) }, null, at(3185, 3440), 'Underground | At the bank: Varrock West'],
+    ['Walk to Falador and look around', {}, null, at(2965, 3380), 'At Falador'],
+    ['walk to (2797, 3155) and bank everything', { bank: logs, deeds: trail([2799, 3158], [2800, 3400]) }, null, at(2809, 3440), 'At Brimhaven (2799, 3158) | Bank: Willow logs +27'],
+    ['prepare for and then complete your slayer task', { slayer: ['done'] }, null, null, 'The game ended the Slayer task'],
+    ['Chop willow trees in Draynor Village and bank them', { gainedItems: { 'Willow logs': 27 }, bank: logs }, null, at(3092, 3243), 'Willow +27 | Bank: Willow logs +27'],
+    ['Chop and bank one bag of willow logs near Draynor, then stop', { gainedItems: { 'Willow logs': 27 }, bank: logs }, null, at(3092, 3243), 'Willow logs +27 | Bank: willow logs +27'],
+    ['Mine copper and tin south-east of Varrock and smelt bronze', { gainedItems: { 'Copper ore': 9, 'Tin ore': 8, 'Bronze bar': 8 } }, null, empty, 'Copper +9, Tin +8 | Bronze +8'],
+    ['Catch shrimps at Lumbridge Swamp and cook them', { gainedItems: { 'Raw shrimps': 5 }, xp: { Cooking: 750 } }, null, empty, 'Shrimps +5 | Cooking +750 xp'],
+    ['Make us some money in a safe way', { gainedItems: { Coins: 1200 } }, null, empty, 'Coins +1,200'],
+    ['kill 3 cows', { deeds: cow }, null, empty, '3 cows fell'],
+    ['talk to doric once', { deeds: cow }, null, empty, 'Doric spoke with us'],
+    ['train fishing for a while', { xp: { Fishing: 40 } }, null, empty, 'Fishing +40 xp'],
+  ];
+  test.each(proven)('"%s" is done, with the fact that shows it', (request, cur, before, after, fact) => {
+    const v = judgeRequest(request, { gainedItems: {}, bank: {}, ...cur } as unknown as RunningInstruction, before, after, noQuests, done);
+    expect(v.correction).toBeNull();
+    expect(v.proof.filter(p => p.text).map(p => p.text).join(' | ')).toContain(fact);
+  });
+
+  test.each([
+    ['go back into the dungeon, then walk to varrock west bank', { deeds: trail([3222, 3218], [3185, 3440]) }, at(3185, 3440)],
+    ['walk to varrock west bank, then talk to doric', { deeds: trail([3185, 3440]) }, at(3185, 3440)],
+    ['walk to Varrock', {}, at(3222, 3218)],
+    ['enter the taverley dungeon', {}, at(3237, 9860)],
+    ['Walk to Falador. Walk only, no running.', {}, at(2965, 3380)],
+    ['kill 4 cows', { deeds: cow }, empty],
+    ['kill a chicken', { deeds: cow }, empty],
+    ['chop and bank a bag of willow logs', { gainedItems: { 'Willow logs': 3 }, bank: { first: new Map(), last: new Map([['Willow logs', 3]]) } }, empty],
+    ['fish trout or salmon', { gainedItems: { 'Raw trout': 9 } }, empty],
+    ['bank them', {}, empty],
+    ['kill 3 cows and win the lottery', { deeds: cow }, empty],
+  ] as [string, Partial<RunningInstruction>, CompactState][])('"%s" stays unverified', (request, cur, after) => {
+    expect(run(request, cur, after)?.finishStatus).toBe('unverified');
+  });
+
+  test('an order of the parts counts for places: the last place must be the end', () => {
+    const there = trail([3185, 3440], [2965, 3380]);
+    expect(run('walk to varrock then walk to falador', { deeds: there }, at(2965, 3380))).toBeNull();
+    expect(run('walk to falador then walk to varrock', { deeds: there }, at(2965, 3380))?.finishStatus).toBe('unverified');
+    expect(run('leave the dungeon', {}, at(3237, 9860))?.finishStatus).toBe('unsuccessful');
+  });
+
+  test('two quests in one request both need the quest list', () => {
+    const ask = (states: Record<string, 'done' | 'started'>) => checkCompletion('complete both rune mysteries AND sheep shearer', { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, null,
+      { count: () => 0, state: name => states[name] ?? null }, done);
+    expect(ask({ 'rune mysteries': 'done', 'sheep shearer': 'done' })).toBeNull();
+    expect(ask({ 'rune mysteries': 'done', 'sheep shearer': 'started' })).toMatchObject({ finishStatus: 'unsuccessful', summary: expect.stringContaining('sheep shearer is started') });
+    expect(ask({ 'rune mysteries': 'done' })?.finishStatus).toBe('unverified');
+  });
+
+  test('the facts lift an unverified report, but only when they cover every part', () => {
+    const unsure = { ...done, summary: 'I walked there.\nI could not check this in the game.', finishStatus: 'unverified' } as InstructionResult;
+    const ask = (request: string, r = unsure) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, at(3185, 3440), noQuests, r);
+    expect(ask('go to the bank').correction).toEqual({ finishStatus: 'done', summary: 'I walked there.' });
+    expect(ask('go to the bank and look around').correction).toBeNull();
+    expect(ask('look around').correction).toBeNull();
+  });
+
+  test('nothing looks proven when only the AI reported it', () => {
+    const facts = (request: string, over: Partial<InstructionResult> = {}) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, at(3185, 3440), noQuests, { ...done, ...over });
+    expect(facts('ok, please', { finishStatus: 'unverified' }).correction).toBeNull();
+    expect(facts('ok, please').correction?.finishStatus).toBe('unverified');
+    expect(facts('go to the bank and check the time')).toEqual({ correction: null, proof: [
+      { state: 'yes', text: expect.stringContaining('At the bank') }, { state: 'unknown', text: 'The rest is my own report.' }] });
+    expect(facts('walk there', { verifiedWalk: true }).proof).toEqual([{ state: 'yes', text: 'The account stood on each tile of the walk' }]);
+    expect(facts('buy it', { verifiedSteps: false, finishStatus: 'unverified' })).toEqual({ correction: null, proof: [] });
+  });
+
+  test('steps add up', () => {
+    const one = addStepProgress(undefined, { deeds: cow, xp: { Attack: 5 } });
+    expect(run('kill 6 cows', { deeds: cow }, empty, 0, one)).toBeNull();
+    expect(addStepProgress(one, { xp: { Attack: 2 } }).xp).toEqual({ Attack: 7 });
+  });
+
+  test('a request splits at its steps and not inside a name', () => {
+    expect(requestParts('chop oak logs, then bank them; walk to falador and look around')).toEqual(['chop oak logs', 'bank them', 'walk to falador', 'look around']);
+    expect(requestParts('go to the bank and check the time')).toEqual(['go to the bank', 'check the time']);
+    expect(requestParts('go to falador, chop and bank oak logs')).toEqual(['go to falador', 'chop oak logs', 'bank oak logs']);
+    expect(requestParts('kill the black knight and white knight')).toEqual(['kill the black knight and white knight']);
   });
 
   test('the report of the agent comes first, then what the bot could not check', () => {

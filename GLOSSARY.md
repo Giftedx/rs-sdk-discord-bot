@@ -61,8 +61,16 @@ _Avoid_: follow-up, retry, auto-continue
 **Request outcome**:
 What the player can conclude after a wake. A wake can end while a request still needs another step or a player decision. The bot reports an unsuccessful attempt separately from an outcome it could not verify.
 
+**Proof**:
+The facts from the game that show which parts of a request happened. The report of the AI is no proof.
+_Avoid_: evidence, verification
+
 **Resume**:
-A new instruction from the original player to carry on an unfinished request. It goes through admission and any required confirmation again.
+A new instruction that carries on an earlier result with its original words. The original player types `continue`, or any allowed player chooses a button under the result. It goes through admission and any required confirmation again.
+
+**Next move**:
+A button under a result: one that resumes the request, or an idea that fits the account now.
+_Avoid_: suggestion, recommendation
 
 **Progress watchdog**:
 The orchestrator rule that stops a job when the account shows no game progress for a set time.
@@ -153,6 +161,10 @@ _Avoid_: renderer tab, template page
 **Drawn card**:
 A retro-styled status or summary image that the card tab draws from game data and icons; an instruction receipt or live status card can also hold one captured image of the game canvas inside its drawing.
 _Avoid_: screenshot, embed image, frame
+
+**Notice board**:
+The drawn card behind **What next?** that shows up to five ideas for the next request.
+_Avoid_: menu, idea list
 
 **Status card**:
 The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue and optional budget.

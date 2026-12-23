@@ -36,11 +36,13 @@ import { worldKnowledge } from '../shared/world-knowledge';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
+import { createDeedsWatcher } from './deeds';
 import { createGuildExecutor, rowDisplayText } from './executor';
 import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
+import { BOARD_BTN_ID } from './next-moves';
 import { createQuestBook } from './quests';
 import { featOf, partyData, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
@@ -409,10 +411,22 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
     },
 
+    deeds: createDeedsWatcher(),
+
     // The parts below need the context, so they come right after it.
     quests: undefined!,
     prevEvents: () => null,
     rememberSeen: () => {},
+    ideaFacts: () => {
+      const goal = ctx.goalProgress();
+      return {
+        state: ctx.freshState(),
+        quests: ctx.quests.view(),
+        slayer: db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value ?? null,
+        // The AI wrote the key, and an idea shows it on a button.
+        goal: goal ? { spec: { ...goal.spec, key: clean(goal.spec.key) }, progress: goal.progress } : null,
+      };
+    },
     infoCard: () => null,
     runTick: () => {},
     runNext: () => {},
@@ -472,11 +486,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const gp = ctx.goalProgress();
     const xpSamples = skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now());
     const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
-    // Row 1: [Status] [Our Story] [Skills] [Inventory] [Equipment]
-    // Row 2: [Bank] [Quests] [Market (GE)] [Nearby] [Adventure Log ↗]
-    // Row 3: [Gallery ↗] [Prayer] [Dialogue] [How to Play]
+    // Row 1: [Status] [What next?] [Our Story] [Skills] [Inventory]
+    // Row 2: [Equipment] [Bank] [Quests] [Market (GE)] [Nearby]
+    // Row 3: [Adventure Log ↗] [Gallery ↗] [Prayer] [Dialogue] [How to Play]
     const buttons: CardButton[] = [
       { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
+      { id: BOARD_BTN_ID, label: 'What next?', emojiId: sh.art?.id('map') },
       { id: STORY_BTN_ID, label: 'Our Story', emojiId: sh.art?.id('quest_complete') ?? sh.art?.id('quests') },
       { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
       { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
@@ -703,6 +718,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     onMessageEdit: router.onMessageEdit,
     onMessageDelete: router.onMessageDelete,
     onButton: router.onButton,
+    onModal: router.onModal,
     onCommand: router.onCommand,
     setPaused: router.setPaused,
     isPaused: router.isPaused,

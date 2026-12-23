@@ -15,7 +15,8 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 2. Use `/status` to check the current work and queue.
 3. Mention the bot and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use the **instruction** option of `/queue`.
 4. Watch for **Working on**. The bot edits that message as it plays. If the request has to wait, check `/queue`.
-5. Read the [receipt](cards.md#follow-a-request). Check the result against your stopping point.
+5. Read the [receipt](cards.md#follow-a-request). **The game shows** lists what the bot checked in the game.
+6. Choose a button under the result, or **What next?** for more ideas.
 
 ### Ask before you act
 
@@ -36,21 +37,44 @@ Only the player who asked can accept the latest offer, once. To specify a limit,
 | --- | --- |
 | **Reply** | Read the answer. Send an instruction if you want the bot to act. |
 | **Continuing** | Wait. The next step is already in the queue behind player instructions. |
-| **Needs your input** | Reply with the missing choice, for example `continue with the west gate`. |
-| **Unfinished** | Read why the bot stopped. To resume, reply `continue`. |
+| **Needs your input** | Choose **Answer** and type the missing choice. You can also reply `continue with the west gate` to your own result. |
+| **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
-| **Unsuccessful** | The bot tried and fell short. Check what happened before you change the plan. |
-| **Unverified** | You get the report, but the bot could not check it in the game. Look at the account before you repeat the action. |
+| **Unsuccessful** | The bot tried and fell short. Check what happened. Then choose **Try again** or change the plan. |
+| **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. **Continue** sends the whole request again. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
-For a result the bot can check, give one clear target. Examples include `Get 40 Fishing` and `Bank 20 oak logs`.
+### What the game shows
+
+The AI can be wrong about its own work. So the bot compares each part of your request with the game.
+
+| Mark | Meaning |
+| --- | --- |
+| Green check mark | The game shows that this part happened. |
+| Red cross | The game shows that this part did not happen. |
+| Grey dash | The bot could not check this part. |
+
+If the request is done and every line has a check mark, the receipt gets the red **Proven** seal.
+The bot cannot check limits such as `without food` or `keep the key`. A request with such a limit gets a grey line and no seal.
+
+The bot can check places, levels, XP, items, bank deposits, quests, Slayer tasks, kills and talks with a character.
+For a result the bot can check, give a clear target. Examples include `Get 40 Fishing`, `Kill 20 cows` and `Bank 20 oak logs`.
 The bot needs two open bank readings during the step to check a deposit.
 For a quest, give its name: `Finish the Biohazard quest`. The quest list of the game then proves the result.
 
 The receipt shows changes to items you carry or wear. **Bank ·** marks a separate change in bank stock.
 If you collect a log and burn it in the same step, the receipt shows no extra log.
 
-For **Unfinished** and **Needs your input**, use **Reply** on your own result within 24 hours. A resume starts a new request with your original limits. The usual queue and confirmation rules apply. If the result has expired, send the full instruction again.
+### Take it further
+
+The buttons under a result work for 24 hours. Every player who can send requests can use them.
+
+- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once.
+- An idea button sends that idea as a request. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
+- **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
+
+The usual role, queue and confirmation rules apply. The queue notice names the player who pressed the button.
+You can also reply `continue` to your own result. Without a reply, `continue` means your last result. If the result has expired, send the full instruction again.
 
 ## Commands and access
 
@@ -105,6 +129,7 @@ During combat the card can show the opponent's portrait, level and health. The g
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
+- **What next?** opens the notice board with ideas that fit the account now.
 - **Our Story** shows what the channel did with the account: levels, quests and deaths, each with its day. A feat carries the name of the player whose request did it. Autopilot feats and deaths name nobody. The party lists up to six players.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.

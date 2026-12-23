@@ -13,6 +13,7 @@ import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
 import { compactState as eventState } from '../events/diff';
 import type { SlayerTask } from '../events/slayer';
+import { NPC_PAGES, openPage } from '../events/speech';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
 import { modelsFor } from '../orchestrator/budget';
@@ -23,7 +24,7 @@ import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
 import { bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints, DISCORD_MAX, wrapXmlData } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, hasVisible, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
@@ -34,7 +35,8 @@ import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
 import { playerOf } from './story';
-import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
+import { nextIdeas, resultRow } from './next-moves';
+import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
@@ -44,6 +46,7 @@ export type { RunningInstruction };
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
+const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
 const HEADER_TEXT_MAX = 250;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
@@ -132,7 +135,7 @@ export function jobSignal(instruction: AbortSignal): JobSignal {
 async function deliverDoneMessage(
   msg: Awaited<ReturnType<TextChannel['send']>> | null,
   ch: TextChannel,
-  done: { content: string; components: never[]; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
+  done: { content: string; components: ReturnType<typeof resultRow>; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
   log: (line: string) => void,
 ): Promise<string | undefined> {
   const sendFallback = () =>
@@ -568,10 +571,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (!cur) throw new Error('No running instruction.');
       if (priorDialogue) {
         const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
-        // npcchat1..4 in interface.pack. The first line is the speaker. Player replies
-        // and menus also appear in recentDialogs and cannot confirm an earlier quest.
-        const matched = ctx.freshState()?.recentDialogs?.some(d =>
-          [4882, 4887, 4893, 4900].includes(d.interfaceId)
+        // The first line is the speaker. Player replies and menus also appear in recentDialogs and
+        // cannot confirm an earlier quest.
+        const now = ctx.freshState();
+        const matched = [openPage(now?.dialog), ...now?.recentDialogs ?? []].some(d =>
+          d && NPC_PAGES.has(d.interfaceId)
           && normalize(d.text.slice(1).join(' ')) === normalize(priorDialogue));
         if (!matched) throw new Error('The quote does not match recent game dialogue. Leave this quest unrecorded.');
       } else if (!cur.unrecordedQuests) {
@@ -594,6 +598,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   // Items gained and banked in the earlier steps of a request, by root ID. A restart clears it. The
   // count is then marked as partial, and a low count gives an unverified result.
   const chainProgress = new Map<number, StepProgress>();
+  let lastResult: { row: number; message: string; own: ReturnType<typeof resultRow> } | null = null;
 
   // One message carries a chain of autopilot runs: each run edits it, so the channel gets one
   // message per chain and not one per run. Any other wake starts a new chain message.
@@ -956,6 +961,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const initial = !isReview ? ctx.freshState() : null;
       const startState = initial ? eventState(initial) : null;
       observeBank(cur.bank, initial);
+      // What the client still shows from before belongs to nobody in this request.
+      ctx.deeds.observe(initial, null);
       const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
       // What turns green after this read belongs to this request.
       if (!isReview) await bounded(ctx.quests.sync(), QUEST_LIST_MS);
@@ -1011,16 +1018,20 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const fresh = !isReview ? ctx.freshState() : null;
       const endState = fresh ? eventState(fresh) : null;
       observeBank(cur.bank, fresh);
+      ctx.deeds.observe(fresh, cur);
+      cur.xp = xpBetween(startState, endState);
       const rootId = chainIn?.rootId ?? row.id;
       const earlier = chainProgress.get(rootId) ?? (chainIn ? { gained: {}, banked: {}, partial: true } : undefined);
-      if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && result.finishStatus === 'done') {
-        const correction = checkCompletion(chainIn?.request ?? row.text, cur, startState, endState,
+      let proof: Finding[] = [];
+      if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
+        const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
           {
             count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
             state: name => ctx.quests.state(name, !!questList),
           },
           result, earlier);
-        if (correction) Object.assign(result, correction);
+        proof = verdict.proof;
+        if (verdict.correction) Object.assign(result, verdict.correction);
       }
       if (wake === 'instruction' || validRoot) {
         chainProgress.delete(rootId);
@@ -1057,6 +1068,16 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         durationMs: Date.now() - startedAt,
         changes: receiptChanges(startState, endState, cur.bank),
       }, clean);
+
+      const facts = proof.map(p => ({ state: p.state, text: capCodePoints(clean(p.text), 160) })).filter(p => hasVisible(p.text));
+      // The receipt has five lines. The last one shows a doubt, so a cut list never looks like full proof.
+      if (facts.length > 5) facts.splice(4, Infinity, facts.slice(4).find(p => p.state !== 'yes') ?? facts[4]!);
+      if (facts.length) {
+        ctx.lastReceipt.proof = facts;
+        // The strip under the report shows these lines, so the report does not repeat them.
+        const report = ctx.lastReceipt.summary.split('\n').filter(l => !facts.some(p => p.text === l.trim())).join('\n');
+        if (hasVisible(report)) ctx.lastReceipt.summary = report;
+      }
 
       if (cur.questCompletions?.length) {
         // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
@@ -1136,17 +1157,37 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const text = (fullOnCard
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
+      // Without a card the facts go in the text.
+      const factLine = !receiptPng && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
       const highlights = ctx.art?.highlights(ctx.lastReceipt);
-      const content = cleanUntrusted(text);
+      const content = cleanUntrusted(text + factLine);
       const extra = highlights ? cleanUntrusted(highlights) : '';
+      const played = wake === 'instruction' || validRoot;
+      const canGoOn = result.stopReason !== 'refusal';
+      // An idea must never cost the player the result.
+      const buttons = (ideas: boolean): ReturnType<typeof resultRow> => {
+        if (!played) return [];
+        try {
+          return resultRow(row.id, canGoOn ? ended : 'reply', ideas && nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
+        } catch (err) {
+          log(`no next moves for #${row.id}: ${errText(err)}`);
+          return [];
+        }
+      };
       const done = {
         content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
-        components: [], files, allowedMentions: { parse: [] as [] },
+        components: buttons(true), files, allowedMentions: { parse: [] as [] },
       };
       await Promise.allSettled([pendingEdit, pendingMap]);
       if (ctx.stopping) return;
       const receiptId = await deliverDoneMessage(msg, ch, done, log);
-      if (receiptId && (wake === 'instruction' || validRoot)) db.linkReceipt(row.id, receiptId);
+      if (receiptId && played) {
+        db.linkReceipt(row.id, receiptId);
+        // Only the newest result offers ideas. An older one keeps the button for its own request.
+        const older = lastResult;
+        lastResult = done.components.length ? { row: row.id, message: receiptId, own: buttons(false) } : null;
+        if (older) void ch.messages?.edit(older.message, { components: db.resumeTarget(guildCfg.name, older.row) ? older.own : [] }).catch(() => {});
+      }
       ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
       const endGoal = ctx.goalProgress();
       if (

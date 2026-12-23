@@ -141,6 +141,7 @@ export interface InstructionResult {
   finishStatus?: FinishStatus;
   /** The dedicated walk tool checked each requested tile against the live position. */
   verifiedWalk?: boolean;
+  /** The check of each step decided: true for all steps, false for a step that it could not confirm. */
   verifiedSteps?: boolean;
   /** A successful change to a goal, script or timer observed before finish. */
   changedBy?: string;

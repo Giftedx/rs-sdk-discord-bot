@@ -268,6 +268,7 @@ export async function openCardTab(browser: Browser, opts: CardTabOptions = {}): 
         const ids = [...new Set([...cardIconIds(kind, validData), ...unlocks.flatMap(u => u.items)])];
         if (supplies?.staffId !== undefined && !ids.includes(supplies.staffId)) ids.push(supplies.staffId);
         const quests = kind === 'quests' ? [...(validData as CardDataMap['quests']).active ?? [], ...(validData as CardDataMap['quests']).completed]
+          : kind === 'board' ? (validData as CardDataMap['board']).notes.flatMap(n => (n.icon && 'quest' in n.icon ? [{ name: n.icon.quest }] : []))
           : kind === 'story' ? (validData as CardDataMap['story']).feats.flatMap(f => (f.kind === 'quest' && f.name ? [{ name: f.name }] : []))
           : kind === 'instruction_receipt' ? (validData as CardDataMap['instruction_receipt']).questCompletions : undefined;
         const [iconMap, face, npcIcons, questIcons] = await Promise.all([

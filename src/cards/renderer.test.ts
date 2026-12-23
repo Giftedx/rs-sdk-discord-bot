@@ -175,6 +175,20 @@ describe('card renderer', () => {
     expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('1h 12m · ');
   });
 
+  test('only a finished request with nothing but proven facts gets the seal', async () => {
+    const { root, renderCard } = makeFakeDom();
+    const base = SAMPLE_CARDS.instruction_receipt, yes = { state: 'yes', text: 'At Falador' };
+    for (const [over, seals] of [[{ proof: [yes] }, 1], [{ proof: [yes, { state: 'unknown', text: 'x' }] }, 0], [{ proof: [yes], ended: 'unverified' }, 0], [{ proof: undefined }, 0]] as const) {
+      await renderCard('instruction_receipt', { ...base, ...over }, {});
+      expect(findByClass(root, 'sealed')).toHaveLength(seals);
+    }
+    const parse = (proof: unknown) => validateCardData('instruction_receipt', { ...base, proof }).proof;
+    expect(parse([yes])).toEqual([yes] as never);
+    expect(parse([])).toBeUndefined();
+    expect(() => parse([{ state: 'sure', text: 'x' }])).toThrow('unknown proof state');
+    expect(() => validateCardData('board', { notes: [] })).toThrow('empty');
+  });
+
   test('rejects non-PNG data URLs (such as SVG) across all icon reads and uses null-prototype lookup maps', async () => {
     const { root, renderCard } = makeFakeDom();
     const svg = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';

@@ -24,8 +24,8 @@ export function starterIdeas(s: InfoState | null): string[] {
   const mine = lvl('Mining');
   const ideas: string[] = [];
   if (combat < 15) ideas.push('Kill chickens in Lumbridge and bury the bones');
-  else if (combat < 40) ideas.push('Fight cows in Lumbridge and bank the cowhides');
-  else ideas.push('Fight hill giants or train melee and bank the loot');
+  else if (combat < 40) ideas.push('Kill 20 cows in Lumbridge and bank the cowhides');
+  else ideas.push('Kill 20 hill giants and bank the big bones');
   if (wc < 15) ideas.push('Chop trees near Lumbridge and bank the logs');
   else if (wc < 30) ideas.push('Chop oak trees and bank the oak logs');
   else ideas.push('Chop willow trees in Draynor Village and bank them');

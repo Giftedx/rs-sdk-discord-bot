@@ -313,9 +313,9 @@ describe('E5 local-stack multi-feature canary', () => {
     expect(cardMsg).toBeDefined();
     const rows = (cardMsg!.components ?? []) as { components: { data: { label?: string; custom_id?: string } }[] }[];
     expect(rows).toHaveLength(3);
-    expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'Our Story', 'Skills', 'Inventory', 'Equipment']);
-    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Bank', 'Quests', 'Market (GE)', 'Nearby', 'Adventure Log ↗']);
-    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Gallery ↗', 'Prayer', 'Dialogue', 'How to Play']);
+    expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'What next?', 'Our Story', 'Skills', 'Inventory']);
+    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Equipment', 'Bank', 'Quests', 'Market (GE)', 'Nearby']);
+    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Adventure Log ↗', 'Gallery ↗', 'Prayer', 'Dialogue', 'How to Play']);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
     expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);
@@ -675,6 +675,7 @@ describe('E5 local-stack multi-feature canary', () => {
         onMessage: async () => {},
         onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {},
+        onModal: async () => {},
         onCommand: async () => {},
         setPaused: () => {},
         isPaused: () => false,

@@ -1137,6 +1137,32 @@ describe('the item ledger and the finished quests', () => {
     d.close();
   });
 
+  test('a result can go further once, for one day, in its own guild', () => {
+    let now = 1_000_000_000_000;
+    const d = openDb(':memory:', () => now);
+    const step = (outcome: string, user = 'u1', guild = 'g1', status: 'done' | 'stopped' = 'done') => {
+      const id = d.enqueueInstruction(guild, 'alice', 'work ' + outcome, 'instruction', { userId: user });
+      d.raw.query('UPDATE instructions SET status = ?, ended_at = ? WHERE id = ?').run(status, now, id);
+      d.saveRequestOutcome(id, id, outcome as never);
+      return id;
+    };
+    const ids = Object.fromEntries(['blocked', 'incomplete', 'unverified', 'unsuccessful', 'failed', 'done', 'reply', 'continuing'].map(o => [o, step(o)]));
+    ids.stopped = step('stopped', 'u1', 'g1', 'stopped');
+    expect(Object.entries(ids).filter(([, id]) => d.resumeTarget('g1', id)).map(([o]) => o)).toEqual(['blocked', 'incomplete', 'unverified', 'unsuccessful', 'failed', 'stopped']);
+    expect(d.resumeTarget('g2', ids.blocked!)).toBeNull();
+    // "Continue" with no reply means the last result of the player, and an answer to a question is no result.
+    step('reply');
+    expect(d.resumeCandidates('g1', { userId: 'u1' }).map(r => r.id)).toEqual([ids.stopped!]);
+    step('done');
+    expect(d.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
+    expect(d.resumeCandidates('g1', { userId: 'u2' })).toEqual([]);
+    d.markResumed(ids.blocked!, ids.done!);
+    expect(d.resumeTarget('g1', ids.blocked!)).toBeNull();
+    now += 86_400_001;
+    expect(d.resumeTarget('g1', ids.failed!)).toBeNull();
+    d.close();
+  });
+
   test('recordScriptRun rolls back script_stats if script_effects write fails', () => {
     const d = openDb(':memory:');
     d.raw.exec("CREATE TRIGGER fail_effects BEFORE INSERT ON script_effects BEGIN SELECT RAISE(ABORT, 'boom'); END;");

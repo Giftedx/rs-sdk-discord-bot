@@ -367,7 +367,7 @@ describe('player conversations across restarts', () => {
     } as unknown as Message, text, true, async () => [], 'bot');
     try {
       await guild.attach(b.discord, () => {});
-      await send('b', 'continue');
+      await send('c', 'continue');
       expect(replies.at(-1)).toContain('Which request');
       await send('b', 'continue with the south gate', 'receipt1');
       await send('a', 'continue', 'receipt1');
@@ -379,9 +379,9 @@ describe('player conversations across restarts', () => {
       expect(calls[0]).toContain('the west gate');
       expect(calls[0]).toContain('blocked: Which gate?');
       expect(calls[0]).not.toContain('Danced.');
-      expect(b.db.resumeCandidates(g, 'receipt1')).toEqual([]);
-      expect(b.db.resumeCandidates(g, 'receipt3')).toEqual([]);
-      expect(b.db.resumeCandidates(g)).toMatchObject([{ userId: 'b' }]);
+      expect(b.db.resumeCandidates(g, { target: 'receipt1' })).toEqual([]);
+      expect(b.db.resumeCandidates(g, { target: 'receipt3' })).toEqual([]);
+      expect(b.db.resumeCandidates(g, { userId: 'b' })).toMatchObject([{ userId: 'b' }]);
     } finally { await guild.stop(); b.db.close(); }
   });
 
@@ -407,7 +407,7 @@ describe('player conversations across restarts', () => {
       expect(receipt.content).toContain('failed twice');
       expect(receipt.content).toContain('Which NPC');
       expect(fx.db.finishedQuests(g)).toEqual([]);
-      expect(fx.db.resumeCandidates(g, receipt.id)).toMatchObject([{ id, userId: 'original', outcome: 'blocked' }]);
+      expect(fx.db.resumeCandidates(g, { target: receipt.id })).toMatchObject([{ id, userId: 'original', outcome: 'blocked' }]);
       expect(fx.db.isReceipt('another-guild', receipt.id)).toBe(false);
       expect(fx.db.listQueue(g)).toEqual([]);
     } finally { await guild.stop(); fx.db.close(); }
@@ -1666,7 +1666,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
       .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
     expect(allBtnIds).toEqual([
-      STATUS_ID, 'story', SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
+      STATUS_ID, 'board', 'story', SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
       QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
       PRAYER_BTN_ID, DIALOGUE_BTN_ID, HELP_BTN_ID,
     ]);
@@ -1710,7 +1710,10 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     }
     const doneEdit = channelEdits.find(e => e.content.startsWith('**Stopped**'));
     expect(doneEdit).toBeDefined();
-    expect(doneEdit?.components).toEqual([]);
+    const after = (doneEdit!.components as { components: { data: { custom_id: string } }[] }[]).flatMap(r => r.components.map(c => c.data.custom_id));
+    expect(after[0]).toBe('next:' + rowId);
+    expect(after.at(-1)).toBe('board');
+    expect(after.some(id => id.startsWith('stop:'))).toBe(false);
 
     // Reacts ⏸️ when paused on message enqueue.
     guild.setPaused(true);

@@ -14,7 +14,7 @@ describe('starterIdeas and tryExamples', () => {
     expect(starterIdeas(null)[0]).toContain('Kill chickens');
     const high = starterIdeas(state({ Attack: 45, Woodcutting: 35, Fishing: 45, Mining: 35 }));
     expect(high).toEqual([
-      'Fight hill giants or train melee and bank the loot',
+      'Kill 20 hill giants and bank the big bones',
       'Chop willow trees in Draynor Village and bank them',
       'Catch lobsters and cook them',
       'Mine coal and iron and smelt steel bars',

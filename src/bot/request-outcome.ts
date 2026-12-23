@@ -1,12 +1,102 @@
+// Decides what the game itself proves about a request. The report of the AI proves nothing. Each part of
+// the request ("bank everything", "then walk to Falador") gets a finding with the fact behind it, and the
+// receipt shows those facts. A part without a rule stays unverified.
 import type { InstructionResult } from '../agent/loop';
 import type { CompactState } from '../events/compact';
-import { singleAttempt } from '../shared/continuation';
+import { CLARIFICATION, singleAttempt } from '../shared/continuation';
 import { skillName } from '../shared/goal';
 import type { QuestState } from '../shared/quest-log';
-import { BANKS } from '../shared/regions';
+import { BANKS, formatPlace, regionName } from '../shared/regions';
+import { worldKnowledge } from '../shared/world-knowledge';
+import { addDeeds, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
 
-const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
+const plural = (n: number) => n.toLocaleString('en-US');
+
+/** What the finished steps of one request gained and moved into the bank. A withdrawal is negative. */
+export interface StepProgress {
+  gained: Record<string, number>;
+  banked: Record<string, number>;
+  /** XP by skill. */
+  xp?: Record<string, number>;
+  deeds?: Deeds;
+  /** The Slayer tasks that the steps got and finished, in order. */
+  slayer?: RunningInstruction['slayer'];
+  /** A restart lost the counts of an earlier step, so a low count proves nothing. */
+  partial?: boolean;
+}
+
+/** Adds the gains and the bank change of the step that just ended to those of the earlier steps. */
+export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<RunningInstruction, 'gainedItems' | 'bank' | 'slayer' | 'xp' | 'deeds'>): StepProgress {
+  const gained = { ...earlier?.gained };
+  const banked = { ...earlier?.banked };
+  const xp = { ...earlier?.xp };
+  for (const [name, n] of Object.entries(cur.gainedItems ?? {})) gained[name] = (gained[name] ?? 0) + n;
+  for (const [name, n] of Object.entries(cur.xp ?? {})) xp[name] = (xp[name] ?? 0) + n;
+  const { first, last } = cur.bank ?? {};
+  if (first && last && first !== last) {
+    for (const name of new Set([...first.keys(), ...last.keys()])) {
+      const change = (last.get(name) ?? 0) - (first.get(name) ?? 0);
+      if (change) banked[name] = (banked[name] ?? 0) + change;
+    }
+  }
+  const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
+  return {
+    gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds),
+    ...(slayer.length ? { slayer } : {}), ...(earlier?.partial ? { partial: true } : {}),
+  };
+}
+
+/** The XP that each skill gained between two states. */
+export function xpBetween(before: CompactState | null, after: CompactState | null): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [name, a] of Object.entries(after?.skills ?? {})) {
+    const b = before?.skills[name];
+    if (b && a.xp > b.xp) out[name] = a.xp - b.xp;
+  }
+  return out;
+}
+
+/** What the server and the quest list of the game say about quests. */
+export interface QuestFacts {
+  /** Quests finished in this request. */
+  count(): number;
+  /** Where a quest stands, or null when the name is no quest or the game gave no list. */
+  state(name: string): QuestState | null;
+}
+
+/** One thing that the bot looked up in the game. An empty text on "yes": only the report of the AI stands. */
+export interface Finding {
+  state: 'yes' | 'no' | 'unknown';
+  text: string;
+}
+const yes = (text = ''): Finding => ({ state: 'yes', text });
+const no = (text: string): Finding => ({ state: 'no', text });
+const unknown = (text: string): Finding => ({ state: 'unknown', text });
+
+export const NOT_CHECKED = 'I could not check this in the game.';
+
+export interface Verdict {
+  /** What replaces the status and the summary of the AI, or null when its report stands. */
+  correction: Pick<InstructionResult, 'finishStatus' | 'summary'> | null;
+  /** The facts, in the order of the request. */
+  proof: Finding[];
+}
+
+interface Facts {
+  before: CompactState | null;
+  after: CompactState | null;
+  quests: QuestFacts;
+  did: Required<Omit<StepProgress, 'partial'>>;
+  partial: boolean;
+  bankSeenTwice: boolean;
+  questCompletions: readonly string[];
+  changedBy: string | undefined;
+}
+
+// ---------- items ----------
+
 const quantity = (items: Iterable<[string, number]>, name: string): number => {
   let n = 0;
   for (const [key, count] of items) {
@@ -21,7 +111,8 @@ const quantity = (items: Iterable<[string, number]>, name: string): number => {
 const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
 // "near Draynor" is not a part of the item name. The count is the evidence. The place stays the agent's report.
 // Words after "and", "then" or a comma ask for more than the count, so they stay and the count proves nothing.
-const withoutPlace = (item: string): string => /[,;.]|\b(?:and|then)\b/.test(item) ? item : item.replace(/ (?:near|at|in|from|by|around|outside|inside|close to|next to) .+$/, '');
+const PLACE_WORDS = / (?:near|at|in|from|by|around|outside|inside|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) (?:(?!\b(?:and|then)\b)[^,;.])+$/;
+const withoutPlace = (item: string): string => item.replace(PLACE_WORDS, '');
 const gathered = (items: Record<string, number>, verb: string, name: string): number => {
   const affix = GATHER_AFFIX[verb];
   const short = affix
@@ -32,89 +123,116 @@ const gathered = (items: Record<string, number>, verb: string, name: string): nu
   return short || quantity(Object.entries(items), name);
 };
 
-/** What the finished steps of one request gained and moved into the bank. A withdrawal is negative. */
-export interface StepProgress {
-  gained: Record<string, number>;
-  banked: Record<string, number>;
-  /** The Slayer tasks that the steps got and finished, in order. */
-  slayer?: RunningInstruction['slayer'];
-  /** A restart lost the counts of an earlier step, so a low count proves nothing. */
-  partial?: boolean;
+/** The least number of items that counts as "one bag of": 28 slots without the tools. */
+const BAG = 20;
+/** "20 oak logs", "a bag of oak logs", "some oak logs" and "oak logs": the least number, and the name. */
+function amount(raw: string): { min: number; name: string; exact: boolean } {
+  const bag = /^(?:an?|one|1|the|our|your)?\s*(?:full )?(?:bag|bagful|inventory|inv|load)s? (?:full )?of (.+)$/.exec(raw);
+  if (bag) return { min: BAG, name: bag[1]!, exact: true };
+  const n = /^([\d,]+) (?:more )?(.+)$/.exec(raw);
+  if (n) return { min: Number(n[1]!.replaceAll(',', '')), name: n[2]!, exact: true };
+  return { min: 1, name: raw.replace(/^(?:an?|one|some|more|the|my|your|our|a few|any)(?: more)? /, ''), exact: false };
 }
 
-/** Adds the gains and the bank change of the step that just ended to those of the earlier steps. */
-export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<RunningInstruction, 'gainedItems' | 'bank' | 'slayer'>): StepProgress {
-  const gained = { ...earlier?.gained };
-  const banked = { ...earlier?.banked };
-  for (const [name, n] of Object.entries(cur.gainedItems ?? {})) gained[name] = (gained[name] ?? 0) + n;
-  const { first, last } = cur.bank ?? {};
-  if (first && last && first !== last) {
-    for (const name of new Set([...first.keys(), ...last.keys()])) {
-      const change = (last.get(name) ?? 0) - (first.get(name) ?? 0);
-      if (change) banked[name] = (banked[name] ?? 0) + change;
-    }
-  }
-  const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
-  return { gained, banked, ...(slayer.length ? { slayer } : {}), ...(earlier?.partial ? { partial: true } : {}) };
-}
+// ---------- places ----------
 
 /** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
 const AT_BANK_TILES = 10;
+const AT_TILE = 3;
+const PLACE_NICKNAMES: Record<string, string> = {
+  ardy: 'ardougne', fally: 'falador', cammy: 'camelot', lumby: 'lumbridge', barb: 'barbarian', edge: 'edgeville', wiz: 'wizards', tav: 'taverley',
+};
+// "seers" and "seers' village" both mean the bank "Seers' Village".
+const stems = (s: string) => normalize(s).replace(/[()]/g, ' ').split(' ').filter(w => w && !/^(?:village|the|town|city|of)$/.test(w))
+  .map(w => (PLACE_NICKNAMES[w] ?? w).replace(/'?s?'?$/, ''));
 /** The banks that a player can mean: "varrock west" gives one, "varrock" gives two and no words give all. */
 const namedBanks = (place: string) => {
-  // "seers" and "seers' village" both mean the bank "Seers' Village".
-  const stems = (s: string) => s.toLowerCase().replaceAll('’', "'").split(' ').filter(w => w && w !== 'village').map(w => w.replace(/'?s?'?$/, ''));
   const words = stems(place);
   return BANKS.filter(b => words.every(w => stems(b.name).includes(w)));
 };
 
-type Correction = Pick<InstructionResult, 'finishStatus' | 'summary'>;
-const unknown = (summary: string): Correction => ({ finishStatus: 'unverified', summary });
-const missed = (summary: string): Correction => ({ finishStatus: 'unsuccessful', summary });
+type Spot = { x: number; z: number; plane: number };
+const near = (a: { x: number; z: number }, b: { x: number; z: number }, tiles: number) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z)) <= tiles;
+const underground = (s: Spot) => s.z >= 6400;
+/** Every name of a tile: the region that the cards show and the named areas around it. */
+const namesAt = (s: Spot): string[] => [
+  regionName(s.x, s.z, s.plane),
+  ...worldKnowledge().areas().filter(a => a.rects.some(([x1, z1, x2, z2]) => s.x >= x1 && s.x <= x2 && s.z >= z1 && s.z <= z2)).map(a => a.name),
+];
+const nameFor = (s: Spot, words: string[]) => namesAt(s).find(name => { const have = stems(name); return words.every(w => have.includes(w)); });
 
-/** What the server and the quest list of the game say about quests. */
-export interface QuestFacts {
-  /** The quests that this request finished. */
-  count(): number;
-  /** Where a quest stands in the quest list, or null when the bot cannot read it or the name is no quest. */
-  state(name: string): QuestState | null;
+/** Was the account at such a spot? The last part of a request needs it now. An earlier part needs it once. */
+function stood(f: Facts, last: boolean, at: (s: Spot) => boolean): Spot | null {
+  if (last) return f.after && at(f.after) ? f.after : null;
+  return f.did.deeds.trail.find(at) ?? (f.after && at(f.after) ? f.after : null);
 }
 
-/** A successful tool call alone cannot certify a player request. Only downgrade a
- * proposed completion. Never turn an error, a stop or a request for input into success. */
-export function checkCompletion(
-  request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
-  quests: QuestFacts, result: InstructionResult, earlier?: StepProgress,
-): Correction | null {
-  const c = check(request, cur, before, after, quests, result, earlier);
-  if (c?.finishStatus !== 'unverified') return c;
-  // The player asked what happened. So the report comes first, and what the bot could not check follows it.
-  const report = result.summary.trim();
-  return /^(?:all )?(?:done|finished|success|completed?)?[.!\s]*$/i.test(report) ? c : unknown(report + '\n' + c.summary);
-}
-
-function check(
-  request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
-  questFacts: QuestFacts, result: InstructionResult, earlier?: StepProgress,
-): Correction | null {
-  if (result.verifiedWalk || result.verifiedSteps) return null;
-  const text = normalize(request).replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
-    .replace(/[.!?]+$/, '').replace(/,? (?:then|and) stop$/, '');
-  if (singleAttempt(text)) {
-    return cur.jobs === 1 && cur.jobActions === 1 ? null : unknown('I could not verify a single attempt.');
+function visit(target: string, f: Facts, last: boolean): Finding | null {
+  if (!f.after) return null;
+  const where = formatPlace(f.after.x, f.after.z, f.after.plane);
+  const tile = /\(?\b(\d{4}), ?(\d{4,5})\b\)?/.exec(target);
+  if (tile) {
+    const goal = { x: Number(tile[1]), z: Number(tile[2]) };
+    const spot = stood(f, last, s => near(s, goal, last ? AT_TILE : AT_TILE + 4));
+    return spot ? yes('At ' + formatPlace(spot.x, spot.z, spot.plane)) : unknown('The account ended at ' + where + '. That is not the requested tile.');
   }
+  const name = target.replace(/^(?:(?:the|a|my|your|our|nearest|closest) )+/, '');
+  const bank = /^(?:(.+?) )?bank(?: (?:in|at|of|near) (?:the )?(.+))?$/.exec(name);
+  if (bank) {
+    const banks = namedBanks(bank[1] ?? bank[2] ?? '');
+    if (!banks.length) return null;
+    const at = (s: Spot) => banks.find(b => b.plane === s.plane && near(b, s, AT_BANK_TILES));
+    const spot = stood(f, last, s => !!at(s));
+    return spot ? yes('At the bank: ' + at(spot)!.name) : unknown('The account ended at ' + f.after.x + ', ' + f.after.z + '. That is not at the requested bank.');
+  }
+  const words = stems(name);
+  if (!words.length) return null;
+  const spot = stood(f, last, s => !!nameFor(s, words));
+  if (spot) return yes('At ' + nameFor(spot, words));
+  const known = worldKnowledge().areas().some(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
+  return known ? unknown('The account ended at ' + where + '. That is not the requested place.') : null;
+}
+
+const CAVE = '(?:dungeon|caves?|cellar|basement|sewers?|crypt|tunnels?|underground)';
+const LEAVE = new RegExp(`^(?:leave|exit|escape(?: from)?|(?:get|go|climb|walk|(?:find|look for) (?:a|the|your) way)(?: back)?(?: up)? (?:out of|out|up from)) (?:the |this |that )?(.*?)\\s*${CAVE}$`);
+const ENTER = new RegExp(`^(?:enter|(?:go|get|climb|walk|head|return)(?: back)?(?: down)? (?:in|into|inside|to)) (?:the |a |that )?(.*?)\\s*${CAVE}$`);
+
+/** The game puts every cave far north of the surface, so the tile proves on which side the account is. */
+function side(text: string, f: Facts, last: boolean): Finding | null {
+  const out = LEAVE.exec(text);
+  const into = out ? null : ENTER.exec(text);
+  if (!out && !into || !f.after) return null;
+  const words = stems((out ?? into)![1]!);
+  const spot = stood(f, last, s => underground(s) === !!into && (!into || !words.length || !!nameFor(s, words)));
+  if (spot) return yes(into ? 'Underground' + (words.length ? ': ' + nameFor(spot, words) : '') : 'On the surface: ' + formatPlace(spot.x, spot.z, spot.plane));
+  if (!last) return unknown('I did not see the account ' + (into ? 'go underground.' : 'come back to the surface.'));
+  return into && words.length ? null : no('The account is ' + (underground(f.after) ? 'still underground.' : 'on the surface.'));
+}
+
+// ---------- skills ----------
+
+/** A step with no count: the XP of its skill shows that it happened. */
+const VERB_SKILL: Record<string, string> = {
+  cook: 'Cooking', smelt: 'Smithing', smith: 'Smithing', bury: 'Prayer', burn: 'Firemaking', light: 'Firemaking', fletch: 'Fletching', craft: 'Crafting',
+};
+const xpLine = (skill: string, n: number) => skill + ' +' + plural(n) + ' xp';
+
+// ---------- one part of a request ----------
+
+function judgePart(text: string, f: Facts, last: boolean): Finding | null {
+  const { before, after, did } = f;
 
   // Equipping an item leaves the total held unchanged. Check the worn slot by
   // name, and for removal require the item to have returned to the backpack.
-  const gear = /^(equip|wear|put on|unequip|take off|remove) (?:the |my )?(.+)$/.exec(text);
+  const gear = /^(equip|wear|put on|unequip|take off|remove) (?:the |my |your |our )?(.+)$/.exec(text);
   if (gear && after?.equipment) {
     const item = gear[2]!;
     const worn = quantity(Object.entries(after.equipment), item);
     if (['equip', 'wear', 'put on'].includes(gear[1]!)) {
-      if (worn > 0) return null;
+      if (worn > 0) return yes('Worn: ' + item);
     } else if (before?.equipment && !worn && quantity(Object.entries(before.equipment), item) > 0 &&
         quantity(Object.entries(after.inventory), item) > quantity(Object.entries(before.inventory), item)) {
-      return null;
+      return yes('In the backpack: ' + item);
     }
   }
 
@@ -125,64 +243,80 @@ function check(
     const target = Number(level?.[1] ?? skill?.[2]);
     const actual = after?.skills[key]?.level;
     if (actual === undefined) return unknown('I could not read the current skill level.');
-    return actual >= target ? null : missed(key + ' is level ' + actual + '. The requested level was ' + target + '.');
+    return actual >= target ? yes(key + ' is level ' + actual) : no(key + ' is level ' + actual + '. The requested level was ' + target + '.');
+  }
+
+  const train = /^(?:go|start|train|practi[cs]e|work on|do)(?: some| on| our| your| the)* ([a-z]+)(?: for .+| near .+| at .+| in .+)?$/.exec(text);
+  const trained = train && (train[1] === 'melee' ? ['Attack', 'Strength', 'Defence'] : [skillName(train[1]!)]);
+  if (trained?.[0]) {
+    const [best] = trained.map(s => [s!, did.xp[s!] ?? 0] as const).sort((a, b) => b[1] - a[1]);
+    return best![1] > 0 ? yes(xpLine(best![0], best![1])) : unknown('I saw no new ' + best![0] + ' XP.');
   }
 
   const quests = /^(?:finish|complete|do) (\d+|an?|one|another|the)(?: (?:more|new|other))* quests?$/.exec(text);
   if (quests) {
-    const count = questFacts.count();
+    const count = f.quests.count();
     const target = Number(quests[1]) || 1;
-    return count >= target ? null : unknown('I could verify ' + count + ' of ' + target + ' requested quests.');
+    return count >= target ? yes(count === 1 ? '1 quest complete' : count + ' quests complete') : unknown('I could verify ' + count + ' of ' + target + ' requested quests.');
   }
 
   const bank = /^(bank|deposit|withdraw) (\d+) (.+)$/.exec(text);
   if (bank) {
     const withdraw = bank[1] === 'withdraw';
-    const { banked } = addStepProgress(earlier, cur);
-    const { first, last } = cur.bank ?? {};
-    if ((!first || !last || first === last) && !Object.keys(banked).length) return unknown('I need bank counts from before and after the transfer.');
+    if (!f.bankSeenTwice && !Object.keys(did.banked).length) return unknown('I need bank counts from before and after the transfer.');
     const target = Number(bank[2]);
     const item = withoutPlace(bank[3]!);
-    const delta = quantity(Object.entries(banked), item) * (withdraw ? -1 : 1);
+    const delta = quantity(Object.entries(did.banked), item) * (withdraw ? -1 : 1);
     if (delta < target) {
-      const text = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + Math.max(0, delta) + ' of ' + target + ' requested.';
-      return earlier?.partial ? unknown(text) : missed(text);
+      const why = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + Math.max(0, delta) + ' of ' + target + ' requested.';
+      return f.partial ? unknown(why) : no(why);
     }
     if (withdraw && (!before || !after ||
         quantity(Object.entries(after.inventory), item) - quantity(Object.entries(before.inventory), item) < target)) {
       return unknown('I could not verify that the withdrawn items reached the inventory.');
     }
-    return null;
+    return yes('Bank: ' + item + (withdraw ? ' −' : ' +') + plural(delta));
   }
 
-  const visit = /^(?:go|walk|run|head|travel)(?: back)? to (?:(?:the|a|my|your|nearest|closest) )*(?:(.+?) )?bank$/.exec(text);
-  if (visit) {
-    const banks = namedBanks(visit[1] ?? '');
-    if (after && banks.length) {
-      const at = banks.some(b => b.plane === after.plane && Math.max(Math.abs(b.x - after.x), Math.abs(b.z - after.z)) <= AT_BANK_TILES);
-      return at ? null : unknown('The account ended at ' + after.x + ', ' + after.z + '. That is not at the requested bank.');
-    }
-  }
+  const trip = /^(?:go|walk|run|head|travel|return|get|come|teleport|tele)(?: back)?(?: over)? to (.+)$/.exec(text);
+  const there = trip && visit(trip[1]!, f, last);
+  if (there) return there;
 
   // "Bank everything" and "bank the oak logs" name no count. The bank must hold more and the backpack must hold none of it.
-  const store = /^(?:bank|deposit|store) (.+)$/.exec(text);
+  const store = /^(?:bank|deposit|store)(?: (.+))?$/.exec(text);
   if (store) {
-    const what = withoutPlace(store[1]!).replace(/^(?:all )?(?:of )?(?:the |my |your |our )?/, '');
-    const all = /^(?:all|everything|it all|items|stuff|inventory|backpack|inv|loot)?$/.test(what);
-    const moved = Object.entries(addStepProgress(earlier, cur).banked).filter(([, n]) => n > 0);
-    if (after && (all ? moved.length > 0 : quantity(moved, what) > 0)) {
-      const kept = all ? after.slots ?? Object.keys(after.inventory).length : quantity(Object.entries(after.inventory), what);
-      return kept === 0 ? null : unknown('The bank holds more now, but the backpack still holds ' + kept + (all ? ' used slots.' : ' of them.'));
+    const { min, name: what } = amount(withoutPlace(store[1] ?? 'everything').replace(/^(?:all )?(?:of )?(?:the |my |your |our )?/, ''));
+    const all = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv|loot|them|it|those)?$/.test(what);
+    const both = /^(?:everything )?in (?:the |your |our )?(?:pack|bag|backpack|inventory) and worn$/.test(what);
+    const moved = Object.entries(did.banked).filter(([, n]) => n > 0);
+    const slots = after && (after.slots ?? Object.keys(after.inventory).length);
+    const worn = Object.keys(after?.equipment ?? {}).length;
+    if (after && (all || both)) {
+      const kept = slots! + (both ? worn : 0);
+      const pronoun = /^(?:them|it|those|loot)$/.test(what);
+      const held = pronoun ? moved.reduce((n, [name]) => n + quantity(Object.entries(after.inventory), normalize(name)), 0) : kept;
+      if (moved.length > 0) {
+        const total = moved.length === 1 ? moved[0]![0] + ' +' + plural(moved[0]![1]) : moved.length + ' kinds of items added';
+        return held === 0 ? yes('Bank: ' + total) : unknown('The bank holds more now, but the backpack still holds ' + held + (pronoun ? ' of them.' : ' used slots.'));
+      }
+      // Nothing to bank is no failure. The empty backpack at the start and at the end shows it.
+      if (!pronoun && kept === 0 && before && (before.slots ?? Object.keys(before.inventory).length) === 0) return yes('The backpack is empty. It was empty before');
+    } else if (after && quantity(moved, what) > 0) {
+      const kept = quantity(Object.entries(after.inventory), what);
+      const n = quantity(moved, what);
+      if (kept > 0) return unknown('The bank holds more now, but the backpack still holds ' + kept + ' of them.');
+      return n >= min ? yes('Bank: ' + what + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
     }
   }
 
   // Only the words of the game count: a Slayer Master names a task, and a system message ends it.
-  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
+  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |ur |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
   if (task && (task[2] || task[1] === 'get')) {
-    const seen = addStepProgress(earlier, cur).slayer ?? [];
+    const seen = did.slayer;
     const got = seen.indexOf('assigned');
     const ok = task[1] !== 'get' ? seen.includes('done') : got >= 0 && (!task[3] || seen.indexOf('done', got) >= 0);
-    return ok ? null : unknown(task[1] === 'get' && got < 0
+    if (ok) return yes(task[1] !== 'get' || task[3] ? 'The game ended the Slayer task' : 'A Slayer Master gave a new task');
+    return unknown(task[1] === 'get' && got < 0
       ? 'I did not see a Slayer Master give a new task.' : 'I did not see the game message that ends a Slayer task.');
   }
 
@@ -191,35 +325,151 @@ function check(
     if (!before || !after) return unknown('I could not verify the item and coin balances.');
     const change = (name: string) => quantity(Object.entries(after.inventory), name) - quantity(Object.entries(before.inventory), name);
     const spent = -change('coins');
-    if (spent > Number(buy[2])) return missed('The coin balance fell by ' + spent + ', above the requested limit.');
-    return spent > 0 && change(buy[1]!) === 1 ? null : unknown('I could not verify the purchase and price.');
+    if (spent > Number(buy[2])) return no('The coin balance fell by ' + spent + ', above the requested limit.');
+    return spent > 0 && change(buy[1]!) === 1 ? yes('Bought: ' + buy[1] + ' for ' + plural(spent) + ' gp') : unknown('I could not verify the purchase and price.');
   }
 
-  const gather = /^(gather|collect|catch|fish|chop|cut|mine|get|cook|smelt|smith|make|craft|fletch) (\d+) (.+)$/.exec(text);
+  const talk = /^(?:talk|speak)(?: again)? (?:to|with) (?:the |an? )?(.+?)(?: again)?(?: once)?$/.exec(text);
+  if (talk) {
+    const words = stems(withoutPlace(talk[1]!));
+    const who = did.deeds.talked.find(name => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); });
+    return who ? yes(who + ' spoke with us') : unknown('I saw no words from "' + talk[1] + '".');
+  }
+
+  const kill = /^(kill|slay|defeat|beat|fight|attack) (.+?)$/.exec(text);
+  if (kill) {
+    const { min, name } = amount(withoutPlace(kill[2]!).replace(/ for (?!.*\d).+$/, ''));
+    const fell = quantity(Object.entries(did.deeds.felled), name);
+    if (fell >= min) return yes(fell === 1 ? '1 ' + name.replace(/s$/, '') + ' fell' : plural(fell) + ' ' + name.replace(/s?$/, 's') + ' fell');
+    const hits = quantity(Object.entries(did.deeds.hit), name);
+    if (/^(?:fight|attack)$/.test(kill[1]!) && min === 1 && hits > 0) return yes('Hits on ' + name + ': ' + plural(hits));
+    if (fell > 0 || hits > 0 || min > 1) return unknown('I saw ' + fell + ' of ' + min + ' ' + name + ' fall.');
+  }
+
+  if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) {
+    const coins = Math.max(quantity(Object.entries(did.gained), 'coins'), quantity(Object.entries(did.banked), 'coins'));
+    return coins > 0 ? yes('Coins +' + plural(coins)) : unknown('I saw no new coins.');
+  }
+
+  const gather = /^(gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|take|pick up|pick|find|buy|cook|smelt|smith|make|craft|fletch|spin)(?: for)?(?: us| me)? (.+)$/.exec(text);
   if (gather) {
-    const n = gathered(addStepProgress(earlier, cur).gained, gather[1]!, withoutPlace(gather[3]!));
+    const verb = gather[1]!;
+    const { min, name, exact } = amount(withoutPlace(gather[2]!));
+    // "chop trees" and "chop willow trees" ask for logs.
+    const plain = name.replace(/^trees?$/, 'logs').replace(/ trees?$/, '');
+    const items = exact ? [plain] : plain.split(/, | and /);
+    const counts = items.map(item => gathered(did.gained, verb, item));
+    const n = Math.min(...counts);
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
-    if (n >= Number(gather[2])) return null;
-    if (n > 0 || /^(?:gather|collect|catch|chop|mine)$/.test(gather[1]!)) return unknown('I only observed ' + n + ' of the requested ' + gather[2] + ' items gained.');
+    if (n >= min) return yes(items.map((item, i) => item[0]!.toUpperCase() + item.slice(1) + ' +' + plural(counts[i]!)).join(', '));
+    if (exact && (n > 0 || /^(?:gather|collect|catch|chop|mine)$/.test(verb))) return unknown('I only observed ' + n + ' of the requested ' + min + ' items gained.');
   }
 
-  // Moving near an entrance or gaining XP does not establish which side we reached.
-  if (/\b(?:get inside|way (?:in|inside)|enter|go inside|go through)\b/.test(text)) {
-    return unknown('I could not check that I got inside.');
-  }
+  const work = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|all|any) .+))?$/.exec(text);
+  const workSkill = work && Object.hasOwn(VERB_SKILL, work[1]!) ? VERB_SKILL[work[1]!]! : null;
+  if (workSkill && did.xp[workSkill]) return yes(xpLine(workSkill, did.xp[workSkill]!));
+
+  const cave = side(text, f, last);
+  if (cave) return cave;
+
   const begun = /^(?:start|begin) (?:the |a )?(?:quest )?(.+?)$/.exec(text);
   if (begun) {
-    const state = questFacts.state(begun[1]!);
-    if (state) return state === 'new' ? missed('The quest list of the game shows that this quest is not started.') : null;
+    const state = f.quests.state(begun[1]!);
+    if (state) return state === 'new' ? no('The quest list of the game shows that this quest is not started.') : yes('Quest list: ' + begun[1]!.replace(/ quest$/, '') + (state === 'done' ? ' finished' : ' started'));
   }
-  const namedQuest = /^(?:finish|complete|do)(?: off)? (?:the quest )?(.+?)(?: quest)?$/.exec(text);
-  const stage = namedQuest && questFacts.state(namedQuest[1]!);
-  if (stage) return stage === 'done' ? null : missed('The quest list of the game shows that this quest is ' + (stage === 'new' ? 'not started.' : 'started, but not finished.'));
-  if (namedQuest && cur.questCompletions?.some(name => normalize(name).replaceAll('’', "'") === namedQuest[1]!.replaceAll('’', "'"))) return null;
-  if (result.changedBy === 'set_goal' && /\b(?:goal|autopilot)\b/.test(text)) return null;
-  if (result.changedBy?.endsWith('_timer') && /\b(?:timer|remind)\b/.test(text)) return null;
-  if (result.changedBy?.endsWith('_script') && /\bscript\b/.test(text)) return null;
-  if (/^(?:check|inspect|show|look|read|report|tell|list)\b/.test(text) && !/\b(?:and|then)\b/.test(text)) return null;
-  // An unrelated change in the game cannot certify success.
-  return unknown('I could not check this in the game.');
+  const namedQuest = /^(?:finish|complete|do)(?: off)? (?:both )?(?:the quest )?(.+?)(?: quests?)?$/.exec(text);
+  if (namedQuest) {
+    const names = f.quests.state(namedQuest[1]!) ? [namedQuest[1]!] : namedQuest[1]!.split(/, | and /);
+    const states = names.map(name => f.quests.state(name));
+    const recorded = (name: string) => f.questCompletions.some(q => normalize(q) === name);
+    if (states.every((s, i) => s === 'done' || recorded(names[i]!))) return yes('Quest list: ' + names.join(' and ') + ' finished');
+    const open = states.findIndex(s => s === 'new' || s === 'started');
+    if (open >= 0 && states.every(Boolean)) {
+      return no('The quest list of the game shows that ' + (names.length > 1 ? names[open] : 'this quest') + ' is ' + (states[open] === 'new' ? 'not started.' : 'started, but not finished.'));
+    }
+  }
+
+  if (f.changedBy === 'set_goal' && /\b(?:goals?|autopilot)\b/.test(text)) return yes();
+  if (f.changedBy?.endsWith('_timer') && /\b(?:timers?|remind)\b/.test(text)) return yes();
+  if (f.changedBy?.endsWith('_script') && /\bscripts?\b/.test(text)) return yes();
+  if (/^(?:check|inspect|show|look|read|report|tell|list)\b/.test(text)) return yes();
+  return null;
+}
+
+// ---------- the whole request ----------
+
+const LEAD = /^(?:(?:i (?:just |already )?(?:did|said|told you|asked|meant|want you to|need you to)|(?:ok(?:ay)?|so|now|hey|hi|oi|alright|well|please|pls|plz|just|lets|let's)\b|(?:no|nope|yes|yeah|lol|good|great|thanks|fine)(?=[,.!:])|(?:can|could|would|will) you|you (?:need|have) to|(?:go|come|try) and)[\s,.:!]*)+/;
+const plainWords = (request: string): string => normalize(request).replace(LEAD, '')
+  .replace(/[.!?\s]+$/, '').replace(/,? (?:for (?:me|us)|please|pls|thanks|thank you|now)$/, '').replace(/[,.;]? (?:then |and |and then )?stop(?: there)?$/, '');
+
+const VERBS = 'walk|go|run|head|travel|return|teleport|leave|exit|enter|climb|bank|deposit|store|withdraw|get|grab|fetch|take|pick|find|buy|sell|make|earn|gather|collect|catch|fish|chop|cut|mine|cook|smelt|smith|craft|fletch|spin|bury|burn|light|kill|slay|defeat|beat|fight|attack|train|practice|talk|speak|ask|tell|give|use|open|equip|wear|put|remove|drop|eat|drink|start|begin|finish|complete|do|check|look|show|report|read|list|inspect|prepare|prep|stop|clear|set|try|choose|come|wait|keep|follow|explore|search';
+const NEXT = new RegExp(`\\s*(?:[;.]\\s+(?:and |then )*|,?\\s*\\b(?:and then|then|after that)\\b,?\\s+|,\\s*(?:and )?(?=(?:${VERBS})\\b)|\\s+and\\s+(?=(?:${VERBS})\\b))`);
+// "Chop and bank logs" has two verbs. In "go to the bank and look around" the first word is a place.
+const TWO_VERBS = new RegExp(`(?<=^|[,;.] |\\b(?:and|then) )(${VERBS}) and (?!prep)(${VERBS}) ((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
+
+const LIMIT = /\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|keep|no (?!one\b)\w+)\b/;
+const PRICE = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)/;
+
+/** "chop oak logs, then bank them" gives two parts. "Chop and bank oak logs" also does. */
+export function requestParts(text: string): string[] {
+  const parts = text.replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.trim()).filter(Boolean);
+  // "Bank and prepare, then get a task": the step that needed the preparation proves it.
+  return parts.flatMap((p, i) => {
+    const prep = /^(?:prep|prepare|get ready)\b(?: (?:to|for)(?: us| me)? (.+))?/.exec(p);
+    return !prep ? [p] : prep[1] ? [prep[1]] : i === parts.length - 1 ? [p] : [];
+  });
+}
+
+function findingsFor(text: string, f: Facts): Finding[] {
+  const whole = judgePart(text, f, true);
+  const parts = requestParts(text);
+  if (whole && (whole.state === 'yes' && whole.text || parts.length < 2)) return [whole];
+  // Moving near an entrance or gaining XP does not establish which side we reached.
+  const fallback = (part: string) => unknown(/\b(?:get inside|way (?:in|inside)|enter|go inside|go through)\b/.test(part) ? 'I could not check that I got inside.'
+    : parts.length > 1 ? 'I could not check "' + part + '" in the game.' : NOT_CHECKED);
+  // "Ok, please" has no part that the game can show.
+  return parts.length ? parts.map((part, i) => judgePart(part, f, i === parts.length - 1) ?? fallback(part)) : [unknown(NOT_CHECKED)];
+}
+
+/**
+ * Compares the request with the game. A "done" of the AI falls when a part is missing or cannot be checked.
+ * An "unverified" of the AI becomes done when the game proves every part.
+ */
+export function judgeRequest(
+  request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
+  quests: QuestFacts, result: InstructionResult, earlier?: StepProgress,
+): Verdict {
+  if (result.verifiedWalk || result.verifiedSteps !== undefined) {
+    const fact = result.finishStatus !== 'done' ? '' : result.verifiedWalk ? 'The account stood on each tile of the walk' : result.verifiedSteps ? 'The game confirmed each step' : '';
+    return { correction: null, proof: fact ? [yes(fact)] : [] };
+  }
+  // The answer of a player can change the request, so the words from before it can prove a success only.
+  const [asked, answer] = request.split(CLARIFICATION);
+  const text = plainWords(asked!);
+  const did = addStepProgress(earlier, { ...cur, xp: cur.xp ?? xpBetween(before, after) });
+  const { first, last } = cur.bank ?? {};
+  const findings = singleAttempt(text)
+    ? [cur.jobs === 1 && cur.jobActions === 1 ? yes('One try, one action') : unknown('I could not verify a single attempt.')]
+    : findingsFor(text, {
+      before, after, quests, did: { ...did, xp: did.xp ?? {}, deeds: addDeeds(did.deeds, undefined), slayer: did.slayer ?? [] },
+      partial: earlier?.partial === true, bankSeenTwice: !!first && !!last && first !== last,
+      questCompletions: cur.questCompletions ?? [], changedBy: result.changedBy,
+    });
+  const proof = answer ? findings.map(p => (p.state === 'no' ? unknown(p.text) : p)) : findings;
+  const bad = proof.find(p => p.state === 'no') ?? proof.find(p => p.state === 'unknown');
+  const shown = proof.filter(p => p.text && p.text !== NOT_CHECKED);
+  // The findings say what happened, not what the account left alone or how it got there.
+  const limited = answer !== undefined || LIMIT.test(text.replace(PRICE, ''));
+  if (shown.length && proof.some(p => p.state === 'yes' && !p.text)) shown.push(unknown('The rest is my own report.'));
+  if (limited && shown.length) shown.push(unknown(answer ? 'I did not check your answer.' : 'I did not check the limits in your request.'));
+  if (result.finishStatus === 'unverified') {
+    if (bad || limited || !proof.every(p => p.text)) return { correction: null, proof: shown };
+    return { correction: { finishStatus: 'done', summary: result.summary.replace('\n' + NOT_CHECKED, '') }, proof: shown };
+  }
+  if (!bad) return { correction: null, proof: shown };
+  // The report of the AI stays when the bot could not check it. It falls when the game shows the opposite.
+  const report = result.summary.trim();
+  const bare = /^(?:all )?(?:done|finished|success|completed?)?[.!\s]*$/i.test(report);
+  const summary = bad.state === 'no' || bare ? bad.text : report + '\n' + bad.text;
+  return { correction: { finishStatus: bad.state === 'no' ? 'unsuccessful' : 'unverified', summary }, proof: shown };
 }
