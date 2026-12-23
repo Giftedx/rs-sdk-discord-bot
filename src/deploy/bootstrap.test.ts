@@ -180,6 +180,13 @@ test('.env.example lists no variable that nothing in the repository reads', () =
 const boxdFiles = (/^BOXD_FILES=\(([^)]*)\)$/m.exec(read('../../scripts/server-deploy-check.sh'))?.[1] ?? '')
   .split(/\s+/).filter(Boolean);
 
+test('phase install creates files that the users rsgame and rsbox can read, whatever the umask of the server is', () => {
+  const body = script.slice(script.indexOf('\ninstall_app() {'), script.indexOf('\n}\n', script.indexOf('\ninstall_app() {')));
+  const writers = body.split('\n').filter(line => /git clone|git reset|bun install --/.test(line));
+  expect(writers).toHaveLength(3);
+  for (const line of writers) expect(line).toMatch(/(?:bash -lc '|as_app ")umask 022 && /);
+});
+
 test('docs/deploy-server.md installs exactly the files of the root-owned rs-boxd copy', () => {
   expect(boxdFiles).toContain('src/box/boxd.ts');
   // A command that goes on over several lines with a trailing backslash counts as one line.

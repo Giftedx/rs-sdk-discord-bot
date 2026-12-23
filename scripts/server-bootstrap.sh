@@ -195,11 +195,13 @@ install_app() {
     exit 1
   fi
   echo "== clone $branch to $APP_DIR"
+  # The users rsgame and rsbox read this checkout. Under a server umask of 027 they cannot read a new file,
+  # and rs-gamelink fails with EACCES.
   if [ ! -d "$APP_DIR/.git" ]; then
     install -d -o "$APP_USER" -g "$APP_USER" -m 755 "$APP_DIR"
-    sudo -u "$APP_USER" -H bash -lc 'git clone -q --recurse-submodules --branch "$1" "$2" "$3"' _ "$branch" "$BARE_REPO" "$APP_DIR"
+    sudo -u "$APP_USER" -H bash -lc 'umask 022 && git clone -q --recurse-submodules --branch "$1" "$2" "$3"' _ "$branch" "$BARE_REPO" "$APP_DIR"
   else
-    sudo -u "$APP_USER" -H bash -lc 'cd "$2" && git fetch -q origin && git checkout -q "$1" && git reset -q --hard "origin/$1" && git submodule update -q --init --recursive' _ "$branch" "$APP_DIR"
+    sudo -u "$APP_USER" -H bash -lc 'umask 022 && cd "$2" && git fetch -q origin && git checkout -q "$1" && git reset -q --hard "origin/$1" && git submodule update -q --init --recursive' _ "$branch" "$APP_DIR"
   fi
   as_app "cd $APP_DIR && git log -1 --format='commit %h %s' && git -C vendor/rs-sdk log -1 --format='rs-sdk %h'"
   as_app "install -d -m 700 $APP_DIR/secrets && install -d -m 750 $APP_DIR/measurements/raw"
@@ -207,7 +209,7 @@ install_app() {
   echo "== bun install (no browser download)"
   # Chromium runs only from the root-owned copy of phase chrome. puppeteer downloads no browser
   # into the cache of rsbot, and a copy from an earlier run is removed.
-  as_app "cd $APP_DIR && PUPPETEER_SKIP_DOWNLOAD=1 \$HOME/.bun/bin/bun install --frozen-lockfile"
+  as_app "umask 022 && cd $APP_DIR && PUPPETEER_SKIP_DOWNLOAD=1 \$HOME/.bun/bin/bun install --frozen-lockfile"
   as_app "rm -rf \$HOME/.cache/puppeteer"
   echo "install done"
 }
