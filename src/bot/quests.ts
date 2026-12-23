@@ -99,17 +99,20 @@ export function createQuestBook(ctx: QuestBookContext): QuestBook {
     const before = saved();
     const now = Date.now();
     const cur = ctx.current;
-    const have = new Set(db.finishedQuests(guild).map(q => questKey(known(q.name))));
+    const have = new Map(db.finishedQuests(guild).map(q => [questKey(known(q.name)), q]));
     for (const q of list) {
       if (q.state !== 'done') continue;
       const name = known(q.name);
-      if (have.has(questKey(name))) continue;
+      const old = have.get(questKey(name));
       const was = before?.list.find(b => b.name === q.name)?.state;
       const changed = was !== undefined && was !== 'done';
+      // A record from before the last read was wrong when that list showed the quest unfinished.
+      if (old && !(changed && old.at < before!.time)) continue;
       // The list was read at the start of each request. So a change after that read belongs to the request.
       const inRequest = changed && cur !== null && before!.time >= cur.startedAt;
       // Nobody knows when an older quest ended. Time 0 keeps it off the calendar.
-      db.recordQuest(guild, name, inRequest ? cur.row.id : null, changed ? now : 0);
+      if (old) db.redoQuest(guild, old.name, inRequest ? cur.row.id : null, now);
+      else db.recordQuest(guild, name, inRequest ? cur.row.id : null, changed ? now : 0);
       log(`quest recorded from the quest list: ${name}`);
       if (!changed) continue;
       db.addFeat(guild, { kind: 'quest', name }, inRequest ? playerOf(cur.row) : null);
