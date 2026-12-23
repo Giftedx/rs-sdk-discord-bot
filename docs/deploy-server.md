@@ -603,7 +603,7 @@ An update can migrate `bot.sqlite` to a newer schema, and an older build then re
 |---|---|---|
 | `facts` | root | Prints CPU count, memory, disk, kernel, OS, and two sysctl values. Changes nothing. |
 | `prepare` | root | Installs `git`, `unzip`, `curl`, `ca-certificates`, and Chrome libraries via `apt`. Creates `rsbot` with no sudo right. Installs Bun 1.4.5 (verified against `BUN_ZIP_SHA256`) as the root-owned `/usr/local/bin/bun` (mode `755`) and gives `rsbot` a copy in `/home/rsbot/.bun/bin`. Creates `/home/rsbot/repo.git`. |
-| `install <branch>` | root, and `rsbot` | Clones or resets `/opt/rs-discord-bot` (owner `rsbot`, mode `755`) with submodules. Creates `secrets/` (mode `700`) and `measurements/raw/`. Runs `bun install --frozen-lockfile` with `PUPPETEER_SKIP_DOWNLOAD=1` and removes `/home/rsbot/.cache/puppeteer`. |
+| `install <branch>` | root, and `rsbot` | Clones or resets `/opt/rs-discord-bot` (owner `rsbot`, mode `755`) with submodules. It sets `umask 022`, so `rsgame` and `rsbox` can read the new files. Creates `secrets/` (mode `700`) and `measurements/raw/`. Runs `bun install --frozen-lockfile` with `PUPPETEER_SKIP_DOWNLOAD=1` and removes `/home/rsbot/.cache/puppeteer`. |
 | `chrome` | root | Downloads Chrome for Testing to `/opt/rs-chrome/<version>/chrome-linux64/` (`root:root` `755`/`644`, `/opt/rs-chrome` `0750` `root:<group>`), verifies `CHROME_ZIP_SHA256`, installs and loads `/etc/apparmor.d/rsbot-chrome-for-testing`, writes `RS_CHROME_PATH` to `server.env` (and updates `/etc/rs-gamelink/gamelink.env` if present), and adds `server.env` sourcing to `/home/rsbot/.profile`. |
 | `create-account-env <account>` | `rsbot` | Writes `/opt/rs-discord-bot/secrets/account.env` (mode `600`) once. |
 
