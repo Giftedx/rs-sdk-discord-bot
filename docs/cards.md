@@ -64,7 +64,7 @@ One account, many players. **Our Story** keeps the levels, quests and deaths of 
 <a href="assets/card-story.png"><img src="assets/card-story.png" width="560" alt="Sample story, day 24. Six players of nine with their levels, quests and requests. The latest feats start with Slayer 38 to 49, thanks to Robin."></a>
 
 Choose **Our Story** on the status card, use `/story` or ask `show our story`.
-Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line.
+Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line. Levels from a player's request and levels without a player get separate lines.
 A feat of autopilot, a timer or a trigger has no name. A death has no name either.
 After an upgrade, the story starts with the events and requests that the database still holds. An old request without a user ID names a player only if one known player used that display name.
 A player can remove their name with `/story forget_me:true`.
