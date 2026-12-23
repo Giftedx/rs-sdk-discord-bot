@@ -1024,4 +1024,126 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
     }), { stopOnCombat: true });
     expect(r4.picked).toEqual([]);
   });
+
+  test('sail pays the customs officer with "Ok." and refuses the ship that goes elsewhere', async () => {
+    const trip = async (destination: string, startX: number) => {
+      const pages: string[][] = [
+        ['Can I journey on this ship?', 'Does Karamja have unusual customs then?'],
+        ['Why?', 'Search away, I have nothing to hide.', "You're not putting your hands on my things!"],
+        ['Ok.', "Oh, I'll not bother then."],
+      ];
+      const said: string[] = [];
+      let page = -1;
+      const player = { ...alivePlayer(), worldX: startX, worldZ: 3147, level: 0 };
+      const state = () => ({
+        player,
+        nearbyLocs: [],
+        nearbyNpcs: [{ index: 1, name: 'Customs officer', distance: 1, optionsWithIndex: [{ text: 'Talk-to', opIndex: 1 }] }],
+        dialog: page >= 0 && page < pages.length
+          ? { isOpen: true, isWaiting: false, pageId: 'p' + page, options: pages[page]!.map((text, i) => ({ index: i + 1, componentId: 10 + i, text })) }
+          : { isOpen: false, isWaiting: false, options: [] },
+      });
+      const click = (text: string) => {
+        said.push(text);
+        page++;
+        if (page === pages.length) player.worldX += 100;
+        return { success: true, message: 'ok' };
+      };
+      const sdk = {
+        getState: state,
+        waitForTicks: async () => {},
+        sendTalkToNpc: async () => { page = 0; return { success: true, message: 'ok' }; },
+        sendClickDialog: async (i: number) => click(pages[page]![i - 1]!),
+        clickDialogByText: async (p: string | RegExp) => click(pages[page]!.find(t => (typeof p === 'string' ? t === p : p.test(t)))!),
+      } as unknown as HelperSdk;
+      const r = await sail({}, sdk, destination);
+      return { ok: r.ok, message: r.message, said };
+    };
+    const paid = ['Can I journey on this ship?', 'Search away, I have nothing to hide.', 'Ok.'];
+    expect(await trip('port sarim', 2953)).toMatchObject({ ok: true, said: paid });
+    expect(await trip('ardougne', 2772)).toMatchObject({ ok: true, said: paid });
+    expect(await trip('mainland', 2772)).toMatchObject({ ok: true, said: paid });
+    const wrong = await trip('port sarim', 2772);
+    expect(wrong).toMatchObject({ ok: false, said: [] });
+    expect(wrong.message).toContain('sails to ardougne');
+    expect(await trip('ardougne', 2953)).toMatchObject({ ok: false, said: [] });
+  });
+
+  test('ensureBank closes an open shop first, because openBank takes any open interface for a bank', async () => {
+    const calls: string[] = [];
+    let shopOpen = true;
+    const sdk = {
+      getState: () => ({ player: { ...alivePlayer(), worldX: 3092, worldZ: 3243, level: 0 }, interface: { isOpen: shopOpen, interfaceId: 3824, options: [] }, bank: { isOpen: false, items: [] } }),
+      isBankOpen: () => false,
+    } as unknown as HelperSdk;
+    const bot = {
+      walkTo: async () => ({ success: true }),
+      closeInterface: async () => { calls.push('close'); shopOpen = false; return { success: true }; },
+      openBank: async () => { calls.push(shopOpen ? 'open over shop' : 'open'); return { success: true }; },
+    } as unknown as Parameters<typeof ensureBank>[0];
+    expect((await ensureBank(bot, sdk)).ok).toBe(true);
+    expect(calls).toEqual(['close', 'open']);
+
+    shopOpen = true;
+    const stuck = await ensureBank({ ...bot, closeInterface: async () => ({ success: false, message: 'timeout' }) }, sdk);
+    expect(stuck).toMatchObject({ ok: false });
+    expect(stuck.message).toContain('timeout');
+    expect(calls).toEqual(['close', 'open']);
+  });
+
+  test('withdrawItems reports a partial fill as withdrawn and still fails a required item', async () => {
+    const items = [{ id: 379, name: 'Lobster', count: 3, slot: 0 }];
+    const sdk = {
+      getState: () => ({ player: alivePlayer(), bank: { isOpen: true, items } }),
+      isBankOpen: () => true,
+      getBankItems: () => items,
+    } as unknown as HelperSdk;
+    const bot = {
+      walkTo: async () => ({ success: true }),
+      openBank: async () => ({ success: true }),
+      withdrawItem: async () => ({ success: false, reason: 'partial_fill', amountWithdrawn: 3, message: 'Withdrew Lobster x3 of 5 requested' }),
+    };
+    expect(await withdrawItems(bot, sdk, [{ name: 'Lobster', amount: 5 }]))
+      .toEqual({ ok: false, withdrew: ['Lobster'], missing: [], message: 'Withdrew Lobster x3 of 5 requested' });
+    expect(await withdrawItems(bot, sdk, [{ name: 'Lobster', amount: 5, optional: true }]))
+      .toEqual({ ok: true, withdrew: ['Lobster'], missing: [], message: 'Withdrew 1 item(s); only part of: Lobster x3 of 5' });
+  });
+
+  test('lootNearby takes every identical item on one tile', async () => {
+    let ground = [1, 2, 3].map(() => ({ id: 207, name: 'Herb', count: 1, x: 3200, z: 3200, distance: 0, reachable: true }));
+    const sdk = {
+      getState: () => ({ player: alivePlayer() }),
+      getInventory: () => [],
+      scanGroundItems: async () => ground,
+    } as unknown as HelperSdk;
+    const bot = { pickupItem: async () => { ground = ground.slice(1); return { success: true }; } };
+    expect((await lootNearby(bot, sdk)).picked.length).toBe(3);
+    ground = [1, 2, 3].map(() => ({ id: 207, name: 'Herb', count: 1, x: 3200, z: 3200, distance: 0, reachable: true }));
+    expect((await lootNearby(bot, sdk, { maxItems: 2 })).picked.length).toBe(2);
+  });
+
+  test('lootNearby eats for space only when the bite frees a slot', async () => {
+    const run = async (food: string, keepsSlot: boolean, eatForSpace: boolean | RegExp = true) => {
+      let inv = [{ slot: 0, id: 1, name: food, count: 1 }, ...Array.from({ length: 27 }, (_, i) => ({ slot: i + 1, id: 900 + i, name: 'Junk', count: 1 }))];
+      const ate: string[] = [];
+      const picked: string[] = [];
+      const ground = [1, 2].map(i => ({ id: 200 + i, name: 'Herb', count: 1, x: 3200 + i, z: 3200, distance: i, reachable: true }));
+      const sdk = {
+        getState: () => ({ player: alivePlayer() }),
+        getInventory: () => inv,
+        scanGroundItems: async () => ground.filter(g => !picked.includes(String(g.id))),
+      } as unknown as HelperSdk;
+      const r = await lootNearby({
+        eatFood: async (f: any) => { ate.push(f.name); if (!keepsSlot) inv = inv.filter(i => i.slot !== f.slot); return { success: true }; },
+        pickupItem: async (g: any) => { picked.push(String(g.id)); inv = [...inv, { slot: 0, id: g.id, name: g.name, count: 1 }]; return { success: true }; },
+      }, sdk, { eatForSpace });
+      return { ate, picked: r.picked.length, skippedFull: r.skippedFull };
+    };
+    expect(await run('Lobster', false)).toEqual({ ate: ['Lobster'], picked: 1, skippedFull: 1 });
+    // A cake has three bites and a stew leaves a bowl, so neither is eaten by default.
+    expect(await run('Cake', true)).toEqual({ ate: [], picked: 0, skippedFull: 2 });
+    expect(await run('Stew', true)).toEqual({ ate: [], picked: 0, skippedFull: 2 });
+    // A caller can name one. One bite that keeps the slot ends the eating.
+    expect(await run('Cake', true, /cake/i)).toEqual({ ate: ['Cake'], picked: 0, skippedFull: 2 });
+  });
 });

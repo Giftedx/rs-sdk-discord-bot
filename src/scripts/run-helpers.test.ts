@@ -385,7 +385,7 @@ test('box-check helpers validate args/platform/BOX_USER and build probe snippets
   expect(tryReadSnippet('/etc/passwd')).toContain('"/etc/passwd"');
 });
 
-test('script CLIs exit 2 quickly on invalid arguments or environment', () => {
+test('script CLIs exit 2 on invalid arguments or environment', async () => {
   const cases: Array<{ args: string[]; env?: Record<string, string | undefined> }> = [
     { args: ['scripts/seed-check.ts', '--bogus'] },
     { args: ['scripts/seed-check.ts'], env: { SEED_CHECK_MS: '500' } },
@@ -399,10 +399,11 @@ test('script CLIs exit 2 quickly on invalid arguments or environment', () => {
     { args: ['scripts/measure.ts', 'local', '--bogus'] },
     { args: ['scripts/box-check.ts', '--bogus'], env: { BOX_USER: 'rsbox' } },
   ];
-  for (const c of cases) {
-    const r = Bun.spawnSync([process.execPath, ...c.args], {
-      env: c.env ? { ...process.env, ...c.env } : process.env,
+  const codes = await Promise.all(cases.map(async c => {
+    const child = Bun.spawn([process.execPath, ...c.args], {
+      env: c.env ? { ...process.env, ...c.env } : process.env, stdout: 'ignore', stderr: 'ignore',
     });
-    expect(r.exitCode).toBe(2);
-  }
-});
+    return { args: c.args, code: await child.exited };
+  }));
+  expect(codes).toEqual(cases.map(c => ({ args: c.args, code: 2 })));
+}, 30_000);

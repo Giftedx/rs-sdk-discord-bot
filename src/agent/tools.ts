@@ -158,12 +158,12 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     },
     {
       name: 'find_source',
-      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, direct NPC drops, and shared drop tables (herbs, gems, rare drop table), sorted nearest-first when position is known.',
+      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, NPC drops with their odds, and shared drop tables (herbs, gems, rare drop table), sorted nearest-first when position is known.',
       input_schema: obj({ item: { type: 'string' } }, ['item']),
     },
     {
       name: 'inspect_npc',
-      description: 'Inspect a rev-289 NPC before combat, Slayer, or farming: combat level, HP, estimated max hit, aggressiveness vs current combat level, spawns, and full drop intelligence (always drops, shared herb/gem/rare/clue tables, quantities, GP/alch values, food/stackable tags).',
+      description: 'Inspect a rev-289 NPC before combat, Slayer, or farming: combat level, HP, estimated max hit, aggressiveness vs current combat level, spawns, and full drop intelligence (always drops, odds, shared herb/gem/rare/clue tables, quantities, GP/alch values, food/stackable tags).',
       input_schema: obj({ npc: { type: 'string' } }, ['npc']),
     },
     { name: 'notes_read', description: 'Read your notes: the fact notes (notes.md) and the task notes (task.md). They stay between instructions and restarts.', input_schema: obj({}, []) },

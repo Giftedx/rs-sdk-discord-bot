@@ -140,6 +140,9 @@ describe('validateCardData', () => {
     expect(() => validateCardData('live_status', { state: 'bogus', headline: 'x', queueLength: 0 })).toThrow(/state/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, hp: { hp: 300, maxHp: 99 } })).toThrow(/hp/);
     expect(() => validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: { title: 'g', pct: 101 } })).toThrow(/pct/);
+    // set_goal accepts targets up to the largest item stack, and total XP can pass one billion.
+    const bigGoal = { title: 'g', current: 1_300_000_000, target: 2_147_483_647 };
+    expect(validateCardData('live_status', { state: 'idle', headline: 'x', queueLength: 0, goal: bigGoal }).goal).toEqual(bigGoal);
   });
 
   test('a receipt keeps only bounded quest completion data and never accepts art from the caller', () => {

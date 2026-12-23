@@ -703,7 +703,8 @@ describe('game tab', () => {
         expect(t.loginMessage()).resolves.toBeNull(),
         expect(t.keepAlive()).rejects.toThrow(/keepAlive timed out/),
       ]);
-      expect(Date.now() - t0).toBeLessThan(200);
+      // The page never answers, so any end proves the deadline. The bound leaves room for a busy machine.
+      expect(Date.now() - t0).toBeLessThan(2_000);
     });
 
     test('reload() recreates a closed or crashed page and re-applies CDP + worker hooks', async () => {

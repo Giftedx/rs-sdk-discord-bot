@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { createStore } from '../agent/store';
+import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import type { WakeInput } from '../orchestrator/wakes';
@@ -365,6 +366,45 @@ describe('an idle logout in the poller', () => {
     fx.poller.tick();
     fx.poller.tick();
     expect(emitted).toEqual([]);
+    fx.db.close();
+  });
+
+  test('a death that a logout sends out still has the place of the last state', () => {
+    const fx = makePollerFixture();
+    const places: (string | null)[] = [];
+    fx.ctx.emit = e => { if (e.kind === 'death') { const s = fx.poller.prevEvents(); places.push(s ? s.x + ',' + s.z : null); } };
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    fx.poller.tick();
+    fx.setState(makeWorldState({ tick: 12, player: { ...makeWorldState().player!, hp: 0 } } as Partial<BotWorldState>));
+    fx.poller.tick();
+    expect(places).toEqual([]);
+    fx.setTab('out_of_game');
+    fx.setState(null);
+    fx.poller.tick();
+    expect(places).toEqual(['3222,3218']);
+    expect(fx.poller.prevEvents()).toBeNull();
+    fx.db.close();
+  });
+
+  test('the autopilot waits while the tab starts, and runs in the game or after an idle logout', () => {
+    const fx = makePollerFixture();
+    fx.ctx.getGoalSpec = () => ({
+      metric: 'item_count', key: 'Shark', target: 30, baseline: 0, startedAt: 0,
+      autopilot: { script: 's', timeoutS: 60, maxHours: 1, startedAt: 0, runs: 0, failures: 0 },
+    });
+    const next = (tab: string, reason: string | null) => {
+      fx.setTab(tab);
+      fx.ctx.link.tabReason = () => reason;
+      fx.poller.tick();
+      return fx.wakeTicks.at(-1)!.autopilot != null;
+    };
+    expect(next('starting', null)).toBe(false);
+    fx.setState(makeWorldState());
+    expect(next('in_game', null)).toBe(true);
+    fx.setState(null);
+    expect(next('out_of_game', 'reloading')).toBe(false);
+    expect(next('out_of_game', LOGGED_OUT_REASON)).toBe(true);
     fx.db.close();
   });
 

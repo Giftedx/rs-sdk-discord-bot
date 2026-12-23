@@ -7,6 +7,7 @@ import { goalSummary } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
+import { isResting } from './idle-logout';
 import { bankCountMap, observeBank } from './receipt';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
@@ -107,7 +108,6 @@ export function createGuildPoller(ctx: GuildContext) {
   }
 
   function flushSession(canEmit: boolean): void {
-    prevEvents = null;
     prevBankItems = null;
     quests.reset();
     wakes.resetSession?.(guildName);
@@ -120,6 +120,8 @@ export function createGuildPoller(ctx: GuildContext) {
       }
     }
     pendingDeathFrame = null;
+    // The death card reads its place from the last state, so clear the state after the held deaths go out.
+    prevEvents = null;
     if (ctx.current === null && !link.framesActive()) {
       ctx.recentFrames.length = 0;
     }
@@ -286,7 +288,10 @@ export function createGuildPoller(ctx: GuildContext) {
     const jobRunning = runner.isRunning();
     const canNonUrgent = ctx.current === null && !paused && bStatus.canWake;
     // An autopilot run makes no model call: only a pause, the monthly cap or other work holds it back.
-    const autopilotOn = ctx.current === null && !paused && bStatus.blocked !== 'month_cap'
+    // A run without the game fails at once, and two failures end the autopilot. So it waits while the tab starts
+    // or reloads. A tab that rests after an idle logout logs in for the queued run.
+    const canReachGame = inGame || isResting(tab, link.tabReason());
+    const autopilotOn = canReachGame && ctx.current === null && !paused && bStatus.blocked !== 'month_cap'
       && ctx.getGoalSpec()?.autopilot != null && !db.hasActiveWake(guildName, 'autopilot');
     const hasWaiting = canNonUrgent || autopilotOn ? db.countWaiting(guildName) > 0 : false;
     const checkTimersAndReview = canNonUrgent && !hasWaiting && !jobRunning;

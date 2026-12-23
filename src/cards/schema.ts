@@ -758,9 +758,9 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         const gw = `${w}.goal`;
         const g = obj(o.goal, gw);
         const goal: LiveStatusGoal = { title: str(g, 'title', 120, gw) };
-        const current = optNum(g, 'current', gw, 0, 1_000_000_000);
+        const current = optNum(g, 'current', gw);
         if (current !== undefined) goal.current = current;
-        const target = optNum(g, 'target', gw, 1, 1_000_000_000);
+        const target = optNum(g, 'target', gw, 1, 2_147_483_647);
         if (target !== undefined) goal.target = target;
         if (g.pct !== undefined) goal.pct = num(g, 'pct', gw, 0, 100, false);
         if (g.met !== undefined) {

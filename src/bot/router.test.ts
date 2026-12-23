@@ -1207,4 +1207,37 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     expect(prompts[1]).toContain('Shared drop table: Herb table (~randomherb)');
     fx.db.close();
   });
+
+  test('a drop question about an item never looks up an NPC, and plain words give no facts', async () => {
+    const prompts: string[] = [];
+    const looked: string[] = [];
+    const fx = makeRouterFixture({
+      state: null,
+      anthropicCreate: async (params: unknown) => {
+        const p = params as { system?: string; messages?: { content: string }[] };
+        const sort = p.system?.includes('You sort messages');
+        if (!sort) prompts.push(p.messages?.[0]?.content ?? '');
+        return { content: [{ type: 'text', text: sort ? '{"to_bot":true,"kind":"question","card":null}' : '{"answer":"Fire giants.","action":null}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' };
+      },
+    });
+    Object.assign(fx.ctx, {
+      worldData: {
+        checkRev289Names: () => [],
+        lookupGameData: () => 'No rev-289 game data match.',
+        findNameIn: (kind: string, text: string) => (kind === 'item' && /rune scimitar/i.test(text) ? 'Rune scimitar' : null),
+        findItemSource: (item: string) => { looked.push('item ' + item); return '=== Rune scimitar (id 1333) ===\n- Dropped by: Fire giant'; },
+        inspectNpc: (npc: string) => { looked.push('npc ' + npc); return "=== Fenkenstrein's Monster ==="; },
+      },
+    });
+    const mkMsg = (id: string, userId: string) => ({
+      id, channel: {}, author: { id: userId, username: 'Haggis' }, member: { displayName: 'Haggis', roles: [] },
+      react: async () => {}, reply: async () => {},
+    }) as unknown as Message;
+    await fx.router.onMessage(mkMsg('m1', 'u1'), 'which monster drops a rune scimitar?', true, async () => [], 'rs-bot');
+    await fx.router.onMessage(mkMsg('m2', 'u2'), 'which monster drops the best stuff?', true, async () => [], 'rs-bot');
+    expect(looked).toEqual(['item Rune scimitar']);
+    expect(prompts[0]).toContain('Server code:\n=== Rune scimitar (id 1333) ===');
+    expect(prompts[1]).not.toContain('Server code:');
+    fx.db.close();
+  });
 });

@@ -30,7 +30,7 @@ import { questsData, showCardKind } from './info-cards';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
-import { checkCompletion } from './request-outcome';
+import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
@@ -59,6 +59,9 @@ const interruptedOnlyByShutdown = (cur: RunningInstruction): boolean =>
 /** The summary of an instruction that a user or the time cap stopped before its loop returned. */
 const stoppedSummary = (cur: RunningInstruction): string =>
   cur.abort.signal.reason === 'time_cap' ? 'This instruction used its time limit. I stopped.' : 'Stopped by a user.';
+
+/** The most requests whose step progress one guild keeps in memory. */
+const MAX_CHAIN_PROGRESS = 50;
 
 const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
   capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
@@ -558,6 +561,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     },
   });
 
+  // Items gained and banked in the earlier steps of a request, by root ID. A restart clears it. The
+  // count is then marked as partial, and a low count gives an unverified result.
+  const chainProgress = new Map<number, StepProgress>();
+
   // One message carries a chain of autopilot runs: each run edits it, so the channel gets one
   // message per chain and not one per run. Any other wake starts a new chain message.
   let autopilotMsg: Awaited<ReturnType<TextChannel['send']>> | null = null;
@@ -584,13 +591,18 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   }
 
   /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. */
-  function handBack(spec: GoalSpec, script: string, output: string): void {
+  function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): void {
     const trimmed = capCodePoints(output.replace(/\n── State ──[\s\S]*$/, '').trim(), 1_200);
-    const text = [
-      `The autopilot stopped after ${AUTOPILOT_MAX_FAILURES} failed runs in a row of the saved script "${script}" toward the goal "${ctx.getGoal() ?? goalTarget(spec)}".`,
+    const goal = ctx.getGoal() ?? goalTarget(spec);
+    const text = (safetyStop ? [
+      `A safety stop ended the autopilot of the saved script "${script}" toward the goal "${goal}": ${safetyStop}`,
+      `Output of the last run:\n${trimmed || '(no output)'}`,
+      'Make the account safe first: check HP, food, gear and place. Then call set_goal again with the autopilot, or say what blocks you.',
+    ] : [
+      `The autopilot stopped after ${AUTOPILOT_MAX_FAILURES} failed runs in a row of the saved script "${script}" toward the goal "${goal}".`,
       `Output of the last run:\n${trimmed || '(no output)'}`,
       'Read the script, fix it, and test it once with run_script. Then call set_goal again with the autopilot, or say what blocks you.',
-    ].join('\n');
+    ]).join('\n');
     db.enqueueInstruction(guildCfg.name, 'autopilot', text, 'trigger');
   }
 
@@ -672,6 +684,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const ok = outcome === 'ok' || outcome === 'timeout';
     const userStopped = cur.abort.signal.aborted && cur.abort.signal.reason === 'user';
     const timeCapped = cur.abort.signal.aborted && cur.abort.signal.reason === 'time_cap';
+    // A death or a critical HP ended the job. The next run would start in the same danger, so the AI looks first.
+    const safetyStop = outcome === 'stopped' && !cur.abort.signal.aborted ? r.stopReason ?? null : null;
     const p = measurement.end;
     const noProgress = ok && !measurement.advanced;
     const failed = !userStopped && (timeCapped || outcome === 'fail' || noProgress);
@@ -694,12 +708,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const next = { ...ap1, runs: ap1.runs + 1, failures: failed ? ap1.failures + 1 : ok ? 0 : ap1.failures };
       const why = userStopped
         ? 'stopped by a user'
+        : safetyStop && !p?.met ? 'a safety stop ended the run'
         : next.failures >= AUTOPILOT_MAX_FAILURES ? `${AUTOPILOT_MAX_FAILURES} failed runs in a row` : autopilotEnd({ ...spec1, autopilot: next }, p, Date.now());
       if (why) {
         ctx.stopAutopilot(why);
         tail = `The autopilot is off: ${why}.`;
         if (userStopped) status = 'stopped';
         if (p?.met) await celebrate(spec1, p, next.runs);
+        else if (safetyStop) handBack(spec1, ap1.script, r.output, safetyStop);
         else if (next.failures >= AUTOPILOT_MAX_FAILURES) handBack(spec1, ap1.script, r.output);
       } else {
         ctx.saveGoalSpec({ ...spec1, autopilot: next });
@@ -958,11 +974,18 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const fresh = !isReview ? ctx.freshState() : null;
       const endState = fresh ? eventState(fresh) : null;
       observeBank(cur.bank, fresh);
+      const rootId = chainIn?.rootId ?? row.id;
+      const earlier = chainProgress.get(rootId) ?? (chainIn ? { gained: {}, banked: {}, partial: true } : undefined);
       if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && result.finishStatus === 'done') {
         const correction = checkCompletion(chainIn?.request ?? row.text, cur, startState, endState,
-          () => db.requestQuests(guildCfg.name, chainIn?.rootId ?? row.id, row.id),
-          result);
+          () => db.requestQuests(guildCfg.name, rootId, row.id),
+          result, earlier);
         if (correction) Object.assign(result, correction);
+      }
+      if (wake === 'instruction' || validRoot) {
+        chainProgress.delete(rootId);
+        chainProgress.set(rootId, addStepProgress(earlier, cur));
+        if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
       }
       // A crash must not leave a finished step without its promised next step.
       const { cont, outcome, ended } = db.raw.transaction(() => {
@@ -972,7 +995,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
           : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
         const ended = endedOf(outcome);
-        if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, chainIn?.rootId ?? row.id, ended);
+        if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
         return { cont, outcome, ended };
       })();
       if (ctx.stopping) return;
