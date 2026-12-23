@@ -98,6 +98,32 @@ describe('the quest book', () => {
     fx.db.close();
   });
 
+  test('a quest that an old record called finished too early still thanks the player who finishes it', async () => {
+    const fx = fixture({ 'Demon Slayer': 'started', Biohazard: 'started' });
+    const day = Date.now() - 17 * 86_400_000;
+    fx.db.recordQuest('main', 'Demon Slayer', 3, day);
+    fx.db.addFeat('main', { kind: 'quest', name: 'Demon Slayer' }, { user: 'bob', userId: 'u-bob' });
+    await Bun.sleep(2);
+    fx.start(7);
+    await fx.book.sync();
+    expect(fx.book.view().finished).toEqual([]);
+    // An AI that names a quest before the bot sees it green keeps its record.
+    await Bun.sleep(2);
+    fx.db.recordQuest('main', 'Biohazard', 7);
+    fx.db.addFeat('main', { kind: 'quest', name: 'Biohazard' }, { user: 'alice', userId: 'u-alice' });
+    fx.setList({ 'Demon Slayer': 'done', Biohazard: 'done' });
+    expect(await fx.book.completed(1)).toEqual(['Demon Slayer']);
+    expect(fx.events).toEqual([{ kind: 'quest', name: 'Demon Slayer' }]);
+    expect(fx.ctx.current).toMatchObject({ questCompletions: ['Demon Slayer'] });
+    expect(quests(fx).sort()).toEqual([['Biohazard', 'alice'], ['Demon Slayer', 'alice']]);
+    const row = fx.db.finishedQuests('main').find(q => q.name === 'Demon Slayer')!;
+    expect(row.instructionId).toBe(7);
+    expect(row.at).toBeGreaterThan(day);
+    await fx.book.sync();
+    expect(quests(fx)).toHaveLength(2);
+    fx.db.close();
+  });
+
   test('a quest that turns green in a request is a feat of its player, and the event has its name', async () => {
     const fx = fixture({ Biohazard: 'started' });
     const cur = fx.start(7);

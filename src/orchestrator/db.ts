@@ -952,6 +952,13 @@ export function openDb(path: string, now: () => number = Date.now) {
         return { added: true, at: time };
       })();
     },
+    /** Replaces a record that was wrong with the real end of the quest. The feat of the wrong record goes too. */
+    redoQuest(guild: string, name: string, instructionId: number | null, time = now()): void {
+      db.transaction(() => {
+        db.query('UPDATE finished_quests SET at = ?, instruction_id = ? WHERE guild = ? AND name = ?').run(time, instructionId, guild, name);
+        db.query("DELETE FROM feats WHERE guild = ? AND kind = 'quest' AND name = ?").run(guild, name);
+      })();
+    },
     /** The finished quests of a guild, newest first. */
     finishedQuests(guild: string): FinishedQuestRow[] {
       return (db.query('SELECT name, at, instruction_id FROM finished_quests WHERE guild = ? ORDER BY at DESC, rowid DESC').all(guild) as Raw[])
