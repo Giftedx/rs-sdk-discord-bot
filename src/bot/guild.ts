@@ -41,6 +41,7 @@ import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
+import { createQuestBook } from './quests';
 import { featOf, partyData, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
@@ -408,6 +409,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
     },
 
+    // The parts below need the context, so they come right after it.
+    quests: undefined!,
     prevEvents: () => null,
     rememberSeen: () => {},
     infoCard: () => null,
@@ -415,6 +418,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     runNext: () => {},
   };
 
+  ctx.quests = createQuestBook(ctx);
   const poller = createGuildPoller(ctx);
   ctx.prevEvents = poller.prevEvents;
   ctx.rememberSeen = poller.rememberSeen;
@@ -499,7 +503,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
           .reduce((sum, k) => sum + (Number.isFinite(k.baseLevel) ? k.baseLevel : 0), 0)
       : 0;
     const combatLevel = p && Number.isFinite(p.combatLevel) && p.combatLevel > 0 ? p.combatLevel : undefined;
-    const doneQuests = db.finishedQuests(g.name).length;
+    const doneQuests = ctx.quests.view().finished.length;
     const slayer = db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value;
     const frame = ctx.initialFrame ?? link.latestFrame()?.png ?? null;
 

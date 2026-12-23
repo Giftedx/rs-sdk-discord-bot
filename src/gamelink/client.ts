@@ -5,6 +5,7 @@ import type { CardDataMap, CardKind } from '../cards/schema';
 import { sleep } from '../shared/concurrency';
 import { readOutfit } from '../shared/outfit';
 import { readChathead } from '../shared/chathead';
+import { readQuestJournal, readQuestLog } from '../shared/quest-log';
 import { asBuffer, bounded, errText } from '../shared/runtime';
 import type { StoredFrame } from './frame-store';
 import { WAIT_IDLE_CAP_MS, type GameLink, type GamelinkHealthSnapshot, type GuildLink } from './link';
@@ -259,6 +260,14 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
     async outfit() {
       const res = await req('GET', `${base}/outfit`, undefined, undefined, closeCtrl.signal);
       return readOutfit((await res.json() as { outfit: unknown }).outfit);
+    },
+    async quests() {
+      const res = await req('GET', `${base}/quests`, undefined, undefined, closeCtrl.signal);
+      return readQuestLog((await res.json() as { quests: unknown }).quests);
+    },
+    async journal(name) {
+      const res = await req('POST', `${base}/journal`, { name }, undefined, closeCtrl.signal);
+      return readQuestJournal((await res.json() as { journal: unknown }).journal);
     },
     async portrait() {
       try {

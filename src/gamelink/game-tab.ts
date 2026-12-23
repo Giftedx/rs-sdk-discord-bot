@@ -3,6 +3,7 @@ import puppeteer, { type Browser, type LaunchOptions, type Page } from 'puppetee
 import { parseChromePath } from '../shared/config';
 import { readOutfit, type Outfit } from '../shared/outfit';
 import { readChathead, type Chathead } from '../shared/chathead';
+import { journalOf, questLogOf, type QuestJournal, type QuestLogEntry } from '../shared/quest-log';
 import { errText, withDeadline as runtimeWithDeadline } from '../shared/runtime';
 import { LOGOUT_COMPONENT } from './policy';
 
@@ -55,6 +56,11 @@ export interface GameTabOptions {
 export interface GameTab {
   chathead?(): Promise<Chathead | null>;
   outfit?(): Promise<Outfit | null>;
+  // The quest list of the side panel, or null until the server filled it. Reads only.
+  quests?(): Promise<QuestLogEntry[] | null>;
+  // Opens the journal page of one quest, reads it and closes it. It opens nothing while another window
+  // or a dialogue is open, and then gives null. The caller keeps it away from a running job.
+  journal?(name: string): Promise<QuestJournal | null>;
   selfCheck(): Promise<void>;
   inGame(): Promise<boolean>;
   // True while the client is logged in, including brief map/floor loads (sceneState !== 2).
@@ -69,6 +75,26 @@ export interface GameTab {
   // Clicks the logout button of the client until the page is out of the game. True when it left.
   logout(deadlineMs?: number): Promise<boolean>;
   close(): Promise<void>;
+}
+
+// Components of the pinned game client (interface.pack): questlist, questjournal_scroll and its scroll layer.
+const QUEST_LIST_ID = 638;
+const JOURNAL_ID = 8134;
+const JOURNAL_SCROLL_ID = 8143;
+const JOURNAL_WAIT_MS = 4_000;
+
+interface IfPart { id: number; type: number; buttonType: number; text: string; colour: number; children: number[] | null; childY: number[] | null }
+interface QuestPage {
+  ingame: boolean;
+  sideIcon?: ArrayLike<number>;
+  mainModalId: number;
+  chatModalId: number;
+  sideModalId: number;
+  dialogInputOpen?: boolean;
+  // The class of any component holds every component.
+  chatInterface?: { constructor: { list?: (IfPart | undefined)[] } };
+  clickComponent(id: number): boolean;
+  closeBotModal(): boolean;
 }
 
 // The logout button of the client. The click sets logoutTimer first: 250 is the value that the
@@ -471,6 +497,49 @@ export async function openGameTab(opts: GameTabOptions): Promise<GameTab> {
 
     async outfit() {
       return readOutfit(await appearance(true));
+    },
+
+    async quests() {
+      return questLogOf(await withDeadline(page.evaluate((root) => {
+        const gc = (window as unknown as { gameClient?: QuestPage }).gameClient;
+        const list = gc?.chatInterface?.constructor?.list;
+        // The login scripts colour the names first and then show the tab. Without the tab the colours are not set.
+        if (!gc?.ingame || !list || !Array.from(gc.sideIcon ?? []).includes(root)) return null;
+        const under = (id: number): IfPart[] => [list[id]!, ...(list[id]?.children ?? []).flatMap(under)];
+        return under(root).filter(c => c?.type === 4 && c.buttonType === 1).map(c => ({ name: c.text, colour: c.colour }));
+      }, QUEST_LIST_ID), evalDeadlineMs, 'quest list timed out'));
+    },
+
+    async journal(name) {
+      const read = await withDeadline(page.evaluate(async (name, ids, waitMs) => {
+        const gc = (window as unknown as { gameClient?: QuestPage }).gameClient;
+        const list = gc?.chatInterface?.constructor?.list;
+        if (!gc?.ingame || !list || !Array.from(gc.sideIcon ?? []).includes(ids.list)) return null;
+        if (gc.mainModalId !== -1 || gc.chatModalId !== -1 || gc.sideModalId !== -1 || gc.dialogInputOpen) return null;
+        const under = (id: number): IfPart[] => [list[id]!, ...(list[id]?.children ?? []).flatMap(under)];
+        const quest = under(ids.list).find(c => c?.type === 4 && c.buttonType === 1 && c.text === name);
+        if (!quest || !gc.clickComponent(quest.id)) return null;
+        const start = performance.now();
+        let clicked = start;
+        while (gc.mainModalId !== ids.page) {
+          const now = performance.now();
+          if (now - start > waitMs) return null;
+          // The server drops a click in the tick that closes another page, or while the account is busy.
+          if (now - clicked > 1_300 && gc.mainModalId === -1 && gc.chatModalId === -1) {
+            gc.clickComponent(quest.id);
+            clicked = now;
+          }
+          await new Promise(r => setTimeout(r, 50));
+        }
+        const scroll = list[ids.scroll];
+        const lines = (scroll?.children ?? []).map((id, i) => ({ y: scroll!.childY?.[i] ?? i, text: list[id]?.text }))
+          .sort((a, b) => a.y - b.y).map(l => l.text);
+        gc.closeBotModal();
+        // One tick later the server has closed the page too, and a job or the next page can start.
+        await new Promise(r => setTimeout(r, 650));
+        return { lines };
+      }, name, { list: QUEST_LIST_ID, page: JOURNAL_ID, scroll: JOURNAL_SCROLL_ID }, JOURNAL_WAIT_MS), JOURNAL_WAIT_MS + evalDeadlineMs, 'quest journal timed out');
+      return read && journalOf(name, read.lines);
     },
 
     async loggedIn() {

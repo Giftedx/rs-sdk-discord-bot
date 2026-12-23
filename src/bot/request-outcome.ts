@@ -2,6 +2,7 @@ import type { InstructionResult } from '../agent/loop';
 import type { CompactState } from '../events/compact';
 import { singleAttempt } from '../shared/continuation';
 import { skillName } from '../shared/goal';
+import type { QuestState } from '../shared/quest-log';
 import { BANKS } from '../shared/regions';
 import type { RunningInstruction } from './guild-context';
 
@@ -71,11 +72,30 @@ type Correction = Pick<InstructionResult, 'finishStatus' | 'summary'>;
 const unknown = (summary: string): Correction => ({ finishStatus: 'unverified', summary });
 const missed = (summary: string): Correction => ({ finishStatus: 'unsuccessful', summary });
 
+/** What the server and the quest list of the game say about quests. */
+export interface QuestFacts {
+  /** The quests that this request finished. */
+  count(): number;
+  /** Where a quest stands in the quest list, or null when the bot cannot read it or the name is no quest. */
+  state(name: string): QuestState | null;
+}
+
 /** A successful tool call alone cannot certify a player request. Only downgrade a
  * proposed completion. Never turn an error, a stop or a request for input into success. */
 export function checkCompletion(
   request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
-  questCount: () => number, result: InstructionResult, earlier?: StepProgress,
+  quests: QuestFacts, result: InstructionResult, earlier?: StepProgress,
+): Correction | null {
+  const c = check(request, cur, before, after, quests, result, earlier);
+  if (c?.finishStatus !== 'unverified') return c;
+  // The player asked what happened. So the report comes first, and what the bot could not check follows it.
+  const report = result.summary.trim();
+  return /^(?:all )?(?:done|finished|success|completed?)?[.!\s]*$/i.test(report) ? c : unknown(report + '\n' + c.summary);
+}
+
+function check(
+  request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
+  questFacts: QuestFacts, result: InstructionResult, earlier?: StepProgress,
 ): Correction | null {
   if (result.verifiedWalk || result.verifiedSteps) return null;
   const text = normalize(request).replace(/^(?:(?:can|could|would) you )?(?:please )?/, '')
@@ -110,7 +130,7 @@ export function checkCompletion(
 
   const quests = /^(?:finish|complete|do) (\d+|an?|one|another|the)(?: (?:more|new|other))* quests?$/.exec(text);
   if (quests) {
-    const count = questCount();
+    const count = questFacts.count();
     const target = Number(quests[1]) || 1;
     return count >= target ? null : unknown('I could verify ' + count + ' of ' + target + ' requested quests.');
   }
@@ -185,16 +205,21 @@ export function checkCompletion(
 
   // Moving near an entrance or gaining XP does not establish which side we reached.
   if (/\b(?:get inside|way (?:in|inside)|enter|go inside|go through)\b/.test(text)) {
-    return unknown('I could not independently verify entry.');
+    return unknown('I could not check that I got inside.');
   }
-  const namedQuest = /^(?:finish|complete|do) (?:the quest )?(.+?)(?: quest)?$/.exec(text);
+  const begun = /^(?:start|begin) (?:the |a )?(?:quest )?(.+?)$/.exec(text);
+  if (begun) {
+    const state = questFacts.state(begun[1]!);
+    if (state) return state === 'new' ? missed('The quest list of the game shows that this quest is not started.') : null;
+  }
+  const namedQuest = /^(?:finish|complete|do)(?: off)? (?:the quest )?(.+?)(?: quest)?$/.exec(text);
+  const stage = namedQuest && questFacts.state(namedQuest[1]!);
+  if (stage) return stage === 'done' ? null : missed('The quest list of the game shows that this quest is ' + (stage === 'new' ? 'not started.' : 'started, but not finished.'));
   if (namedQuest && cur.questCompletions?.some(name => normalize(name).replaceAll('’', "'") === namedQuest[1]!.replaceAll('’', "'"))) return null;
   if (result.changedBy === 'set_goal' && /\b(?:goal|autopilot)\b/.test(text)) return null;
   if (result.changedBy?.endsWith('_timer') && /\b(?:timer|remind)\b/.test(text)) return null;
   if (result.changedBy?.endsWith('_script') && /\bscript\b/.test(text)) return null;
   if (/^(?:check|inspect|show|look|read|report|tell|list)\b/.test(text) && !/\b(?:and|then)\b/.test(text)) return null;
-  // Retain the agent's account of open-ended work, but keep the distinction visible
-  // everywhere the result is read. An unrelated world change cannot certify success.
-  const report = /^(?:all )?(?:done|finished|success|completed?)[.!\s]*$/i.test(result.summary.trim()) ? '' : '\nThe agent reported “' + result.summary + '”';
-  return unknown('I could not independently verify this request.' + report);
+  // An unrelated change in the game cannot certify success.
+  return unknown('I could not check this in the game.');
 }

@@ -402,8 +402,14 @@ describe('card tab', () => {
     const pictured = await tab!.draw('nearby', { ...SAMPLE_CARDS.nearby, npcs: withFaces }, ONE_PIXEL_PNG);
     expect(pngSize(pictured).height).toBeLessThanOrEqual(480 * CARD_DEVICE_SCALE);
     const quest = { name: 'The Rescue Of Prince Ali', qp: 3 };
-    const quests = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, completed: Array(27).fill(quest) });
+    const quests = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, active: undefined, moreActive: undefined, completed: Array(27).fill(quest) });
     expect(pngSize(quests).height).toBeLessThanOrEqual(410 * CARD_DEVICE_SCALE);
+    // Three full journal pages and every quest of the game still fit in one picture.
+    const steps = Array(6).fill('Some words of a long step. '.repeat(9));
+    const page3 = { name: quest.name, done: steps.slice(0, 2), doneCount: 9, next: steps, read: '2 hours ago' };
+    const full = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, active: Array(3).fill(page3), completed: Array(66).fill(quest) });
+    if (PNG_DIR) writeFileSync(join(PNG_DIR, 'quests-full.png'), full);
+    expect(pngSize(full).height).toBeLessThan(CARD_SIZES.quests.height * CARD_DEVICE_SCALE);
     const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
     const sizes = await page.evaluate(async entry => {
       const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };

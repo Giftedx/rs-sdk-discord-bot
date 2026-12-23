@@ -13,6 +13,7 @@ import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
+import { createQuestBook } from './quests';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -104,6 +105,7 @@ function makeContext(create: (params: unknown, opts: { signal?: AbortSignal; max
     runTick: () => {},
     runNext: () => {},
   } as unknown as GuildContext;
+  ctx.quests = createQuestBook(ctx);
   return { ctx, db, logs, channelMessages, advLogLines };
 }
 
@@ -1084,6 +1086,40 @@ describe('continue mode', () => {
       expect(calls).toBe(0);
       expect(channelMessages.filter(m => m.startsWith('**Needs your input**') && m.includes('full request'))).toHaveLength(2);
     } finally { await executor.stopRunning(); db.close(); }
+  });
+
+  test('the quest list proves "finish <quest>", and the agent can read the open step', async () => {
+    // "lost": the last read fails. Then the older list must not call the request a failure.
+    for (const ends of ['done', 'started', 'lost'] as const) {
+      let state: 'started' | 'done' | 'lost' = 'started';
+      let turn = 0;
+      const seen: string[] = [];
+      const { ctx, db, channelMessages } = makeContext(async params => {
+        seen.push(JSON.stringify((params as { messages?: unknown[] }).messages ?? []));
+        if (++turn === 1) {
+          return { content: [{ type: 'tool_use', id: 'j', name: 'quest_journal', input: { name: 'biohazard' } }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5' };
+        }
+        if (turn === 2) return { content: [{ type: 'tool_use', id: 's', name: 'game_state', input: {} }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5' };
+        state = ends;
+        return finishReply({ summary: 'Biohazard is complete.', status: 'done' });
+      });
+      ctx.freshState = () => ({ player: null, inventory: [], equipment: [], skills: [], gameMessages: [], nearbyNpcs: [] }) as never;
+      Object.assign(ctx.link, {
+        quests: async () => (state === 'lost' ? null : [{ name: 'Biohazard', state }]),
+        journal: async (name: string) => ({ name, lines: [{ text: 'Go to Guidor.', done: false }] }),
+      });
+      const executor = createGuildExecutor(ctx);
+      const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'finish the biohazard quest', 'instruction', { userId: 'u1' });
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        expect(seen[1]).toContain('Go to Guidor.');
+        expect(executor.wakeContext({ includeQueue: false })).toContain(ends === 'done' ? 'Finished quests (1): Biohazard.' : 'Quests in progress: Biohazard.');
+        expect(db.requestOutcome(id)).toBe({ done: 'done', started: 'unsuccessful', lost: 'unverified' }[ends]);
+        expect(channelMessages.at(-1)).toStartWith({ done: '**Done**', started: '**Unsuccessful**', lost: '**Unverified**' }[ends]);
+        expect(db.story(ctx.guildCfg.name).feats.filter(f => f.kind === 'quest').map(f => [f.name, f.by])).toEqual(ends === 'done' ? [['Biohazard', 'alice']] : []);
+      } finally { await executor.stopRunning(); db.close(); }
+    }
   });
 
   test('an attempt can succeed at a locked door without completing the request to get inside', async () => {

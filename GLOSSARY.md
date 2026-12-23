@@ -225,8 +225,15 @@ The history that a channel makes with its account: its **feats** and its **party
 _Avoid_: timeline, activity feed, adventure log
 
 **Finished quests**:
-The list of in-game RuneScape quests that the AI recorded as complete for a guild (distinct from a bot **goal**), shown in the wake context and on the `quests` card.
-_Avoid_: quest log, quest journal
+The in-game RuneScape quests that the account completed (distinct from a bot **goal**). The bot takes them from the **quest list** of the game. They show in the wake context and on the `quests` card.
+
+**Quest list**:
+The list in the side panel of the game with every quest in red (not started), yellow (started) or green (finished).
+_Avoid_: quest log, quest tab
+
+**Quest journal**:
+The page that the game opens for one quest: the finished steps struck out, then the open steps.
+_Avoid_: quest log, diary
 
 **Knowledge pack**:
 Read-only game reference pages, wiki indexes, and generated item catalogs searchable by the AI.

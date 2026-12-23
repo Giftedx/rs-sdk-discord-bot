@@ -22,6 +22,7 @@ import { goalTarget, progressBar, shortDuration } from '../shared/goal';
 import { parseContinuation } from '../shared/continuation';
 import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
+import { questsData, questsText } from './quests';
 import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
@@ -29,7 +30,7 @@ import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type Qui
 import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
-  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, questsData, questsText, shopData, skillsData, slayerLine, statusCardData, tradeData,
+  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, slayerLine, statusCardData, tradeData,
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
@@ -434,12 +435,12 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     if (kind === 'story') {
       const levels = cur ? skillsData(cur).skills.reduce((n, k) => n + k.base, 0) : 0;
-      const data = storyData(db.story(guildCfg.name), { totalLevel: levels, quests: db.finishedQuests(guildCfg.name).length }, now, clean);
+      const data = storyData(db.story(guildCfg.name), { totalLevel: levels, quests: ctx.quests.view().finished.length }, now, clean);
       return { req: { kind, data }, facts: storyText(data) };
     }
     if (kind === 'quests') {
-      const rows = db.finishedQuests(guildCfg.name);
-      return { req: { kind: 'quests', data: questsData(rows) }, facts: questsText(rows) };
+      const view = ctx.quests.view();
+      return { req: { kind: 'quests', data: questsData(view, now, clean) }, facts: clean(questsText(view, now)) };
     }
     if (kind === 'xp_chart') {
       const samples = db.snapshotsSince<WakeState>(guildCfg.name, now - 24 * 3_600_000)
@@ -707,8 +708,9 @@ export function createGuildRouter(ctx: GuildContext) {
     const summary = ctx.gameStateSummary?.() ?? null;
     let questLine = '';
     try {
-      const rows = db.finishedQuests(guildCfg.name);
-      if (rows.length > 0) questLine = `\n${questsText(rows)}`;
+      const view = ctx.quests.view();
+      // The facts of a Quests card hold the same lines.
+      if (!extra?.includes('Finished quests') && (view.readAt || view.finished.length > 0)) questLine = `\n${clean(questsText(view, Date.now()))}`;
     } catch { /* ignore quest lookup failure */ }
     const qaStatus = (summary
       ? `${statusText(false)}\n\`\`\`\n${clean(summary).replace(/```/g, '`\u200b``').slice(0, 1_800)}\n\`\`\``

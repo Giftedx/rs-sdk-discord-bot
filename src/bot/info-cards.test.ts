@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, questsData, questsText, shopData, shopSeen, showCardKind, skillsData, slayerLine, statusCardData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, slayerLine, statusCardData, tradeData, tradeSeen, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -56,43 +56,6 @@ describe('pickInfoCard', () => {
     expect(pickInfoCard('how do minigames work?')).toBeNull();
     expect(pickInfoCard('are you in a general area')).toBeNull();
     expect(pickInfoCard('are the bankers nice')).toBeNull();
-  });
-
-  test('old internal quest names resolve to the titles in the game quest list', () => {
-    const data = questsData([{ name: 'hero', at: 0 }, { name: 'itexam', at: 0 }]);
-    expect(data.completed.map(q => q.name)).toEqual(['Digsite Quest', "Hero's Quest"]);
-  });
-
-  test('questsData and questsText resolve quest points, sort A-Z, and validate as a quests card', () => {
-    const catalog = [
-      { name: "The Cook's Quest", alias: "Cook's Assistant", qp: 1 },
-      { name: 'Demon Slayer', qp: 3 },
-      { name: 'Imp Catcher', qp: 1 },
-    ];
-    expect(questsText([], catalog)).toBe('Finished quests recorded: none yet.');
-    expect(questsData([], catalog)).toEqual({ completed: [], questPoints: 0, totalQuests: 3, totalQp: 5 });
-
-    const rows = [
-      { name: 'Demon Slayer', at: Date.UTC(2026, 11, 6, 12, 45) },
-      { name: "cook's assistant", at: Date.UTC(2026, 11, 3, 10, 0) },
-    ];
-    const card = questsData(rows, catalog);
-    expect(card).toEqual({
-      completed: [
-        { name: 'Demon Slayer', qp: 3, date: '2026-12-06' },
-        { name: "The Cook's Quest", qp: 1, date: '2026-12-03' },
-      ],
-      questPoints: 4,
-      totalQuests: 3,
-      totalQp: 5,
-    });
-    expect(() => validateCardData('quests', card)).not.toThrow();
-    expect(questsText(rows, catalog)).toBe("Finished quests recorded (2 of 3, 4/5 QP): Demon Slayer (3 QP), The Cook's Quest (1 QP).");
-  });
-
-  test('the public quest total includes Creature of Fenkenstrain once', () => {
-    const row = { name: 'Creature of Fenkenstrain', at: Date.UTC(2026, 11, 6) };
-    expect(questsData([row])).toMatchObject({ questPoints: 2, totalQuests: 69, totalQp: 147 });
   });
 });
 

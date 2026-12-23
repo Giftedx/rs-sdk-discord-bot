@@ -28,7 +28,8 @@ import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
 import type { GuildContext, JobSignal, RunningInstruction } from './guild-context';
-import { questsData, showCardKind, slayerLine } from './info-cards';
+import { showCardKind, slayerLine } from './info-cards';
+import { questsData } from './quests';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
@@ -166,6 +167,9 @@ export function lastInstructionText(row: { wake?: string; text: string; summary:
   return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.outcome ? row.outcome + ': ' : row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
+/** The longest wait for the quest list at the start and the end of a request. A normal read takes a few milliseconds. */
+const QUEST_LIST_MS = 3_000;
+
 const FINISHED_QUESTS_CHARS = 800;
 
 /** "Finished quests (N): A, B, +K more." with the names newest first, or null for none. */
@@ -203,6 +207,8 @@ export function wakeContextText(v: {
   scriptsIndex?: string | null;
   /** The names of the finished quests, newest first. */
   finishedQuests?: readonly string[];
+  /** The names of the started quests, from the quest list of the game. */
+  activeQuests?: readonly string[];
   /** The slayerLine() of the account. */
   slayer?: string | null;
 }): string {
@@ -226,6 +232,7 @@ export function wakeContextText(v: {
       : []),
     ...(v.inventoryUsed !== null ? [`Inventory ${v.inventoryUsed}/28.`] : []),
     ...(v.routineOnly ? ['The budget is low: do only routine work, keep it short.'] : []),
+    ...(v.activeQuests?.length ? [`Quests in progress: ${v.activeQuests.join(', ')}. quest_journal shows the open step of each.`] : []),
     ...(quests ? [quests] : []),
     ...(v.slayer ? [v.slayer] : []),
     ...(v.scriptsIndex ? [v.scriptsIndex] : []),
@@ -369,13 +376,22 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       routineOnly: budget.status().routineOnly,
       scriptsIndex,
       finishedQuests: finishedQuestNames(),
+      activeQuests: activeQuestNames(),
       slayer: slayerLine(db.getSeen<SlayerTask | null>(guildCfg.name, 'slayer'), Date.now()),
     });
   }
 
+  function activeQuestNames(): string[] {
+    try {
+      return ctx.quests.view().active.map(q => q.name);
+    } catch {
+      return [];
+    }
+  }
+
   function finishedQuestNames(): string[] {
     try {
-      return db.finishedQuests(guildCfg.name).map(q => q.name);
+      return ctx.quests.view().finished.map(q => q.name);
     } catch {
       return [];
     }
@@ -405,10 +421,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             return { exitCode: -1, output: 'The job was stopped before it started.', timedOut: false, aborted: true, durationMs: 0, ...(why ? { stopReason: why } : {}) };
           }
           const before = scriptName ? scriptSnapshot(ctx.freshState()) : null;
-          const quests = ctx.current?.unrecordedQuests ?? 0;
+          const questsDone = () => (ctx.current?.unrecordedQuests ?? 0) + (ctx.current?.questCompletions?.length ?? 0);
+          const quests = questsDone();
           if (ctx.current) ctx.current.jobs = (ctx.current.jobs ?? 0) + 1;
           const r = await runner.run(code, timeoutMs, js.signal, options);
-          if (scriptName) effect = scriptEffect(before, scriptSnapshot(ctx.freshState()), (ctx.current?.unrecordedQuests ?? 0) > quests);
+          if (scriptName) effect = scriptEffect(before, scriptSnapshot(ctx.freshState()), questsDone() > quests);
           const why = js.reason();
           return why ? { ...r, stopReason: why } : r;
         }, js.signal);
@@ -543,6 +560,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
     // Item ledger and finished quests.
     itemLedger: item => db.itemLedger(guildCfg.name, item),
+    ...(link.quests && link.journal ? { quests: { list: ctx.quests.sync, journal: ctx.quests.journal } } : {}),
     recordQuest: (name, priorDialogue) => {
       const cur = ctx.current;
       const old = db.finishedQuests(guildCfg.name).find(q => q.name.toLowerCase() === name.toLowerCase());
@@ -939,6 +957,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const startState = initial ? eventState(initial) : null;
       observeBank(cur.bank, initial);
       const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
+      // What turns green after this read belongs to this request.
+      if (!isReview) await bounded(ctx.quests.sync(), QUEST_LIST_MS);
       const startGoal = !isReview ? ctx.goalProgress() : null;
       const startGoalMet = startGoal?.progress?.met === true;
       log(`instruction ${row.id} started (${wake}, ${models.model})`);
@@ -985,6 +1005,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
+      // The quest list goes first: it records a quest that the last action finished.
+      const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
       // One observation for the persisted outcome, channel reply, receipt and event.
       const fresh = !isReview ? ctx.freshState() : null;
       const endState = fresh ? eventState(fresh) : null;
@@ -993,7 +1015,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const earlier = chainProgress.get(rootId) ?? (chainIn ? { gained: {}, banked: {}, partial: true } : undefined);
       if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && result.finishStatus === 'done') {
         const correction = checkCompletion(chainIn?.request ?? row.text, cur, startState, endState,
-          () => db.requestQuests(guildCfg.name, rootId, row.id),
+          {
+            count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
+            state: name => ctx.quests.state(name, !!questList),
+          },
           result, earlier);
         if (correction) Object.assign(result, correction);
       }
@@ -1035,7 +1060,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       if (cur.questCompletions?.length) {
         // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
-        const entries = questsData(cur.questCompletions.map(name => ({ name, at: 0 }))).completed;
+        const entries = questsData({ finished: cur.questCompletions.map(name => ({ name, at: 0 })) }, 0).completed;
         const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
         if (known.length) ctx.lastReceipt.questCompletions = known;
       }
@@ -1145,7 +1170,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.current = null;
       ctx.step = null;
       if (!ctx.stopping) {
-        if (!isReview) void ctx.card?.instructionEnded();
+        if (!isReview) {
+          void ctx.card?.instructionEnded();
+          void ctx.quests.refresh().catch(err => log(`quest journal not refreshed: ${errText(err)}`));
+        }
         try { ctx.runTick(); } catch (err) { log(`tick after instruction failed: ${errText(err)}`); }
         runNext();
       }

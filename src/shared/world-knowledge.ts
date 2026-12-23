@@ -175,6 +175,19 @@ export const questNames = (q: Pick<WorldQuest, 'name' | 'alias'> & { id?: string
   [q.name, q.alias, q.id !== undefined && Object.hasOwn(COMMON_QUEST_NAMES, q.id) ? COMMON_QUEST_NAMES[q.id] : undefined]
     .filter((n): n is string => !!n);
 
+/** The quest that `raw` names, or undefined. "The" at the start and "quest" at the end do not matter. */
+export function questByName<Q extends Pick<WorldQuest, 'name' | 'alias'> & { id?: string }>(raw: string, quests: readonly Q[]): Q | undefined;
+export function questByName(raw: string): WorldQuest | undefined;
+export function questByName(raw: string, quests?: readonly (Pick<WorldQuest, 'name' | 'alias'> & { id?: string })[]) {
+  const key = (s: string) => questKey(s).replace(/(?<=.) quest$/, '');
+  const want = key(raw);
+  try {
+    return want ? (quests ?? worldKnowledge().quests()).find(q => questNames(q).some(n => key(n) === want)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const KIND_ALIASES: [RegExp, string][] = [
   [/^(banks?|bank booth|banker)$/, 'bank'],
   [/^(fish|fishing|fishing spots?|spots?)$/, 'fishing-spot'],
