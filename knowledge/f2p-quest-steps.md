@@ -8,7 +8,7 @@ Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/worl
 - Bring one black, red, white and yellow bead (item ids 1474, 1470, 1476, 1472). Talk to Mizgog again to hand them in. Reward: 1 QP, 875 Magic XP, amulet of accuracy.
 - Beads drop only from imps: each colour has a 5 in 128 chance per kill (`drop tables/scripts/imp.rs2:12-19`). Expect about 26 kills per colour on average.
 - Imp spawns (free-to-play, from `knowledge/world/npcs.json`):
-  - Karamja, east of Musa Point: 8 imps between (2832, 3163) and (2858, 3186). This is the densest group. Take the boat from Port Sarim (30 coins).
+  - Karamja, about 100 tiles west of the ship at Musa Point: 8 imps between (2832, 3163) and (2858, 3186). This is the densest group. Take the boat from Port Sarim (30 coins).
   - Falador: (2947, 3329), (2951, 3360), (3009, 3307), (3013, 3314) x2. Melzar's Maze: (2941, 3236).
   - Lumbridge: (3217, 3226); north of Lumbridge: (3214, 3281), (3240, 3307). Draynor: (3073, 3250).
   - Varrock and Edgeville: (3177, 3405), (3238, 3390), (3246, 3458), (3205, 3355), (3078, 3461), (3073, 3498), (3078, 3499), (3134, 3487).
@@ -18,7 +18,7 @@ Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/worl
 
 - Start: talk to Hetty in Rimmington, stand (2968, 3206). Choose "I am in search of a quest.", then "Yes help me become one with my darker side." (hetty.rs2:5, :45).
 - Bring an onion, a rat's tail, burnt meat and an eye of newt (hetty.rs2:15).
-  - Rat's tail: kill the rat in the house west of Hetty's, near (2957, 3203). Both houses have a shut door: Hetty's west door at (2965, 3206) and the rat house's north door at (2956, 3205). Open them first, or the attack cannot reach the rat.
+  - Rat's tail: a rat drops one only during this quest, and only when you have none in the inventory or the bank (rat.rs2:8). Kill the rat in the house west of Hetty's, near (2957, 3203). Both houses have a shut door: Hetty's west door at (2965, 3206) and the rat house's north door at (2956, 3205). Open them first, or the attack cannot reach the rat.
   - Burnt meat: use cooked meat on a fire or a range. It burns every time, at any Cooking level (see fishing-and-cooking.md).
   - Eye of newt: the Port Sarim magic shop sells it (port_sarim.inv:50).
 - Talk to Hetty to hand in the items, then drink from the cauldron at (2967, 3205). Reward: 1 QP, 325 Magic XP.

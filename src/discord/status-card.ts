@@ -33,6 +33,8 @@ export interface CardEditOptions {
 
 export interface CardView {
   goal: string;
+  /** The running request, when the account also has a goal. The card then shows both. */
+  request?: string;
   /** The measured progress of a structured goal; the card draws a bar. */
   goalProgress?: { current: number; target: number; pct: number; met: boolean; etaMs?: number; autopilot: boolean };
   step: string;
@@ -92,6 +94,8 @@ export interface CardMessage {
   frame?: Uint8Array;
   /** Uploaded attachment filename when frame is present. Defaults to 'frame.png'. */
   attachmentName?: string;
+  /** What the picture shows, for players who use a screen reader. */
+  alt?: string;
   /** A button with url is a link button and sends no interaction. */
   buttons: CardButton[];
 }
@@ -267,7 +271,7 @@ export function buildLiveStatusData(
   let detail: string | undefined;
   let detailLabel: string | undefined;
   if (v.running) {
-    const rawGoal = cap(v.goal, 120);
+    const rawGoal = cap(v.request ?? v.goal, 120);
     const activity = formatStepAndScript(cap(v.step, 160) || 'working', cap(v.script, 60));
     headline = rawGoal || activity || 'Working on request.';
     if (rawGoal && activity && activity.toLowerCase() !== rawGoal.toLowerCase()) {
@@ -280,7 +284,7 @@ export function buildLiveStatusData(
       : state === 'paused'
         ? 'Paused by operator.'
         : state === 'offline'
-          ? 'Reconnecting to the game...'
+          ? (v.noteTone === 'error' && cap(v.note, 120)) || 'Reconnecting to the game...'
           : 'Idle — ready for your next request.';
     const last = cap(v.lastEvent, 180);
     if (last) {
@@ -302,7 +306,7 @@ export function buildLiveStatusData(
       ...(eta ? { eta } : {}),
       autopilot: gp.autopilot,
     };
-  } else if (!v.running) {
+  } else if (!v.running || v.request) {
     const gTitle = cap(v.goal, 110);
     if (gTitle && gTitle !== 'Waiting for an instruction.') goal = { title: gTitle };
   }
@@ -331,7 +335,7 @@ export function buildLiveStatusData(
   const redundantIdleNote = !v.running && rawNote && (
     (state === 'resting' && rawNote.startsWith('Logged out (idle)'))
     || (state === 'paused' && rawNote === 'Paused by operator.')
-    || (state === 'offline' && rawNote.startsWith('Reconnecting'))
+    || (state === 'offline' && (rawNote.startsWith('Reconnecting') || rawNote === headline))
   );
   const note = rawNote && !redundantIdleNote ? rawNote : undefined;
   const place = cap(v.place, 60) || undefined;
@@ -379,7 +383,7 @@ export function renderCard(
   // The mode follows the work: the bot keeps a goal text also while it waits.
   if (v.running) {
     const step = cap(v.step) || 'working';
-    const goal = cap(v.goal);
+    const goal = cap(v.request ?? v.goal);
     const script = cap(v.script, 60);
     const startedRel = tsRel(v.startedAt);
     const activity = formatStepAndScript(step, script);
@@ -394,8 +398,8 @@ export function renderCard(
       ...(gp.met ? ['reached'] : gp.etaMs !== undefined ? [`about ${shortDuration(gp.etaMs)} left`] : []),
       ...(gp.autopilot ? ['autopilot on'] : []),
     ];
-    lines.push(`🎯 ${v.running ? '' : `${cap(v.goal, 80)}: `}${progressBar(gp.pct)} (${tail.join(' · ')})`);
-  }
+    lines.push(`🎯 ${v.running && !v.request ? '' : `${cap(v.goal, 80)}: `}${progressBar(gp.pct)} (${tail.join(' · ')})`);
+  } else if (v.running && v.request) lines.push(`🎯 Goal: ${cap(v.goal, 110)}`);
   const stats = [`❤️ HP ${hp}`];
   if (v.opponent) stats.push(`Opponent ${cap(v.opponent.name, 40) || 'NPC'} · ${v.opponent.hpPct}% HP`);
   if (v.prayer) stats.push(`Prayer ${v.prayer.points}/${v.prayer.level}`);
@@ -443,6 +447,18 @@ export function renderCard(
     frame: v.frame,
     buttons,
   };
+}
+
+/** The status card in words. */
+export function statusAlt(d: LiveStatusCard): string {
+  return [
+    `Status card. ${d.headline}`,
+    d.detail ? `${d.detailLabel ?? 'Now'}: ${d.detail}` : '',
+    d.goal ? `Goal: ${d.goal.title}${d.goal.pct !== undefined ? `, ${Math.round(d.goal.pct)}%` : ''}` : '',
+    d.hp ? `Hitpoints ${d.hp.hp} of ${d.hp.maxHp}` : '',
+    d.place ? `Place: ${d.place}` : '',
+    d.note ?? '',
+  ].filter(Boolean).map(s => (/[.!?…]$/.test(s) ? s : `${s}.`)).join(' ');
 }
 
 export class StatusCard {
@@ -566,6 +582,24 @@ export class StatusCard {
     return this.timer !== null;
   }
 
+  /** Players can delete the card. The bot then sends a new one at once, also while nothing runs. */
+  messageDeleted(id: string): void {
+    if (this.stopped || this.id !== id) return;
+    this.forgetCard();
+    void this.update();
+  }
+
+  private forgetCard(): void {
+    this.id = null;
+    this.pinAdopted = false;
+    this.lastContent = null;
+    this.lastSemanticContent = null;
+    this.lastCardKey = null;
+    this.lastImageMode = null;
+    this.lastButtonsKey = null;
+    this.lastFrameRef = undefined;
+  }
+
   /** Edits the card now. A call during an edit runs once more after it, never in parallel. */
   update(): Promise<void> {
     if (this.stopped) return Promise.resolve();
@@ -640,6 +674,7 @@ export class StatusCard {
               content: renderCardHeader(rawView.updatedAt),
               frame: rendered,
               attachmentName: 'status.png',
+              alt: statusAlt(cardData),
               buttons,
             };
             cardKey = nextCardKey;
@@ -699,14 +734,7 @@ export class StatusCard {
           return;
         }
         this.warnOnce('edit', `status card: the card is gone, sending a new card: ${errText(err)}`);
-        this.id = null;
-        this.pinAdopted = false;
-        this.lastContent = null;
-        this.lastSemanticContent = null;
-        this.lastCardKey = null;
-        this.lastImageMode = null;
-        this.lastButtonsKey = null;
-        this.lastFrameRef = undefined;
+        this.forgetCard();
         if (keepAttachment && imageMode === 'card' && this.o.renderImage && cardData) {
           let reRendered: Uint8Array | null = null;
           try {
@@ -721,6 +749,7 @@ export class StatusCard {
               content: renderCardHeader(rawView.updatedAt),
               frame: reRendered,
               attachmentName: 'status.png',
+              alt: statusAlt(cardData),
               buttons,
             };
             imageMode = 'card';

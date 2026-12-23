@@ -14,6 +14,8 @@ interface ModelPrice extends Rates {
 }
 
 const PRICES: Record<string, ModelPrice> = {
+  'claude-opus-5-6': { in: 4, out: 20, cacheRead: 0.2 },
+  'claude-sonnet-5-6': { in: 2, out: 10, cacheRead: 0.1 },
   'claude-opus-5-5': { in: 4, out: 20, cacheRead: 0.2 },
   'claude-sonnet-5-5': { in: 2, out: 10, cacheRead: 0.1 },
   'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01, longPrompt: { aboveTokens: 100_000, in: 0.5, out: 2.5, cacheRead: 0.05 } },

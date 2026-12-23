@@ -13,7 +13,7 @@ wiki/skills/agility.md or wiki/skills/thieving.md, this page is correct.
 
 - The wiki lap bonus (Barbarian 139.5, Wilderness 571.5) and total (222, 659) are wrong.
 - A lap bonus never fails. It is given when you finish the last obstacle.
-- Barbarian Outpost: only the entry pipe from the north checks a level (Agility 35). No other obstacle checks a level.
+- Barbarian Outpost: the gate opens only after the barcrawl miniquest (outpost_gate.rs2:2). Inside, only the entry pipe from the north checks a level (Agility 35). No other obstacle checks a level.
 - Wilderness course: the entry ridge needs Agility 52, and the pipe needs Agility 49.
 - The Taverley to Falador crumbling wall gives 12.5 XP, not 15. It is members-only.
 

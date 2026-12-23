@@ -41,8 +41,9 @@ function ownKnowledgeFiles(rootDir: string): string[] {
 }
 
 const STOP_WORDS = new Set(['by', 'to', 'in', 'at', 'of', 'is', 'an', 'do', 'me', 'my', 'the', 'and', 'for', 'how', 'who', 'what', 'where', 'which', 'can', 'get', 'buy', 'sell', 'sells', 'find', 'with', 'from', 'are', 'any', 'does', 'near', 'best', 'its', 'you', 'there', 'about', 'tell', 'just', 'came', 'come', 'out', 'now', 'has', 'have', 'had', 'been', 'was', 'were', 'did', 'will', 'would', 'could', 'should', 'that', 'this', 'these', 'those', 'they', 'them', 'their', 'then', 'than', 'also', 'still', 'really', 'please', 'know', 'want', 'need', 'got', 'some', 'here', 'like', 'your', 'our', 'but', 'not', 'when', 'why', 'too', 'very', 'already']);
-// A plural is cut so that "axes" finds "axe" and "bodies" finds "body".
+// A plural is cut so that "axes" finds "axe", "bodies" finds "body" and "potatoes" finds "potato".
 export const stem = (t: string) => (t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y`
+  : t.length > 5 && t.endsWith('oes') ? t.slice(0, -2)
   : t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
 /** True when a word's stem matches `term` or (`term.length >= 4`) the word starts with `term`. */
 export const matchesTerm = (word: string, wordStem: string, term: string): boolean =>
@@ -156,9 +157,10 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
     },
     sources(): string[] { return entries.map(e => e.source); },
     /** The best pages for the query with scores, most specific first. When `minScore > 0`, weak matches below threshold are filtered out. */
-    searchScored(query: string, limit = 3, minScore = 0): (KnowledgeChunk & { score: number })[] {
+    searchScored(query: string, limit = 3, minScore = 0): (KnowledgeChunk & { score: number; titled?: boolean })[] {
       if (limit <= 0) return [];
       let terms = [...new Set(queryTerms(query).map(stem))];
+      const asked = new Set(terms);
       // A category word ("shops in port sarim") picks the folder and is not a title word.
       const dirs = new Set(terms.flatMap(t => (Object.hasOwn(CATEGORY, t) ? CATEGORY[t]! : [])));
       if (dirs.size > 0 && terms.some(t => !Object.hasOwn(CATEGORY, t))) terms = terms.filter(t => !Object.hasOwn(CATEGORY, t));
@@ -169,7 +171,7 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
       const bodyHits = countIndexHits(body, terms);
       const headHits = countIndexHits(heads, terms);
       const candidateIndices = new Set<number>([...titleCandidates.keys(), ...bodyHits.keys(), ...headHits.keys()]);
-      const scored: { e: WikiEntry; score: number }[] = [];
+      const scored: { e: WikiEntry; score: number; titled: boolean }[] = [];
       for (const i of candidateIndices) {
         const e = entries[i]!;
         let hit = 0;
@@ -181,7 +183,11 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
         if (hit === 0 && b === 0 && h === 0) continue;
         // All words of the title are in the query: an exact page, such as "bronze axe". Less
         // when the query has more words: "fishing net" is not the Fishing skill page.
-        const exact = hit > 0 && hit === e.words.length ? (hit === terms.length ? 15 : 5) : 0;
+        // A category word counts here: "Waterfall Quest" is the whole title of that page.
+        // The query has no stop words, so the "of" of "Shield of Arrav" does not count.
+        const title = e.words.filter(w => !STOP_WORDS.has(w));
+        const titled = hit > 0 && title.every(w => asked.has(w));
+        const exact = titled ? (title.length === asked.size || hit === terms.length ? 15 : 5) : 0;
         const inDir = dirs.size > 0 && dirs.has(e.dir) ? 6 : 0;
         // A body word counts less than a title word. A skill-page heading word ("axe" on the
         // Woodcutting page) counts more than one title word plus one body word ("axe" in
@@ -189,12 +195,12 @@ export function createWikiIndex(pages: WikiPage[], read: (file: string) => strin
         // An exact title ("bronze axe") still comes first.
         const score = hit * 10 + exact - (hit > 0 ? e.words.length : 0) + b * 4 + h * 15 + inDir;
         if (minScore > 0 && score < minScore) continue;
-        scored.push({ e, score });
+        scored.push({ e, score, titled: titled && (e.words.length > 1 || e.dir === 'quests') });
       }
       scored.sort((a, b) => b.score - a.score || a.e.source.localeCompare(b.e.source));
-      const out: (KnowledgeChunk & { score: number })[] = [];
-      for (const { e, score } of scored.slice(0, limit)) {
-        try { out.push({ source: e.source, text: read(e.file), score }); } catch { /* the page was removed */ }
+      const out: (KnowledgeChunk & { score: number; titled?: boolean })[] = [];
+      for (const { e, score, titled } of scored.slice(0, limit)) {
+        try { out.push({ source: e.source, text: read(e.file), score, ...(titled ? { titled } : {}) }); } catch { /* the page was removed */ }
       }
       return out;
     },
@@ -497,16 +503,20 @@ export function searchKnowledge(
     : [];
   const wikiEntries = wikiHits.map(r => {
     const withWield = attachWieldNote(r.source, r.text, wield);
-    return { source: r.source, text: selectWikiSections(withWield, stemmed, maxChars), rankScore: r.score * 0.65 };
+    return { source: r.source, text: selectWikiSections(withWield, stemmed, maxChars), rankScore: r.score * 0.65, titled: 'titled' in r && r.titled === true };
   });
   const learningEntries = scored.slice(0, limit).map(s => ({
     source: s.c.source,
     text: clipText(s.c.text, maxChars),
     rankScore: s.rankScore,
+    titled: false,
   }));
-  const results = [...learningEntries, ...wikiEntries]
-    .sort((a, b) => b.rankScore - a.rankScore || (b.source.startsWith('knowledge/') ? 1 : 0) - (a.source.startsWith('knowledge/') ? 1 : 0))
-    .slice(0, limit);
+  const all = [...learningEntries, ...wikiEntries]
+    .sort((a, b) => b.rankScore - a.rankScore || (b.source.startsWith('knowledge/') ? 1 : 0) - (a.source.startsWith('knowledge/') ? 1 : 0));
+  const results = all.slice(0, limit);
+  // The page that the query names by its full title always has a place.
+  const named = all.find(r => r.titled);
+  if (named && !results.includes(named)) results[results.length - 1] = named;
   if (results.length === 0) return 'No match.';
   return results.map(r => `[${r.source}]\n${r.text}`).join('\n\n---\n\n');
 }

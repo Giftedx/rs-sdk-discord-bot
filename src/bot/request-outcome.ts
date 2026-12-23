@@ -16,7 +16,10 @@ const quantity = (items: Iterable<[string, number]>, name: string): number => {
 };
 
 /** The name a player uses for a gathered item: "catch 5 shrimps" gives Raw shrimps, "mine 5 iron" gives Iron ore. */
-const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, mine: / ore$/, chop: / logs$/ };
+const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
+// "near Draynor" is not a part of the item name. The count is the evidence. The place stays the agent's report.
+// Words after "and", "then" or a comma ask for more than the count, so they stay and the count proves nothing.
+const withoutPlace = (item: string): string => /[,;.]|\b(?:and|then)\b/.test(item) ? item : item.replace(/ (?:near|at|in|from|by|around|outside|inside|close to|next to) .+$/, '');
 const gathered = (items: Record<string, number>, verb: string, name: string): number => {
   const affix = GATHER_AFFIX[verb];
   const short = affix
@@ -105,7 +108,7 @@ export function checkCompletion(
     const { first, last } = cur.bank ?? {};
     if ((!first || !last || first === last) && !Object.keys(banked).length) return unknown('I need bank counts from before and after the transfer.');
     const target = Number(bank[2]);
-    const item = bank[3]!;
+    const item = withoutPlace(bank[3]!);
     const delta = quantity(Object.entries(banked), item) * (withdraw ? -1 : 1);
     if (delta < target) {
       const text = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + Math.max(0, delta) + ' of ' + target + ' requested.';
@@ -127,10 +130,12 @@ export function checkCompletion(
     return spent > 0 && change(buy[1]!) === 1 ? null : unknown('I could not verify the purchase and price.');
   }
 
-  const gather = /^(gather|collect|catch|chop|mine) (\d+) (.+)$/.exec(text);
+  const gather = /^(gather|collect|catch|fish|chop|cut|mine|get|cook|smelt|smith|make|craft|fletch) (\d+) (.+)$/.exec(text);
   if (gather) {
-    const n = gathered(addStepProgress(earlier, cur).gained, gather[1]!, gather[3]!);
-    return n >= Number(gather[2]) ? null : unknown('I only observed ' + n + ' of the requested ' + gather[2] + ' items gained.');
+    const n = gathered(addStepProgress(earlier, cur).gained, gather[1]!, withoutPlace(gather[3]!));
+    // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
+    if (n >= Number(gather[2])) return null;
+    if (n > 0 || /^(?:gather|collect|catch|chop|mine)$/.test(gather[1]!)) return unknown('I only observed ' + n + ' of the requested ' + gather[2] + ' items gained.');
   }
 
   // Moving near an entrance or gaining XP does not establish which side we reached.

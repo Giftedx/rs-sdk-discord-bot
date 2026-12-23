@@ -30,6 +30,8 @@ export interface ViewInput {
   /** The measured progress of a structured goal. */
   goalProgress?: CardView['goalProgress'] | null;
   running: string | null;
+  /** The running request of a player, for a card that also has a goal. */
+  request?: string | null;
   step: string | null;
   hp: { hp: number; maxHp: number } | null;
   runEnergy?: number;
@@ -113,6 +115,7 @@ export function cardView(v: ViewInput): CardView {
   }
   return {
     goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
+    ...(v.goal && v.running && v.request && v.request !== v.goal ? { request: v.request } : {}),
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp,
@@ -166,6 +169,17 @@ const RECEIPT_ROWS = 12;
 
 /** The longest summary that the receipt card shows. */
 export const RECEIPT_SUMMARY_MAX = 600;
+/** The receipt card cuts the summary after this many drawn lines (clamp11 in src/cards/renderer.ts). */
+export const RECEIPT_LINES_MAX = 11;
+const RECEIPT_LINE_CHARS = 58;
+
+/** About how many lines the receipt card draws for a summary. Chinese, Japanese, Korean and emoji take two places. */
+export function receiptLines(summary: string): number {
+  return summary.split(/\n+/).filter(l => l.trim()).reduce((n, l) => {
+    const width = Array.from(l).reduce((w, c) => w + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]|\p{Extended_Pictographic}/u.test(c) ? 2 : 1), 0);
+    return n + Math.ceil(width / RECEIPT_LINE_CHARS);
+  }, 0);
+}
 
 export type Ended = NonNullable<InstructionReceiptCard['ended']>;
 
@@ -340,7 +354,7 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
         data: {
           date: new Date(at.getTime() - 1).toISOString().slice(0, 10),
           counts: counts.slice(0, 8),
-          ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill.slice(0, 12) } : {}),
+          ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill } : {}),
         },
       };
     }

@@ -6,7 +6,16 @@ import type { WorldData } from './world-data';
 
 // This only restricts competing action tools for clear purchases. Players
 // can still phrase orders in other ways and the model can choose shop_order.
+const BUY = /\b(?:buy|buying|purchase|purchasing|shop for|shopping)\b/i;
+// Another action after the purchase ("buy an axe and cut 20 logs") needs the job tools.
+const NEXT_ACTION = /(?:\b(?:then|and|to)|[,.;])\s+(?:(?:then|also|please|go(?: and)?|use (?:it|them) to)\s+)*(?:cut|light|shoot|collect|gather|pick|make|use|eat|drink|drop|give|hand|talk|speak|walk|run|go|head|climb|enter|put|take|start|do|finish|complete|attack|hunt|steal|spin|tan|charge|clean|mix|brew|sew|string|build|explore|return|come|bring|catch|get|level|unlock|open the (?!shop|store))\b(?! not\b)/i;
+
 export function directShopping(request: string): boolean {
+  if (/\b(?:don['’]?t|do not|never|without|stop|avoid|not)\s+(?:\w+\s+){0,2}(?:buy|purchas|shopping)/i.test(request)) return false;
+  if (/\b(?:earn|make|save|raise|enough|afford)\b[^.;]*\bto (?:buy|purchase)\b/i.test(request)) return false;
+  if (/^\s*(?:how|what|where|who|which|why|when|is|are|does)\b/i.test(request)) return false;
+  const bought = BUY.exec(request);
+  if (bought && NEXT_ACTION.test(request.slice(bought.index))) return false;
   if (/\b(?:sell|selling|bank|deposit|withdraw|craft|equip|wear|quest|cook|deliver|ge|grand exchange|mine|mining|chop|woodcut\w*|fish|fishing|smith\w*|smelt\w*|fight|kill|train|cast|alch\w*|teleport\w*|fletch\w*|burn|firemak\w*|bury|thiev\w*|pickpocket\w*|dungeon|cave|underground|cellar|upstairs)\b/i.test(request)) return false;
   return /\b(?:buy|purchase|shop for|shopping)\b/i.test(request) ||
     (/\b(?:pick (?:me |us )?up|stock up on|grab|get|need|want|fetch|bring)\b/i.test(request) &&

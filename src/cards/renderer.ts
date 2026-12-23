@@ -542,7 +542,7 @@ export const CARD_PAGE_SCRIPT = `
     daily_recap: function(c, d){
       var when = new Date(d.date + 'T00:00:00Z');
       var nice = isNaN(when.getTime()) ? d.date : when.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-      head(c, 'Daily recap', 'UTC day');
+      head(c, 'Daily recap', 'Last 24 hours');
       c.appendChild(css(el('div','title one',nice), 'padding:0 4px'));
       c.appendChild(stats(d.counts.map(function(x){ return [x.display || fmt(x.value), x.label]; }), Math.min(4, Math.max(1, d.counts.length))));
       if (d.xp && d.xp.length) {

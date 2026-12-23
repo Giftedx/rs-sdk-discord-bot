@@ -430,21 +430,22 @@ async function startLocalGuild(
     if (f && now() - f.at < FRAME_FRESH_MS) return f.png;
     if (store.disabled) return null;
     if (!store.active && onDemandFrame && now() - onDemandFrame.at < FRAME_FRESH_MS) return onDemandFrame.png;
-    if (currentTabStatus() !== 'in_game') return f?.png ?? null;
+    // Never an older picture: the caller takes this one as the view of now. latestFrame() has the last one with its time.
+    if (currentTabStatus() !== 'in_game') return null;
     if (frameInFlight) return frameInFlight;
     const myEpoch = epoch;
     frameInFlight = (async () => {
       try {
         const png = await gameTab.frame('view');
-        if (epoch !== myEpoch || closing) return f?.png ?? null;
+        if (epoch !== myEpoch || closing) return null;
         const stillInGame = await gameTab.inGame().catch(() => false);
         if (epoch === myEpoch && !closing && stillInGame) {
           onDemandFrame = { at: now(), png };
           return png;
         }
-        return f?.png ?? null;
+        return null;
       } catch {
-        return f?.png ?? null;
+        return null;
       } finally {
         frameInFlight = null;
       }

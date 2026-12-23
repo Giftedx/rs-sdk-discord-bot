@@ -493,10 +493,12 @@ describe('the item ledger and record_quest tools', () => {
     expect(String((await executeToolCall('record_quest', { name: 'restless ghost' }, ctx)).content)).toBe('Recorded "The Restless Ghost" as a finished quest.');
     expect(String((await executeToolCall('record_quest', { name: "black knights' fortress" }, ctx)).content)).toContain('"Black Knight\'s Fortress"');
     expect(String((await executeToolCall('record_quest', { name: 'IMP CATCHER' }, ctx)).content)).toBe('"Imp Catcher" was already recorded as finished on 2026-12-03 09:12 UTC.');
-    const unknown = String((await executeToolCall('record_quest', { name: "Cook's Assistant" }, ctx)).content);
-    expect(unknown).toContain('Recorded "Cook\'s Assistant" as a finished quest.');
+    const unknown = String((await executeToolCall('record_quest', { name: 'Cabin Fever' }, ctx)).content);
+    expect(unknown).toContain('Recorded "Cabin Fever" as a finished quest.');
     expect(unknown).toContain('not in the quest list');
-    expect(recorded).toEqual(['The Restless Ghost', "Black Knight's Fortress", 'Imp Catcher', "Cook's Assistant"]);
+    expect(recorded).toEqual(['The Restless Ghost', "Black Knight's Fortress", 'Imp Catcher', 'Cabin Fever']);
+    expect(String((await executeToolCall('record_quest', { name: "Cook's Assistant" }, ctx)).content)).toContain('"The Cooks\' Quest"');
+    expect(String((await executeToolCall('record_quest', { name: 'Romeo and Juliet' }, ctx)).content)).toContain('"Romeo & Juliet"');
     await expect(executeToolCall('record_quest', { name: '' }, ctx)).rejects.toThrow('The quest name is empty');
   });
 

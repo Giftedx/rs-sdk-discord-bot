@@ -1,13 +1,14 @@
 // Per-guild Discord message, reaction, slash-command, and button interaction router, plus info-card
 // data lookup, role caching, small-model classification/answering, and operator pause/cancel controls.
 import {
-  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
+  ActionRowBuilder, type AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message,
 } from 'discord.js';
 import { requestedWalk, requiresWalkMode } from '../agent/walk';
 import { searchKnowledge } from '../agent/knowledge';
-import { lookupWorldFacts } from '../agent/world-facts';
+import { lookupWorldFacts, placeFactsForQuestion } from '../agent/world-facts';
 import { xpChartData } from '../cards/xp-chart';
+import { pictureFile } from '../discord/adapters';
 import { xpGains } from '../discord/posts';
 import { isThumbsUp, QueueVotes, type ReactionInput } from '../discord/queue-votes';
 import { STATUS_ID } from '../discord/status-card';
@@ -18,10 +19,10 @@ import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
 import { parseContinuation } from '../shared/continuation';
-import { asBuffer, errText } from '../shared/runtime';
-import { worldKnowledge } from '../shared/world-knowledge';
+import { errText } from '../shared/runtime';
+import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
-import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
+import { classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
 import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
@@ -583,13 +584,11 @@ export function createGuildRouter(ctx: GuildContext) {
 
   function matchQuestForQuestion(text: string, history: readonly ChannelLine[]): string | null {
     const quests = worldKnowledge().quests();
-    const normWords = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     const findIn = (raw: string): string[] => {
-      const hay = ` ${normWords(raw)} `;
+      const hay = ` ${questKey(raw)} `;
       const matches: string[] = [];
       for (const q of quests) {
-        const name = normWords(q.name);
-        if (name.length >= 4 && hay.includes(` ${name} `)) matches.push(q.name);
+        if (questNames(q).map(questKey).some(name => name.length >= 4 && hay.includes(` ${name} `))) matches.push(q.name);
       }
       return matches;
     };
@@ -646,6 +645,35 @@ export function createGuildRouter(ctx: GuildContext) {
     return null;
   }
 
+  /**
+   * Exact numbers for a question that names one NPC or item: "how strong is a black knight", "how much is
+   * a rune scimitar". The guide search gives a page with similar words, and the answer is then wrong or empty.
+   */
+  function matchStatFactsForQuestion(text: string): string | null {
+    const wd = ctx.worldData;
+    if (!wd?.findNameIn) return null;
+    const cut = (facts: string, max: number): string | null =>
+      facts.startsWith('No rev-289 ') || facts.startsWith('Game data content') ? null : `Server code:\n${facts.slice(0, max).toWellFormed()}`;
+    const player = ctx.freshState()?.player;
+    if (/\b(?:hp|hit ?points|health|combat level|strong|tough|hard|weak|dangerous|safe|aggressive|kill|fight|beat|max hit)\b|\bwhat (?:level|lvl) (?:is|are)\b/i.test(text)) {
+      const npc = wd.findNameIn('npc', text);
+      if (npc) return cut(wd.inspectNpc(npc, player?.combatLevel), 1_200);
+    }
+    if (/\b(?:how much (?:is|are|does|do|for)|costs?|price|prices|worth|value|alch|alchemy|sells?|buy)\b/i.test(text)) {
+      const item = wd.findNameIn('item', text);
+      if (item) return cut(wd.findItemSource(item, player ? { x: player.worldX, z: player.worldZ } : undefined), 1_000);
+    }
+    return null;
+  }
+
+  /** "where is the nearest anvil", "how far is Falador", "what level for willow logs": the guide search has no places or distances. */
+  function matchPlaceFactsForQuestion(text: string): string | null {
+    if (isPersonalStateQuestion(text)) return null;
+    const p = ctx.freshState()?.player;
+    const facts = placeFactsForQuestion(text, p ? { x: p.worldX, z: p.worldZ, level: p.level } : undefined, undefined, ctx.worldData);
+    return facts && `Server code:\n${facts.slice(0, 1_200).toWellFormed()}`;
+  }
+
   async function answerQuestion(author: string, text: string, history: ChannelLine[], extra = ''): Promise<QuickAnswer> {
     if (budget.overCap()) return { text: capReachedMessage(), action: null };
     let knowledge = '';
@@ -659,7 +687,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     } catch (err) { log(`quest lookup failed: ${errText(err)}`); }
     try {
-      const dropFacts = matchDropFactsForQuestion(text);
+      const dropFacts = matchDropFactsForQuestion(text) ?? matchStatFactsForQuestion(text) ?? matchPlaceFactsForQuestion(text);
       if (dropFacts) {
         const hasBase = knowledge && knowledge !== 'No match.' && knowledge !== 'Give some search words.';
         knowledge = hasBase ? `${dropFacts}\n\n---\n\n${knowledge}` : dropFacts;
@@ -730,6 +758,105 @@ export function createGuildRouter(ctx: GuildContext) {
     const cancelled = db.cancelWaiting(row.id);
     if (cancelled) ctx.instructionHistory?.delete(row.id);
     return cancelled;
+  }
+
+  /**
+   * A stop that aims at a waiting request, not at the work that runs now: a reply to the message of
+   * that request, or "cancel my request". Returns the answer, or null when the stop is for the current work.
+   */
+  function cancelByMessage(text: string, userId: string, operatorOk: boolean, repliedTo: string | undefined): string | null {
+    const done = (row: InstructionRow): string => {
+      log(`instruction ${row.id} cancelled by a message`);
+      void ctx.card?.update();
+      return `Okay, I removed request #${row.id} from the queue.`;
+    };
+    const id = repliedTo ? db.waitingByMessage(guildCfg.name, repliedTo) : null;
+    if (id !== null) {
+      const row = db.getInstruction(id);
+      return tryCancelRow(row, userId, operatorOk) ? done(row!) : 'Only the player who sent that request, or an operator, can cancel it.';
+    }
+    if (!isOwnRequestCancel(text)) return null;
+    const mine = db.listQueue(guildCfg.name).filter(r => r.userId === userId && (r.wake === 'instruction' || r.wake === 'continue'));
+    if (mine.some(r => r.status === 'running')) return null;
+    const row = mine.at(-1) ?? null;
+    if (tryCancelRow(row, userId, false)) return done(row!);
+    return ctx.current ? 'You have no request in the queue. To end the work of another player, say stop.' : 'You have no request in the queue.';
+  }
+
+  // The messages of players that asked for a row, and whether their text is the request itself: an accepted offer or a
+  // resumed request has other text. The notice of the bot for a /queue request is not here.
+  const asked = new Map<string, boolean>();
+  // The messages that the small model sorts now. They have no row yet, so an edit or a delete is kept here until then.
+  const sorting = new Map<string, { deleted?: boolean; text?: string }>();
+  // The newest edit of each message whose role check runs now.
+  const editing = new Map<string, string>();
+  const takesBack = (text: string): boolean => isUnambiguousStop(text) || isOwnRequestCancel(text);
+
+  /** The author changed the message of a waiting request: the request takes the new text. */
+  async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
+    const early = sorting.get(message.id);
+    if (early) { early.text = text.trim(); return; }
+    if (ctx.stopping || asked.get(message.id) !== true) return;
+    const requested = () => {
+      const id = db.waitingByMessage(guildCfg.name, message.id);
+      return id === null ? null : db.getInstruction(id);
+    };
+    let row = requested();
+    if (!row) { asked.delete(message.id); return; }
+    const next = text.trim();
+    // The author can have lost the player role since the request. Taking a request back needs no role.
+    if (!takesBack(next)) {
+      editing.set(message.id, next);
+      const may = row.userId !== null && await mayTalk(row.userId);
+      if (editing.get(message.id) !== next) return;
+      editing.delete(message.id);
+      row = requested();
+      if (!may || !row || ctx.stopping) return;
+    }
+    if (next === row.text) return;
+    if (takesBack(next) && db.cancelWaiting(row.id)) {
+      asked.delete(message.id);
+      ctx.instructionHistory?.delete(row.id);
+      log(`instruction ${row.id} cancelled by an edit of its message`);
+      void ctx.card?.update();
+      await message.react('\u274c').catch(() => {});
+      return;
+    }
+    const keep = next === '' ? 'the new text is empty'
+      : next.length > MAX_INSTRUCTION_CHARS ? 'the new text is too long'
+      : db.countQueueVotes(row.id) > 0 ? 'other players voted for it'
+      : needsConfirm(next) ? 'the new text needs a confirmation'
+      : null;
+    if (keep) {
+      if (mayReplyRefusal(row.userId ?? message.id, 'limit')) {
+        await message.reply({
+          content: `I kept the original text of request #${row.id}, because ${keep}. To change it, cancel it and send a new one.`,
+          allowedMentions: { parse: [], repliedUser: false },
+        }).catch(() => {});
+      }
+      return;
+    }
+    if (!db.updateWaitingText(row.id, next)) return;
+    ctx.instructionHistory?.delete(row.id);
+    log(`instruction ${row.id} changed by an edit of its message`);
+    void ctx.card?.update();
+    await message.react('\u270f\ufe0f').catch(() => {});
+  }
+
+  /** The message of a waiting request is gone: the player took the request back. */
+  function onMessageDelete(messageId: string): void {
+    const early = sorting.get(messageId);
+    if (early) early.deleted = true;
+    const byPlayer = asked.delete(messageId);
+    if (ctx.stopping) return;
+    ctx.card?.messageDeleted(messageId);
+    // A cleanup of the bot's own notices takes no request back.
+    if (!byPlayer) return;
+    const id = db.waitingByMessage(guildCfg.name, messageId);
+    if (id === null || !db.cancelWaiting(id)) return;
+    ctx.instructionHistory?.delete(id);
+    log(`instruction ${id} cancelled: its message was deleted`);
+    void ctx.card?.update();
   }
 
   /** The player request of a row: its own id, or the root id of a continuation. Null for other wakes. */
@@ -843,7 +970,7 @@ export function createGuildRouter(ctx: GuildContext) {
     map.set(id, history.slice(-6));
   }
 
-  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number, history?: readonly ChannelLine[]): number {
+  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number, history?: readonly ChannelLine[], editableText = false): number {
     clearOffers();
     admit.commit(userId);
     const id = db.raw.transaction(() => {
@@ -853,6 +980,10 @@ export function createGuildRouter(ctx: GuildContext) {
       return next;
     })();
     rememberInstructionHistory(id, history);
+    if (messageId) {
+      if (asked.size >= MAX_INSTRUCTION_HISTORY) asked.delete(asked.keys().next().value!);
+      asked.set(messageId, editableText);
+    }
     void ctx.card?.update();
     ctx.runNext();
     return id;
@@ -880,6 +1011,9 @@ export function createGuildRouter(ctx: GuildContext) {
     return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
   }
 
+  const needsConfirm = (text: string): boolean =>
+    cfg.confirmDestructive === true && guildCfg.allowedRoleId === null && DESTRUCTIVE_RE.test(text);
+
   type DestructiveConfirmOutcome =
     | { kind: 'prompt'; payload: { content: string; components: [ActionRowBuilder<ButtonBuilder>] } }
     | { kind: 'limit'; content: string };
@@ -892,9 +1026,7 @@ export function createGuildRouter(ctx: GuildContext) {
     resumeId?: number;
     history?: readonly ChannelLine[];
   }): DestructiveConfirmOutcome | null {
-    if (!cfg.confirmDestructive || guildCfg.allowedRoleId !== null || !DESTRUCTIVE_RE.test(req.text)) {
-      return null;
-    }
+    if (!needsConfirm(req.text)) return null;
     const now = Date.now();
     let userActive = 0;
     for (const [k, v] of pendingConfirms) {
@@ -966,7 +1098,7 @@ export function createGuildRouter(ctx: GuildContext) {
         })
       : null;
     if (ctx.stopping) return;
-    const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'status.png' })] : [];
+    const files = png ? [pictureFile(png, 'status.png', 'Status card with the skills, Hitpoints and inventory of the account.')] : [];
     const panel = statusPanel(operator, userId);
     const paused = db.isPaused(guildCfg.name);
     const payload = { ...panel(paused), ...(files.length > 0 ? { files } : {}) };
@@ -1074,7 +1206,17 @@ export function createGuildRouter(ctx: GuildContext) {
     await onMessage(entry.message, entry.text, true, entry.loadHistory, entry.botName, member);
   }
 
-  async function onMessage(
+  async function onMessage(...args: Parameters<typeof takeMessage>): Promise<void> {
+    const id = args[0].id;
+    sorting.set(id, {});
+    try {
+      await takeMessage(...args);
+    } finally {
+      sorting.delete(id);
+    }
+  }
+
+  async function takeMessage(
     message: Message,
     text: string,
     direct: boolean,
@@ -1113,9 +1255,13 @@ export function createGuildRouter(ctx: GuildContext) {
     const isAllowed = allowed(member);
     const isOperator = canOperate(member);
 
+    const stopReply = (): string =>
+      cancelByMessage(text, message.author.id, isOperator, message.reference?.messageId)
+        ?? stopCurrentWork(stopTarget).replyText;
+
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
     if (direct && (isAllowed || isOperator) && isUnambiguousStop(text)) {
-      await reply(stopCurrentWork(stopTarget).replyText);
+      await reply(stopReply());
       return;
     }
 
@@ -1135,7 +1281,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (budget.overCap()) {
       if (direct && isPlainStop(text)) {
-        await reply(stopCurrentWork(stopTarget).replyText);
+        await reply(stopReply());
         return;
       }
       if (direct) await refuse(capReachedMessage());
@@ -1150,7 +1296,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!classifyLimit(message.author.id)) {
       if (direct) {
         if (isPlainStop(text)) {
-          await reply(stopCurrentWork(stopTarget).replyText);
+          await reply(stopReply());
         } else {
           await refuse('Too many requests right now; wait a moment before sending another.');
         }
@@ -1197,7 +1343,7 @@ export function createGuildRouter(ctx: GuildContext) {
       addr.kind = 'stop';
     }
     if (addr.kind === 'stop') {
-      await reply(stopCurrentWork(stopTarget).replyText);
+      await reply(stopReply());
       return;
     }
 
@@ -1247,6 +1393,17 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
 
+    // The player changed or deleted the message while the model sorted it.
+    const early = sorting.get(message.id);
+    if (early?.deleted) return;
+    if (early?.text && !resumeId && !acceptedOffer) {
+      if (takesBack(early.text)) {
+        await message.react('\u274c').catch(() => {});
+        return;
+      }
+      text = early.text;
+    }
+
     // C13: Re-check budget cap after small-model classification before enqueuing.
     if (budget.overCap()) {
       await refuse(capReachedMessage());
@@ -1277,7 +1434,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     const wasBusy = ctx.current !== null;
-    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId, chatHistory);
+    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId, chatHistory, !resumeId && !acceptedOffer);
     const startedNow = !wasBusy && ctx.current?.row.id === id;
     const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : startedNow ? '✅' : '⏳';
     await message.react(reactEmoji).catch(() => {});
@@ -1314,11 +1471,17 @@ export function createGuildRouter(ctx: GuildContext) {
       const [answer, png] = await guildQuestionSemaphore.acquire(() =>
         Promise.all([
           answerQuestion(author, text, history, frameFacts),
-          link.frame().catch(() => null).then(f => f ?? link.latestFrame()?.png ?? null),
+          link.frame().catch(() => null),
         ]),
       );
       if (ctx.stopping) return;
-      await reply(answer.text, png ? [new AttachmentBuilder(asBuffer(png), { name: 'frame.png' })] : [], true, [], answer.action);
+      // With no view of now, the last picture still helps when its age is clear.
+      const old = png ? null : link.latestFrame();
+      if (old) {
+        await reply(`${answer.text}\nMy last picture is from <t:${Math.floor(old.at / 1000)}:R>.`, [pictureFile(old.png, 'frame.png', 'An older game view of the account.')], true, [], answer.action);
+        return;
+      }
+      await reply(answer.text, png ? [pictureFile(png, 'frame.png', `The game view of the account. ${frameFacts}`)] : [], true, [], answer.action);
       return;
     }
     const info = kind ? infoCard(kind) : null;
@@ -1336,7 +1499,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ]),
     );
     if (ctx.stopping) return;
-    await reply(answer.text, png ? [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info!.req.kind, png) })] : [], true, bankUnseen ? [checkBankRow()] : [], answer.action);
+    await reply(answer.text, png ? [pictureFile(png, inspectionFilename(info!.req.kind, png), clean(info!.facts))] : [], true, bankUnseen ? [checkBankRow()] : [], answer.action);
   }
 
   async function onReaction(input: ReactionInput): Promise<void> {
@@ -1410,7 +1573,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const png = await drawInspection(ctx, info);
     if (ctx.stopping) return;
     const payload = png
-      ? { files: [new AttachmentBuilder(asBuffer(png), { name: inspectionFilename(info.req.kind, png) })], allowedMentions: { parse: [] as [] } }
+      ? { files: [pictureFile(png, inspectionFilename(info.req.kind, png), clean(info.facts))], allowedMentions: { parse: [] as [] } }
       : { content: 'Could not render that card right now.', allowedMentions: { parse: [] as [] } };
     if (deferred) await interaction.editReply(payload).catch(() => {});
     else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -1782,6 +1945,8 @@ export function createGuildRouter(ctx: GuildContext) {
     infoCard,
     statusText,
     onMessage,
+    onMessageEdit,
+    onMessageDelete,
     onReaction,
     onButton,
     onCommand,
@@ -1792,6 +1957,7 @@ export function createGuildRouter(ctx: GuildContext) {
     stop(): void {
       for (const id of [...panels.keys()]) forgetPanel(id);
       promotable.clear();
+      asked.clear();
       clearOffers();
       pendingConfirms.clear();
     },

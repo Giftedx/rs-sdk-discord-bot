@@ -73,7 +73,7 @@ export async function runInstruction(
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
   const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
-  const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request) : null;
+  const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request, deps.interactionState()?.bank?.isOpen === true) : null;
   const itinerary = route && route.steps.length > 1;
   const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
   const canOrder = wake === 'instruction' && !route && !steps && !walkOnly &&
@@ -314,7 +314,6 @@ export async function runInstruction(
         entryDenied = false;
         lastActionAt = turns;
         observedAt = 0;
-        acted = false;
       }
       try {
         if (finished !== null) throw new Error('Already finished in this turn.');
@@ -382,10 +381,7 @@ export async function runInstruction(
             use.name === 'set_timer' || use.name === 'cancel_timer' ||
             use.name === 'save_script' || use.name === 'edit_script' || use.name === 'restore_script' ||
             use.name === 'delete_script' || use.name === 'archive_script';
-          if (invalidatesObservation) {
-            observedAt = 0;
-            acted = false;
-          }
+          if (invalidatesObservation) observedAt = 0;
           const h = hashFailure(use.name, input, failDetail);
           consecutiveFailures = h === lastFailureHash ? consecutiveFailures + 1 : 1;
           lastFailureHash = h;

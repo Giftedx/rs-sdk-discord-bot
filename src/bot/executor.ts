@@ -1,6 +1,6 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
-import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, type TextChannel } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import { inferCategory } from '../agent/script-similarity';
@@ -8,6 +8,7 @@ import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
 import { classifyJob, summarizeJobFailure } from '../agent/tools';
 import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
+import { pictureFile } from '../discord/adapters';
 import type { CardSubject } from '../discord/posts';
 import { cardIsGone } from '../discord/status-card';
 import { compactState as eventState } from '../events/diff';
@@ -20,7 +21,7 @@ import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regi
 import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
-import { asBuffer, bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
+import { bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
 import { capCodePoints, DISCORD_MAX, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -32,7 +33,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { addStepProgress, checkCompletion, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_SUMMARY_MAX, tabLine, WAKE_LABELS, wakeLabel,
+  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
 } from './receipt';
 
 export type { RunningInstruction };
@@ -41,7 +42,6 @@ const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const HEADER_TEXT_MAX = 250;
-const MAX_RECEIPT_NEWLINES = 11;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
 export const STOP_BTN_PREFIX = 'stop_current:';
@@ -59,6 +59,9 @@ const interruptedOnlyByShutdown = (cur: RunningInstruction): boolean =>
 /** The summary of an instruction that a user or the time cap stopped before its loop returned. */
 const stoppedSummary = (cur: RunningInstruction): string =>
   cur.abort.signal.reason === 'time_cap' ? 'This instruction used its time limit. I stopped.' : 'Stopped by a user.';
+
+/** A request that waited this long gets its progress message as a Discord reply. */
+const REPLY_LINK_AFTER_MS = 60_000;
 
 /** The most requests whose step progress one guild keeps in memory. */
 const MAX_CHAIN_PROGRESS = 50;
@@ -848,9 +851,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             .setStyle(ButtonStyle.Danger),
         ),
       ];
+      // A request that waited can be far up in the channel. The link shows which message this work answers.
+      const askedIn = wake === 'instruction' && startedAt - row.createdAt >= REPLY_LINK_AFTER_MS ? db.messageIdOf(row.id) : null;
+      const replyTo = askedIn ? { reply: { messageReference: askedIn, failIfNotExists: false } } : {};
       const msg = isReview
         ? null
-        : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [] } })
+        : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
@@ -898,7 +904,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
               Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
             // Only change the attachment. The progress text and Stop button stay in place.
-            const files = png ? [new AttachmentBuilder(asBuffer(png), { name: 'route.png' })] : [];
+            const files = png ? [pictureFile(png, 'route.png', 'Map of the way that the account walked for this request.')] : [];
             pendingMap = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
             await pendingMap;
             shown = png ? key : '';
@@ -1063,15 +1069,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       if (ctx.stopping) return;
 
-      if (receiptPng) files.push(new AttachmentBuilder(asBuffer(receiptPng), { name: 'receipt.png' }));
-      if (!viewEmbedded && shot) files.push(new AttachmentBuilder(asBuffer(shot), { name: 'frame.png' }));
+      if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
+      if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
 
       const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
       const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
       if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
       if (shown && !ctx.stopping) {
         const infoPng = await drawInspection(ctx, shown);
-        if (infoPng) files.push(new AttachmentBuilder(asBuffer(infoPng), { name: inspectionFilename(shown.req.kind, infoPng) }));
+        if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
       }
 
       if (ctx.stopping) return;
@@ -1081,16 +1087,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (data && !ctx.stopping) {
           if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
           const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
-          if (page) files.push(new AttachmentBuilder(asBuffer(page), { name: inspectionFilename('dialogue', page) }));
+          if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
         }
       }
       if (ctx.stopping) return;
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);
-      const newlineCount = (cleanedSummary.match(/\n/g) ?? []).length;
       // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && newlineCount <= MAX_RECEIPT_NEWLINES;
+      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
       const head = `**${RECEIPT_LABELS[ended]}** (${from}): ${safeRowText}`;
       const contLine = continuationNote(cont);
       const text = (fullOnCard

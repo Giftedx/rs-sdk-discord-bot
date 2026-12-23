@@ -257,3 +257,11 @@ describe('xpForLevel', () => {
     expect(levelProgress(50, xpForLevel(51))).toBeNull();
   });
 });
+
+test('an emoji of several parts stays one emoji, and other format characters still go', () => {
+  const by = (instruction: string) => validateCardData('instruction_receipt', { instruction, summary: 's', turns: 1, costUsd: 0 }).instruction;
+  expect(by('hi \u{1f468}\u200d\u{1f469}\u200d\u{1f467} \u2764\ufe0f\u200d\u{1f525}')).toBe('hi \u{1f468}\u200d\u{1f469}\u200d\u{1f467} \u2764\ufe0f\u200d\u{1f525}');
+  expect(by('a\u200db\u202ec')).toBe('a b c');
+  expect(by('a\u{e0041}b')).toBe('a b');
+  expect(() => by('\u{e0041}\u{e0042}')).toThrow('empty');
+});

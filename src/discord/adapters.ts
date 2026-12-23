@@ -29,9 +29,20 @@ function silentFlags(silent: boolean | undefined) {
   return silent ? { flags: MessageFlags.SuppressNotifications as const } : {};
 }
 
-function pngFiles(pngs: (Uint8Array | undefined)[], base: string): AttachmentBuilder[] {
+/** Discord refuses a description of more than 1024 characters. */
+const ALT_MAX = 1000;
+
+/** A picture for a message. `alt` says what it shows, for players who use a screen reader. Clean it first. */
+export function pictureFile(bytes: Uint8Array, name: string, alt: string): AttachmentBuilder {
+  const flat = alt.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim();
+  // The cut can land inside an emoji. Drop the half that is left.
+  const description = flat.length > ALT_MAX ? `${flat.slice(0, ALT_MAX - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : flat;
+  return new AttachmentBuilder(asBuffer(bytes), { name, ...(description ? { description } : {}) });
+}
+
+function pngFiles(pngs: (Uint8Array | undefined)[], base: string, alt: string): AttachmentBuilder[] {
   const list = pngs.filter((p): p is Uint8Array => p !== undefined).slice(0, 10);
-  return list.map((p, i) => new AttachmentBuilder(asBuffer(p), { name: i === 0 ? `${base}.png` : `${base}-${i + 1}.png` }));
+  return list.map((p, i) => pictureFile(p, i === 0 ? `${base}.png` : `${base}-${i + 1}.png`, i === 0 ? alt : `${alt} (picture ${i + 1})`));
 }
 
 function cardPayload(msg: CardMessage, keepAttachment = false) {
@@ -56,7 +67,7 @@ function cardPayload(msg: CardMessage, keepAttachment = false) {
   // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
   // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.
   if (keepAttachment) return base;
-  return { ...base, files: msg.frame ? [new AttachmentBuilder(asBuffer(msg.frame), { name: msg.attachmentName ?? 'frame.png' })] : [] };
+  return { ...base, files: msg.frame ? [pictureFile(msg.frame, msg.attachmentName ?? 'frame.png', msg.alt ?? 'The game view of the account.')] : [] };
 }
 
 /** The custom ids of the buttons in the action rows of a message. Link buttons have none. */
@@ -131,7 +142,7 @@ function logThread(t: ThreadChannel, channel: TextChannel): LogThread {
     id: t.id,
     url,
     async send(content, opts) {
-      const m = await t.send({ content, files: pngFiles([opts?.png, ...(opts?.extra ?? [])], 'frame'), allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
+      const m = await t.send({ content, files: pngFiles([opts?.png, ...(opts?.extra ?? [])], 'frame', `Picture for: ${content}`), allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
       return m.id;
     },
     async edit(id, content) {
@@ -167,7 +178,7 @@ export function logThreadHost(channel: TextChannel): LogThreadHost {
 export function postChannel(channel: TextChannel): PostChannel {
   return {
     async send(content, png, opts) {
-      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card');
+      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card', `Picture for: ${content}`);
       const sent = await channel.send({ content, files, allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
       // The main post already succeeded. A missing reaction permission cannot cause a second post.
       if (opts?.reaction) void sent.react(opts.reaction).catch(() => {});

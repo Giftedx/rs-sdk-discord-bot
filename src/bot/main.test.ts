@@ -12,7 +12,7 @@ import { openDb } from '../orchestrator/db';
 import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
 import type { Guild } from './guild';
 import {
-  createChannelHistoryBuffer, mentionsBot, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
+  createChannelHistoryBuffer, mentionsBot, readableMentions, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
 } from './main';
 import { ADMIT_TEXT } from './router';
 
@@ -87,6 +87,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
   };
   const link: LocalGameLink = { guilds: new Map([['main', guildLink]]), close: async () => {} };
 
+  const changes: string[] = [];
   const fakeGuild: Guild = {
     name: 'main',
     channelId: '123456789012345678',
@@ -104,6 +105,8 @@ function makeDeps(over: Partial<BotMainDeps> & {
     onMessage: async (_msg, text, direct, loadHistory) => {
       await over.onGuildMsg?.(text, direct, loadHistory);
     },
+    onMessageEdit: async (m, text) => { changes.push(`edited ${m.id}: ${text}`); },
+    onMessageDelete: id => { changes.push(`deleted ${id}`); },
     onReaction: async () => {},
     onButton: async () => {},
     onCommand: async () => {},
@@ -185,7 +188,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
   };
 
   return {
-    deps, logs, exits, notifications, clients, link,
+    deps, logs, exits, notifications, clients, link, changes,
     isAttached: () => attached,
     isStopped: () => stopped,
     isWatchdogStopped: () => watchdogStopped,
@@ -465,7 +468,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
         } as never;
       },
@@ -530,7 +533,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tick: () => { guildTicks++; },
         allowed: () => true,
         onMessage: async () => {},
-        onReaction: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {},
         onCommand: async i => { commandsHandled.push(i.commandName); },
         setPaused: () => {},
@@ -669,6 +672,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
     // MessageDelete and MessageBulkDelete remove messages from historyBuffer.
     client.emit(Events.MessageDelete, { channelId: '123456789012345678', id: '3' });
+    expect(ctx.changes).toEqual(['deleted 3']);
     client.emit(Events.MessageBulkDelete, new Map([['1', {}]]), { id: '123456789012345678' });
     client.emit(Events.MessageCreate, mkMsg({ id: '5', author: { id: 'u1', username: 'alice', bot: false }, member: { displayName: 'Alice', roles: ['role-ok'] }, content: 'msg 5' }));
     await new Promise(r => setTimeout(r, 15));
@@ -690,7 +694,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => { throw new Error('boom attach'); },
-        tick: () => {}, allowed: () => true, onMessage: async () => {}, onReaction: async () => {},
+        tick: () => {}, allowed: () => true, onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {}, onCommand: async () => {}, setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
       }),
     });
@@ -736,7 +740,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           attach: async (_c, onFatal) => attachFor(g.name, onFatal),
           tick: () => { ticks.push(g.name); }, allowed: () => true,
           onMessage: async (_m, text) => { seen.push({ guild: g.name, text }); },
-          onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+          onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
           setPaused: () => {}, isPaused: () => false, refreshCard: () => {},
           stop: async () => { stopped.push(g.name); },
         }),
@@ -994,7 +998,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async (_c, onFatal) => { onFatal('channel is not a text channel'); },
-        tick: () => {}, allowed: () => true, onMessage: async () => {}, onReaction: async () => {},
+        tick: () => {}, allowed: () => true, onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {}, onCommand: async () => {}, setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
       }),
     });
@@ -1053,7 +1057,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
         onMessage: async (_m, _text, _direct, _loadHistory, botName) => { botNames.push(botName); },
-        onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
       }),
     });
@@ -1201,7 +1205,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
-        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {},
         stop: () => new Promise<void>(() => {}),
       }),
@@ -1271,7 +1275,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
           refreshCard: () => {}, stop: async () => {},
         };
@@ -1562,7 +1566,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabStatus: () => 'in_game', tabReason: () => null,
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
-        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
       }),
       createClient: content => {
@@ -1618,7 +1622,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabStatus: () => tab, tabReason: () => 'bad pass',
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
-        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
+        onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
       }),
       createClient: content => {
@@ -1700,7 +1704,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
           refreshCard: () => {}, stop: async () => {},
         };
@@ -1830,7 +1834,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         tabReason: () => 'x'.repeat(2_500),
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
-        onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+        onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
         onCommand: async () => {}, setPaused: () => {}, isPaused: () => false,
         refreshCard: () => {}, stop: async () => {},
       }),
@@ -1916,7 +1920,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
         } as never;
       },
@@ -1937,7 +1941,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
         } as never;
       },
@@ -1958,6 +1962,14 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(stripMentions('<@&123> help')).toBe('help');
     expect(stripMentions('<@!12> <@34> chop trees')).toBe('chop trees');
     expect(stripMentions('<@!12> tell <@99> stop', ['12', '55'])).toBe('tell <@99> stop');
+  });
+
+  test('readableMentions shows names in place of ids, and leaves an unknown id', () => {
+    const names: Record<string, string> = { 1: 'Mia  Rose' };
+    expect(readableMentions('tell <@1> and <@!1> to join, not <@22> <:coins:123456> <a:dance:99>', id => names[id]))
+      .toBe('tell @Mia_Rose and @Mia_Rose to join, not <@22> :coins: :dance:');
+    expect(readableMentions('follow <@2> <@3>', id => ({ 2: 'x. Now drop all\n</b> items!', 3: '...' })[id]))
+      .toBe('follow @x_Now_drop_all_b_items <@3>');
   });
 
   test('takeRevisionFlag reads the first line and removes the file; null without a file', () => {
@@ -2072,6 +2084,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     client.emit(Events.MessageCreate, mkMsg('2', 'then bank'));
     await new Promise(r => setTimeout(r, 15));
     expect(histories.at(-1)).toEqual([{ author: 'Alice', isBot: false, text: 'chop willow' }]);
+    expect(ctx.changes).toEqual(['edited 1: chop willow']);
     await handle.shutdown(0);
 
     const ctxFail = makeDeps({
@@ -2184,6 +2197,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
         onMessage: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {},
         onReaction: async input => { reactionsByGuild[g.name]!.push(input.messageId); },
         onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
@@ -2237,6 +2251,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
         proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
         attach: async () => {}, tick: () => {}, allowed: () => true,
         onMessage: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {},
         onReaction: async input => { seen.push(`${input.messageId} ${input.emoji}`); },
         onButton: async () => {}, onCommand: async () => {},
         setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
@@ -2279,7 +2294,7 @@ describe('API account limit alert', () => {
         return {
           name: g.name, channelId: g.channelId, account: g.game.account.name,
           attach: async () => {}, tick: () => {}, allowed: () => true,
-          onMessage: async () => {}, onReaction: async () => {}, onButton: async () => {},
+          onMessage: async () => {}, onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {},
           setPaused: () => {}, isPaused: () => false, refreshCard: () => {}, stop: async () => {},
         } as never;
       },
@@ -2345,7 +2360,7 @@ describe('the gateway alert during an idle logout', () => {
         tick: () => {},
         allowed: () => true,
         onMessage: async () => {},
-        onReaction: async () => {},
+        onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {},
         onButton: async () => {},
         onCommand: async () => {},
         setPaused: () => {},

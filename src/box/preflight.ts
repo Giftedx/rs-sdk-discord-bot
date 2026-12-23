@@ -435,6 +435,10 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
   let fnDepth = 0;
   let innerLoopDepth = 0;
   let pendingInnerStmt = false;
+  // Whether a token of that one-statement loop body was read already.
+  let innerStmtStarted = false;
+  // Whether that body stands right after `if (...)` or `else`, so the next word still belongs to it.
+  let innerStmtOpen = false;
   let prevToken = '';
   let prevPrevToken = '';
   let afterArrow = false;
@@ -484,6 +488,16 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
       const start = i;
       while (i < scope.length && /[A-Za-z0-9_$]/.test(scope[i]!)) i++;
       const word = scope.slice(start, i);
+      if (pendingInnerStmt && parenStack.length === 0) {
+        // `for (const x of xs) await f(x)\nif (done) break`: a statement word on a new line ends a loop body
+        // without braces and semicolon, except after the header of an `if` or `else` in that body.
+        if (innerStmtStarted && NEW_STATEMENT_WORDS.has(word) && /\n\s*$/.test(scope.slice(Math.max(0, start - 200), start)) &&
+            !innerStmtOpen && !/^[=+\-*/%<>&|?:,.([]$|^=>$/.test(prevToken)) {
+          pendingInnerStmt = false;
+        }
+        innerStmtStarted = true;
+        innerStmtOpen = CONTROL_BLOCK_KEYWORDS.has(word) || INNER_LOOP_KEYWORDS.has(word) || word === 'else' || word === 'do';
+      }
       if (
         fnDepth === 0 &&
         parenStack.length === 0 &&
@@ -515,6 +529,8 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
       }
       if (word === 'do' && parenStack.length === 0 && outerBodyStarted) {
         pendingInnerStmt = true;
+        innerStmtStarted = true;
+        innerStmtOpen = true;
       }
       if (
         word === 'case' &&
@@ -597,7 +613,10 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
         lastParenDecl = poppedDecl;
         lastParenArrow = poppedArrow;
         inReturnType = false;
-        if (popped === 'inner_loop') pendingInnerStmt = true;
+        if (popped === 'inner_loop') {
+          pendingInnerStmt = true;
+          innerStmtStarted = false;
+        }
       }
       afterArrow = false;
       prevPrevToken = prevToken;
@@ -723,6 +742,9 @@ function hasLoopExit(scope: string, ownLabels: ReadonlySet<string>, budget: Scan
   }
   return false;
 }
+
+// Words that start a new statement. `else` and `while` can go on with the statement before.
+const NEW_STATEMENT_WORDS = new Set(['if', 'for', 'break', 'continue', 'return', 'throw', 'const', 'let', 'var', 'switch', 'try']);
 
 function findMatchingOpenBrace(code: string, closeIdx: number): number {
   let depth = 0;

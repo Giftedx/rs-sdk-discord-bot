@@ -62,6 +62,18 @@ test('H5: directShopping excludes GE, follow-up skill verbs, and dungeon/upstair
   }
 });
 
+test('directShopping is false when the request needs more than a shop visit', () => {
+  for (const request of [
+    "Don't buy anything, just collect flax.", 'Walk to Varrock, do not buy anything', 'Buy a bronze axe then cut 20 logs', 'buy a tinderbox and light a fire',
+    'buy arrows and shoot goblins', 'Buy a knife. Then make 5 arrow shafts', 'Earn enough money to buy a rune scimitar', 'How much does it cost to buy a rune platebody?',
+    'buy a chisel to cut gems',
+  ]) expect({ request, direct: directShopping(request) }).toEqual({ request, direct: false });
+  for (const request of [
+    'Buy 2 pots and 1 jug from the Varrock general store, then stop', 'Go to Varrock and buy a pot', 'Buy a pot and close the shop', 'Buy a pot. Do not spend more than 5 coins.',
+    'Please buy 10 air runes from Aubury and leave the shop open',
+  ]) expect({ request, direct: directShopping(request) }).toEqual({ request, direct: true });
+});
+
 test('H5: resolveOrder excludes shops on a different island', () => {
   // Karamja coordinates (2900, 3150) must not resolve to mainland Varrock General Store.
   expect(resolveOrder(order, shops, { x: 2900, z: 3150 })).toBeNull();

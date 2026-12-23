@@ -67,6 +67,8 @@ function makeRouterFixture(opts: {
   operatorRoleId?: string;
   anthropicCreate?: (params: unknown) => Promise<unknown>;
   state?: BotWorldState | null;
+  /** No view of now: the last stored frame has this time. */
+  oldFrameAt?: number;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rs-router-test-'));
   dirs.push(root);
@@ -113,8 +115,8 @@ function makeRouterFixture(opts: {
       startFrames: () => {},
       stopFrames: () => {},
       framesActive: () => false,
-      frame: async () => { frameCalls++; return PNG; },
-      latestFrame: () => null,
+      frame: async () => { frameCalls++; return opts.oldFrameAt === undefined ? PNG : null; },
+      latestFrame: () => (opts.oldFrameAt === undefined ? null : { at: opts.oldFrameAt, png: PNG }),
       drawCard: async (kind: string) => { drawnCards.push(kind); return PNG; },
     },
     anthropic: {
@@ -148,7 +150,7 @@ function makeRouterFixture(opts: {
         return { id, edit: async () => ({}) };
       },
     } as unknown as TextChannel,
-    card: { update: async () => {}, instructionStarted: async () => {}, instructionEnded: async () => {} } as unknown as GuildContext['card'],
+    card: { update: async () => {}, instructionStarted: async () => {}, instructionEnded: async () => {}, messageDeleted: () => {} } as unknown as GuildContext['card'],
     advLog: null,
     gallery: null,
     posts: null,
@@ -1238,6 +1240,186 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
     expect(looked).toEqual(['item Rune scimitar']);
     expect(prompts[0]).toContain('Server code:\n=== Rune scimitar (id 1333) ===');
     expect(prompts[1]).not.toContain('Server code:');
+    fx.db.close();
+  });
+
+  describe('a player changes a waiting request by talking', () => {
+    const sorted = (kind: string) => async () => ({
+      content: [{ type: 'text', text: JSON.stringify({ to_bot: true, kind, card: null }) }],
+      usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5',
+    });
+    const mk = (id: string, userId: string, replies: string[], reacts: string[] = [], reference?: string) => ({
+      id, channel: {}, author: { id: userId, username: userId }, member: { displayName: userId, roles: [] },
+      ...(reference ? { reference: { messageId: reference } } : {}),
+      react: async (e: string) => { reacts.push(e); },
+      reply: async (p: { content: string }) => { replies.push(p.content); return { id: 'r-' + id, content: p.content }; },
+    }) as unknown as Message;
+    /** Robin's work runs. Sam's request waits, and its message is "sam-1". */
+    const busy = (kind = 'stop') => {
+      const fx = makeRouterFixture({ anthropicCreate: sorted(kind) });
+      const running = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Robin', 'mine iron', 'instruction', { userId: 'robin' });
+      fx.db.startInstruction(running);
+      const abort = new AbortController();
+      fx.ctx.current = { row: fx.db.getInstruction(running)!, abort, agent: true } as unknown as GuildContext['current'];
+      return { fx, abort };
+    };
+
+    test('"cancel" as a reply to an own waiting request removes it and leaves the work of others alone', async () => {
+      const { fx, abort } = busy();
+      const id = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Sam', 'fish shrimps', 'instruction', { userId: 'sam' });
+      fx.db.setMessageId(id, 'sam-1');
+      const replies: string[] = [];
+      await fx.router.onMessage(mk('m1', 'mia', replies, [], 'sam-1'), 'cancel', true, async () => [], 'rs-bot');
+      expect(replies.at(-1)).toContain('Only the player who sent that request');
+      expect(fx.db.getInstruction(id)!.status).toBe('waiting');
+      await fx.router.onMessage(mk('m2', 'sam', replies, [], 'sam-1'), 'cancel', true, async () => [], 'rs-bot');
+      expect(replies.at(-1)).toBe(`Okay, I removed request #${id} from the queue.`);
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      expect(abort.signal.aborted).toBe(false);
+      fx.db.close();
+    });
+
+    test('"cancel my request" removes the own waiting request, and "stop" still stops the current work', async () => {
+      const { fx, abort } = busy();
+      const id = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Sam', 'fish shrimps', 'instruction', { userId: 'sam' });
+      const replies: string[] = [];
+      await fx.router.onMessage(mk('m1', 'sam', replies), 'please cancel my request', true, async () => [], 'rs-bot');
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      await fx.router.onMessage(mk('m2', 'sam', replies), 'cancel my request', true, async () => [], 'rs-bot');
+      expect(replies.at(-1)).toContain('You have no request in the queue.');
+      expect(abort.signal.aborted).toBe(false);
+      await fx.router.onMessage(mk('m3', 'sam', replies), 'please stop', true, async () => [], 'rs-bot');
+      expect(abort.signal.aborted).toBe(true);
+      fx.db.close();
+    });
+
+    test('an edit of the message changes the waiting request, and a deleted message removes it', async () => {
+      const { fx } = busy('instruction');
+      const replies: string[] = [], reacts: string[] = [];
+      const m = mk('sam-1', 'sam', replies, reacts);
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await fx.router.onMessageEdit(m, 'chop 10 oak logs');
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 10 oak logs');
+      expect(reacts.at(-1)).toBe('\u270f\ufe0f');
+      fx.db.addQueueVote(id, 'mia');
+      await fx.router.onMessageEdit(m, 'chop 90 oak logs');
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 10 oak logs');
+      expect(replies.at(-1)).toContain('other players voted for it');
+      fx.router.onMessageDelete('sam-1');
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      fx.db.close();
+    });
+
+    test('an edit to "cancel" takes the request back, and a deleted notice of the bot does not', async () => {
+      const { fx } = busy('instruction');
+      const reacts: string[] = [];
+      const m = mk('sam-1', 'sam', [], reacts);
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await fx.router.onMessageEdit(m, 'cancel');
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      expect(reacts.at(-1)).toBe('\u274c');
+      const queued = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Mia', 'fish shrimps', 'instruction', { userId: 'mia' });
+      fx.db.setMessageId(queued, 'bot-notice');
+      fx.router.onMessageDelete('bot-notice');
+      expect(fx.db.getInstruction(queued)!.status).toBe('waiting');
+      fx.db.close();
+    });
+
+    test('an author who lost the player role cannot edit the request, but can take it back', async () => {
+      const ROLE = '523456789012345678';
+      const fx = makeRouterFixture({ allowedRoleId: ROLE, anthropicCreate: sorted('instruction') });
+      const running = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Robin', 'mine iron', 'instruction', { userId: 'robin' });
+      fx.db.startInstruction(running);
+      fx.ctx.current = { row: fx.db.getInstruction(running)!, abort: new AbortController(), agent: true } as unknown as GuildContext['current'];
+      const m = mk('sam-1', 'sam', []);
+      Object.assign(m, { member: { displayName: 'sam', roles: [ROLE] } });
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await fx.router.onMessageEdit(m, 'chop 5 oak logs');
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 20 oak logs');
+      await fx.router.onMessageEdit(m, 'cancel');
+      expect(fx.db.getInstruction(id)!.status).toBe('stopped');
+      fx.db.close();
+    });
+
+    test('of two edits at once the last one counts', async () => {
+      const { fx } = busy('instruction');
+      const m = mk('sam-1', 'sam', []);
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await Promise.all([fx.router.onMessageEdit(m, 'chop 5 oak logs'), fx.router.onMessageEdit(m, 'chop 7 oak logs')]);
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 7 oak logs');
+      fx.db.close();
+    });
+
+    test('an edit or a delete while the model sorts the message counts too', async () => {
+      const { fx } = busy('instruction');
+      const send = (id: string, userId: string, change: (m: Message) => unknown) => {
+        const m = mk(id, userId, []);
+        return fx.router.onMessage(m, 'chop 20 oak logs', true, async () => { await change(m); return []; }, 'rs-bot');
+      };
+      await send('a', 'ann', () => fx.router.onMessageDelete('a'));
+      expect(fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'a')).toBeNull();
+      await send('b', 'ben', m => fx.router.onMessageEdit(m, 'cancel'));
+      expect(fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'b')).toBeNull();
+      await send('c', 'cat', m => fx.router.onMessageEdit(m, 'chop 5 oak logs'));
+      expect(fx.db.getInstruction(fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'c')!)!.text).toBe('chop 5 oak logs');
+      fx.db.close();
+    });
+
+    test('an edit cannot skip the confirmation, change running work or change an accepted offer', async () => {
+      const fx = makeRouterFixture({ confirmDestructive: true, anthropicCreate: sorted('instruction') });
+      const replies: string[] = [];
+      const m = mk('sam-1', 'sam', replies);
+      await fx.router.onMessage(m, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+      const id = fx.db.waitingByMessage(fx.ctx.guildCfg.name, 'sam-1')!;
+      await fx.router.onMessageEdit(m, 'drop all my items');
+      expect(replies.at(-1)).toContain('needs a confirmation');
+      fx.db.startInstruction(id);
+      await fx.router.onMessageEdit(m, 'chop 5 oak logs');
+      expect(fx.db.getInstruction(id)!.text).toBe('chop 20 oak logs');
+      const other = fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'Mia', 'try the door', 'instruction', { userId: 'mia' });
+      fx.db.setMessageId(other, 'mia-1');
+      await fx.router.onMessageEdit(mk('mia-1', 'mia', replies), 'yes and go on');
+      expect(fx.db.getInstruction(other)!.text).toBe('try the door');
+      fx.db.close();
+    });
+  });
+
+  test('a question about the strength of an NPC or the price of an item gets the numbers of that one', async () => {
+    const looked: string[] = [];
+    const fx = makeRouterFixture({ state: null });
+    Object.assign(fx.ctx, {
+      worldData: {
+        findNameIn: (kind: string, text: string) => (kind === 'npc'
+          ? /hill giant/i.exec(text)?.[0] ?? /\bcook\b/i.exec(text)?.[0] ?? null
+          : /rune scimitar|sharks/i.exec(text)?.[0] ?? null),
+        findItemSource: (item: string) => { looked.push('item ' + item); return '=== item ==='; },
+        inspectNpc: (npc: string) => { looked.push('npc ' + npc); return '=== npc ==='; },
+      },
+    });
+    const ask = (text: string, user: string) => fx.router.onMessage({
+      id: 'q-' + user, channel: {}, author: { id: user, username: user }, member: { displayName: user, roles: [] },
+      react: async () => {}, reply: async () => {},
+    } as unknown as Message, text, true, async () => [], 'rs-bot');
+    await ask('how much hp does a hill giant have?', 'u1');
+    await ask('how much is a rune scimitar worth?', 'u2');
+    await ask('what level do i need to cook sharks?', 'u3');
+    expect(looked).toEqual(['npc hill giant', 'item rune scimitar']);
+    fx.db.close();
+  });
+
+  test('with no view of now, "where are you" shows the last picture and says how old it is', async () => {
+    const fx = makeRouterFixture({ oldFrameAt: 1_700_000_000_000 });
+    const replies: { content: string; files?: { name: string }[] }[] = [];
+    await fx.router.onMessage({
+      id: 'old1', channel: {}, author: { id: 'u1', username: 'u1' }, member: { displayName: 'u1', roles: [] },
+      react: async () => {}, reply: async (p: { content: string; files?: { name: string }[] }) => { replies.push(p); },
+    } as unknown as Message, 'where are you?', true, async () => [], 'bot');
+    expect(replies.at(-1)?.files?.map(x => x.name)).toEqual(['frame.png']);
+    expect(replies.at(-1)?.content).toContain('My last picture is from <t:1700000000:R>.');
     fx.db.close();
   });
 });

@@ -8,7 +8,7 @@ import { FINISH_STATUSES, parseFinishStatus, type FinishStatus } from '../shared
 import { GOAL_METRICS, goalTarget, parseGoalInput } from '../shared/goal';
 import { formatPlace } from '../shared/regions';
 import { wrapXmlData } from '../shared/sanitize';
-import { normalizeName, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
+import { questKey, questNames, worldKnowledge, type WorldQuest } from '../shared/world-knowledge';
 import { readKnowledgeSection, searchKnowledge } from './knowledge';
 import { lookupApi } from './prompt';
 import { readSeedSource } from './seed';
@@ -311,8 +311,7 @@ export function formatItemLedger(query: string, rows: readonly ItemLedgerEntry[]
 
 /** The quest name of knowledge/world/quests.json that `raw` names (a missing "The" is fine), or null. */
 export function knownQuestName(raw: string, quests?: readonly Pick<WorldQuest, 'name' | 'alias'>[]): string | null {
-  const key = (s: string) => normalizeName(s).replace(/^the /, '');
-  const want = key(raw);
+  const want = questKey(raw);
   let list = quests;
   try {
     list ??= worldKnowledge().quests();
@@ -320,7 +319,7 @@ export function knownQuestName(raw: string, quests?: readonly Pick<WorldQuest, '
     return null;
   }
   for (const q of list) {
-    if (key(q.name) === want || (q.alias !== undefined && key(q.alias) === want)) return q.name;
+    if (questNames(q).some(n => questKey(n) === want)) return q.name;
   }
   return null;
 }

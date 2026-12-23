@@ -356,7 +356,8 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
     lastObservedHp = player.hp;
 
     for (const ev of pullCombatEvents(state.combatEvents)) {
-      if (ev.type === 'damage_taken' && ev.damage > 0) {
+      // The client gives this type to a hit on a nearby NPC too.
+      if (ev.type === 'damage_taken' && ev.targetType !== 'npc' && ev.damage > 0) {
         recentHits.push({ dmg: ev.damage, at: t });
       }
     }
@@ -438,9 +439,13 @@ export function startProtections(bot: ProtectionBot, sdk: ProtectionSdk, opts: P
       if (!attemptedFood || !bestFoodWithMatcher(sdk.getInventory(), excluded, reserveMatcher)) {
         if (!noFoodShown) { noFoodShown = true; log(`[protections] HP ${player.hp}/${player.maxHp} and no food`); }
       }
-      if (now() - lastFleeAt < fleeEveryMs) return;
       const attacker = findAttacker(player, sdk, state?.tick);
-      if (!attacker && !inCombat && !recentlyDamaged) return;
+      if (!attacker && !inCombat && !recentlyDamaged) {
+        // The escape worked. HP can stay low for minutes, and the job may walk on.
+        resetFleeState();
+        return;
+      }
+      if (now() - lastFleeAt < fleeEveryMs) return;
       const candidates = fleeCandidates(player, attacker, fleeTiles, trail);
       notifyFlee({ attacker, to: candidates[0]!, hp: player.hp, maxHp: player.maxHp });
       let lastFailMsg = 'walk rejected';

@@ -431,6 +431,20 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const clearInFlight = () => {
     inFlight.clear();
   };
+  // The box client waits up to 60 s for each result. Tell it at once that none can come. The action can
+  // have reached the game, so the message must not invite a blind retry.
+  const failInFlight = () => {
+    const keys = [...inFlight.keys()];
+    clearInFlight();
+    for (const key of keys) {
+      const id = key.slice(key.indexOf(':') + 1);
+      sendToBox(JSON.stringify({
+        type: 'sdk_action_result',
+        actionId: key.startsWith('number:') ? Number(id) : id,
+        result: { success: false, message: 'The connection to the game was lost. The action may or may not have run: read the state before you try again.', reason: 'disconnected' },
+      }));
+    }
+  };
   const notifyIdle = () => {
     if (countInFlight() > 0) return;
     for (const w of [...idleWaiters]) w();
@@ -520,7 +534,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     clearUpstreamTimer();
     lastError = reason;
     // No result comes for an action that was sent on this socket.
-    clearInFlight();
+    failInFlight();
     notifyIdle();
     notifyStatus();
     log(reason);
@@ -666,7 +680,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         } else {
           // A subsequent sdk_connected while already ready means the bot reconnected;
           // no sdk_action_result can arrive for actions sent before it.
-          clearInFlight();
+          failInFlight();
           notifyIdle();
         }
         replayNext = true;
@@ -684,7 +698,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
           // When the bot itself drops ("Bot disconnected"), no actionId is sent: clear all inFlight.
           const id = msg.actionId;
           if (isBotDisconnected) {
-            clearInFlight();
+            failInFlight();
             notifyIdle();
             // No game tab feeds the gateway now: silence is normal until live state flows again,
             // and pings check the socket meanwhile.
@@ -927,7 +941,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
         upstreamReady = false;
         pauseStaleWatch = null;
         clearUpstreamTimer();
-        clearInFlight();
+        failInFlight();
         notifyIdle();
         if (wasReady) notifyStatus();
         try { ws.close(); } catch { /* already closed */ }

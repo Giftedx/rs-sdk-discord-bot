@@ -19,11 +19,16 @@ export interface Addressee {
 
 // A message that starts with a plain stop word. When the model call fails or hits rate limit, a direct
 // message like this still stops the work (guild.ts / router.ts).
-export const isPlainStop = (text: string): boolean => /^\s*(stop|cancel|halt)\b/i.test(text);
+export const isPlainStop = (text: string): boolean => /^\s*(?:please\s+)?(stop|cancel|halt)\b/i.test(text);
 
 // Unambiguous standalone stop phrases fast-pathed on direct mentions before spend/rate-limit checks.
 export const isUnambiguousStop = (text: string): boolean =>
-  /^\s*(stop|cancel|halt)(\s+(that|it|now|please))?[!.]*\s*$/i.test(text);
+  /^\s*(?:please\s+)?(stop|cancel|halt)(?:\s+(?:that|it))?(?:\s+now)?(?:,?\s+please)?[!.]*\s*$/i.test(text);
+
+/** "Cancel my request": the sender takes back an own request. Work that runs for another player goes on. */
+export const isOwnRequestCancel = (text: string): boolean =>
+  /\b(?:cancel|remove|delete|drop|scrap|forget|withdraw|stop)\s+(?:about\s+)?my\s+(?:(?:last|latest|waiting|queued|other|own)\s+)*(?:requests?|instructions?|one|turn|place|queue)\b/i.test(text)
+  && !/\b(?:don['’]?t|do not|never)\s+(?:cancel|remove|delete|drop|scrap|forget|withdraw|stop)\b/i.test(text);
 
 /** Fast-skip non-direct messages replying to/mentioning others, or pure URL/emoji/punctuation chatter. */
 export function shouldFastSkipAmbient(

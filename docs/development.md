@@ -58,8 +58,11 @@ If you see an extra `rs-sdk-…` folder, the files are one level too deep. A ZIP
    apt-get update
    apt-get install -y curl unzip libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 libdrm2 \
      libgbm1 libgtk-3-0t64 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 \
-     libxrandr2 libpango-1.0-0 libcairo2 libxshmfence1 fonts-liberation
+     libxrandr2 libpango-1.0-0 libcairo2 libxshmfence1 fonts-liberation \
+     fonts-noto-cjk fonts-noto-color-emoji
    ```
+
+   The two `fonts-noto` packages give the cards their emoji and the Chinese, Japanese and Korean letters in player names.
 
    The package names with `t64` exist on Ubuntu 24.04 and later. On an older release, use the same names without `t64`.
 3. As your non-root user, install Bun. If you already have Bun 1.4.5, skip this step.

@@ -480,6 +480,7 @@ describe('openLocalGameLink', () => {
   test('caches on-demand frame() for FRAME_FRESH_MS when FrameStore is stopped, lazily parses rawState, and forceClose invokes pb.forceKill()', async () => {
     let nowMs = 1_000;
     let frameCalls = 0;
+    let failFrame = false;
     let forceKilled = false;
     let emitRawState!: (json: string, at: number) => void;
     const pb: ProfiledBrowser = {
@@ -504,7 +505,10 @@ describe('openLocalGameLink', () => {
           selfCheck: async () => {},
           inGame: async () => true,
           loginMessage: async () => null,
-          frame: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, ++frameCalls]),
+          frame: async () => {
+            if (failFrame) throw new Error('capture failed');
+            return new Uint8Array([0x89, 0x50, 0x4e, 0x47, ++frameCalls]);
+          },
           keepAlive: async () => {},
           reload: async () => {},
           logout: async () => true,
@@ -539,6 +543,11 @@ describe('openLocalGameLink', () => {
     const f3 = await g.frame();
     expect(frameCalls).toBe(2);
     expect(f3![4]).toBe(2);
+    // A failed capture gives no picture: an old one would pass for the view of now.
+    nowMs += FRAME_FRESH_MS + 1;
+    failFrame = true;
+    expect(await g.frame()).toBeNull();
+    failFrame = false;
 
     // G-08: rawState stores raw JSON without eager parse; state() lazily parses.
     emitRawState('{"hp":99}', 2_000);

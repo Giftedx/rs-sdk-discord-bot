@@ -13,8 +13,9 @@ from the map files (`server/content/maps/m*_*.jm2`), read with a script.
 
 ## Where the ores are (the wiki gets many wrong)
 
-- Runite: only 5 rocks. 2 in the Wilderness near the Lava Maze (3059, 3885 and 3060, 3884), 1 under the Lava Maze (3046, 10265), and 2 underground near the Druids' Circle (2937, 9882 and 2941, 9884). There is no runite in Al Kharid, Lumbridge Swamp, the Grand Tree or the desert mining camp.
+- Runite: only 5 rocks. 2 in the Wilderness near the Lava Maze (3059, 3885 and 3060, 3884), 1 under the Lava Maze (3046, 10265), and 2 in the Heroes' Guild mine (2937, 9882 and 2941, 9884). That mine needs Heroes' Quest: its ladder is inside the guild at (2892, 3507). There is no runite in Al Kharid, Lumbridge Swamp, the Grand Tree or the desert mining camp.
 - Adamantite: Al Kharid, and the east side of Lumbridge Swamp (3242, 3165). None at the Fight Arena or inside the Mining Guild.
+- The Mining Guild needs Mining 60 (mining_guild.rs2:2).
 - Mithril: inside the Mining Guild. None in north Brimhaven or the Crafting Guild.
 - Gold: Dwarven Mine (outside the Mining Guild door), Crafting Guild, Brimhaven. None at the Coal Trucks, Barbarian Village or inside the Mining Guild.
 - Coal: Mining Guild, Coal Trucks, Barbarian Village. None in SW Varrock or the Crafting Guild.
@@ -36,4 +37,4 @@ The wiki says most items take 1 bar. Many take more:
 - 3 bars: warhammer, battleaxe, chainbody, kiteshield, 2h sword, platelegs, plateskirt.
 - 5 bars: platebody.
 
-Smelting XP: bronze 6.2, iron 12.5, silver 13.7, steel 17.5, gold 22.5, mithril 30, adamant 37.5, rune 50. Forging XP is per bar used: bronze 12.5, iron 25, steel 37.5, mithril 50, adamant 62.5, rune 75.
+Smelting XP: bronze 6.2, iron 12.5, silver 13.7, steel 17.5, gold 22.5, mithril 30, adamant 37.5, rune 50. Iron ore fails 50% of the time and is lost, unless you wear a Ring of forging: take twice as much iron ore as you need iron bars (smelting.rs2:206). Forging XP is per bar used: bronze 12.5, iron 25, steel 37.5, mithril 50, adamant 62.5, rune 75.

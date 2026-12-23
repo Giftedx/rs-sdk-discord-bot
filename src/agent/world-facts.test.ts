@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { lookupWorldFacts, matchQuestFacts } from './world-facts';
+import { lookupWorldFacts, matchQuestFacts, placeFactsForQuestion } from './world-facts';
 
 const LUMBRIDGE = { x: 3222, z: 3218 };
 const CATHERBY = { x: 2810, z: 3440 };
@@ -117,5 +117,39 @@ describe('lookupWorldFacts', () => {
     expect(toll).toContain('free after Prince Ali Rescue');
     expect(lookupWorldFacts('travel', 'shiny key')).toContain('needs 1 × Shiny key');
     expect(lookupWorldFacts('travel', 'Gnome Stronghold gate')).toContain('may need reopening after dialogue');
+  });
+
+  test('quest and skill lookups take the names and phrases that players use', () => {
+    for (const [query, title] of [
+      ["Cook's Assistant", "## The Cooks' Quest"], ['Heroes’ Quest', "## Hero's Quest"], ['Romeo and Juliet', '## Romeo & Juliet'],
+      ['start Dragon Slayer', '## Dragon Slayer'], ['Dragon Slayer requirements', '## Dragon Slayer'], ['Watchtower', '## Watch Tower'],
+    ]) expect(lookupWorldFacts('quest', query!)).toContain(title!);
+    expect(lookupWorldFacts('quest', 'Sea Slug')).not.toContain('MEASURED');
+    expect(lookupWorldFacts('skill', 'smelt steel bar')).toContain('Iron ore + Coal -> Steel bar');
+    expect(lookupWorldFacts('skill', 'burn oak logs')).toContain('firemaking 15: Oak logs');
+    expect(lookupWorldFacts('skill', 'make bronze dagger')).toContain('Bronze bar -> Bronze dagger');
+  });
+
+  test('placeFactsForQuestion answers where, how far and what level, and nothing else', () => {
+    const at = { x: 3222, z: 3218, level: 0 };
+    const ask = (q: string) => placeFactsForQuestion(q, at);
+    expect(ask('where is the nearest anvil?')).toContain('Anvil, Varrock');
+    expect(ask('where do I smelt bars')).toContain('Furnace, Lumbridge');
+    expect(ask('where can I mine iron ore?')).toContain('iron x');
+    expect(ask('where can i fish lobsters')).toContain('Fishing spot');
+    expect(ask('where is Aubury?')).toContain('Aubury x1 | Varrock');
+    expect(ask('where is the cook')).toContain('Cook x1 | Lumbridge');
+    expect(ask('how far is Falador from here?')).toContain('about 209 tiles');
+    expect(ask('how far away is karamja')).toContain('a boat is needed');
+    expect(ask('what level do I need to cut willow logs?')).toContain('woodcutting 30');
+    expect(ask('how much xp does a lobster give')).toContain('25 times');
+    expect(ask('where is falador')).toContain('Falador is at (');
+    const below = placeFactsForQuestion('how far is falador', { x: 3222, z: 9618, level: 0 });
+    expect(below).toContain('about 209 tiles');
+    expect(below).toContain('underground');
+    expect(placeFactsForQuestion('where is the nearest anvil', { x: 3222, z: 9618, level: 0 })).toContain('Anvil, Varrock');
+    for (const q of ['what level to use a rune axe', 'what level do I need to wear a rune platebody', 'where are you?', 'where is my axe', 'where were we', 'what level are you?', 'how much xp are you getting', 'where is everyone', 'hello', 'how far?']) {
+      expect({ q, facts: ask(q) }).toEqual({ q, facts: null });
+    }
   });
 });

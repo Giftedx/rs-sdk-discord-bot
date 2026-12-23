@@ -333,17 +333,50 @@ describe('gamelink client', () => {
       onEvent: (guild, kind) => events.push({ guild, kind }),
     });
     const g = client.guilds.get('main')!;
-    for (let i = 0; i < 60 && (events.length < 2 || (g.state()?.state as { seq?: number } | undefined)?.seq !== 3); i++) {
+    for (let i = 0; i < 60 && (events.length < 4 || (g.state()?.state as { seq?: number } | undefined)?.seq !== 3); i++) {
       await Bun.sleep(15);
     }
     expect(sseConnections).toBeGreaterThanOrEqual(2);
-    expect(events).toEqual([
-      { guild: 'main', kind: 'status' },
-      { guild: 'main', kind: 'state' },
-    ]);
+    // The event of the first stream, then one refresh for the gap after the reconnect, then the event of the second stream.
+    expect(events.map(e => e.kind)).toEqual(['status', 'status', 'state', 'state']);
     expect(g.tabStatus()).toBe('in_game');
     expect(g.state()?.state).toEqual({ seq: 3 });
 
+    await client.close();
+  });
+
+  test('an open event stream outlives the request timeout', async () => {
+    const sock = makeSock();
+    let streams = 0;
+    let beats: ReturnType<typeof setInterval> | undefined;
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/events') {
+          streams++;
+          return new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              beats = setInterval(() => { try { controller.enqueue(new TextEncoder().encode(': beat\n\n')); } catch { /* closed */ } }, 20);
+            },
+          }), { headers: { 'content-type': 'text/event-stream' } });
+        }
+        if (path.endsWith('/status')) {
+          return Response.json({
+            account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt', tab: 'in_game', tabReason: null, actionsInFlight: 0,
+            proxy: { connected: true, lastError: null, reconnects: 0, gateway: 'direct' }, inGame: true, framesActive: false, frameAt: null, stateAt: 1,
+          });
+        }
+        return Response.json(path.endsWith('/state') ? { state: { seq: 1 }, ageMs: 1 } : { ok: true });
+      },
+    });
+    servers.push(srv);
+    const client = await connectGameLink({
+      socketPath: sock, token: TOKEN, guilds: [{ name: 'main', account: 'abc' }], pollMs: 60_000, requestTimeoutMs: 150, sseBackoffMs: 10,
+    });
+    await Bun.sleep(500);
+    expect(streams).toBe(1);
+    clearInterval(beats);
     await client.close();
   });
 
@@ -912,11 +945,12 @@ describe('gamelink client', () => {
       onEvent: (guild, kind) => events.push({ guild, kind }),
     });
     const g = client.guilds.get('main')!;
-    for (let i = 0; i < 60 && (events.length < 1 || sseConnections < 2); i++) {
+    for (let i = 0; i < 60 && events.length < 3; i++) {
       await Bun.sleep(15);
     }
     expect(sseConnections).toBeGreaterThanOrEqual(2);
-    expect(events).toEqual([{ guild: 'main', kind: 'state' }]);
+    // One refresh (status, state) for the events of the gap, then the event of the second connection.
+    expect(events.slice(0, 3).map(e => e.kind)).toEqual(['status', 'state', 'state']);
     expect(g.state()?.state).toEqual({ seq: 2 });
     await client.close();
   });
@@ -1017,10 +1051,10 @@ describe('gamelink client', () => {
       log: l => logs.push(l),
       onEvent: (guild, kind) => events.push({ guild, kind }),
     });
-    for (let i = 0; i < 60 && events.length < 1; i++) await Bun.sleep(15);
+    for (let i = 0; i < 60 && events.length < 3; i++) await Bun.sleep(15);
     expect(sseConnections).toBeGreaterThanOrEqual(2);
     expect(logs.some(l => l.includes('idle watchdog expired'))).toBe(true);
-    expect(events).toEqual([{ guild: 'main', kind: 'status' }]);
+    expect(events.slice(0, 3).map(e => e.kind)).toEqual(['status', 'state', 'status']);
     await client.close();
   });
 });

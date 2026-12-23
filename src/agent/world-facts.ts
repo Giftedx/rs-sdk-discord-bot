@@ -4,6 +4,10 @@ import { sharedWorldData, type WorldData } from './world-data';
 import {
   normalizeName,
   parseSiteQuery,
+  questKey,
+  questNames,
+  resolvePlaceName,
+  XP_RATE_NOTE,
   worldKnowledge,
   type WorldKnowledge,
   type WorldQuest,
@@ -79,11 +83,14 @@ function siteFacts(query: string, pos: FactPosition | undefined, wd?: WorldData)
   return clip([...head, ...lines, ...tail]);
 }
 
+// The words around a quest name in a request: "how do I start Dragon Slayer", "Dragon Slayer requirements".
+const QUEST_TALK = /^(start|begin|do|does|did|complete|finish|requirements?|reqs?|need|needed|and|with|give|gives|rewards?|walkthrough|guide|help|me|us|we|our)$/;
+const questTerms = (query: string): string[] => terms(questKey(query)).filter(w => !QUEST_TALK.test(w));
 const questMatches = (q: WorldQuest, words: string[]): boolean =>
-  hasAll(`${q.name} ${q.alias ?? ''} ${q.id} ${q.varp}`, words);
+  hasAll(`${questNames(q).map(questKey).join(' ')} ${q.id} ${q.varp}`, words);
 
 function formatQuestFacts(hits: readonly WorldQuest[]): string {
-  const lines: string[] = [`Source: ${WORLD_SRC}, quests.json (varps and rewards from the server scripts, steps from rs-sdk-bot routes).`];
+  const lines: string[] = [`Source: ${WORLD_SRC}, quests.json (varps and rewards from the server scripts, steps from rs-sdk-bot routes). ${XP_RATE_NOTE}`];
   for (const q of hits.slice(0, 3)) {
     lines.push(`## ${q.name}${q.alias ? ` (${q.alias})` : ''}: ${q.qp} QP${q.xp.length ? `, ${q.xp.map(x => `${x.xp} ${x.skill} XP`).join(', ')}` : ''}; varp ${q.varp} = ${q.complete} when complete (${q.src})`);
     const h = q.hints;
@@ -103,7 +110,7 @@ function formatQuestFacts(hits: readonly WorldQuest[]): string {
 
 /** Returns formatted quest facts only when 1–2 quests match `query` (avoids hijacking broad lookups). */
 export function matchQuestFacts(query: string, wk: WorldKnowledge = worldKnowledge()): string | null {
-  const words = terms(query);
+  const words = questTerms(query);
   if (words.length === 0) return null;
   const hits = wk.quests().filter(q => questMatches(q, words));
   if (hits.length === 0 || hits.length > 2) return null;
@@ -111,7 +118,7 @@ export function matchQuestFacts(query: string, wk: WorldKnowledge = worldKnowled
 }
 
 function questFacts(query: string, wk: WorldKnowledge): string {
-  const words = terms(query);
+  const words = questTerms(query);
   const quests = wk.quests();
   const hits = words.length ? quests.filter(q => questMatches(q, words)) : [];
   if (hits.length === 0) {
@@ -121,12 +128,19 @@ function questFacts(query: string, wk: WorldKnowledge): string {
 }
 
 function skillFacts(query: string, wk: WorldKnowledge): string {
-  const words = terms(query);
-  const hits = wk.skills().filter(a => hasAll(`${a.skill} ${a.in.join(' ')} ${a.out.join(' ')} ${(a.at ?? []).join(' ')} ${(a.tool ?? []).join(' ')} ${a.spot ?? ''}`, words));
+  let words = terms(query);
+  const find = () => wk.skills().filter(a => hasAll(`${a.skill} ${a.in.join(' ')} ${a.out.join(' ')} ${(a.at ?? []).join(' ')} ${(a.tool ?? []).join(' ')} ${a.spot ?? ''}`, words));
+  let hits = find();
+  if (hits.length === 0) {
+    // A verb is not in the data: "smelt steel bar", "burn oak logs".
+    const verbs: Record<string, string> = { smelt: 'smithing', smith: 'smithing', burn: 'firemaking', light: 'firemaking', chop: 'woodcutting', cut: '', make: '', craft: 'crafting', cook: 'cooking', fletch: 'fletching', catch: 'fishing', mix: 'herblore', brew: 'herblore', need: '' };
+    words = words.map(w => (Object.hasOwn(verbs, w) ? verbs[w]! : w)).filter(Boolean);
+    hits = find();
+  }
   if (words.length === 0 || hits.length === 0) {
     return `No skill action matches "${query}". Try an item ("shark", "burnt meat", "steel bar") or a skill name.`;
   }
-  const lines = [`Source: ${WORLD_SRC}, skills.json (skill dbtables; level and XP per action). Fishing rows give the spot option and tool.`];
+  const lines = [`Source: ${WORLD_SRC}, skills.json (skill dbtables; level and XP per action). Fishing rows give the spot option and tool. ${XP_RATE_NOTE}`];
   for (const a of hits.slice(0, 20)) {
     const what = `${a.in.length ? `${a.in.join(' + ')} -> ` : ''}${a.out.join(', ')}`;
     const extra = [a.tool?.length ? `tool ${a.tool.join('/')}` : '', a.spot ? `spot ${a.spot}` : '', a.at?.length ? `at ${a.at.slice(0, 3).join(', ')}` : ''].filter(Boolean).join('; ');
@@ -173,4 +187,64 @@ export function lookupWorldFacts(kind: WorldFactKind, query: string, pos?: FactP
     case 'skill': return skillFacts(query, wk);
     case 'travel': return travelFacts(query, wk);
   }
+}
+
+const NO_FACTS = /^No (?:site|skill action|trip|quest)|\nNo site matches /;
+
+/**
+ * Facts for a place, distance or level question of a player: "where is the nearest anvil", "how far is Falador",
+ * "what level do I need for willow logs". Null when the question names nothing that the world data has.
+ */
+export function placeFactsForQuestion(text: string, at?: FactPosition, wk: WorldKnowledge = worldKnowledge(), wd?: WorldData): string | null {
+  // Dungeons lie 6400 tiles north of the surface square above them. The way to a place starts at the surface.
+  const underground = at !== undefined && at.z >= 6400;
+  const pos = underground ? { x: at.x, z: at.z - 6400, level: 0 } : at;
+  const below = underground ? ' The account is underground now, so it must first go up. The numbers are from the surface above it.' : '';
+  const q = text.toLowerCase().replace(/[?!.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const thing = (raw: string | undefined) => (raw ?? '').replace(/^(?:the|a|an|some|any) /, '').replace(/ (?:from here|near (?:here|me|you|us)|around here|in the game|please|to (?:here|me|you|us))$/, '').trim();
+  const facts = (kind: WorldFactKind, query: string): string | null => {
+    const out = query.length >= 3 ? lookupWorldFacts(kind, query, pos, wk, wd) : '';
+    return out && !NO_FACTS.test(out) ? `${kind === 'site' && below ? `${below.trim()}\n` : ''}${out}` : null;
+  };
+
+  const far = /\b(?:how far(?: away)? (?:is|are)(?: it to)?|distance (?:to|from here to)|how long (?:is the walk|does it take(?: to (?:get|walk|go))?) to) (.+)$/.exec(q);
+  if (far) {
+    const name = thing(far[1]);
+    const place = resolvePlaceName(wk, name);
+    if (place && pos) {
+      const tiles = Math.round(Math.max(Math.abs(place.x - pos.x), Math.abs(place.z - pos.z)));
+      const boat = islandOf(pos.x, pos.z) !== islandOf(place.x, place.z) ? ' It is on another island: a boat is needed.' : '';
+      return `Source: ${WORLD_SRC}. ${place.label} (${place.x}, ${place.z}) is about ${tiles} tiles away in a straight line, so at least ${Math.max(1, Math.round(tiles * 0.3))} seconds of running or ${Math.max(1, Math.round(tiles * 0.6))} seconds of walking. The real path is longer.${boat}${below}`;
+    }
+    return facts('site', name);
+  }
+
+  const near = /\b(?:nearest|closest) (.+)$/.exec(q)
+    ?? /\bwhere(?: is|'s| are|s)(?: there)? (?:the |a |an |some |any )?(.+)$/.exec(q)
+    ?? /\bwhere (?:can|do|could|should) (?:i|we|you|one) (?:find|smith|smelt|fish|mine|catch|chop|cut|cook|bank|spin) ?(.*)$/.exec(q);
+  if (near) {
+    const verb = /\bwhere (?:can|do|could|should) (?:i|we|you|one) (smith|smelt|fish|mine|catch|chop|cut|cook|bank|spin)\b/.exec(q)?.[1];
+    const tool: Record<string, string> = { smith: 'anvil', smelt: 'furnace', cook: 'range', bank: 'bank', spin: 'spinning wheel' };
+    const name = thing(near[1]);
+    if (verb && Object.hasOwn(tool, verb)) return facts('site', tool[verb]!);
+    if (verb && /^(?:fish|catch)$/.test(verb)) return facts('site', `fishing ${name}`.trim());
+    if (verb === 'mine') return facts('site', `${name.replace(/ (?:ores?|rocks?)$/, '')} rocks`.trim());
+    if (verb) return facts('site', `${name.replace(/ (?:logs?|trees?)$/, '')} trees`.trim());
+    const place = resolvePlaceName(wk, name);
+    if (place?.from.startsWith('area:')) return `Source: ${WORLD_SRC}. ${place.label} is at (${place.x}, ${place.z}).${pos ? ` The account is at (${pos.x}, ${pos.z}). A larger x is east and a larger z is north.` : ''}${below}`;
+    // "cook" is also a word for a range. Asked with "where is", it is the NPC.
+    return facts('site', name === 'cook' ? 'npc cook' : name);
+  }
+
+  // The data has the level to make an item, not the level to use it.
+  if (/\b(?:use|using|wear|wearing|wield|wielding|equip|equipping|hold)\b/.test(q)) return null;
+  const level = /\b(?:what|which) (?:\w+ )?(?:level|lvl)\b.*?\b(?:to|for) (?:(?:cut|chop|mine|fish|catch|cook|smith|smelt|make|craft|fletch|burn|light) )?(.+)$/.exec(q)
+    ?? /\bhow much (?:xp|experience)\b.*?\b(?:is|are|for|does|do|from) (?:(?:a|an|one|cutting|chopping|mining|fishing|cooking|smithing|smelting|making|burning) )?(.+?)(?: give| worth)?$/.exec(q);
+  if (level) {
+    const item = thing(level[1]);
+    const skill: Record<string, string> = { cut: 'woodcutting', chop: 'woodcutting', mine: 'mining', fish: 'fishing', catch: 'fishing', cook: 'cooking', smith: 'smithing', smelt: 'smithing', craft: 'crafting', fletch: 'fletching', burn: 'firemaking', light: 'firemaking' };
+    const verb = /\b(cut|chop|mine|fish|catch|cook|smith|smelt|craft|fletch|burn|light)(?:p?ing|t?ing)?\b/.exec(q)?.[1];
+    return (verb ? facts('skill', `${skill[verb]} ${item}`) : null) ?? facts('skill', item);
+  }
+  return null;
 }

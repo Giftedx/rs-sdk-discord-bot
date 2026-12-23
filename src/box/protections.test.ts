@@ -651,4 +651,35 @@ describe('protections', () => {
     await p.tick();
     expect(eaten).toEqual(['Tuna', 'Shark']);
   });
+
+  test('a hit by another player on an NPC near us is no damage to us', async () => {
+    const hit = (targetType: string) => ({ tick: 5, type: 'damage_taken', damage: 20, sourceType: 'other_player', sourceIndex: 1, targetType, targetIndex: 7 });
+    for (const [targetType, meals] of [['npc', 0], ['player', 1]] as const) {
+      const eaten: string[] = [];
+      const state = { player: player(39, 40, { combat: { inCombat: false, targetIndex: -1, targetType: 'none', lastDamageTick: -1 } }), combatEvents: [hit(targetType)] };
+      const sdk = { getState: () => state, getInventory: () => [item(0, 'Lobster')], getNearbyNpc: () => null, getNearbyNpcs: () => [], sendWalk: async () => ({ success: true }) } as unknown as ProtectionSdk;
+      const p = startProtections({ eatFood: async (f: unknown) => { eaten.push((f as { name: string }).name); return { success: true, hpGained: 1, message: '' }; } }, sdk,
+        { log: () => {}, now: () => 0, setTimer: () => 1, clearTimer: () => {} });
+      await p.tick();
+      p.off();
+      expect(eaten.length).toBe(meals);
+    }
+  });
+
+  test('a successful escape ends the flee state while HP is still low', async () => {
+    const fighting = { inCombat: true, targetIndex: 5, targetType: 'npc' as const, lastDamageTick: 1 };
+    const me = player(5, 40, { combat: fighting });
+    const sdk = {
+      getState: () => ({ player: me }), getInventory: () => [], getNearbyNpc: () => null, getNearbyNpcs: () => [],
+      sendWalk: async (x: number, z: number) => { me.worldX = x; me.worldZ = z; return { success: true }; },
+    } as unknown as ProtectionSdk;
+    const p = startProtections({ eatFood: async () => ({ success: false, hpGained: 0, message: '' }) }, sdk, { log: () => {}, now: () => 60_000, setTimer: () => 1, clearTimer: () => {} });
+    await p.tick();
+    expect(p.fleeing).toBe(true);
+    me.combat = { inCombat: false, targetIndex: -1, targetType: 'none' as never, lastDamageTick: -1 };
+    await p.tick();
+    expect(p.fleeing).toBe(false);
+    expect(p.signal.aborted).toBe(false);
+    p.off();
+  });
 });

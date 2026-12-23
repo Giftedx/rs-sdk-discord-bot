@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { findLongPath } from '../../vendor/rs-sdk/sdk/pathfinding';
 import {
   crossTollGate,
   ensureBank,
@@ -216,5 +217,73 @@ describe('toll gate crossing', () => {
     expect(named.ok).toBe(true);
     expect(opened).toBe(true);
     expect(walks.at(-1)).toEqual([3254, 3420]);
+  });
+});
+
+describe('safe waypoints on the real map', () => {
+  const places = {
+    lumbridge: { x: 3222, z: 3218 }, portSarim: { x: 3027, z: 3222 }, varrockWest: { x: 3185, z: 3440 }, faladorEast: { x: 3013, z: 3355 },
+    edgeville: { x: 3094, z: 3493 }, wizardsTower: { x: 3109, z: 3170 }, draynorBank: { x: 3092, z: 3243 }, draynorFishing: { x: 3087, z: 3230 },
+    aubury: { x: 3253, z: 3402 },
+  };
+  type P = { x: number; z: number };
+  const far = (a: P, b: P) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z));
+  const route = (from: P, to: P): { gaps: number[]; path: P[] } => {
+    let here = from;
+    const gaps: number[] = [];
+    const path: P[] = [from];
+    for (const p of safeWaypoints(from, to)) {
+      const steps = findLongPath(0, here.x, here.z, p.x, p.z, 500);
+      const end = steps.at(-1) ?? here;
+      path.push(...steps);
+      gaps.push(far(end, p));
+      here = end;
+    }
+    return { gaps, path };
+  };
+
+  test('every waypoint is at most 3 tiles from a tile that can be walked to, and the destination is exact', () => {
+    const pairs: [P, P][] = [
+      ...Object.values(places).filter(p => p !== places.draynorFishing && p !== places.draynorBank).flatMap((p): [P, P][] => [[p, places.draynorFishing], [places.draynorFishing, p]]),
+      [places.lumbridge, places.aubury], [places.aubury, places.lumbridge], [places.lumbridge, places.portSarim], [places.portSarim, places.lumbridge],
+      [places.lumbridge, places.draynorBank], [places.portSarim, places.draynorBank],
+    ];
+    for (const [from, to] of pairs) {
+      const { gaps } = route(from, to);
+      expect({ from, to, ok: gaps.slice(0, -1).every(g => g <= 3), last: gaps.at(-1) }).toEqual({ from, to, ok: true, last: 0 });
+    }
+  });
+
+  test('the way to the Draynor fishing shore stays away from the Dark Wizards', () => {
+    for (const from of [places.lumbridge, places.portSarim, places.varrockWest]) {
+      const near = Math.min(...route(from, places.draynorFishing).path.map(p => far(p, { x: 3085, z: 3237 })));
+      expect(near).toBeGreaterThanOrEqual(7);
+    }
+  });
+
+  test('no route comes within reach of a Jail guard: 5 tiles of wandering and 5 tiles of sight', () => {
+    const guards = [{ x: 3109, z: 3237 }, { x: 3120, z: 3238 }, { x: 3121, z: 3249 }, { x: 3127, z: 3248 }];
+    const all = Object.entries(places);
+    for (const [a, from] of all) for (const [b, to] of all) {
+      if (a === b) continue;
+      // The steps are the corners of the path: fill in the tiles between them.
+      const near = route(from, to).path.flatMap((p, i, path) => {
+        const prev = path[i - 1] ?? p;
+        const n = far(prev, p);
+        return Array.from({ length: Math.max(1, n) }, (_, k) => ({ x: p.x - Math.sign(p.x - prev.x) * Math.min(k, Math.abs(p.x - prev.x)), z: p.z - Math.sign(p.z - prev.z) * Math.min(k, Math.abs(p.z - prev.z)) }));
+      }).reduce((min, p) => Math.min(min, ...guards.map(g => far(p, g))), Infinity);
+      expect({ route: `${a} -> ${b}`, safe: near > 10 }).toEqual({ route: `${a} -> ${b}`, safe: true });
+    }
+  }, 60_000);
+
+  test('an exact tolerance holds for the destination only', async () => {
+    const seen: (number | undefined)[] = [];
+    const here = { x: 3222, z: 3218 };
+    const bot = { walkTo: async (x: number, z: number, tolerance?: number) => { seen.push(tolerance); here.x = x; here.z = z; return { success: true }; } };
+    const sdk = { getState: () => ({ player: player(here.x, here.z) }) } as unknown as HelperSdk;
+    expect(await safeWalkTo(bot, sdk, places.aubury, { tolerance: 0, crossings: false })).toBe('ok');
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.at(-1)).toBe(0);
+    expect(seen.slice(0, -1).every(t => t === 3)).toBe(true);
   });
 });

@@ -516,13 +516,15 @@ describe('destinations, budget, outcomes, and stats helpers', () => {
       'catherby bank', 'catherby fishing', 'catherby range', 'seers bank', 'seers village', 'camelot',
       'ardougne north bank', 'ardougne south bank', 'ardougne market', 'yanille bank', 'taverley',
       'burthorpe', 'karamja', 'port sarim', 'rimmington', 'wizards tower', 'al kharid bank',
-      'lumbridge bank', 'lumbridge spinning wheel',
+      'lumbridge spinning wheel',
     ]) {
       expect(SAFE_DESTINATIONS[key]).toBeDefined();
     }
     expect(resolveDestination("  Seers'  Village ")).toEqual(SAFE_DESTINATIONS['seers village']);
     expect(resolveDestination('VARROCK_WEST_BANK')).toEqual(SAFE_DESTINATIONS['varrock west bank']);
     expect(resolveDestination('unknown place')).toBeNull();
+    // Lumbridge has no bank in this game version: the name must not lead to a place without one.
+    expect(resolveDestination('lumbridge bank')).toBeNull();
     const sdk = { getState: () => ({ player: { ...alivePlayer(), worldX: 2810, worldZ: 3440, level: 0 } }) } as unknown as HelperSdk;
     expect(resolveDestination('nearest bank', sdk)).toEqual({ x: 2809, z: 3441 });
   });

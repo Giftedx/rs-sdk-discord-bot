@@ -26,5 +26,5 @@ Checked against the server code (vendor/rs-sdk at 871cca19a, `skill_runecraft/` 
 | Nature rune | 44 | 9.0 | 91 (+91) | Members | (2869, 3019) Karamja |
 | Law rune | 54 | 9.5 | — | Members | (2858, 3381) Entrana (no weapons/armour) |
 
-- **Death, Soul, and Blood runes cannot be crafted**: their altars/ruins have no `rune_type` binding in `runecraft.loc`. Combination runes do not exist.
+- **Death, Soul, and Blood runes cannot be crafted**: the soul and blood altars have no `rune_type` in `runecraft.loc`, and there are no death ruins on the map. Combination runes do not exist.
 - Multiple runes per essence use `floor(level / step) + 1` (e.g., 2x Air at 11, 3x at 22, 4x at 33).

@@ -388,6 +388,22 @@ describe('optional tools and wake kinds', () => {
     }
   });
 
+  test('a failure after real progress still lets the request go on in a next step', async () => {
+    const good = { exitCode: 0, output: 'chopped', timedOut: false, aborted: false, durationMs: 1_000, progress: { xpGained: { Woodcutting: 500 } } };
+    const bad = { exitCode: 1, output: 'TypeError', timedOut: false, aborted: false, durationMs: 1_000 };
+    const use = (id: string, name: string, input: object) => reply([{ type: 'tool_use', id, name, input }]);
+    const run = async (first: object) => {
+      const jobs = [first, bad];
+      const { d } = deps([
+        use('a', 'run_code', { code: 'await chop()' }), use('b', 'run_code', { code: 'await bank()' }), use('c', 'game_state', {}),
+        use('d', 'finish', { status: 'more', summary: 'Chopped 20 of 100 logs.' }),
+      ], { runJob: async () => jobs.shift() as never });
+      return runInstruction(d, 'chop 100 logs', 'sam', new AbortController().signal);
+    };
+    expect(await run(good)).toMatchObject({ finishStatus: 'more', summary: 'Chopped 20 of 100 logs.' });
+    expect((await run(bad)).finishStatus).toBe('unverified');
+  });
+
   test('finish carries its status: explicit outcomes only', async () => {
     const run = async (input: Record<string, unknown>) => {
       const { d } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input }])]);

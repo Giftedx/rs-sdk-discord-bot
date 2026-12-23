@@ -691,7 +691,8 @@ function questHints(): Map<string, QuestHints> {
     const questId = folder.replace(/^quest_/, '');
     const summaryText = summary.join(' ');
     out.set(folder, {
-      name: /^(.+?) from preset /.exec(summary.join(' '))?.[1],
+      // A test note can come before the name in the comment: "MEASURED: ... section 1n. Sea Slug from preset".
+      name: /^(?:MEASURED: .*\. )?(.+?) from preset /.exec(summary.join(' '))?.[1],
       file: `scripts/generated/${f}`,
       summary: f === 'quest-elena.ts'
         ? [
@@ -737,7 +738,8 @@ const questsOut = {
         varp: q.varp,
         complete: q.complete,
         qp: q.questPoints,
-        xp: (q.xp ?? []).map((x: Any) => ({ skill: x.skill, xp: x.xp })),
+        // The source misses Sea Slug: caroline.rs2:45 gives the XP outside the completion script.
+        xp: (id === 'seaslug' && !q.xp?.length ? [{ skill: 'fishing', xp: 7175 }] : q.xp ?? []).map((x: Any) => ({ skill: x.skill, xp: x.xp })),
         src: q.src,
         ...(h ? { hints: { ...h, name: undefined } } : {}),
       };

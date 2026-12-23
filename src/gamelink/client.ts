@@ -249,7 +249,7 @@ async function connectGuild(opts: ClientOptions, name: string, account: string, 
         return await bytesOf(await req('GET', `${base}/frame`, undefined, undefined, closeCtrl.signal));
       } catch (err) {
         log(`frame failed: ${errText(err)}`);
-        return stored?.png ?? null;
+        return null;
       }
     },
     async chathead() {
@@ -404,15 +404,19 @@ function startSseLoop(
   const idleTimeoutMs = opts.sseIdleTimeoutMs ?? 3 * SSE_KEEPALIVE_MS;
   return (async () => {
     let attempt = 0;
+    let connectedBefore = false;
     while (!sseCtrl.signal.aborted) {
       const attemptCtrl = new AbortController();
-      const reqSignal = AbortSignal.any([sseCtrl.signal, attemptCtrl.signal, AbortSignal.timeout(connectTimeoutMs)]);
+      // For the connect only: the idle watchdog guards the open stream.
+      const connectTimer = setTimeout(() => attemptCtrl.abort(), connectTimeoutMs);
+      const reqSignal = AbortSignal.any([sseCtrl.signal, attemptCtrl.signal]);
       try {
         const res = await fetch('http://gamelink/events', {
           unix: opts.socketPath,
           headers: { authorization: `Bearer ${opts.token}` },
           signal: reqSignal,
         } as RequestInit);
+        clearTimeout(connectTimer);
         if (res.status === 401 || res.status === 404 || res.status === 405) {
           await res.body?.cancel().catch(() => {});
           return;
@@ -422,6 +426,16 @@ function startSseLoop(
           await res.body?.cancel().catch(() => {});
         } else {
           attempt = 0;
+          // Events of the gap are lost: read the state once and tell the listener.
+          if (connectedBefore) {
+            for (const [guild, refresh] of refreshes) {
+              void refresh().catch(() => {}).then(() => {
+                if (sseCtrl.signal.aborted) return;
+                for (const type of ['status', 'state']) try { opts.onEvent?.(guild, type); } catch { /* ignore listener error */ }
+              });
+            }
+          }
+          connectedBefore = true;
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -472,6 +486,7 @@ function startSseLoop(
       } catch {
         if (sseCtrl.signal.aborted) return;
       } finally {
+        clearTimeout(connectTimer);
         attemptCtrl.abort();
       }
       if (sseCtrl.signal.aborted) return;

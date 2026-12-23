@@ -367,6 +367,9 @@ export function wrapJobCode(
   return buildWrappedJob(body, runnerPath, timeoutMs, protectionsPath, opts).code;
 }
 
+/** The most characters of stderr in a job output that is too long. */
+const STDERR_TAIL_CHARS = 1_500;
+
 // `alreadyCut` counts characters that readTail dropped before this text.
 export function tail(text: string, max = OUTPUT_TAIL_CHARS, alreadyCut = 0): string {
   const safeMax = Math.max(0, Math.floor(max));
@@ -645,6 +648,7 @@ function createRunLifecycle(
   logErr: (line: string) => void,
 ) {
   let jobFlagSet = false;
+  let limitReached = false;
   let clearJobFlagPromise: Promise<void> | null = null;
   let waitIdlePromise: Promise<void> | null = null;
 
@@ -668,7 +672,7 @@ function createRunLifecycle(
   const clearJobFlagAtLimit = (limitMs: number, signal: AbortSignal | undefined): (() => void) => {
     const onAbort = () => { void clearJobFlag(); };
     signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => { void clearJobFlag(); }, limitMs);
+    const timer = setTimeout(() => { limitReached = true; void clearJobFlag(); }, limitMs);
     return () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -724,12 +728,17 @@ function createRunLifecycle(
       ...(cgroupPath ? { cgroupPath } : {}),
       secrets: redactList,
     });
-    const joined = cleanErr.trim() ? `${res.stdout}\n--- stderr ---\n${cleanErr}` : res.stdout;
-    const rewritten = extra?.bodyLineOffset ? rewriteJobStackLines(joined, extra.bodyLineOffset) : joined;
+    const clean = (text: string) => redactSecrets(extra?.bodyLineOffset ? rewriteJobStackLines(text, extra.bodyLineOffset) : text, redactList);
+    const out = clean(res.stdout);
+    let err = cleanErr.trim() ? clean(cleanErr) : '';
+    // The result and the last state are at the end of stdout. A long stderr must not push them out.
+    if (out.length + err.length > OUTPUT_TAIL_CHARS) err = tail(err, STDERR_TAIL_CHARS);
     return {
       exitCode: res.exitCode,
-      output: tail(redactSecrets(rewritten, redactList), OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
-      timedOut: res.timedOut,
+      output: tail(err ? `${out}\n--- stderr ---\n${err}` : out, OUTPUT_TAIL_CHARS, res.stdoutDropped + res.stderrDropped),
+      // At the limit the job ends itself (its own timeout, or the proxy closes its connection) before the
+      // supervisor has to stop it. That is a timeout too, not an error in the job.
+      timedOut: res.timedOut || (limitReached && !res.aborted && res.exitCode !== 0),
       aborted: res.aborted,
       durationMs: res.durationMs,
       ...(extra?.warnings && extra.warnings.length > 0 ? { warnings: extra.warnings } : {}),

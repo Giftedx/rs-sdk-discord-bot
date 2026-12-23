@@ -231,7 +231,7 @@ describe('seed script behavior fixes', () => {
       ...bot,
       chopTree: async () => { chops++; return { success: false, message: 'fail' }; },
     }, sdk);
-    expect(walks.slice(0, 4)).toEqual([[3092, 3255], [3150, 3250], [3230, 3270], [3195, 3220]]);
+    expect(walks.slice(0, 4)).toEqual([[3092, 3260], [3110, 3260], [3150, 3260], [3230, 3270]]);
     expect(chops).toBe(5);
     expect(res).toContain('chopped 0 logs');
   });
@@ -306,8 +306,8 @@ describe('seed script behavior fixes', () => {
       getInventory: () => inv,
     };
     await runSeed('bank-deposit-all', bot, sdk);
-    expect(walks).toEqual([[3230, 3270], [3150, 3250], [3092, 3255], [3092, 3243]]);
-    expect(walks.slice(0, 3).every(([, z]) => z >= 3250)).toBe(true);
+    expect(walks).toEqual([[3230, 3270], [3150, 3260], [3110, 3260], [3092, 3260], [3092, 3243]]);
+    expect(walks.slice(0, 4).every(([, z]) => z >= 3260)).toBe(true);
 
     // Near Falador West picks Falador West instead of Draynor, and args.keep preserves Lobsters.
     walks.length = 0;
@@ -547,30 +547,30 @@ describe('seed script behavior fixes', () => {
       return min;
     };
 
-    // Gerrant's (3014, 3224) <-> Draynor Bank (3092, 3243) routes north (z=3255) / west of 3075
+    // Gerrant's (3014, 3224) <-> Draynor Bank (3092, 3243) routes north (z=3260) / west of 3075
     const gToBank = helpers.safeWaypoints({ x: 3014, z: 3224 }, { x: 3092, z: 3243 });
     expect(gToBank.length).toBeGreaterThan(1);
-    expect(gToBank.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(gToBank.some(p => p.z === 3260 && p.x < 3075)).toBe(true);
     expect(minHazardClearance({ x: 3014, z: 3224 }, gToBank)).toBeGreaterThanOrEqual(10);
 
     const bankToG = helpers.safeWaypoints({ x: 3092, z: 3243 }, { x: 3014, z: 3224 });
     expect(bankToG.length).toBeGreaterThan(1);
-    expect(bankToG.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(bankToG.some(p => p.z === 3260 && p.x < 3075)).toBe(true);
     expect(minHazardClearance({ x: 3092, z: 3243 }, bankToG)).toBeGreaterThanOrEqual(10);
 
-    // Draynor fishing (3087, 3230) <-> north road (3100, 3256) exits west of 3075 then north at z=3255
+    // Draynor fishing (3087, 3230) <-> north road (3100, 3256) goes along the shore, south and east of the jail
     const fishToNorth = helpers.safeWaypoints({ x: 3087, z: 3230 }, { x: 3100, z: 3256 });
     expect(fishToNorth.length).toBeGreaterThan(1);
-    expect(fishToNorth[0]!.x).toBeLessThan(3075);
-    expect(fishToNorth.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(fishToNorth[0]).toEqual({ x: 3114, z: 3210 });
+    expect(fishToNorth.some(p => p.x === 3150 && p.z === 3260)).toBe(true);
     expect(distToSeg({ x: 3084, z: 3236 }, { x: 3087, z: 3230 }, fishToNorth[0]!)).toBeGreaterThanOrEqual(6);
     expect(minHazardClearance(fishToNorth[0]!, fishToNorth.slice(1))).toBeGreaterThanOrEqual(12);
 
     const northToFish = helpers.safeWaypoints({ x: 3100, z: 3256 }, { x: 3087, z: 3230 });
     expect(northToFish.length).toBeGreaterThan(1);
-    expect(northToFish.some(p => p.z === 3255 && p.x < 3075)).toBe(true);
+    expect(northToFish.at(-2)).toEqual({ x: 3114, z: 3210 });
 
-    // Draynor bank (3092, 3243) <-> east of jail (3130, 3240) stays at z=3255 across jail guard zone
+    // Draynor bank (3092, 3243) <-> east of jail (3130, 3240) stays at z=3260 across jail guard zone
     const bankToEast = helpers.safeWaypoints({ x: 3092, z: 3243 }, { x: 3130, z: 3240 });
     expect(bankToEast.length).toBeGreaterThan(1);
     expect(minHazardClearance({ x: 3092, z: 3243 }, bankToEast)).toBeGreaterThanOrEqual(10);
@@ -620,7 +620,7 @@ describe('seed script behavior fixes', () => {
             const jgDist = distToSeg(jailGuards, prev, pt);
             expect(jgDist).toBeGreaterThanOrEqual(10);
             if (touchesFishingSpot) {
-              // Draynor fishing spot (3087, 3230) itself is ~6.7 tiles from Dark Wizards; entry/exit leg goes via x < 3075.
+              // Draynor fishing spot (3087, 3230) itself is ~6.7 tiles from Dark Wizards; the entry and exit leg goes along the shore.
               expect(dwDist).toBeGreaterThanOrEqual(6);
             } else {
               expect(dwDist).toBeGreaterThanOrEqual(10);
@@ -631,14 +631,14 @@ describe('seed script behavior fixes', () => {
       }
     }
 
-    // Cross-boundary routes terminating at or starting from (3150, 3250) deduplicate consecutive waypoints.
-    const toBridge = helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3150, z: 3250 });
+    // Cross-boundary routes terminating at or starting from (3150, 3260) deduplicate consecutive waypoints.
+    const toBridge = helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3150, z: 3260 });
     assertNoConsecutiveDuplicates(toBridge);
-    expect(toBridge).toEqual([{ x: 3230, z: 3270 }, { x: 3150, z: 3250 }]);
+    expect(toBridge).toEqual([{ x: 3230, z: 3270 }, { x: 3150, z: 3260 }]);
 
-    const fromBridge = helpers.safeWaypoints({ x: 3150, z: 3250 }, { x: 3222, z: 3218 });
+    const fromBridge = helpers.safeWaypoints({ x: 3150, z: 3260 }, { x: 3222, z: 3218 });
     assertNoConsecutiveDuplicates(fromBridge);
-    expect(fromBridge).toEqual([{ x: 3150, z: 3250 }, { x: 3230, z: 3270 }, { x: 3222, z: 3218 }]);
+    expect(fromBridge).toEqual([{ x: 3150, z: 3260 }, { x: 3230, z: 3270 }, { x: 3222, z: 3218 }]);
 
     // Non-Draynor routes remain unchanged.
     expect(helpers.safeWaypoints({ x: 3222, z: 3218 }, { x: 3268, z: 3228 })).toEqual([{ x: 3268, z: 3228 }]);

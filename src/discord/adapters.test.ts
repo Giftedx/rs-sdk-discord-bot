@@ -13,7 +13,7 @@ import {
   type User,
 } from 'discord.js';
 import { createRateLimit } from '../shared/concurrency';
-import { cardChannel, logThreadHost, postChannel, reactionInput } from './adapters';
+import { cardChannel, logThreadHost, pictureFile, postChannel, reactionInput } from './adapters';
 import { RECENT_CARD_LOOKUP } from './status-card';
 
 describe('cardChannel', () => {
@@ -433,4 +433,10 @@ describe('reactionInput', () => {
     expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
     expect(fetches).toBe(3);
   });
+});
+
+test('every picture says what it shows, in at most 1024 characters', () => {
+  expect(pictureFile(new Uint8Array([1]), 'a.png', 'Bank *card*\nwith 3 items').description).toBe('Bank card with 3 items');
+  expect(pictureFile(new Uint8Array([1]), 'a.png', '\u{1f41f}'.repeat(1500)).description!).toMatch(/^(?:\u{1f41f}){499}…$/u);
+  expect(pictureFile(new Uint8Array([1]), 'a.png', 'x'.repeat(1500)).description).toHaveLength(1000);
 });
