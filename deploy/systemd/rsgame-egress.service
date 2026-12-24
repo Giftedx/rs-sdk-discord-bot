@@ -22,6 +22,9 @@ Type=oneshot
 RemainAfterExit=yes
 # The game host comes from RS_SERVER_HOST in /etc/rs-gamelink/gamelink.env (else the default).
 Environment=GAME_USER=rsgame
+# The script keeps the last addresses of each game host here (GAME_SEEN). RuntimeDirectory= leaves this
+# directory writable when a drop-in sets ProtectSystem=strict.
+RuntimeDirectory=rs-game-egress
 # At boot, DNS can answer only after network-online.target. If the game host does not resolve and
 # no game rules are there yet, the start puts in the DNS-only rules (fail closed) and looks the host
 # up again for up to 10 minutes. rs-gamelink.service and rs-gamelink@.service are ordered after

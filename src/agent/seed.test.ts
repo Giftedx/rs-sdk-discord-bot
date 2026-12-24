@@ -62,6 +62,32 @@ describe('seed updates', () => {
     expect(store.readScript('walk')).toContain('return 2;');
     expect(seedStore(store, join(root, 'seed'), record)).toEqual([]);
   });
+  test('a seed from before the record is replaced only when nobody changed it', () => {
+    const { store, record } = setup();
+    // skip-tutorial as it shipped in November 2026.
+    const [first, ...body] = [
+      '// Skip the tutorial (up to 3 tries) and report where the player ends up',
+      'const MAX_MS = 3 * 60_000;',
+      'const MAX_TRIES = 3;',
+      'const deadline = Date.now() + MAX_MS;',
+      'let last = \'not tried\';',
+      'for (let i = 1; i <= MAX_TRIES && Date.now() < deadline; i++) {',
+      '  const r = await bot.skipTutorial();',
+      '  last = `try ${i}: ${r.success ? \'ok\' : \'failed\'} ${r.message ?? \'\'}`.trim();',
+      '  console.log(last);',
+      '  if (r.success) break;',
+      '  await sdk.waitForTicks(5);',
+      '}',
+      'const p = sdk.getState()?.player;',
+      'return `${last}; at (${p?.worldX}, ${p?.worldZ})`;',
+    ];
+    const save = (code: string) => store.saveScript('skip-tutorial', first!.slice(3), code);
+    save(`${body.join('\n')}\nreturn 9;\n`);
+    expect(seedStore(store, SEED_DIR, record)).not.toContain('skip-tutorial');
+    save(`${body.join('\n')}\n`);
+    expect(seedStore(store, SEED_DIR, record)).toContain('skip-tutorial');
+    expect(seedStore(store, SEED_DIR, record)).toEqual([]);
+  });
   test('a stored seed that the AI changed stays as it is', () => {
     const { root, store, record } = setup();
     seedStore(store, join(root, 'seed'), record);

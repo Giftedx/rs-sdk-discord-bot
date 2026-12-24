@@ -75,6 +75,8 @@ async function main() {
     process.exit(2);
   }
 
+  // The box user reads the stand-in files, also when the umask of the shell is 027.
+  process.umask(0o022);
   const boxdSocket = process.env.BOXD_SOCKET?.trim() || '';
   // A stand-in repository root with a runner that only calls the job body.
   const fakeRoot = createScratchDir('box-check');
