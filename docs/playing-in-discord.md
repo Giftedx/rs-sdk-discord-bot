@@ -11,7 +11,7 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 
 ## Try your first request
 
-1. Use `/help` or choose **How to Play** on the status card. The examples match the account’s skill levels.
+1. Use `/help` or choose **How to Play** on the status card. Some examples match the account’s levels, even while it rests.
 2. Use `/status` to check the current work and queue.
 3. Mention the bot and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use the **instruction** option of `/queue`.
 4. Watch for **Working on**. The bot edits that message as it plays. If the request has to wait, check `/queue`.
@@ -129,7 +129,7 @@ During combat the card can show the opponent's portrait, level and health. The g
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
-- **What next?** opens the notice board with ideas that fit the account now.
+- **What next?** opens the notice board with ideas that fit the account, even while it rests.
 - **Our Story** shows what the channel did with the account: levels, quests and deaths, each with its day. A feat carries the name of the player whose request did it. Autopilot feats and deaths name nobody. The party lists up to six players.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.

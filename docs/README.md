@@ -6,7 +6,7 @@
 
 | I want to | First step | What to expect |
 | --- | --- | --- |
-| Play in a guild | [Use `/help`](playing-in-discord.md#try-your-first-request) | Private examples at the account’s level. [Requests and results](playing-in-discord.md#read-the-result) are public. |
+| Play in a guild | [Use `/help`](playing-in-discord.md#try-your-first-request) | Private examples to copy. Some match the account’s levels. [Requests and results](playing-in-discord.md#read-the-result) are public. |
 | See the output | [Browse the cards](cards.md#follow-a-request) | Status, receipt, skills and daily recap with sample data. |
 | Try the code without credentials | [Try a vote](../README.md#try-it) or [render the cards](cards.md#render-the-cards) | Bun alone runs the vote. The PNGs also need dependencies and Chrome. |
 | Run a game without Discord | [Prepare the SDK](development.md#game-files) and [run the smoke test](running-the-bot.md#smoke-test-without-discord) | A local game with a scripted model on Linux or WSL2. |

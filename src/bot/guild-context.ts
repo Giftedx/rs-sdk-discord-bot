@@ -123,6 +123,8 @@ export interface GuildContext {
   cleanUntrusted(text: string): string;
   log(line: string): void;
   freshState(): BotWorldState | null;
+  /** The fresh state, or the last one while the account rests. Not proof of what the game shows now. */
+  restingState(): BotWorldState | null;
   gameState(): string;
   gameStateSummary?: () => string | null;
   getGoal(): string | null;
