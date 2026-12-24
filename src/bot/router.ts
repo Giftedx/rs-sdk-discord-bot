@@ -1665,7 +1665,7 @@ export function createGuildRouter(ctx: GuildContext) {
     member: RoleCheckMember,
   ): Promise<void> {
     const watchOnly = Boolean(guildCfg.allowedRoleId) && !allowed(member) && !canOperate(member);
-    const raw = helpEmbed({ readAll: cfg.readAll, state: ctx.freshState(), jobMinutes: cfg.maxJobMin, watchOnly });
+    const raw = helpEmbed({ readAll: cfg.readAll, state: ctx.restingState(), jobMinutes: cfg.maxJobMin, watchOnly });
     const embed = {
       ...raw,
       description: clean(raw.description),

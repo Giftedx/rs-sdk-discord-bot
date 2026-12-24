@@ -171,6 +171,7 @@ function makeRouterFixture(opts: {
     cleanUntrusted: (t: string) => t,
     log: () => {},
     freshState: () => state,
+    restingState: () => state,
     gameState: () => '# World State\nGateway: ws://127.0.0.1:8080\nCoins 500',
     getGoal: () => ctx.goal,
     setGoal: (g: string) => { ctx.goal = g; },

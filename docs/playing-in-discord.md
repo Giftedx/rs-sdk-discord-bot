@@ -11,9 +11,9 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 
 ## Try your first request
 
-1. Use `/help` or choose **How to Play** on the status card. The examples match the account’s skill levels.
+1. Use `/help` or choose **How to Play** on the status card. Some examples match the account’s levels, even while it rests.
 2. Use `/status` to check the current work and queue.
-3. Mention the bot and say `Chop and bank one bag of oak logs near Draynor, then stop`. You can also use the **instruction** option of `/queue`.
+3. Mention the bot and say `Chop trees near Lumbridge and bank the logs`. A new account can do this. Oak logs need level 15 Woodcutting. You can also use the **instruction** option of `/queue`.
 4. Watch for **Working on**. The bot edits that message as it plays. If the request has to wait, check `/queue`.
 5. Read the [receipt](cards.md#follow-a-request). **The game shows** lists what the bot checked in the game.
 6. Choose a button under the result, or **What next?** for more ideas.
@@ -59,7 +59,7 @@ The bot cannot check limits such as `without food` or `keep the key`. A request 
 
 The bot can check places, levels, XP, items, bank deposits, quests, Slayer tasks, kills and talks with a character.
 For a result the bot can check, give a clear target. Examples include `Get 40 Fishing`, `Kill 20 cows` and `Bank 20 oak logs`.
-The bot needs two open bank readings during the step to check a deposit.
+To check a deposit, the bot needs the bank counts from before and after it.
 For a quest, give its name: `Finish the Biohazard quest`. The quest list of the game then proves the result.
 
 The receipt shows changes to items you carry or wear. **Bank ·** marks a separate change in bank stock.
@@ -67,10 +67,10 @@ If you collect a log and burn it in the same step, the receipt shows no extra lo
 
 ### Take it further
 
-The buttons under a result work for 24 hours. Every player who can send requests can use them.
+Every player who can send requests can use the buttons under a result.
 
-- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once.
-- An idea button sends that idea as a request. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
+- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours.
+- An idea button sends that idea as a request. Only the newest result shows ideas. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
 - **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
 
 The usual role, queue and confirmation rules apply. The queue notice names the player who pressed the button.
@@ -129,7 +129,7 @@ During combat the card can show the opponent's portrait, level and health. The g
 Players and operators can use these buttons for a private reply.
 
 - **Status** shows the same details as `/status`.
-- **What next?** opens the notice board with ideas that fit the account now.
+- **What next?** opens the notice board with ideas that fit the account, even while it rests.
 - **Our Story** shows what the channel did with the account: levels, quests and deaths, each with its day. A feat carries the name of the player whose request did it. Autopilot feats and deaths name nobody. The party lists up to six players.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.

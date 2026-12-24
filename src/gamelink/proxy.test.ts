@@ -414,7 +414,7 @@ test('reconnects upstream after a drop and keeps the box open', async () => {
   const { gw, proxy } = await setup();
   const box = await connectBox(proxy.port);
   gw.dropConnection();
-  await Bun.sleep(100);
+  await waitFor(() => gw.received.length > 1);
   expect(gw.connectCount).toBe(2);
   expect(gw.received[1]).toEqual(UPSTREAM_CONNECT);
   expect(box.ws.readyState).toBe(WebSocket.OPEN);

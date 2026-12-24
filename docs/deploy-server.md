@@ -20,6 +20,7 @@ You need:
 - Enough CPU and RAM. The [reference server](measurements.md) had 4 vCPU and 8 GB of RAM. One account used about 1.1 GB of RAM and 67% of one core. No test covered smaller servers.
 - An admin user reachable by SSH key with passwordless `sudo`. The bootstrap pipes scripts to `sudo` on standard input, so `sudo` has no terminal for a password prompt. Note that a stolen SSH key for that user gives root access.
 - A clone of this repository on your own machine with git and an SSH client.
+- A Bash shell on your own machine. The commands do not run in PowerShell. On Windows, use Git Bash.
 - Permission from the game server operator for any remote login. Read [Be a good guest on the demo world](../README.md#be-a-good-guest-on-the-demo-world).
 - A [Discord application and player role](running-the-bot.md#make-the-discord-application) and an Anthropic API key or bearer token. Check your [spend limits](running-the-bot.md#settings-reference) before you start the bot.
 
@@ -159,18 +160,26 @@ Run standalone root maintenance scripts over SSH from your own clone:
 
 ```bash
 ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
-ssh <user>@<server> 'sudo bash -s -- [--apply]' < scripts/server-chrome-prune.sh
+ssh <user>@<server> 'sudo bash -s --' < scripts/server-chrome-prune.sh           # list old Chrome versions
+ssh <user>@<server> 'sudo bash -s -- --apply' < scripts/server-chrome-prune.sh   # delete them
 ```
 
-| Script | Unit or invocation | Behaviour |
-|---|---|---|
-| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, `ufw-rs-egress.conf` (a `ufw.service` drop-in that `server-deploy-check.sh` skips when it is absent) | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` (plus explicit URL ports) to configured `RS_SERVER_HOST` hosts (read from env, `gamelink.env`, `account.env`, and per-guild `/etc/rs-gamelink/*.env`, skipping `.example` and symlinks). Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. At boot, `rsgame-egress.service` runs `game-egress-refresh --wait 600`: when the game host does not resolve, it puts in DNS-only rules and looks the host up again every `GAME_DNS_RETRY_SEC` seconds (default 15) for up to 10 minutes. Gamelink starts after it, and the bot after gamelink, so a DNS outage at boot can delay them and `multi-user.target` by up to 10 minutes; a longer outage fails the unit, which alerts. `BOX_PORT_MAP` (entries `user:port`) gives each box user only the proxy port of its own guild ([Several channels](#several-channels)). `game-egress` and `game-egress-refresh` exit 1 when `RS_GATEWAY_URL` or `RS_BOT_PAGE_URL` has port 0, so `rsgame-egress.service` fails and gamelink, which `Requires=` it, does not start. A port with a leading zero (such as `07790`) in `PROXY_PORTS` or `SSH_PORT` is refused, because iptables would read it as octal. |
-| `scripts/server-backup.sh` | `rs-backup.service`, `rs-backup.timer` | Daily backup of `secrets/`, `data/` (excluding `jobs/` and `jobs.quarantine-*/`), and `/etc/rs-gamelink` to `/var/backups/rs-discord-bot`. Uses `sqlite3 .backup` or `bun:sqlite` `VACUUM INTO` (failing non-zero if `bot.sqlite` fails), verifies with `tar -tzf`, and optionally encrypts with `BACKUP_AGE_RECIPIENT`. Keeps `KEEP=14`. Mode `restore-gamelink-etc DIR` puts the files of `/etc/rs-gamelink` back with their owners ([Restore a backup](#restore-a-backup)). |
-| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). SQLite opens a private copy of the database as `nobody`, through `sqlite3` (`SQLITE3`, a name or an absolute path) when it is installed, else `bun:sqlite`. |
-| `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. Without `RS_BOT_PAGE_URL`, it builds `https://<RS_SERVER_HOST>/bot` from the host as the bot reads it, and stops with an error that names `RS_SERVER_HOST` when the value is not a host name. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `RESTART_FILE` (`/opt/rs-discord-bot/data/revision-restart` by default, consumed by root `ExecStartPost=+` to `try-restart` `rs-gamelink.service` and active `rs-gamelink@*.service` instances). |
-| `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. |
-| `scripts/server-chrome-prune.sh` | Run over SSH as root | Lists (or deletes with `--apply`) unused versions under `/opt/rs-chrome` and stale `.download.*` directories older than 60 minutes, preserving versions in `RS_CHROME_PATH` or active `/proc` mappings. |
-| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. In split mode it checks that `rsgame` can read `src/`, `vendor/`, `node_modules/` and the package files, because one closed file stops `rs-gamelink` at its next start. It also checks the required units of split or one-process mode and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
+The [script reference](#deploy-script-reference) says what each script does.
+
+### Close the other inbound ports
+
+Do this before you start the bot. The command sets `ufw` to refuse all inbound connections except SSH, and loads the egress rules of `rsbox`. It finds the SSH port by itself. If `sshd` does not listen on that port, it changes nothing in `ufw`. Older `ufw` allow rules stay.
+
+1. Open a second SSH session. Keep it open until a new login works after step 4.
+2. Install `ufw` and the editor that this guide uses, if your image has none: `sudo apt-get install -y ufw nano`.
+3. If other services on this host need inbound ports, allow each one first: `sudo ufw allow <port>/tcp`.
+4. On your own machine, run:
+
+   ```bash
+   ssh <user>@<server> 'sudo /usr/local/sbin/rs-server-firewall apply'
+   ```
+
+5. Check the open ports on the server: `sudo ufw status`.
 
 ## Choose one-process or split mode
 
@@ -184,7 +193,31 @@ First prepare `data/`, `secrets/bot.env`, and the box egress firewall as `rsbot`
    mkdir -p /opt/rs-discord-bot/data && chmod 755 /opt/rs-discord-bot/data
    ```
 
-2. Write `/opt/rs-discord-bot/secrets/bot.env` (`chmod 600`) with at least:
+2. Write `/opt/rs-discord-bot/secrets/bot.env`. The owner must be `rsbot` and the mode `600`, because `rs-alert@.service` reads the file as `rsbot`. This command makes the file if it is missing and opens it in an editor on the server, so no secret stands on a command line:
+
+   ```bash
+   ssh -t <user>@<server> "sudo -u rsbot bash -c 'umask 077; nano /opt/rs-discord-bot/secrets/bot.env'"
+   ```
+
+   A split-mode file for one channel looks like this. [`.env.example`](../.env.example) explains each value.
+
+   ```ini
+   DISCORD_TOKEN=<token>
+   DISCORD_CHANNEL_ID=<channel id>
+   DISCORD_ALLOWED_ROLE_ID=<role id>
+   ANTHROPIC_API_KEY=<key>
+   BOX_USER=rsbox
+   RS_ACCOUNT=<account>
+   RS_SERVER_HOST=<game host>
+   RS_GATEWAY_URL=<wss URL of the gateway>
+   RS_BOT_PAGE_URL=<https URL of the bot page>
+   GAMELINK_SOCKET=/run/rs-gamelink/gamelink.sock
+   GAMELINK_TOKEN_FILE=/etc/rs-gamelink/token
+   ```
+
+   For the demo world, and only with permission, replace the three lines of the game server with `RS_ALLOW_DEMO=1`. In one-process mode, leave out the two `GAMELINK_` lines.
+
+   It needs at least:
    - `DISCORD_TOKEN`
    - `DISCORD_CHANNEL_ID` (unless using `GUILDS_FILE`)
    - `DISCORD_ALLOWED_ROLE_ID` or `DISCORD_ALLOW_EVERYONE=1` (unless using `GUILDS_FILE`)
@@ -274,7 +307,16 @@ After you create `rsbox`, run these steps as root on the server. Phase `prepare`
 
    With `GUILDS_FILE`, put every `passwordEnv` variable in `/etc/rs-gamelink/account.env` and remove them from `secrets/bot.env`.
 
-4. Write `/etc/rs-gamelink/gamelink.env` (`root:rsgame`, mode `640`) matching `secrets/bot.env` on shared game settings:
+4. Write `/etc/rs-gamelink/gamelink.env`, as root on the server:
+
+   ```bash
+   ( umask 027; touch /etc/rs-gamelink/gamelink.env )
+   chown root:rsgame /etc/rs-gamelink/gamelink.env
+   chmod 640 /etc/rs-gamelink/gamelink.env
+   nano /etc/rs-gamelink/gamelink.env
+   ```
+
+   The shared game settings must match `secrets/bot.env`:
 
    | Variable | Gamelink (`gamelink.env` / `account.env`) | Bot (`secrets/bot.env`) |
    |---|---|---|
@@ -609,6 +651,18 @@ An update can migrate `bot.sqlite` to a newer schema, and an older build then re
 
 The bootstrap changes no sysctl value and installs no firewall.
 
+### Deploy script reference
+
+| Script | Unit or invocation | Behaviour |
+|---|---|---|
+| `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, `ufw-rs-egress.conf` (a `ufw.service` drop-in that `server-deploy-check.sh` skips when it is absent) | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` (plus explicit URL ports) to configured `RS_SERVER_HOST` hosts (read from env, `gamelink.env`, `account.env`, and per-guild `/etc/rs-gamelink/*.env`, skipping `.example` and symlinks). Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. At boot, `rsgame-egress.service` runs `game-egress-refresh --wait 600`: when the game host does not resolve, it puts in DNS-only rules and looks the host up again every `GAME_DNS_RETRY_SEC` seconds (default 15) for up to 10 minutes. Gamelink starts after it, and the bot after gamelink, so a DNS outage at boot can delay them and `multi-user.target` by up to 10 minutes; a longer outage fails the unit, which alerts. `BOX_PORT_MAP` (entries `user:port`) gives each box user only the proxy port of its own guild ([Several channels](#several-channels)). `game-egress` and `game-egress-refresh` exit 1 when `RS_GATEWAY_URL` or `RS_BOT_PAGE_URL` has port 0, so `rsgame-egress.service` fails and gamelink, which `Requires=` it, does not start. A port with a leading zero (such as `07790`) in `PROXY_PORTS` or `SSH_PORT` is refused, because iptables would read it as octal. |
+| `scripts/server-backup.sh` | `rs-backup.service`, `rs-backup.timer` | Daily backup of `secrets/`, `data/` (excluding `jobs/` and `jobs.quarantine-*/`), and `/etc/rs-gamelink` to `/var/backups/rs-discord-bot`. Uses `sqlite3 .backup` or `bun:sqlite` `VACUUM INTO` (failing non-zero if `bot.sqlite` fails), verifies with `tar -tzf`, and optionally encrypts with `BACKUP_AGE_RECIPIENT`. Keeps `KEEP=14`. Mode `restore-gamelink-etc DIR` puts the files of `/etc/rs-gamelink` back with their owners ([Restore a backup](#restore-a-backup)). |
+| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). SQLite opens a private copy of the database as `nobody`, through `sqlite3` (`SQLITE3`, a name or an absolute path) when it is installed, else `bun:sqlite`. |
+| `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. Without `RS_BOT_PAGE_URL`, it builds `https://<RS_SERVER_HOST>/bot` from the host as the bot reads it, and stops with an error that names `RS_SERVER_HOST` when the value is not a host name. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `RESTART_FILE` (`/opt/rs-discord-bot/data/revision-restart` by default, consumed by root `ExecStartPost=+` to `try-restart` `rs-gamelink.service` and active `rs-gamelink@*.service` instances). |
+| `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. |
+| `scripts/server-chrome-prune.sh` | Run over SSH as root | Lists (or deletes with `--apply`) unused versions under `/opt/rs-chrome` and stale `.download.*` directories older than 60 minutes, preserving versions in `RS_CHROME_PATH` or active `/proc` mappings. |
+| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. In split mode it checks that `rsgame` can read `src/`, `vendor/`, `node_modules/` and the package files, because one closed file stops `rs-gamelink` at its next start. It also checks the required units of split or one-process mode and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
+
 ### How root runs the script
 
 Your machine streams the script over SSH to `sudo bash -c "$(cat)"`. Root never reads a copy inside `/opt/rs-discord-bot`, because `rsbot` can write to that directory.
@@ -664,7 +718,7 @@ sudo groupdel rsgate
 ## Hardening advice
 
 - Allow SSH login with keys only and forbid root SSH login.
-- Keep `ufw` active allowing inbound SSH only (`scripts/server-firewall.sh apply`). It allows the port of `SSH_PORT`, else the port of `sshd -T`, else 22, and it leaves `ufw` unchanged when none of those ports is listening. It needs `ss` (package `iproute2`) to check that. It refuses a port with a leading zero, such as `SSH_PORT=022`.
+- Keep `ufw` active allowing inbound SSH only ([`rs-server-firewall apply`](#close-the-other-inbound-ports)). It allows the port of `SSH_PORT`, else the port of `sshd -T`, else 22, and it leaves `ufw` unchanged when none of those ports is listening. It needs `ss` (package `iproute2`) to check that. It refuses a port with a leading zero, such as `SSH_PORT=022`.
 - Protect the admin SSH key, because passwordless `sudo` gives root.
 - Do not grant shell logins on the server to untrusted users.
 - Install OS security updates regularly.

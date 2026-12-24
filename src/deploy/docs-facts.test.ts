@@ -4,7 +4,7 @@
 // A change on either side that makes a document untrue fails here.
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { ConfigError, loadConfig } from '../shared/config';
 import { WAKE_KINDS } from '../shared/runtime';
 import * as sanitize from '../shared/sanitize';
@@ -376,6 +376,25 @@ const security = read('docs/security.md');
 const running = read('docs/running-the-bot.md');
 const deployCheck = read('scripts/server-deploy-check.sh');
 const checkDefaults = shellDefaults(deployCheck);
+
+test('every relative link and picture in the guides has a target, and every #anchor a heading', () => {
+  const guides = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'GLOSSARY.md', 'AGENTS.md', 'src/README.md',
+    ...readdirSync(join(ROOT, 'docs'), { recursive: true }).map(f => 'docs/' + String(f).replaceAll('\\', '/')).filter(f => f.endsWith('.md'))];
+  const broken: string[] = [];
+  let links = 0;
+  for (const rel of guides) {
+    const text = read(rel).replace(/^(\s*)```[\s\S]*?^\s*```$/gm, '').replace(/`[^`\n]*`/g, '');
+    for (const m of text.matchAll(/\]\(([^)\s]+)\)|(?:src|href)="([^"]+)"/g)) {
+      const [path, anchor] = (m[1] ?? m[2]!).split('#') as [string, string?];
+      if (/^[a-z]+:/i.test(path)) continue;
+      links++;
+      const target = path ? join(ROOT, dirname(rel), path) : join(ROOT, rel);
+      if (!existsSync(target) || (anchor && target.endsWith('.md') && !headingAnchors(readFileSync(target, 'utf8').replace(/\r\n/g, '\n')).includes(anchor))) broken.push(`${rel}: ${m[1] ?? m[2]}`);
+    }
+  }
+  expect(links).toBeGreaterThan(300);
+  expect(broken).toEqual([]);
+});
 
 describe('design.md and the agent loop', () => {
   test('section 6 lists exactly the wake kinds of the code', () => {

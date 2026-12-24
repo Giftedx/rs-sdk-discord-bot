@@ -2,6 +2,15 @@
 
 > **Design document.** All seven core milestones are built ([roadmap.md](roadmap.md) tracks which parts have run live versus in tests only). Subsections marked **Planned** describe post-v1 isolation hardening goals that do not exist yet. See the [player guide](playing-in-discord.md) for commands and the [settings reference](running-the-bot.md#settings-reference) for configuration.
 
+In short:
+
+- One orchestrator connects Discord to the AI. One shared queue decides what runs next.
+- The AI writes TypeScript. It runs as a job in the box, as another Unix user. A job gets no password and no API key.
+- In split mode, gamelink alone holds the game password. Its proxy checks each action before the game gets it.
+- The bot compares the result with the game state. It does not trust the report of the AI.
+
+Jump to: [architecture](#5-architecture) · [agent loop](#6-the-agent-loop) · [action policy](#7-action-policy) · [Discord behaviour](#8-discord-behaviour) · [operations](#9-operations) · [decision records](adr/)
+
 Each section has a mark:
 
 - **Built**: the code and its tests are in this repository. The text uses the present tense.
@@ -41,9 +50,12 @@ Non-goals for version 1:
 
 - A live video stream or video clips.
 - A modified copy of the game client.
-- Kill events. Quest names are also absent from the game state, so the game tab reads the quest list and the quest journal of the client (section 5.2).
-- The Slayer task. The bot reads it from the words of a Slayer Master or the enchanted gem, and from the server message of the last kill (`src/events/slayer.ts`). It saves the last known task for the context block and the status reply. It cannot count the kills between two of those texts.
 - Shared scripts between guilds.
+
+Limits of the game state, and what the bot does about them:
+
+- The game state names no quests. The game tab reads the quest list and the quest journal of the client (section 5.2).
+- The game state holds no Slayer task. The bot reads it from the words of a Slayer Master or the enchanted gem, and from the server message of the last kill (`src/events/slayer.ts`). It saves the last known task for the context block and the status reply. It cannot count the kills between two of those texts.
 
 Anti-goals. These results are failures, even if the bot works:
 
@@ -72,16 +84,14 @@ These facts come from the [Giftedx fork of rs-sdk](https://github.com/Giftedx/rs
 
 **Built.** One server runs three kinds of process, each as its own Unix user under systemd, in split mode: the orchestrator (`src/bot/main.ts`, user `rsbot`), gamelink (`src/gamelink/main.ts`, user `rsgame`) and the jobs of the box (user `rsbox`). The orchestrator talks to gamelink over a Unix socket with a bearer token (`src/gamelink/service.ts`, `src/gamelink/client.ts`). Without `GAMELINK_SOCKET`, the orchestrator runs the game parts in its own process.
 
-```
-Discord  <-->  orchestrator  <-- sudo, stdout -->  box (jobs as BOX_USER)
-AI API   <-->       |                              |
-                    | token-checked Unix socket    | SDK protocol, one loopback port
-                    v                              v
-                 gamelink:  picture rig, card tab, proxy
-                    |                              |
-                    | headless Chromium            | one permanent control connection
-                    v                              v
-                 rs-sdk game server and gateway
+```mermaid
+flowchart TB
+    D["Discord channel"] <--> O["Orchestrator<br/>user rsbot<br/>holds the Discord token and API key"]
+    C["Claude API"] <--> O
+    O -- "starts a job" --> B["Box<br/>user rsbox<br/>runs AI-written TypeScript<br/>holds no password or API key"]
+    O -- "Unix socket with a token" --> G["Gamelink<br/>user rsgame<br/>proxy and headless Chromium<br/>holds the game password"]
+    B -- "actions, one loopback port" --> G
+    G <--> S["rs-sdk game server<br/>and gateway"]
 ```
 
 Who holds which secret, in split mode:
@@ -303,7 +313,7 @@ People interact through plain words, slash commands, reactions, and status-card 
 - **Missed messages.** An author can add 🤖 to a missed message within 10 minutes (`PROMOTE_WINDOW_MS`). The router retries it once with the same role, rate, spend and queue checks. It keeps at most 256 candidates in memory (`MAX_PROMOTABLE`). A restart clears them.
 - **Admission.** One instruction runs at a time per guild. `QUEUE_MAX` limits the waiting queue. Each member can have two requests waiting (`DEFAULT_MAX_QUEUED_PER_USER`). In an open channel, `DISCORD_CONFIRM_DESTRUCTIVE=1` requires confirmation for matching verbs in text or `/queue`. See the [controls and access rules](playing-in-discord.md#commands-and-access).
 - **Operator controls.** Operators are the members with the operator role: the guild's `operatorRoleId`, or else `DISCORD_OPERATOR_ROLE_ID`. Only when neither is set, allowed members with `ManageGuild` or `Administrator` are operators. Operators can pause/resume the guild (`pause`/`resume`, `/pause`, or the **Pause**/**Resume** button in the ephemeral `/status` / **Status** reply), cancel any waiting instruction (`[Cancel]` buttons, `/cancel`, or `❌`/`✖️` reactions; requesters can also cancel their own waiting rows), and remove any pending AI timer (a **Cancel timer** button for each of up to 10 timers in the same reply).
-- **Status card.** One message per guild, normally pinned. It shows a frame, the running request, the persisted goal, the current step, HP and the queue with 👍 vote counts. The public card shows the budget only with `DISCORD_SHOW_SPEND=1`. With drawn cards on, the bot renders [`live_status`](../README.md#see-it-in-discord) as `status.png`. Row 1 provides `[Status] [What next?] [Our Story] [Skills] [Inventory]`, Row 2 provides `[Equipment] [Bank] [Quests] [Market (GE)] [Nearby]`, and Row 3 provides `[Adventure Log ↗] [Gallery ↗] [Prayer] [Dialogue] [How to Play]`. Buttons fill each row in order as the threads become available. During an instruction, the bot checks every 15 seconds. It skips the edit if the card, frame and buttons have not changed. At start, the bot looks for the card of an earlier run among the pinned messages of the channel and, when no pinned card is found, among the newest 50 messages of the channel. In both places only a message of the bot that starts with the card header and has the **Status** button counts, because other messages of the bot can quote the marker. So a card whose pin failed (a missing permission, or the 50-pin cap) is found again, and the bot tries once per start to pin it, after its first successful edit. When a read fails, the bot sends no card and looks again at the next update of the card, so that a passing error adds no second card. So it needs Read Message History (to read the pins and the messages) and Pin Messages (to pin the card). The header (constant text, the marker and a timestamp) skips redaction, so no account name or secret can erase the marker. The body goes through the redaction of secrets and account names as one text, constant copy included, so a short account name also changes the same letters in that copy (an account named `his` turns "this month" into "t<secret> month"). This trade-off is cosmetic: nothing leaks.
+- **Status card.** One message per guild, normally pinned. It shows a frame, the running request, the persisted goal, the current step, HP and the queue with 👍 vote counts. The public card shows the budget only with `DISCORD_SHOW_SPEND=1`. With drawn cards on, the bot renders [`live_status`](cards.md#follow-a-request) as `status.png`. Row 1 provides `[Status] [What next?] [Our Story] [Skills] [Inventory]`, Row 2 provides `[Equipment] [Bank] [Quests] [Market (GE)] [Nearby]`, and Row 3 provides `[Adventure Log ↗] [Gallery ↗] [Prayer] [Dialogue] [How to Play]`. Buttons fill each row in order as the threads become available. During an instruction, the bot checks every 15 seconds. It skips the edit if the card, frame and buttons have not changed. At start, the bot looks for the card of an earlier run among the pinned messages of the channel and, when no pinned card is found, among the newest 50 messages of the channel. In both places only a message of the bot that starts with the card header and has the **Status** button counts, because other messages of the bot can quote the marker. So a card whose pin failed (a missing permission, or the 50-pin cap) is found again, and the bot tries once per start to pin it, after its first successful edit. When a read fails, the bot sends no card and looks again at the next update of the card, so that a passing error adds no second card. So it needs Read Message History (to read the pins and the messages) and Pin Messages (to pin the card). The header (constant text, the marker and a timestamp) skips redaction, so no account name or secret can erase the marker. The body goes through the redaction of secrets and account names as one text, constant copy included, so a short account name also changes the same letters in that copy (an account named `his` turns "this month" into "t<secret> month"). This trade-off is cosmetic: nothing leaks.
 - **Next move.** Each result of a player request offers its own button and two ideas. **What next?** opens the notice board with five (`src/bot/next-moves.ts`). The ideas come from the game state, the quest list, the Slayer task and the goal, with no model call. A button holds only the key of its idea. A press makes the request again from the state of that moment, so an old button cannot start work that no longer fits. Only the newest result keeps its idea buttons.
 - **Story.** The `feats` table keeps each level, total-level milestone, finished quest, death and completed instruction with the player whose request did it (`playerOf()` in `src/bot/story.ts`, `feats.user_id`, schema version 14). It has no age limit, because events expire after 14 days and instructions after 90. Autopilot, timer and trigger wakes name nobody. A death names nobody, because the story thanks players and blames none. A quest that only a dialogue confirms gets no name, since an earlier request finished it. The **Our Story** card, the milestone posts and the daily recap read this table. `/story forget_me:true` clears a player's ID and name from it.
 - **Adventure log.** One thread. Each event is one line, made from a template with no wake. The bot sends each line with no ping.
@@ -313,7 +323,7 @@ People interact through plain words, slash commands, reactions, and status-card 
 
 The orchestrator compares game snapshots to detect level gains, deaths and item gains. The executor records instruction completion separately.
 
-Rule for all pictures: this repository holds no game art. The bot gets item icons from the game host at run time. The skill icons are the client sprite sheets `staticons` and `staticons2` of the rs-sdk submodule, read from `vendor/` at run time. A font must have an open licence. The cards look like the game interface of 2004: brown stone panels, square corners, orange titles and yellow numbers. The card page uses the system font Arial, else Liberation Sans, and loads no font file.
+Rule for all pictures: this repository holds no game art. The bot gets item icons from the game host at run time. The skill icons are the client sprite sheets `staticons` and `staticons2` of the rs-sdk submodule, read from `vendor/` at run time. A font must have an open licence. The cards look like the game interface of 2004: brown stone panels, square corners, orange titles and yellow numbers. The card page embeds two open fonts, Grenze Gotisch and Alegreya Sans, from `src/cards/fonts/`. It loads nothing from the network.
 
 The bot saves acknowledged health counters in `seen`. A restart restores them only if gamelink was already running when the bot observed them. Socket counters use the first configured guild on that socket. A failed Discord post leaves the counter available for retry.
 

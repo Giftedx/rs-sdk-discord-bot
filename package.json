@@ -39,6 +39,7 @@
     "check": "bun run typecheck && bun run lint:boundaries && bun test --parallel",
     "stack:start": "bash scripts/dev-stack.sh start",
     "stack:stop": "bash scripts/dev-stack.sh stop",
+    "demo": "bun --no-env-file scripts/demo.ts",
     "cards": "bun --no-env-file scripts/draw-cards.ts",
     "bot": "bun --no-env-file src/bot/main.ts",
     "gamelink": "bun --no-env-file src/gamelink/main.ts"
