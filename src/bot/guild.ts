@@ -191,6 +191,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const s = lastGame();
     return s && Date.now() - s.at < STATE_FRESH_MS ? s.state : null;
   };
+  // Nothing changes the account while it rests, so its last state still holds.
+  const restingState = (): BotWorldState | null =>
+    freshState() ?? (isResting(link.tabStatus(), link.tabReason()) ? (lastGame()?.state ?? null) : null);
 
   function formatNearbyOptions(s: BotWorldState): string[] {
     const lines: string[] = [];
@@ -313,6 +316,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     cleanUntrusted,
     log,
     freshState,
+    restingState,
     gameState,
     gameStateSummary,
     getGoal: () => ctx.goal,
@@ -419,12 +423,16 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     rememberSeen: () => {},
     ideaFacts: () => {
       const goal = ctx.goalProgress();
+      const state = ctx.restingState();
       return {
-        state: ctx.freshState(),
+        state,
         quests: ctx.quests.view(),
         slayer: db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value ?? null,
         // The AI wrote the key, and an idea shows it on a button.
-        goal: goal ? { spec: { ...goal.spec, key: clean(goal.spec.key) }, progress: goal.progress } : null,
+        goal: goal ? {
+          spec: { ...goal.spec, key: clean(goal.spec.key) },
+          progress: goal.progress ?? goalProgress(goal.spec, state, seenBank(), Date.now(), goalCounters),
+        } : null,
       };
     },
     infoCard: () => null,
@@ -476,7 +484,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   function view() {
     const tabStatus = link.tabStatus();
     const tabReason = link.tabReason();
-    const s = freshState() ?? (isResting(tabStatus, tabReason) ? (lastGame()?.state ?? null) : null);
+    const s = restingState();
     const p = s?.player;
     const b = budget.status();
     const cur = ctx.current;

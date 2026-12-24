@@ -18,6 +18,7 @@ import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
 import { itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
 import { isResting } from './idle-logout';
+import { BOARD_BTN_ID } from './next-moves';
 import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
@@ -5258,5 +5259,58 @@ describe('idle logout and the login before work', () => {
     expect((cardData.place as string).length).toBeGreaterThan(0);
     await guild.stop();
     fx.db.close();
+  });
+
+  describe('ideas and /help examples from a state that is not fresh', () => {
+    const VETERAN_STATE = {
+      ...SAMPLE_STATE,
+      skills: [
+        { name: 'Attack', level: 45, baseLevel: 45, experience: 23_000 },
+        { name: 'Woodcutting', level: 35, baseLevel: 35, experience: 11_000 },
+        { name: 'Fishing', level: 42, baseLevel: 42, experience: 19_000 },
+      ],
+      inventory: Array.from({ length: 26 }, (_, slot) => ({ slot, id: 1511, name: 'Logs', count: 1 })),
+    };
+    async function ideasOf(opts: Parameters<typeof makeFixture>[0]) {
+      const fx = makeFixture({ ...opts, stateSnapshot: { state: VETERAN_STATE, at: Date.now() - 30 * 60_000 } });
+      fx.db.setGoalSpec(fx.gCfg.name, { metric: 'skill_level', key: 'Woodcutting', target: 60, baseline: null, startedAt: Date.now(), autopilot: null });
+      const guild = await startGuild(fx.sh, fx.gCfg);
+      await guild.attach(fx.discord, () => {});
+      let board = '';
+      let help = '';
+      const press = (customId: string, more: object) => guild.onButton({
+        customId, member: { roles: [] }, user: { id: `u-${customId}` }, ...more,
+      } as unknown as ButtonInteraction);
+      await press(BOARD_BTN_ID, { deferReply: async () => {}, editReply: async (p: { content: string }) => { board = p.content; } });
+      await press(HELP_BTN_ID, { reply: async (p: { embeds: { fields: { value: string }[] }[] }) => { help = p.embeds[0]!.fields[0]!.value; } });
+      const { baseline } = fx.db.getGoalSpec(fx.gCfg.name) as { baseline: number | null };
+      await guild.stop();
+      fx.db.close();
+      return { board, help, baseline };
+    }
+
+    test('while the account rests, they come from the last state before the logout', async () => {
+      const tab = restingLink();
+      const { board, help, baseline } = await ideasOf(tab.opts);
+      expect(board.split('\n').slice(0, 2)).toEqual([
+        '1. Bank everything (26 of 28 bag slots are full)',
+        '2. Get 60 Woodcutting (Our goal is at 16%)',
+      ]);
+      expect(board).toContain('Get 43 Fishing');
+      expect(board).not.toContain('Kill chickens');
+      expect(help).toContain('Kill 20 hill giants');
+      expect(help).toContain('Chop willow trees');
+      expect(help).toContain('Catch lobsters');
+      // Reading the board measures no baseline and logs nobody in.
+      expect(baseline).toBeNull();
+      expect(tab.calls).toEqual([]);
+    });
+
+    test.each(['in_game', 'starting', 'reloading', 'out_of_game'] as const)('a stale state of a tab that is %s and not at rest gives starter ideas', async status => {
+      const { board, help } = await ideasOf({ tabStatus: () => status, tabReason: () => null });
+      expect(board).toContain('Kill chickens');
+      expect(board).not.toMatch(/Bank everything|Our goal|Get \d+/);
+      expect(help).toContain('Kill chickens');
+    });
   });
 });
