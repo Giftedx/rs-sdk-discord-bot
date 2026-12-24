@@ -73,6 +73,16 @@ export interface SeedRecord {
 
 const hashOf = (text: string) => new Bun.CryptoHasher('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
 
+// The seed versions of November 2026 that seedStore wrote before it kept a record. A stored script with one
+// of these hashes is a seed that nobody changed.
+const SHIPPED_BEFORE_RECORD = new Set([
+  '8e88df752bec9e84fce3dff5f20b4b9a392cdacaa28ef437a1beef2e2ab36675', // chop-and-bank
+  '83537a855adf2fa2565e3fbcce306ee1b14b98a62f4be1740ce9d69ab75af722', // fish-and-cook
+  'd00fbc871f15d57437bc050f7c39fa955edb84d428be511f51290a631696ef80', // kill-chickens
+  '232843ba77f7461ff59c4f110be62eef4e27c76f192fdc745ba883acffb30e97', // mine-and-bank
+  'fdceb7758deaac2956411ace55ac8291b4f0cd36ac61a9dbc0a05b15b050582f', // skip-tutorial
+]);
+
 // Copies each seed script into the store when the store has no script of that name, and, with a
 // record, updates a stored seed that nobody changed. Returns the names it added or updated.
 export function seedStore(store: SeedStore & { readScript?(name: string): string }, seedDir: string, record?: SeedRecord): string[] {
@@ -89,7 +99,7 @@ export function seedStore(store: SeedStore & { readScript?(name: string): string
     if (!record || !store.readScript) continue;
     const stored = hashOf(store.readScript(seed.name));
     const last = record.get(seed.name);
-    if (last === undefined || last !== stored) continue;   // unknown or changed by someone: keep it
+    if (last === undefined ? !SHIPPED_BEFORE_RECORD.has(stored) : last !== stored) continue;   // unknown or changed by someone: keep it
     const next = `// ${formatScriptDescription(seed.description)}\n${seed.body}`;
     if (hashOf(next) !== stored) write(seed);
   }

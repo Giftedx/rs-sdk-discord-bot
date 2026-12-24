@@ -81,7 +81,7 @@ function fwEnv(p: (n: string) => string, extra: Record<string, string> = {}) {
   return {
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
     LOG: p('log'), RESOLV_CONF: p('resolv.conf'), GAMELINK_ENV: p('gamelink.env'), GETENT_OUT: GETENT,
-    GAMELINK_ACCOUNT_ENV: p('no-account.env'), GAMELINK_ETC: p('no-gamelink-etc'), GAME_SEEN: p('game-hosts'),
+    GAMELINK_ACCOUNT_ENV: p('no-account.env'), GAMELINK_ETC: p('no-gamelink-etc'), GAME_SEEN: p('seen/hosts'),
     CHAIN_EXISTS: '', GAME_RULE: '', RS_SERVER_HOST: '', ...extra,
   };
 }
@@ -262,21 +262,46 @@ test.skipIf(!bash)('game-egress moves an existing jump above earlier ufw OUTPUT 
       'echo "$(basename "$0") $*" >>"$LOG"',
       'case " $* " in',
       '  *" -S OUTPUT "*) printf "%s\\n" "-P OUTPUT ACCEPT" "-A OUTPUT -j ufw-before-output" "-A OUTPUT -m owner --uid-owner 1001 -j RSGAME-EGRESS" ;;',
-      '  *" -C OUTPUT "*) [ ! -f "$DELETED" ] && [ "$(basename "$0")" = iptables ]; exit ;;',
-      '  *" -D OUTPUT "*) : >"$DELETED" ;;',
+      '  *" -C OUTPUT "*) [ "$(basename "$0")" = iptables ]; exit ;;',
       'esac',
       'exit 0',
     ].join('\n');
     stub(p, 'iptables', ipt);
     stub(p, 'ip6tables', ipt);
-    const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p, { DELETED: p('deleted') }));
+    const r = run([script('server-firewall.sh'), 'game-egress'], fwEnv(p));
     expect(r.code).toBe(0);
     const log = readFileSync(p('log'), 'utf8');
-    const ins = 'iptables -w -I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS';
-    const del = 'iptables -w -D OUTPUT 3';
-    expect(log).toContain(ins);
-    expect(log).toContain(del);
-    expect(log.indexOf(ins)).toBeLessThan(log.indexOf(del));
+    // One step, and by the text of the rule: a line number can name another rule when another program changes OUTPUT.
+    expect(log).toContain('== iptables-restore -w --noflush\n*filter\n-D OUTPUT -m owner --uid-owner 1001 -j RSGAME-EGRESS\n-I OUTPUT 1 -m owner --uid-owner rsgame -j RSGAME-EGRESS\nCOMMIT\n');
+    expect(log).not.toMatch(/-D OUTPUT \d/);
+  });
+}, 30_000);
+
+test.skipIf(!bash)('a jump that another program deletes during the move goes back in at once', () => {
+  withDir(p => {
+    firewallStubs(p);
+    stub(p, 'id', 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; elif [ "$1" = -u ]; then echo 1001; fi; exit 0');
+    const ipt = (gone: string) => [
+      'echo "$(basename "$0") $*" >>"$LOG"',
+      'case " $* " in',
+      '  *" -S OUTPUT "*) printf "%s\\n" "-P OUTPUT ACCEPT" "-A OUTPUT -j ufw-before-output" "-A OUTPUT -m owner --uid-owner 1001 -j RSBOX-EGRESS" ;;',
+      `  *" -C OUTPUT "*) ${gone}; exit ;;`,
+      'esac',
+      'exit 0',
+    ].join('\n');
+    // The restore with the delete fails, as iptables-restore does for a rule that is gone.
+    stub(p, 'iptables-restore', 'in="$(cat)"; echo "$in" >>"$LOG"; case "$in" in *"-D OUTPUT"*) : >"$GONE"; exit 2 ;; esac');
+    stub(p, 'iptables', ipt('[ ! -e "$GONE" ]'));
+    const env = fwEnv(p, { BOX_USERS: 'rsbox', GONE: p('gone') });
+    const r = run([script('server-firewall.sh'), 'egress', '7790'], env);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('iptables: add jump OUTPUT -> RSBOX-EGRESS for user rsbox');
+    expect(readFileSync(p('log'), 'utf8')).toContain('iptables -w -I OUTPUT 1 -m owner --uid-owner rsbox -j RSBOX-EGRESS\n');
+    // The rule is there and the move still fails: the script tries twice, then says so.
+    stub(p, 'iptables', ipt('true'));
+    const stuck = run([script('server-firewall.sh'), 'egress', '7790'], env);
+    expect(stuck.code).toBe(1);
+    expect(stuck.out).toContain('cannot move the jump OUTPUT -> RSBOX-EGRESS');
   });
 }, 30_000);
 
@@ -337,12 +362,10 @@ test.skipIf(!bash)('undo removes all OUTPUT jumps to the chain across multiple u
     const r = run([script('server-firewall.sh'), 'undo', 'box'], fwEnv(p, { BOX_USERS: 'rsbox' }));
     expect(r.code).toBe(0);
     const log = readFileSync(p('log'), 'utf8');
-    expect(log).toContain('iptables -w -D OUTPUT 3\n');
-    expect(log).toContain('iptables -w -D OUTPUT 2\n');
-    expect(log.indexOf('iptables -w -D OUTPUT 3\n')).toBeLessThan(log.indexOf('iptables -w -D OUTPUT 2\n'));
+    expect(log).toContain('== iptables-restore -w --noflush\n*filter\n-D OUTPUT -m owner --uid-owner 1001 -j RSBOX-EGRESS\n-D OUTPUT -m owner --uid-owner 1002 -j RSBOX-EGRESS\nCOMMIT\n');
+    expect(log).not.toMatch(/-D OUTPUT \d/);
     expect(log).toContain('iptables -w -X RSBOX-EGRESS\n');
-    expect(log).toContain('ip6tables -w -D OUTPUT 2\n');
-    expect(log).toContain('ip6tables -w -D OUTPUT 1\n');
+    expect(log).toContain('== ip6tables-restore -w --noflush\n*filter\n-D OUTPUT -m owner --uid-owner 1001 -j RSBOX-EGRESS6\n-D OUTPUT -m owner --uid-owner 1002 -j RSBOX-EGRESS6\nCOMMIT\n');
     expect(log).toContain('ip6tables -w -X RSBOX-EGRESS6\n');
   });
 }, 30_000);
@@ -1448,7 +1471,8 @@ test.skipIf(!bash)('a game host with no answer from DNS keeps its last addresses
     mkdirSync(p('gl-etc'));
     writeFileSync(p('gl-etc/down.env'), 'RS_SERVER_HOST=down.example.org\n');
     // The last run: both hosts answered, and the first one had another address.
-    writeFileSync(p('game-hosts'), 'new.example.org 203.0.113.9\ndown.example.org 203.0.113.5\ndown.example.org 2001:db8::5\n');
+    mkdirSync(p('seen'));
+    writeFileSync(p('seen/hosts'), 'new.example.org 203.0.113.9\ndown.example.org 203.0.113.5\ndown.example.org 2001:db8::5\n');
     const refresh = () => {
       writeFileSync(p('log'), '');
       const r = run([script('server-firewall.sh'), 'game-egress-refresh'], fwEnv(p, { GAMELINK_ETC: p('gl-etc'), CHAIN_EXISTS: '1', GAME_RULE: '1' }));

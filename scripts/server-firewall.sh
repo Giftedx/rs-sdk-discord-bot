@@ -76,7 +76,8 @@ GAMELINK_ETC="${GAMELINK_ETC:-/etc/rs-gamelink}"
 RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 GAME_DNS_RETRY_SEC="${GAME_DNS_RETRY_SEC:-15}"
 # The last addresses of each game host, one "host address" a line. /run is empty after a boot, like the rules.
-GAME_SEEN="${GAME_SEEN:-/run/rs-game-hosts}"
+# rsgame-egress.service makes the directory (RuntimeDirectory=), so the unit can write it when /run is read-only.
+GAME_SEEN="${GAME_SEEN:-/run/rs-game-egress/hosts}"
 DEFAULT_GAME_HOST=rs-sdk.maxbittker.com
 
 die() { echo "server-firewall: $*" >&2; exit 1; }
@@ -163,11 +164,24 @@ apply_ufw() {
   ufw --force enable >/dev/null
 }
 
+# Prints the input for iptables-restore --noflush that deletes OUTPUT rules and adds one, in one step.
+# $1 = the rules to delete, as -S prints them, one a line. $2 = the rule to put at the top (optional).
+# It names each rule by its text: another program can change OUTPUT meanwhile, and then a line number
+# names another rule.
+output_edit() {
+  local line
+  echo '*filter'
+  while IFS= read -r line; do
+    [ -z "$line" ] || printf '%s\n' "-D ${line#-A }"
+  done <<<"$1"
+  [ -z "${2:-}" ] || printf '%s\n' "-I OUTPUT 1 $2"
+  echo COMMIT
+}
+
 # Ensure the OUTPUT -> chain jump for a user sits above non-egress OUTPUT rules (e.g. ufw).
-# $1 = iptables or ip6tables, $2 = chain name, $3 = user name
+# $1 = iptables or ip6tables, $2 = chain name, $3 = user name, $4 = again on the second try
 ensure_top_jump() {
-  local ipt="$1" chain="$2" user="$3" uid rules line idx=0 first_bad=no saw_non_egress=no
-  local -a match_nums=()
+  local ipt="$1" chain="$2" user="$3" uid rules line matches="" first_bad=no saw_non_egress=no
   if ! "$ipt" -w -C OUTPUT -m owner --uid-owner "$user" -j "$chain" 2>/dev/null; then
     "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
     say "$ipt: add jump OUTPUT -> $chain for user $user"
@@ -177,16 +191,16 @@ ensure_top_jump() {
   rules="$("$ipt" -w -S OUTPUT 2>/dev/null || true)"
   while IFS= read -r line; do
     case "$line" in
-      "-A OUTPUT "*) idx=$((idx + 1)) ;;
+      "-A OUTPUT "*) ;;
       *) continue ;;
     esac
     case "$line" in
       *" -j $chain"|*" -j $chain "*)
         if [ -z "$uid" ] || [[ "$line" == *"--uid-owner $uid "* ]] || [[ "$line" == *"--uid-owner $user "* ]]; then
-          match_nums+=("$idx")
-          if [ "$saw_non_egress" = yes ] && [ "${#match_nums[@]}" -eq 1 ]; then
+          if [ "$saw_non_egress" = yes ] && [ -z "$matches" ]; then
             first_bad=yes
           fi
+          matches+="$line"$'\n'
         fi
         ;;
       *" -j RSBOX-EGRESS"|*" -j RSBOX-EGRESS6"|*" -j RSGAME-EGRESS"|*" -j RSGAME-EGRESS6") ;;
@@ -194,11 +208,12 @@ ensure_top_jump() {
     esac
   done <<<"$rules"
   if [ "$first_bad" = yes ]; then
-    "$ipt" -w -I OUTPUT 1 -m owner --uid-owner "$user" -j "$chain"
-    local i
-    for (( i = ${#match_nums[@]} - 1; i >= 0; i-- )); do
-      "$ipt" -w -D OUTPUT "$(( match_nums[i] + 1 ))"
-    done
+    if ! output_edit "$matches" "-m owner --uid-owner $user -j $chain" | "$ipt-restore" -w --noflush; then
+      # Another program deleted the jump meanwhile. This step changed nothing, so look at the rules again.
+      [ -z "${4:-}" ] || die "$ipt: cannot move the jump OUTPUT -> $chain"
+      ensure_top_jump "$ipt" "$chain" "$user" again
+      return 0
+    fi
     say "$ipt: moved jump OUTPUT -> $chain above earlier rules for user $user"
   fi
 }
@@ -312,26 +327,18 @@ apply_egress() {
 remove_chain() {
   local ipt="$1" chain="$2" users="${3:-$BOX_USERS}"
   command -v "$ipt" >/dev/null || return 0
-  local rules line idx=0
-  local -a match_nums=()
+  local rules line matches=""
   rules="$("$ipt" -w -S OUTPUT 2>/dev/null || true)"
   if [ -n "$rules" ]; then
     while IFS= read -r line; do
       case "$line" in
-        "-A OUTPUT "*) idx=$((idx + 1)) ;;
-        *) continue ;;
-      esac
-      case "$line" in
-        *" -j $chain"|*" -j $chain "*)
-          match_nums+=("$idx")
+        "-A OUTPUT "*" -j $chain"|"-A OUTPUT "*" -j $chain "*)
+          matches+="$line"$'\n'
+          say "$ipt: remove jump OUTPUT -> $chain (${line#-A OUTPUT })"
           ;;
       esac
     done <<<"$rules"
-    local i
-    for (( i = ${#match_nums[@]} - 1; i >= 0; i-- )); do
-      "$ipt" -w -D OUTPUT "${match_nums[$i]}"
-      say "$ipt: remove jump OUTPUT -> $chain (rule ${match_nums[$i]})"
-    done
+    if [ -n "$matches" ]; then output_edit "$matches" | "$ipt-restore" -w --noflush; fi
   else
     local u
     for u in $users; do
@@ -635,7 +642,7 @@ apply_game_egress() {
   ips6="$(tr ' ' '\n' <<<"$ips6" | sed '/^$/d' | sort -u | tr '\n' ' ')"
   write_game_rules
   if [ -n "$seen" ]; then
-    { printf '%s' "$seen" >"$GAME_SEEN.new" && mv -f "$GAME_SEEN.new" "$GAME_SEEN"; } 2>/dev/null || say "warning: cannot write $GAME_SEEN"
+    { mkdir -p "$(dirname "$GAME_SEEN")" && printf '%s' "$seen" >"$GAME_SEEN.new" && mv -f "$GAME_SEEN.new" "$GAME_SEEN"; } 2>/dev/null || say "warning: cannot write $GAME_SEEN"
   fi
   say "iptables: $GAME_USER may reach DNS (${dns4:-none} ) and $hosts [${ips4:-none} ] ports $GAME_PORTS/tcp"
   say "ip6tables: $GAME_USER may reach DNS (${dns6:-none} ) and $hosts [${ips6:-none} ] ports $GAME_PORTS/tcp"

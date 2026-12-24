@@ -179,6 +179,9 @@ test('gamelink, split bot, alert, backup, and egress units enforce split-mode bo
   expect(gameEgressLines).toContain('OnFailure=rs-alert@%n.service');
   expect(gameEgressLines).toContain('RemainAfterExit=yes');
   expect(gameEgressLines).toContain('ExecReload=/usr/local/sbin/rs-server-firewall game-egress-refresh');
+  // The script writes GAME_SEEN there. Only RuntimeDirectory= keeps it writable under ProtectSystem=strict.
+  expect(gameEgressLines).toContain('RuntimeDirectory=rs-game-egress');
+  expect(read('../../scripts/server-firewall.sh')).toContain('GAME_SEEN:-/run/rs-game-egress/hosts}');
 
   const gameEgressTimerLines = lines(read('../../deploy/systemd/rsgame-egress.timer'));
   expect(gameEgressTimerLines).toContain('Unit=rsgame-egress-refresh.service');
