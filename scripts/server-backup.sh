@@ -209,7 +209,16 @@ else
   log "warning: $APP_DIR/secrets does not exist; not in the backup"
 fi
 
-cp -R --no-dereference --preserve=mode,timestamps "$data_dir" "$stage/data"
+# The bot runs on while this copies. A file that goes away in between (the scratch file of a job, a write that
+# ends with a rename) fails the copy, so it starts again.
+tries=5
+until cp -R --no-dereference --preserve=mode,timestamps "$data_dir" "$stage/data"; do
+  tries=$((tries - 1))
+  [ "$tries" -gt 0 ] || die "cannot copy $data_dir"
+  log "warning: a file changed during the copy; copying again"
+  rm -rf "$stage/data"
+  sleep 1
+done
 # Job scratch dirs, and the quarantines that an unremovable scratch dir leaves beside them.
 find "$stage/data" -mindepth 1 -maxdepth 2 \( -name jobs -o -name 'jobs.quarantine-*' \) -prune -exec rm -rf -- {} +
 bad_db="$(find "$stage/data" -name 'bot.sqlite' ! -type f -print -quit)"

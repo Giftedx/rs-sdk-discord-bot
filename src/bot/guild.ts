@@ -456,8 +456,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
-      if (!db.startInstruction(row.id)) return;
-      db.finishInstruction(row.id, 'stopped', text, 0);
+      if (!db.cancelWaiting(row.id, text)) return;
       const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
       sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
     },

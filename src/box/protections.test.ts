@@ -45,6 +45,26 @@ describe('protections', () => {
     });
     expect(bestFood([drinkItem(0, 'Strength potion(4)'), drinkItem(1, 'Jug of wine')])?.name).toBe('Jug of wine');
     expect(bestFood([drinkItem(0, 'Beer')])).toBeNull();
+    expect(bestFood([item(0, 'Nightshade'), item(1, 'Rock cake')])).toBeNull();
+  });
+
+  test('each flight ends farther from the attacker, and never goes back into the fight', async () => {
+    const me = { ...player(10, 10), worldX: 3203, worldZ: 3400 };
+    const npc = { kind: 'npc', index: 5, name: 'Mugger', x: 3216, z: 3400, distance: 1, inCombat: true };
+    const r = rig(me, [], [npc]);
+    for (; me.worldX < 3215; me.worldX++) { r.advance(600); await r.p.tick(); }
+    me.hp = 2;
+    let far = 1;
+    for (let i = 0; i < 4; i++) {
+      const before = r.walks.length;
+      r.advance(5_000);
+      await r.p.tick();
+      const [x, z] = r.walks.at(-1)!;
+      expect(r.walks.length).toBeGreaterThan(before);
+      Object.assign(me, { worldX: x, worldZ: z });
+      expect(Math.hypot(x - npc.x, z - npc.z)).toBeGreaterThan(far + 8);
+      far = Math.hypot(x - npc.x, z - npc.z);
+    }
   });
 
   test('fleeTarget walks away from the attacker', () => {

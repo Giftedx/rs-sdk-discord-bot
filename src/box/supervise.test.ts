@@ -305,6 +305,17 @@ describe('superviseChild', () => {
     expect(okRes.lockout.lockedOut).toBe(false);
     expect(order).toEqual(['onStop', 'beforeReap', 'cgroupKill', 'reap:1', 'reap:2', 'reap:3', 'afterReap']);
 
+    // The kill reported a process that was still ending. The sweeps and the last read find none: no lockout.
+    const lateRes = await superviseChild({
+      child: { pid: 110, exitCode: 0, exited: Promise.resolve(0), stdout: streamOf('result'), stderr: streamOf(''), kill: () => {} },
+      timeoutMs: 5_000,
+      pkillSleepMs: 2,
+      subCgroup: makeFakeCgroup({ pids: () => [], killAll: () => ({ ok: false, reason: 'Processes still in the cgroup' }) }),
+      adapter: { signal: () => ({ status: 'clean' }), reapSweep: () => ({ status: 'clean' }) },
+      log: () => {},
+    });
+    expect(lateRes).toMatchObject({ stdout: 'result', lockout: { lockedOut: false, keepSubCgroup: false } });
+
     // Exhausted 5 matched sweeps -> permanent lockout.
     let matchedCount = 0;
     const exhaustedRes = await superviseChild({

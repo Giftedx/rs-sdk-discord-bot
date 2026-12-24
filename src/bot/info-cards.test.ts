@@ -153,6 +153,9 @@ describe('card data from the state', () => {
     expect(geSeen(state({ ge: null }))).toBeNull();
     const ge = geSeen(state({ ge: { isOpen: true, offers: [{ item: 1521, name: 'Oak logs', side: 'sell', quantity: 10, price: 22, filled: 99, state: 'open' }] } }))!;
     expect(ge.offers[0]!.filled).toBe(10);
+    const slots = Array.from({ length: 12 }, () => ({ item: 1521, name: 'Oak logs', side: 'sell', quantity: 10, price: 22, filled: 1, state: 'open' }));
+    const full = geSeen(state({ ge: { isOpen: true, offers: slots } } as never))!;
+    expect(validateCardData('ge', geData(full, 60_000))).toMatchObject({ offers: { length: 12 } });
     expect(() => validateCardData('ge', geData(ge, 60_000))).not.toThrow();
   });
 

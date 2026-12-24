@@ -960,7 +960,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const models = modelsFor(budget.status(), cfg);
       const initial = !isReview ? ctx.freshState() : null;
       const startState = initial ? eventState(initial) : null;
-      observeBank(cur.bank, initial);
+      observeBank(cur.bank, initial, true);
       // What the client still shows from before belongs to nobody in this request.
       ctx.deeds.observe(initial, null);
       const dialogueStart = initial && { tick: initial.tick, revision: initial.revision };
@@ -1021,7 +1021,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.deeds.observe(fresh, cur);
       cur.xp = xpBetween(startState, endState);
       const rootId = chainIn?.rootId ?? row.id;
-      const earlier = chainProgress.get(rootId) ?? (chainIn ? { gained: {}, banked: {}, partial: true } : undefined);
+      // A player can take an ended request further, and a restart can cut a request. The work from before counts,
+      // and when its counts are lost a low count proves nothing.
+      const resumed = chainIn ? null : db.resumedFrom(row.id);
+      const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
+        ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
       let proof: Finding[] = [];
       if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
         const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,

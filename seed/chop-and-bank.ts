@@ -13,6 +13,8 @@ let fails = 0;
 const AXE = /^(bronze|iron|steel|black|mithril|adamant|rune|dragon) axe$/i;
 const prot = typeof protections !== 'undefined' ? protections : undefined;
 const isFleeing = () => Boolean(prot?.fleeing);
+// A run that did nothing is no success.
+const end = (text: string) => (chopped + banked > 0 ? text : helpers.fail(text));
 const startPlayer = sdk.getState()?.player;
 if (!startPlayer) return helpers.fail('no player state');
 const startLifeId = startPlayer.lifeId;
@@ -21,18 +23,18 @@ if (!helpers.hasTool(sdk, AXE)) {
 }
 
 while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips < MAX_TRIPS) {
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`);
   const p = sdk.getState()!.player!;
   if (sdk.getInventory().length < 28) {
     if (Math.hypot(p.worldX - TREES.x, p.worldZ - TREES.z) > 15) {
       const wr = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-      if (wr === 'combat' || wr === 'fleeing') return `attacked on the way to the trees; chopped ${chopped}, banked ${banked}`;
-      if (wr === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
+      if (wr === 'combat' || wr === 'fleeing') return end(`attacked on the way to the trees; chopped ${chopped}, banked ${banked}`);
+      if (wr === 'dead') return end(`lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`);
       if (wr !== 'ok') break;
     }
     if (Date.now() >= deadline || helpers.shouldWrapUp() || isFleeing()) break;
     const r = await bot.chopTree(/^tree$/i);
-    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
+    if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`);
     if (r.success) { chopped++; fails = 0; } else if (++fails >= 5) { console.log(`chop failed: ${r.message}`); break; }
     continue;
   }
@@ -40,9 +42,9 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips
   const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId, stopOnCombat: true, protections: prot });
   if (toBank === 'combat' || toBank === 'fleeing') {
     await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, protections: prot });
-    return `attacked on the way to the bank, went back to the Lumbridge trees; chopped ${chopped}, banked ${banked}, ${logsHeld()} logs held`;
+    return end(`attacked on the way to the bank, went back to the Lumbridge trees; chopped ${chopped}, banked ${banked}, ${logsHeld()} logs held`);
   }
-  if (toBank === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
+  if (toBank === 'dead') return end(`lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`);
   if (toBank !== 'ok') break;
   const open = await bot.openBank();
   if (!open.success) { console.log(`bank: ${open.message}`); break; }
@@ -52,12 +54,12 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips
   await bot.closeBank();
   if (!dep.success && logsHeld() >= before) break;
   trips++;
-  if (sdk.getInventory().length >= 28) return `inventory is full of other items: run bank-deposit-all; chopped ${chopped}, banked ${banked}`;
+  if (sdk.getInventory().length >= 28) return end(`inventory is full of other items: run bank-deposit-all; chopped ${chopped}, banked ${banked}`);
   if (trips < MAX_TRIPS && Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing()) {
     const toTrees = await helpers.safeWalkTo(bot, sdk, TREES, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-    if (toTrees === 'combat' || toTrees === 'fleeing') return `attacked on the way back to the trees; chopped ${chopped}, banked ${banked}`;
-    if (toTrees === 'dead') return `lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`;
+    if (toTrees === 'combat' || toTrees === 'fleeing') return end(`attacked on the way back to the trees; chopped ${chopped}, banked ${banked}`);
+    if (toTrees === 'dead') return end(`lost player state or died; chopped ${chopped}, banked ${banked} in ${trips} trips`);
     if (toTrees !== 'ok') break;
   }
 }
-return `chopped ${chopped} logs, banked ${banked} in ${trips} trips, ${logsHeld()} logs held`;
+return end(`chopped ${chopped} logs, banked ${banked} in ${trips} trips, ${logsHeld()} logs held`);

@@ -30,6 +30,16 @@ test('a page counts once: while it is open, or when the history gets it', () => 
   expect(read({ tick: 10, revision: 10, dialog: open('p3'), recentDialogs: [entry(9), entry(7), entry(4)] })).toEqual([]);
 });
 
+test('a click on "continue" does not make a new page', () => {
+  const read = reader();
+  read({ tick: 1, revision: 1 });
+  expect(read({ tick: 2, revision: 2, dialog: open('p1') })).toEqual(['assigned']);
+  expect(read({ tick: 3, revision: 3, dialog: open('p1'), recentDialogs: [entry(3)] })).toEqual([]);
+  expect(read({ tick: 4, revision: 4, dialog: { ...open('p2'), isWaiting: true }, recentDialogs: [entry(3)] })).toEqual([]);
+  expect(read({ tick: 5, revision: 5, recentDialogs: [entry(3)] })).toEqual([]);
+  expect(read({ tick: 6, revision: 6, dialog: open('p3'), recentDialogs: [entry(3)] })).toEqual(['assigned']);
+});
+
 test('a page that was open before the start is old, and the pages of the player are no speech of an NPC', () => {
   const read = reader();
   expect(read({ tick: 2, revision: 2, dialog: open('p1') })).toEqual([]);

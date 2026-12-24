@@ -363,8 +363,8 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   dialogue: { width: 560, height: 1100 },
   level_up: { width: 560, height: 460 },
   death: { width: 560, height: 400 },
-  // 548 holds the 512 by 334 game view at its own size, in its frame; 1060 prevents clipping with 6-9 drops + 11-line summary.
-  instruction_receipt: { width: 548, height: 1060 },
+  // 548 holds the 512 by 334 game view at its own size, in its frame; 1180 prevents clipping with 6-9 drops + 11-line summary.
+  instruction_receipt: { width: 548, height: 1180 },
   daily_recap: { width: 600, height: 680 },
   status: { width: 720, height: 600 },
   // 548 matches instruction_receipt so the 512x334 game view renders crisp 1:1 inside its frame.
@@ -374,7 +374,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   inventory: { width: 560, height: 900 },
   bank: { width: 560, height: 520 },
   skills: { width: 560, height: 720 },
-  ge: { width: 560, height: 600 },
+  ge: { width: 560, height: 1060 },
   shop: { width: 560, height: 560 },
   prayer: { width: 560, height: 480 },
   nearby: { width: 560, height: 900 },
@@ -428,7 +428,7 @@ const LIMITS = {
   chartSeries: 4,
   chartLabel: 8,
   bankItems: 80,
-  geOffers: 8,
+  geOffers: 12,
   style: 40,
   shopItems: 40,
   nearby: 8,

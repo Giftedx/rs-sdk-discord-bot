@@ -56,7 +56,7 @@ if (bankArg.toLowerCase() === 'nearest bank') {
 if (!bank) return helpers.fail('could not resolve bank');
 
 if ((p.level ?? 0) !== bank.plane || p.worldZ > 6400) {
-  return `cannot walk to a surface bank from level ${p.level ?? 0} (${p.worldX}, ${p.worldZ}); climb down or exit first`;
+  return helpers.fail(`cannot walk to a surface bank from level ${p.level ?? 0} (${p.worldX}, ${p.worldZ}); climb down or exit first`);
 }
 
 if (Math.hypot(bank.x - p.worldX, bank.z - p.worldZ) > 2) {
@@ -67,7 +67,7 @@ if (Math.hypot(bank.x - p.worldX, bank.z - p.worldZ) > 2) {
   });
   if (wr === 'dead') return helpers.fail('lost player state or died');
   if (wr === 'fleeing') return helpers.fail('interrupted to flee before banking');
-  if (wr !== 'ok') return `could not reach the ${bank.name} bank: ${wr}`;
+  if (wr !== 'ok') return helpers.fail(`could not reach the ${bank.name} bank: ${wr}`);
 }
 
 const open = await bot.openBank();

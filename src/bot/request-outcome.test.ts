@@ -173,6 +173,56 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(ask('look around').correction).toBeNull();
   });
 
+  test('one step never proves the steps after it', () => {
+    const did = (over: Partial<RunningInstruction>) => over;
+    const xp = did({ xp: { Fishing: 40, Cooking: 120, Firemaking: 40, Smithing: 12 }, deeds: { ...cow, felled: { Cow: 1, Goblin: 1 } } });
+    const skills = { Fishing: { level: 20, xp: 1 } };
+    const here = { ...at(3222, 3218), skills } as unknown as CompactState;
+    for (const request of [
+      'train fishing at Draynor, then bank everything', 'train fishing for 5 levels', 'train fishing for an hour',
+      'cook the lobsters and bank them', 'burn the logs then kill 10 goblins', 'smelt the iron ore and make 5 iron daggers',
+      'walk to (3222, 3218) and kill 5 goblins', 'kill cows for cowhides and bank them', 'kill goblins for an hour', 'kill cows until level 40 attack',
+    ]) expect([request, run(request, xp, here)?.finishStatus]).toEqual([request, 'unverified']);
+    expect(run('leave the bank and enter the dungeon', xp, here)?.finishStatus).toBe('unsuccessful');
+    expect(run('train fishing at Draynor until level 40', xp, here)?.summary).toBe('Fishing is level 20. The requested level was 40.');
+    expect(run('train fishing until we hit 20', xp, here)).toBeNull();
+    expect(run('train fishing at Draynor', xp, here)).toBeNull();
+    expect(run('cook the lobsters', xp, here)).toBeNull();
+    expect(run('kill cows for cowhides', xp, here)).toBeNull();
+  });
+
+  test('raw material does not prove the work on it, and our own coins are no income', () => {
+    const gained = { 'Iron ore': 10, 'Oak logs': 10, Flax: 10, 'Raw shrimps': 5, Coins: 500 };
+    for (const request of ['mine and smelt iron ore', 'chop and fletch oak logs', 'pick 10 flax, then spin the flax', 'catch shrimps and cook the raw shrimps']) {
+      expect([request, run(request, { gainedItems: gained }, empty)?.finishStatus]).toEqual([request, 'unverified']);
+    }
+    expect(run('mine and smelt iron ore', { gainedItems: { ...gained, 'Iron bar': 10 }, xp: { Smithing: 125 } }, empty)).toBeNull();
+    const deposit = { first: new Map(), last: new Map([['Coins', 500]]) } as never;
+    expect(run('make some money', { bank: deposit }, empty)?.finishStatus).toBe('unverified');
+    expect(run('make some money', { gainedItems: { Coins: 5 } }, empty)).toBeNull();
+  });
+
+  test('a deposit in other words is found, and an unknown name is no failure', () => {
+    const banked = (name: string, n: number) => ({ bank: { first: new Map(), last: new Map([[name, n]]) } as never });
+    for (const [request, name, n] of [
+      ['deposit 20 oak logs into the bank', 'Oak logs', 20], ['deposit 1000 coins in our bank', 'Coins', 1000], ['bank 20 of the oak logs', 'Oak logs', 20],
+      ['bank 20 more oak logs', 'Oak logs', 20], ['bank 20 iron', 'Iron ore', 20], ['bank 20 lobsters', 'Raw lobster', 20], ['bank 20 logs', 'Oak logs', 20],
+    ] as const) expect([request, run(request, banked(name, n), empty)]).toEqual([request, null]);
+    expect(run('bank 20 shiny things', banked('Oak logs', 20), empty)?.finishStatus).toBe('unverified');
+    expect(run('bank 20 oak logs', banked('Oak logs', 12), empty)?.finishStatus).toBe('unsuccessful');
+  });
+
+  test('plural names of NPCs count', () => {
+    const felled = (name: string) => ({ deeds: { ...cow, felled: { [name]: 5 } } });
+    for (const [request, name] of [['kill 5 men', 'Man'], ['kill 5 wolves', 'Wolf'], ['kill 5 dwarves', 'Dwarf'], ['kill 5 women', 'Woman'], ['kill 5 jellies', 'Jelly'], ['kill 5 rats', 'Giant rat'], ['kill 5 black knights', 'Black Knight']] as const) {
+      expect([request, run(request, felled(name), empty)]).toEqual([request, null]);
+    }
+    expect(run('kill 5 giant rats', felled('Rat'), empty)?.finishStatus).toBe('unverified');
+    expect(run('open the bank', { bank: { opened: true } as never }, empty)).toBeNull();
+    expect(run('walk to the nearest bank and open it', { bank: { opened: true } as never }, at(3185, 3440))).toBeNull();
+    expect(run('walk to the nearest bank and open it', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
+  });
+
   test('nothing looks proven when only the AI reported it', () => {
     const facts = (request: string, over: Partial<InstructionResult> = {}) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, at(3185, 3440), noQuests, { ...done, ...over });
     expect(facts('ok, please', { finishStatus: 'unverified' }).correction).toBeNull();

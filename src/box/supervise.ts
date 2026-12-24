@@ -317,6 +317,9 @@ export async function superviseChild(opts: SuperviseChildOptions): Promise<Super
     const subPidsReadFailed = !subPidsBeforeRes.ok || !subPidsAfterRes.ok;
     const subPidsAlive = subPidsReadFailed || subPidsAfterRes.value.length > 0;
     const uidSweepsEscaped = sweepsExhausted && !uidTrappedInSubCgroup;
+    // The kill failed only when a process outlived its wait. When a later sweep of the whole box user and the
+    // last read of the cgroup find none, no process is left.
+    if (cgroupKillFailed && adapter && !sweepsExhausted && !subPidsAlive) cgroupKillFailed = false;
     let lockout: LockoutVerdict;
     if (criticalFailure) {
       lockout = {

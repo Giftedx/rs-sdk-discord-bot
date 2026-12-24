@@ -51,7 +51,8 @@
 # kernel rejects all other packets of the game user. The chains are RSGAME-EGRESS and
 # RSGAME-EGRESS6; iptables-restore --noflush replaces each chain in one step.
 # If the game host does not resolve and no populated game chain is there, the rules allow DNS
-# only (fail closed), and the script exits 1.
+# only (fail closed), and the script exits 1. If only some of the game hosts resolve, each of the others
+# keeps its last known addresses (GAME_SEEN).
 set -euo pipefail
 # The C locale throughout: under tr_TR [a-z] leaves out i, and under en_US.UTF-8 it takes in a dotless i.
 export LC_ALL=C
@@ -74,6 +75,8 @@ GAMELINK_ACCOUNT_ENV="${GAMELINK_ACCOUNT_ENV:-/etc/rs-gamelink/account.env}"
 GAMELINK_ETC="${GAMELINK_ETC:-/etc/rs-gamelink}"
 RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 GAME_DNS_RETRY_SEC="${GAME_DNS_RETRY_SEC:-15}"
+# The last addresses of each game host, one "host address" a line. /run is empty after a boot, like the rules.
+GAME_SEEN="${GAME_SEEN:-/run/rs-game-hosts}"
 DEFAULT_GAME_HOST=rs-sdk.maxbittker.com
 
 die() { echo "server-firewall: $*" >&2; exit 1; }
@@ -538,11 +541,25 @@ has_game_rules() {
   { iptables -w -S "$GCHAIN4" 2>/dev/null || true; ip6tables -w -S "$GCHAIN6" 2>/dev/null || true; } | grep -q -- '--dports'
 }
 
-# $1 = the game hosts, split by spaces. Sets ips4 and ips6 of the caller to their addresses.
+# Adds the addresses $2 (split by white space) of the host $1 to ips4, ips6 and seen of the caller.
+add_game_ips() {
+  local ip
+  for ip in $2; do
+    seen+="$1 $ip"$'\n'
+    if is_ipv4 "$ip"; then ips4+="$ip "; elif is_ipv6 "$ip"; then ips6+="$ip "; fi
+  done
+}
+
+# $1 = the game hosts, split by spaces. Sets ips4, ips6 and seen of the caller to their addresses, and
+# unresolved to the hosts that have none.
 resolve_game_hosts() {
-  local h
-  ips4="$(for h in $1; do host_ips "$h" 4; done | sort -u | tr '\n' ' ')"
-  ips6="$(for h in $1; do host_ips "$h" 6; done | sort -u | tr '\n' ' ')"
+  local h ips
+  ips4=""; ips6=""; seen=""; unresolved=""
+  for h in $1; do
+    ips="$(host_ips "$h" 4; host_ips "$h" 6)"
+    [ -n "$ips" ] || unresolved+="$h "
+    add_game_ips "$h" "$ips"
+  done
 }
 
 # Replaces both game chains with the rules for ips4/ips6 and dns4/dns6 of the caller.
@@ -555,7 +572,7 @@ write_game_rules() {
 
 # $1 = egress or refresh, $2 = seconds to wait for DNS when no populated game chain is there.
 apply_game_egress() {
-  local how="$1" wait="${2:-0}" hosts ips4 ips6 dns4 dns6 tries nap
+  local how="$1" wait="${2:-0}" hosts h unresolved seen ips4 ips6 dns4 dns6 tries nap
   local ipt
   # The wait below ends by the clock: SECONDS counts from here (bash takes SECONDS from the
   # environment, so set it).
@@ -606,7 +623,20 @@ apply_game_egress() {
       dns6="$(resolvers 6 | tr '\n' ' ')"
     fi
   fi
+  # Several hosts, and not all of them answer: one lost answer must not cut a host, so its last addresses stay.
+  if [ -n "$unresolved" ] && [ -n "${ips4// /}${ips6// /}" ]; then
+    say "warning: ${unresolved% } does not resolve; its last known addresses stay"
+    for h in $unresolved; do
+      add_game_ips "$h" "$(awk -v h="$h" '$1 == h { print $2 }' "$GAME_SEEN" 2>/dev/null || true)"
+    done
+  fi
+  # Two hosts can have the same address.
+  ips4="$(tr ' ' '\n' <<<"$ips4" | sed '/^$/d' | sort -u | tr '\n' ' ')"
+  ips6="$(tr ' ' '\n' <<<"$ips6" | sed '/^$/d' | sort -u | tr '\n' ' ')"
   write_game_rules
+  if [ -n "$seen" ]; then
+    { printf '%s' "$seen" >"$GAME_SEEN.new" && mv -f "$GAME_SEEN.new" "$GAME_SEEN"; } 2>/dev/null || say "warning: cannot write $GAME_SEEN"
+  fi
   say "iptables: $GAME_USER may reach DNS (${dns4:-none} ) and $hosts [${ips4:-none} ] ports $GAME_PORTS/tcp"
   say "ip6tables: $GAME_USER may reach DNS (${dns6:-none} ) and $hosts [${ips6:-none} ] ports $GAME_PORTS/tcp"
   [ -n "${ips4// /}${ips6// /}" ]
@@ -690,6 +720,7 @@ case "$mode" in
     if [ "$scope" != box ]; then
       remove_chain iptables "$GCHAIN4" "$GAME_USER"
       remove_chain ip6tables "$GCHAIN6" "$GAME_USER"
+      rm -f "$GAME_SEEN"
     fi
     if [ "$ufw_off" = yes ]; then
       say "ufw: disable"

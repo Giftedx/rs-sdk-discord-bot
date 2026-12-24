@@ -195,9 +195,14 @@ function verified(s: Step, a: State, b: State, id?: number): boolean {
     if (id === undefined) return false;
     if (s.kind === 'deposit' || s.kind === 'withdraw') {
       const n = s.kind === 'withdraw' ? s.amount : -s.amount;
+      // The bank turns a note into its item, and gives notes when that is set. Both have the same name.
+      const [from, to] = s.kind === 'withdraw' ? [a.bank.items, b.inventory] : [a.inventory, b.bank.items];
+      const name = from.find(i => i.id === id)?.name;
+      const other = [id, ...to.filter(i => i.name === name).map(i => i.id)];
+      const [bagIds, bankIds] = s.kind === 'withdraw' ? [other, [id]] : [[id], other];
       return a.bank.isOpen && b.bank.isOpen &&
-        matchesDelta(a.inventory, b.inventory, id, n) &&
-        matchesDelta(a.bank.items, b.bank.items, id, -n) &&
+        bagIds.some(i => matchesDelta(a.inventory, b.inventory, i, n)) &&
+        bankIds.some(i => matchesDelta(a.bank.items, b.bank.items, i, -n)) &&
         matchesDelta(a.equipment, b.equipment);
     }
     if (a.bank.isOpen || b.bank.isOpen) return false;

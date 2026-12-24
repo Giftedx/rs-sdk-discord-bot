@@ -550,12 +550,23 @@ describe('card tab timeout recovery', () => {
     expect((await dialogue)[0]).toBe(0x89);
   });
 
-  test('recovers on a fresh page after a hung screenshot', async () => {
+  test('a capture that hangs again fails the card, and the next card draws on a fresh page', async () => {
+    const { browser, getCreated } = fakeBrowser(idx =>
+      idx <= 2 ? new Promise<Uint8Array>(() => {}) : Promise.resolve(new Uint8Array(ONE_PIXEL_PNG)),
+    );
+    const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
+    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    expect(getCreated()).toBe(3);
+    expect((await ct.draw('level_up', SAMPLE_CARDS.level_up))[0]).toBe(0x89);
+    await ct.close();
+  });
+
+  test('draws the card again on a fresh page after a hung screenshot', async () => {
     const { browser, getCreated, closedPages } = fakeBrowser(idx =>
       idx === 1 ? new Promise<Uint8Array>(() => {}) : Promise.resolve(new Uint8Array(ONE_PIXEL_PNG)),
     );
     const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
-    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    expect((await ct.draw('level_up', SAMPLE_CARDS.level_up))[0]).toBe(0x89);
     expect(closedPages).toEqual([1]);
     expect(getCreated()).toBe(2);
     const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
@@ -630,7 +641,6 @@ describe('card tab timeout recovery', () => {
       },
     } as unknown as Browser;
     const ct = await openCardTab(browser, { drawTimeoutMs: 40, skillSheets: sheets });
-    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
     const png = await ct.draw('level_up', SAMPLE_CARDS.level_up);
     expect(png[0]).toBe(0x89);
     expect(created).toBe(2);
@@ -719,8 +729,8 @@ describe('card tab timeout recovery', () => {
     const ct = await openCardTab(browser, { drawTimeoutMs: 30, skillSheets: sheets });
     // Draw 1: page 1 hangs on screenshot -> times out; recovery page 2 fails fast -> page is null.
     await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
-    // Draw 2: lazy initPage creates page 3 -> hangs on setContent -> times out; recovery page 4 succeeds -> page = page 4.
-    await expect(ct.draw('level_up', SAMPLE_CARDS.level_up)).rejects.toThrow(/timed out/);
+    // Draw 2: lazy initPage creates page 3 -> hangs on setContent -> times out; recovery page 4 succeeds and draws the card.
+    expect((await ct.draw('level_up', SAMPLE_CARDS.level_up))[0]).toBe(0x89);
     expect(created).toBe(4);
     // Unblock stale page 3; it must close itself and not overwrite page 4.
     releaseStaleInit();

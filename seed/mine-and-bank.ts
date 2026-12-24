@@ -14,6 +14,8 @@ let trips = 0;
 let fails = 0;
 let nextTin = false;
 
+// A run that did nothing is no success.
+const end = (text: string) => (mined + banked > 0 ? text : helpers.fail(text));
 const startPlayer = sdk.getState()?.player;
 if (!startPlayer) return helpers.fail('no player state');
 const startLifeId = startPlayer.lifeId;
@@ -22,12 +24,12 @@ if (!helpers.hasTool(sdk, /pickaxe/i)) {
 }
 
 while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips < MAX_TRIPS) {
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
   const p = sdk.getState()!.player!;
   if (sdk.getInventory().length < 28) {
     if (Math.hypot(p.worldX - MINE.x, p.worldZ - MINE.z) > 12) {
       const wr = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-      if (wr === 'dead') return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+      if (wr === 'dead') return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
       if (wr === 'fleeing') break;
       if (wr !== 'ok') { if (++fails >= 3) break; continue; }
     }
@@ -45,13 +47,13 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips
         20_000,
       ).then(() => true, () => false);
     }
-    if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+    if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
     if (ok) { mined++; fails = 0; nextTin = !nextTin; } else if (++fails >= 5) { console.log(`mine failed: ${r.message}`); break; }
     continue;
   }
   const before = oreHeld();
   const toBank = await helpers.safeWalkTo(bot, sdk, BANK, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-  if (toBank === 'dead') return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+  if (toBank === 'dead') return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
   if (toBank !== 'ok') break;
   const open = await bot.openBank();
   if (!open.success) { console.log(`bank: ${open.message}`); break; }
@@ -59,14 +61,14 @@ while (Date.now() < deadline && !helpers.shouldWrapUp() && !isFleeing() && trips
   if (!dep.success) console.log(`deposit ore: ${dep.message}`);
   banked += before - oreHeld();
   await bot.closeBank();
-  if (!helpers.isAlive(sdk, startLifeId)) return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+  if (!helpers.isAlive(sdk, startLifeId)) return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
   if (!dep.success && oreHeld() >= before) break;
   trips++;
-  if (sdk.getInventory().length >= 28) return `inventory is full of other items: run bank-deposit-all; mined ${mined}, banked ${banked}`;
+  if (sdk.getInventory().length >= 28) return end(`inventory is full of other items: run bank-deposit-all; mined ${mined}, banked ${banked}`);
   if (trips < MAX_TRIPS && Date.now() < deadline && helpers.timeLeftMs() > 0 && !helpers.shouldWrapUp() && !isFleeing()) {
     const back = await helpers.safeWalkTo(bot, sdk, MINE, { deadline, startLifeId, stopOnCombat: true, protections: prot });
-    if (back === 'dead') return `lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`;
+    if (back === 'dead') return end(`lost player state or died; mined ${mined} ore, banked ${banked} in ${trips} trips`);
     if (back !== 'ok') break;
   }
 }
-return `mined ${mined} ore, banked ${banked} in ${trips} trips, ${oreHeld()} ore held`;
+return end(`mined ${mined} ore, banked ${banked} in ${trips} trips, ${oreHeld()} ore held`);

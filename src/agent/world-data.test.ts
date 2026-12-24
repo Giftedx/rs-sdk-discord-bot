@@ -218,6 +218,13 @@ describe('world-data', () => {
     const wd = starts[0]!.data;
     expect(Math.min(...starts.map(s => s.ms))).toBeLessThan(10);
 
+    // A server script rolls these hits itself.
+    for (const [npc, hit] of [
+      ['green dragon', 'dragonfire 50, or 5 with a Dragonfire shield'], ['steel dragon', 'dragonfire 50, or 5'], ['elvarg', 'dragonfire 70, or 10'],
+      ['king black dragon', 'dragonfire 65, or 15'], ['kalphite queen', 'magic and ranged 31'], ['aberrant spectre', 'always 14 without a Nose peg'],
+      ['banshee', '10% of the Hitpoints level without Earmuffs'], ['basilisk', '13% of the Hitpoints level'], ['cockatrice', '12% of the Hitpoints level'],
+    ] as const) expect([npc, wd.inspectNpc(npc, 60)]).toEqual([npc, expect.stringContaining(hit)]);
+
     const warnings = wd.checkRev289Names([
       'sdk.findInventoryItem("Raw shrimp");',
       'bot.equipItem("Bronze hatchet");',
