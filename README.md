@@ -1,82 +1,95 @@
 # Channel Plays
 
-**A self-hosted Discord bot for one shared [rs-sdk](https://github.com/MaxBittker/rs-sdk) account.** One hero, many hands. Your channel gives instructions in plain words and votes on what comes next. An AI plays on a 2004 RuneScape-style game server, reports back in Discord and remembers who helped.
-
-[**Play in Discord**](docs/playing-in-discord.md) · [**Try it locally**](#try-it) · [**Host a guild**](#3-host-a-guild-discord-server) · [**Contribute**](CONTRIBUTING.md) · [All guides](docs/README.md)
-
-<img src="docs/assets/banner.svg" width="850" alt="Channel Plays. Three people suggest chopping trees, training Fishing and banking logs for one shared character.">
-
-[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.5.0](https://img.shields.io/badge/Bun-1.5.0-f5b841)](docs/development.md#tools) [MIT licence](LICENSE) · [Live checks and gaps](docs/roadmap.md)
-
-## See it in Discord
+**A self-hosted Discord bot that lets a whole channel play one shared game account.** People ask in plain words and vote on what comes next. Claude, an AI, writes and runs the TypeScript that plays on a 2004 RuneScape-style [rs-sdk](https://github.com/MaxBittker/rs-sdk) server. Then the bot checks the result in the game, because an AI can be wrong about its own work.
 
 > **Robin** · Buy a tinderbox for up to 5 coins. Chop 20 oak logs near Draynor, then stop.
 
-The bot edits **Working on** as it plays. While Robin waits, another player can ask `What are you doing?` or vote 👍 on a waiting request.
-
 <a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven. The example shows 14 model turns and $0.37."></a>
 
-In this [example](src/cards/samples.ts), the bot spent one coin and stopped with 20 logs. **The game shows** lists what the bot checked in the game, not what the AI said. The time and cost are sample values. [See the status card, skills and daily recap](docs/cards.md).
+The bot answers with a receipt like this one. **The game shows** lists what the bot found in the game, not what the AI said. The red seal means that the game proves every part. The card code is real. The [data](src/cards/samples.ts) is a sample.
 
-Each result ends with buttons for the next move. **What next?** opens a notice board with ideas that fit the account.
+[**Try it in one command**](#try-it) · [**Play in Discord**](docs/playing-in-discord.md) · [**Host a guild**](#3-host-a-guild-discord-server) · [**Contribute**](CONTRIBUTING.md) · [All guides](docs/README.md)
 
-<a href="docs/assets/card-board.png"><img src="docs/assets/card-board.png" width="480" alt="Sample notice board with five ideas, such as finish the Demon Slayer quest and get 61 Woodcutting. Each idea has its reason."></a>
+[![CI](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Giftedx/rs-sdk-discord-bot/actions/workflows/ci.yml) [![Bun 1.5.0](https://img.shields.io/badge/Bun-1.5.0-f5b841)](docs/development.md#tools) [MIT licence](LICENSE)
 
-<a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="480" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, the latest feats thank them by name."></a>
+## What a channel can do
 
-**Our Story** keeps the levels and quests of the account, with the player whose request led to each one. [How it works](docs/cards.md#remember-who-helped).
+| Decide together | Remember who helped |
+| :---: | :---: |
+| <a href="docs/assets/card-live-status.png"><img src="docs/assets/card-live-status.png" width="400" alt="Sample status card. The account trains Woodcutting from level 31 toward 40. Two requests wait. Cooking trout leads with two votes."></a> | <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="400" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, most of the latest feats thank a player by name."></a> |
+| One queue for everyone. A 👍 moves a waiting request up. | [Our Story](docs/cards.md#remember-who-helped) names the player whose request led to a level or quest. |
 
-- **Already in a guild with the bot?** Try `/help` for examples at your level. Requests are public. [Send an instruction or ask a question](docs/playing-in-discord.md#try-your-first-request).
-- **Slash commands and buttons.** Use `/status` for a private view. On the normally pinned status card, choose **Nearby** for a map or **Dialogue** for recent conversations. [Explore the controls](docs/playing-in-discord.md#read-the-status-card).
-- **Change of plan?** Use `/cancel` for your waiting request. `/stop` interrupts active work for everyone. [Check the result](docs/playing-in-discord.md#read-the-result) before you repeat a request.
-- **Longer goals.** Autopilot can repeat a saved script without a model call on each run. Use `/goal` to check progress or `/goal clear:true` to end autopilot.
+- **Ask or instruct.** `Where is the nearest anvil?` gets an answer from the game's own data. `Try the door once and stop` gets one attempt. [See more examples](docs/playing-in-discord.md#ask-before-you-act).
+- **Pick the next move.** When a request ends, the result has buttons for the next one. **What next?** opens a [notice board](docs/cards.md#pick-the-next-move) with ideas from the state of the account.
+- **Set a longer goal.** Autopilot can repeat a saved script without a model call on each run. `/goal` shows the progress.
+- **Slash commands and buttons.** `/help` gives examples and `/stop` interrupts active work for everyone. The normally pinned status card has buttons for a map, the bag, quests and more. [See all controls](docs/playing-in-discord.md#commands-and-access).
 
 ## Try it
 
-For a local preview, choose **1** or **2**. Both work without a Discord token, remote game login or paid AI call.
+Steps 1 and 2 need no Discord token, no game login and no paid AI call.
 
-### 1. Try a vote with Bun alone
+### 1. Watch the bot catch its own AI
 
-Use **Code → Download ZIP** on GitHub. Extract the archive. Open a terminal in the folder with `package.json`. Use Bun 1.5.0 with Bash or PowerShell 7.3 or later.
+You need only [Bun 1.5.0](https://bun.sh). Use **Code → Download ZIP** on GitHub, extract it, and open a terminal in the folder with `package.json`.
 
 ```sh
-bun --no-env-file -e '
-  import { moveUpOne } from "./src/discord/queue-votes.ts"
-  console.log(moveUpOne([1, 2, 3], 3))
-'
+bun run demo
 ```
 
-Expect `[ 1, 3, 2 ]`. One vote moved request 3 ahead of request 2. This calls the [queue function](src/discord/queue-votes.ts) on sample IDs.
+The [demo](scripts/demo.ts) sends invented requests through the [check](src/bot/request-outcome.ts) that the live bot uses. Two of its three results:
 
-### 2. Render the cards or run a local game
+```text
+Player  Chop 20 oak logs near Draynor, then stop.
+AI      Done. I chopped 20 oak logs.
+Game    – I only observed 12 of the requested 20 items gained.
+Result  Unverified
+
+Player  Finish the Demon Slayer quest.
+AI      Done. The quest is finished.
+Game    ✗ The quest list of the game shows that this quest is started, but not finished.
+Result  Unsuccessful
+```
+
+### 2. Draw the cards or run a local game
 
 | What you want to see | Start here |
 | --- | --- |
-| 20 sample PNGs on Windows or Linux | Run `bun run cards` with the same ZIP and sandboxed Chrome. [Steps](docs/cards.md#render-the-cards). |
+| 20 sample cards as PNG files | Use the same ZIP on Windows or Linux. [Install the packages and Chrome](docs/cards.md#render-the-cards), then run `bun run cards`. |
 | The bot handling requests and restarts | [Clone with the SDK](docs/development.md#game-files) and [run a simulation](docs/development.md#choose-a-check) with fake Discord and gateway endpoints. |
 | Jobs in a local game on Linux or WSL2 | [Run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model uses the game and draws a receipt. |
 
 ### 3. Host a guild (Discord server)
 
 > [!CAUTION]
-> The bot runs AI-written TypeScript. Use a dedicated host and [split mode](docs/deploy-server.md#split-mode). Read the [risks](#security) before you connect a real account.
+> The bot runs AI-written TypeScript. Use a dedicated host and [split mode](docs/deploy-server.md#split-mode). Read the [risks](docs/security.md#the-main-risks) before you connect a real account.
 
-You supply the [Discord application](docs/running-the-bot.md#make-the-discord-application), Anthropic access and a game server you have permission to use. One bot can serve [up to 20 channels](docs/running-the-bot.md#multi-guild-configuration-guilds_file), each with its own account. The default monthly cap is $30 across all guilds. The bot estimates spend. [Review the limits](docs/running-the-bot.md#ai-and-spend-limits) and set a provider limit too.
+There is no hosted version to invite. You supply four things:
 
-[Prepare an Ubuntu 26.04 host](docs/deploy-server.md#before-you-start) · [Choose player roles](docs/running-the-bot.md#discord-access) · [Configure avatars and route maps](docs/running-the-bot.md#automatic-avatars-and-emojis)
+- A dedicated [Ubuntu 26.04 server](docs/deploy-server.md#before-you-start).
+- A [Discord application](docs/running-the-bot.md#make-the-discord-application).
+- Paid access to the Anthropic API.
+- An account on an rs-sdk game server that you [run or may use](docs/running-the-bot.md#what-you-need). The bot does not play the official RuneScape games.
+
+By default, a step stops near $2 and all guilds together stop near $30 a month. The bot estimates these costs, so [set a provider limit too](docs/running-the-bot.md#ai-and-spend-limits). The configuration allows [up to 20 channels](docs/running-the-bot.md#multi-guild-configuration-guilds_file), each with its own account. Only [one account](docs/measurements.md) has been measured.
+
+## Where it stands
+
+The bot has run live on one server since 27 November 2026. By 24 December it had handled 252 player requests. The estimated API cost of all its work, timers included, was $52.
+
+All requests came from one player. These parts have tests but no live record yet: votes and requests from several people, the **Proven** seal, the buttons under a result, **What next?**, Our Story and autopilot. The [roadmap](docs/roadmap.md) lists what ran live and what did not.
 
 ## How it works
 
-1. The [router](src/bot/router.ts) checks access. A question asks for information. An instruction can enter the shared queue.
-2. The [agent](src/agent/loop.ts) can search [game guides](knowledge/), write TypeScript or reuse a [saved script](src/agent/store.ts). In split mode, the box runs jobs as a separate Unix user.
-3. [Gamelink](src/gamelink/link.ts) holds the game password and runs the browser. Its proxy checks actions before they reach the game.
-4. The bot [detects changes](src/events/diff.ts) and posts a [receipt](src/bot/receipt.ts). A finished step can leave the request unfinished.
+1. The [router](src/bot/router.ts) checks who may ask. A question gets an answer. An instruction enters the shared queue.
+2. The [agent](src/agent/loop.ts) searches [game guides](knowledge/), writes TypeScript or reuses a [saved script](src/agent/store.ts). The box runs its jobs under a separate Unix user.
+3. In split mode, [gamelink](src/gamelink/link.ts) alone holds the game password. Its [proxy](src/gamelink/policy.ts) refuses actions aimed at other players, such as a trade or an attack, and limits chat.
+4. The bot [detects changes](src/events/diff.ts), compares them with the request and posts the [receipt](src/bot/receipt.ts).
 
-[Trace a request in the code](src/README.md#follow-an-instruction) · [Architecture](docs/design.md#5-architecture) · [One-account measurements](docs/measurements.md)
+[Trace a request in the code](src/README.md#follow-an-instruction) · [Architecture diagram](docs/design.md#5-architecture) · [Design decisions](docs/adr/)
 
 ## Security
 
-The project makes no security guarantee. An allowed action can still lose items or put the account in danger. The bot stores requests and Discord identifiers. Review [data retention](docs/security.md#stored-discord-data-and-retention) and [known gaps](docs/security.md#known-gaps-in-the-current-code).
+The project makes no security guarantee. An allowed action can still lose items or put the account in danger. The bot stores requests and Discord identifiers. Review the [main risks](docs/security.md#the-main-risks), the [known gaps](docs/security.md#known-gaps-in-the-current-code) and [data retention](docs/security.md#stored-discord-data-and-retention).
 
 ### Be a good guest on the demo world
 
@@ -88,8 +101,10 @@ The default host, `rs-sdk.maxbittker.com`, belongs to the upstream maintainer. U
 
 ## Contribute or get help
 
+You can run most tests without an account, a key or a server. [Choose a first contribution](CONTRIBUTING.md#find-a-starting-point) and read the [code of conduct](CODE_OF_CONDUCT.md).
+
 [Find a fix](docs/README.md#troubleshooting) · [Report a problem or suggest a feature](https://github.com/Giftedx/rs-sdk-discord-bot/issues/new/choose) · [Report a vulnerability privately](SECURITY.md)
 
-[Choose a first contribution](CONTRIBUTING.md#find-a-starting-point) and read the [code of conduct](CODE_OF_CONDUCT.md). Channel Plays is independent of rs-sdk, its maintainer and Jagex Ltd.
+Channel Plays is independent of rs-sdk, its maintainer and Jagex Ltd.
 
 [MIT licence](LICENSE) · [Artwork licence](docs/assets/LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

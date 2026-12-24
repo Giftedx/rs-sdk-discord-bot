@@ -39,7 +39,7 @@ Follow `.editorconfig` and `.gitattributes`. Use UTF-8, LF line endings and two 
 ## Submit a pull request
 
 1. Work on a branch in your fork. Keep the change focused on one problem.
-2. Update the affected guides. Follow each edited link and run each example from its stated folder.
+2. Update the affected guides. Follow each edited link and run each example from its stated folder. Tests compare some sentences in the guides with the code, so run the [documentation check](docs/development.md#choose-a-check) after an edit.
 3. Run the [checks](#checks) before you commit. Stage only the files for your change.
 4. Open a pull request against `main`. Link the issue if one exists. [Describe your evidence](.github/PULL_REQUEST_TEMPLATE.md) and name any skips. Distinguish a simulation, a local game and a live guild.
 
@@ -52,7 +52,7 @@ bun run check
 ```
 
 If Chromium reports `No usable sandbox!`, see the [browser test guide](docs/development.md#tests-that-launch-chromium).
-For a partial check, use `RS_SKIP_BROWSER_TESTS=1 bun test`. Report the skipped tests and keep the sandbox on.
+For a partial check, use `RS_SKIP_BROWSER_TESTS=1 bun test`, or in PowerShell `$env:RS_SKIP_BROWSER_TESTS='1'; bun test; Remove-Item Env:RS_SKIP_BROWSER_TESTS`. Report the skipped tests and keep the sandbox on.
 
 - If you change behaviour, add a test. Use the local stack for game tests.
 - If you change `src/gamelink/game-tab.ts`, run the full `bun test` locally. Include the result in the pull request.

@@ -19,7 +19,7 @@ Check [what each result means](playing-in-discord.md#read-the-result) before you
 
 ## Pick the next move
 
-**What next?** opens the notice board. Each note is a request that fits the account now, with the reason below it. The buttons under the board send the requests.
+**What next?** opens the notice board. Each note is a request that fits the last state that the bot can read, with the reason below it. After a logout, the board can fall back to starter ideas. The buttons under the board send the requests.
 
 <a href="assets/card-board.png"><img src="assets/card-board.png" width="560" alt="Sample notice board with five notes: finish the Demon Slayer quest, finish our Slayer task, get 61 Woodcutting, start the Imp Catcher quest and bank everything."></a>
 

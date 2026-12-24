@@ -10,7 +10,7 @@ Use a Git clone for the bot, local game and full checks. The pinned rs-sdk submo
 
 ### Fresh clone
 
-Run these commands in the parent folder for the project. In WSL2, use the Linux file system.
+Run these commands in the parent folder for the project. In WSL2, use the Linux file system. For a pull request, fork the repository first and clone your fork.
 
 ```sh
 git clone --recurse-submodules https://github.com/Giftedx/rs-sdk-discord-bot.git
@@ -95,7 +95,7 @@ From the project root, select the smallest check that reaches your change.
 | Queue votes and card templates | `bun --no-env-file test src/discord/queue-votes.test.ts src/cards/templates.test.ts src/cards/renderer.test.ts` | Voting rules, sample data and template logic. No game files or browser needed. |
 | PNG output | [Render the cards](cards.md#render-the-cards) | The sandboxed browser draws each sample within its size limits. |
 | Queue, restart and event handling | `bun --no-env-file test src/bot/canary.test.ts` | Bot components work together with fake Discord and gateway endpoints. Requires the SDK. |
-| Documentation | `bun --no-env-file test src/deploy/docs-facts.test.ts src/deploy/source-text.test.ts` | Selected claims match the code. The text check detects invisible characters. |
+| Documentation | `bun --no-env-file test src/deploy/docs-facts.test.ts src/deploy/source-text.test.ts` | Selected claims match the code, and every relative link has a target. The text check detects invisible characters. Requires the SDK. |
 | Jobs in the local game | [Smoke test](running-the-bot.md#smoke-test-without-discord) | A scripted model runs the agent loop, jobs and receipt renderer. |
 
 A local check cannot confirm live Discord permissions, paid model behaviour or access to a remote game server.
@@ -120,7 +120,7 @@ On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces. Then
 
 If Chromium stops with `No usable sandbox!` on your development machine, do one of these:
 
-1. Skip the tests that launch Chromium with `RS_SKIP_BROWSER_TESTS=1 bun test`. The command prints a line that says so, and the other tests run. Then the proxy proof, the measurement tool and the idle test cannot run on this machine.
+1. Skip the tests that launch Chromium with `RS_SKIP_BROWSER_TESTS=1 bun test`, or in PowerShell with `$env:RS_SKIP_BROWSER_TESTS='1'; bun test; Remove-Item Env:RS_SKIP_BROWSER_TESTS`. The command prints a line that says so, and the other tests run. Then the proxy proof, the measurement tool and the idle test cannot run on this machine.
 2. Give your Chrome an AppArmor profile, as the server bootstrap does. Install a root-owned Chrome copy at a path that matches `/opt/rs-chrome/*/chrome-linux64/chrome`, load the profile in `deploy/apparmor/rsbot-chrome-for-testing`, and set `RS_CHROME_PATH` to that Chrome. This project tested this option only on a server through `scripts/server-bootstrap.sh`, not on a desktop. Read "Residual risk" in [deploy-server.md](deploy-server.md) first.
 
 Never add `--no-sandbox` to make a test pass. Gamelink refuses to launch Chromium while `PUPPETEER_DANGEROUS_NO_SANDBOX` is set, and tests check that the spawned browser arguments hold no flag that turns the sandbox off (`src/gamelink/launch-options.test.ts`, `src/gamelink/game-tab.test.ts`).
@@ -164,7 +164,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
-| `docs/assets/` | Original SVG illustrations (`banner.svg`, `chat.svg`), the repository social preview (`social-preview.png`), and zero-sprite rendered card samples (`card-*.png`). |
+| `docs/assets/` | The banner (`banner.svg`), the social preview (`social-preview.png`) that GitHub shows with a shared link, and zero-sprite rendered card samples (`card-*.png`). |
 | `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |
 
 ## Configuration
@@ -261,6 +261,8 @@ Scripts that you run:
 
 | Script | Purpose | Platform | Arguments | Output |
 |---|---|---|---|---|
+| `scripts/demo.ts` | Shows how the bot checks its own AI, with three invented requests. It needs Bun only. | any | none | Lines on stdout |
+| `scripts/draw-cards.ts` | Draws one PNG for each of the 20 card types from sample data. See [cards.md](cards.md#render-the-cards). | Windows or Linux, with sandboxed Chrome | optional folder | `measurements/cards/*.png` |
 | `scripts/dev-stack.sh` | Starts or stops the local stack. | Linux (WSL2 included) | `start`, `stop` | Logs in `measurements/raw/` |
 | `scripts/proxy-proof.ts` | The proxy proof: runs the template script through the proxy and takes one frame. | Linux (WSL2 included) | `local` or `demo` | One JSON line, `proof-<mode>.json`, `proof-<mode>-child.log`, `proof-<mode>.png` |
 | `scripts/measure.ts` | Measures RAM and CPU of one account. | Linux (WSL2 included) | `local` or `demo`, `--quick` | A table, `measure-<mode>-<date>.json`, `measure-<mode>-<date>-box.log` |

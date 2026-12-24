@@ -31,7 +31,9 @@ For a shared channel, use a dedicated Ubuntu host. Read the [security model](sec
 
 - A [Discord application](#make-the-discord-application), a text channel and a role for players.
 - An Anthropic API key or bearer token. Set a provider spend limit. The bot estimates costs from token counts. Its default monthly cap is $30 across all guilds.
-- A game account on a server you operate or have permission to use. The default host is the [demo world](../README.md#be-a-good-guest-on-the-demo-world). Use the local stack only for development.
+- A game account on an rs-sdk server that you run or have permission to use. This project gives you no server. You have two routes:
+  - Ask the maintainer of the [demo world](../README.md#be-a-good-guest-on-the-demo-world), which is the default host.
+  - Run your own server from [rs-sdk](https://github.com/MaxBittker/rs-sdk). The submodule has a `server/Dockerfile` and a `fly.toml`. Channel Plays has no test of that route. The [local stack](development.md#local-stack) is for development only.
 
 One bot can serve [up to 20 channels](#multi-guild-configuration-guilds_file). Each guild has its own account, queue and saved scripts. All guilds share one Anthropic client and one SQLite database.
 
@@ -188,7 +190,7 @@ The [bot](../src/bot/config.ts) and [gamelink](../src/shared/game-config.ts) sha
 | `DISCORD_ALLOWED_ROLE_ID` | without `GUILDS_FILE` or `DISCORD_ALLOW_EVERYONE=1` | | Role ID for players who can give and stop instructions. |
 | `DISCORD_ALLOW_EVERYONE` | | | `1` lets every channel member give and stop instructions. |
 | `DISCORD_OPERATOR_ROLE_ID` | | unset | Role ID (or per-guild `operatorRoleId`) of the operators. Operators pause and resume the guild, cancel other members' waiting rows and waiting timer wakes, remove pending AI timers, and can stop the running instruction without the allowed role. Unset: the allowed members who have `ManageGuild` or `Administrator` are the operators. |
-| `DISCORD_REGISTER_SLASH_COMMANDS` | | `1` | `0` disables guild-scoped slash command registration (`/help`, `/status`, `/queue`, `/stop`, `/goal`, `/pause`, `/cancel`). |
+| `DISCORD_REGISTER_SLASH_COMMANDS` | | `1` | `0` disables guild-scoped slash command registration (`/help`, `/status`, `/story`, `/queue`, `/stop`, `/goal`, `/pause`, `/cancel`). |
 | `DISCORD_CONFIRM_DESTRUCTIVE` | | `0` | `1` requires button confirmation in open channels (when `DISCORD_ALLOWED_ROLE_ID` / `allowedRoleId` is unset) before queueing requests with destructive verbs, including `/queue`. |
 | `ALERT_CHANNEL_ID` | | unset | Private operator channel ID for `rs-alert@.service` (`server-alert.sh` refuses player channels) and for the bot's alerts. When it is unset, guild alerts fall back to the guild channel: a refused game login, a gateway disconnected for more than 5 minutes, and in split mode the per-guild `/health` counters (card errors, proxy auth failures, proxy slot counters). Gamelink-wide `/health` alerts (browser disconnected, gamelink auth failures, `/dev/shm` usage, browser PSS) and the alert for a detached guild only go to the log when it is unset. |
 

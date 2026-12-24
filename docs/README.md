@@ -6,18 +6,20 @@
 
 | I want to | First step | What to expect |
 | --- | --- | --- |
-| Play in a guild | [Use `/help`](playing-in-discord.md#try-your-first-request) | Private examples at the account’s level. [Requests and results](playing-in-discord.md#read-the-result) are public. |
-| See the output | [Browse the cards](cards.md#follow-a-request) | Status, receipt, skills and daily recap with sample data. |
-| Try the code without credentials | [Try a vote](../README.md#try-it) or [render the cards](cards.md#render-the-cards) | Bun alone runs the vote. The PNGs also need dependencies and Chrome. |
+| Play in a guild | [Use `/help`](playing-in-discord.md#try-your-first-request) | Private examples to copy. Some match the account’s levels. [Requests and results](playing-in-discord.md#read-the-result) are public. |
+| See the output | [Browse the cards](cards.md#follow-a-request) | Receipt, status, notice board, story, quests and more, with sample data. |
+| Try the code without credentials | [Run the demo](../README.md#1-watch-the-bot-catch-its-own-ai) or [draw the cards](cards.md#render-the-cards) | Bun alone runs the demo. The PNG files also need the packages and Chrome. |
 | Run a game without Discord | [Prepare the SDK](development.md#game-files) and [run the smoke test](running-the-bot.md#smoke-test-without-discord) | A local game with a scripted model on Linux or WSL2. |
 | Host a guild | [Check the requirements](running-the-bot.md#what-you-need) | A dedicated host, paid AI access and a game server you can use with permission. |
 | Contribute | [Choose a first change](../CONTRIBUTING.md#find-a-starting-point) | Source files, focused checks and pull request guidance. |
 
 ## Host and operate the bot
 
-1. Review the [trust boundaries](security.md#trust-boundary), [known gaps](security.md#known-gaps-in-the-current-code) and [resource measurements](measurements.md).
+1. Review the [main risks](security.md#the-main-risks), [known gaps](security.md#known-gaps-in-the-current-code) and [resource measurements](measurements.md).
 2. [Create the Discord application](running-the-bot.md#make-the-discord-application). Choose [roles](running-the-bot.md#discord-access) and [spend limits](running-the-bot.md#ai-and-spend-limits).
 3. [Prepare a dedicated Ubuntu host](deploy-server.md). Follow the [split mode instructions](deploy-server.md#split-mode) to keep the game password in gamelink.
+
+If the bot restarts, the requests and votes in the queue stay. A request that was running goes back to the queue.
 
 | Task | Guide |
 | --- | --- |
@@ -41,7 +43,7 @@
 | Symptom | First check |
 | --- | --- |
 | Missing `vendor/rs-sdk/sdk/formatter` or `sdk/types` | [Check the game files](development.md#game-files). The project ZIP omits the SDK. |
-| No PNGs or `No usable sandbox!` | [Check the browser setup](development.md#tests-that-launch-chromium) and [preview variables](cards.md#render-the-cards). |
+| No PNGs or `No usable sandbox!` | [Check the browser setup](development.md#tests-that-launch-chromium) and the [steps to draw the cards](cards.md#render-the-cards). |
 | Port busy or stack already started | [Inspect the stack logs and ports](development.md#local-stack). |
 | Bot ignores a message or a command is missing | [Check access and retry a missed message](playing-in-discord.md#if-nothing-happens). |
 | Login refused, another bot runs or a guild detaches | [Check the bot and gamelink settings](running-the-bot.md#troubleshooting). |
