@@ -181,6 +181,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
     // Each login try also asks systemd for more time: the C11 outage test pins that.
     notify: s => { if (!s.startsWith('EXTEND_TIMEOUT_USEC=')) notifications.push(s); return true; },
     startWatchdog: () => ({ stop: () => { watchdogStopped = true; } }),
+    statfs: () => ({ bavail: 1_000_000, bsize: 4_096 }),
     exit: code => { exits.push(code); },
     writeErr: l => logs.push(l),
     registerSignals: h => { signalHandlers = h; return () => {}; },
@@ -195,6 +196,22 @@ function makeDeps(over: Partial<BotMainDeps> & {
     isWatchdogStopped: () => watchdogStopped,
     signals: () => signalHandlers!,
   };
+}
+
+/** makeDeps with an alert channel. `alerts` holds what the operator reads there. */
+function withAlerts(over: Parameters<typeof makeDeps>[0] = {}) {
+  const alerts: string[] = [];
+  const config = makeDeps().deps.loadConfig!;
+  const ctx = makeDeps({
+    loadConfig: (e, r) => ({ ...config(e, r), alertChannelId: '999999999999999999' }),
+    loginFn: async c => {
+      const channel = { send: async (p: { content: string }) => { alerts.push(p.content); } };
+      Object.assign(c, { channels: { cache: new Map(), fetch: async (id: string) => (id === '999999999999999999' ? channel : null) } });
+      c.emit(Events.ClientReady, c);
+    },
+    ...over,
+  });
+  return { ...ctx, alerts };
 }
 
 describe('runBot lifecycle, routing, and resilience', () => {
@@ -2379,6 +2396,83 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await new Promise(r => setTimeout(r, 20));
     expect(seen).toEqual(['msg-chat 🤖', 'msg-chat2 🤖\u{fe0f}']);
     await handle.shutdown(0);
+  });
+});
+
+describe('disk alert', () => {
+  test('less than 300 MB free sends one alert with the free space and the directory, and room again re-arms it', async () => {
+    let now = 10_000_000;
+    let freeMb = 5_000;
+    const looks: string[] = [];
+    const ctx = withAlerts({ now: () => now, statfs: p => { looks.push(p); return { bavail: freeMb, bsize: 1_048_576 }; } });
+    const handle = await runBot(ctx.deps);
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    const { dataDir } = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!);
+    for (let i = 0; i < 12; i++) await tickAfter(5);
+    expect(looks).toEqual([dataDir]);
+    expect(ctx.alerts).toEqual([]);
+
+    freeMb = 212;
+    for (let i = 0; i < 24; i++) await tickAfter(5);
+    expect(looks).toHaveLength(3);
+    const text = `The disk is nearly full: 212 MB free in ${dataDir}. Make room, or requests will start to fail.`;
+    expect(ctx.alerts).toEqual([`⚠️ ${text}`]);
+    expect(ctx.logs.filter(l => l.includes('ALERT'))).toEqual([expect.stringContaining(`ALERT ${text}`)]);
+
+    // A disk at the limit does not alert again and again.
+    for (freeMb of [310, 290, 310, 290]) await tickAfter(60);
+    expect(ctx.alerts).toHaveLength(1);
+    for (freeMb of [5_000, 100]) await tickAfter(60);
+    expect(ctx.alerts).toHaveLength(2);
+    expect(ctx.alerts[1]).toContain('100 MB free');
+    await handle.shutdown(0);
+  });
+
+  test('a tick or a command that fails on a full disk alerts at once, also when the data directory shows room', async () => {
+    // The real error of SQLite when it cannot grow its file.
+    const small = new Database(':memory:');
+    small.exec('CREATE TABLE t (x); PRAGMA max_page_count = 4');
+    let full: unknown;
+    try { for (;;) small.query('INSERT INTO t VALUES (zeroblob(4096))').run(); } catch (err) { full = err; }
+    small.close();
+    expect((full as Error).message).toBe('database or disk is full');
+
+    for (const how of ['tick', 'command'] as const) {
+      let now = 10_000_000;
+      let broken = false;
+      const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+      const ctx = withAlerts({
+        now: () => now,
+        startGuild: async () => ({
+          ...guild,
+          tick: () => { if (broken && how === 'tick') throw full; },
+          onCommand: async () => { if (broken) throw full; },
+        }),
+      });
+      const handle = await runBot(ctx.deps);
+      const act = async (seconds: number) => {
+        now += seconds * 1000;
+        if (how === 'command') ctx.clients[0]!.emit(Events.InteractionCreate, { channelId: guild.channelId, isButton: () => false, isChatInputCommand: () => true });
+        handle.tick();
+        await Bun.sleep(1);
+      };
+      await act(5);
+      expect(ctx.alerts).toEqual([]);
+      broken = true;
+      await act(5);
+      const { dataDir } = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!);
+      expect(ctx.alerts).toEqual([`⚠️ The disk is full: 3906 MB free in ${dataDir}. Requests fail until you make room.`]);
+      expect(ctx.logs.some(l => l.includes(`[main] ${how} failed: database or disk is full`))).toBe(true);
+      // The free space alone does not end the alert while the database still fails.
+      for (let i = 0; i < 24; i++) await act(10);
+      expect(ctx.alerts).toHaveLength(1);
+      broken = false;
+      for (let i = 0; i < 13; i++) await act(10);
+      broken = true;
+      await act(10);
+      expect(ctx.alerts).toHaveLength(2);
+      await handle.shutdown(0);
+    }
   });
 });
 

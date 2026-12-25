@@ -791,6 +791,8 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
     ['src/bot/main.ts', 'start refused: cannot open the database '],
     ['src/bot/main.ts', 'Discord login failed ('],
+    ['src/bot/main.ts', 'The disk is nearly full: '],
+    ['src/bot/main.ts', 'The disk is full'],
     ['src/bot/config.ts', 'the bot does not know the setting '],
   ];
 

@@ -5,7 +5,7 @@
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
 import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
@@ -46,6 +46,10 @@ const ACCOUNT_LIMIT_ALERT_KEY = 'api-account-limit';
 // a minute, so the tick still cannot hammer Discord.
 const ALERT_RETRY_MS = HEALTH_POLL_MS - TICK_MS;
 const DISCONNECT_ALERT_MS = 5 * 60_000;
+const DISK_POLL_MS = 60_000;
+const DISK_LOW_MB = 300;
+// The notice clears this much higher, so that a disk at the limit does not alert again and again.
+const DISK_CLEAR_MB = 400;
 const SHM_ALERT_RATIO = 0.8;
 const PSS_SPIKE_MB = 2_048;
 const SNAPSHOT_KEEP_MS = 7 * 24 * 3_600_000;
@@ -231,6 +235,7 @@ export interface BotMainDeps {
   /** The wait between two tries of the Discord login. */
   loginSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   revisionFs?: { read(p: string): string; remove(p: string): void };
+  statfs?: (path: string) => { bavail: number; bsize: number };
   now?: () => number;
 }
 
@@ -566,7 +571,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       pendingSseTicks.clear();
       for (const name of names) {
         tickArt?.(nowFn(), name);
-        try { guildByName.get(name)?.tick(); } catch (err) { log(`[${name}] SSE tick failed: ${errText(err)}`); }
+        try { guildByName.get(name)?.tick(); } catch (err) { logFailure(`[${name}] SSE tick failed`, err); }
       }
     });
   };
@@ -652,6 +657,28 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     alertInFlight.set(key, attempt);
     attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now);
     return attempt.result;
+  };
+
+  // On a full disk the database saves nothing: no request ends, and no new one is taken.
+  let diskFull = false;
+  const reportDisk = (full: boolean) => {
+    let freeMb: number | null = null;
+    try {
+      const { bavail, bsize } = (deps.statfs ?? statfsSync)(cfg.dataDir);
+      freeMb = Math.floor((bavail * bsize) / 1_048_576);
+    } catch { /* unknown is not low */ }
+    if (full || (freeMb !== null && freeMb < DISK_LOW_MB)) {
+      const free = `${freeMb ?? '?'} MB free in ${cfg.dataDir}`;
+      void sendNotice('disk', full
+        ? `The disk is full: ${free}. Requests fail until you make room.`
+        : `The disk is nearly full: ${free}. Make room, or requests will start to fail.`);
+    } else if (freeMb !== null && freeMb >= DISK_CLEAR_MB) clearNotice('disk');
+  };
+  const logFailure = (what: string, err: unknown) => {
+    log(`${what}: ${errText(err)}`);
+    if ((err as { code?: unknown } | null)?.code !== 'SQLITE_FULL') return;
+    diskFull = true;
+    reportDisk(true);
   };
 
   // Stops a guild whose channel the bot cannot use and removes it from routing, ticks and slash
@@ -793,7 +820,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       // The name people see and type for the bot in this server: its nickname, else its username.
       const botName = message.guild?.members.me?.displayName || client.user.username;
       await g.onMessage(message, readableMentions(stripped, mentionName(message)), direct, loadHistory, botName)
-        .catch(err => log(`[${g.name}] message failed: ${errText(err)}`));
+        .catch(err => logFailure(`[${g.name}] message failed`, err));
     });
 
     client.on(Events.MessageUpdate, (_oldMsg, newMsg) => {
@@ -803,7 +830,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const g = byChannel.get(newMsg.channelId)!;
       const botRoleId = newMsg.guild?.members.me?.roles.botRole?.id ?? null;
       void g.onMessageEdit(newMsg as Message, readableMentions(stripMentions(newMsg.content, [client.user.id, botRoleId]), mentionName(newMsg)))
-        .catch(err => log(`[${g.name}] message edit failed: ${errText(err)}`));
+        .catch(err => logFailure(`[${g.name}] message edit failed`, err));
     });
 
     client.on(Events.MessageDelete, msg => {
@@ -832,18 +859,18 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           || ((isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null),
         allowUser: reactionLimiterFor(g.name),
       });
-      if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));
+      if (input) await g.onReaction(input).catch(err => logFailure(`[${g.name}] reaction failed`, err));
     });
 
     client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       const g = interaction.channelId ? byChannel.get(interaction.channelId) : undefined;
       if (!g) return;
       if (interaction.isButton()) {
-        await g.onButton(interaction).catch(err => log(`[${g.name}] button failed: ${errText(err)}`));
+        await g.onButton(interaction).catch(err => logFailure(`[${g.name}] button failed`, err));
       } else if (interaction.isModalSubmit?.()) {
-        await g.onModal(interaction).catch(err => log(`[${g.name}] answer failed: ${errText(err)}`));
+        await g.onModal(interaction).catch(err => logFailure(`[${g.name}] answer failed`, err));
       } else if (interaction.isChatInputCommand()) {
-        await g.onCommand?.(interaction).catch(err => log(`[${g.name}] command failed: ${errText(err)}`));
+        await g.onCommand?.(interaction).catch(err => logFailure(`[${g.name}] command failed`, err));
       }
     });
 
@@ -1253,6 +1280,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   };
 
   let lastPrune = 0;
+  let diskReportedAt = 0;
   let lastRevision: string | null = null;
   const revFs = deps.revisionFs ?? { read: p => readFileSync(p, 'utf8'), remove: p => rmSync(p, { force: true }) };
 
@@ -1260,7 +1288,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     const now = nowFn();
     tickArt?.(now);
     for (const g of guilds) {
-      try { g.tick(); } catch (err) { log(`[${g.name}] tick failed: ${errText(err)}`); }
+      try { g.tick(); } catch (err) { logFailure(`[${g.name}] tick failed`, err); }
       const tab = g.tabStatus?.();
       if (tab === 'login_refused') {
         void sendNotice(`login:${g.name}`, `[${g.name}] Game login refused: ${g.tabReason?.() ?? 'unknown reason'}`, g.channelId);
@@ -1285,6 +1313,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     if (gamelinkLinks.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
       lastHealthPollAt = now;
       void pollHealth(now);
+    }
+    if (now - diskReportedAt >= DISK_POLL_MS) {
+      diskReportedAt = now;
+      reportDisk(diskFull);
+      diskFull = false;
     }
     const revision = takeRevisionFlag(REVISION_FLAG, revFs);
     if (revision !== null && revision !== lastRevision) {
