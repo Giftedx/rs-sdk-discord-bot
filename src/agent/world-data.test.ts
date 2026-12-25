@@ -538,6 +538,14 @@ describe('world-data', () => {
       expect(wd.findItemSource('unidentified ranarr').match(/Gathering spots/g)).toHaveLength(1);
     }, 30_000);
 
+    test('an item that hurts when it is eaten is not called edible', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      const karambwan = wd.lookupGameData('cooked karambwan').split('\n');
+      expect(karambwan.find(l => l.includes('(id 3144,'))).toContain('edible (+18 HP)');
+      expect(karambwan.find(l => l.includes('(id 3146,'))).not.toContain('edible');
+      for (const item of ['nightshade', 'rock cake']) expect(wd.lookupGameData(item).split('\n')[0]).not.toContain('edible');
+    }, 30_000);
+
     test('the shop price uses the sell multiplier of the shop', () => {
       const bread = sharedWorldData(REAL_CONTENT).findItemSource('Bread');
       expect(bread).toContain("Ardougne Baker's Stall. (Baker) \u2014 stock 10, price ~12 gp");

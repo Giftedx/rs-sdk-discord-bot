@@ -135,6 +135,8 @@ const SHARED_TABLE_SOURCE_LABELS: Record<SharedTableKind, string> = {
   ultrarare: 'Rare drop table (~ultrarare_getitem)',
 };
 
+/** Items with an "Eat" option that hurt the player. The box never eats them either (src/box/protections.ts). */
+const HARMFUL_FOOD = new Set(['nightshade', 'rockcake', 'tbwt_poorly_cooked_karambwan']);
 const CLUE_TABLES = ['clue_easy', 'clue_medium', 'clue_hard'] as const;
 /** A fixed line of each item answer: without it "Shops: none" reads as if nobody can get the item. */
 const NOT_LISTED = '- Gathering spots (rocks, trees, fishing, picking) are not listed here.';
@@ -995,7 +997,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
       }
       if (o.params.attackrate) bonuses.push(`speed ${o.params.attackrate}`);
       const heal = heals.get(debug);
-      const edible = o.iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined;
+      const edible = !HARMFUL_FOOD.has(debug) && (o.iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined);
       objCache.set(debug, {
         debug,
         id: pack.byDebug.get(debug),
