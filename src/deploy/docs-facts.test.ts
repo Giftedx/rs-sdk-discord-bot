@@ -785,6 +785,9 @@ describe('the troubleshooting table of running-the-bot.md', () => {
   // part of a text that the code writes, with the file that writes it.
   const TEXTS: [file: string, text: string][] = [
     ['scripts/server-alert.sh', 'not delivered, HTTP status '],
+    ['scripts/server-restore-test.sh', 'the newest backup is '],
+    ['scripts/backup-pull.ps1', 'the newest backup is '],
+    ['scripts/server-deploy-check.sh', 'the timer is not active'],
   ];
 
   test('holds the words of each line that asks the operator to act', () => {

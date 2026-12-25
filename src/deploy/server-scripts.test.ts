@@ -31,6 +31,10 @@ function run(args: string[], env: Record<string, string>, cwd?: string) {
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
 }
 
+/** The name that server-backup.sh gives an archive of that time: rs-discord-bot-<YYYYmmddTHHMMSSZ>.tar.gz. */
+const backupName = (hoursAgo = 0) =>
+  `rs-discord-bot-${new Date(Date.now() - hoursAgo * 3_600_000).toISOString().replace(/[-:]|\.\d+/g, '')}.tar.gz`;
+
 function firewallStubs(p: (n: string) => string) {
   mkdirSync(p('bin'));
   stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
@@ -191,14 +195,17 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     mkdirSync(p('t'));
     // Relative paths: the tar of Git Bash reads "C:" as a remote host.
     const tar = (name: string, parts: string) => run(['-c', `tar -czf bk/${name} -C stage ${parts}`], {}, dir);
+    const newest = backupName(24);
     expect(tar('rs-discord-bot-20260101T000000Z.tar.gz', 'secrets').code).toBe(0);
-    expect(tar('rs-discord-bot-20260102T000000Z.tar.gz', 'secrets data').code).toBe(0);
+    expect(tar(newest, 'secrets data').code).toBe(0);
+    // A name that server-backup.sh does not write sorts last. It is not the newest backup.
+    expect(tar('rs-discord-bot-keep.tar.gz', 'secrets').code).toBe(0);
     const env = {
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath),
       GAMELINK_ETC: 'no-gamelink-etc', SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
     };
     const r = run([script('server-restore-test.sh')], env, dir);
-    expect(r.out).toContain('rs-discord-bot-20260102T000000Z.tar.gz');
+    expect(r.out).toContain(`archive bk/${newest} (`);
     expect(r.out).toContain('integrity_check ok, 1 tables');
     expect(r.out).toContain('restore test passed');
     expect(r.code).toBe(0);
@@ -209,6 +216,59 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     expect(old.out).toContain('FAILED data/bot.sqlite is not in the archive');
   });
 }, 30_000);
+
+test.skipIf(!bash)('restore test fails on a newest backup that is older than 72 h, but not when the operator named the archive', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    runuserLogStub(p);
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    const db = new Database(join(dir, 'stage', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE t (a INTEGER)');
+    db.close();
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    const env = {
+      PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
+    };
+    const archive = (hoursAgo: number) => {
+      const name = backupName(hoursAgo);
+      expect(run(['-c', `tar -czf bk/${name} -C stage secrets data`], {}, dir).code).toBe(0);
+      return name;
+    };
+
+    const old = archive(96);
+    const stale = run([script('server-restore-test.sh')], env, dir);
+    expect(stale.out).toContain('rs-restore-test: FAILED the newest backup is 96 h old (limit 72 h).');
+    expect(stale.out).toContain('systemctl enable --now rs-backup.timer');
+    // The archive itself is good, and the operator sees that too.
+    expect(stale.out).toContain('integrity_check ok, 1 tables');
+    expect(stale.out).toContain('restore test FAILED');
+    expect(stale.code).toBe(1);
+
+    const named = run([script('server-restore-test.sh'), `bk/${old}`], env, dir);
+    expect(named.out).toContain('restore test passed');
+    expect(named.code).toBe(0);
+
+    // Two days: a host that was off for a day or two gives no false alert.
+    archive(48);
+    const recent = run([script('server-restore-test.sh')], env, dir);
+    expect(recent.out).toContain('restore test passed');
+    expect(recent.code).toBe(0);
+  });
+}, 30_000);
+
+test('the script that pulls a backup warns at the age at which the restore test fails', () => {
+  const pull = readFileSync(script('backup-pull.ps1'), 'utf8');
+  const limit = /^MAX_AGE_H=(\d+)$/m.exec(readFileSync(script('server-restore-test.sh'), 'utf8').replace(/\r\n/g, '\n'))?.[1];
+  expect(limit).toBe('72');
+  const warning = pull.split(/\r?\n/).find(l => l.includes('Write-Warning'));
+  expect(warning).toContain(`if ($ageHours -ge ${limit}) { Write-Warning "On the server, the newest backup is $ageHours h old (limit ${limit} h).`);
+  expect(warning).not.toMatch(/exit|throw/);
+});
 
 test.skipIf(!bash)('restore test refuses a ".." path that comes before a long listing', () => {
   withDir((p, dir) => {
@@ -845,6 +905,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'echo "${STAT_OUT:-root 0 755}"');
     stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     const env = (extra: Record<string, string> = {}) => ({
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
@@ -941,6 +1002,7 @@ test.skipIf(!bash || !timeoutBin || swapTools.some(([, path]) => !path))('server
       chmodSync(p('bin/bun-stub'), 0o755);
       stub(p, 'stat', 'echo "root 0 755"');
       stub(p, 'systemd-analyze', 'exit 0');
+      stub(p, 'systemctl', 'echo active');
       // Each program that can open the file swaps it first, once: the type check has passed by then,
       // and the open that follows meets the FIFO or the link.
       for (const [name, real] of swapTools) {
@@ -1039,6 +1101,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac; fi');
     stub(p, 'systemd-analyze', 'shift; printf "%s\\n" "$@" >"$VERIFY_LOG"; exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     const env = (extra: Record<string, string> = {}) => ({
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
@@ -1278,6 +1341,7 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac');
     stub(p, 'systemd-analyze', 'exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     // Unrelated masked system unit matching rs*.service must not be checked or fail.
     expect(run(['-c', 'ln -s /dev/null systemd/rsyslog.service'], {}, dir).code).toBe(0);
@@ -1724,7 +1788,7 @@ test.skipIf(!bash)('restore test runs sqlite3 only as nobody, on a copy of the a
     writeFileSync(p('stage/data/bot.sqlite'), 'SQLite format 3\0');
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
-    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260108T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    expect(run(['-c', `tar -czf bk/${backupName()} -C stage secrets data`], {}, dir).code).toBe(0);
     const r = run([script('server-restore-test.sh')], {
       PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: '/nonexistent-bun', GAMELINK_ETC: 'no-gamelink-etc',
       RUNUSER_LOG: p('runuser.log'), SQLITE_LOG: p('sqlite.log'),
@@ -1754,7 +1818,7 @@ test.skipIf(!bash)('restore test uses bun:sqlite as nobody when SQLITE3 names no
     db.close();
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
-    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260109T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    expect(run(['-c', `tar -czf bk/${backupName()} -C stage secrets data`], {}, dir).code).toBe(0);
     const r = run([script('server-restore-test.sh')], {
       PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc',
       SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),

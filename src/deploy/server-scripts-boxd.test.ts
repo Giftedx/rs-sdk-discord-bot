@@ -80,6 +80,7 @@ function deployCheckFixture(p: (n: string) => string) {
   chmodSync(p('bin/bun-stub'), 0o755);
   stub(p, 'stat', 'for a; do last="$a"; done; if [ -n "${BAD_STAT_PATH:-}" ] && [ "$last" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else echo "root 0 755"; fi');
   stub(p, 'systemd-analyze', 'exit 0');
+  stub(p, 'systemctl', '[ "$1" = is-active ] || exit 1; [ "$2" = "${STOPPED:-}" ] && { echo inactive; exit 3; }; echo active');
   return (extra: Record<string, string> = {}) => ({
     PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
     APP_DIR: p('repo'), SBIN_DIR: p('sbin'), SYSTEMD_DIR: p('systemd'),
@@ -112,6 +113,26 @@ test.skipIf(!bash)('server-deploy-check reports code that the gamelink user cann
     }
   });
 });
+
+test.skipIf(!bash)('server-deploy-check reports each installed rs-*.timer that is not active, with the command that starts it', () => {
+  withDir(p => {
+    const env = deployCheckFixture(p);
+    const running = run([script('server-deploy-check.sh')], env());
+    for (const t of ['rs-backup.timer', 'rs-restore-test.timer', 'rs-revision-check.timer']) expect(running.out).toContain(`ok     timer:${t} (active)`);
+    expect(running.code).toBe(0);
+
+    // After a restore: step 1 stopped the timers, and the last command of step 7 was forgotten.
+    const stopped = run([script('server-deploy-check.sh')], env({ STOPPED: 'rs-backup.timer' }));
+    expect(stopped.out).toContain('DRIFT timer:rs-backup.timer: the timer is not active (inactive). Start it with: systemctl enable --now rs-backup.timer');
+    expect(stopped.out).toContain('ok     timer:rs-restore-test.timer (active)');
+    expect(stopped.out).toContain('deploy check failed: 1 issue(s)');
+    expect(stopped.code).toBe(1);
+
+    const noSystemd = run([script('server-deploy-check.sh')], env({ SYSTEMCTL: 'nonexistent-systemctl' }));
+    expect(noSystemd.out).toContain('skip   timers: nonexistent-systemctl not found on PATH');
+    expect(noSystemd.code).toBe(0);
+  });
+}, 30_000);
 
 test.skipIf(!bash)('server-deploy-check reports drift of the root-owned rs-boxd copy only when rs-boxd.service is installed', () => {
   withDir(p => {

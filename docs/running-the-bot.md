@@ -136,6 +136,7 @@ BOX_USER=rsbox
 | `The game did not log in within 90 s` | Check the game host, gateway and bot page. For `login_refused`, fix the account issue first. After a password change, [restart gamelink](deploy-server.md#split-mode) to reload its file. |
 | One guild stops receiving requests | Check its text channel and access. After a permanent channel error, [restore the detached guild](#multi-guild-configuration-guilds_file) and restart the bot. |
 | `rs-alert: message about <unit> not delivered, HTTP status <n>` | Discord did not take the warning that a unit is down. After `000`, `429` or `5xx` the next try comes in 5 minutes. After a `4xx`, check `DISCORD_TOKEN`, `ALERT_CHANNEL_ID` and the access of the bot to that channel. |
+| `the newest backup is <n> h old` (`rs-restore-test`, `backup-pull.ps1`) or `the timer is not active` (`server-deploy-check.sh`) | Run `systemctl status rs-backup.timer rs-backup.service` on the server. Start a stopped timer with `sudo systemctl enable --now <timer>`. A [restore](deploy-server.md#restore-a-backup) stops the timers, and its last command starts them again. |
 
 ## Playing in Discord
 
