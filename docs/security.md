@@ -131,18 +131,20 @@ The bot shows the player's location in the **Working on** message and on its ser
 
 In `seen` the bot keeps the current request's route and the travel since the last banner update. Each trail holds up to 512 positions per guild. The bot also stores the instruction ID, banner and image hashes, upload time and retry times. Set `DISCORD_GAME_BANNER=0` to stop collection and uploads. This leaves the last banner on Discord.
 
+Also in `seen` is the ID of the bot's own message about the current request, until that message shows the result.
+
 The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` only). The hourly maintenance of `src/bot/main.ts` deletes old rows (its first run is at the first tick after start):
 
 | Table and columns | Discord data | Kept for |
 |---|---|---|
-| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the summary: the AI's words, or the display name of the member who stopped the instruction | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. Earlier steps and their spend stay while a continuation waits or runs. |
+| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the summary: the AI's words, or the display name of the member who stopped the instruction. Its `events` row repeats the summary | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. Earlier steps and their spend stay while a continuation waits or runs. |
 | `request_results` | Bot receipt message ID, outcome and links between steps, the original instruction and a resume | Deleted with the step or its original instruction. |
 | `feats`: `user_id`, `user` | The user ID and display name of the player whose request led to a level, a quest or a finished request. It holds no message text. | No age limit. `/story forget_me:true` clears both for the player who uses it. |
 | `queue_votes`: `user_id` | The user IDs of the voters | As long as the instruction that they voted on. |
-| `events`: `text` and `data` of `instruction_done` rows | Up to 200 characters of the cleaned instruction text, with no user ID, and the outcome: the stop reason and the summary, up to 300 characters, which can quote Discord messages or name the member who stopped the instruction | 14 days (`item_gain` rows are pruned after 24 hours). |
+| `events`: `text` and `data` of `instruction_done` rows | Up to 200 characters of the cleaned instruction text, with no user ID, and the outcome: the stop reason and the AI's summary, up to 300 characters, which can quote Discord messages | 14 days (`item_gain` rows are pruned after 24 hours). |
 | `guild_state.goal`, `timers.note` | Text that the AI wrote, which can quote Discord messages | Until the AI changes the goal, and until the timer fires or is removed. A fired timer's note moves into an `instructions` row (wake `timer`), which is kept as above. |
 
-The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days, extended for active continuations as above), `item_ledger` (90 days after the last gain of a row), `seen` (with the ID of the bot's own message about the current request), `script_stats`, `script_effects` and `finished_quests` (no age limit). Discord data also goes to these places:
+The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days, extended for active continuations as above), `item_ledger` (90 days after the last gain of a row), `seen`, `script_stats`, `script_effects` and `finished_quests` (no age limit). Discord data also goes to these places:
 
 - The AI's notes, diary and saved scripts (files under `DATA_DIR`) are written by the AI and can quote Discord text. They have no age limit; the diary keeps its last 200 lines.
 - The journal of `rs-discord-bot.service` logs the display name of each author whose message the bot sorts (`message from <name> sorted: ...`). The settings of journald decide how long that stays.
@@ -159,6 +161,10 @@ Deleting a Discord message does not touch the database: the bot only drops the m
 DELETE FROM queue_votes WHERE user_id = '<user id>'
   OR instruction_id IN (SELECT id FROM instructions WHERE user_id = '<user id>');
 UPDATE feats SET user_id = NULL, user = NULL WHERE user_id = '<user id>';
+-- An instruction that a member stopped names them, without the signs * ` ~ | \ ("topped" fits "Stopped" and "stopped").
+UPDATE instructions SET summary = replace(summary, 'topped by <display name>', 'topped by a player');
+UPDATE events SET text = replace(text, 'topped by <display name>', 'topped by a player'),
+  data = replace(data, 'topped by <display name>', 'topped by a player') WHERE type = 'instruction_done';
 DELETE FROM instructions WHERE user_id = '<user id>'
   OR (user_id IS NULL AND wake = 'instruction' AND user = '<display name>');
 -- instruction_done events carry no user ID: find them by their text, then delete them by id.

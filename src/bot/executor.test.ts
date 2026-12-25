@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import Anthropic, { APIUserAbortError } from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { GameArt } from '../discord/game-art';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
+import { eventText, type GameEvent } from '../events/diff';
 import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
@@ -743,14 +744,20 @@ describe('the item ledger and finished quests in the executor', () => {
 });
 
 describe('the words of a stopped request', () => {
-  /** Runs a request until its model call and ends it there. `late`: the loop does not return before the bot stops. */
-  async function endOf(o: { by?: string; reason?: 'user' | 'time_cap'; late?: boolean }) {
+  /**
+   * Runs a request until its model call and ends it there. `late`: the loop does not return before the bot stops.
+   * `sql` runs on the database after the end.
+   */
+  async function endOf(o: { by?: string; reason?: 'user' | 'time_cap'; late?: boolean; sql?: string }) {
     const asked = Promise.withResolvers<void>();
     const { ctx, db, channelMessages } = makeContext((_params, { signal }) => new Promise((_, reject) => {
       asked.resolve();
       signal?.addEventListener('abort', () => { if (!o.late) reject(new APIUserAbortError()); });
     }));
-    Object.assign(ctx, { stopWaitMs: 20, clean: (t: string) => t.replaceAll('hero42', 'my character') });
+    Object.assign(ctx, {
+      stopWaitMs: 20, clean: (t: string) => t.replaceAll('hero42', 'my character'),
+      emit: (e: GameEvent) => { db.addEvent(ctx.guildCfg.name, e.kind, eventText(e), e); },
+    });
     const id = db.enqueueInstruction(ctx.guildCfg.name, 'robin', 'walk to Varrock', 'instruction', { userId: 'u1' });
     const executor = createGuildExecutor(ctx);
     executor.runNext();
@@ -764,16 +771,26 @@ describe('the words of a stopped request', () => {
     }
     await until(() => db.getInstruction(id)!.status !== 'running', 3_000);
     await until(() => channelMessages.length > 1, o.late ? 0 : 3_000);
-    const { status, summary } = db.getInstruction(id)!;
     await executor.stopRunning();
+    if (o.sql) db.raw.exec(o.sql);
+    const { status, summary } = db.getInstruction(id)!;
+    const event = JSON.stringify(db.raw.query("SELECT text, data FROM events WHERE type = 'instruction_done'").all());
     db.close();
-    return { status, summary, shown: channelMessages.at(-1) };
+    return { status, summary, event, shown: channelMessages.at(-1) };
   }
 
   test('the result names the member who stopped it, as clean text', async () => {
     expect(await endOf({ by: 'Alice' })).toMatchObject({ status: 'stopped', summary: 'Stopped by Alice.', shown: expect.stringContaining('**Stopped** (from robin): walk to Varrock\nStopped by Alice.') });
     expect((await endOf({ by: '**hero42**  `fan`' })).summary).toBe('Stopped by my character fan.');
     expect((await endOf({ by: 'Alice', late: true })).summary).toBe('Stopped by Alice.');
+  });
+
+  test('the erase steps of docs/security.md take that name out of the database', async () => {
+    const guide = readFileSync(join(import.meta.dir, '..', '..', 'docs', 'security.md'), 'utf8');
+    const sql = [...guide.matchAll(/^UPDATE (?:instructions|events) SET[^;]*;/gm)].map(m => m[0]).join('\n').replaceAll('<display name>', 'Alice');
+    const { event } = await endOf({ by: 'Alice' });
+    expect(event).toContain('Stopped by Alice.');
+    expect(await endOf({ by: 'Alice', sql })).toMatchObject({ summary: 'Stopped by a player.', event: event.replaceAll('Alice', 'a player') });
   });
 
   test('without a name that people can see, the result names nobody', async () => {
