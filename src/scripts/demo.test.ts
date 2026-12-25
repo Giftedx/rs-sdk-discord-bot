@@ -9,7 +9,7 @@ test('the demo shows one proven result and two reports of the AI that fall', () 
   const out = run.stdout.toString();
   expect([...out.matchAll(/^Result\s+(.+)$/gm)].map(m => m[1])).toEqual(['Proven', 'Unverified', 'Unsuccessful']);
   expect(out).toContain('✓ Oak logs +20');
-  expect(out).toContain('12 of the requested 20');
+  expect(out).toContain('– I saw 12 of 20 new oak logs.');
 });
 
 // The README offers the demo for the project ZIP, which has no node_modules/ and no vendor/rs-sdk.
