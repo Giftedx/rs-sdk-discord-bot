@@ -57,7 +57,7 @@ The AI can be wrong about its own work. So the bot compares each part of your re
 | Grey dash | The bot could not check this part. |
 
 If the request is done and every line has a check mark, the receipt gets the red **Proven** seal.
-The bot cannot check limits such as `without food` or `keep the key`, or a place or a manner that its map does not know. Such words get a grey line, and the receipt gets no seal.
+The bot cannot check limits such as `without food` or `keep the key`, words such as `in full rune` and `for Bob`, or a place that its map does not know. Such words get a grey line, and the receipt gets no seal.
 
 The bot can check places, levels, XP, items, purchases and sales, bank deposits, quests, Slayer tasks, kills and talks with a character.
 For a result the bot can check, give a clear target. Examples include `Get 40 Fishing`, `Kill 20 cows` and `Bank 20 oak logs`.

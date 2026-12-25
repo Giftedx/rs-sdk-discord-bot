@@ -270,19 +270,33 @@ describe('safe waypoints on the real map', () => {
     }
   });
 
+  const guards = [{ x: 3109, z: 3237 }, { x: 3120, z: 3238 }, { x: 3121, z: 3249 }, { x: 3127, z: 3248 }];
+  // The steps are the corners of the path: fill in the tiles between them.
+  const nearestGuard = (from: P, to: P): number => route(from, to).path.flatMap((p, i, path) => {
+    const prev = path[i - 1] ?? p;
+    const n = far(prev, p);
+    return Array.from({ length: Math.max(1, n) }, (_, k) => ({ x: p.x - Math.sign(p.x - prev.x) * Math.min(k, Math.abs(p.x - prev.x)), z: p.z - Math.sign(p.z - prev.z) * Math.min(k, Math.abs(p.z - prev.z)) }));
+  }).reduce((min, p) => Math.min(min, ...guards.map(g => far(p, g))), Infinity);
+
   test('no route comes within reach of a Jail guard: 5 tiles of wandering and 5 tiles of sight', () => {
-    const guards = [{ x: 3109, z: 3237 }, { x: 3120, z: 3238 }, { x: 3121, z: 3249 }, { x: 3127, z: 3248 }];
     for (const all of [Object.entries(places), Object.entries(SAFE_DESTINATIONS)]) for (const [a, from] of all) for (const [b, to] of all) {
       if (a === b) continue;
-      // The steps are the corners of the path: fill in the tiles between them.
-      const near = route(from, to).path.flatMap((p, i, path) => {
-        const prev = path[i - 1] ?? p;
-        const n = far(prev, p);
-        return Array.from({ length: Math.max(1, n) }, (_, k) => ({ x: p.x - Math.sign(p.x - prev.x) * Math.min(k, Math.abs(p.x - prev.x)), z: p.z - Math.sign(p.z - prev.z) * Math.min(k, Math.abs(p.z - prev.z)) }));
-      }).reduce((min, p) => Math.min(min, ...guards.map(g => far(p, g))), Infinity);
-      expect({ route: `${a} -> ${b}`, safe: near > 10 }).toEqual({ route: `${a} -> ${b}`, safe: true });
+      expect({ route: `${a} -> ${b}`, safe: nearestGuard(from, to) > 10 }).toEqual({ route: `${a} -> ${b}`, safe: true });
     }
   }, 120_000);
+
+  test('a route is also safe when it starts or ends on a tile that has no name', () => {
+    const spots: P[] = [
+      { x: 3072, z: 3252 }, { x: 3076, z: 3264 }, { x: 3096, z: 3252 },   // the houses of Draynor
+      { x: 3100, z: 3160 }, { x: 3110, z: 3215 },                         // the west of the Wizards' Tower, the shore
+      { x: 3155, z: 3270 }, { x: 3203, z: 3348 },                         // between Draynor and Lumbridge, south of Varrock
+    ];
+    const ends = [places.lumbridge, places.varrockWest, places.faladorEast, places.wizardsTower, places.draynorBank];
+    for (const spot of spots) for (const end of ends) for (const [from, to] of [[spot, end], [end, spot]] as const) {
+      const trip = `${from.x},${from.z} -> ${to.x},${to.z}`;
+      expect({ trip, safe: nearestGuard(from, to) > 10, gap: route(from, to).gaps.at(-1) }).toEqual({ trip, safe: true, gap: 0 });
+    }
+  }, 60_000);
 
   test('an exact tolerance holds for the destination only', async () => {
     const seen: (number | undefined)[] = [];

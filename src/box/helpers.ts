@@ -1845,7 +1845,8 @@ const NORTH_EAST: HelperPoint = { x: 3150, z: NORTH_Z };
 const NORTH_MID: HelperPoint = { x: 3110, z: NORTH_Z };
 const SHORE_WEST: HelperPoint = { x: 3114, z: 3210 };
 const SHORE_EAST: HelperPoint = { x: 3139, z: 3232 };
-const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > 3100 && p.x <= 3150;
+// The shore between Draynor and Lumbridge, and the whole island of the Wizards' Tower.
+const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > (p.z < 3200 ? 3085 : 3100) && p.x <= 3150;
 const onDraynorShore = (p: HelperPoint): boolean => p.z < 3238 && p.z >= 3200 && p.x >= 3075 && p.x <= 3100;
 /** Draynor and all that lies west of it, also far south of the jail: Karamja, Yanille. */
 const westOfJail = (p: HelperPoint): boolean => p.x <= 3150 && (p.z >= 3200 || p.x < 3075);
@@ -1865,6 +1866,7 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return byWizards ? [{ x: 3098, z: 3236 }, to] : [to];
   }
 
+  if (southOfJail(from) && southOfJail(to)) return [to];
   // The Draynor fishing shore has cliffs to its west and the Dark Wizards on the path from the north.
   // The safe way in and out is along the shore, well south of the jail.
   if (onDraynorShore(to) && !onDraynorShore(from)) {
@@ -1875,47 +1877,41 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   }
   // Wizards' Tower and the shore <-> Draynor and the west: east of the jail, not past it.
   if (southOfJail(from) && !southOfJail(to) && westOfJail(to)) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
-  if (southOfJail(to) && !southOfJail(from) && westOfJail(from)) return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, to]);
+  if (southOfJail(to) && !southOfJail(from) && westOfJail(from)) {
+    return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, ...(to.x < SHORE_WEST.x ? [SHORE_WEST] : []), to]);
+  }
 
   // Lumbridge / East -> Draynor / Port Sarim (stay north of the Dark Wizards and Jail guards)
-  if (from.x > 3150 && from.z < 3320 && to.x <= 3150 && to.z < 3280) {
+  if (from.x > 3150 && from.z < 3350 && to.x <= 3150 && to.z < 3280) {
     return dedupeWaypoints([
-      { x: 3230, z: 3270 },
+      ...(from.z < 3320 ? [{ x: 3230, z: 3270 }] : []),
       NORTH_EAST,
       ...safeWaypoints(NORTH_EAST, to),
     ]);
   }
-  // Draynor / Port Sarim -> Lumbridge / East
-  if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3320) {
+  // Draynor / Port Sarim -> Lumbridge / East. The swamp next to the shore has its own way, south of the jail.
+  const swamp = southOfJail(from) && to.x < 3160 && to.z < 3240;
+  if (from.x <= 3150 && from.z < 3280 && to.x > 3150 && to.z < 3350 && !swamp) {
     return dedupeWaypoints([
       ...safeWaypoints(from, NORTH_EAST),
-      { x: 3230, z: 3270 },
+      ...(to.x >= 3160 && to.z < 3320 ? [{ x: 3230, z: 3270 }] : []),
       to,
     ]);
   }
 
   // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north / west of 3075 around the Dark Wizards and Jail guards
-  if (from.x <= 3150 && to.x <= 3150 && (from.z < NORTH_Z || to.z < NORTH_Z) && passesNearDraynorHazard(from, to)) {
-    const waypoints: HelperPoint[] = [];
-    if (from.x >= 3130 && to.x < NORTH_MID.x) waypoints.push(NORTH_MID);
-    const clampNorthX = (x: number) => Math.min(Math.max(x, 3075), 3128);
-
-    if (from.x >= 3075 && from.z < NORTH_Z) {
-      waypoints.push({ x: clampNorthX(from.x), z: NORTH_Z });
-      if (to.x < 3075) waypoints.push({ x: 3072, z: NORTH_Z });
-    } else if (from.x < 3075 && from.z < NORTH_Z) {
-      waypoints.push({ x: 3072, z: NORTH_Z });
-    }
-
-    if (to.x >= 3075 && to.z < NORTH_Z) {
-      waypoints.push({ x: clampNorthX(to.x), z: NORTH_Z });
-    } else if (to.x < 3075 && to.z < NORTH_Z && from.x >= 3075) {
-      waypoints.push({ x: 3072, z: NORTH_Z });
-    }
-
-    if (to.x >= 3130 && from.x < NORTH_MID.x) waypoints.push(NORTH_MID);
-    waypoints.push(to);
-    return dedupeWaypoints(waypoints);
+  // Between the houses of Draynor and NORTH_EAST the straight line is clear of the jail, but the shortest path is not.
+  const [westEnd, eastEnd] = from.x <= to.x ? [from, to] : [to, from];
+  const byJail = westEnd.x < NORTH_MID.x && eastEnd.x >= 3130;
+  const houses = westEnd.z >= 3240 && westEnd.z < 3280;
+  if (from.x <= 3150 && to.x <= 3150 && ((byJail && houses) || ((from.z < NORTH_Z || to.z < NORTH_Z) && passesNearDraynorHazard(from, to)))) {
+    const north = (p: HelperPoint): HelperPoint => (p.x >= 3130 ? NORTH_EAST : { x: p.x < 3075 ? 3072 : p.x, z: NORTH_Z });
+    return dedupeWaypoints([
+      ...(from.z < NORTH_Z ? [north(from)] : []),
+      ...(byJail ? [NORTH_MID] : []),
+      ...(to.z < NORTH_Z || (to.x < 3075 && from.z < NORTH_Z) ? [north(to)] : []),
+      to,
+    ]);
   }
 
   // The western detour via Lumbridge would put Al Kharid shoppers on the
@@ -1936,7 +1932,7 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
   // Only the way to the south of Lumbridge needs a point: the shortest one passes the jail.
   const [northEnd, southEnd] = from.z >= to.z ? [from, to] : [to, from];
-  if (northEnd.x < 3060) return southEnd.x > 3150 && southEnd.z < 3250 ? [NORTH_EAST, to] : [to];
+  if (northEnd.x < 3060) return southEnd.x >= 3130 && southEnd.z < 3250 ? [NORTH_EAST, to] : [to];
   // Edgeville and Barbarian Village are west of this tile: only Varrock needs it.
   const varrockWest = northEnd.x >= 3150 ? [{ x: 3175, z: 3415 }] : [];
 

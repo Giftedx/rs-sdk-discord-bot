@@ -112,8 +112,19 @@ describe('the words of a request', () => {
   });
 
   test('a price is no limit on the work, and "do not forget" is none', () => {
-    for (const text of ['buy a tinderbox for up to 5 coins', "don't forget to bank the logs"]) expect([text, hasLimit(text)]).toEqual([text, false]);
-    for (const text of ['kill 5 cows without dying', "don't sell the logs", 'bank everything except the axe']) expect([text, hasLimit(text)]).toEqual([text, true]);
+    for (const text of ['buy a tinderbox for up to 5 coins', "don't forget to bank the logs", 'do not forget to bank the logs', 'keep fishing', 'keep on killing cows', 'keep the logs in the bank']) expect([text, hasLimit(text)]).toEqual([text, false]);
+    for (const text of ['kill 5 cows without dying', "don't sell the logs", 'bank everything except the axe', 'keep the key']) expect([text, hasLimit(text)]).toEqual([text, true]);
+  });
+
+  test('a limit is no part of its step, and no step hides behind the words of a limit', () => {
+    for (const [request, ...parts] of [
+      ['kill 5 cows but keep the key', 'kill 5 cows'], ['chop 5 logs, do not bank them', 'chop 5 logs'], ["kill 5 cows and don't die, then bank everything", 'kill 5 cows', 'bank everything'],
+      ['kill 5 cows with no food, never eat', 'kill 5 cows'], ['only use magic and kill 5 cows', 'kill 5 cows'], ['kill 5 cows, avoid the bull and never go to the bank', 'kill 5 cows'], ['keep the key'],
+      ['chop 5 logs and keep them in the bank', 'chop 5 logs', 'keep them in the bank'], ['kill 5 cows, keep fishing', 'kill 5 cows', 'keep fishing'],
+      ...["but don't forget to", ', but do not forget to', 'but remember to', 'but also'].map(but => ['chop 5 logs ' + but + ' bank them', 'chop 5 logs', 'bank them']),
+      ...["kill cows but don't stop before we have 20 hides", "kill cows and don't stop until we have 20 hides", 'kill 5 cows and avoid the guards while you fish',
+        'chop 5 logs but keep some logs to burn them', "chop 5 logs and don't come back without a pot"].map(request => [request, request]),
+    ]) expect([request, ...steps(request!)]).toEqual([request, ...parts]);
   });
 
   test('a long message without sense is read quickly', () => {

@@ -210,13 +210,21 @@ function brought(parts: string[], i: number, did: Facts['did']): { names: string
   for (const part of parts.slice(0, i).filter(p => !KEEPS_ITEMS.test(p)).reverse()) {
     const step = gatherStep(part);
     if (!step || PRONOUN.test(step.name)) break;
-    names.push(...step.items.flatMap(item => gathered(did.gained, step.verb, item)));
-    min += step.min;
+    const own = step.items.flatMap(item => gathered(did.gained, step.verb, item));
+    names.push(...own);
+    // "Get 40 attack" and "get a slayer task" bring no items.
+    if (own.length) min += step.min;
     // Bars and meals used up what came before them.
     if (INPUT[step.verb]) break;
   }
   return { names: [...new Set(names)], min: min || 1 };
 }
+
+/** How many of these the steps after this one ask for. They can come in after a visit to the bank. */
+const askedLater = (parts: string[], i: number, name: string): number => parts.slice(i + 1).reduce((n, part) => {
+  const step = gatherStep(part);
+  return n + (step?.items.some(item => gathered({ [name]: 1 }, step.verb, item).length) ? step.min : 0);
+}, 0);
 
 /** "Cook them", "smith the bars": the work uses up what the step names, so none of it stays when the step is done. */
 const USE_ALL = new RegExp(`^(${Object.keys(INPUT).join('|')}) (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|their|all) (.+))$`);
@@ -264,7 +272,7 @@ const GONE = /^(sell|drop) (.+?)(?: to (?:the |an? )?[a-z' ]+)?$/;
 
 // ---------- places ----------
 
-/** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
+/** The most tiles between the account and the stand tile of a bank, or a named area, that still count as "at" it. */
 const AT_BANK_TILES = 10;
 const AT_TILE = 3;
 const PLACE_NICKNAMES = new Map(Object.entries({
@@ -512,12 +520,13 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   if (move && !move.out && after) {
     const { min, name: what } = amount(move.what);
     const both = /^(?:everything )?in (?:the |your |our )?(?:pack|bag|backpack|inventory) and worn$/.test(what);
-    const pronoun = PRONOUN.test(what);
-    const vague = both || pronoun || EVERYTHING.test(what);
+    const vague = both || PRONOUN.test(what) || EVERYTHING.test(what);
     const moved = Object.entries(did.banked).filter(([, n]) => n > 0);
     // What the step before brought must be in the bank: other items prove nothing about it.
     const { names: own, min: ownMin } = vague ? brought(parts, i, did) : { names: [], min: 1 };
-    const missing = own.filter(name => !moved.some(([item]) => item === name));
+    // "Chop 5 logs and bank" means the logs. The axe can stay in the backpack.
+    const pronoun = PRONOUN.test(what) || (own.length > 0 && /^(?:it all)?$/.test(what));
+    const missing = own.filter(name => !moved.some(([item]) => item === name) && did.gained[name]! > askedLater(parts, i, name));
     if (missing.length) return unknown('I did not see the ' + missing.join(' and the ').toLowerCase() + ' go into the bank.');
     // The next steps can fill the backpack again, so an earlier step needs what stayed in it at the bank.
     const then = last ? [] : did.deposits.filter(d => !own.length || own.some(name => Object.hasOwn(d.held, name)));
@@ -549,7 +558,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     }
   }
 
-  const slayer = slayerTask(text, f);
+  // "Get a Slayer task, then finish it."
+  const isIt = /^(?:finish|complete|do) (?:it|(?:the|this|that) (?:task|assignment))$/.test(text) && /^get .*\bslayer (?:task|assignment)$/.test(parts[i - 1] ?? '');
+  const slayer = slayerTask(isIt ? 'finish the slayer task' : text, f);
   if (slayer) return slayer;
 
   const buy = /^buy ((?:(?! for | and |,).)+) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);
@@ -731,22 +742,30 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     }
     const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
     // "Without dying" is a limit, "get level 20 in mining" has no place, and "bank everything in the bag" needed an open bank.
-    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && bankMove(part) || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
+    const move = bankMove(part);
+    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
     // "Get 20 feathers from chickens."
     if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
-    const words = stems(asked);
+    const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
     const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
-    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }] : worldKnowledge().areas().filter(a => has(a.name));
+    // "Bank them in Varrock" needs a bank there. The account can come near Varrock and use the bank of Draynor.
+    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
+      : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
     // A dungeon lies below the place with its name.
     const up = (z: number) => (z >= 6400 ? z - 6400 : z);
-    const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
+    const within = (tiles: number) => trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
+      s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
+    // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
+    const wide = x || /^(?:near|by|around|outside|close to|next to|[a-z-]+ of) /.test(phrase);
+    const there = move ? within(AT_BANK_TILES) : wide ? within(NEAR_PLACE_TILES)
+      : within(AT_BANK_TILES) || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));
     // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
     const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
-    if (!stock && trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+    if (!stock && there) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX && (move || !within(NEAR_PLACE_TILES))) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

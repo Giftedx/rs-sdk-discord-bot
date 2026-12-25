@@ -155,6 +155,12 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned', 'done'] }, null)).toBeNull();
     // The task that ended was the old one.
     expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned'] }, null)?.finishStatus).toBe('unverified');
+    for (const request of ['get a slayer task, then finish it', 'get a new slayer task. go do it', 'get a slayer task, then complete the task']) {
+      expect([request, run(request, { slayer: ['assigned', 'done'] }, null)]).toEqual([request, null]);
+      expect([request, run(request, { slayer: ['done', 'assigned'] }, null)?.finishStatus]).toEqual([request, 'unverified']);
+    }
+    // Here "it" is no new Slayer task.
+    for (const request of ['get 10 mining, then finish it', 'do a slayer task, then finish it']) expect(proofOf(request, { slayer: ['assigned', 'done'] }, at(0, 0)).at(-1)).toBe('unknown: I could not check "finish it" in the game.');
   });
 
   test('"more", "another" and "the" quest use the quest messages of the request', () => {
@@ -444,6 +450,8 @@ describe('a request as players type it, and what the bot saw', () => {
     const start = { bag: { ...axe, Shrimps: 3 } };
     const chopped = { bag: { ...axe, Shrimps: 3, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
     const caught = { bag: { ...axe, 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    const logs = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
+    const banked = { bag: axe, bank: { Logs: 5 }, at: V };
     check([
       ['chop 10 oak logs, then bank them', 'done', ['+ Oak logs +10', '+ Bank: Oak logs +10'], [start, chopped, { ...start, bank: { 'Oak logs': 10 } }]],
       ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? I did not see the oak logs go into the bank.'], [start, chopped, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 3 } }]],
@@ -453,6 +461,13 @@ describe('a request as players type it, and what the bot saw', () => {
       // A cooked item has another name, so the bot asks only that this request brought it.
       ['catch 5 shrimps, cook them, then bank them', 'done', ['+ Shrimps +5', '+ Cooking +150 xp', '+ Bank: Shrimps +5'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: axe, bank: { Shrimps: 5 } }]],
       ['catch 5 shrimps, cook them, then bank them', 'unverified', ['+ Shrimps +5', '+ Cooking +150 xp', '? The bank got nothing that this request brought.'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5 }, bank: axe }]],
+      // The oak logs came in after the visit to the bank, because the last step asks for them.
+      ...['chop 5 logs, bank them, then chop 5 oak logs', 'chop some logs, bank them, then chop 5 oak logs'].map((request): Row => [request, 'done', ['+ Logs and Oak logs +10', '+ Bank: Logs +5', '+ Oak logs +5'], [{ bag: axe }, logs, banked, { bag: { ...axe, 'Oak logs': 5 }, xp: { Woodcutting: 313 } }]]),
+      ['chop 5 logs, bank them, then chop 5 oak logs', 'unverified', ['+ Logs and Oak logs +12', '? I did not see the oak logs go into the bank.', '+ Oak logs +7'], [{ bag: axe }, logs, banked, { bag: { ...axe, 'Oak logs': 7 }, xp: { Woodcutting: 388 } }]],
+      ['chop 5 logs, bank them, then chop 5 oak logs', 'unverified', ['+ Logs and Oak logs +10', '? I did not see the logs go into the bank.', '+ Oak logs +5'], [{ bag: axe }, logs, { bank: { Coins: 5 }, at: V }, { bag: { ...axe, Logs: 5, 'Oak logs': 5 }, xp: { Woodcutting: 313 } }]],
+      // A level is no item, so nobody misses it in the bank.
+      ['get 10 attack, chop 5 logs, then bank them', 'done', ['+ Attack is level 10', '+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...logs, level: { Attack: 10 } }, banked]],
+      ['get 10 attack, chop 5 logs, then bank them', 'unverified', ['+ Attack is level 10', '+ Logs +5', '? The bank got 4 of them.'], [{ bag: axe }, { ...logs, level: { Attack: 10 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 4 } }]],
       // The backpack was empty at the bank once, but that was before the work.
       ['bank everything, chop 10 oak logs, bank everything, then chop 10 more oak logs', 'unverified', ['+ Bank: Shrimps +3', '+ Oak logs +20', '? I did not see the oak logs go into the bank.', '+ Oak logs +20'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 } }, { bag: { 'Oak logs': 20 }, xp: { Woodcutting: 750 } }]],
     ]);
@@ -494,12 +509,13 @@ describe('a request as players type it, and what the bot saw', () => {
   test('"from the bank" needs the bank, and "put it in the bank" is a deposit', () => {
     const stock = { bank: { Lobster: 50, Coins: 900 } };
     const got = { bag: { Lobster: 10 }, bank: { Lobster: 40, Coins: 900 }, at: V };
+    const chopped = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
     check([
       ['take 10 lobsters from the bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
       ['grab some lobsters from the varrock west bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
       ['withdraw some food', 'unverified', [], [stock, got]],
       // The lobsters lay on a table. The bank still has all of its own.
-      ['get 10 lobsters out of the bank', 'unsuccessful', ['x I saw 0 of 10 lobsters leave the bank.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]],
+      ...['get 10 lobsters out of the bank', 'get 10 lobsters from the bank in varrock'].map((request): Row => [request, 'unsuccessful', ['x I saw 0 of 10 lobsters leave the bank.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]]),
       ['take 10 lobsters from the bank', 'unverified', ['? I did not see what the bank held before and after.'], [{}, { bag: { Lobster: 10 } }]],
       ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
       ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
@@ -507,8 +523,16 @@ describe('a request as players type it, and what the bot saw', () => {
       ['bank some logs', 'done', ['+ Bank: logs +2'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank a few logs', 'unverified', ['? The bank got 2 of them. You asked for a few.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank at varrock', 'done', ['+ Bank: Shrimps +3'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 }, at: V }]],
-      // The bed of trees is near a bank. That is no withdrawal.
-      ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
+      // "Chop logs and bank" leaves the axe in the backpack. "Bank everything" does not.
+      ...['chop 5 logs and bank', 'chop 5 logs, then go bank', 'chop 5 logs and bank it all', 'pls chop 5 logs and bank em all thx', 'chop 5 logs and bank them all in varrock!'].flatMap((request): Row[] => [
+        [request, 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, chopped, { bag: axe, bank: { Logs: 5 }, at: V }]],
+        [request, 'unverified', ['+ Logs +5', '? The bank got 3 of them.'], [{ bag: axe }, chopped, { bag: { ...axe, Logs: 2 }, bank: { Logs: 3 }, at: V }]],
+      ]),
+      ...['chop 5 logs and bank everything', 'kill 3 cows and bank', 'go bank'].map((request): Row => [request, 'unverified',
+        [...(request.startsWith('chop') ? ['+ Logs +5'] : request.startsWith('kill') ? ['+ 3 cows fell'] : []), '? The bank holds more now, but the backpack still holds 1 used slot.'],
+        [{ bag: axe }, chopped, { bag: axe, bank: { Logs: 5 }, at: V }], { felled: { Cow: 3 } }]),
+      // The trees are near a bank. That is no withdrawal. Without XP the logs can also come from the ground.
+      ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5', '? I did not check "from the trees".'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
     ]);
   });
 
@@ -729,20 +753,36 @@ describe('a request as players type it, and what the bot saw', () => {
 
   test('a place on the map and a time are a part of the request too', () => {
     const cut = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
-    const [L, F]: [number, number][] = [[3222, 3218], [2965, 3380]];
+    const [L, F, D, nearV]: [number, number][] = [[3222, 3218], [2965, 3380], [3092, 3243], [3230, 3370]];
+    const smelted: Look[] = [{ bag: { 'Copper ore': 5, 'Tin ore': 5 }, at: [3275, 3186] }, { bag: { 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
     check([
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
+      // The furnace of Al Kharid is near Lumbridge and not in it. The map says so, and the bot does not call it a failure.
+      ['smelt 5 bronze bars in al kharid', 'done', ['+ Bronze bars +5'], smelted],
+      ['smelt 5 bronze bars in lumbridge', 'done', ['+ Bronze bars +5', '? I did not check "in lumbridge".'], smelted],
+      ['smelt 5 bronze bars near lumbridge', 'done', ['+ Bronze bars +5'], smelted],
+      ['smelt 5 bronze bars in falador', 'unverified', ['+ Bronze bars +5', '? I did not see the account near Falador.'], smelted],
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218), not at the place you asked for.'], [{ at: F }, { at: L }]],
       // The map has more than one place with this word in its name, and the account was at none of them.
       ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account near Ardougne.'], [{ bag: axe }, cut]],
       ['chop 5 logs near ardougne', 'done', ['+ Logs +5'], [{ bag: axe, at: [2620, 3300] }, cut]],
-      ['withdraw 5 logs from the varrock bank', 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
+      ...['withdraw 5 logs from the varrock bank', 'get 5 logs from the bank in varrock'].flatMap((request): Row[] => [
+        [request, 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
+        [request, 'unverified', ['+ Bank: logs \u22125', '? I did not see the account at the bank: Varrock.'], [{ bank: { Logs: 9 }, at: nearV }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: D }]],
+      ]),
+      // The account came near Varrock, but the logs went into another bank. Lumbridge has no bank at all.
+      ['chop 5 logs and bank them in varrock', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
+      ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
+      ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['chop 5 logs near varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
       // Near means near, and a dungeon lies below its place.
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
+      ['mine 5 coal in falador', 'done', ['+ Coal +5'], [{ bag: pick, at: [3040, 9780] }, { bag: { ...pick, Coal: 5 }, xp: { Mining: 250 } }]],
       // A name that the map does not have can be anywhere. The receipt gets no seal then.
       ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
@@ -768,6 +808,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
       ['chop 5 logs by tonight', 'unverified', ['+ Logs +5', '? I could not check "by tonight".'], [{ bag: axe }, cut]],
       ['kill 5 goblins without dying', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
+      ['kill 5 goblins but keep the key', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
+      ['kill 5 goblins but keep the key', 'unverified', ['? I saw 3 of 5 goblins fall.', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 3 } }],
+      ['chop 5 logs, do not bank them', 'done', ['+ Logs +5', '? I did not check the limits in your request.'], [{ bag: axe }, cut]],
+      ["chop 5 logs but don't forget to bank them", 'unverified', ['+ Logs +5', '? I did not see the logs go into the bank.'], [{ bag: axe }, cut]],
+      ['chop 5 logs and keep them in the bank', 'unverified', ['+ Logs +5', '? I could not check "keep them in the bank" in the game.'], [{ bag: axe }, cut]],
     ]);
   });
 
