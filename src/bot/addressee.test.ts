@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { addresseeParts, addresseePrompt, classifyMessage, classifyMessageWithSystem, isCancel, isPlainStop, isUnambiguousStop, ownRequestAim, parseAddressee, shouldFastSkipAmbient } from './addressee';
+import { RECEIPT_LABELS } from './receipt';
 
 const input = { botName: 'rs-bot', history: [{ author: 'ann', isBot: false, text: 'the bot is slow today' }], author: 'bob', text: 'go chop trees', direct: false };
 
@@ -163,6 +164,13 @@ test('"cancel my request" aims at an own request, and of two at the one that wai
   }
   for (const t of ['stop my request', 'please stop my own request now']) expect(ownRequestAim(t)).toBe('running');
   for (const t of ['cancel', 'stop fishing', 'drop my logs', "don't cancel my request", 'cancel the request']) expect(ownRequestAim(t)).toBeNull();
+});
+
+test('the model learns that an answer is a request, and that a request that waits can be stopped', () => {
+  const { system } = addresseeParts(input);
+  expect(system).toMatch(new RegExp(`"instruction" = [^;]*an answer to its "${RECEIPT_LABELS.blocked}" message`));
+  const taken = /"stop" = [^;]*a request that waits \("([^"]+)"\)/.exec(system)?.[1];
+  expect(ownRequestAim(taken ?? '')).toBe('waiting');
 });
 
 test('"cancel" is not "stop"', () => {
