@@ -2383,6 +2383,7 @@ describe('a question of the bot, and "continue"', () => {
   test('an answer needs no wait, and a refusal gives the typed words back', async () => {
     const { t, row } = await asked();
     const form = `${ANSWER_MODAL_PREFIX}${row}`;
+    expect((await t.submitForm('robin', form, ' \u2060 '))[0]!.content).toBe('Your answer was empty.');
     t.db.setPaused(t.guild, true);
     for (const uid of ['a', 'b', 'c', 'd', 'e']) t.db.enqueueInstruction(t.guild, uid, `chop ${uid}`, 'instruction', { userId: uid });
     const [full] = await t.submitForm('robin', form, 'Use the west gate, as in https://example.org/map');

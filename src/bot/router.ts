@@ -1370,7 +1370,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
   async function onModal(interaction: ModalSubmitInteraction): Promise<void> {
     if (ctx.stopping || !interaction.customId.startsWith(ANSWER_MODAL_PREFIX)) return;
-    const answer = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
+    const typed = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
+    const answer = hasVisible(typed) ? typed : '';
     await queueFromPress(interaction, interaction.member as RoleCheckMember, interaction.user?.id, () => answer
       ? furtherRequest(Number(interaction.customId.slice(ANSWER_MODAL_PREFIX.length)), answer)
       : { refuse: 'Your answer was empty.' }, answer);
