@@ -47,6 +47,13 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, GAMELINK_TOKEN_FILE: '/etc/gl/token' }, '/r')).toThrow(/GAMELINK_SOCKET/);
     expect(() => loadBotConfig({ ...base, DISCORD_GALLERY_THREAD: 'adventure-log' }, '/r')).toThrow(/must differ/);
   });
+  test('one line names every setting that is missing', () => {
+    const missing = (env: Record<string, string>) => { try { loadBotConfig(env, '/r'); return ''; } catch (err) { return (err as Error).message; } };
+    expect(missing({})).toBe('missing settings: DISCORD_TOKEN, DISCORD_CHANNEL_ID, RS_ACCOUNT, RS_PASSWORD (docs/running-the-bot.md#settings-reference)');
+    // Gamelink holds the password in split mode, and the entries of GUILDS_FILE name their own channel, account and password.
+    expect(missing({ GAMELINK_SOCKET: '/run/gl.sock' })).toStartWith('missing settings: DISCORD_TOKEN, DISCORD_CHANNEL_ID, RS_ACCOUNT (');
+    expect(missing({ GUILDS_FILE: 'guilds.json' })).toStartWith('missing settings: DISCORD_TOKEN (');
+  });
   test('the demo world needs RS_ALLOW_DEMO=1', () => {
     expect(() => loadBotConfig({ ...base, RS_SERVER_HOST: '' }, '/r')).toThrow(/RS_ALLOW_DEMO/);
     expect(loadBotConfig({ ...base, RS_SERVER_HOST: '', RS_ALLOW_DEMO: '1' }, '/r').game.serverHost).toBe('rs-sdk.maxbittker.com');

@@ -94,8 +94,11 @@ export function loadBotConfig(
   rootDir: string,
   readFile: (path: string) => string = p => readFileSync(p, 'utf8'),
 ): BotConfig {
-  const discordToken = env.DISCORD_TOKEN ?? '';
-  if (discordToken === '') throw new ConfigError('DISCORD_TOKEN must be set');
+  // All of them in one line. A new host would else learn one name at each start.
+  const oneGuild = env.GUILDS_FILE ? [] : ['DISCORD_CHANNEL_ID', 'RS_ACCOUNT', ...(env.GAMELINK_SOCKET || env.GAMELINK_TOKEN_FILE ? [] : ['RS_PASSWORD'])];
+  const missing = ['DISCORD_TOKEN', ...oneGuild].filter(name => !env[name]);
+  if (missing.length) throw new ConfigError(`missing settings: ${missing.join(', ')} (docs/running-the-bot.md#settings-reference)`);
+  const discordToken = env.DISCORD_TOKEN!;
   const effort = (env.AI_EFFORT || 'medium') as Effort;
   if (!EFFORTS.includes(effort)) throw new ConfigError(`AI_EFFORT must be one of ${EFFORTS.join(', ')}`);
   const model = env.AI_MODEL || 'claude-sonnet-5-5';
