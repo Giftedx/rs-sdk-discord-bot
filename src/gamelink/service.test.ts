@@ -81,7 +81,7 @@ describe('gamelink socket: long requests', () => {
       pending.push(done);
     });
     const slowOk: ServedGuildLink = { ...g, frame: async () => { await delay(1_200); return PNG; } };
-    const slowCut: ServedGuildLink = { ...g, frame: async () => { await delay(5_000); return PNG; } };
+    const slowCut: ServedGuildLink = { ...g, frame: async () => { await delay(9_000); return PNG; } };
     const svcOk = serveGameLink({ link: { guilds: new Map([['main', slowOk]]), close: async () => {} }, socketPath: sockOk, token: TOKEN, idleTimeoutS: 5 });
     const svcCut = serveGameLink({ link: { guilds: new Map([['main', slowCut]]), close: async () => {} }, socketPath: sockCut, token: TOKEN, idleTimeoutS: 1 });
     try {
