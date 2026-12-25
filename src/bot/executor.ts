@@ -1179,6 +1179,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       chainProgress.set(rootId, addStepProgress(earlier, cur));
       if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
     }
+    // The step had ended when this stop came, so the stop ends what is left of the request.
+    if (cur.stoppedBy && result.finishStatus === 'more') result.stopReason = 'aborted';
     // A crash must not leave a finished step without its promised next step.
     const { cont, outcome, ended } = db.raw.transaction(() => {
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
@@ -1325,6 +1327,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const call = over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null;
     const called = call && await ch.send(call).then(m => m.id, err => { log(`the player was not called: ${errText(err)}`); });
     showed(row, called || await deliverResult(msg, ch, done, log));
+    // A stop during the drawing ended the next step, and this result still promises it.
+    if (ended === 'continuing' && db.requestOutcome(row.id) === 'stopped') void refreshResult(ctx, row.id);
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (

@@ -18,6 +18,7 @@ import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
 import { createDeedsWatcher, noDeeds } from './deeds';
+import { createStopper } from './stop';
 import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
@@ -1986,6 +1987,38 @@ describe('continue mode', () => {
     } finally {
       await executor.stopRunning();
       db.close();
+    }
+  });
+
+  test('a stop after the last turn of the AI ends the request, before its next step is queued and while its card is drawn', async () => {
+    for (const late of ['save', 'draw']) {
+      const { ctx, db } = stepContext(async () => finishReply({ summary: 'I have 8 logs so far.', status: 'more' }));
+      const { shown } = liveChannel(ctx);
+      const { endRequest } = createStopper(ctx, () => {});
+      const executor = createGuildExecutor(ctx);
+      const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'collect 60 logs', 'instruction', { userId: 'u-alice' });
+      const said: unknown[] = [];
+      const stop = async () => { if (!said.length && ctx.current && !ctx.current.agent) said.push(endRequest(root, { id: 'u-alice', name: 'alice', operator: false })); };
+      if (late === 'save') ctx.quests.sync = async () => { await stop(); return null; };
+      else Object.assign(ctx, { draw: async () => { await stop(); return null; } });
+      ctx.cfg.cards = late === 'draw';
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        await Bun.sleep(5);
+        expect(said).toEqual([{ said: late === 'save' ? 'I am wrapping up that request right now.'
+          : 'Okay, I ended the next step of your request: collect 60 logs. You can say continue.' }]);
+        expect(db.requestOutcome(root)).toBe('stopped');
+        expect([...shown.values()]).toHaveLength(1);
+        const [result] = [...shown.values()];
+        expect(result!.text).toStartWith('**Stopped** (from alice): collect 60 logs');
+        expect(result!.text).toContain('I have 8 logs so far.');
+        expect(result!.text).not.toContain('I go on with step');
+        expect(result!.buttons[0]).toBe('Continue');
+      } finally {
+        await executor.stopRunning();
+        db.close();
+      }
     }
   });
 
