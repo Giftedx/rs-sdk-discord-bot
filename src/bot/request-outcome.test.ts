@@ -375,7 +375,7 @@ describe('a request as players type it, and what the bot saw', () => {
     const look = (seen: Look, open: boolean) => {
       now = { ...now, ...seen, xp: { ...now.xp, ...seen.xp } };
       const [x, z] = now.at;
-      const skills = Object.fromEntries(['Attack', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
+      const skills = Object.fromEntries(['Attack', 'Strength', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Smithing', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
       const state = { x, z, plane: 0, bankOpen: open, inventory: now.bag, equipment: now.worn, slots: slots(now.bag).length, skills } as unknown as CompactState;
       // A bank always holds something here: an empty list means that the bot does not know the bank yet.
       observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
@@ -488,9 +488,44 @@ describe('a request as players type it, and what the bot saw', () => {
       ['burn all the logs', 'unverified', ['? The backpack still holds 4 Logs.'], [{ bag: { Logs: 5 } }, { bag: { Logs: 4 }, xp: { Firemaking: 40 } }]],
       // The shrimps at the end are the next catch.
       ['cook the shrimps, then catch 5 more shrimps', 'done', ['+ Shrimps +5', '+ Shrimps +5'], [caught, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5, 'Raw shrimps': 5 }, xp: { Fishing: 100 } }]],
-      // The fire burned the other logs. The walk after it hides the backpack of that time, so the count must show it.
+      // The fire burned the other logs.
       ['burn the oak logs, then walk to falador', 'done', ['+ Firemaking +120 xp', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { Logs: 2 }, xp: { Firemaking: 120 } }, { at: [2965, 3380] }]],
-      ['burn the oak logs, then walk to falador', 'unverified', ['? I could not check "burn the oak logs" in the game.', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }, { at: [2965, 3380] }]],
+      ['burn the oak logs, then walk to falador', 'unverified', ['? The backpack still holds 3 Oak logs.', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }, { at: [2965, 3380] }]],
+      // The next catch or a fight can bring more of them, so there the count of the used logs must show it.
+      ['burn the oak logs, then kill 5 cows', 'unverified', ['? I could not check "burn the oak logs" in the game.', '+ 5 cows fell'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }], { felled: { Cow: 5 } }],
+    ]);
+  });
+
+  test('"them" is used up when the step ends, also when the next step takes the rest to the bank', () => {
+    const tools = { Hammer: 1, Tinderbox: 1 };
+    const [ore, bars] = [{ bag: { ...pick, ...tools, 'Iron ore': 10 }, xp: { Mining: 350 } }, { bag: { ...tools, 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
+    const smelt: Look = { bag: { ...tools, 'Copper ore': 5, 'Tin ore': 5 } };
+    const caught = { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    check([
+      ['mine 10 iron ore, then smelt them', 'done', ['+ Iron ore +10', '+ Smithing +63 xp'], [{ bag: { ...pick, ...tools } }, ore, { bag: { ...pick, ...tools, 'Iron bar': 5 }, xp: { Smithing: 63 } }]],
+      ['mine 10 iron ore, then smelt them', 'unverified', ['+ Iron ore +10', '? The backpack still holds 9 Iron ore.'], [{ bag: { ...pick, ...tools } }, ore, { bag: { ...pick, ...tools, 'Iron ore': 9, 'Iron bar': 1 }, xp: { Smithing: 13 } }]],
+      // The furnace gives Smithing XP too. That is no proof of the anvil.
+      ['smelt 5 bronze bars, then smith them', 'done', ['+ Bronze bars +5', '+ Smithing +93 xp'], [smelt, bars, { bag: { ...tools, 'Bronze dagger': 5 }, xp: { Smithing: 93 } }]],
+      ['smelt 5 bronze bars, then smith them', 'unverified', ['+ Bronze bars +5', '? The backpack still holds 5 Bronze bar.'], [smelt, bars]],
+      ['smelt 5 bronze bars, smith them, then walk to falador', 'unverified', ['+ Bronze bars +5', '? The backpack still holds 5 Bronze bar.', '+ At Falador'], [smelt, bars, { at: [2965, 3380] }]],
+      ['chop 5 logs and light them', 'done', ['+ Logs +5', '+ Firemaking +200 xp'], [{ bag: tools }, { bag: { ...tools, Logs: 5 }, xp: { Woodcutting: 125 } }, { bag: tools, xp: { Firemaking: 200 } }]],
+      ['chop 5 logs and light them', 'unverified', ['+ Logs +5', '? The backpack still holds 4 Logs.'], [{ bag: tools }, { bag: { ...tools, Logs: 5 }, xp: { Woodcutting: 125 } }, { bag: { ...tools, Logs: 4 }, xp: { Firemaking: 40 } }]],
+      ['catch 5 shrimps, cook them and bank them', 'unverified', ['+ Shrimps +5', '? The bank got 4 Raw shrimps.', '+ Bank: 2 kinds of items added'], [{}, caught, { bag: { 'Raw shrimps': 4, Shrimps: 1 }, xp: { Cooking: 30 } }, { bag: {}, bank: { 'Raw shrimps': 4, Shrimps: 1 } }]],
+      ['cook the shrimps, then bank them', 'done', ['+ Shrimps +5', '+ Bank: Shrimps +5'], [{ bag: { 'Raw shrimps': 5 } }, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: {}, bank: { Shrimps: 5 } }]],
+      ['cook the shrimps, then bank them', 'unverified', ['? The bank got 4 Raw shrimps.', '+ Bank: Shrimps +1'], [{ bag: { 'Raw shrimps': 5 } }, { bag: { 'Raw shrimps': 4, Shrimps: 1 }, xp: { Cooking: 30 } }, { bag: {}, bank: { 'Raw shrimps': 4, Shrimps: 1 } }]],
+    ]);
+  });
+
+  test('the XP of one step is no proof of the next step in the same skill', () => {
+    const D: [number, number] = [3092, 3243];
+    const caught = { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    const more = (skill: string) => '? I could not check that this step gave more ' + skill + ' XP.';
+    check([
+      ['fish at draynor, bank everything, then fish again', 'unverified', ['+ Fishing +50 xp', '+ Bank: Raw shrimps +5', more('Fishing')], [{ at: D }, caught, { bag: {}, bank: { 'Raw shrimps': 5 } }]],
+      ['chop 5 logs, then train woodcutting', 'unverified', ['+ Logs +5', more('Woodcutting')], [{ bag: axe }, { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } }]],
+      ['light a fire, then light a fire', 'unverified', ['+ Firemaking +40 xp', more('Firemaking')], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp: { Firemaking: 40 } }]],
+      ['train attack, then train strength', 'done', ['+ Attack +40 xp', '+ Strength +40 xp'], [{}, { xp: { Attack: 40, Strength: 40 } }]],
+      ['train attack, then train combat', 'unverified', ['+ Attack +40 xp', more('Attack')], [{}, { xp: { Attack: 40 } }]],
     ]);
   });
 

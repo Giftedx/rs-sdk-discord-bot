@@ -74,8 +74,9 @@ describe('nextIdeas', () => {
     const felled = { Chicken: 5, Cow: 20, 'Hill giant': 20 };
     // The account came by each place that an idea can name.
     const trail = [{ x: 3212, z: 3424, plane: 0 }, ...worldKnowledge().areas().map(a => ({ x: a.anchor.x, z: a.anchor.z, plane: 0 }))];
-    // The other 200 bones are under the ground.
-    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries({ ...loot, Bones: 1000 })) }, slayer: ['done'], deeds: { trail, talked: [], hit: {}, felled } } as unknown as RunningInstruction;
+    // The other 200 bones are under the ground, and the other raw fish went on the fire.
+    const left = { ...loot, ...Object.fromEntries(['Bones', 'Raw shrimps', 'Raw trout', 'Raw salmon', 'Raw lobster'].map(n => [n, 1000])) };
+    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries(left)) }, slayer: ['done'], deeds: { trail, talked: [], hit: {}, felled } } as unknown as RunningInstruction;
     const idle = { gainedItems: {}, bank: {} } as unknown as RunningInstruction;
     const boards = [old, facts(), facts({ skills: { Attack: [20, 0], Woodcutting: [20, 0], Fishing: [20, 0], Mining: [20, 0] } }),
       goal('item_count', 'Raw shark', 1500, 340), goal('coins', 'Coins', 10_000, 8_800), goal('skill_xp', 'Fishing', 100_000, 95_000), goal('quests', 'Quests', 5, 3)];

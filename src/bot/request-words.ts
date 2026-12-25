@@ -98,6 +98,7 @@ const SAME_STEP: [RegExp, string][] = [
   [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME})$`), 'bank $1 in $2'],
   [/^(?:chop|cut)(?: down)? (?=(?:.+ )?(?:logs?|trees?|wood|oaks?|willows?|maples?|yews?)\b)/, 'chop '],
   [/^(?:light|make|build|start) (?:an?|the|some) (?:camp)?fires?$/, 'light the fire'],
+  [/^light (?=(?:(?:all|both) (?:of )?)?(?:them|it|those|these)$|.*\blogs?$)/, 'burn '],
   [new RegExp(`^(fish|mine|chop|train [a-z]+) (?=${TIME}$)`), '$1 for '],
   // "Train woodcutting on oaks" asks for oak logs.
   [new RegExp(`^((?:train|practi[cs]e|level|work on)(?: up| our| your| my| the)* (?!${COMBAT})[a-z]+) on (?!${ON_PLACE}$)`), '$1 for '],
