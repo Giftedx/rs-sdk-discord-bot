@@ -18,6 +18,7 @@ function fixture(opts: { confirm?: boolean; runs?: boolean } = {}) {
     instructionHistory: new Map(),
     current: null,
     card: { update: async () => { order.push('card'); } },
+    endEarly: () => false,
     runNext: () => {
       order.push('run');
       const row = db.nextWaiting('g1');

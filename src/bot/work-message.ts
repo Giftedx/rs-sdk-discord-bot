@@ -218,7 +218,7 @@ export async function settleWorkMessage(ctx: Ctx, id: string): Promise<boolean> 
         // This message still says that the work goes on.
         if (shown !== work.message) await ch.messages.delete(work.message).catch(orGone);
       } else if (!receipt) {
-        // Nobody asked for this work.
+        // Its player took it back, or nobody asked for this work.
         await say(savedResult(ctx, row).content);
       } else if (receipt !== work.message) await ch.messages.delete(work.message).catch(orGone);
     }

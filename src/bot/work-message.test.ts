@@ -171,7 +171,7 @@ describe('settleWorkMessage', () => {
     const step = f.db.enqueueInstruction('g1', 'alice', continuationText({ rootId: f.id, step: 1, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'I caught 40.' }), 'continue', { userId: 'u1' });
     f.db.cancelWaiting(step);
     await f.settle();
-    expect(f.shown.get('old')).toBe('**Stopped** (from alice): fish 100 trout\nI caught 40.\n-# The next step was cancelled. [Continue]');
+    expect(f.shown.get('old')).toBe('**Stopped** (from alice): fish 100 trout\nI caught 40.\n-# The next step did not start. [Continue]');
   });
 
   test('a request that waits after a restart and ends without a run shows that it ended', async () => {

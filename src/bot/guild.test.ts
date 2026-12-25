@@ -536,7 +536,10 @@ describe('the message of a request across stops and restarts', () => {
     a.db.recordSpend({ guild: a.guildName, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 2 });
     const guild = await a.start();
     await waitFor(() => a.said.length > 0, 'the end of the request');
-    expect(a.said).toEqual([{ id: 'old', text: '**Stopped** (from sam): chop 20 oak logs\nStopped: my budget is used up.', buttons: [] }]);
+    expect(a.said).toEqual([{
+      id: 'old', buttons: ['Continue'],
+      text: expect.stringMatching(/^\*\*Stopped\*\* \(from sam\): chop 20 oak logs\nMy budget is used up, so I could not go on with this\. I play again from \d{1,2} [A-Z][a-z]+\. Please ask me again then\.$/),
+    }]);
     await guild.stop();
     a.db.close();
   });
@@ -865,6 +868,37 @@ describe('the message of a request across stops and restarts', () => {
     expect(working(a.db, a.guildName)).toBeNull();
     await guild.stop();
     a.db.close();
+  });
+
+  test('an operator who ends a request that a restart cut leaves one message about it, and that calls the player', async () => {
+    const t0 = Date.now();
+    const role = '323456789012345678';
+    const a = boot(':memory:', 'a', { betaCreate: endless, operatorRoleId: role });
+    const id = a.db.enqueueInstruction(a.guildName, 'sam', 'chop 20 oak logs', 'instruction', { userId: '223456789012345678' });
+    a.db.startInstruction(id);
+    a.db.setSeen(a.guildName, 'working', { row: id, message: 'old' });
+    a.db.recoverAfterRestart();
+    a.db.setPaused(a.guildName, true);
+    const guild = await a.start();
+    try {
+      await waitFor(() => a.said.length === 1, 'the word after the start');
+      setSystemTime(new Date(t0 + 3 * 60_000));
+      await guild.onCommand({
+        commandName: 'cancel', user: { id: 'op', username: 'op' }, member: { displayName: 'op', roles: [role] },
+        options: { getString: () => null, getInteger: () => id, getBoolean: () => null }, reply: async () => {},
+      } as unknown as ChatInputCommandInteraction);
+      await Bun.sleep(5);
+      expect(a.said.slice(1)).toEqual([{
+        id: expect.stringMatching(/^a-/), buttons: ['Continue'],
+        text: '**Stopped** (from sam): chop 20 oak logs\nAn operator took this request out of the queue.\n-# <@223456789012345678>',
+      }]);
+      expect(a.deleted).toEqual(['old']);
+      expect(working(a.db, a.guildName)).toBeNull();
+    } finally {
+      setSystemTime();
+      await guild.stop();
+      a.db.close();
+    }
   });
 
   test('work of the bot itself that a restart cut, and that cannot go on, ends in its own message and in no second one', async () => {
@@ -2617,7 +2651,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     guild.tick();
     await new Promise(r => setTimeout(r, 20));
     expect(betaCalls).toBe(1);
-    expect(db.getInstruction(id2)).toMatchObject({ status: 'stopped', startedAt: null, summary: 'Stopped: my budget is used up.' });
+    expect(db.getInstruction(id2)).toMatchObject({ status: 'stopped', startedAt: null, summary: expect.stringContaining('My budget is used up, so this did not start.') });
 
     await guild.stop();
     db.close();
@@ -5955,8 +5989,8 @@ describe('idle logout and the login before work', () => {
     await guild.onCommand(command('u1', 'cancel', { id: ids[1] }, replies));
     expect(replies).toEqual(["Okay, I removed alice's request from the queue: chop some trees.", 'Okay, I removed your request from the queue: mine some copper.']);
     await Bun.sleep(5);
-    expect(fx.channelSent.filter(m => m.content.startsWith('**Stopped**')).map(m => m.content))
-      .toEqual(['**Stopped** (from alice): chop some trees\nAn operator took this request out of the queue.']);
+    expect(fx.channelSent.map(m => m.content).filter(c => /^\*\*(Stopped|Not started)\*\*/.test(c)))
+      .toEqual(['**Not started** (from alice): chop some trees\nAn operator took this request out of the queue.']);
     await guild.stop();
     fx.db.close();
   });
@@ -5997,7 +6031,7 @@ describe('idle logout and the login before work', () => {
     fx.db.close();
   });
 
-  test('a next step that cannot start ends with one line for players, and the result before it offers Continue', async () => {
+  test('a next step that cannot start ends with one message for its player, and that one offers Continue', async () => {
     const tab = restingLink();
     const fx = makeFixture(tab.opts);
     const name = fx.gCfg.name;
@@ -6023,11 +6057,14 @@ describe('idle logout and the login before work', () => {
     } finally {
       setSystemTime();
     }
-    const why = 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.';
-    expect(fx.channelSent.filter(m => m.content.startsWith('**Not started**')).map(m => m.content))
-      .toEqual([`**Not started** (from alice): chop 100 oak logs (step 2)\n${why}`]);
-    expect(edits.map(e => e.content)).toEqual([`**Stopped** (from alice): chop 100 oak logs\nHalf done.\n-# ${why}`]);
-    expect(edits[0]!.components.flatMap(r => r.components.map(b => b.toJSON().label))).toEqual(['Continue']);
+    await Bun.sleep(5);
+    const labels = (rows: unknown) => (rows as (typeof edits)[number]['components']).flatMap(r => r.components.map(b => b.toJSON().label));
+    const ends = fx.channelSent.filter(m => m.content.startsWith('**Not started**'));
+    expect(ends.map(m => [m.content, labels(m.components)])).toEqual([[
+      '**Not started** (from alice): chop 100 oak logs (step 2)\nI have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.', ['Continue'],
+    ]]);
+    // One request goes on from one place: the newest message.
+    for (const e of edits) expect([e.content, labels(e.components)]).toEqual(['**Stopped** (from alice): chop 100 oak logs\nHalf done.\n-# The next step did not start.', []]);
     expect(fx.db.requestOutcome(root)).toBe('stopped');
     await guild.stop();
     fx.db.close();
@@ -6153,7 +6190,7 @@ describe('idle logout and the login before work', () => {
       setSystemTime();
     }
     expect(tab.calls).toEqual(['logout']);
-    expect(fx.channelSent.filter(m => m.content.includes('- chop some trees (from alice)'))).toHaveLength(1);
+    expect(fx.channelSent.filter(m => m.content.startsWith('**Not started** (from alice): chop some trees\nMy budget is used up'))).toHaveLength(1);
     await guild.stop();
     fx.db.close();
   });

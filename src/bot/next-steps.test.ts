@@ -134,7 +134,7 @@ describe('refreshResult', () => {
     messages.fetch = fetch;
     refreshLate(f.ctx);
     await Bun.sleep(0);
-    expect(f.shown.get(`msg-${fish}`)).toEqual({ content: '**Stopped** (from Alice): fish 100 trout\n-# The next step was cancelled.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`] });
+    expect(f.shown.get(`msg-${fish}`)).toEqual({ content: '**Stopped** (from Alice): fish 100 trout\n-# The next step did not start.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`] });
 
     f.shown.get(`msg-${fish}`)!.components = [];
     refreshLate(f.ctx);
@@ -153,7 +153,7 @@ describe('refreshResult', () => {
     f.db.cancelWaiting(f.db.nextWaiting('g1')!.id);
     await refreshResult(f.ctx, fish);
     expect(f.shown.get(`msg-${fish}`)).toEqual({
-      content: '**Stopped** (from Alice): fish 100 trout\n-# The next step was cancelled.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`],
+      content: '**Stopped** (from Alice): fish 100 trout\n-# The next step did not start.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`],
     });
   });
 

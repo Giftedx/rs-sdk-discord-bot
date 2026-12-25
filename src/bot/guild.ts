@@ -44,14 +44,14 @@ import { createIdleLogout, isResting } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
-import { cancelWaiting, endNextSteps, requestOf } from './next-steps';
+import { cancelWaiting } from './next-steps';
 import { createQuestBook } from './quests';
 import { dayStory, featOf, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
-import { callPlayer, keptWorkMessages, requestHead, rowDisplayText } from './work-message';
+import { keptWorkMessages, requestHead, rowDisplayText } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -444,6 +444,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     runTick: () => {},
     runNext: () => {},
   };
+    endEarly: () => false,
 
   ctx.quests = createQuestBook(ctx);
   const poller = createGuildPoller(ctx);
@@ -458,15 +459,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   ctx.runNext = executor.runNext;
   ctx.settle = () => { void executor.settle(); };
   ctx.retryLater = executor.retryLater;
-  ctx.lateResult = executor.lateResult;
+  ctx.endEarly = executor.endEarly;
 
-  /** `ended`: the player request that this note ends. */
-  const sendNote = (content: string, ended?: { row: number; request: number }) => {
-    const note = { content, allowedMentions: { parse: [] } };
-    void ctx.channel?.send((ended && callPlayer(ctx, ended.request, note)) || note).catch(err => {
-      log(`send failed: ${errText(err)}`);
-      if (ended) executor.lateResult(ended.row, ended.request);
-    });
+  const sendNote = (content: string) => {
+    void ctx.channel?.send({ content, allowedMentions: { parse: [] } }).catch(err => { log(`send failed: ${errText(err)}`); });
   };
   ctx.idle = createIdleLogout({
     idleMs: cfg.idleLogoutMs,
@@ -478,12 +474,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
-      if (row.wake === 'instruction') return executor.notStarted(row, text);
-      // The result before a next step promised that step.
-      const request = requestOf(row);
-      const ended = request === null ? cancelWaiting(ctx, row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      if (executor.endEarly(row, text)) return;
       // The message of the bot's own work that a restart cut shows the end itself.
-      if (ended && !(request === null && keptWorkMessages(ctx).some(k => k.row === row.id))) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request === null ? undefined : { row: row.id, request });
+      const cut = keptWorkMessages(ctx).some(k => k.row === row.id);
+      if (cancelWaiting(ctx, row.id, text) && !cut) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
     },
     onWait: note => sendNote(note),
     onChange: () => { void ctx.card?.update(); },

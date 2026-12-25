@@ -1,6 +1,6 @@
 // The next steps of long requests. A result that says "I go on with step 2" is a promise, and the step waits
-// in the queue as a row with the wake "continue". Whoever ends a waiting step early (a stop, the pause, the
-// monthly cap) does it here: the promise leaves the message, and the player gets a Continue button instead.
+// in the queue as a row with the wake "continue". A stop or the pause ends a waiting step here: the promise leaves
+// the message, and the player gets a Continue button instead.
 // The buttons under an older result follow the database too: a promise that ran, or a result that a player took
 // further, has no button left.
 import { REFUSED_SUMMARY } from '../agent/loop';
@@ -57,7 +57,7 @@ function promisedStep({ db, guildCfg }: Db, row: InstructionRow): ContinuationCh
 export function promiseNow(ctx: Db, row: InstructionRow): string {
   const step = promisedStep(ctx, row);
   if (step) return promiseLine(step);
-  return ctx.db.requestOutcome(row.id) === 'stopped' ? '-# The next step was cancelled.' : `${PROMISE}this request goes on below.`;
+  return ctx.db.requestOutcome(row.id) === 'stopped' ? '-# The next step did not start.' : `${PROMISE}this request goes on below.`;
 }
 
 /** How a request ended, in the words of this version: after an update that was undone, the database can have another one. */

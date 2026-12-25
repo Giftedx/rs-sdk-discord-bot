@@ -163,6 +163,7 @@ function makePollerFixture() {
     ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
+    endEarly: () => false,
     runNext: () => {},
   } as unknown as GuildContext;
   ctx.quests = createQuestBook(ctx);

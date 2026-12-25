@@ -35,10 +35,10 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { cancelWaiting, endNextSteps, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
+import { cancelWaiting, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, NOT_CHECKED, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
+  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, type Ended,
 } from './receipt';
 import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, keptWorkMessages, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
@@ -48,8 +48,6 @@ const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const REPAIR_WAIT_MS = 10_000;
-/** The most requests that the note about the monthly cap names. */
-const CAP_NOTE_MAX = 10;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
 /** The most AI timers a guild may hold pending at once. */
@@ -329,37 +327,27 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   });
 
-  /** Ends a player request that the game did not let start. It is a result like any other, with a button. */
-  function notStarted(row: InstructionRow, why: string): void {
-    const before = db.resumedFrom(row.id)?.id;
+  /**
+   * Ends a waiting row of a player before its work is over. The end is a result like any other: it has a button, and
+   * it also arrives when Discord takes no message now. Only what a player takes back themselves ends without one.
+   */
+  function endEarly(row: InstructionRow, why: string): boolean {
+    const request = requestOf(row);
+    if (request === null) return false;
+    const before = row.id === request ? db.resumedFrom(row.id)?.id : db.lastResultOf(request);
     const ended = db.raw.transaction(() => {
       if (!db.cancelWaiting(row.id, why)) return false;
       // The button moves on to this result.
       if (before) db.markResumed(before, row.id);
-      db.saveRequestOutcome(row.id, row.id, 'failed');
+      // "Try again" fits a request that never started, and "Continue" one that did a part of its work.
+      db.saveRequestOutcome(row.id, request, row.id === request && row.startedAt === null ? 'failed' : 'stopped');
       return true;
     })();
-    if (!ended) return;
+    if (!ended) return false;
     void refreshResult(ctx, before);
     void settle();
     void showMissing();
-  }
-
-  /** Discord did not take the note about the end of this waiting row. As a result, it arrives when Discord takes messages again. */
-  function lateResult(row: number, request: number): void {
-    try {
-      const before = row === request ? null : db.lastResultOf(request);
-      db.raw.transaction(() => {
-        // The button moves on to this result.
-        if (before) db.markResumed(before, row);
-        // "Try again" fits a request that never started, and "Continue" one that lost its next step.
-        db.saveRequestOutcome(row, request, row === request ? 'failed' : 'stopped');
-      })();
-      void refreshResult(ctx, before);
-      void showMissing();
-    } catch (err) {
-      log(`the end of instruction ${row} was not kept: ${errText(err)}`);
-    }
+    return true;
   }
 
   /** `message` shows the result of this row now, or no message does. */
@@ -969,22 +957,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const reached = 'my budget is used up';
     const spec = ctx.getGoalSpec();
     if (spec?.autopilot && ctx.stopAutopilot(reached)) sayAutopilotOff(ch, spec, `${reached}.`);
-    const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'My budget is used up, so I stopped here.' });
-    const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && cancelWaiting(ctx, r.id, `Stopped: ${reached}.`));
-    if (!lost.length && !ended.length) return;
-    void settle();
-    void ctx.card?.update();
-    const requests = ended.filter(r => r.wake === 'instruction');
-    if (!requests.length) return;
-    log(`waiting instructions ${requests.map(r => r.id).join(', ')} ended: ${reached}`);
-    const list = requests.slice(0, CAP_NOTE_MAX).map(r => `- ${oneLine(clean(rowDisplayText(r)), 100)} (${wakeLabel(r.wake, r.user)})`);
-    if (requests.length > CAP_NOTE_MAX) list.push(`- and ${requests.length - CAP_NOTE_MAX} more`);
+    const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+    if (!waiting.length) return;
+    log(`waiting instructions ${waiting.map(r => r.id).join(', ')} ended: ${reached}`);
     const reset = dayName(periodBounds(new Date(), cfg.spendResetDay).end);
-    const content = `My budget is used up, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nI play again from ${reset}. Please ask me again then.`;
-    void ch.send({ content: cleanUntrusted(content), allowedMentions: { parse: [] } }).catch(err => {
-      log(`send failed: ${errText(err)}`);
-      for (const r of requests) lateResult(r.id, r.id);
-    });
+    for (const row of waiting) {
+      const end = row.startedAt === null ? 'this did not start' : 'I could not go on with this';
+      if (!endEarly(row, `My budget is used up, so ${end}. I play again from ${reset}. Please ask me again then.`)) cancelWaiting(ctx, row.id, `Stopped: ${reached}.`);
+    }
+    void ctx.card?.update();
   }
 
   /** Ends the rows that say that they run while nothing runs: their end was not saved, because the disk was full. */
@@ -1481,8 +1462,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     stopRunning,
     settle,
     retryLater,
-    notStarted,
-    lateResult,
+    endEarly,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,
   };

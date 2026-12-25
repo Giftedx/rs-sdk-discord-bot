@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { createStore } from '../agent/store';
 import { createBudget } from '../orchestrator/budget';
-import { openDb } from '../orchestrator/db';
+import { openDb, type InstructionRow } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { continuationText, parseContinuation } from '../shared/continuation';
@@ -193,6 +193,7 @@ function makeRouterFixture(opts: {
     ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
+    endEarly: (row: InstructionRow, why: string) => db.cancelWaiting(row.id, why),
     runNext: () => {},
   } as unknown as GuildContext;
   ctx.quests = createQuestBook(ctx);

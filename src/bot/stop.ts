@@ -1,12 +1,11 @@
 // Who ends what. "Stop" ends the work that runs, "cancel" takes back what is yours, and a reply to a message of a
 // request, or its Stop button, means that request and no other work. Each answer names what ended.
 import type { InstructionRow } from '../orchestrator/db';
-import { errText } from '../shared/runtime';
 import { capCodePoints, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
 import type { GuildContext, RunningInstruction } from './guild-context';
 import { cancelWaiting, endNextSteps, requestOf, type LostStep } from './next-steps';
-import { callPlayer, keptWorkMessages, requestHead, rowDisplayText } from './work-message';
+import { keptWorkMessages, rowDisplayText } from './work-message';
 
 /** The member who ends something. */
 export interface Who {
@@ -89,30 +88,15 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (!(isRequest(row) && (own || who.operator)) && !(row.wake === 'timer' && who.operator)) return null;
     const request = row.wake === 'continue' ? requestOf(row) : null;
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
-    if (!lost.length && !cancelWaiting(ctx, row.id, own || row.wake !== 'instruction' ? undefined : TAKEN_OUT)) return null;
+    // The player of a request that an operator takes out reads that in a result.
+    const cancel = () => (own || row.wake !== 'instruction' ? cancelWaiting(ctx, row.id) : ctx.endEarly(row, TAKEN_OUT));
+    if (!lost.length && !cancel()) return null;
     ctx.instructionHistory?.delete(row.id);
     log(`instruction ${row.id} cancelled by ${own ? 'its player' : 'an operator'}`);
     void ctx.card?.update();
     if (lost.length) return `Okay, ${lostText(lost, who)}`;
     const what = row.wake === 'timer' ? 'a timer' : own ? 'your request' : `${nameOf(row)}'s request`;
     return `Okay, I removed ${what} from the queue: ${words(row)}.`;
-  }
-
-  /**
-   * `removeWaiting` for a reaction, a button or a command. Only the member who used it sees the answer, so the player
-   * of the request gets a message.
-   */
-  function removeQuietly(row: InstructionRow | null, who: Who): string | null {
-    const said = removeWaiting(row, who);
-    if (!said || row?.wake !== 'instruction' || isOwn(row, who)) return said;
-    const note = { content: cleanUntrusted(`${requestHead(ctx, 'Stopped', row)}\n${TAKEN_OUT}`), allowedMentions: { parse: [] as [] } };
-    const answers = db.messageIdOf(row.id);
-    const reply = answers ? { reply: { messageReference: answers, failIfNotExists: false } } : {};
-    void ctx.channel?.send(callPlayer(ctx, row.id, note) ?? { ...note, ...reply }).catch(err => {
-      log(`send failed: ${errText(err)}`);
-      ctx.lateResult?.(row.id, row.id);
-    });
-    return said;
   }
 
   /** Takes back what a player just sent and the model still sorts. The bot marks each message with ❌ then. */
@@ -250,5 +234,5 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     return mine && isOwn(mine, who) ? answer(endRequest(mine.id, who)) : noneWaits();
   }
 
-  return { byMessage, stopAll, endRequest, abortWork, removeWaiting: removeQuietly, cancelNewest, noneWaits };
+  return { byMessage, stopAll, endRequest, abortWork, removeWaiting, cancelNewest, noneWaits };
 }
