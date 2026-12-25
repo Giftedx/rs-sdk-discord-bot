@@ -5,8 +5,8 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { createPageReader, NPC_PAGES, orderOf } from '../events/speech';
 
 export interface Deeds {
-  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. `worked`: XP came in there. `banked`: it used the bank there. */
-  trail: { x: number; z: number; plane: number; worked?: true; banked?: true }[];
+  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. `worked`: XP came in there. `banked`: it used the bank there. `got`: a new item came in there. */
+  trail: { x: number; z: number; plane: number; worked?: true; banked?: true; got?: true }[];
   /** The NPCs that spoke, by the name on the page. */
   talked: string[];
   /** Hits of the account by NPC name. */
@@ -45,7 +45,7 @@ type State = Pick<BotWorldState, 'tick' | 'revision' | 'player' | 'skills' | 'ba
 
 /**
  * Give it every state, also between requests: the client keeps old pages and hits, and only what is newer
- * than the last state belongs to the running request.
+ * than the last state belongs to the running request. `got`: the poller found a new item in this state.
  */
 export function createDeedsWatcher() {
   let life: unknown;
@@ -56,7 +56,7 @@ export function createDeedsWatcher() {
   let stock: string | null = null;
   let targets = new Map<number, { name: string; x: number; z: number; hit: boolean; dead: boolean }>();
   return {
-    observe(s: State | null, into: { deeds?: Deeds } | null): void {
+    observe(s: State | null, into: { deeds?: Deeds } | null, got = false): void {
       const p = s?.player;
       if (!s || !p) return;
       // A new login starts its own ticks and NPC indexes.
@@ -79,6 +79,7 @@ export function createDeedsWatcher() {
         }
         if (worked) deeds.trail.at(-1)!.worked = true;
         if (banked) deeds.trail.at(-1)!.banked = true;
+        if (got) deeds.trail.at(-1)!.got = true;
       }
 
       const now: typeof targets = new Map();

@@ -317,7 +317,7 @@ export function createGuildPoller(ctx: GuildContext) {
         questListAt = now;
         void ctx.quests.sync().then(list => { if (!list && link.quests) questListRead = false; }, () => { questListRead = false; });
       }
-      ctx.deeds.observe(state, ctx.current);
+      ctx.deeds.observe(state, ctx.current, enriched.some(e => e.kind === 'item_gain'));
       for (const e of slayer.observe(state.gameMessages ?? [], pages(state))) noteSlayer(e);
       prevEvents = cs;
       sessionFlushed = false;

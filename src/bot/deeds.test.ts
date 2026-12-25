@@ -96,6 +96,15 @@ describe('createDeedsWatcher', () => {
     expect(run.deeds!.trail.filter(s => s.banked).map(s => s.x)).toEqual([3010, 3030, 3070]);
   });
 
+  test('the trail marks the tiles where the poller found a new item', () => {
+    const w = createDeedsWatcher();
+    const run: { deeds?: Deeds } = {};
+    // This item came in before the request.
+    w.observe(state({ x: 3000 }), null, true);
+    for (const [x, got] of [[3000, false], [3010, true], [3011, false], [3020, false]] as const) w.observe(state({ x }), run, got);
+    expect(run.deeds!.trail.map(s => [s.x, s.got])).toEqual([[3000, undefined], [3010, true], [3020, undefined]]);
+  });
+
   test('an NPC name is never read as an object property', () => {
     expect(addDeeds({ trail: [], talked: [], hit: {}, felled: {} }, { trail: [], talked: [], hit: { constructor: 1 }, felled: {} }).hit.constructor as unknown).toBe(1);
   });

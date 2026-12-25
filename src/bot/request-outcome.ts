@@ -743,7 +743,10 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
   if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
   const move = bankMove(part);
   const work = WORK.test(part);
-  const trail = walked.filter(s => (move ? s.banked : !work || s.worked));
+  // "Buy a pot" and "get 5 feathers" show where they came in, and "get a slayer task" does not.
+  const step = move || work ? null : gatherStep(part);
+  const item = /^buy /.test(part) || !!step?.items.some(name => gathered(f.did.gained, step.verb, name).length);
+  const trail = walked.filter(s => (move ? s.banked : work ? s.worked : !item || s.got));
   return [...new Set(placesIn(part))].flatMap(phrase => {
     if (phrase.startsWith('for ')) {
       // forItems() looked at the cowhides of "kill cows for cowhides". A quest or a skill is only the reason for the work.
@@ -774,7 +777,7 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
     if (!stock && there) return [];
     const place = x ? areas[0]?.name : nameOnMap(areas, words);
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ') + place + '.')];
+    if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown((item ? 'I did not see it happen near ' : 'I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ')) + place + '.')];
     if (!ofTrip) f.unchecked.push(phrase);
     return [];
   });
@@ -797,7 +800,7 @@ function findingsFor(text: string, f: Facts): Finding[] {
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
     // "Go to Varrock and chop 5 logs" and "and bank them" mean logs and a bank of Varrock, if it has one. No tree grows at a bank.
     const to = placesIn(part).length ? undefined : TRIP.exec(parts[i - 1] ?? '')?.[1];
-    const trip = bankMove(part) || WORK.test(part) && !/\bbank\b/.test(to ?? '') ? to : undefined;
+    const trip = bankMove(part) || (WORK.test(part) || gatherStep(part)) && !/\bbank\b/.test(to ?? '') ? to : undefined;
     return [found, ...rest, ...(!found.text ? [] : trip ? checkPlaces(part + ' at ' + trip, f, true) : checkPlaces(part, f))];
   }) : [unknown(NOT_CHECKED)];
 }
