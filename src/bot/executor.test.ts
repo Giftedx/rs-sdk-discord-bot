@@ -1471,7 +1471,7 @@ describe('continue mode', () => {
     const ok = await runSequence(text, {}, path, { input, approve: true });
     expect(ok).toMatchObject({ outcome: 'done', observed: ['approach', 'trade', 'buy', 'buy', 'closeShop'] });
     const wrong = await runSequence(text, {}, path, { input, approve: false });
-    expect(wrong).toMatchObject({ outcome: 'unverified', observed: [] });
+    expect(wrong).toMatchObject({ outcome: 'unverified', observed: [], summary: 'The proposed shop order did not match the full request. No purchase was made.' });
     for (const bad of [{ needle: 2, coins: 9 }, { needle: 4, coins: 7 }, { needle: 3, coins: 5 }]) {
       expect(await runSequence(text, {}, [arrived, { shop: true }, bad], { input, approve: true }))
         .toMatchObject({ outcome: 'unverified', observed: ['approach', 'trade', 'buy'] });

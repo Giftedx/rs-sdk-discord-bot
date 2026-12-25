@@ -279,7 +279,7 @@ export async function runInstruction(
       .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (order) {
       if (uses.length !== 1 || uses[0]?.name !== 'approve_order' || response.stop_reason !== 'tool_use') {
-        return unproven('The proposed shop order did not match the full instruction. No purchase was made.');
+        return unproven('The proposed shop order did not match the full request. No purchase was made.');
       }
       return executeSteps(order);
     }
