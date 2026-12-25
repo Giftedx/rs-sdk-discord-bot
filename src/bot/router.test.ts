@@ -2363,6 +2363,19 @@ describe('a question of the bot, and "continue"', () => {
     }
   });
 
+  test('"continue" after a stop means the request that the stop ended, not one that was done before it', async () => {
+    const t = talk();
+    for (const text of ['fish 100 trout', 'chop logs']) t.db.enqueueInstruction(t.guild, 'Robin', text, 'instruction', { userId: 'robin' });
+    t.ctx.runNext();
+    t.finish('continuing');
+    t.ctx.runNext();
+    t.finish('done');
+    expect((await t.say('sam', 'stop')).replies[0]!.content).toBe('Okay, I ended the next step of Robin: fish 100 trout. Robin can say continue.');
+    await t.say('robin', 'continue');
+    expect(t.queue()).toEqual(['Robin: fish 100 trout']);
+    t.db.close();
+  });
+
   test('"go on" after words of the bot asks for more of them', async () => {
     const t = talk();
     await t.say('robin', 'tell us about that castle');

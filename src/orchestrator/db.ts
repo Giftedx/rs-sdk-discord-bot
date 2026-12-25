@@ -463,10 +463,14 @@ export function openDb(path: string, now: () => number = Date.now) {
     const [where, value] = 'target' in by
       ? [`+i.guild = ?1 AND i.id IN (SELECT instruction_id FROM request_results WHERE root_id IN (
           SELECT id FROM instructions WHERE message_id = ?2 UNION SELECT root_id FROM request_results WHERE receipt_id = ?2))`, by.target]
-      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND r.outcome <> 'reply'", by.userId];
-    const r = db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND (r.outcome <> 'reply' OR (r.outcome IS NULL AND i.wake = 'continue'))", by.userId];
+    const r = db.query(`SELECT i.*, r.root_id AS root FROM instructions i LEFT JOIN request_results r ON r.instruction_id = i.id
       WHERE ${where} ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, value) as Raw | null;
-    return r ? toInstruction(r) : null;
+    // A next step that was cancelled while it waited has no result, but it ended its request.
+    const root = r && r.root === null ? parseContinuation(r.text as string)?.rootId : undefined;
+    const before = root === undefined ? null
+      : db.query('SELECT * FROM instructions WHERE id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)').get(root) as Raw | null;
+    return r && toInstruction(before ?? r);
   };
 
   chmodDbFiles(path);

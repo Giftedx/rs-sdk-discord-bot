@@ -131,7 +131,8 @@ describe('orchestrator db', () => {
   });
 
   test('a result is open again when the row that takes it further never runs', () => {
-    const db = openDb(':memory:');
+    let at = 0;
+    const db = openDb(':memory:', () => ++at);
     const step = (text: string, outcome: string, wake: 'instruction' | 'continue' = 'instruction', root?: number) => {
       const id = db.enqueueInstruction('g1', 'alice', text, wake, { userId: 'u1' });
       db.startInstruction(id);
@@ -152,6 +153,9 @@ describe('orchestrator db', () => {
       const c = step(`Continue request #${b} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continuing', 'continue', b);
       const next = db.enqueueInstruction('g1', 'alice', `Continue request #${b} (step 2 of 6): complete 3 quests\nLast step: Two.`, 'continue', { userId: 'u1' });
       expect(db.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
+      // Another request of the player ends in between. The one that ends last is still the one that loses its step.
+      step('chop logs', 'done');
+      expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('chop logs');
       end(next);
       expect(db.getInstruction(next)!.status).toBe('stopped');
       expect([b, c].map(id => db.requestOutcome(id))).toEqual(['continuing', 'stopped']);
