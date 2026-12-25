@@ -452,6 +452,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
       ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
       ['put my logs in the bank', 'unverified', ['? The bank holds more now, but the backpack still holds 1 of them.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
+      ['bank some logs', 'done', ['+ Bank: logs +2'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
+      ['bank a few logs', 'unverified', ['? The bank got 2 of them. You asked for a few.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank at varrock', 'done', ['+ Bank: Shrimps +3'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 }, at: V }]],
       // The bed of trees is near a bank. That is no withdrawal.
       ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
@@ -538,6 +540,12 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
       ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
       ['go kill a couple of goblins', 'unverified', ['? I saw 1 of 2 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
+      // "A few" is no single one, and nobody can say how many "a lot" is.
+      ['kill a few goblins', 'done', ['+ 3 goblins fell'], [{}], { felled: { Goblin: 3 } }],
+      ['kill a few goblins', 'unverified', ['? I saw 1 of 3 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
+      ['chop several logs', 'unverified', [], [{ bag: axe }, { bag: { ...axe, Logs: 1 }, xp: { Woodcutting: 25 } }]],
+      ['kill a lot of goblins', 'unverified', [], [{}], { felled: { Goblin: 1 } }],
+      ['kill 5 cows, then a few goblins', 'unverified', ['+ 5 cows fell', '? I saw 2 of 3 goblins fall.'], [{}], { felled: { Cow: 5, Goblin: 2 } }],
       ['make 10k', 'done', ['+ Coins +10,400'], [{ bag: { Coins: 5 } }, { bag: { Coins: 10_405 } }]],
       ['make 10k', 'unverified', ['? I saw 400 of 10,000 new coins.'], [{ bag: { Coins: 5 } }, { bag: { Coins: 405 } }]],
       ['mine 5 copper and 5 tin', 'done', ['+ Copper +5', '+ Tin +5'], mined(5, 5)],

@@ -499,8 +499,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       const n = named.reduce((sum, [, count]) => sum + count, 0);
       // "The logs" are all of the logs, also a kind that did not go into the bank.
       const kept = Math.max(held(named), last && groupOf(what) ? total(Object.entries(after.inventory), item => groupOf(what)!.test(item)) : 0);
-      if (n > 0 && kept > 0) return left(kept + ' of them.');
-      if (n > 0) return n >= min ? yes('Bank: ' + (quantity(named, what) ? what : names.join(' and ')) + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
+      // "Some logs" and "a few logs" leave the others where they are.
+      if (n > 0 && kept > 0 && !/^(?:some|a few|several) /.test(move.what)) return left(kept + ' of them.');
+      if (n > 0) return n >= min ? yes('Bank: ' + (quantity(named, what) ? what : names.join(' and ')) + ' +' + plural(n)) : unknown('The bank got ' + n + ' of them. You asked for ' + (min === BAG ? 'a full bag.' : 'a few.'));
     }
   }
 

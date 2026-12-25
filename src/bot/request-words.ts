@@ -132,7 +132,7 @@ export function requestSteps(text: string): string[] {
   const steps: string[] = [];
   for (const part of requestParts(text)) {
     const before = steps.at(-1) ?? '';
-    const verb = /^(?:\d|(?:some|another)\b)/.test(part) && LISTED.exec(before)?.[1];
+    const verb = /^(?:\d|(?:some|another|a few|several)\b)/.test(part) && LISTED.exec(before)?.[1];
     // "Open it" after a walk to the bank means the bank, and "then 5 goblins" after "kill 5 cows" has the same verb.
     const whole = verb ? verb + ' ' + part : part === 'open it' && /\bbank$/.test(before) ? 'open the bank' : part;
     for (const step of listed(SAME_STEP.reduce((s, [words, known]) => s.replace(words, known), whole))) steps.push(levelGoal(moreOfThat(step, steps)));
@@ -169,13 +169,14 @@ const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest
 
 /** The least number of items that counts as "one bag of": 28 slots without the tools. */
 export const BAG = 20;
-/** "20 oak logs", "a bag of oak logs", "some oak logs" and "oak logs": the least number, and the name. */
+/** "20 oak logs", "a bag of oak logs", "a few oak logs" and "oak logs": the least number, and the name. */
 export function amount(raw: string): { min: number; name: string; exact: boolean } {
   const bag = /^(?:(\d+)|an?|one|the|our|your)?\s*(?:full )?(?:bag|bagful|inventory|inventorie|inv|load)s? (?:full )?of (.+)$/.exec(raw);
   if (bag) return { min: BAG * Number(bag[1] ?? 1), name: amount(bag[2]!).name, exact: true };
   const n = /^(?:(?:all|the|my|your|our|these|those|next|another) )*([\d,]+) (?:more )?(.+)$/.exec(raw);
-  const name = (n?.[2] ?? raw.replace(/^(?:a few|a lot|lots|several|another|an?|one|some|more|any)(?: more)? /, '')).replace(/^(?:of )?(?:(?:the|my|your|our|their|its|these|those) )?/, '');
-  return n ? { min: Number(n[1]!.replaceAll(',', '')), name, exact: true } : { min: 1, name, exact: false };
+  // Nobody can say how many "a lot" is, so those words stay in the name, and no rule knows them.
+  const name = (n?.[2] ?? raw.replace(/^(?:a few|several|another|an?|one|some|more|any)(?: more)? /, '')).replace(/^(?:of )?(?:(?:the|my|your|our|their|its|these|those) )?/, '');
+  return n ? { min: Number(n[1]!.replaceAll(',', '')), name, exact: true } : { min: /^(?:a few|several) /.test(raw) ? 3 : 1, name, exact: false };
 }
 
 const GATHER = new RegExp(`^(${GATHER_VERBS})(?: for)?(?: us| me)? (.+)$`);

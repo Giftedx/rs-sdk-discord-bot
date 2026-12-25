@@ -79,9 +79,11 @@ describe('the words of a request', () => {
   });
 
   test('the number and the name of the items', () => {
-    for (const [words, min, name] of [['20 oak logs', 20, 'oak logs'], ['a few oak logs', 1, 'oak logs'], ['another cow', 1, 'cow'], ['a bag of the oak logs', 20, 'oak logs'], ['2 inventories of iron ore', 40, 'iron ore']] as const) {
+    for (const [words, min, name] of [['20 oak logs', 20, 'oak logs'], ['some oak logs', 1, 'oak logs'], ['a few oak logs', 3, 'oak logs'], ['several of the cows', 3, 'cows'], ['another cow', 1, 'cow'], ['a bag of the oak logs', 20, 'oak logs'], ['2 inventories of iron ore', 40, 'iron ore']] as const) {
       expect([words, amount(words)]).toEqual([words, expect.objectContaining({ min, name })]);
     }
+    // Nobody can say how many "a lot" is, so the words stay and no rule knows them.
+    for (const words of ['a lot of oak logs', 'lots of cows']) expect(amount(words).name).toContain('lot');
     for (const words of ['5 logs near draynor', '5 logs on karamja', '5 logs near (3200, 3400)', '5 logs without dying', "5 logs for doric's quest", '5 logs until we drop']) expect([words, bare(words)]).toEqual([words, '5 logs']);
     // A number or an action behind the place is no part of it, so the words stay and no rule knows them.
     for (const words of ['logs near draynor 10', 'logs at draynor dance', 'logs for me 10', 'logs near draynor twice']) expect([words, bare(words)]).toEqual([words, words]);
