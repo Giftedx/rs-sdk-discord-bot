@@ -311,7 +311,7 @@ function areasNamed(words: string[]) {
 }
 /** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
 const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
-/** The name on the map for exactly these words. Only then the bot can say that the account was elsewhere: "the trees" can be anywhere. */
+/** The name on the map for exactly these words. Without one the bot cannot say that the account was elsewhere: "the trees" can be anywhere. */
 const nameOnMap = (areas: readonly { name: string }[], words: string[]) => areas.flatMap(a => [a.name, ...shortNames(a.name)]).find(name => isExactly(name, words));
 /** Gives the name of a tile that fits the asked place: its region on the cards, or a named area around it. */
 function namesFor(words: string[]): (s: Spot) => string | undefined {
@@ -450,6 +450,8 @@ const movedBack = (parts: string[], move: { out: boolean; what: string }): boole
 
 const INCOME = /^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/;
 const TALK = /^(?:talk|speak)(?: again)? (?:to|with) (?:the |an? )?(.+?)(?: again)?(?: once)?$/;
+/** Words that name nobody. The bot cannot say that "him" or "that guy" was silent. */
+const NO_NPC = /^(?:him|her|them|it|me|us|(?:some|any|every)(?:one|body)|(?:that|this|first|next|other) .+|npcs?)$/;
 function speaker(part: string, did: Facts['did']): string | undefined {
   const words = stems(bare(TALK.exec(part)?.[1] ?? ''));
   return did.deeds.talked.find(name => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); });
@@ -615,7 +617,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   const talk = TALK.exec(text);
   if (talk) {
     const who = speaker(text, did);
-    if (!who) return startsKnown(talk[1]!, words => did.deeds.talked.some(npc => sameNpc(normalize(npc), words))) ? null : unknown('I saw no words from "' + talk[1] + '".');
+    if (!who) return NO_NPC.test(bare(talk[1]!)) || startsKnown(talk[1]!, words => did.deeds.talked.some(npc => sameNpc(normalize(npc), words))) ? null : unknown('I saw no words from "' + talk[1] + '".');
     // The bot knows who spoke, and not how often.
     return parts.slice(0, i).some(p => speaker(p, did) === who) ? unknown('I could not check that ' + who + ' spoke with us one more time.') : yes(who + ' spoke with us');
   }

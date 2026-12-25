@@ -843,6 +843,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
       // The bot sees who spoke, and not about what. It never says that a person who spoke said nothing.
       ['talk to ned in draynor about ropes', 'done', ['+ Ned spoke with us', '? I did not check "about ropes".'], [{ at: D }], { talked: ['Ned'] }],
+      // Ned spoke, so "no words from him" can be false.
+      ...['talk to him', 'talk to him about ropes', 'talk to someone in draynor', 'talk to that guy', 'talk to an npc'].map((request): Row => [request, 'unverified', [], [{ at: D }], { talked: ['Ned'] }]),
       ['talk to aggie about ropes', 'unverified', ['? I saw no words from "aggie about ropes".'], [{ at: D }], { talked: ['Ned'] }],
       ['go to draynor, then talk to ned and aggie', 'unverified', ['+ At Draynor Village', '? I could not check "talk to ned and aggie" in the game.'], [{ at: D }], { talked: ['Ned'] }],
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20'], [{}, { bag: { Feather: 20 } }], { felled: { Chicken: 4 } }],
