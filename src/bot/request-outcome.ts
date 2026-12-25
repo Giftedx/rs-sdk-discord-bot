@@ -259,7 +259,7 @@ function leftover(parts: string[], i: number, f: Facts): string | null {
 
 // ---------- places ----------
 
-/** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
+/** The most tiles between the account and the stand tile of a bank, or a named area, that still count as "at" it. */
 const AT_BANK_TILES = 10;
 const AT_TILE = 3;
 const PLACE_NICKNAMES = new Map(Object.entries({
@@ -721,16 +721,20 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     // "Bank them in Varrock" needs a bank there. The account can come near Varrock and use the bank of Draynor.
     const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
       : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
-    const tiles = move ? AT_BANK_TILES : NEAR_PLACE_TILES;
     // A dungeon lies below the place with its name.
     const up = (z: number) => (z >= 6400 ? z - 6400 : z);
-    const within = (n: number, low: number, high: number) => n >= low - tiles && n <= high + tiles;
+    const within = (tiles: number) => trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
+      s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
+    // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
+    const wide = x || /^(?:near|by|around|outside|close to|next to|[a-z-]+ of) /.test(phrase);
+    const there = move ? within(AT_BANK_TILES) : wide ? within(NEAR_PLACE_TILES)
+      : within(AT_BANK_TILES) || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));
     // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
     const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
-    if (!stock && trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+    if (!stock && there) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX && (move || !within(NEAR_PLACE_TILES))) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

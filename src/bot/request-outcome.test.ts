@@ -498,8 +498,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ...['chop 5 logs and bank everything', 'kill 3 cows and bank', 'go bank'].map((request): Row => [request, 'unverified',
         [...(request.startsWith('chop') ? ['+ Logs +5'] : request.startsWith('kill') ? ['+ 3 cows fell'] : []), '? The bank holds more now, but the backpack still holds 1 used slot.'],
         [{ bag: axe }, chopped, { bag: axe, bank: { Logs: 5 }, at: V }], { felled: { Cow: 3 } }]),
-      // The bed of trees is near a bank. That is no withdrawal.
-      ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
+      // The trees are near a bank. That is no withdrawal. Without XP the logs can also come from the ground.
+      ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5', '? I did not check "from the trees".'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
     ]);
   });
 
@@ -721,9 +721,15 @@ describe('a request as players type it, and what the bot saw', () => {
   test('a place on the map and a time are a part of the request too', () => {
     const cut = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
     const [L, F, D, nearV]: [number, number][] = [[3222, 3218], [2965, 3380], [3092, 3243], [3230, 3370]];
+    const smelted: Look[] = [{ bag: { 'Copper ore': 5, 'Tin ore': 5 }, at: [3275, 3186] }, { bag: { 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
     check([
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
+      // The furnace of Al Kharid is near Lumbridge and not in it. The map says so, and the bot does not call it a failure.
+      ['smelt 5 bronze bars in al kharid', 'done', ['+ Bronze bars +5'], smelted],
+      ['smelt 5 bronze bars in lumbridge', 'done', ['+ Bronze bars +5', '? I did not check "in lumbridge".'], smelted],
+      ['smelt 5 bronze bars near lumbridge', 'done', ['+ Bronze bars +5'], smelted],
+      ['smelt 5 bronze bars in falador', 'unverified', ['+ Bronze bars +5', '? I did not see the account near Falador.'], smelted],
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
@@ -743,6 +749,7 @@ describe('a request as players type it, and what the bot saw', () => {
       // Near means near, and a dungeon lies below its place.
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
+      ['mine 5 coal in falador', 'done', ['+ Coal +5'], [{ bag: pick, at: [3040, 9780] }, { bag: { ...pick, Coal: 5 }, xp: { Mining: 250 } }]],
       // A name that the map does not have can be anywhere. The receipt gets no seal then.
       ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
