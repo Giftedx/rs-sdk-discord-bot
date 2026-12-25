@@ -1642,19 +1642,22 @@ type Shown = { id: string; content: string; components: { custom_id?: string; la
 
 /**
  * A channel with several players. `say` scripts how the model sorts the message, `answers` what it answers to a
- * question, and the queue starts work like the executor does. `finish` ends the work that runs.
+ * question, and the queue starts work like the executor does. `finish` ends the work that runs, and `hold` keeps the
+ * model busy with the next message.
  */
 function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean } = {}) {
   let sortAs = 'instruction';
-  const script = { answers: async (): Promise<string> => '{"answer":"Fine.","action":null}', sorts: 0, asked: [] as string[] };
+  const script = { answers: async (): Promise<string> => '{"answer":"Fine.","action":null}', sorts: 0, asked: [] as string[], sorting: undefined as (() => Promise<void>) | undefined };
   const fx = makeRouterFixture({
     ...opts,
     anthropicCreate: async params => {
       const { system, messages } = params as { system: string; messages: { content: string }[] };
       const isQuestion = system.includes('<bot_guide>');
+      const sort = JSON.stringify({ to_bot: sortAs !== 'none', kind: sortAs, card: null });
       if (isQuestion) script.asked.push(messages[0]!.content);
       else script.sorts++;
-      const text = isQuestion ? await script.answers() : JSON.stringify({ to_bot: sortAs !== 'none', kind: sortAs, card: null });
+      if (!isQuestion) await script.sorting?.();
+      const text = isQuestion ? await script.answers() : sort;
       return { content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: fx.ctx.cfg.smallModel };
     },
   });
@@ -1714,6 +1717,13 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
   };
   return {
     ...fx, guild, script, shown, lines, finish,
+    /** The sort of the next message ends only with a call of the result. */
+    hold: (): (() => void) => {
+      let release!: () => void;
+      const done = new Promise<void>(r => { release = r; });
+      script.sorting = () => { script.sorting = undefined; return done; };
+      return release;
+    },
     /** A request that ended before this conversation, so that its player need not wait now. */
     past: (uid: string, text: string, outcome: string) => {
       db.enqueueInstruction(guild, nameOf(uid), text, 'instruction', { userId: uid });
@@ -1999,6 +2009,29 @@ describe('stop and cancel', () => {
       expect(await run(text)).toEqual({ reply: 'Okay, I removed your request from the queue: drop everything. Your other request goes on. Say stop to end it.', waits: false, runs: true });
     }
     expect(await run('stop my request')).toEqual({ reply: 'Okay, I am stopping what I was doing.', waits: true, runs: false });
+  });
+
+  test('a stop of an own request means the one of the moment that it was sent, also when the queue moves on', async () => {
+    const late = async (text: string, runs: string) => {
+      const t = talk();
+      await t.say(runs, 'fish trout');
+      t.db.enqueueInstruction(t.guild, 'Robin', 'chop logs', 'instruction', { userId: 'robin' });
+      const release = t.hold();
+      const stop = t.say('robin', text, { kind: 'stop' });
+      t.finish('done');
+      t.ctx.runNext();
+      release();
+      const [reply] = (await stop).replies;
+      expect(t.queue()).toEqual(['Robin: chop logs']);
+      const left = { reply: reply!.content, goesOn: !t.ctx.current!.abort.signal.aborted };
+      t.db.close();
+      return left;
+    };
+    expect(await late('please stop my own request', 'robin')).toEqual({ reply: 'That request already ended.', goesOn: true });
+    // This one waited then, and runs now.
+    for (const runs of ['robin', 'sam']) {
+      expect(await late('cancel my request', runs)).toEqual({ reply: 'Okay, I am stopping what I was doing.', goesOn: false });
+    }
   });
 
   test('a plain stop names the players whose next step it ended', async () => {

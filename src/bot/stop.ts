@@ -167,16 +167,18 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
       const ended = endRequest(replied, who);
       if (ended || (isCancel(text) && !own)) return say(ended);
     }
-    const cur = ctx.current;
-    const ownRuns = cur !== null && isOwn(cur.row, who);
+    const ran = target === null ? null : db.getInstruction(target);
+    const ownRan = ran !== null && isOwn(ran, who);
     // "Cancel" alone takes back an own request before it ends the work of somebody else.
     const bareCancel = isCancel(text) && isUnambiguousStop(text);
-    if (own === 'waiting' || ((own === 'running' || bareCancel) && !ownRuns)) {
+    if (own === 'waiting' || ((own === 'running' || bareCancel) && !ownRan)) {
       const removed = cancelNewest(who);
       if (removed) return removed;
     }
     if (!own) return stopAll(who, target);
-    return ownRuns ? say(endRequest(cur.row.id, who)) : noneWaits();
+    // "Stop my request" means the one that ran when it was sent. One that waited then can run by now.
+    const mine = own === 'running' && ownRan ? ran : ctx.current?.row ?? null;
+    return mine && isOwn(mine, who) ? say(endRequest(mine.id, who)) : noneWaits();
   }
 
   return { byMessage, stopAll, endRequest, abortWork, removeWaiting, cancelNewest, noneWaits };
