@@ -119,7 +119,7 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 | Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. |
 
 The messages of a request are your own message, **Working on** and its result. Only you or an operator can take your waiting request out of the queue.
-If the bot reads the whole channel, you can say `stop` to your own running request without a mention.
+If the bot reads the whole channel, your own request needs no mention: say `stop` while it runs, or reply `cancel` to your message. Else mention the bot too.
 
 For votes and cancellations, react to the original message or the bot's public queue notice.
 

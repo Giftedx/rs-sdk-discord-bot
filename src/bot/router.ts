@@ -21,7 +21,7 @@ import { CLARIFICATION } from '../shared/continuation';
 import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
 import { questsData, questsText } from './quests';
-import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
+import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, ownRequestAim, type ChannelLine } from './addressee';
 import { askedSentence, offeredAction, offerReply, resumeReply } from './answer';
 import { lastInstructionText, MAX_PENDING_TIMERS, rowDisplayText } from './executor';

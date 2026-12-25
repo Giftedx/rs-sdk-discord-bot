@@ -440,6 +440,20 @@ export function openDb(path: string, now: () => number = Date.now) {
   migrate(db);
   ensurePerformanceIndexes(db);
 
+  /** Ends a waiting row. It never ran, so the result that it was to take further is open again. */
+  const endWaiting = (id: number, summary: string): boolean => {
+    const row = db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE id = ? AND status = 'waiting' RETURNING wake, text").get(now(), summary, id) as { wake: string; text: string } | null;
+    if (!row) return false;
+    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(id);
+    // The step before promised this one.
+    const root = row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
+    if (root !== undefined) {
+      db.query(`UPDATE request_results SET outcome = 'stopped' WHERE outcome = 'continuing'
+        AND instruction_id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)`).run(root);
+    }
+    return true;
+  };
+
   /**
    * The row with the newest result, in any state: of the request that this message belongs to, else of this player
    * (never by display name). A plain reply is no result of a player.
@@ -455,19 +469,6 @@ export function openDb(path: string, now: () => number = Date.now) {
     return r ? toInstruction(r) : null;
   };
 
-  /** Ends a waiting row. It never ran, so the result that it was to take further is open again. */
-  const endWaiting = (id: number, summary: string): boolean => {
-    const row = db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE id = ? AND status = 'waiting' RETURNING wake, text").get(now(), summary, id) as { wake: string; text: string } | null;
-    if (!row) return false;
-    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(id);
-    // The step before promised this one.
-    const root = row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
-    if (root !== undefined) {
-      db.query(`UPDATE request_results SET outcome = 'stopped' WHERE outcome = 'continuing'
-        AND instruction_id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)`).run(root);
-    }
-    return true;
-  };
   chmodDbFiles(path);
 
   let spendVer = 0;
