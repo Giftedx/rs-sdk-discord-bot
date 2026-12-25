@@ -606,7 +606,9 @@ describe('createGuildRouter', () => {
     // A second press, by anyone, does not queue the same trip twice.
     await press('u2');
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(1);
-    expect(replies[1]!.content).toContain('Already on it');
+    expect(replies[1]!.content).toBe('Already on it: u1 asked for the same.');
+    await press('u1');
+    expect(replies[2]!.content).toBe('Already on it: you asked for the same.');
     fx.db.close();
   });
 
@@ -2408,6 +2410,49 @@ describe('nobody talks to a wall', () => {
       requests, `You need the <@&${ROLE}> role to stop me.`, `You need the <@&${ROLE}> role to see or stop the goal.`, `You need the <@&${ROLE}> role to cancel requests.`,
     ]);
     for (const s of sent) expect(s.allowedMentions).toMatchObject({ parse: [] });
+    t.db.close();
+  });
+});
+
+describe('texts that a person can read', () => {
+  test('the queue and Status show the words and the name of a player for each step', async () => {
+    const t = talk();
+    await t.say('robin', 'train fletching to 40');
+    await t.say('sam', 'kill 20 cows');
+    t.finish('continuing', 'I cut 40 bows.');
+    t.ctx.runNext();
+    expect((await t.command('mia', 'queue'))[0]!.content).toBe('1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    const status = async () => {
+      const [reply] = await t.command('mia', 'status');
+      expect(reply!.content).not.toMatch(/Continue request|Last step|instruction/i);
+      return reply!.content.split('\n');
+    };
+    expect(await status()).toContain('**Queue:** 1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    expect((await status())[0]).toStartWith('**Now:** kill 20 cows — by Sam');
+    expect(await status()).toContain('**Last request:** "train fletching to 40" → continuing: I cut 40 bows.');
+    t.finish('done');
+    t.ctx.runNext();
+    expect((await status())[0]).toStartWith('**Now:** train fletching to 40 (step 1 of 6) — by Robin');
+    t.db.close();
+  });
+
+  test('the answer to a pause speaks of requests', async () => {
+    const t = talk({ operatorRoleId: '223456789012345678' });
+    expect((await t.command('op', 'pause', { paused: true }, ['223456789012345678']))[0]!.content).toBe('Bot paused. New requests wait until an operator resumes me.');
+    t.db.close();
+  });
+
+  test('"where can I find flax?" gets the field first, and then who drops it', async () => {
+    const t = talk();
+    Object.assign(t.ctx, { worldData: {
+      findNameIn: (kind: string) => (kind === 'item' ? 'flax' : null),
+      findItemSource: () => '=== Flax (id 1779) ===\n- Dropped by: Kurask',
+    } });
+    await t.say('sam', 'where can I find flax?', { kind: 'question' });
+    const [prompt] = t.script.asked;
+    expect(prompt).toContain('- Dropped by: Kurask');
+    expect(prompt!.indexOf('Flax is at (')).toBeGreaterThan(0);
+    expect(prompt!.indexOf('Flax is at (')).toBeLessThan(prompt!.indexOf('Dropped by: Kurask'));
     t.db.close();
   });
 });

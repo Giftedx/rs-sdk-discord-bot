@@ -484,6 +484,15 @@ export function createGuildRouter(ctx: GuildContext) {
     return { req, art, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
   }
 
+  /** The player behind a request or its next step. Work that the bot gave itself has none. */
+  const byPlayer = (r: InstructionRow): string => r.wake === 'instruction' || r.wake === 'continue' ? ` — by ${clean(r.user)}` : '';
+
+  /** The place, the words and the votes of each row that waits. The caller caps it. */
+  const queueLines = (waiting: InstructionRow[]): string[] => waiting.map((w, i) => {
+    const votes = db.countQueueVotes(w.id);
+    return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${votes > 0 ? ` (👍 ${votes})` : ''}`;
+  });
+
   /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
   function statusText(includeOperatorInfo = false, paused = db.isPaused(guildCfg.name)): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
@@ -496,17 +505,10 @@ export function createGuildRouter(ctx: GuildContext) {
     // its note, so the Now, goal, Queue and Timers text all have their links neutralised. The cut can
     // leave "<https://..." without its '>', so the links are wrapped again after it.
     const capUntrusted = (s: string, n: number) => neutralizeLinks(capLine(s, n));
-    const nowText = capUntrusted(cleanUntrusted(current ? current.row.text : 'nothing'), 180);
+    const nowText = current ? capUntrusted(cleanUntrusted(rowDisplayText(current.row)), 180) + byPlayer(current.row) : 'nothing';
     const goalText = goal ? ` (goal: ${capUntrusted(cleanUntrusted(goal), 120)})` : '';
     const pausedText = paused ? ' [PAUSED]' : '';
-    const queueText = waiting.length
-      ? capUntrusted(waiting.map((w, i) => {
-          const votes = db.countQueueVotes(w.id);
-          const by = w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
-          const voteBadge = votes > 0 ? ` (👍 ${votes})` : '';
-          return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${by}${voteBadge}`;
-        }).join(' | '), 350)
-      : 'empty';
+    const queueText = waiting.length ? capUntrusted(queueLines(waiting).join(' | '), 350) : 'empty';
     const timerText = timers.length
       ? capUntrusted(timers.map(t => `${utcClock(t.due)} ${cleanUntrusted(t.note).replace(/\s+/g, ' ')}`).join(' | '), 250)
       : 'none';
@@ -536,7 +538,7 @@ export function createGuildRouter(ctx: GuildContext) {
       `**Now:** ${nowText}${goalText}${pausedText}`,
       ...(!includeOperatorInfo ? [playerGameLine] : []),
       ...(slayer ? [slayer.replace(/^Slayer task:/, '**Slayer task:**')] : []),
-      ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest), 380)] : []),
+      ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest.replace(/^Last instruction:/, '**Last request:**')), 380)] : []),
       `**Queue:** ${queueText}`,
       `**Timers:** ${timerText}`,
     ].join('\n'));
@@ -677,12 +679,13 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     } catch (err) { log(`quest lookup failed: ${errText(err)}`); }
     try {
-      const dropFacts = matchDropFactsForQuestion(text) ?? matchStatFactsForQuestion(text) ?? matchPlaceFactsForQuestion(text);
-      if (dropFacts) {
+      // The shops and drops of an item do not know that it grows in a field, so the place comes first.
+      const facts = [matchPlaceFactsForQuestion(text), matchDropFactsForQuestion(text) ?? matchStatFactsForQuestion(text)].filter(f => f !== null).join('\n\n');
+      if (facts) {
         const hasBase = knowledge && knowledge !== 'No match.' && knowledge !== 'Give some search words.';
-        knowledge = hasBase ? `${dropFacts}\n\n---\n\n${knowledge}` : dropFacts;
+        knowledge = hasBase ? `${facts}\n\n---\n\n${knowledge}` : facts;
       }
-    } catch (err) { log(`drop lookup failed: ${errText(err)}`); }
+    } catch (err) { log(`game data lookup failed: ${errText(err)}`); }
     const summary = ctx.gameStateSummary?.() ?? null;
     let questLine = '';
     try {
@@ -791,7 +794,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (keep) {
       if (mayReplyRefusal(row.userId ?? message.id, 'limit')) {
         await message.reply({
-          content: `I kept the original text of request #${row.id}, because ${keep}. To change it, cancel it and send a new one.`,
+          content: `I kept the original text of your request, because ${keep}. To change it, cancel it and send a new one.`,
           allowedMentions: { parse: [], repliedUser: false },
         }).catch(() => {});
       }
@@ -877,7 +880,7 @@ export function createGuildRouter(ctx: GuildContext) {
     for (const [id, panel] of panels) if (id !== sourceId) void panel.refresh();
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
-    return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
+    return paused ? 'Bot paused. New requests wait until an operator resumes me.' : 'Bot resumed.';
   }
 
   async function replyStatus(
@@ -1456,7 +1459,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const { note, once, ...asks } = wanted;
     const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
-      await refuse(`Already on it: request #${already.id} asks for the same.`);
+      await refuse(`Already on it: ${already.userId === uid ? 'you' : clean(already.user)} asked for the same.`);
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
@@ -1749,16 +1752,10 @@ export function createGuildRouter(ctx: GuildContext) {
       // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
       // the links are wrapped again after it. The list is cut at 1800 code points and then at
       // Discord's limit in UTF-16 units (an astral character counts two), with room for that '>'.
-      const byPlayer = (w: InstructionRow) => w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
-      const listLine = (w: InstructionRow, i: number) => {
-        const votes = db.countQueueVotes(w.id);
-        const voteBadge = votes > 0 ? ` (👍 ${votes})` : '';
-        return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${byPlayer(w)}${voteBadge}`;
-      };
       const now = ctx.current?.row;
       const paused = db.isPaused(guildCfg.name) ? `${PAUSED_NOTE}\n` : '';
       const text = waiting.length > 0
-        ? paused + neutralizeLinks(capDiscordText(capCodePoints(waiting.map(listLine).join('\n'), 1800), DISCORD_MAX - 2 - paused.length))
+        ? paused + neutralizeLinks(capDiscordText(capCodePoints(queueLines(waiting).join('\n'), 1800), DISCORD_MAX - 2 - paused.length))
         : now ? `Nothing is waiting. I am working on: ${requestWords(ctx, now)}${byPlayer(now)}`
         : 'Queue is empty.';
       await privately(interaction, text);

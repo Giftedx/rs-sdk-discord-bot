@@ -4996,7 +4996,7 @@ describe('/goal and the autopilot controls', () => {
     t.db.enqueueInstruction(t.gCfg.name, 'alice', text, 'continue', { userId: 'u1' });
     await t.guild.onCommand(t.cmd('queue', member));
     const listed = t.replies.at(-1)!.content!;
-    expect(listed).toContain('Continue request #41 (step 2 of 6): do 5 quests');
+    expect(listed).toEndWith(': do 5 quests (step 2 of 6) — by alice');
     expect(listed).not.toContain('$');
     await t.guild.stop();
     t.db.close();
