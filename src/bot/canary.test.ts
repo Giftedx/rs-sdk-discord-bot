@@ -428,15 +428,18 @@ describe('E5 local-stack multi-feature canary', () => {
     const g2 = await startGuild(h2.sh, h2.gCfg);
     await g2.attach(h2.discord, () => {});
     expect(db2.getGoal(h2.gCfg.name)).toBe('Reach 40 Woodcutting');
-    const statusReplies2: { content?: string }[] = [];
+    const statusReplies2: { content?: string; files?: unknown[] }[] = [];
     await g2.onCommand({
       commandName: 'status',
       member: { roles: [roleAllowed] },
       user: { id: 'u1', username: 'u1' },
       options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
-      reply: async (p: { content?: string }) => { statusReplies2.push(p); },
+      reply: async (p: { content?: string; files?: unknown[] }) => { statusReplies2.push(p); },
     } as unknown as ChatInputCommandInteraction);
-    expect(statusReplies2.at(-1)?.content).toContain('(goal: Reach 40 Woodcutting)');
+    // The picture of the reply shows the goal, so the text under it does not repeat it.
+    expect(statusReplies2.at(-1)?.files).toHaveLength(1);
+    expect(statusReplies2.at(-1)?.content).not.toContain('Reach 40 Woodcutting');
+    expect(JSON.stringify(h2.drawnCards.findLast(c => c.kind === 'live_status')?.data)).toContain('Reach 40 Woodcutting');
     await g2.stop();
     db2.close();
   });
