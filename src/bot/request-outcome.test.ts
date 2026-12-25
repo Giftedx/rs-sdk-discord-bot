@@ -483,6 +483,10 @@ describe('a request as players type it, and what the bot saw', () => {
       // The account cannot cook the shark yet, and nobody asked for it.
       ['cook the lobsters', 'done', ['+ Lobsters +3'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
       ['cook all the food', 'unverified', ['? The backpack still holds 1 Raw shark.'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
+      ['cook all the lobsters', 'done', ['+ Lobsters +3'], [{ bag: { 'Raw lobster': 3 } }, { bag: { Lobster: 3 }, xp: { Cooking: 360 } }]],
+      ['cook all my raw lobsters', 'unverified', ['? The backpack still holds 2 Raw lobster.'], [{ bag: { 'Raw lobster': 3 } }, { bag: { 'Raw lobster': 2, Lobster: 1 }, xp: { Cooking: 120 } }]],
+      ['kill 5 cows and cook the beef', 'done', ['+ 5 cows fell', '+ Cooked meat +5'], [{}, { bag: { 'Raw beef': 5 } }, { bag: { 'Cooked meat': 5 }, xp: { Cooking: 150 } }], { felled: { Cow: 5 } }],
+      ['kill 5 cows and cook the beef', 'unverified', ['+ 5 cows fell', '? The backpack still holds 4 Raw beef.'], [{}, { bag: { 'Raw beef': 5 } }, { bag: { 'Raw beef': 4, 'Cooked meat': 1 }, xp: { Cooking: 30 } }], { felled: { Cow: 5 } }],
       ['bury the bones', 'done', ['+ Prayer +22 xp'], [{ bag: { Bones: 5 } }, { bag: {}, xp: { Prayer: 22 } }]],
       ['bury the bones', 'unverified', ['? The backpack still holds 4 Bones.'], [{ bag: { Bones: 5 } }, { bag: { Bones: 4 }, xp: { Prayer: 4 } }]],
       ['burn all the logs', 'unverified', ['? The backpack still holds 4 Logs.'], [{ bag: { Logs: 5 } }, { bag: { Logs: 4 }, xp: { Firemaking: 40 } }]],
@@ -596,6 +600,25 @@ describe('a request as players type it, and what the bot saw', () => {
       // The bot does not know what "more" is here, so it counts nothing.
       ['kill 5 more', 'unverified', [], [{}], { felled: { Cow: 5 } }],
       ['kill 5 cows or goblins', 'unverified', [], [{}], { felled: { Goblin: 5 } }],
+    ]);
+  });
+
+  test('two verbs for one thing are one step, and "there" is the place of the trip', () => {
+    const goblins = { felled: { Goblin: 5 } };
+    const iron = (n: number): Look[] => [{ bag: pick }, { bag: { ...pick, 'Iron ore': n }, xp: { Mining: n * 35 } }];
+    check([
+      ['go fight and kill 5 goblins', 'done', ['+ 5 goblins fell'], [{}], goblins],
+      ['find and kill 5 goblins', 'done', ['+ 5 goblins fell'], [{}], goblins],
+      ['mine and collect 10 iron ore', 'done', ['+ Iron ore +10'], iron(10)],
+      ['mine and collect 10 iron ore', 'unverified', ['? I only observed 5 of the requested 10 items gained.'], iron(5)],
+      // Nobody banks the bones before the account has them.
+      ['go bank and collect 5 bones', 'done', ['+ Bank: Logs +1', '+ Bones +5'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 }, at: V }, { bag: { Bones: 5 } }]],
+      ['go to lumbridge and kill 5 goblins there', 'done', ['+ At Lumbridge', '+ 5 goblins fell'], [{}], goblins],
+      ['go to draynor and fish there', 'done', ['+ At Draynor Village', '+ Fishing +40 xp'], [{}, { at: [3092, 3243], xp: { Fishing: 40 } }]],
+      ['go to falador and kill 5 goblins there', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.', '+ 5 goblins fell'], [{}], goblins],
+      // Five goblins fell, so "I saw 0 of 5" would be untrue.
+      ['kill 5 goblins there', 'unverified', [], [{}], goblins],
+      ['kill a goblin and bring me the bones', 'unverified', ['+ 5 goblins fell', '? I could not check "bring me the bones" in the game.'], [{}], goblins],
     ]);
   });
 

@@ -10,7 +10,7 @@ import { BANKS, formatPlace, regionName } from '../shared/regions';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { addDeeds, TRAIL_MAX, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
-import { amount, BACKPACK, BAG, bankMove, bare, FILLED, FOR_ITEMS, FOR_NAME, gatherStep, hasLimit, normalize, PLAIN, placesIn, plainWords, requestSteps, UNSEEN } from './request-words';
+import { amount, BACKPACK, BAG, bankMove, bare, FILLED, FOR_ITEMS, FOR_NAME, gatherStep, hasLimit, normalize, PLAIN, placesIn, plainWords, requestSteps, TRIP, UNSEEN } from './request-words';
 
 const plural = (n: number) => n.toLocaleString('en-US');
 
@@ -374,6 +374,8 @@ function questsByName(text: string, f: Facts): Finding | null {
 const PRONOUN = /^(?:them|those|it|these|loot)$/;
 /** "Chop 10 more" after another request, "5 eggs and milk", "5 cows or goblins" and "10 to 15 logs": the bot does not know what to count. */
 const NO_NAME = /[^a-z' -]|\b(?:more|them|those|these|it|and|or|to|for|near|at|in|on|by|with|that|if|then|but)\b/;
+/** "10 oak logs somehow" has an unknown word after an item that came in, so "I saw no new oak logs somehow" would be untrue. */
+const startsKnown = (name: string, known: (words: string) => boolean): boolean => name.split(' ', 6).some((_, n, words) => n > 0 && known(words.slice(0, n).join(' ')));
 const EVERYTHING = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv)?$/;
 /** Does another step of the request move the same items the other way? The bank count then shows only the difference. */
 const movedBack = (parts: string[], move: { out: boolean; what: string }): boolean => parts.some(p => {
@@ -384,7 +386,6 @@ const movedBack = (parts: string[], move: { out: boolean; what: string }): boole
 });
 
 const INCOME = /^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/;
-const TRIP = /^(?:go|walk|run|head|travel|return|get|come|teleport|tele)(?: back)?(?: over)? to (.+)$/;
 const TALK = /^(?:talk|speak)(?: again)? (?:to|with) (?:the |an? )?(.+?)(?: again)?(?: once)?$/;
 function speaker(part: string, did: Facts['did']): string | undefined {
   const words = stems(bare(TALK.exec(part)?.[1] ?? ''));
@@ -565,7 +566,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (fell >= need) return yes(counted(fell, name) + ' fell');
     const hits = total(Object.entries(did.deeds.hit), npc => sameNpc(npc, name));
     if (/^(?:fight|attack)$/.test(kill[1]!) && min === 1 && hits > 0) return yes('Hits on ' + name + ': ' + plural(hits));
-    if (fell > 0 || hits > 0 || need > 1 && !NO_NAME.test(name)) return unknown('I saw ' + fell + ' of ' + counted(need, name) + ' fall.');
+    if (fell > 0 || hits > 0 || need > 1 && !NO_NAME.test(name) && !startsKnown(name, words => total(Object.entries(did.deeds.felled), npc => sameNpc(npc, words)) > 0)) return unknown('I saw ' + fell + ' of ' + counted(need, name) + ' fall.');
   }
 
   // Coins that the work also spent are no income. The gains alone decide only when the bot missed the start.
@@ -612,9 +613,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (!short) return yes(items.map((item, i) => shown(item) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
     if (exact && short.n > 0) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
-    // "10 oak logs somehow" has an unknown word after an item that came in. "I saw no new oak logs somehow" would be untrue.
-    const came = () => name.split(' ', 6).some((_, n, words) => n > 0 && gathered(did.gained, verb, words.slice(0, n).join(' ')).length > 0);
-    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name) && !came()) return unknown('I saw no new ' + name + '.');
+    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name) && !startsKnown(name, words => gathered(did.gained, verb, words).length > 0)) return unknown('I saw no new ' + name + '.');
   }
 
   const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:(?:the|your|our|my|their|all|any|some) )?(.+)))?$/.exec(bare(text)) ?? [];
