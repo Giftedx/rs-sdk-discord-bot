@@ -426,6 +426,39 @@ test.skipIf(!bash)('alert handles an empty stamp file, validates env readability
   });
 }, 30_000);
 
+test.skipIf(!bash)('alert: an outage of Discord ends with exit 75 so that systemd tries again, a refusal with exit 1, and only a delivered message leaves a stamp', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'systemctl', 'echo failed\nexit 0');
+    // curl prints 000 and fails when it gets no answer.
+    stub(p, 'curl', 'printf "%s" "$HTTP_CODE"\n[ "$HTTP_CODE" != 000 ]');
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\n');
+    const alert = (code: string) => run([script('server-alert.sh'), 'rs-discord-bot.service'], {
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0', SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), HTTP_CODE: code,
+    });
+    const stamp = p('data/alert-rs-discord-bot.service.last');
+    for (const code of ['000', '429', '500', '503']) {
+      const r = alert(code);
+      expect({ code, exit: r.code }).toEqual({ code, exit: 75 });
+      expect(r.out).toContain(`message about rs-discord-bot.service not delivered, HTTP status ${code}; the next try is in 5 min`);
+      expect(r.out).not.toContain('sent to Discord');
+      expect(existsSync(stamp)).toBe(false);
+    }
+    for (const code of ['401', '403', '404']) {
+      const r = alert(code);
+      expect({ code, exit: r.code }).toEqual({ code, exit: 1 });
+      expect(r.out).toContain(`not delivered, HTTP status ${code}; check DISCORD_TOKEN, ALERT_CHANNEL_ID`);
+      expect(existsSync(stamp)).toBe(false);
+    }
+    // Discord is back: the message goes out, and the next hour stays quiet.
+    const sent = alert('200');
+    expect(sent.code).toBe(0);
+    expect(sent.out).toContain('sent to Discord, HTTP status 200');
+    expect(existsSync(stamp)).toBe(true);
+    expect(alert('200').out).toContain('less than an hour ago');
+  });
+}, 30_000);
+
 test.skipIf(!bash)('restore test refuses an archive that contains a FIFO', () => {
   withDir((p, dir) => {
     mkdirSync(p('bin'));

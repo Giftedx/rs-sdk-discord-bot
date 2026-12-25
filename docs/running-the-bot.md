@@ -135,6 +135,7 @@ BOX_USER=rsbox
 | The status card stays unpinned | Check **Pin Messages**, **Read Message History** and space for a pin. After 50 newer messages, a restart can create a new card if the old one has no pin. |
 | `The game did not log in within 90 s` | Check the game host, gateway and bot page. For `login_refused`, fix the account issue first. After a password change, [restart gamelink](deploy-server.md#split-mode) to reload its file. |
 | One guild stops receiving requests | Check its text channel and access. After a permanent channel error, [restore the detached guild](#multi-guild-configuration-guilds_file) and restart the bot. |
+| `rs-alert: message about <unit> not delivered, HTTP status <n>` | Discord did not take the warning that a unit is down. After `000`, `429` or `5xx` the next try comes in 5 minutes. After a `4xx`, check `DISCORD_TOKEN`, `ALERT_CHANNEL_ID` and the access of the bot to that channel. |
 
 ## Playing in Discord
 

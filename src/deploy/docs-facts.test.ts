@@ -780,6 +780,21 @@ describe('running-the-bot.md and the bot', () => {
   });
 });
 
+describe('the troubleshooting table of running-the-bot.md', () => {
+  // An operator pastes a part of a log line or of an alert into the page search. Each entry is a fixed
+  // part of a text that the code writes, with the file that writes it.
+  const TEXTS: [file: string, text: string][] = [
+    ['scripts/server-alert.sh', 'not delivered, HTTP status '],
+  ];
+
+  test('holds the words of each line that asks the operator to act', () => {
+    const table = section(running, '## Troubleshooting');
+    for (const [file, text] of TEXTS) {
+      expect({ text, code: read(file).includes(text), table: table.includes(text) }).toEqual({ text, code: true, table: true });
+    }
+  });
+});
+
 describe('the pinned rs-sdk commit', () => {
   test('THIRD_PARTY_NOTICES.md, design.md, development.md and the knowledge pages name the commit that is checked out', () => {
     const pin = read('THIRD_PARTY_NOTICES.md').match(/Pinned commit: `([0-9a-f]{40})`/)![1]!;
