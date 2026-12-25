@@ -22,13 +22,13 @@ const digits = (s: string): string => s
 
 /** Polite and small words before a request or before a step. */
 const ASK = "(?:i (?:just |already )?(?:did|said|told (?:you|u)|asked|meant)|(?:i|we|you|u)(?: need| want| have|(?: would|'d) like)(?: (?:you|u|us))? to|(?:you|u|we) (?:must|should|can)|(?:can|could|would|will) (?:you|u|we)|" +
-  "(?:go|come|try) and|(?:try|remember|(?:don't|dont) forget) to|(?:ok(?:ay)?|so|now|hey|hi|yo|oi|alright|well|please|pls|plz|just|maybe|first|next|lets|let's|bot|bro|dude|mate|quick(?:ly)?|if possible|(?:at|in) the end)\\b)";
+  "(?:go|come|try) and|(?:try|remember|(?:do not|don't|dont) forget) to|(?:ok(?:ay)?|so|now|hey|hi|yo|oi|alright|well|please|pls|plz|just|maybe|first|next|lets|let's|bot|bro|dude|mate|quick(?:ly)?|if possible|(?:at|in) the end)\\b)";
 const LEAD = new RegExp(`^(?:(?:${ASK}|(?:no|nope|yes|yeah|lol|good|great|nice|cool|perfect|thanks|thank you|thx|ty|fine)(?=[,.]))[\\s,.]*)+`);
 /** Words at the end of a request or of a step that ask for nothing. */
 const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bot|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|fast|asap|today|first|ok(?:ay)?|btw|by the way|by any chance|in total|tho(?:ugh)?|if possible|(?:if|when|as (?:fast|soon) as) (?:you|u|we) can|as (?:fast|soon) as possible))+$/;
-/** Each way to end a sentence, and to write "and" or "then". "(Near Draynor)" stands in the sentence like the other words. */
+/** Each way to end a sentence, and to write "and" or "then", also "but remember to". "(Near Draynor)" stands in the sentence like the other words. */
 const sentences = (s: string): string => normalize(s.replace(/\s*\n\s*/g, '. ')).replace(/ [-–—>]+ |[.!?:…]+ +/g, '. ')
-  .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');
+  .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])|,? but (?=(?:also|remember|(?:do not|don't|dont) forget)\b)/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');
 export const plainWords = (request: string): string => digits(sentences(request).replace(/\blvl(s?)\b/g, 'level$1').replace(/\bur\b/g, 'your').replace(/ '?em\b/g, ' them')).replace(LEAD, '')
   // Smileys and the last full stop. "Prayer potion(4)" keeps its end.
   .replace(/(?:[:;=]-?[()dp3]|<3|[^\p{L}\p{N})'])+$/u, '').replace(TAIL, '').replace(/[,.;]? (?:then |and |and then )?stop(?: there)?$/, '');
@@ -46,14 +46,21 @@ const ONE_STEP = new RegExp(`(?<=${FIRST_WORD})(?:find|hunt|fight|attack) and (?
 // "Chop and bank logs" has two verbs for the logs. "Bank and collect logs" has not: the bank comes first. In "go to the bank and look around" the first word is a place.
 const TWO_VERBS = new RegExp(`(?<=${FIRST_WORD})(?!(?:bank|deposit|store) )(${VERBS}) and (?!prep|(?:walk|go|run|head|travel|return|teleport|visit|climb|come)\\b)(${VERBS}) (?!to\\b)((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
 
-const LIMIT = /\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|keep|no (?!one\b)\w+)\b/;
-const NO_LIMIT = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)|(?:don't|dont) forget/g;
+// "Keep fishing" and "keep them in the bank" ask for work.
+const KEEP = 'keep(?! (?:on )?[a-z]+ing\\b|[^,;.]* bank\\b)';
+const LIMIT = new RegExp(`\\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|${KEEP}|no (?!one\\b)\\w+)\\b`);
+const NO_LIMIT = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)|(?:do not|don't|dont) forget/g;
 /** "Do not", "without" and "only": the findings say what happened, not what the account left alone. */
 export const hasLimit = (text: string): boolean => LIMIT.test(text.replace(NO_LIMIT, ''));
 
+// "But keep the key" and "and do not die" are no steps. A clause with another action is one: "do not forget to bank them", "do not stop before we have 20".
+const NAME_ONLY = `(?:(?!\\b(?:and|then|than|but|so|once|when|after|before|while|if|unless|as|not|no|to|without|instead|because|since|until|till|${ACTIONS})\\b)[a-z0-9' -])`;
+const LIMITS = new RegExp("(?:(?:(?:^|, |,? (?:and|but) )(?:(?:do not|don't|dont|never) (?!forget|mind)(?:(?:go|walk|run|come|talk|speak) to|[a-z]+)|avoid|only (?:use|using|with)|" +
+  `${KEEP})|,? with no)\\b${NAME_ONLY}*)+$`);
+
 /** "chop oak logs, then bank them" gives two parts. "Chop and bank oak logs" also does. */
 export function requestParts(text: string): string[] {
-  const parts = text.replace(GO, '$1').replace(ONE_STEP, '').replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.trim()).filter(Boolean);
+  const parts = text.replace(GO, '$1').replace(ONE_STEP, '').replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.replace(LIMITS, '').trim()).filter(Boolean);
   // "Bank and prepare, then get a task": the step that needed the preparation proves it.
   return parts.flatMap((p, i) => {
     const prep = /^(?:prep|prepare|get ready)\b(?: (?:to|for)(?: us| me)? (.+))?/.exec(p);

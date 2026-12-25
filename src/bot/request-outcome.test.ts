@@ -735,6 +735,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
       ['chop 5 logs by tonight', 'unverified', ['+ Logs +5', '? I could not check "by tonight".'], [{ bag: axe }, cut]],
       ['kill 5 goblins without dying', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
+      ['kill 5 goblins but keep the key', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
+      ['kill 5 goblins but keep the key', 'unverified', ['? I saw 3 of 5 goblins fall.', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 3 } }],
+      ['chop 5 logs, do not bank them', 'done', ['+ Logs +5', '? I did not check the limits in your request.'], [{ bag: axe }, cut]],
+      ["chop 5 logs but don't forget to bank them", 'unverified', ['+ Logs +5', '? I did not see the logs go into the bank.'], [{ bag: axe }, cut]],
+      ['chop 5 logs and keep them in the bank', 'unverified', ['+ Logs +5', '? I could not check "keep them in the bank" in the game.'], [{ bag: axe }, cut]],
     ]);
   });
 
