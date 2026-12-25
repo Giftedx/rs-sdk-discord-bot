@@ -1236,7 +1236,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
     }
 
-    if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
+    if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row).replace(/[\s.]+$/, '')}. ${result.summary}`)));
     if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
 
     const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;

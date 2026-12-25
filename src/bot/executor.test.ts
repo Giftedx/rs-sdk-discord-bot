@@ -158,7 +158,7 @@ describe('createGuildExecutor', () => {
       } },
     });
     const guild = ctx.guildCfg.name;
-    const instruction = db.enqueueInstruction(guild, 'alice', 'Walk west');
+    const instruction = db.enqueueInstruction(guild, 'alice', 'Walk west.');
     const points = [{ x: 2802, z: 3155, level: 0 }, { x: 2801, z: 3155, level: 0 }];
     try {
       createGuildExecutor(ctx).runNext();
@@ -187,7 +187,7 @@ describe('createGuildExecutor', () => {
       expect(sent).toBe(1);
       expect(edits).toHaveLength(3);
       expect(edits[2]?.attachments).toEqual([]);
-      expect(edits[2]?.files?.[0]?.name).toBe('receipt.png');
+      expect(edits[2]?.files?.[0]).toMatchObject({ name: 'receipt.png', description: 'Receipt card. Reply: Walk west. Arrived.' });
     } finally {
       model.resolve();
       await until(() => ctx.current === null, 3000);
