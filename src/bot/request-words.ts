@@ -149,8 +149,9 @@ export function requestSteps(text: string): string[] {
   const steps: string[] = [];
   for (const words of requestParts(text)) {
     const before = steps.at(-1) ?? '';
-    // "Go to Varrock and chop 5 logs there": the rule for the trip looks at the place.
-    const part = steps.some(step => TRIP.test(step)) ? words.replace(/^(?!(?:go|walk|run|head|travel|stay|wait|stop)\b)(.+) there$/, '$1') : words;
+    // "Go to Varrock and chop 5 logs there" asks for logs in Varrock.
+    const place = steps.map(step => TRIP.exec(step)?.[1]).findLast(Boolean);
+    const part = place && !/^(?:go|walk|run|head|travel|stay|wait|stop)\b/.test(words) ? words.replace(/(?<=.) there(?= (?:until|till|for) |$)/, () => ' at ' + place) : words;
     // "Then 5 goblins" after "kill 5 cows" has the same verb. "10 oak logs pls" has none and means "get".
     const verb = /^(?:\d|(?:some|another|a few|several)\b)/.test(part) && (before ? LISTED.exec(before)?.[1] : 'get');
     // "Open it" after a walk to the bank means the bank.
@@ -169,7 +170,7 @@ export function requestSteps(text: string): string[] {
 const ACTION = `\\b(?:and|then|than|but|so|next|once|when|after|before|while (?:you|u|we|it|the)|followed|again|twice|times|them|it|all|everything|rest|more|some|each|every|half|if|unless|as|like|not|no|to|instead|because|since|forever|nonstop|tonight|tomorrow|${ACTIONS})\\b` +
   "|(?<!\\b(?:the|an?|nearest|closest|our|your|my) )\\b(?:fish|cook(?!')|smith|light|trade|fight(?! arena)|level|use|start|keep(?! le)|search|exit|dig(?! site)|(?:bank|store|mine)(?! *$| chest| entrance))\\b";
 export const PLAIN = `(?:(?!${ACTION})[a-z' -])+`;
-const PLACE_WORDS = new RegExp(` (?:(?:near|at|in|from|by|around|outside|inside|without|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) ${PLAIN}|on ${ON_PLACE})$`);
+const PLACE_WORDS = new RegExp(` (?:(?:near|at|in|from|by|around|outside|inside|without|about|close to|next to|(?:north|south|east|west)(?:[ -]?(?:east|west))? of) ${PLAIN}|on ${ON_PLACE})$`);
 const TILE = / (?:near|at|by|around) \(?\d{4}, ?\d{4,5}\)?$/;
 /** Twice, for "at Draynor next to the river". */
 const withoutPlace = (item: string, cut = (_words: string) => ''): string => item.replace(TILE, cut).replace(PLACE_WORDS, cut).replace(PLACE_WORDS, cut);
@@ -181,7 +182,7 @@ export const bare = (step: string): string => withoutPlace(step.replace(UNSEEN, 
 export function placesIn(step: string): string[] {
   const places: string[] = [];
   const cut = (words: string) => {
-    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on|for) )/));
+    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|about|on|for) )/));
     return '';
   };
   // "Fish for shrimps" names the items. "For xp" and "for the quest" ask for nothing more.
