@@ -734,13 +734,15 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
     const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
     const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
+    const same = (name: string) => has(name) && stems(name).length === words.length;
     // "Bank them in Varrock" needs a bank there. The account can start in Varrock and use the bank of Draynor.
-    const areas = x && !ofTrip ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
+    const named = x && !ofTrip ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
       : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
+    // Draynor Manor lies far north of Draynor. But the map has only an East and a West Ardougne.
+    const areas = named.some(a => same(a.name)) ? named.filter(a => same(a.name)) : named;
     const within = (tiles: number) => trail.filter(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
       s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
     const close = within(NEAR_PLACE_TILES);
-    const same = (name: string) => has(name) && stems(name).length === words.length;
     // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
     const way = /^(?:outside|(?:north|south|east|west)[a-z -]* of) /.exec(phrase)?.[0];
     const there = move ? within(BANKED_TILES).length > 0
