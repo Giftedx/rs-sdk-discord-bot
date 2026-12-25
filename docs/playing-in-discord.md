@@ -111,7 +111,7 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 
 | What you do | What ends |
 | --- | --- |
-| Choose **Stop** on **Working on**, or reply `stop` to any message of a request | That request. Other requests go on. |
+| Choose **Stop** on **Working on**, or reply `stop` to any message of a request | That request. Other requests go on. If it has already ended, your reply counts as a plain `stop`. |
 | Reply `cancel` to any message of a request | The same request. If it has already ended, nothing changes. |
 | Use `/cancel` | Your newest request that waits. Work that runs goes on. |
 | Say `cancel` | The same, while the bot works for somebody else. If your own request runs, or none of yours waits, it means `stop`. |
