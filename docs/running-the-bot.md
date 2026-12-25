@@ -141,7 +141,7 @@ BOX_USER=rsbox
 See [Play in Discord](playing-in-discord.md) for a first request, commands, votes and cards. The [access settings](#settings-reference) control who can play.
 
 - **Intake.** The small model sorts eligible messages. If a sort fails, the bot does not queue the message as a new instruction. An API failure on plain chat can trigger a notice once per 30 minutes. Use `/queue` with an instruction to bypass the sort.
-- **Missed messages.** The bot remembers up to 256 missed messages per guild for 10 minutes. Only the author can retry with 🤖, once per message and up to 5 times in 10 seconds. A restart clears that list.
+- **Missed messages.** For 10 minutes, the bot remembers up to 256 messages per guild that it missed or that came too soon. Only the author can retry with 🤖, up to 5 times in 10 seconds. A restart clears that list.
 - **Welcome.** The bot can greet a new member when the sort identifies a message for the bot. It records the greeting in SQLite before delivery. A guild gets at most 5 greetings per minute.
 - **Access.** An explicit operator role grants controls even without the player role. The operator still needs player access to queue an instruction. Without an operator role, an allowed member with `ManageGuild` or `Administrator` can operate the bot.
 

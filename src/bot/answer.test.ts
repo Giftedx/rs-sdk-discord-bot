@@ -107,4 +107,13 @@ describe('questionPrompt', () => {
     expect(withAll.system).toContain('Cheerful lumbridge woodcutter.');
     expect(withMentions.system).not.toContain('Your personality');
   });
+
+  test('the guide tells the small model what a reply, /cancel, /stop and 🤖 do', () => {
+    const { system } = questionParts(base);
+    expect(system).toContain('as a reply to a message of a request ends only that request');
+    expect(system).toContain('the reply of that player is the answer');
+    expect(system).toContain('/cancel (takes back your newest request that waits or its next step');
+    expect(system).toContain('/stop (ends the work that runs and every next step that waits, also for other players)');
+    expect(system).toContain('its author can react 🤖 to it within 10 minutes');
+  });
 });

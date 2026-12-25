@@ -2,7 +2,7 @@
 
 [First request](#try-your-first-request) · [Results](#read-the-result) · [Commands](#commands-and-access) · [Votes](#vote-cancel-or-stop) · [Troubleshooting](#if-nothing-happens)
 
-Everyone in the bot's channel shares one game account. The bot runs one instruction at a time.
+Everyone in the bot's channel shares one game account. The bot works on one request at a time.
 Use the channel that your guild (Discord server) chose for the bot.
 
 **Requests are public.** Keep personal details and secrets out of the channel. Only you see the replies to `/help` and `/status`.
@@ -23,20 +23,20 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 | What you say to the bot | What you ask it to do |
 | --- | --- |
 | `Can we get through that door?` | Answer a question. The question alone gives no permission to act. |
-| `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this instruction. |
+| `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this request. |
 | `Find a way inside.` | Get inside. A single attempt at a locked door falls short. |
 
 You can also ask about the game. Try `where is the nearest anvil?`, `how far is Falador?`, `how strong is a black knight?` or `what level do I need for willow logs?`.
 
 The answer can end with an offer, such as “Shall I try the door?”. Choose **Yes, do it** under it, or say `yes`, within two minutes.
-Only the player who asked can accept the latest offer, once. To specify a limit, send the full instruction instead.
+Only the player who asked can accept the latest offer, once. To set a limit, send the full request instead.
 
 ## Read the result
 
 | Message or receipt | What to do next |
 | --- | --- |
-| **Reply** | Read the answer. Send an instruction if you want the bot to act. |
-| **Continuing** | Wait. The next step is already in the queue behind player instructions. |
+| **Reply** | Read the answer. Send a request if you want the bot to act. |
+| **Continuing** | Wait. The next step is already in the queue, behind the requests that wait. To end it, reply `stop` to this message. |
 | **Needs your input** | Reply to it with your choice, for example `the west gate`. You can also choose **Answer** and type it there. The bot keeps your first request and its limits. |
 | **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
@@ -74,7 +74,7 @@ Every player who can send requests can use the buttons under a result.
 - **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
 
 The usual role, queue and confirmation rules apply. The queue notice names the player who pressed the button.
-You can also say `continue`, `go on` or `try again`. That means your last result, or the one that you reply to. Add what the bot needs to know: `continue with the west gate`. If the result has expired, send the full instruction again.
+You can also say `continue`, `go on` or `try again`. That means your last result, or the one that you reply to. Add what the bot needs to know: `continue with the west gate`. If the result has expired, send the full request again.
 
 ## Commands and access
 
@@ -86,11 +86,11 @@ An operator can manage work without that role.
 | --- | --- | --- |
 | `/help` | Anyone | Opens **How to Play** with eight examples. |
 | `/status` | Player or operator | Shows private details, the queue, timers and controls. |
-| `/queue` | Player | Lists the queue with request IDs. Add **instruction** to send a request. |
+| `/queue` | Player | Shows what waits: each request with its ID, its player and its votes. Add **instruction** to send a request. |
 | `/cancel` | Player or operator | Takes back your newest request that waits, or its next step. Use `/cancel id:42` to specify a request by ID. |
 | `/stop` | Player or operator | Stops current work and every next step that waits, even for other players. The reply names them. |
 | `/goal` | Player or operator | Shows the goal that the AI set. For measurable goals, it also shows progress and autopilot status. |
-| `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. An active player instruction can continue. |
+| `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. A player's request that runs can go on. |
 | `/story` | Player or operator | Shows our story: the latest feats and the players whose requests made them. |
 | `/story forget_me:true` | Anyone | Takes your name out of the story. It comes back when a request of yours does something new. |
 | `/pause` | Operator | Switches between pause and resume. Use `/pause paused:true` to pause or `/pause paused:false` to resume. |
@@ -101,8 +101,8 @@ Autopilot stops after two failed runs in a row. A run without verified progress 
 For a level goal, XP in that skill counts even before the next level.
 
 While paused, the bot accepts requests but starts no new work. Each “Queued” notice says so.
-**Pause** also ends autopilot and cancels queued continuations.
-To interrupt the current instruction too, use `/stop`.
+**Pause** also ends autopilot and each next step that waits.
+To end the request that runs too, use `/stop`.
 In **Status**, operators can choose **Pause** or **Resume**. They can remove timers with **Cancel timer** and cancel other players' requests by ID.
 
 ## Vote, cancel or stop
@@ -129,7 +129,7 @@ For votes and cancellations, react to the original message or the bot's public q
 
 ## Read the status card
 
-The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction. If somebody deletes the card, the bot posts a new one.
+The bot normally pins the public status card. It checks for changes every 15 seconds while a request runs. If somebody deletes the card, the bot posts a new one.
 **Active** is the request that runs now. **Goal** is the longer goal of the account, when there is one.
 The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
 When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
@@ -163,6 +163,6 @@ When available, **Adventure Log** opens the event thread. **Gallery** opens the 
 - **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. In a channel for the bot alone, the bot puts 🤖 there itself when it has no time for a message. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
-- **Logged out (idle).** The next instruction starts login. A status check leaves the account at rest.
+- **Logged out (idle).** The next request starts login. A status check leaves the account at rest.
 
 See [bot settings](running-the-bot.md#settings-reference) or return to the [documentation index](README.md).
