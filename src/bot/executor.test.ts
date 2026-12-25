@@ -1963,6 +1963,36 @@ describe('continue mode', () => {
     }
   });
 
+  test('a stop after the last answer of the AI ends the request, and the report stays', async () => {
+    for (const [status, text, button] of [
+      ['more', '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\nStopped by Sam.', 'Continue'],
+      // This request already ended, and the question of the AI is worth more than the stop.
+      ['blocked', '**Needs your input** (from alice): cut 100 logs\nI cut 40 logs.', 'Answer'],
+    ] as const) {
+      const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status }));
+      const { shown } = liveChannel(ctx);
+      // The executor reads the quest list before the work and after it. A stop aborts only while `agent` is set.
+      let reads = 0;
+      ctx.quests.sync = async () => {
+        if (++reads === 2 && ctx.current!.agent) { ctx.current!.stoppedBy = 'Sam'; ctx.current!.abort.abort('user'); }
+        return null;
+      };
+      const executor = createGuildExecutor(ctx);
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        const [result] = [...shown.values()];
+        expect(result!.text).toBe(text);
+        expect(result!.buttons[0]).toBe(button);
+        expect(rowCount(db)).toBe(1);
+      } finally {
+        await executor.stopRunning();
+        db.close();
+      }
+    }
+  });
+
   test('a next step that is cancelled while the pictures are drawn leaves no promise in the result', async () => {
     const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
     const { shown } = liveChannel(ctx);

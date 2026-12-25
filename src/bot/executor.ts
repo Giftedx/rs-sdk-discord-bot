@@ -933,7 +933,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     startGoal: ReturnType<typeof ctx.goalProgress>;
     startGoalMet: boolean;
   }
-  type End = Awaited<ReturnType<typeof saveResult>>;
+  type End = ReturnType<typeof saveResult>;
 
   /** Keeps a map of the walk on the "Working on" message until stop(). `edit` is its last change. */
   function showRoute(msg: Message, cur: RunningInstruction): { edit: Promise<unknown>; stop: () => void } {
@@ -1101,24 +1101,33 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
         });
 
-      cur.agent = false;
       clearTimeout(backstop);
       ctx.script = null;
       if (editTimer) clearTimeout(editTimer);
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
+      // Only the stop of the bot ended this run.
+      const cut = (result.stopReason === 'aborted' || result.stopReason === 'error') && abort.signal.aborted && interruptedOnlyByShutdown(cur);
+      // The quest list goes first: it records a quest that the last action finished. A stop still counts until then.
+      const questList = isReview || cut ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
+      cur.agent = false;
       if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
-      if ((result.stopReason === 'aborted' || result.stopReason === 'error') && cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
+      if (cut) {
         requeue(cur);
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
       if (result.stopReason === 'aborted') result.summary = stoppedSummary(cur);
+      else if (result.finishStatus === 'more' && abort.signal.reason === 'user') {
+        // The AI had its last word before the stop. Its report stays, and the request ends here.
+        result.stopReason = 'aborted';
+        result.summary += `\n${stoppedSummary(cur)}`;
+      }
       const run: Run = {
         row, ch, cur, wake, chainIn, played, msg, edits: () => Promise.allSettled([pendingEdit, map?.edit]),
         startState, dialogueStart, startGoal, startGoalMet,
       };
-      const end = await saveResult(run, result);
+      const end = saveResult(run, result, !!questList);
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${end.ended}): ${snippet || 'Done.'}`);
@@ -1146,11 +1155,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
-  /** Judges a result by what the game shows, and saves it together with its next step. */
-  async function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult) {
+  /** Judges a result by what the game shows, and saves it together with its next step. `questsRead`: the quest list is fresh. */
+  function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult, questsRead: boolean) {
     const isReview = wake === 'review';
-    // The quest list goes first: it records a quest that the last action finished.
-    const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
     // One observation for the persisted outcome, channel reply, receipt and event.
     const fresh = !isReview ? ctx.freshState() : null;
     const endState = fresh ? eventState(fresh) : null;
@@ -1168,7 +1175,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
         {
           count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
-          state: name => ctx.quests.state(name, !!questList),
+          state: name => ctx.quests.state(name, questsRead),
         },
         result, earlier);
       proof = verdict.proof;
