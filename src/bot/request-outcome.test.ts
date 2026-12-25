@@ -770,6 +770,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['go to varrock and chop 5 logs', 'done', ['+ At Varrock West', '+ Logs +5'], [{ bag: axe }, { ...cut, at: V }]],
       ['go to varrock and chop 5 logs', 'unverified', ['+ At Varrock West', '+ Logs +5', '? I did not see the account at work near Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }]],
       ['go to varrock and chop 5 logs near draynor', 'done', ['+ At Varrock West', '+ Logs +5'], [{ bag: axe, at: V }, { ...cut, at: D }]],
+      ...['go to the bank in varrock, then chop 5 logs', 'walk to varrock west bank and chop 5 logs'].map((request): Row => [request, 'done', ['+ At the bank: Varrock West', '+ Logs +5'], [{ bag: axe }, { at: V }, { ...cut, at: D }]]),
       // The bank after a trip is the one at its end. Lumbridge has none, so there the nearest one will do.
       ['chop 5 logs, go to varrock and bank them', 'done', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs, go to varrock and bank them', 'unverified', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
