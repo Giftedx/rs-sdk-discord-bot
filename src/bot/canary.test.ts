@@ -452,7 +452,7 @@ describe('E5 local-stack multi-feature canary', () => {
       skills: { Woodcutting: { level: 11, xp: 1850 }, Fishing: { level: 5, xp: 400 } },
     }, baseTime - 1 * 3_600_000);
 
-    const sent: { content: string; png?: Uint8Array; extra?: Uint8Array[] }[] = [];
+    const sent: { content: string; alt?: string; png?: Uint8Array; extra?: Uint8Array[] }[] = [];
     const chartsDrawn: { title: string; labels: string[]; series: { name: string; values: number[] }[] }[] = [];
     const skillSamples = (since: number) =>
       db.snapshotsSince<{ skills: Record<string, { level: number; xp: number }> }>('canary', since)
@@ -461,7 +461,7 @@ describe('E5 local-stack multi-feature canary', () => {
     const posts = new MainPosts({
       channel: {
         send: async (content, png, opts) => {
-          sent.push({ content, ...(png ? { png } : {}), ...(opts?.extra ? { extra: opts.extra } : {}) });
+          sent.push({ content, ...(opts?.alt ? { alt: opts.alt } : {}), ...(png ? { png } : {}), ...(opts?.extra ? { extra: opts.extra } : {}) });
         },
       },
       secrets: [],
@@ -482,7 +482,8 @@ describe('E5 local-stack multi-feature canary', () => {
     const posted = await posts.postRecap();
     expect(posted).toBe(true);
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.content).toContain('XP: Woodcutting +650');
+    expect(sent[0]!.content).toContain('650 XP');
+    expect(sent[0]!.alt).toContain('XP: Woodcutting +650');
     expect(sent[0]!.png).toEqual(PNG_1);
     expect(sent[0]!.extra).toEqual([PNG_2]);
     expect(chartsDrawn).toHaveLength(1);

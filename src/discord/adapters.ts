@@ -176,7 +176,7 @@ export function logThreadHost(channel: TextChannel): LogThreadHost {
 export function postChannel(channel: TextChannel): PostChannel {
   return {
     async send(content, png, opts) {
-      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card', `Picture for: ${content}`);
+      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card', opts?.alt ?? `Picture for: ${content}`);
       const sent = await channel.send({ content, files, allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
       // The main post already succeeded. A missing reaction permission cannot cause a second post.
       if (opts?.reaction) void sent.react(opts.reaction).catch(() => {});

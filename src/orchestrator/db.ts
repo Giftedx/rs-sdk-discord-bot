@@ -709,7 +709,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     story(guild: string, opts: { from?: number; feats?: number; party?: number } = {}): Story {
       const from = opts.from ?? 0;
       const feats = db.query(`SELECT kind, name, value, gain, user AS "by", at FROM feats
-        WHERE guild = ? AND at >= ? AND kind <> 'request' ORDER BY at DESC, id DESC LIMIT ?`).all(guild, from, opts.feats ?? 300) as FeatRow[];
+        WHERE guild = ? AND at >= ? AND kind <> 'request' ORDER BY at DESC, id DESC LIMIT ?`).all(guild, from, opts.feats ?? 5_000) as FeatRow[];
       // MAX(id) makes SQLite take `user` from the newest row, so a renamed player shows the new name.
       const party = (db.query(`SELECT user AS name, MAX(id) AS newest,
           SUM(CASE kind WHEN 'level' THEN gain ELSE 0 END) AS levels, SUM(kind = 'quest') AS quests, SUM(kind = 'request') AS requests

@@ -15,7 +15,7 @@ The examples use invented requests, times, costs and XP. They omit game frames a
 
 <a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP. Two facts have check marks, and a red seal says Proven."></a>
 
-Check [what each result means](playing-in-discord.md#read-the-result) before you repeat an instruction. Short replies can include the current portrait even if Discord shows an older avatar.
+Check [what each result means](playing-in-discord.md#read-the-result) before you repeat a request. Short replies can include the current portrait even if Discord shows an older avatar.
 
 ## Pick the next move
 
@@ -73,6 +73,7 @@ One account, many players. **Our Story** keeps the levels, quests and deaths of 
 
 Choose **Our Story** on the status card, use `/story` or ask `show our story`.
 Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line. Levels from a player's request and levels without a player get separate lines.
+The card shows the newest eight lines and counts the older ones.
 A feat of autopilot, a timer or a trigger has no name. A death has no name either.
 After an upgrade, the story starts with the events and requests that the database still holds. An old request without a user ID names a player only if one known player used that display name.
 A player can remove their name with `/story forget_me:true`.
@@ -109,12 +110,13 @@ Missing game files leave the usual skill numbers and XP bars in place.
 
 ## Catch up on the day
 
-The daily recap counts events and names the players whose requests did the most. The chart shows when the account earned XP.
+The daily recap covers the last 24 hours: the XP, the best feats and the players whose requests did the most.
+The chart shows when the account earned the XP. Each column is one hour. The three best skills have their own colour, and grey is every other skill.
 The [operator settings](running-the-bot.md#settings-reference) control the recap time in UTC.
 
-<img src="assets/card-daily-recap.png" width="600" alt="Sample recap. Three level-ups, one death and 55,200 XP. Robin and Alex are the heroes of the day.">
+<img src="assets/card-daily-recap.png" width="600" alt="Sample recap of Friday, 27 November 2026. 55,200 XP, three level-ups, six requests and one death. The best feat is Firemaking 34 to 36, thanks to Robin. Robin and Alex are the heroes of the day.">
 
-<img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Woodcutting contributed 44,640 XP and Firemaking contributed 10,560 XP to the total of 55,200.">
+<img src="assets/card-xp-chart.png" width="600" alt="A column for each of 24 hours. Woodcutting gave 44,640 XP and Firemaking gave 10,560 XP of the total of 55,200. The best hour has 3,557 XP.">
 
 ## Render the cards
 
@@ -142,7 +144,7 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 
 | Where to look | Card types |
 | --- | --- |
-| Public status, private `/status`, and instruction results | `live_status`, `instruction_receipt` |
+| Public status, private `/status`, and results | `live_status`, `instruction_receipt` |
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
 | Status card buttons | `board`, `story`, `skills`, `inventory`, `bank`, `quests` |

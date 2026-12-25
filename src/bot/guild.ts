@@ -44,7 +44,7 @@ import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
 import { createQuestBook } from './quests';
-import { featOf, partyData, playerOf } from './story';
+import { dayStory, featOf, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
@@ -410,7 +410,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       else void ctx.posts?.onEvent(player && (e.kind === 'level_up' || e.kind === 'total_level' || e.kind === 'quest') ? { ...e, by: clean(player.user) } : e);
     },
     async draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null> {
-      const req = cardFor(subject, ctx.prevEvents(), ctx.lastReceipt, new Date(), ctx.itemIds.get, clean);
+      const receipt = ctx.lastReceipt && cfg.showSpend ? { ...ctx.lastReceipt, showCost: true } : ctx.lastReceipt;
+      const req = cardFor(subject, ctx.prevEvents(), receipt, new Date(), ctx.itemIds.get, clean);
       if (!req) return null;
       return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
     },
@@ -678,11 +679,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         maxPerHour: cfg.postsPerHour,
         recapHourUtc: cfg.recapHourUtc,
         ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}),
-        spendSince: guildSpendSince,
+        ...(cfg.showSpend ? { spendSince: guildSpendSince } : {}),
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: since => skillSamples(since),
-        partySince: since => partyData(db.story(g.name, { from: since, feats: 0, party: 4 }).party, clean),
+        storySince: since => dayStory(db.story(g.name, { from: since, party: Infinity }), Date.now(), clean),
         levelsSummary: () => {
           const s = freshState() ?? (lastGame()?.state ?? null);
           if (!s) return null;

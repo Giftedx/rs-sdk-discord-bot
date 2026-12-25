@@ -173,7 +173,7 @@ describe('card data from the state', () => {
     const seen = bankSeen(state({ bank: { isOpen: true, items } }))!;
     expect(seen.items.length).toBe(95);
     const card = bankData(seen, 3 * 3_600_000);
-    expect(card.items.length).toBe(80);
+    expect(card.items.length).toBe(88);
     expect(card.total).toBe(95);
     expect(card.seen).toBe('3 hours ago');
     expect(() => validateCardData('bank', card)).not.toThrow();

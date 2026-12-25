@@ -5,7 +5,7 @@ import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
 import { formatPlace } from '../shared/regions';
 import type { WakeKind } from '../shared/runtime';
-import { hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { cutAtWord, hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { isResting } from './idle-logout';
 import { prayerData, type InfoState } from './info-cards';
 
@@ -212,8 +212,8 @@ export function buildReceipt(v: {
   changes: { skills: ReceiptSkill[]; inventory: ReceiptItem[] };
 }, clean: (text: string) => string): Receipt {
   const rawBy = v.by ? clean(v.by).slice(0, 40) : '';
-  const rawInstr = clean(v.instruction).slice(0, 300);
-  const rawSummary = clean(v.summary).slice(0, RECEIPT_SUMMARY_MAX);
+  const rawInstr = cutAtWord(clean(v.instruction), 300);
+  const rawSummary = cutAtWord(clean(v.summary), RECEIPT_SUMMARY_MAX);
   return {
     ...(hasVisible(rawBy) ? { by: rawBy } : {}),
     ...(v.ended && v.ended !== 'done' ? { ended: v.ended } : {}),
@@ -354,23 +354,22 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
     case 'recap': {
       const r = subject.recap;
       const totalXp = (r.xpBySkill ?? []).reduce((sum, x) => sum + Math.max(0, Math.round(x.xp)), 0);
-      const counts: { label: string; value: number; display?: string }[] = [
-        { label: 'Level-ups', value: r.levelUps },
-        ...(r.quests ? [{ label: 'Quests', value: r.quests }] : []),
-        { label: 'Items', value: r.items },
-        ...(r.coins !== undefined && r.coins > 0 ? [{ label: 'Coins', value: r.coins }] : []),
-        { label: 'Deaths', value: r.deaths },
-        { label: 'Instructions', value: r.instructions },
-        { label: 'Total XP', value: totalXp },
-        ...(r.spendUsd !== null ? [{ label: 'Spend', value: Math.round(Math.max(0, r.spendUsd) * 100), display: `$${Math.max(0, r.spendUsd).toFixed(2)}` }] : []),
-      ];
+      const some = (label: string, value = 0): { label: string; value: number }[] => value > 0 ? [{ label, value }] : [];
       return {
         kind: 'daily_recap',
         data: {
           date: new Date(at.getTime() - 1).toISOString().slice(0, 10),
-          counts: counts.slice(0, 8),
+          // A day without a death is worth a tile. The other zeros say nothing.
+          counts: [
+            { label: 'XP gained', value: totalXp },
+            ...some('Level-ups', r.levelUps), ...some('Quests', r.quests), ...some('Items', r.items),
+            ...some('Coins', r.coins), ...some('Requests', r.requests),
+            { label: 'Deaths', value: r.deaths },
+            ...(r.spendUsd !== null ? [{ label: 'Spend', value: Math.round(Math.max(0, r.spendUsd) * 100), display: `$${Math.max(0, r.spendUsd).toFixed(2)}` }] : []),
+          ],
           ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill } : {}),
           ...(r.party && r.party.length > 0 ? { party: r.party } : {}),
+          ...(r.feats && r.feats.length > 0 ? { feats: r.feats } : {}),
         },
       };
     }
@@ -398,9 +397,5 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
     const label = ended === 'done' ? 'Finished' : ended === 'failed' || ended === 'stopped' ? 'Ended' : RECEIPT_LABELS[ended];
     raw = `${label}: ${d.instruction}`;
   }
-  const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
-  if (t.length <= max) return t;
-  // The cut can land inside an emoji. Drop the half that is left.
-  const cut = t.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
+  return cutAtWord(sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim(), max);
 }

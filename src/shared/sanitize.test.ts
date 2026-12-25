@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   capCodePoints,
+  cutAtWord,
   DISCORD_MAX,
   hasVisible,
   redactLabeledSecrets,
@@ -277,6 +278,18 @@ describe('wrapXmlData', () => {
 });
 
 describe('code-point and visibility helpers', () => {
+  test('cutAtWord keeps whole words, and never half of an emoji', () => {
+    expect(cutAtWord('Chop twenty oak logs', 20)).toBe('Chop twenty oak logs');
+    expect(cutAtWord('Chop twenty oak logs.', 20)).toBe('Chop twenty oak…');
+    expect(cutAtWord(`Go ${'x'.repeat(40)}`, 30)).toBe(`Go ${'x'.repeat(26)}…`);
+    expect(cutAtWord('First line\nsecond line', 16)).toBe('First line…');
+    for (let max = 20; max < 24; max++) {
+      const cut = cutAtWord('\u{1F41F}'.repeat(30), max);
+      expect(cut.isWellFormed()).toBe(true);
+      expect(cut.length).toBeLessThanOrEqual(max);
+    }
+  });
+
   test('hasVisible rejects format-only and whitespace strings', () => {
     expect(hasVisible('')).toBe(false);
     expect(hasVisible(' \u200b\u200f ')).toBe(false);

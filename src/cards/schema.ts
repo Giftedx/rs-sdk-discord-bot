@@ -165,6 +165,8 @@ export interface StoryCard {
   party: PartyMember[];
   /** Newest first. */
   feats: StoryFeat[];
+  /** The count of older feats that the card does not show. */
+  moreFeats?: number;
 }
 
 export interface LevelUpCard {
@@ -236,6 +238,8 @@ export interface InstructionReceiptCard {
   summary: string;
   turns: number;
   costUsd: number;
+  /** True shows the turns and the cost. Without it the card shows only the time. */
+  showCost?: boolean;
   durationMs?: number;
   /** Only the skills that changed. */
   skills?: ReceiptSkill[];
@@ -250,6 +254,8 @@ export interface DailyRecapCard {
   xp?: { skill: string; xp: number }[];
   /** The players whose requests made the day, most levels and quests first. */
   party?: PartyMember[];
+  /** The best feats of the day: finished quests, then levels. */
+  feats?: StoryFeat[];
 }
 
 export type LiveStatusState = 'live' | 'idle' | 'resting' | 'paused' | 'offline';
@@ -355,10 +361,10 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   board: { width: 640, height: 760 },
   dialogue: { width: 560, height: 1100 },
   level_up: { width: 560, height: 460 },
-  death: { width: 560, height: 400 },
+  death: { width: 560, height: 420 },
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1180 prevents clipping with 6-9 drops + 11-line summary.
   instruction_receipt: { width: 548, height: 1180 },
-  daily_recap: { width: 600, height: 680 },
+  daily_recap: { width: 600, height: 900 },
   // 548 matches instruction_receipt so the 512x334 game view renders crisp 1:1 inside its frame.
   live_status: { width: 548, height: 1120 },
   xp_chart: { width: 600, height: 400 },
@@ -367,7 +373,8 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   bank: { width: 560, height: 520 },
   skills: { width: 560, height: 720 },
   ge: { width: 560, height: 1060 },
-  shop: { width: 560, height: 560 },
+  // 40 items in two columns, each with a name of two lines.
+  shop: { width: 560, height: 1240 },
   prayer: { width: 560, height: 480 },
   nearby: { width: 560, height: 900 },
   trade: { width: 560, height: 480 },
@@ -418,7 +425,7 @@ const LIMITS = {
   chartPoints: 25,
   chartSeries: 4,
   chartLabel: 8,
-  bankItems: 80,
+  bankItems: 88,
   geOffers: 12,
   style: 40,
   shopItems: 40,
@@ -431,6 +438,7 @@ const LIMITS = {
   questStep: 260,
   party: 6,
   feats: 8,
+  recapFeats: 5,
 };
 
 export const MAX_LEVEL = 99;
@@ -526,6 +534,16 @@ function partyMember(p: Obj, pw: string): PartyMember {
   return { name: str(p, 'name', 32, pw).replace(/\n/g, ' '), levels: n('levels'), quests: n('quests'), requests: n('requests') };
 }
 
+function storyFeat(f: Obj, fw: string): StoryFeat {
+  const kind = (['level', 'total', 'quest', 'death'] as const).find(k => k === f.kind);
+  if (!kind) throw new CardDataError(`${fw}.kind: unknown feat`);
+  const name = optStr(f, 'name', LIMITS.questName, fw);
+  const value = optNum(f, 'value', fw, 1, 3_000);
+  const from = optNum(f, 'from', fw, 1, 126);
+  const by = optStr(f, 'by', 32, fw);
+  return { kind, ...(from !== undefined ? { from } : {}), when: str(f, 'when', 20, fw), ...(name ? { name } : {}), ...(value !== undefined ? { value } : {}), ...(by ? { by } : {}) };
+}
+
 // rs-sdk skill_fishing/scripts/fishing_spots. A single Net or Bait can be a quest spot.
 const fishingTools = new Map([
   ['Net / Bait', [303, 307]], ['Net / Harpoon', [305, 311]],
@@ -570,16 +588,10 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         day: num(o, 'day', w, 1, 100_000),
         players: num(o, 'players', w, 0, 1_000_000),
         party: rows(o, 'party', LIMITS.party, w, partyMember) ?? [],
-        feats: rows(o, 'feats', LIMITS.feats, w, (f, fw): StoryFeat => {
-          const kind = (['level', 'total', 'quest', 'death'] as const).find(k => k === f.kind);
-          if (!kind) throw new CardDataError(`${fw}.kind: unknown feat`);
-          const name = optStr(f, 'name', LIMITS.questName, fw);
-          const value = optNum(f, 'value', fw, 1, 3_000);
-          const from = optNum(f, 'from', fw, 1, 126);
-          const by = optStr(f, 'by', 32, fw);
-          return { kind, ...(from !== undefined ? { from } : {}), when: str(f, 'when', 20, fw), ...(name ? { name } : {}), ...(value !== undefined ? { value } : {}), ...(by ? { by } : {}) };
-        }) ?? [],
+        feats: rows(o, 'feats', LIMITS.feats, w, storyFeat) ?? [],
       };
+      const more = optNum(o, 'moreFeats', w, 0, 1_000_000);
+      if (more) story.moreFeats = more;
       const total = optNum(o, 'totalLevel', w, 1, 3_000);
       if (total !== undefined) story.totalLevel = total;
       const quests = optNum(o, 'quests', w, 0, 500);
@@ -625,6 +637,7 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
         if (!state) throw new CardDataError(`${w}.ended: unknown receipt state`);
         r.ended = state;
       }
+      if (o.showCost === true) r.showCost = true;
       const dur = optNum(o, 'durationMs', w, 0, 30 * 86_400_000);
       if (dur !== undefined) r.durationMs = dur;
       const sk = rows(o, 'skills', LIMITS.receiptRows, w, (k, kw) => ({
@@ -662,6 +675,8 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       if (xp) d.xp = xp;
       const party = rows(o, 'party', 4, w, partyMember);
       if (party?.length) d.party = party;
+      const feats = rows(o, 'feats', LIMITS.recapFeats, w, storyFeat);
+      if (feats?.length) d.feats = feats;
       out = d;
       break;
     }

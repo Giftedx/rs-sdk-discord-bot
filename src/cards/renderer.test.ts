@@ -14,6 +14,7 @@ interface FakeNode {
   appendChild(child: FakeNode): FakeNode;
   replaceChildren(): void;
   classList: { add(cls: string): void };
+  attributes: Record<string, string>;
   setAttribute(k: string, v: string): void;
   querySelectorAll(sel: string): FakeNode[];
   getBoundingClientRect(): { height: number };
@@ -42,7 +43,10 @@ function makeFakeDom() {
           node.className = node.className ? `${node.className} ${cls}` : cls;
         },
       },
-      setAttribute() {},
+      attributes: {},
+      setAttribute(k: string, v: string) {
+        node.attributes[k] = String(v);
+      },
       querySelectorAll(sel: string) {
         const out: FakeNode[] = [];
         const walk = (n: FakeNode) => {
@@ -160,19 +164,71 @@ describe('card renderer', () => {
     const base = { ...SAMPLE_CARDS.instruction_receipt };
 
     await renderCard('instruction_receipt', { ...base, durationMs: 0 }, {});
-    expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('1s · ');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('1s');
 
     await renderCard('instruction_receipt', { ...base, durationMs: 14_600 }, {});
-    expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('15s · ');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('15s');
 
     await renderCard('instruction_receipt', { ...base, durationMs: 59_400 }, {});
-    expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('59s · ');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('59s');
 
     await renderCard('instruction_receipt', { ...base, durationMs: 60_000 }, {});
-    expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('1 min · ');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('1 min');
 
     await renderCard('instruction_receipt', { ...base, durationMs: 4_320_000 }, {});
-    expect(findByClass(root, 'meta')[0]!.textContent).toStartWith('1h 12m · ');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('1h 12m');
+  });
+
+  test('a receipt shows turns and cost only when the operator shares them', async () => {
+    const { root, renderCard } = makeFakeDom();
+    const meta = async (data: object) => {
+      await renderCard('instruction_receipt', validateCardData('instruction_receipt', { ...SAMPLE_CARDS.instruction_receipt, ...data }), {});
+      return findByClass(root, 'meta')[0]!.textContent;
+    };
+    expect(await meta({})).toBe('12 min');
+    expect(await meta({ showCost: 'yes' })).toBe('12 min');
+    expect(await meta({ showCost: true })).toBe('12 min · 14 turns · $0.37');
+  });
+
+  test('a shop names each item with its stock and price', async () => {
+    const { root, renderCard } = makeFakeDom();
+    await renderCard('shop', SAMPLE_CARDS.shop, {});
+    const rows = findByClass(root, 'ware').map(collectText);
+    expect(rows).toContainEqual(['Bronze axe', '10 in stock', '16 gp']);
+    expect(rows).toContainEqual(['Steel axe', 'Sold out', '200 gp']);
+    expect(findByClass(root, 'out')).toHaveLength(1);
+  });
+
+  test('a death names the lost items, also without their icons', async () => {
+    const { root, renderCard } = makeFakeDom();
+    await renderCard('death', { place: 'Lumbridge', time: '2026-11-27 14:05 UTC', items: Array.from({ length: 8 }, (_, i) => ({ name: `Item ${i}`, count: i + 1 })) }, {});
+    expect(findByClass(root, 'names')[0]!.textContent).toBe('Item 0, Item 1 x2, Item 2 x3, Item 3 x4, Item 4 x5, Item 5 x6 and 2 more');
+    expect(findByClass(root, 'meta')[0]!.textContent).toBe('27 November 2026, 14:05 UTC');
+  });
+
+  test('the recap has one heading, wide tiles in a short last row, and short forms for huge numbers', async () => {
+    const { root, renderCard } = makeFakeDom();
+    await renderCard('daily_recap', { ...SAMPLE_CARDS.daily_recap, counts: [...SAMPLE_CARDS.daily_recap.counts, { label: 'Coins', value: 2_100_000_000 }, { label: 'Quests', value: 1 }] }, {});
+    expect(findByClass(root, 'kicker')[0]!.textContent).toBe('Friday, 27 November 2026');
+    const tiles = findByClass(root, 'stat').map(collectText);
+    expect(tiles).toHaveLength(7);
+    expect(tiles[0]).toEqual(['55,200', 'XP gained']);
+    expect(tiles[5]).toEqual(['2100M', 'Coins']);
+    expect(findByClass(root, 'fn').map(n => n.textContent)).toEqual(['Firemaking 34 → 36', 'Woodcutting 31', 'Total level 250']);
+  });
+
+  test('the XP chart draws one column for each hour with XP, and the skills beside the rest', async () => {
+    const { root, renderCard } = makeFakeDom();
+    await renderCard('xp_chart', { title: 't', labels: ['01', '02', '03', '04'], series: [{ name: 'Total', values: [0, 100, 700, 50] }, { name: 'Mining', values: [0, 100, 400, 0] }] }, {});
+    const columns = root.querySelectorAll('path').map(n => n.attributes.fill);
+    // Hour 2 is Mining alone, hour 3 is Mining under the rest, hour 4 is the rest alone.
+    expect(columns).toHaveLength(4);
+    expect(new Set(columns).size).toBe(2);
+    const words = collectText(root);
+    expect(words).toContain('850 XP');
+    expect(words).toContain('Other skills');
+    expect(words).toContain('700');
+    expect(words).toContain('800');
   });
 
   test('only a finished request with nothing but proven facts gets the seal', async () => {

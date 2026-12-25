@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { validateCardData } from '../cards/schema';
 import type { InstructionRow } from '../orchestrator/db';
-import { dayOf, featOf, mergeFeats, playerOf, storyData, storyText } from './story';
+import { dayOf, dayStory, featOf, mergeFeats, playerOf, storyData, storyText } from './story';
 import { pickInfoCard } from './info-cards';
 
 const NOW = Date.UTC(2027, 0, 2, 0, 30);
@@ -51,6 +51,37 @@ describe('story', () => {
     expect(lines([level(30, null), level(29, null), level(28, 'Robin')])).toEqual([[28, 30, undefined], [undefined, 28, 'Robin']]);
     // The two parts of Robin have a level without a player between them, so they stay apart.
     expect(lines([level(30, 'Robin'), level(29, null), level(28, 'Robin')])).toEqual([[undefined, 30, 'Robin'], [undefined, 29, undefined], [undefined, 28, 'Robin']]);
+  });
+
+  test('the story counts the feats that it does not show', () => {
+    const feats = Array.from({ length: 11 }, (_, i) => ({ kind: 'quest' as const, name: `Quest ${i}`, value: 0, gain: 1, by: null, at: NOW - i }));
+    const story = { since: NOW, feats, party: [], players: 0 };
+    const data = storyData(story, {}, NOW, same);
+    expect(data.feats).toHaveLength(8);
+    expect(validateCardData('story', data).moreFeats).toBe(3);
+    expect(storyText(data)).toEndWith('Finished Quest 7 (today); and 3 more.');
+    expect(storyData({ ...story, feats: feats.slice(0, 8) }, {}, NOW, same).moreFeats).toBeUndefined();
+  });
+
+  test('the recap tells the best feats of 24 hours as one day, and counts the requests of every player', () => {
+    const feat = (kind: 'level' | 'quest' | 'total' | 'death', name: string, value: number, by: string | null, at: number, gain = 1) => ({ kind, name, value, gain, by, at });
+    const yesterday = NOW - 3_600_000;
+    const day = dayStory({
+      since: yesterday, players: 6,
+      feats: [
+        feat('death', '', 0, null, NOW), feat('level', 'Mining', 12, 'Sam', NOW), feat('level', 'Slayer', 49, 'Robin', NOW, 4), feat('quest', 'Imp Catcher', 0, 'Kit', NOW),
+        feat('total', '', 300, 'Robin', NOW), feat('level', 'Slayer', 45, 'Robin', yesterday, 7), feat('total', '', 250, 'Sam', yesterday),
+        feat('level', 'Cooking', 20, null, yesterday), feat('level', 'Fishing', 9, null, yesterday),
+      ],
+      party: Array.from({ length: 6 }, (_, i) => ({ name: `P${i}`, levels: 6 - i, quests: 0, requests: 2 })),
+    }, NOW, same);
+    expect(day.feats.map(f => [f.kind, f.name, f.from, f.value, f.by])).toEqual([
+      ['quest', 'Imp Catcher', undefined, undefined, 'Kit'], ['total', undefined, undefined, 300, 'Robin'], ['level', 'Slayer', 38, 49, 'Robin'],
+      ['level', 'Cooking', undefined, 20, undefined], ['level', 'Mining', undefined, 12, 'Sam'],
+    ]);
+    expect(day.party.map(p => p.name)).toEqual(['P0', 'P1', 'P2', 'P3']);
+    expect(day.requests).toBe(12);
+    expect(() => validateCardData('daily_recap', { date: '2027-01-02', counts: [], party: day.party, feats: day.feats })).not.toThrow();
   });
 
   test('the card data is valid with hostile names, and an empty story has its own text', () => {

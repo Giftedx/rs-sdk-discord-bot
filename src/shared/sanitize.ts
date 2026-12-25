@@ -97,6 +97,15 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
   return `${cps.slice(0, max - ell.length).join('')}${ell.join('')}`;
 }
 
+/** Shortens `text` to `max` UTF-16 units: whole words and an ellipsis. A word that is longer than 20 units is cut. */
+export function cutAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  // The cut can land inside an emoji. Drop the half that is left.
+  const cut = text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
+  const word = cut.search(/\s\S*$/);
+  return `${(word >= max - 20 ? cut.slice(0, word) : cut).trimEnd()}…`;
+}
+
 // Invisible characters an AI skips: format characters (zero-width space, soft hyphen, direction
 // marks, tag characters) and other default-ignorable code points (variation selectors, the
 // combining grapheme joiner, Hangul fillers). With the u flag each matches as one code point.

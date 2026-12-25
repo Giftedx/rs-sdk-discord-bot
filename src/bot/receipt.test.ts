@@ -185,11 +185,11 @@ describe('cardFor', () => {
       .toEqual({ place: 'Lumbridge (3222, 3218)', time: '2026-11-27 10:15 UTC', items: [{ name: 'Bronze axe', count: 1 }], killer: 'Goblin' });
   });
   test('recap carries the xp per skill', () => {
-    const recap = { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill: [{ skill: 'Attack', xp: 300 }] };
+    const recap = { levelUps: 0, items: 0, deaths: 0, spendUsd: null, xpBySkill: [{ skill: 'Attack', xp: 300 }] };
     expect(cardFor({ kind: 'recap', recap }, null, null, at)?.data).toMatchObject({ xp: [{ skill: 'Attack', xp: 300 }] });
   });
   test('a recap at 00:00 UTC names the day that just ended', () => {
-    const recap = { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null };
+    const recap = { levelUps: 0, items: 0, deaths: 0, spendUsd: null };
     expect(cardFor({ kind: 'recap', recap }, null, null, new Date('2026-11-28T00:00:00Z'))?.data).toMatchObject({ date: '2026-11-27' });
     expect(cardFor({ kind: 'recap', recap }, null, null, at)?.data).toMatchObject({ date: '2026-11-27' });
   });
@@ -213,25 +213,26 @@ describe('cardFor', () => {
     const r = { instruction: 'chop', summary: 'ok', turns: 3, costUsd: 0.1 };
     expect(cardFor(e, null, r, at)).toEqual({ kind: 'instruction_receipt', data: r });
   });
-  test('recap and events without a card; daily recap includes Total XP, Spend, coins and the party', () => {
+  test('the recap card starts with the XP, names the feats and the party, and shows no empty tile but the deaths', () => {
     const recap = {
-      levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, spendUsd: 1.25,
+      levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, requests: 1, spendUsd: null,
       xpBySkill: [{ skill: 'Woodcutting', xp: 4_000 }, { skill: 'Firemaking', xp: 500 }],
       party: [{ name: 'Robin', levels: 2, quests: 0, requests: 1 }],
+      feats: [{ kind: 'level' as const, name: 'Woodcutting', value: 31, from: 29, by: 'Robin', when: 'today' }],
     };
     const c = cardFor({ kind: 'recap', recap }, null, null, at);
     expect(c?.kind).toBe('daily_recap');
     if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
     expect(c.data.counts).toEqual([
+      { label: 'XP gained', value: 4_500 },
       { label: 'Level-ups', value: 2 },
       { label: 'Items', value: 50 },
       { label: 'Coins', value: 1_200 },
+      { label: 'Requests', value: 1 },
       { label: 'Deaths', value: 0 },
-      { label: 'Instructions', value: 1 },
-      { label: 'Total XP', value: 4_500 },
-      { label: 'Spend', value: 125, display: '$1.25' },
     ]);
     expect(c.data.party).toEqual(recap.party);
+    expect(c.data.feats).toEqual(recap.feats);
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
     expect(cardFor({ kind: 'total_level', total: 50 }, null, null, at)).toBeNull();
   });
@@ -239,11 +240,11 @@ describe('cardFor', () => {
 
 describe('recap quests and last-event cuts', () => {
   test('a recap with finished quests shows them, keeps the spend and stays within eight counts', () => {
-    const recap = { levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, quests: 2, spendUsd: 1.25 };
+    const recap = { levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, requests: 6, quests: 2, spendUsd: 1.25 };
     const c = cardFor({ kind: 'recap', recap }, null, null, new Date('2026-12-23T12:00:00Z'));
     if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
-    const labels = c.data.counts.map(x => x.label);
-    expect(labels).toEqual(['Level-ups', 'Quests', 'Items', 'Coins', 'Deaths', 'Instructions', 'Total XP', 'Spend']);
+    expect(c.data.counts.map(x => x.label)).toEqual(['XP gained', 'Level-ups', 'Quests', 'Items', 'Coins', 'Requests', 'Deaths', 'Spend']);
+    expect(c.data.counts.at(-1)).toEqual({ label: 'Spend', value: 125, display: '$1.25' });
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
   });
 
@@ -328,9 +329,20 @@ test('receiptLines counts the lines that the card draws, so a long list is not l
   expect(receiptLines('\u9b5a'.repeat(40))).toBe(2);
 });
 
+test('a receipt cuts a long request and a long report after a whole word', () => {
+  const r = buildReceipt({
+    instruction: 'chop oak logs '.repeat(40), summary: 'I walked to Draynor and chopped logs. '.repeat(40),
+    turns: 1, costUsd: 0, durationMs: 1_000, changes: { skills: [], inventory: [] },
+  }, t => t);
+  for (const [text, max] of [[r.instruction, 300], [r.summary, 600]] as const) {
+    expect(text.length).toBeLessThanOrEqual(max);
+    expect(text).toMatch(/(?:chop|oak|logs|I|walked|to|Draynor|and|chopped)\.?…$/);
+  }
+});
+
 test('the recap keeps the XP of every skill, so the list and the total agree', () => {
   const xpBySkill = Array.from({ length: 15 }, (_, i) => ({ skill: `Skill${i}`, xp: 10 }));
-  const c = cardFor({ kind: 'recap', recap: { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill } as never }, null, null, new Date('2026-12-01T00:00:00Z'));
+  const c = cardFor({ kind: 'recap', recap: { levelUps: 0, items: 0, deaths: 0, spendUsd: null, xpBySkill } as never }, null, null, new Date('2026-12-01T00:00:00Z'));
   if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
   expect(c.data.xp).toHaveLength(15);
   expect(validateCardData('daily_recap', c.data)).toBeDefined();

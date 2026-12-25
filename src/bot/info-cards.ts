@@ -194,7 +194,7 @@ export function ago(ms: number): string {
   return `${d} days ago`;
 }
 
-export const BANK_CARD_ITEMS = 80;
+export const BANK_CARD_ITEMS = 88;
 
 export function bankData(seen: BankSeen, ageMs: number): BankCard {
   return { seen: ago(ageMs), items: seen.items.slice(0, BANK_CARD_ITEMS), total: seen.items.length };

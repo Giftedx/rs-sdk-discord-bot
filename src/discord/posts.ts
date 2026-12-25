@@ -1,6 +1,6 @@
-// Rare posts in the main channel: level milestones, deaths, instruction receipts and a daily recap.
+// Rare posts in the main channel: level milestones, deaths, receipts and a daily recap.
 // A hard limit caps milestone, death, and receipt posts per hour. Quest posts, goal announcements and the daily recap are exempt (exemptCap = true); DISCORD_RECAP_HOUR_UTC sets the recap hour.
-import { isValidSkillEntry, type PartyMember, type SkillSample, type XpChartCard } from '../cards/schema';
+import { isValidSkillEntry, type PartyMember, type SkillSample, type StoryFeat, type XpChartCard } from '../cards/schema';
 import { xpChartData } from '../cards/xp-chart';
 import { eventText, type GameEvent } from '../events/diff';
 import { errText } from '../shared/runtime';
@@ -20,8 +20,8 @@ const DAY = 24 * HOUR;
 
 /** The adapter must send with allowedMentions { parse: [] }. */
 export interface PostChannel {
-  /** extra: more PNGs after png. silent: send with MessageFlags.SuppressNotifications. */
-  send(content: string, png?: Uint8Array, opts?: { extra?: Uint8Array[]; silent?: boolean; reaction?: string }): Promise<void>;
+  /** extra: more PNGs after png. alt: what the pictures show, when the content does not say it. silent: send with MessageFlags.SuppressNotifications. */
+  send(content: string, png?: Uint8Array, opts?: { extra?: Uint8Array[]; alt?: string; silent?: boolean; reaction?: string }): Promise<void>;
 }
 
 /** What a drawn card can show: one event, or the daily recap. */
@@ -49,7 +49,7 @@ export interface MainPostsOptions {
   maxPerHour?: number;
   /** UTC hour (0-23) of the daily recap. Undefined turns the recap off. */
   recapHourUtc?: number;
-  /** Spend in USD since a time in ms. */
+  /** Spend in USD since a time in ms. Without it the recap names no cost. */
   spendSince?: (sinceMs: number) => number;
   /** Draws a PNG card for a post. Null or an error sends the text alone. */
   draw?: (subject: CardSubject) => Promise<Uint8Array | null>;
@@ -69,8 +69,8 @@ export interface MainPostsOptions {
   silent?: boolean;
   /** A close picture of the character. A death post attaches it after the card. */
   portrait?: () => Promise<Uint8Array | null>;
-  /** The players whose requests did something since a time in ms, most levels and quests first. */
-  partySince?: (sinceMs: number) => PartyMember[];
+  /** The part of the story since a time in ms: its heroes, its best feats and the count of its requests. */
+  storySince?: (sinceMs: number) => { party: PartyMember[]; feats: StoryFeat[]; requests: number };
   /** Optional account summary levels for the daily recap. */
   levelsSummary?: () => { totalLevel?: number; combatLevel?: number } | null;
 }
@@ -83,9 +83,11 @@ export interface Recap {
   /** Total Coins quantity gained separately from item drops. */
   coins?: number;
   deaths: number;
-  instructions: number;
+  /** Requests of players that the account did. */
+  requests?: number;
   /** Quests finished in the period. */
   quests?: number;
+  /** Null without a public cost. */
   spendUsd: number | null;
   /** The count of events in the period. The recap is not posted when it is 0. */
   events?: number;
@@ -93,6 +95,8 @@ export interface Recap {
   xpBySkill?: { skill: string; xp: number }[];
   /** The players whose requests made the period, most levels and quests first. */
   party?: PartyMember[];
+  /** The best feats of the period: finished quests, then levels. */
+  feats?: StoryFeat[];
   totalLevel?: number;
   combatLevel?: number;
 }
@@ -196,15 +200,15 @@ export function recapText(r: Recap): string {
   if (r.items > 0) {
     parts.push(
       r.distinctItems !== undefined && r.distinctItems > 0 && r.distinctItems !== r.items
-        ? `${r.items.toLocaleString('en-US')} items (${r.distinctItems} distinct)`
+        ? `${r.items.toLocaleString('en-US')} items of ${plural(r.distinctItems, 'kind')}`
         : plural(r.items, 'item'),
     );
   }
-  if (r.coins && r.coins > 0) parts.push(`${r.coins.toLocaleString('en-US')} coins`);
+  if (r.coins && r.coins > 0) parts.push(plural(r.coins, 'coin'));
   if (r.quests && r.quests > 0) parts.push(plural(r.quests, 'quest'));
   if (r.deaths > 0) parts.push(plural(r.deaths, 'death'));
-  if (r.instructions > 0) parts.push(plural(r.instructions, 'instruction'));
-  if (r.spendUsd !== null) parts.push(`spend $${r.spendUsd.toFixed(2)}`);
+  if (r.requests) parts.push(plural(r.requests, 'request'));
+  if (r.spendUsd !== null) parts.push(`$${r.spendUsd.toFixed(2)} spent`);
 
   const sections: string[] = [];
   if (parts.length > 0) sections.push(`Last 24 hours: ${parts.join(', ')}.`);
@@ -230,6 +234,18 @@ export function recapText(r: Recap): string {
   if (heroes.length > 0) sections.push(`Heroes of the day: ${heroes.map((p) => `${p.name} (${p.deeds})`).join(', ')}.`);
   if (sections.length === 0) return 'Last 24 hours: quiet day.';
   return parts.length > 0 ? sections.join(' ') : `Last 24 hours: ${sections.join(' ')}`;
+}
+
+/** The words above the recap card. The card shows the rest, and its description is recapText(). */
+export function recapCaption(r: Recap): string {
+  const xp = (r.xpBySkill ?? []).reduce((sum, x) => sum + x.xp, 0);
+  const facts = [
+    ...(xp > 0 ? [`${xp.toLocaleString('en-US')} XP`] : []),
+    ...(r.levelUps > 0 ? [plural(r.levelUps, 'level-up')] : []),
+    ...(r.quests ? [plural(r.quests, 'quest')] : []),
+    ...(r.deaths > 0 ? [plural(r.deaths, 'death')] : []),
+  ];
+  return `📜 Our last 24 hours: ${facts.join(', ') || 'a quiet day'}.${thanks((r.party ?? []).map((p) => p.name))}`;
 }
 
 function isValidItemCount(v: unknown): v is { name: string; count: number } {
@@ -430,7 +446,7 @@ export class MainPosts {
 
   recap(): Recap {
     const now = this.o.timers.now();
-    const r: Recap = { levelUps: 0, items: 0, distinctItems: 0, coins: 0, deaths: 0, instructions: 0, spendUsd: null, events: 0 };
+    const r: Recap = { levelUps: 0, items: 0, distinctItems: 0, coins: 0, deaths: 0, spendUsd: null, events: 0 };
     const distinctNames = new Set<string>();
     let rows: { type: string; e: GameEvent | null }[] | null = null;
     if (this.o.eventsSince) {
@@ -457,7 +473,7 @@ export class MainPosts {
       }
       else if (type === 'death') { r.events!++; r.deaths++; }
       else if (type === 'quest') { r.events!++; r.quests = (r.quests ?? 0) + 1; }
-      else if (type === 'instruction_done') { r.events!++; r.instructions++; }
+      else if (type === 'instruction_done') r.events!++;
     }
     r.distinctItems = distinctNames.size;
     if (this.o.xpGainedSince) {
@@ -475,12 +491,14 @@ export class MainPosts {
         this.o.log(`posts: cannot read spend: ${errText(err)}`);
       }
     }
-    if (this.o.partySince) {
+    if (this.o.storySince) {
       try {
-        const party = this.o.partySince(now - DAY);
+        const { party, feats, requests } = this.o.storySince(now - DAY);
         if (party.length > 0) r.party = party;
+        if (feats.length > 0) r.feats = feats;
+        r.requests = requests;
       } catch (err) {
-        this.o.log(`posts: cannot read the party: ${errText(err)}`);
+        this.o.log(`posts: cannot read the story: ${errText(err)}`);
       }
     }
     if (this.o.levelsSummary) {
@@ -508,7 +526,7 @@ export class MainPosts {
       this.o.log('posts: no events in the last 24 hours, recap skipped');
       return Promise.resolve(false);
     }
-    return this.post(recapText(recap), { kind: 'recap', recap }, () => this.chart(), true);
+    return this.post(recapText(recap), { kind: 'recap', recap }, () => this.chart(), true, recapCaption(recap));
   }
 
   private async chart(): Promise<Uint8Array | null> {
@@ -518,11 +536,13 @@ export class MainPosts {
     return data ? this.o.drawChart(data) : null;
   }
 
+  /** `caption` takes the place of `text` above a drawn card. `text` then describes the card. */
   private async post(
     text: string,
     subject?: CardSubject,
     more?: () => Promise<Uint8Array | Uint8Array[] | null>,
     exemptCap = false,
+    caption?: string,
   ): Promise<boolean> {
     const now = this.o.timers.now();
     this.sent = this.sent.filter((s) => s.at > now - HOUR);
@@ -547,10 +567,11 @@ export class MainPosts {
       const extra = Array.isArray(rawExtra) ? rawExtra : rawExtra ? [rawExtra] : [];
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
-      const safe = sanitizeDiscordText(text, this.o.secrets, names, 'my character', undefined, embedNames, true);
+      const safe = (s: string): string => sanitizeDiscordText(s, this.o.secrets, names, 'my character', undefined, embedNames, true);
+      const short = png && caption;
       const reaction = this.o.reaction?.(subject);
-      await this.o.channel.send(safe, png ?? undefined, {
-        ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? false,
+      await this.o.channel.send(safe(short || text), png ?? undefined, {
+        ...(extra.length > 0 ? { extra } : {}), ...(short ? { alt: safe(text) } : {}), silent: this.o.silent ?? false,
         ...(reaction ? { reaction } : {}),
       });
       return true;
