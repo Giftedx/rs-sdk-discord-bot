@@ -25,7 +25,7 @@ const ASK = "(?:i (?:just |already )?(?:did|said|told (?:you|u)|asked|meant)|(?:
   "(?:go|come|try) and|(?:try|remember|(?:don't|dont) forget) to|(?:ok(?:ay)?|so|now|hey|hi|yo|oi|alright|well|please|pls|plz|just|maybe|first|next|lets|let's|bot|bro|dude|mate|if possible|(?:at|in) the end)\\b)";
 const LEAD = new RegExp(`^(?:(?:${ASK}|(?:no|nope|yes|yeah|lol|good|great|nice|cool|perfect|thanks|thank you|thx|ty|fine)(?=[,.]))[\\s,.]*)+`);
 /** Words at the end of a request or of a step that ask for nothing. */
-const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|asap|today|first|ok(?:ay)?|btw|tho(?:ugh)?|if possible|(?:if|when) (?:you|u|we) can))+$/;
+const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|asap|today|first|ok(?:ay)?|btw|by the way|by any chance|in total|tho(?:ugh)?|if possible|(?:if|when) (?:you|u|we) can))+$/;
 /** Each way to end a sentence, and to write "and" or "then". "(Near Draynor)" stands in the sentence like the other words. */
 const sentences = (s: string): string => normalize(s.replace(/\s*\n\s*/g, '. ')).replace(/ [-–—>]+ |[.!?:…]+ +/g, '. ')
   .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');

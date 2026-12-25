@@ -34,6 +34,7 @@ describe('the words of a request', () => {
       ['get lvl 40 attack', 'get level 40 attack'],
       ['chop at least ten oak logs', 'chop 10 oak logs'],
       ['nice, now chop oak logs (near draynor) when you can, thx :)', 'chop oak logs near draynor'],
+      ['chop 10 logs in total, by the way', 'chop 10 logs'],
       ['dont forget to feed the cat', 'feed the cat'],
       ['drink the super strength(3)', 'drink the super strength(3)'],
       // These are no numbers.

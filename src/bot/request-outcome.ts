@@ -663,10 +663,12 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     // A dungeon lies below the place with its name.
     const up = (z: number) => (z >= 6400 ? z - 6400 : z);
     const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
-    if (trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+    // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
+    const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
+    if (!stock && trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
     // A full trail has lost its first places.
-    if (place && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

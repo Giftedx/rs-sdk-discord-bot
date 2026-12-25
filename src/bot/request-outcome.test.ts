@@ -614,6 +614,9 @@ describe('a request as players type it, and what the bot saw', () => {
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20'], [{}, { bag: { Feather: 20 } }], { felled: { Chicken: 4 } }],
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20', '? I did not check "from chickens".'], [{}, { bag: { Feather: 20 } }]],
       ['kill 5 goblins in a safe way', 'done', ['+ 5 goblins fell', '? I did not check "in a safe way".'], [{}], { felled: { Goblin: 5 } }],
+      // The feathers are still in the backpack. Nobody looked into the bank for them.
+      ['get 100 feathers in the bank', 'done', ['+ Feathers +100', '? I did not check "in the bank".'], [{ at: V }, { bag: { Feather: 100 } }]],
+      ['get 100 feathers near the bank', 'done', ['+ Feathers +100'], [{ at: V }, { bag: { Feather: 100 } }]],
       // The XP and the payment show these places.
       ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
       ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
