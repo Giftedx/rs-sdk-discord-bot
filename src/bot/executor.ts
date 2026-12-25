@@ -1349,6 +1349,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** The first thing after a start: what the last process left open in the channel gets its end. */
   function repair(): Promise<void> {
     void showMissing();
+    void inTurn(async () => { for (const id of db.brokenPromises(guildCfg.name)) void refreshResult(ctx, id); });
     return settle();
   }
 

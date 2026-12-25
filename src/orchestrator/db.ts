@@ -792,6 +792,15 @@ export function openDb(path: string, now: () => number = Date.now) {
         WHERE i.guild = ? AND i.ended_at >= ? AND r.receipt_id IS NULL AND (i.id IS NOT ? OR i.restarts >= ?) ORDER BY i.id`)
         .all(guild, now() - DAY_MS, other, MAX_RESTARTS) as Raw[]).map(toInstruction);
     },
+    /**
+     * The newest results of the last day that promised a next step which somebody cancelled: their row is done, and
+     * their outcome is stopped. The bot can stop before their message says so.
+     */
+    brokenPromises(guild: string): number[] {
+      return (db.query(`SELECT i.id FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+        WHERE i.guild = ? AND i.ended_at >= ? AND i.status = 'done' AND r.outcome = 'stopped' AND r.resumed_by IS NULL ORDER BY i.id DESC LIMIT 5`)
+        .all(guild, now() - DAY_MS) as { id: number }[]).map(r => r.id);
+    },
 
     // Spend.
     /** Monotonic counter incremented whenever spend rows are inserted or pruned, for coherent in-memory caches. */

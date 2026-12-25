@@ -221,6 +221,33 @@ describe('orchestrator db', () => {
     expect(missing(null)).toEqual([]);
   });
 
+  test('a result is a broken promise when its next step was cancelled, for a day or until a player goes on', () => {
+    let t = 1_000;
+    const db = openDb(':memory:', () => t);
+    const ask = (guild: string, status: 'done' | 'stopped', outcome: string) => {
+      const id = db.enqueueInstruction(guild, 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, status, 'I caught 40.', 0);
+      db.saveRequestOutcome(id, id, outcome);
+      return id;
+    };
+    const promise = (guild: string) => {
+      const id = ask(guild, 'done', 'continuing');
+      return { id, step: db.enqueueInstruction(guild, 'alice', `Continue request #${id} (step 1 of 6): fish 100 trout\nLast step: I caught 40.`, 'continue', { userId: 'u1' }) };
+    };
+    const [kept, first, second, elsewhere] = [promise('g1'), promise('g1'), promise('g1'), promise('g2')];
+    // A member stopped this one while it ran, so it promised nothing.
+    ask('g1', 'stopped', 'stopped');
+    expect(db.brokenPromises('g1')).toEqual([]);
+    for (const { step } of [first, second, elsewhere]) db.cancelWaiting(step);
+    db.startInstruction(kept.step);
+    expect(db.brokenPromises('g1')).toEqual([second.id, first.id]);
+    db.markResumed(second.id, db.enqueueInstruction('g1', 'alice', 'fish 100 trout'));
+    expect(db.brokenPromises('g1')).toEqual([first.id]);
+    t += 86_400_001;
+    expect(db.brokenPromises('g1')).toEqual([]);
+  });
+
   test('a clean stop requeues the row and does not count as a restart', () => {
     const db = openDb(':memory:');
     const a = db.enqueueInstruction('g1', 'alice', 'one');

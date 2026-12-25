@@ -1989,6 +1989,32 @@ describe('continue mode', () => {
     }
   });
 
+  test('a start takes back the promise of a step that somebody cancelled just before the bot stopped', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
+    const { shown } = liveChannel(ctx);
+    // The process ends before Discord answers.
+    const { fetch } = ctx.channel!.messages;
+    ctx.channel!.messages.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    ctx.runTick = () => { endNextSteps(ctx, { summary: 'Stopped by a player.', why: 'Stopped by Sam.' }); };
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(shown.get('m1')).toEqual({ text: expect.stringContaining('I go on with step 1 of 6 next'), buttons: ['Stop'] });
+      expect(db.requestOutcome(id)).toBe('stopped');
+      await executor.stopRunning();
+
+      ctx.channel!.messages.fetch = fetch;
+      await createGuildExecutor(ctx).repair();
+      await Bun.sleep(5);
+      expect(shown.get('m1')).toEqual({ text: '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\n-# The next step was cancelled.', buttons: ['Continue'] });
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('a stop after the last answer of the AI ends the request, and the report stays', async () => {
     for (const [status, text, button] of [
       ['more', '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\nStopped by Sam.', 'Continue'],
