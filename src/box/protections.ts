@@ -115,9 +115,11 @@ const wildyLevel = (x: number, z: number, plane = 0): number => {
 
 // Quest items with an "Eat" option that hurt: nightshade.rs2 (15) and quest_itwatchtower.rs2 (4).
 const HARMFUL_FOOD = /^(?:nightshade|rock cake)$/;
+/** Its name is "Cooked karambwan" too, but it is poorly cooked and poisons for 5 HP (poison_karambwan.rs2). */
+const POOR_KARAMBWAN_ID = 3146;
 const canConsume = (item: InventoryItem): boolean => {
   const key = item.name.toLowerCase();
-  if (HARMFUL_FOOD.test(key)) return false;
+  if (HARMFUL_FOOD.test(key) || item.id === POOR_KARAMBWAN_ID) return false;
   if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;
   return Object.hasOwn(FOOD_HEAL, key) && item.optionsWithIndex.some(o => /^drink$/i.test(o.text));
 };
