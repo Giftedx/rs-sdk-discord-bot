@@ -592,6 +592,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 10 trees', 'done', ['+ Logs +10'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
       ['chop 10 trees', 'done', ['+ Oak logs +10', '? I did not check "10 trees".'], oak(10)],
       ['cut down 10 oak trees', 'done', ['+ Oak +10', '? I did not check "10 oak trees".'], oak(10)],
+      ['chop a few oak trees near lumbridge', 'done', ['+ Oak +10', '? I did not check "a few oak trees".'], oak(10)],
       ['chop an oak tree', 'done', ['+ Oak +3'], oak(3)],
       ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
