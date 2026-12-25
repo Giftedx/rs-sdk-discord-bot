@@ -1858,6 +1858,44 @@ describe('continue mode', () => {
     }
   });
 
+  test('the story counts a request once, when its last step ends well', async () => {
+    const replies: string[] = [];
+    const { ctx, db } = stepContext(async () => {
+      const status = replies.shift()!;
+      if (status === 'more' || status === 'done') db.addEvent(ctx.guildCfg.name, 'quest', 'Quest complete!', { instructionId: ctx.current!.row.id });
+      return finishReply({ summary: 'So far.', status });
+    });
+    const g = ctx.guildCfg.name;
+    const ends: string[] = [];
+    ctx.emit = event => { if (event.kind === 'instruction_done') ends.push(`${event.outcome.split(':')[0]} ${db.story(g).party[0]?.requests ?? 0}`); };
+    const executor = createGuildExecutor(ctx);
+    /** Runs a request whose steps end like this. `from` is the result that a player takes further with it. */
+    const run = async (statuses: string[], from?: number): Promise<number> => {
+      replies.push(...statuses);
+      const id = db.enqueueInstruction(g, 'alice', 'complete 3 quests', 'instruction', { userId: 'u1' });
+      if (from) db.markResumed(from, id);
+      executor.runNext();
+      await settle(db, ctx);
+      return id;
+    };
+    try {
+      // The number is the count of the story after each step.
+      await run(['blocked']);
+      const failed = await run(['unsuccessful']);
+      expect(ends.splice(0)).toEqual(['blocked 0', 'unsuccessful 0']);
+      const again = await run(['unverified'], failed);
+      const twice = await run(['unsuccessful'], again);
+      await run(['unverified'], twice);
+      expect(ends.splice(0)).toEqual(['unverified 1', 'unsuccessful 1', 'unverified 1']);
+      await run(['more', 'more', 'done']);
+      await run(['more', 'blocked']);
+      expect(ends).toEqual(['continuing 1', 'continuing 1', 'finished 2', 'continuing 2', 'blocked 2']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   /** Gives the bot a channel that keeps the present text and button labels of each message, and every change. */
   function liveChannel(ctx: GuildContext) {
     const shown = new Map<string, { text: string; buttons: string[] }>();

@@ -806,6 +806,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     return d;
   }
 
+  /** True when the story already counts this request: it ended Unverified before, and a player takes it further. */
+  function inStory(root: number): boolean {
+    for (let from = db.resumedFrom(root); from; from = db.resumedFrom(from.rootId)) if (from.outcome === 'unverified') return true;
+    return false;
+  }
+
   /** The line under a receipt that says if the request goes on. */
   const continuationNote = (d: ContinueDecision): string | null => (d.next
     ? promiseLine(d.next)
@@ -1099,7 +1105,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
           : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
         const ended = endedOf(outcome);
         if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
-        if (wake === 'instruction' && !['reply', 'failed', 'stopped'].includes(ended)) db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
+        if ((wake === 'instruction' || validRoot) && (ended === 'done' || ended === 'unverified') && !inStory(rootId)) {
+          db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
+        }
         return { cont, outcome, ended };
       })();
       if (isReview) {
