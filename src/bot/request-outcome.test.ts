@@ -524,6 +524,15 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop twenty oak logs', 'unverified', ['? I only observed 19 of the requested 20 items gained.'], oak(19)],
       ['chop at least 10 oak logs', 'done', ['+ Oak logs +12'], oak(12)],
       ['chop at least 10 oak logs', 'unverified', ['? I only observed 9 of the requested 10 items gained.'], oak(9)],
+      // The bot names what did not come, but only when it knows the words: the logs of the third request came.
+      ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }]],
+      ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
+      ['chop 10 oak logs somehow', 'unverified', [], oak(10)],
+      // Only a normal tree falls at its first log.
+      ['chop 10 trees', 'done', ['+ Logs +10'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
+      ['chop 10 trees', 'done', ['+ Oak logs +10', '? I did not check "10 trees".'], oak(10)],
+      ['cut down 10 oak trees', 'done', ['+ Oak +10', '? I did not check "10 oak trees".'], oak(10)],
+      ['chop an oak tree', 'done', ['+ Oak +3'], oak(3)],
       ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
@@ -614,6 +623,9 @@ describe('a request as players type it, and what the bot saw', () => {
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20'], [{}, { bag: { Feather: 20 } }], { felled: { Chicken: 4 } }],
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20', '? I did not check "from chickens".'], [{}, { bag: { Feather: 20 } }]],
       ['kill 5 goblins in a safe way', 'done', ['+ 5 goblins fell', '? I did not check "in a safe way".'], [{}], { felled: { Goblin: 5 } }],
+      // The feathers are still in the backpack. Nobody looked into the bank for them.
+      ['get 100 feathers in the bank', 'done', ['+ Feathers +100', '? I did not check "in the bank".'], [{ at: V }, { bag: { Feather: 100 } }]],
+      ['get 100 feathers near the bank', 'done', ['+ Feathers +100'], [{ at: V }, { bag: { Feather: 100 } }]],
       // The XP and the payment show these places.
       ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
       ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],

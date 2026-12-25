@@ -203,9 +203,10 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
       staged.delete(token);
       return null;
     },
-    /** A prompt of this player waits for Confirm. */
-    confirming(userId: string): boolean {
-      return [...staged.values()].some(s => s.request.userId === userId && s.expiresAt > Date.now());
+    /** The newest request of this player that waits for Confirm, or null. */
+    confirming(userId: string): { token: string; text: string } | null {
+      const [token, s] = [...staged].findLast(([, s]) => s.request.userId === userId && s.expiresAt > Date.now()) ?? [];
+      return token && s ? { token, text: s.request.text } : null;
     },
     /** The player confirmed or cancelled: the buttons work once. */
     unstage(token: string): void { staged.delete(token); },

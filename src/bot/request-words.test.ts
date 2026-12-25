@@ -23,6 +23,9 @@ describe('the words of a request', () => {
     for (const [request, plain] of [
       ['Hey bot, can u go kill 5 cows for me pls!', 'go kill 5 cows'],
       ['i want you to go to Falador', 'go to falador'],
+      ["I'd like you to quickly chop 10 logs", 'chop 10 logs'],
+      ['chop 10 logs fast, bot', 'chop 10 logs'],
+      ['chop 10 logs as soon as possible', 'chop 10 logs'],
       ['We need to get twenty-five fishing', 'get 25 fishing'],
       ['chop twenty oak logs & bank them', 'chop 20 oak logs and bank them'],
       ['kill a couple of goblins', 'kill 2 goblins'],
@@ -34,6 +37,7 @@ describe('the words of a request', () => {
       ['get lvl 40 attack', 'get level 40 attack'],
       ['chop at least ten oak logs', 'chop 10 oak logs'],
       ['nice, now chop oak logs (near draynor) when you can, thx :)', 'chop oak logs near draynor'],
+      ['chop 10 logs in total, by the way', 'chop 10 logs'],
       ['dont forget to feed the cat', 'feed the cat'],
       ['drink the super strength(3)', 'drink the super strength(3)'],
       // These are no numbers.

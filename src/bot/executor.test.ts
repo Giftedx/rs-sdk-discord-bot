@@ -1994,7 +1994,7 @@ describe('continue mode', () => {
     for (const late of ['save', 'draw']) {
       const { ctx, db } = stepContext(async () => finishReply({ summary: 'I have 8 logs so far.', status: 'more' }));
       const { shown } = liveChannel(ctx);
-      const { endRequest } = createStopper(ctx, () => {});
+      const { endRequest } = createStopper(ctx, { endOffers: () => {}, takeBack: () => false, dropConfirm: () => null });
       const executor = createGuildExecutor(ctx);
       const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'collect 60 logs', 'instruction', { userId: 'u-alice' });
       const said: unknown[] = [];

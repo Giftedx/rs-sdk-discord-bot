@@ -218,8 +218,10 @@ export function createGuildRouter(ctx: GuildContext) {
   /** The open "Shall I ...?" of each player who asked something. `name` is the player. */
   const offers = new Map<string, { messageId: string; content: string; action: string; name: string; expiresAt: number }>();
   // The messages in work. They have no row yet, so an edit or a delete of one is kept here until it has one.
-  // `noOffer`: the answer that is being written may not end in an offer any more.
-  const inWork = new Map<string, { userId: string; deleted?: boolean; text?: string; noOffer?: boolean }>();
+  // `takenBack`: no request may come of it. `question`: none will, because the bot writes an answer. `noOffer`: that
+  // answer may not end in an offer any more.
+  const inWork = new Map<string, { userId: string; deleted?: boolean; text?: string; takenBack?: boolean; question?: boolean; noOffer?: boolean }>();
+  const inWorkOf = (userId: string | undefined): string[] => [...inWork].flatMap(([id, m]) => m.userId === userId ? [id] : []);
   /** A request ends the offer of its player. A stop and the pause (no `userId`) end every offer. */
   function endOffers(userId?: string): void {
     if (userId === undefined) offers.clear();
@@ -227,7 +229,20 @@ export function createGuildRouter(ctx: GuildContext) {
     for (const m of inWork.values()) if (userId === undefined || m.userId === userId) m.noOffer = true;
   }
   const { submit, asked, ...queue } = createSubmitter(ctx, endOffers);
-  const stopper = createStopper(ctx, endOffers);
+  const stopper = createStopper(ctx, {
+    endOffers,
+    takeBack(messageId, userId) {
+      const m = inWork.get(messageId);
+      if (m?.userId !== userId || m.question) return false;
+      m.takenBack = true;
+      return true;
+    },
+    dropConfirm(userId) {
+      const open = queue.confirming(userId);
+      if (open) queue.unstage(open.token);
+      return open?.text ?? null;
+    },
+  });
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
     userId: string;
@@ -885,6 +900,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (ctx.stopping) return;
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
+    const justSent = inWorkOf(message.author.id).filter(id => id !== message.id);
     const inHand = inWork.get(message.id);
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
     const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = [], proposed?: string | null) => {
@@ -932,7 +948,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const isOperator = canOperate(member);
 
     const stopReply = async (): Promise<void> => {
-      await reply(await stopper.byMessage(text, whoIs(member, message.author), stopTarget, message.reference?.messageId));
+      await reply(await stopper.byMessage(text, whoIs(member, message.author), stopTarget, justSent, message.reference?.messageId));
     };
 
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
@@ -1063,12 +1079,17 @@ export function createGuildRouter(ctx: GuildContext) {
     } else if (isRequest) {
       asks = { text, editable: true, history };
     } else {
+      if (inHand) inHand.question = true;
       await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? tooSoon(content) : miss());
       return;
     }
 
-    // The player changed or deleted the message while the model sorted it.
+    // The player changed, took back or deleted the message while the model sorted it.
     if (inHand?.deleted) return;
+    if (inHand?.takenBack) {
+      await message.react('\u274c').catch(() => {});
+      return;
+    }
     if (inHand?.text && asks.editable) {
       if (takesBack(inHand.text)) {
         await message.react('\u274c').catch(() => {});
@@ -1597,7 +1618,7 @@ export function createGuildRouter(ctx: GuildContext) {
           await privately(interaction, needsRole('stop me'));
           return;
         }
-        const content = clean(stopper.stopAll(whoIs(member, interaction.user), ctx.current?.row.id ?? null));
+        const content = clean(stopper.stopAll(whoIs(member, interaction.user), ctx.current?.row.id ?? null, inWorkOf(userId)));
         await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
@@ -1635,7 +1656,7 @@ export function createGuildRouter(ctx: GuildContext) {
         }
         const id = interaction.options?.getInteger?.('id') ?? null;
         const who = whoIs(member, interaction.user);
-        const content = id === null ? stopper.cancelNewest(who) ?? stopper.noneWaits()
+        const content = id === null ? stopper.cancelNewest(who, inWorkOf(userId)) ?? stopper.noneWaits()
           : stopper.removeWaiting(id > 0 ? db.getInstruction(id) : null, who) ?? 'No matching waiting request could be cancelled.';
         await interaction.reply({ content: clean(content), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;

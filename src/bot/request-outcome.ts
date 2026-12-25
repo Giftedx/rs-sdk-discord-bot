@@ -326,7 +326,7 @@ const counted = (n: number, name: string) => plural(n) + ' ' + (n === 1 ? name.r
 
 /** Only the words of the game count: a Slayer Master names a task, and a system message ends it. */
 function slayerTask(text: string, f: Facts): Finding | null {
-  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |ur |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
+  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
   if (!task || (!task[2] && task[1] !== 'get')) return null;
   // "Get a Slayer task, then finish the Slayer task": the end of an older task proves nothing about the new one.
   const { did: { slayer: seen }, taken } = f;
@@ -586,10 +586,14 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       const names = gathered(did.gained, verb, item);
       return groupOf(item) || !GATHER_AFFIX[verb] && !quantity(names.map(k => [k, 1]), item) ? names.join(' and ') : item[0]!.toUpperCase() + item.slice(1);
     };
+    // Only a normal tree falls at its first log: ten oak logs can come from one oak.
+    if (!short && min > 1 && (/ trees?$/.test(name) || /^trees?$/.test(name) && quantity(Object.entries(did.gained), 'logs') < min)) f.unchecked.push(plural(min) + ' ' + name);
     if (!short) return yes(items.map((item, i) => shown(item) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
     if (exact && short.n > 0) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
-    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name)) return unknown('I saw no new ' + name + '.');
+    // "10 oak logs somehow" has an unknown word after an item that came in. "I saw no new oak logs somehow" would be untrue.
+    const came = () => name.split(' ', 6).some((_, n, words) => n > 0 && gathered(did.gained, verb, words.slice(0, n).join(' ')).length > 0);
+    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name) && !came()) return unknown('I saw no new ' + name + '.');
   }
 
   const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:(?:the|your|our|my|their|all|any|some) )?(.+)))?$/.exec(bare(text)) ?? [];
@@ -663,10 +667,12 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     // A dungeon lies below the place with its name.
     const up = (z: number) => (z >= 6400 ? z - 6400 : z);
     const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
-    if (trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+    // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
+    const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
+    if (!stock && trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
     // A full trail has lost its first places.
-    if (place && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

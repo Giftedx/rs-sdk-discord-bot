@@ -21,11 +21,11 @@ const digits = (s: string): string => s
   .replace(/\b(?:at least|about|around|roughly) (?=\d)(?!\d{4},? ?\d{4})/g, '');
 
 /** Polite and small words before a request or before a step. */
-const ASK = "(?:i (?:just |already )?(?:did|said|told (?:you|u)|asked|meant)|(?:i|we|you|u) (?:need|want|have)(?: (?:you|u|us))? to|(?:you|u|we) (?:must|should|can)|(?:can|could|would|will) (?:you|u|we)|" +
-  "(?:go|come|try) and|(?:try|remember|(?:don't|dont) forget) to|(?:ok(?:ay)?|so|now|hey|hi|yo|oi|alright|well|please|pls|plz|just|maybe|first|next|lets|let's|bot|bro|dude|mate|if possible|(?:at|in) the end)\\b)";
+const ASK = "(?:i (?:just |already )?(?:did|said|told (?:you|u)|asked|meant)|(?:i|we|you|u)(?: need| want| have|(?: would|'d) like)(?: (?:you|u|us))? to|(?:you|u|we) (?:must|should|can)|(?:can|could|would|will) (?:you|u|we)|" +
+  "(?:go|come|try) and|(?:try|remember|(?:don't|dont) forget) to|(?:ok(?:ay)?|so|now|hey|hi|yo|oi|alright|well|please|pls|plz|just|maybe|first|next|lets|let's|bot|bro|dude|mate|quick(?:ly)?|if possible|(?:at|in) the end)\\b)";
 const LEAD = new RegExp(`^(?:(?:${ASK}|(?:no|nope|yes|yeah|lol|good|great|nice|cool|perfect|thanks|thank you|thx|ty|fine)(?=[,.]))[\\s,.]*)+`);
 /** Words at the end of a request or of a step that ask for nothing. */
-const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|asap|today|first|ok(?:ay)?|btw|tho(?:ugh)?|if possible|(?:if|when) (?:you|u|we) can))+$/;
+const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bot|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|fast|asap|today|first|ok(?:ay)?|btw|by the way|by any chance|in total|tho(?:ugh)?|if possible|(?:if|when|as (?:fast|soon) as) (?:you|u|we) can|as (?:fast|soon) as possible))+$/;
 /** Each way to end a sentence, and to write "and" or "then". "(Near Draynor)" stands in the sentence like the other words. */
 const sentences = (s: string): string => normalize(s.replace(/\s*\n\s*/g, '. ')).replace(/ [-–—>]+ |[.!?:…]+ +/g, '. ')
   .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');
@@ -88,7 +88,7 @@ const SAME_STEP: [RegExp, string][] = [
   [TAIL, ''],
   [/^((?!(?:talk|speak|do|finish|complete|start|begin)\b).+) again$/, '$1'],
   [/^visit /, 'go to '],
-  [/^(?:i|we) (?:need|want) (?=(?:\d+|an?|some|more) )/, 'get '],
+  [/^(?:i|we)(?: need| want|(?: would|'d) like) (?=(?:\d+|an?|some|more) )/, 'get '],
   [/^((?:make|earn|get)(?: us| me)? \d{3,})$/, '$1 coins'],
   [new RegExp(`(?:until|till) (?:(?:the |our |your |my )?${BACKPACK}(?:'s| is| gets)? )?full(?: ${BACKPACK})?$`), FILLED],
   [new RegExp(`^fill (?:up )?(?:the |our |your |my )?${BACKPACK} with (.+)$`), 'get $1 ' + FILLED],
@@ -142,7 +142,7 @@ export function requestSteps(text: string): string[] {
 
 // ---------- one step ----------
 
-// "Near Draynor" is no part of the item name. The count is the evidence for the items, and neverThere() in the check looks at the place.
+// "Near Draynor" is no part of the item name. The count is the evidence for the items, and checkPlaces() in the check looks at the place.
 // A limit ("without dying") is no part of it either: the receipt says that nobody checked the limits.
 // A number, a comma, "and" or an action asks for more than a place, so the words stay and no rule knows them.
 // "Near the cook" and "at Draynor bank" are places. In "at Draynor cook and bank" the cook is an action.
