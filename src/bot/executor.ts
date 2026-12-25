@@ -15,7 +15,7 @@ import type { SlayerTask } from '../events/slayer';
 import { NPC_PAGES, openPage } from '../events/speech';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
-import { modelsFor } from '../orchestrator/budget';
+import { modelsFor, periodBounds } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import { continuationDecision, continuationText, parseContinuation, type ContinuationChain, type ContinueDecision } from '../shared/continuation';
 import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
@@ -38,7 +38,7 @@ import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
 import { endNextSteps, promiseLine, requestOf } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, type Ended,
+  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
 import { deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
@@ -49,6 +49,8 @@ const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const REPAIR_WAIT_MS = 10_000;
+/** The most requests that the note about the monthly cap names. */
+const CAP_NOTE_MAX = 10;
 const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
@@ -796,15 +798,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
-    if (!ctx.stopping && !ctx.current && ch) endLostRuns();
+    if (ctx.stopping || ctx.current || !ch) return;
+    endLostRuns();
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
-    const isPaused = paused ?? db.isPaused(guildCfg.name);
-    if (overCap) {
-      // A continuation must not wait out the cap: a waiting row keeps the account in the game, stops the
-      // timers and the review, and would run weeks later with an old last step.
-      endNextSteps(ctx, { summary: 'Stopped: the monthly spend cap is reached.', why: 'The monthly spend cap is reached, so I stopped here.' });
-    }
-    if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
+    if (overCap) return endQueue(ch);
+    if (paused ?? db.isPaused(guildCfg.name)) return;
     const row = db.nextWaiting(guildCfg.name);
     // A row that needs the game waits in the queue while the tab logs in after an idle logout.
     if (!row || ctx.idle?.hold(row) || !db.startInstruction(row.id)) return;
@@ -832,6 +830,28 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (request !== null) db.saveRequestOutcome(row.id, request, outcome);
       return true;
     })();
+  }
+
+  /**
+   * Ends the whole queue at the monthly cap: no row can start before the reset. A row that waits for it keeps the
+   * account in the game, stops the timers and the review, and runs weeks after anybody wanted it.
+   */
+  function endQueue(ch: TextChannel): void {
+    const reached = 'the monthly spend cap is reached';
+    if (ctx.getGoalSpec()?.autopilot) ctx.stopAutopilot(reached);
+    const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'The monthly spend cap is reached, so I stopped here.' });
+    const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && db.cancelWaiting(r.id, `Stopped: ${reached}.`));
+    if (!lost.length && !ended.length) return;
+    void settle();
+    void ctx.card?.update();
+    const requests = ended.filter(r => r.wake === 'instruction');
+    if (!requests.length) return;
+    log(`waiting instructions ${requests.map(r => r.id).join(', ')} ended: ${reached}`);
+    const list = requests.slice(0, CAP_NOTE_MAX).map(r => `- ${oneLine(clean(r.text), 100)} (${wakeLabel(r.wake, r.user)})`);
+    if (requests.length > CAP_NOTE_MAX) list.push(`- and ${requests.length - CAP_NOTE_MAX} more`);
+    const reset = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
+    const content = `My monthly spend cap is reached, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nThe cap resets on ${reset}. Please ask me again then.`;
+    void ch.send({ content: cleanUntrusted(content), allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
   }
 
   /** Ends the rows that say that they run while nothing runs: their end was not saved, because the disk was full. */

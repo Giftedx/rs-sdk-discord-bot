@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { sharedWorldData } from '../agent/world-data';
 import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
 import { createStore, type ListedScript } from '../agent/store';
-import { createBudget } from '../orchestrator/budget';
+import { createBudget, periodBounds } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { loadBotConfig } from './config';
@@ -1774,20 +1774,47 @@ describe('continue mode', () => {
     }
   });
 
-  test('at the monthly cap, a waiting continuation ends and other waiting rows stay', async () => {
-    const { ctx, db } = makeContext(async () => { throw new Error('no model call over the cap'); });
+  test('at the monthly cap every waiting row ends, and one note names the requests of the players', async () => {
+    const { ctx, db, channelMessages } = makeContext(async () => { throw new Error('no model call over the cap'); });
+    let spec: GoalSpec | null = { metric: 'coins', key: '', target: 1_000, baseline: 0, startedAt: 1, autopilot: { script: 's', timeoutS: 60, maxHours: 1, startedAt: 1, runs: 0, failures: 0 } };
+    Object.assign(ctx, { getGoalSpec: () => spec, stopAutopilot: () => { spec = { ...spec!, autopilot: null }; return true; } });
     const executor = createGuildExecutor(ctx);
     const g = ctx.guildCfg.name;
     const root = db.enqueueInstruction(g, 'alice', 'do 3 quests');
     db.startInstruction(root);
     db.finishInstruction(root, 'done', 'Quest 1 done.', 0);
     const cont = db.enqueueInstruction(g, 'alice', `Continue request #${root} (step 1 of 6): do 3 quests\nLast step: Quest 1 done.`, 'continue');
-    const player = db.enqueueInstruction(g, 'bob', 'chop a tree');
+    const others = [
+      db.enqueueInstruction(g, 'bob', 'chop a tree'), db.enqueueInstruction(g, 'carol', `sing\n${'la '.repeat(60)}`),
+      db.enqueueInstruction(g, 'timer', 'check the furnace', 'timer'), db.enqueueInstruction(g, 'game', 'The account died.', 'trigger_urgent'),
+      db.enqueueInstruction(g, 'autopilot', 'Autopilot run.', 'autopilot'), db.enqueueInstruction(g, 'review', 'Tidy the notes.', 'review'),
+    ];
     db.recordSpend({ guild: g, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
+    const reset = new Date(periodBounds(new Date(), ctx.cfg.spendResetDay).end).toISOString().slice(0, 10);
     try {
       executor.runNext();
-      expect(db.getInstruction(cont)).toMatchObject({ status: 'stopped', summary: 'Stopped: the monthly spend cap is reached.' });
-      expect(db.getInstruction(player)!.status).toBe('waiting');
+      for (const id of [cont, ...others]) expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped: the monthly spend cap is reached.' });
+      expect(spec!.autopilot).toBeNull();
+      // The timer, the trigger and the bot's own rows are not news for the players.
+      expect(channelMessages).toEqual([
+        `My monthly spend cap is reached, so I took these requests out of the queue:\n- chop a tree (from bob)\n- sing ${'la '.repeat(31)}l… (from carol)\nThe cap resets on ${reset}. Please ask me again then.`,
+      ]);
+      executor.runNext();
+      expect(channelMessages).toHaveLength(1);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('at the monthly cap a queue without a request of a player ends without a note', async () => {
+    const { ctx, db, channelMessages } = makeContext(async () => { throw new Error('no model call over the cap'); });
+    const executor = createGuildExecutor(ctx);
+    const timer = db.enqueueInstruction(ctx.guildCfg.name, 'timer', 'check the furnace', 'timer');
+    db.recordSpend({ guild: ctx.guildCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
+    try {
+      executor.runNext();
+      expect(db.getInstruction(timer)!.status).toBe('stopped');
+      expect(channelMessages).toEqual([]);
     } finally {
       await executor.stopRunning();
     }

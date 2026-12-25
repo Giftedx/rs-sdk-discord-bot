@@ -441,6 +441,20 @@ describe('the message of a request across stops and restarts', () => {
     b.db.close();
   });
 
+  test('a start at the monthly cap does not promise that the request goes on', async () => {
+    const a = boot(':memory:', 'a', { monthlyCapUsd: 1 });
+    const id = ask(a.db, a.guildName);
+    a.db.startInstruction(id);
+    a.db.setSeen(a.guildName, 'working', { row: id, message: 'old' });
+    a.db.recoverAfterRestart();
+    a.db.recordSpend({ guild: a.guildName, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 2 });
+    const guild = await a.start();
+    await waitFor(() => a.said.length > 0, 'the end of the request');
+    expect(a.said).toEqual([{ id: 'old', text: '**Stopped** (from sam): chop 20 oak logs\nStopped: the monthly spend cap is reached.', buttons: [] }]);
+    await guild.stop();
+    a.db.close();
+  });
+
   test('a request whose end cannot be saved ends when the disk has room again', async () => {
     const a = boot(':memory:', 'a');
     const finish = a.db.finishInstruction.bind(a.db);
@@ -2075,12 +2089,12 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(db.getInstruction(id)?.status).toBe('done');
     expect(channelSent.some(m => m.content.includes('monthly spend cap reached'))).toBe(false);
 
-    // Subsequent instruction is blocked as overCap rather than entering a start-then-fail loop.
+    // Subsequent instruction ends as overCap rather than entering a start-then-fail loop.
     const id2 = db.enqueueInstruction(gCfg.name, 'alice', 'second call', 'instruction', { userId: 'u1' });
     guild.tick();
     await new Promise(r => setTimeout(r, 20));
     expect(betaCalls).toBe(1);
-    expect(db.getInstruction(id2)?.status).toBe('waiting');
+    expect(db.getInstruction(id2)).toMatchObject({ status: 'stopped', startedAt: null, summary: 'Stopped: the monthly spend cap is reached.' });
 
     await guild.stop();
     db.close();
@@ -5370,6 +5384,28 @@ describe('idle logout and the login before work', () => {
     await waitFor(() => fx.logs.some(l => l.includes('idle logout: no work for')), 'the log line');
     expect(fx.logs.filter(l => l.includes('idle logout')).length).toBe(1);
     expect(isResting(guild.tabStatus(), guild.tabReason())).toBe(true);
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('at the monthly cap nothing waits, so the account logs out when it is idle', async () => {
+    const tab = restingLink('in_game');
+    const fx = makeFixture({ ...tab.opts, monthlyCapUsd: 1, env: { IDLE_LOGOUT_MIN: '1' } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const t0 = Date.now();
+    fx.db.recordSpend({ guild: fx.gCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 2, time: t0 });
+    fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    try {
+      guild.tick();
+      setSystemTime(new Date(t0 + 61_000));
+      guild.tick();
+      await waitFor(() => tab.calls.length > 0, 'the idle logout');
+    } finally {
+      setSystemTime();
+    }
+    expect(tab.calls).toEqual(['logout']);
+    expect(fx.channelSent.filter(m => m.content.includes('- chop some trees (from alice)'))).toHaveLength(1);
     await guild.stop();
     fx.db.close();
   });
