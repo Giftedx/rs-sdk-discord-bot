@@ -2163,7 +2163,7 @@ describe('stop and cancel', () => {
     await t.say('sam', 'chop logs');
     for (const word of ['stop', 'cancel']) {
       for (const to of [robin.id, receipt]) {
-        expect((await t.say('robin', word, { to })).replies[0]!.content).toBe('That request already ended. To end the work that runs now, press **Stop** on my work message or use /stop.');
+        expect((await t.say('robin', word, { to })).replies[0]!.content).toBe('That request already ended. To end the work that runs now, press **Stop** on my message about it, or use /stop.');
       }
     }
     expect(t.ctx.current!.abort.signal.aborted).toBe(false);
@@ -2968,9 +2968,12 @@ describe('texts that a person can read', () => {
     t.db.close();
   });
 
-  test('the answer to a pause speaks of requests', async () => {
+  test('the answer to a pause speaks of requests, and of the autopilot when it was on', async () => {
     const t = talk({ operatorRoleId: '223456789012345678' });
-    expect((await t.command('op', 'pause', { paused: true }, ['223456789012345678']))[0]!.content).toBe('Bot paused. New requests wait until an operator resumes me.');
+    const pause = async () => (await t.command('op', 'pause', { paused: true }, ['223456789012345678']))[0]!.content;
+    expect(await pause()).toBe('Bot paused. New requests wait until an operator resumes me.');
+    t.ctx.stopAutopilot = () => true;
+    expect(await pause()).toBe('Bot paused. New requests wait until an operator resumes me. The autopilot is off.');
     t.db.close();
   });
 

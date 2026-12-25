@@ -226,7 +226,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
       if (ended) return answer(ended);
       // The reply means that request, so the work of somebody else goes on. Under work of the bot itself it is a plain stop.
       if (!own && (isCancel(text) || requestOf(db.getInstruction(replied)) !== null)) {
-        return answer(null) + (ctx.current ? ' To end the work that runs now, press **Stop** on my work message or use /stop.' : '');
+        return answer(null) + (ctx.current ? ' To end the work that runs now, press **Stop** on my message about it, or use /stop.' : '');
       }
     }
     const ran = target === null ? null : db.getInstruction(target);

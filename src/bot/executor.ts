@@ -688,6 +688,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     await ctx.posts?.announce(text);
   }
 
+  /** The message of the last run says that the autopilot goes on, so its end between two runs gets a message too. */
+  function sayAutopilotOff(ch: TextChannel, spec: GoalSpec, why: string): void {
+    const content = cleanUntrusted(`**Autopilot** toward ${oneLine(ctx.getGoal() ?? goalTarget(spec), 200)} is off: ${why}`);
+    void ch.send({ content, allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+  }
+
   /**
    * Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. Players read its first
    * line. The wake costs money and nobody asked for it, so it meets the limits of the other wakes: else a script that
@@ -731,6 +737,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (spec0 && ap0) {
         ctx.stopAutopilot(endWhy ?? 'stopped');
         if (before?.progress?.met) await celebrate(spec0, before.progress, ap0.runs);
+        else sayAutopilotOff(ch, spec0, `${endWhy}.`);
       }
       finish('stopped', `Autopilot not run: ${endWhy ?? 'no autopilot is set'}.`);
       return;
@@ -741,6 +748,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     } catch (err) {
       ctx.stopAutopilot(`the script ${ap0.script} cannot be read`);
       const later = handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
+      sayAutopilotOff(ch, spec0, `I cannot read its script.${later}`);
       finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).${later}`);
       return;
     }
@@ -826,7 +834,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         else if (next.failures >= AUTOPILOT_MAX_FAILURES) tail += handBack(spec1, ap1.script, (noProgress ? `The script ran, but the goal did not move: ${goalProgressText(p)}. Check the key of the goal.\n` : '') + r.output);
       } else {
         ctx.saveGoalSpec({ ...spec1, autopilot: next });
-        tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'The next run follows when the queue is empty.';
+        tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'While the autopilot is on, the next run follows when the queue is empty.';
       }
     }
     const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
@@ -930,7 +938,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
    */
   function endQueue(ch: TextChannel): void {
     const reached = 'my budget is used up';
-    if (ctx.getGoalSpec()?.autopilot) ctx.stopAutopilot(reached);
+    const spec = ctx.getGoalSpec();
+    if (spec?.autopilot && ctx.stopAutopilot(reached)) sayAutopilotOff(ch, spec, `${reached}.`);
     const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'My budget is used up, so I stopped here.' });
     const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && cancelWaiting(ctx, r.id, `Stopped: ${reached}.`));
     if (!lost.length && !ended.length) return;
@@ -1178,7 +1187,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const end = saveResult(run, result, !!questList);
       if (isReview) {
         const snippet = oneLine(cleanUntrusted(result.summary), 240);
-        ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${end.ended}): ${snippet || 'Done.'}`);
+        ctx.advLog?.add(`📝 ${WAKE_LABELS.review}: ${snippet || 'Done.'}`);
         return;
       }
       await showResult(run, result, end);

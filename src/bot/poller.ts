@@ -384,7 +384,7 @@ export function createGuildPoller(ctx: GuildContext) {
           const line = LOG_LINES[a.event];
           if (line) ctx.advLog?.add(line);
         }
-        if (ctx.current && (a.event === 'low_hp' || a.event === 'inventory_full')) {
+        if (ctx.current && a.event === 'low_hp') {
           ctx.pushAlert(a.text);
         }
       } else if (a.type === 'wake') {

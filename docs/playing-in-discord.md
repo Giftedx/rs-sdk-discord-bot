@@ -104,7 +104,7 @@ Autopilot stops after two failed runs in a row. A run without verified progress 
 For a level goal, XP in that skill counts even before the next level.
 
 While paused, the bot accepts requests but starts no new work. Each “Queued” notice says so.
-**Pause** also ends autopilot and each next step that waits.
+**Pause** also ends autopilot and each next step that waits. The answer says when it ended autopilot.
 To end the request that runs too, use `/stop`.
 In **Status**, operators can choose **Pause** or **Resume**. They can remove timers with **Cancel timer** and cancel other players' requests by ID.
 

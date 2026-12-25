@@ -738,16 +738,17 @@ export function createGuildRouter(ctx: GuildContext) {
 
   function applyPaused(paused: boolean, reason?: string, sourceId?: string): string {
     db.setPaused(guildCfg.name, paused);
+    let autopilotOff = false;
     if (paused) {
       endOffers();
-      ctx.stopAutopilot('the bot was paused');
+      autopilotOff = ctx.stopAutopilot('the bot was paused');
       endNextSteps(ctx, { summary: 'Stopped: the bot was paused.', why: 'An operator paused the bot, so I stopped here.' });
     }
     if (!paused) ctx.runNext();
     for (const [id, panel] of panels) if (id !== sourceId) void panel.refresh();
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
-    return paused ? 'Bot paused. New requests wait until an operator resumes me.' : 'Bot resumed.';
+    return paused ? `Bot paused. New requests wait until an operator resumes me.${autopilotOff ? ' The autopilot is off.' : ''}` : 'Bot resumed.';
   }
 
   async function replyStatus(

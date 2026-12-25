@@ -264,7 +264,7 @@ describe('createGuildExecutor', () => {
       executor.runNext();
       await until(() => db.getInstruction(id)?.status === 'done' && ctx.current === null, 3_000);
       expect(channelMessages).toEqual([]);
-      expect(advLogLines.some(l => l.includes('Daily notes tidy') && l.includes('Tidied notes.'))).toBe(true);
+      expect(advLogLines).toEqual(['📝 Daily notes tidy: Tidied notes.']);
     } finally {
       await executor.stopRunning();
     }
@@ -1111,13 +1111,27 @@ describe('autopilot runs', () => {
     }
   });
 
-  test('an autopilot past its hour limit runs nothing and ends', async () => {
+  test('an autopilot whose script is gone ends with a message', async () => {
+    const t = autopilotContext(async () => { throw new Error('must not run'); });
+    t.ctx.store.readScript = () => { throw new Error('no script named shark-combo'); };
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      await runOneAutopilot(t, executor);
+      expect(t.sent[0]).toBe('**Autopilot** toward sharks is off: I cannot read its script.');
+      expect(t.spec()!.autopilot).toBeNull();
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('an autopilot past its hour limit runs nothing and ends with a message', async () => {
     const t = autopilotContext(async () => { throw new Error('must not run'); });
     t.ctx.saveGoalSpec({ ...t.spec()!, autopilot: { ...t.spec()!.autopilot!, startedAt: Date.now() - 13 * 3_600_000 } });
     const executor = createGuildExecutor(t.ctx);
     try {
       const id = await runOneAutopilot(t, executor);
       expect(t.db.getInstruction(id)!.summary).toBe('Autopilot not run: it ran for its 12 hour limit.');
+      expect(t.sent).toEqual(['**Autopilot** toward sharks is off: it ran for its 12 hour limit.']);
       expect(t.spec()!.autopilot).toBeNull();
     } finally {
       await executor.stopRunning();
@@ -2323,10 +2337,11 @@ describe('continue mode', () => {
       expect(spec!.autopilot).toBeNull();
       // The timer, the trigger and the bot's own rows are not news for the players.
       expect(channelMessages).toEqual([
+        '**Autopilot** toward 1,000 coins is off: my budget is used up.',
         `My budget is used up, so I took these requests out of the queue:\n- chop a tree (from bob)\n- sing ${'la '.repeat(31)}l… (from carol)\nI play again from ${reset}. Please ask me again then.`,
       ]);
       executor.runNext();
-      expect(channelMessages).toHaveLength(1);
+      expect(channelMessages).toHaveLength(2);
     } finally {
       await executor.stopRunning();
     }
