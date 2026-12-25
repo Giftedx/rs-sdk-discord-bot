@@ -65,7 +65,7 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('bank everything', { bank }, at(0, 0))).toBeNull();
     expect(run('bank all of your items in varrock', { bank }, at(0, 0))).toBeNull();
     expect(run('deposit the oak logs', { bank }, at(0, 0, { 'Bronze axe': 1 }))).toBeNull();
-    expect(run('bank everything', { bank }, at(0, 0, { 'Bronze axe': 1 }))?.summary).toContain('still holds 1 used slots');
+    expect(run('bank everything', { bank }, at(0, 0, { 'Bronze axe': 1 }))?.summary).toContain('still holds 1 used slot.');
     expect(run('bank the oak logs', { bank }, at(0, 0, { 'Oak logs': 3 }))?.summary).toContain('still holds 3 of them');
     expect(run('bank everything', {}, at(0, 0))?.finishStatus).toBe('unverified');
     expect(run('bank the lobsters', { bank }, at(0, 0))?.finishStatus).toBe('unverified');
@@ -98,10 +98,10 @@ describe('checkCompletion proves the short requests that players write', () => {
       // The bank visit can be in an earlier step of the request.
       expect(run('bank everything, then chop 10 oak logs', chopped, end, 0, addStepProgress(undefined, { bank: cur.bank }))).toBeNull();
       // Alone, the same step still needs an empty backpack at the end.
-      expect(run('bank everything', cur, end)?.summary).toContain('still holds 1 used slots');
+      expect(run('bank everything', cur, end)?.summary).toContain('still holds 1 used slot.');
     }
     expect(run('bank everything, then chop 10 oak logs', { ...chopped, bank: looks([false, start, bag], [true, { ...start, Shrimps: 3 }, { 'Bronze axe': 1 }]) }, end)?.summary)
-      .toContain('still held 1 used slots');
+      .toContain('still held 1 used slot.');
     for (const request of ['bank the oak logs, then chop 5 more oak logs', 'bank them, then chop 5 more oak logs']) {
       const cur = { gainedItems: { 'Oak logs': 5 }, bank: looks([false, start, { 'Oak logs': 20 }], [true, { ...start, 'Oak logs': 20 }, {}]) };
       expect([request, run(request, cur, at(3222, 3218, { 'Oak logs': 5 }))]).toEqual([request, null]);
@@ -138,7 +138,7 @@ describe('checkCompletion proves the short requests that players write', () => {
 
   test('an empty backpack from before the deposit proves nothing', () => {
     const cur = { gainedItems: { 'Iron ore': 20 }, bank: looks([true, { 'Bronze pickaxe': 1 }, {}], [true, {}, { 'Bronze pickaxe': 1 }], [true, { 'Iron ore': 5 }, { 'Bronze pickaxe': 1, 'Iron ore': 5 }]) };
-    expect(run('mine 10 iron, bank everything, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 2 used slots');
+    expect(run('mine 10 iron, bank everything, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 2 used slots.');
     expect(run('mine 10 iron, bank the iron ore, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 5 of them');
   });
 
@@ -596,6 +596,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
+      ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +26', '? The backpack still has 1 free slot.'], oak(26)],
       // The bank visit emptied the backpack, so a whole bag of new items must show it.
       ['mine until the bag is full, then bank everything', 'done', ['+ Mining +945 xp', '+ Bank: Coal +27'], [{}, { bag: { Coal: 27 }, xp: { Mining: 945 } }, { bag: {}, bank: { Coal: 27 }, at: V }]],
       ['fish until full then bank', 'unverified', ['+ Fishing +50 xp', '? I could not check "until the bag is full".', '+ Bank: Raw shrimps +5'], [{}, { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } }, { bag: {}, bank: { 'Raw shrimps': 5 }, at: V }]],

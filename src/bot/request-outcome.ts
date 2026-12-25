@@ -520,7 +520,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       const kept = pronoun ? held(goods) : slots + (both ? Object.keys(after.equipment ?? {}).length : 0);
       if (goods.length > 0) {
         const what = goods.length === 1 ? goods[0]![0] + ' +' + plural(goods[0]![1]) : goods.length + ' kinds of items added';
-        return kept === 0 ? yes('Bank: ' + what) : left(kept + (pronoun ? ' of them.' : ' used slots.'));
+        return kept === 0 ? yes('Bank: ' + what) : left(pronoun ? kept + ' of them.' : counted(kept, 'used slot') + '.');
       }
       // Nothing to bank is no failure. The empty backpack at the start and at the end shows it.
       if (!pronoun && kept === 0 && before && (before.slots ?? Object.keys(before.inventory).length) === 0) return yes('The backpack is empty. It was empty before');
@@ -670,7 +670,7 @@ const SLOTS = 28;
 const SKILL_LOOT = new Map([['fishing', /^raw /], ['mining', /(?:^| )(?:ore|coal|clay|essence)$/], ['woodcutting', /(?:^| )logs$/]]);
 /** "Until the bag is full": the backpack shows it now. When a later step emptied it, only the gain of a whole bag does. */
 function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
-  if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + (SLOTS - after.slots) + ' free slots.')];
+  if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + counted(SLOTS - after.slots, 'free slot') + '.')];
   const step = gatherStep(part);
   const loot = SKILL_LOOT.get(part.split(' ')[1]!);
   const names = step ? step.items.flatMap(item => gathered(did.gained, step.verb, item)) : Object.keys(did.gained).filter(name => loot?.test(normalize(name)));
