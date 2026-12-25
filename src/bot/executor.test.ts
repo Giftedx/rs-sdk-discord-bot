@@ -2384,6 +2384,37 @@ describe('continue mode', () => {
     }
   });
 
+  test('when Discord does not take the word about a lost next step, the button moves to the word that comes later', async () => {
+    const { ctx, db } = makeContext(async () => { throw new Error('no model call'); });
+    const { shown } = liveChannel(ctx);
+    const g = ctx.guildCfg.name;
+    const root = db.enqueueInstruction(g, 'alice', 'do 3 quests', 'instruction', { userId: 'u-alice' });
+    db.startInstruction(root);
+    db.finishInstruction(root, 'done', 'Quest 1 done.', 0);
+    db.saveRequestOutcome(root, root, 'stopped');
+    shown.set('r1', { text: '**Stopped** (from alice): do 3 quests\nQuest 1 done.\n-# The next step was cancelled.', buttons: ['Continue'] });
+    db.linkReceipt(root, 'r1');
+    const step = db.enqueueInstruction(g, 'alice', continuationText({ rootId: root, step: 1, maxSteps: 6, request: 'do 3 quests', lastSummary: 'Quest 1 done.' }), 'continue', { userId: 'u-alice' });
+    db.cancelWaiting(step, 'The game was away.');
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.lateResult(step, root);
+      await Bun.sleep(5);
+      expect(shown.get('r1')!.buttons).toEqual([]);
+      expect([...shown.values()].at(-1)).toEqual({ text: '**Not started** (from alice): do 3 quests (step 2)\nThe game was away.', buttons: ['Continue'] });
+      // The work before the lost step is what a "continue" goes on with.
+      const further = db.enqueueInstruction(g, 'alice', 'do 3 quests', 'instruction', { userId: 'u-alice' });
+      db.markResumed(step, further);
+      db.startInstruction(further);
+      ctx.current = { row: db.getInstruction(further)! } as RunningInstruction;
+      expect(executor.wakeContext()).toContain('Quest 1 done.');
+    } finally {
+      ctx.current = null;
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('at the monthly cap a queue without a request of a player ends without a note', async () => {
     const { ctx, db, channelMessages } = makeContext(async () => { throw new Error('no model call over the cap'); });
     const executor = createGuildExecutor(ctx);

@@ -348,8 +348,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** Discord did not take the note about the end of this waiting row. As a result, it arrives when Discord takes messages again. */
   function lateResult(row: number, request: number): void {
     try {
-      // "Try again" fits a request that never started, and "Continue" one that lost its next step.
-      db.saveRequestOutcome(row, request, row === request ? 'failed' : 'stopped');
+      const before = row === request ? null : db.lastResultOf(request);
+      db.raw.transaction(() => {
+        // The button moves on to this result.
+        if (before) db.markResumed(before, row);
+        // "Try again" fits a request that never started, and "Continue" one that lost its next step.
+        db.saveRequestOutcome(row, request, row === request ? 'failed' : 'stopped');
+      })();
+      void refreshResult(ctx, before);
       void showMissing();
     } catch (err) {
       log(`the end of instruction ${row} was not kept: ${errText(err)}`);
