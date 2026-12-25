@@ -107,8 +107,8 @@ const SAME_STEP: [RegExp, string][] = [
   [new RegExp(`^fill (?:up )?(?:the |our |your |my )?${BACKPACK} with (.+)$`), 'get $1 ' + FILLED],
   [new RegExp(`^(${GATHER_VERBS}) (?:an? |the |our |your )?full ${BACKPACK} of (.+)$`), '$1 $2 ' + FILLED],
   // A gain is no proof that something came out of the bank.
-  [new RegExp(`^(?:take|get|grab|fetch)(?: out)? (.+?) (?:from|out of) (${BANK_NAME})$`), 'withdraw $1 from $2'],
-  [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME})$`), 'bank $1 in $2'],
+  [new RegExp(`^(?:take|get|grab|fetch)(?: out)? (.+?) (?:from|out of) (${BANK_NAME}(?: .+)?)$`), 'withdraw $1 from $2'],
+  [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME}(?: .+)?)$`), 'bank $1 in $2'],
   [/^(?:chop|cut)(?: down)? (?=(?:.+ )?(?:logs?|trees?|wood|oaks?|willows?|maples?|yews?)\b)/, 'chop '],
   [/^(?:light|make|build|start) (?:an?|the|some) (?:camp)?fires?$/, 'light the fire'],
   [/^light (?=(?:(?:all|both) (?:of )?)?(?:them|it|those|these)$|.*\blogs?$)/, 'burn '],

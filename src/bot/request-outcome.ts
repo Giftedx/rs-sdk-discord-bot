@@ -709,22 +709,26 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     }
     const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
     // "Without dying" is a limit, "get level 20 in mining" has no place, and "bank everything in the bag" needed an open bank.
-    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && bankMove(part) || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
+    const move = bankMove(part);
+    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
     // "Get 20 feathers from chickens."
     if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
-    const words = stems(asked);
+    const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
     const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
-    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }] : worldKnowledge().areas().filter(a => has(a.name));
+    // "Bank them in Varrock" needs a bank there. The account can come near Varrock and use the bank of Draynor.
+    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
+      : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
+    const tiles = move ? AT_BANK_TILES : NEAR_PLACE_TILES;
     // A dungeon lies below the place with its name.
     const up = (z: number) => (z >= 6400 ? z - 6400 : z);
-    const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
+    const within = (n: number, low: number, high: number) => n >= low - tiles && n <= high + tiles;
     // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
     const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
     if (!stock && trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

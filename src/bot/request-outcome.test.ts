@@ -476,7 +476,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['grab some lobsters from the varrock west bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
       ['withdraw some food', 'unverified', [], [stock, got]],
       // The lobsters lay on a table. The bank still has all of its own.
-      ['get 10 lobsters out of the bank', 'unsuccessful', ['x The observed bank decrease was 0 of 10 requested.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]],
+      ...['get 10 lobsters out of the bank', 'get 10 lobsters from the bank in varrock'].map((request): Row => [request, 'unsuccessful', ['x The observed bank decrease was 0 of 10 requested.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]]),
       ['take 10 lobsters from the bank', 'unverified', ['? I need bank counts from before and after the transfer.'], [{}, { bag: { Lobster: 10 } }]],
       ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
       ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
@@ -714,7 +714,7 @@ describe('a request as players type it, and what the bot saw', () => {
 
   test('a place on the map and a time are a part of the request too', () => {
     const cut = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
-    const [L, F]: [number, number][] = [[3222, 3218], [2965, 3380]];
+    const [L, F, D, nearV]: [number, number][] = [[3222, 3218], [2965, 3380], [3092, 3243], [3230, 3370]];
     check([
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
@@ -724,7 +724,16 @@ describe('a request as players type it, and what the bot saw', () => {
       // The map has more than one place with this word in its name, and the account was at none of them.
       ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account near Ardougne.'], [{ bag: axe }, cut]],
       ['chop 5 logs near ardougne', 'done', ['+ Logs +5'], [{ bag: axe, at: [2620, 3300] }, cut]],
-      ['withdraw 5 logs from the varrock bank', 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
+      ...['withdraw 5 logs from the varrock bank', 'get 5 logs from the bank in varrock'].flatMap((request): Row[] => [
+        [request, 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
+        [request, 'unverified', ['+ Bank: logs \u22125', '? I did not see the account at the bank: Varrock.'], [{ bank: { Logs: 9 }, at: nearV }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: D }]],
+      ]),
+      // The account came near Varrock, but the logs went into another bank. Lumbridge has no bank at all.
+      ['chop 5 logs and bank them in varrock', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
+      ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
+      ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['chop 5 logs near varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
       // Near means near, and a dungeon lies below its place.
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
