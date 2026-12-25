@@ -6,8 +6,11 @@ import { WAKE_KINDS, type EventKind, type WakeKind } from '../shared/runtime';
 
 export { compactState, type CompactState };
 export { WAKE_KINDS, type EventKind, type WakeKind };
-/** The instruction of the daily review wake. That wake starts on the escalation model and has no game tools. */
-export const REVIEW_TEXT = 'Daily review. Read your notes, your diary, and list_scripts (check script health, failures, and duplicates). Tidy the notes: merge repeats, remove what is wrong or old, and keep places, reliable scripts, and goals. Do not edit scripts, run jobs, or take any game action. Add one diary line, then finish.';
+/**
+ * The instruction of the daily review wake. That wake starts on the escalation model and has no game tools.
+ * Like each wake that the bot queues for itself, it has a line for the players first. The rest is for the AI.
+ */
+export const REVIEW_TEXT = 'I tidy my notes.\nDaily review. Read your notes, your diary, and list_scripts (check script health, failures, and duplicates). Tidy the notes: merge repeats, remove what is wrong or old, and keep places, reliable scripts, and goals. Do not edit scripts, run jobs, or take any game action. Add one diary line, then finish.';
 
 export const INVENTORY_SLOTS = 28;
 
@@ -172,7 +175,11 @@ export interface WakeInput {
 export type TriggerKind = Extract<EventKind, 'death'> | 'low_hp' | 'inventory_full';
 export type WakeEventKind = TriggerKind | 'watchdog' | 'wake_skipped';
 
-export const FULL_INVENTORY_TEXT = 'The inventory is full (28 of 28 slots) and no job runs. Bank, drop or use items, then go on with the current goal.';
+export const FULL_INVENTORY_TEXT = 'Our backpack is full. I make room.\nThe inventory is full (28 of 28 slots) and no job runs. Bank, drop or use items, then go on with the current goal.';
+
+/** `text` goes into the events and to the AI. `say` is the line for the players when a wake follows. */
+interface Trigger { kind: TriggerKind; say: string; text: string }
+const triggerWakeText = (t: Trigger): string => `${t.say}\n${t.text}`;
 
 export type WakeAction =
   | { type: 'wake'; kind: Extract<WakeKind, 'timer' | 'trigger' | 'review' | 'autopilot'>; user: string; text: string; timerId?: number; trigger?: TriggerKind }
@@ -237,8 +244,8 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
     return g;
   };
 
-  function triggers(g: GuildState, s: CompactState, now: number): { kind: TriggerKind; text: string }[] {
-    const out: { kind: TriggerKind; text: string }[] = [];
+  function triggers(g: GuildState, s: CompactState, now: number): Trigger[] {
+    const out: Trigger[] = [];
     const prev = g.prev;
     if (s.inCombat) g.lastCombatAt = now;
     const deathFresh = g.lastDeathAt !== null && now - g.lastDeathAt < o.deathCooldownMs;
@@ -260,12 +267,10 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
       if (s.deathTick !== undefined) g.lastReportedDeathTick = s.deathTick;
       g.lowHpArmed = true;
       g.lastLowHpEventAt = null;
-      out.push({
-        kind: 'death',
-        text: death.reason === 'respawn'
-          ? 'The account respawned at the spawn point after combat. It probably died.'
-          : 'The account died (HP 0).',
-      });
+      const next = 'I look at where we are and what is left.';
+      out.push(death.reason === 'respawn'
+        ? { kind: 'death', say: `I think we died. ${next}`, text: 'The account respawned at the spawn point after combat. It probably died.' }
+        : { kind: 'death', say: `We died. ${next}`, text: 'The account died (HP 0).' });
       return out;
     }
 
@@ -275,7 +280,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         g.lowHpArmed = true;
         g.lastLowHpEventAt = null;
       } else if (f < o.lowHpFraction && g.lowHpArmed) {
-        out.push({ kind: 'low_hp', text: `HP is low: ${s.hp}/${s.maxHp}.` });
+        out.push({ kind: 'low_hp', say: 'Our health is low. I look after us first.', text: `HP is low: ${s.hp}/${s.maxHp}.` });
       }
     }
     return out;
@@ -370,7 +375,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
             || (t.kind === 'low_hp' && (criticalHp || (fighting && input.hasFood === false)))
           );
           if (t.kind === 'death' && (!input.jobRunning || input.wrappingUp)) {
-            g.pendingDeathWake = { text: t.text };
+            g.pendingDeathWake = { text: triggerWakeText(t) };
           }
           if (t.kind !== 'low_hp' || willAbort) {
             actions.push({ type: 'event', event: t.kind, text: t.text });
@@ -407,7 +412,7 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
         started = true;
         if (t.kind === 'death') g.pendingDeathWake = null;
         if (t.kind === 'low_hp') g.lowHpArmed = false;
-        actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: t.text, trigger: t.kind });
+        actions.push({ type: 'wake', kind: 'trigger', user: 'trigger', text: triggerWakeText(t), trigger: t.kind });
       }
 
       if (!started && !input.instructionRunning && g.pendingDeathWake !== null) {

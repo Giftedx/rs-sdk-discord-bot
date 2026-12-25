@@ -821,6 +821,14 @@ describe('autopilot runs', () => {
       expect(queued.length).toBe(1);
       expect(queued[0]!.text).toContain('Error: boom 2');
       expect(queued[0]!.text).not.toContain('── State ──');
+      // The orders and the script error are for the AI. The players read one line.
+      expect(queued[0]!.text).toContain('test it once with run_script');
+      await until(() => t.ctx.current === null, 3_000);
+      const about = t.sent.filter(m => m.includes('(Auto-check)'));
+      expect(about[0]!.trim()).toBe('**Working on** (Auto-check): Autopilot got stuck on sharks. I look into it.');
+      expect(about.length).toBeGreaterThan(1);
+      for (const m of about) expect(m).not.toMatch(/run_script|boom|Output of the last run/);
+      expect(t.ctx.lastReceipt!.instruction).toBe('Autopilot got stuck on sharks. I look into it.');
     } finally {
       await executor.stopRunning();
     }
@@ -896,6 +904,7 @@ describe('autopilot runs', () => {
       expect(t.db.getInstruction(id)!.summary).toContain('The autopilot is off: a safety stop ended the run.');
       const queued = t.db.raw.query("SELECT text FROM instructions WHERE wake = 'trigger'").all() as { text: string }[];
       expect(queued.length).toBe(1);
+      expect(queued[0]!.text).toStartWith('I stopped the autopilot on sharks for our safety. I look after us first.\n');
       expect(queued[0]!.text).toContain('The account died (HP 0).');
       expect(queued[0]!.text).toContain('Make the account safe first');
       expect(queued[0]!.text).not.toContain('failed runs in a row');

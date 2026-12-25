@@ -10,7 +10,7 @@ import { RECENT_CARD_LOOKUP, STATUS_ID } from '../discord/status-card';
 import { GameArt } from '../discord/game-art';
 import { LOGGED_OUT_REASON, type GameLink, type GuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
-import { createWakeCoordinator } from '../orchestrator/wakes';
+import { createWakeCoordinator, FULL_INVENTORY_TEXT } from '../orchestrator/wakes';
 import { continuationText } from '../shared/continuation';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
@@ -2599,6 +2599,25 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     await guild.stop();
     db.close();
+  });
+
+  test('the queue on the status card has one line for each row, and the player of a request that goes on', async () => {
+    const fx = makeFixture();
+    const g = fx.gCfg.name;
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    guild.setPaused(true);
+    fx.db.enqueueInstruction(g, 'trigger', FULL_INVENTORY_TEXT, 'trigger');
+    fx.db.enqueueInstruction(g, 'alice', continuationText({ rootId: 41, step: 2, maxSteps: 6, request: 'do 5 quests', lastSummary: 'Quest 2 done.' }), 'continue', { userId: 'u1' });
+    fx.db.enqueueInstruction(g, 'autopilot', 'Our goal: 500 sharks\nAutopilot run of shark-combo: 500 sharks', 'autopilot');
+    guild.refreshCard();
+    const next = () => [...fx.channelSent, ...fx.channelEdits].flatMap(m => m.content.split('\n')).filter(l => l.startsWith('↳ Next:')).at(-1);
+    await waitFor(() => next() !== undefined, 'the queue on the status card');
+    expect(next()!.replace('↳ Next: ', '').split(' · ').sort()).toEqual([
+      'Our backpack is full. I make room.', 'Our goal: 500 sharks', 'do 5 quests (step 2 of 6) (alice)',
+    ]);
+    await guild.stop();
+    fx.db.close();
   });
 
   test('F-030 + F-031 + F-032: paused wake reason, StatusCard Last past 10+ item_gain rows, and DISCORD_CARDS=0 infoCard facts', async () => {
@@ -5282,6 +5301,42 @@ describe('idle logout and the login before work', () => {
     await waitFor(() => fx.channelSent.some(m => m.content.includes('did not log in within 90 s')), 'the channel message');
     const msg = fx.channelSent.find(m => m.content.includes('did not log in within 90 s'))!.content;
     expect(msg).toContain('**Not started** (from alice): chop some trees');
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('a next step that cannot start ends with one line for players, and the result before it offers Continue', async () => {
+    const tab = restingLink();
+    const fx = makeFixture(tab.opts);
+    const name = fx.gCfg.name;
+    const root = fx.db.enqueueInstruction(name, 'alice', 'chop 100 oak logs', 'instruction', { userId: 'u1' });
+    fx.db.startInstruction(root);
+    fx.db.finishInstruction(root, 'done', 'Half done.', 0);
+    fx.db.saveRequestOutcome(root, root, 'continuing');
+    fx.db.linkReceipt(root, 'result-1');
+    const edits: { content: string; components: { components: { toJSON(): { label?: string } }[] }[] }[] = [];
+    Object.assign(fx.channel.messages, { fetch: async (q: { message?: string }) => (q.message === 'result-1' ? {
+      content: '**Continuing** (from alice): chop 100 oak logs\nHalf done.\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.',
+      edit: async (p: (typeof edits)[number]) => { edits.push(p); },
+    } : new Map()) });
+    const step = fx.db.enqueueInstruction(name, 'alice', continuationText({ rootId: root, step: 1, maxSteps: 6, request: 'chop 100 oak logs', lastSummary: 'Half done.' }), 'continue', { userId: 'u1' });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    try {
+      guild.tick();
+      await waitFor(() => tab.calls.length > 0, 'the login request');
+      setSystemTime(new Date(Date.now() + 91_000));
+      guild.tick();
+      await waitFor(() => fx.db.getInstruction(step)!.status === 'stopped' && edits.length > 0, 'the end of the step');
+    } finally {
+      setSystemTime();
+    }
+    const why = 'The game did not log in within 90 s, so this did not start. Try again in a few minutes.';
+    expect(fx.channelSent.filter(m => m.content.startsWith('**Not started**')).map(m => m.content))
+      .toEqual([`**Not started** (continuing for alice): chop 100 oak logs (step 1 of 6)\n${why}`]);
+    expect(edits.map(e => e.content)).toEqual([`**Stopped** (from alice): chop 100 oak logs\nHalf done.\n-# ${why}`]);
+    expect(edits[0]!.components.flatMap(r => r.components.map(b => b.toJSON().label))).toEqual(['Continue']);
+    expect(fx.db.requestOutcome(root)).toBe('stopped');
     await guild.stop();
     fx.db.close();
   });

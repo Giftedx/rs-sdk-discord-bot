@@ -43,12 +43,14 @@ import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
+import { endNextSteps, requestOf } from './next-steps';
 import { createQuestBook } from './quests';
 import { featOf, partyData, playerOf } from './story';
-import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
+import { requestHead } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -464,9 +466,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
-      if (!db.cancelWaiting(row.id, text)) return;
-      const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
-      sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
+      // The result before a next step promised that step.
+      const request = row.wake === 'continue' ? requestOf(row) : null;
+      const ended = request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
     },
     onLogin: () => sendNote(LOGIN_NOTE),
     onChange: () => { void ctx.card?.update(); },
@@ -515,8 +518,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
 
     const queueItems = waiting.slice(0, 3).map(r => ({
-      text: clean(r.text),
-      ...(r.wake === 'instruction' ? { user: clean(r.user) } : {}),
+      text: clean(rowDisplayText(r)),
+      ...(r.wake === 'instruction' || r.wake === 'continue' ? { user: clean(r.user) } : {}),
       votes: db.countQueueVotes(r.id),
     }));
     const totalLevel = s

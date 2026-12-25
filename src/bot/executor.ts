@@ -625,15 +625,17 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     await ctx.posts?.announce(text);
   }
 
-  /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. */
+  /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. Players read its first line. */
   function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): void {
     const trimmed = capCodePoints(output.replace(/\n── State ──[\s\S]*$/, '').trim(), 1_200);
-    const goal = ctx.getGoal() ?? goalTarget(spec);
+    const goal = oneLine(ctx.getGoal() ?? goalTarget(spec), 200);
     const text = (safetyStop ? [
+      `I stopped the autopilot on ${goal} for our safety. I look after us first.`,
       `A safety stop ended the autopilot of the saved script "${script}" toward the goal "${goal}": ${safetyStop}`,
       `Output of the last run:\n${trimmed || '(no output)'}`,
       'Make the account safe first: check HP, food, gear and place. Then call set_goal again with the autopilot, or say what blocks you.',
     ] : [
+      `Autopilot got stuck on ${goal}. I look into it.`,
       `The autopilot stopped after ${AUTOPILOT_MAX_FAILURES} failed runs in a row of the saved script "${script}" toward the goal "${goal}".`,
       `Output of the last run:\n${trimmed || '(no output)'}`,
       'Read the script, fix it, and test it once with run_script. Then call set_goal again with the autopilot, or say what blocks you.',

@@ -18,12 +18,14 @@ type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stoppi
 const HEADER_TEXT_MAX = 250;
 
 /**
- * The text of a row that players read: for a continuation, its request and step. The chain text also
- * holds the last summary of the AI, which is for the next step only.
+ * The text of a row for players. A next step shows its request and its step. A row that the bot queued for
+ * itself has a line for players first. What the AI reads after that is an order, and here it would look like
+ * one to the players.
  */
 export function rowDisplayText(row: { wake?: string; text: string }): string {
   const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
-  return c ? `${c.request} (step ${c.step} of ${c.maxSteps})` : row.text;
+  if (c) return `${c.request} (step ${c.step} of ${c.maxSteps})`;
+  return row.wake === undefined || row.wake === 'instruction' ? row.text : row.text.split('\n', 1)[0]!;
 }
 
 /** The first line of a message about a row: what happens, for whom, and the request. */

@@ -87,8 +87,25 @@ describe('wake scheduler', () => {
     const a = w.tick(input({ now: 5000, state: st({ hp: 40, x: 3222, z: 3218 }) }));
     expect(a.find(x => x.type === 'wake')).toMatchObject({
       trigger: 'death',
-      text: 'The account respawned at the spawn point after combat. It probably died.',
+      text: 'I think we died. I look at where we are and what is left.\nThe account respawned at the spawn point after combat. It probably died.',
     });
+  });
+
+  test('a trigger wake has a line for the players first, and the event keeps the bare fact', () => {
+    const texts = (hp: number, now: number, w = createWakeCoordinator()) => {
+      w.tick(input({ state: st({ hp: 40 }) }));
+      return w.tick(input({ now, state: st({ hp }) })).map(x => (x.type === 'abort_job' ? '' : `${x.type}: ${x.text}`));
+    };
+    expect(texts(0, 1000)).toEqual(['event: The account died (HP 0).', 'wake: We died. I look at where we are and what is left.\nThe account died (HP 0).']);
+    expect(texts(5, 1000)).toEqual(['event: HP is low: 5/40.', 'wake: Our health is low. I look after us first.\nHP is low: 5/40.']);
+  });
+
+  test('a death during a request wakes the AI after it with the same line for the players', () => {
+    const w = createWakeCoordinator();
+    w.tick(input({ state: st({ hp: 10 }), instructionRunning: true }));
+    w.tick(input({ now: 1000, state: st({ hp: 0 }), instructionRunning: true }));
+    expect(w.tick(input({ now: 2000, state: st({ hp: 40 }) })).find(x => x.type === 'wake'))
+      .toMatchObject({ text: 'We died. I look at where we are and what is left.\nThe account died (HP 0).' });
   });
 
   test('a walk to the spawn point with no combat is not a death', () => {

@@ -11,6 +11,7 @@ import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import type { WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import type { GoalSpec } from '../shared/goal';
 import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
 import { createQuestBook } from './quests';
@@ -22,6 +23,7 @@ import type { CompactState } from '../events/compact';
 import { skillSamplesOf } from './guild';
 import { createGuildPoller, SNAPSHOT_HEARTBEAT_MS, SNAPSHOT_MIN_GAP_MS } from './poller';
 import { createItemIdBook } from './receipt';
+import { rowDisplayText } from './work-message';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -469,6 +471,27 @@ describe('an idle logout in the poller', () => {
     fx.setState(null);
     expect(next('out_of_game', 'reloading')).toBe(false);
     expect(next('out_of_game', LOGGED_OUT_REASON)).toBe(true);
+    fx.db.close();
+  });
+
+  test('an autopilot row names our goal on the line for the players, and the script after it', () => {
+    const fx = makePollerFixture();
+    const spec: GoalSpec = {
+      metric: 'item_count', key: 'Shark', target: 500, baseline: 0, startedAt: 0,
+      autopilot: { script: 'shark-combo', timeoutS: 60, maxHours: 1, startedAt: 0, runs: 0, failures: 0 },
+    };
+    fx.ctx.getGoalSpec = () => spec;
+    fx.ctx.goalProgress = () => ({ spec, progress: null });
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    const line = () => {
+      fx.poller.tick();
+      return rowDisplayText({ wake: 'autopilot', text: fx.wakeTicks.at(-1)!.autopilot! });
+    };
+    expect(line()).toBe('Our goal: 500 Shark');
+    fx.ctx.getGoal = () => 'fish 500 sharks\nfor the party';
+    expect(line()).toBe('Our goal: fish 500 sharks for the party');
+    expect(fx.wakeTicks.at(-1)!.autopilot).toContain('Autopilot run of shark-combo');
     fx.db.close();
   });
 
