@@ -2131,6 +2131,23 @@ describe('continue mode', () => {
     }
   });
 
+  test('a step that reaches the monthly cap does not ask for a "continue" that I would refuse', async () => {
+    const { ctx, db, channelMessages } = stepContext(async () => {
+      db.recordSpend({ guild: ctx.guildCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
+      return finishReply({ summary: 'Step 1.', status: 'more' });
+    });
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 2 quests');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(channelMessages.at(-1)).toStartWith('**Unfinished**');
+      expect(channelMessages.at(-1)!.trim()).toEndWith('\n-# More is left, but I stop here: the monthly spend cap is reached.');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
   test('celebrates once when a non-autopilot structured goal reaches met', async () => {
     let questsDone = 1;
     const { ctx, db } = makeContext(async () => {

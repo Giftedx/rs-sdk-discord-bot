@@ -821,10 +821,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     return false;
   }
 
-  /** The line under a receipt that says if the request goes on. */
+  /** The line under a receipt that says if the request goes on. At the monthly cap I would refuse a "continue". */
   const continuationNote = (d: ContinueDecision): string | null => (d.next
     ? promiseLine(d.next)
-    : d.why ? `-# More is left, but I stop here: ${d.why}. Say "continue" to go on.` : null);
+    : d.why ? `-# More is left, but I stop here: ${d.why}.${budget.overCap() ? '' : ' Say "continue" to go on.'}` : null);
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
