@@ -21,7 +21,7 @@ import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
-import { MAX_CARD_BUTTONS, RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
+import { MAX_CARD_BUTTONS, RECENT_CARD_LOOKUP, type CardButton, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
 
@@ -46,23 +46,21 @@ function pngFiles(pngs: (Uint8Array | undefined)[], base: string, alt: string): 
 }
 
 function cardPayload(msg: CardMessage, keepAttachment = false) {
-  const capped = msg.buttons.slice(0, MAX_CARD_BUTTONS);
-  const components: ActionRowBuilder<ButtonBuilder>[] = [];
-  for (let i = 0; i < capped.length; i += 5) {
-    components.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        capped.slice(i, i + 5).map((b) => {
-          const button = b.url
-            ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
-            : new ButtonBuilder()
-                .setCustomId(b.id)
-                .setLabel(b.label)
-                .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary);
-          return b.emojiId ? button.setEmoji({ id: b.emojiId }) : button;
-        }),
-      ),
-    );
+  const rows: CardButton[][] = [];
+  for (const b of msg.buttons.slice(0, MAX_CARD_BUTTONS)) {
+    const row = rows.at(-1);
+    if (!row || row.length === 5 || b.newRow) rows.push([b]);
+    else row.push(b);
   }
+  const components = rows.map(row => new ActionRowBuilder<ButtonBuilder>().addComponents(row.map((b) => {
+    const button = b.url
+      ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
+      : new ButtonBuilder()
+          .setCustomId(b.id)
+          .setLabel(b.label)
+          .setStyle(b.danger ? ButtonStyle.Danger : b.primary ? ButtonStyle.Primary : ButtonStyle.Secondary);
+    return b.emojiId ? button.setEmoji({ id: b.emojiId }) : button;
+  })));
   const base = { content: msg.content, components, allowedMentions: NO_PINGS };
   // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
   // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.

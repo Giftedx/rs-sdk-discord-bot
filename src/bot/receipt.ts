@@ -29,9 +29,10 @@ export interface ViewInput {
   goal: string | null;
   /** The measured progress of a structured goal. */
   goalProgress?: CardView['goalProgress'] | null;
+  /** What runs now, in words for players. */
   running: string | null;
-  /** The running request of a player, for a card that also has a goal. */
-  request?: string | null;
+  /** The player whose request runs. */
+  by?: string | null;
   step: string | null;
   hp: { hp: number; maxHp: number } | null;
   runEnergy?: number;
@@ -80,7 +81,7 @@ export function restingCardNote(status: string, reason: string | null | undefine
 /** Friendly tab status line for players (hides internal enums and raw diagnostics). */
 export function friendlyTabNote(status: string, reason?: string | null): string | undefined {
   if (status === 'in_game') return undefined;
-  if (isResting(status, reason)) return 'Logged out (idle). The next request logs the account in again.';
+  if (isResting(status, reason)) return 'Resting. Send a request and I log back in.';
   if (status === 'login_refused') {
     return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
   }
@@ -107,7 +108,7 @@ export function cardView(v: ViewInput): CardView {
     noteTone = v.tabStatus === 'login_refused' ? 'error' : 'info';
   } else if (v.paused) {
     stateKind = 'paused';
-    note = 'Paused by operator.';
+    note = 'Paused by an operator. New requests wait in the queue.';
     noteTone = 'warn';
   } else {
     stateKind = v.running !== null ? 'live' : 'idle';
@@ -115,8 +116,8 @@ export function cardView(v: ViewInput): CardView {
     if (note) noteTone = note.toLowerCase().includes('cap') ? 'error' : 'warn';
   }
   return {
-    goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
-    ...(v.goal && v.running && v.request && v.request !== v.goal ? { request: v.request } : {}),
+    goal: v.goal ?? '',
+    ...(v.running ? { request: v.running, ...(v.by ? { by: v.by } : {}) } : {}),
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp,

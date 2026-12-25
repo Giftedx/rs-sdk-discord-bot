@@ -167,7 +167,7 @@ The drawn card behind **What next?** that shows up to five ideas for the next re
 _Avoid_: menu, idea list
 
 **Status card**:
-The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue and optional budget.
+The single Discord message per guild, normally pinned, showing the place, the latest frame, the running request with its player, the current step, the queue, the goal and an optional budget.
 _Avoid_: dashboard, pinned post, embed
 
 **Adventure log**:

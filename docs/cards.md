@@ -7,9 +7,9 @@ The examples use invented requests, times, costs and XP. They omit game frames a
 
 ## Follow a request
 
-**While the bot plays**, check the public status card. Here the account is training Woodcutting. Two requests are waiting. Cooking trout leads with two votes.
+**While the bot plays**, look at the public status card. It names the place and shows the live view of the game. Under the view come the request that runs now, with the player who asked, and the requests that follow. Here Robin's request chops willows. Alex's trout comes next with two votes, and then Sam's quest.
 
-<a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status. Autopilot is training Woodcutting from level 31 toward 40. Cooking trout comes before a quest check."></a>
+<a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status card in Draynor Village. Robin's request chops willows until 40 Woodcutting. Next: Alex's trout with two votes, then Sam's quest. The goal bar shows 31 of 40, about 18 minutes left."></a>
 
 **When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
 
@@ -29,9 +29,8 @@ In Discord, each note also shows a game picture.
 ## Inspect the account
 
 Use the [status card buttons](playing-in-discord.md#read-the-status-card) for private replies.
-The game icons identify the meters, active prayers, bag, quests, total level and combat level.
-The card hides prayer and run energy when the account logs out.
-When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
+**Status** gives you the picture of the public status card, with the queue, the timers and your **Cancel** buttons.
+**More…** opens **Equipment**, **Nearby**, **Prayer**, **Dialogue** and **Market (GE)**, and the links to the threads.
 
 **Inventory** shows free slots, food and teleport spells. The heart shows how much HP the food can restore across all remaining bites.
 For example, a whole cake has three bites of 4 HP each. The bar shows current HP. Eating at full health gives no extra HP.
@@ -134,7 +133,7 @@ Use Bun 1.5.0 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    bun run cards
    ```
 
-3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 20 card types. A repeat run replaces files with the same names.
+3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 19 card types. A repeat run replaces files with the same names.
 
 If you see a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
@@ -143,11 +142,11 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 
 | Where to look | Card types |
 | --- | --- |
-| Public status and instruction results | `live_status`, `instruction_receipt` |
+| Public status, private `/status`, and instruction results | `live_status`, `instruction_receipt` |
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
-| Private `/status` or **Status** | `status` |
-| Status card buttons | `board`, `story`, `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
+| Status card buttons | `board`, `story`, `skills`, `inventory`, `bank`, `quests` |
+| **More…** on the status card | `equipment`, `nearby`, `prayer`, `dialogue`, `ge` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

@@ -58,8 +58,8 @@ describe('cardView', () => {
   });
   test('running, with the tab status before the budget note', () => {
     const png = new Uint8Array([1]);
-    const v = cardView({ ...base, running: 'chop', step: 'job 1', tabStatus: 'reloading', budgetNote: 'daily allowance used', frame: png });
-    expect(v.goal).toBe('chop');
+    const v = cardView({ ...base, running: 'chop', by: 'Robin', step: 'job 1', tabStatus: 'reloading', budgetNote: 'daily allowance used', frame: png });
+    expect(v).toMatchObject({ goal: '', request: 'chop', by: 'Robin' });
     expect(v.step).toBe('job 1');
     expect(v.note).toBe('Reconnecting to the game...');
     expect(v.frame).toBe(png);
@@ -126,7 +126,7 @@ describe('receiptChanges', () => {
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
     expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
     // After an idle logout the account rests: no error, and the next request logs it in.
-    expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Logged out (idle). The next request logs the account in again.');
+    expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Resting. Send a request and I log back in.');
     expect(restingCardNote('out_of_game', LOGGED_OUT_REASON)).toBe(RESTING_CARD_NOTE);
     expect(restingCardNote('out_of_game', null)).toBeNull();
     expect(restingCardNote('starting', null)).toBeNull();

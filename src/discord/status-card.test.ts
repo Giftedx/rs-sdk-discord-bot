@@ -43,7 +43,8 @@ class FakeChannel implements CardChannel {
 }
 
 const view: CardView = {
-  goal: 'reach 10 attack',
+  goal: '',
+  request: 'reach 10 attack',
   step: 'fighting chickens',
   hp: { hp: 8, maxHp: 10 },
   queueLength: 2,
@@ -191,7 +192,7 @@ describe('StatusCard', () => {
 
   test('secrets are removed from the content', async () => {
     const { ch, card, setView } = setup(['hunter22']);
-    setView({ ...view, goal: 'say hunter22 @everyone' });
+    setView({ ...view, request: 'say hunter22 @everyone' });
     await card.init();
     expect(ch.sent[0]!.content).not.toContain('hunter22');
     expect(ch.sent[0]!.content).not.toContain('@everyone');
@@ -233,7 +234,7 @@ describe('StatusCard', () => {
   });
 
   test('account names and secrets in the goal, step and last event are still removed when the name occurs in the header', () => {
-    const m = renderCard({ ...view, goal: 'card hunter22', step: 'stat_1 walks', lastEvent: 'stat said hunter22' }, ['hunter22'], ['card', 'stat']);
+    const m = renderCard({ ...view, goal: 'card hunter22', request: 'the card of hunter22', step: 'stat_1 walks', lastEvent: 'stat said hunter22' }, ['hunter22'], ['card', 'stat']);
     const body = m.content.slice(m.content.indexOf('\n') + 1);
     expect(body).not.toContain('hunter22');
     expect(body).not.toMatch(/card|stat_1|stat said/i);
@@ -529,7 +530,7 @@ describe('status card content', () => {
     expect(deduped.content).toContain('📍 Draynor Village');
     expect(deduped.content).toContain('↳ Next: mine iron (alice) (👍 2) · cook trout (bob)');
     expect(deduped.content).toContain('-# 💬 @mention me in this channel in plain words');
-    expect(deduped.content).toContain('React 👍 on a request to vote it next!');
+    expect(deduped.content).toContain('React 👍 on a request to move it up');
 
     const runningReadAll = renderCard({ ...view, queueLength: 1, readAll: true }, []);
     expect(runningReadAll.content).toContain('-# 💬 Talk to me in this channel in plain words');
@@ -560,7 +561,7 @@ describe('status card content', () => {
 describe('idle card', () => {
   test('tells people how to talk to the bot', () => {
     const m = renderCard({ goal: '', step: null, running: false, hp: { hp: 10, maxHp: 10 }, queueLength: 0, spend: { usedUsd: 0, capUsd: 30 }, frame: null } as never, []);
-    expect(m.content).toContain('💤 Idle.');
+    expect(m.content).toContain('🟢 Ready for your next request.');
     expect(m.content).toContain('Talk to me in this channel in plain words');
     expect(m.content).toContain('📋 Queue: empty');
   });
@@ -568,7 +569,7 @@ describe('idle card', () => {
 
 describe('long text on the card', () => {
   test('a long goal and step keep the queue, spend and warning lines on the card', () => {
-    const m = renderCard({ goal: 'g'.repeat(1500), step: 's'.repeat(1500), running: true, hp: { hp: 1, maxHp: 10 }, queueLength: 1, spend: { usedUsd: 1, capUsd: 2 }, frame: null, note: 'game tab: login_refused' } as never, []);
+    const m = renderCard({ goal: 'g'.repeat(1500), request: 'r'.repeat(1500), step: 's'.repeat(1500), running: true, hp: { hp: 1, maxHp: 10 }, queueLength: 1, spend: { usedUsd: 1, capUsd: 2 }, frame: null, note: 'game tab: login_refused' } as never, []);
     expect(m.content.length).toBeLessThanOrEqual(2000);
     expect(m.content).toContain('📋 Queue: 1 waiting');
     expect(m.content).toContain('⚠️ game tab: login_refused');
@@ -578,7 +579,7 @@ describe('long text on the card', () => {
 describe('secrets and cuts on the card', () => {
   test('a secret at the cut point of the goal is hidden, not cut in half', () => {
     const secret = 'hunter2secretvalue';
-    const m = renderCard({ goal: `${'g'.repeat(190)}${secret}`, step: 'x', running: true, hp: null, queueLength: 0, spend: { usedUsd: 0, capUsd: 1 }, frame: null } as never, [secret]);
+    const m = renderCard({ goal: `${'g'.repeat(100)}${secret}`, request: `${'r'.repeat(150)}${secret}`, step: 'x', running: true, hp: null, queueLength: 0, spend: { usedUsd: 0, capUsd: 1 }, frame: null } as never, [secret]);
     expect(m.content).not.toContain('hunter2');
   });
 
@@ -590,7 +591,7 @@ describe('secrets and cuts on the card', () => {
       if (failPins) throw new Error('503');
       return ch.pinned;
     };
-    const card = new StatusCard({ channel: ch, view: () => ({ ...view, goal: 'line1\n⚠️ forged' }), secrets: [], timers: new FakeTimers(), log: () => {} });
+    const card = new StatusCard({ channel: ch, view: () => ({ ...view, request: 'line1\n⚠️ forged' }), secrets: [], timers: new FakeTimers(), log: () => {} });
     await card.init();
     expect(ch.sent).toHaveLength(0);
     failPins = false;
@@ -614,7 +615,7 @@ describe('secrets and cuts on the card', () => {
     const m = renderCard(
       {
         ...view,
-        goal: 'tok*en99 and botname_1',
+        request: 'tok*en99 and botname_1',
         step: `${'🔥'.repeat(210)}\ud800`,
       },
       ['tok*en99'],
@@ -814,6 +815,11 @@ describe('secrets and cuts on the card', () => {
     expect(logs.filter((l) => l.includes('send failed'))).toHaveLength(2);
   });
 
+  test('the Status button keeps the place that the view gives it', () => {
+    const m = renderCard({ ...view, buttons: [{ id: 'board', label: 'What next?', primary: true }, { id: STATUS_ID, label: 'Status' }, { id: 'skills', label: 'Skills', newRow: true }] }, []);
+    expect(m.buttons).toEqual([{ id: 'board', label: 'What next?', primary: true }, { id: STATUS_ID, label: 'Status' }, { id: 'skills', label: 'Skills', newRow: true }]);
+  });
+
   test('F-026: omits whitespace-only and markdown-only button labels', () => {
     const m = renderCard(
       {
@@ -874,6 +880,8 @@ describe('status card links from AI and game text', () => {
     const m = renderCard({
       ...view,
       goal: 'Go [here](https://evil.invalid/x)',
+      request: 'Look [there](https://evil.invalid/r)',
+      by: '[Robin](https://evil.invalid/w)',
       step: 'Claim at [runescape.com/claim](https://evil.invalid/p) https://evil.invalid/b',
       lastEvent: 'see https://evil.invalid/e.',
       note: '[n](http://evil.invalid/n)',
@@ -887,10 +895,10 @@ describe('status card links from AI and game text', () => {
     expect(m.content).toContain('🧭 **Adventurer Status** · <t:1700000060:R>');
   });
 
-  test('a goal or script that ends with a URL keeps the bold and code marks outside the link', () => {
-    const m = renderCard({ ...view, goal: 'visit https://evil.invalid', script: 'https://evil.invalid/s' }, []);
+  test('a request that ends with a URL keeps the bold marks outside the link', () => {
+    const m = renderCard({ ...view, request: 'visit https://evil.invalid', script: 'https://evil.invalid/s' }, []);
     expect(m.content).toContain('**visit <https://evil.invalid>**: ');
-    expect(m.content).toContain('(script `<https://evil.invalid/s>`)');
+    expect(m.content).toContain('(script <https://evil.invalid/s>)');
     expect(linkLeaks(m.content)).toEqual({ masked: false, bare: [] });
   });
 });
@@ -900,12 +908,12 @@ describe('the goal progress bar', () => {
 
   test('a running card shows a bar, the count, the time left and the autopilot', () => {
     const m = renderCard({ ...view, goal: '500 cooked sharks', goalProgress: gp }, []);
-    expect(m.content).toContain('🎯 ▓▓▓▓▓▓▓░░░ 68% (340/500 · about 2h left · autopilot on)');
+    expect(m.content).toContain('🎯 Goal: 500 cooked sharks: ▓▓▓▓▓▓▓░░░ 68% (340/500 · about 2h left · autopilot on)');
   });
 
   test('an idle card names the goal beside the bar, and a met goal says reached', () => {
     const m = renderCard({ ...view, running: false, goal: '500 cooked sharks', goalProgress: { ...gp, current: 500, pct: 100, met: true, autopilot: false } }, []);
-    expect(m.content).toContain('🎯 500 cooked sharks: ▓▓▓▓▓▓▓▓▓▓ 100% (500/500 · reached)');
+    expect(m.content).toContain('🎯 Goal: 500 cooked sharks: ▓▓▓▓▓▓▓▓▓▓ 100% (500/500 · reached)');
   });
 
   test('a card without a structured goal has no bar', () => {
@@ -950,7 +958,7 @@ describe('live_status graphical pinned card mode', () => {
     expect(text).toContain('Run energy 0%');
   });
 
-  test('buildLiveStatusData sanitizes secrets/account names, preserves stateKind/training/quests, and skips duplicate idle notes', () => {
+  test('buildLiveStatusData sanitizes secrets/account names, preserves stateKind and quests, and shows the reason of a rest once', () => {
     const data = buildLiveStatusData({
       stateKind: 'resting',
       running: false,
@@ -962,7 +970,7 @@ describe('live_status graphical pinned card mode', () => {
       quests: { done: 14, total: 68 },
       totalLevel: 312,
       combatLevel: 42,
-      place: 'Lumbridge (3200, 3268)',
+      place: 'Lumbridge',
       lastEvent: 'hero42acct talked to Duke with hunter22',
       xpSamples: [
         { time: 0, skills: { Cooking: { level: 30, xp: 13_363 } } },
@@ -970,13 +978,13 @@ describe('live_status graphical pinned card mode', () => {
       ],
       queueLength: 2,
       queueItems: [{ text: 'cook trout for hero42acct', user: 'alice', votes: 3 }],
-      note: 'Logged out (idle). The next request logs the account in again.',
+      note: 'Resting. Send a request and I log back in.',
       spend: { usedUsd: 5.54, capUsd: 10 },
       showSpend: true,
     }, ['hunter22'], ['hero42acct'], true);
 
     expect(data.state).toBe('resting');
-    expect(data.headline).toContain('Logged out (idle)');
+    expect(data.headline).toBe('Resting. Send a request and I log back in.');
     expect(data.note).toBeUndefined();
     expect(data.detailLabel).toBe('Last');
     expect(data.detail).not.toContain('hunter22');
@@ -988,16 +996,14 @@ describe('live_status graphical pinned card mode', () => {
       target: 5,
       pct: 40,
       met: false,
-      eta: '9h',
       autopilot: true,
     });
     expect(data.quests).toEqual({ done: 14, total: 68 });
-    expect(data.training).toEqual({ name: 'Cooking', level: 31, xpPerHour: 45_000 });
     expect(data.queue).toEqual([{ text: 'cook trout for my character', user: 'alice', votes: 3 }]);
     expect(data.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
   });
 
-  test('renderImage posts 1-line header + status.png, skips unchanged draws, uses keepAttachment when only buttons change, and falls back to text on null or error', async () => {
+  test('renderImage posts the header, the request and status.png, skips unchanged draws, uses keepAttachment when only buttons change, and falls back to text on null or error', async () => {
     const ch = new FakeChannel();
     const timers = new FakeTimers();
     const logs: string[] = [];
@@ -1023,7 +1029,11 @@ describe('live_status graphical pinned card mode', () => {
 
     await card.init();
     expect(ch.sent).toHaveLength(1);
-    expect(ch.sent[0]!.content).toBe(renderCardHeader(1_700_000_000_000));
+    expect(ch.sent[0]!.content).toBe([
+      renderCardHeader(1_700_000_000_000),
+      '▶️ **reach 10 attack**',
+      '-# 💬 Talk to me in this channel in plain words · /help has examples · React 👍 on a request to move it up',
+    ].join('\n'));
     expect(ch.sent[0]!.attachmentName).toBe('status.png');
     expect(ch.sent[0]!.frame).toBe(png1);
     expect(drawCount).toBe(1);
@@ -1066,6 +1076,26 @@ describe('live_status graphical pinned card mode', () => {
     await card.update();
     expect(ch.edits).toHaveLength(4);
     expect(ch.edits[3]!.msg.content).toContain('banking oaks');
+  });
+
+  test('picture() gives the same picture and its description for a private reply, and null when it cannot draw', async () => {
+    const drawn: unknown[] = [];
+    let png: Uint8Array | null | Error = new Uint8Array([0x89, 0x50]);
+    const opts = {
+      channel: new FakeChannel(), view: () => ({ ...view, by: 'Robin' }), secrets: ['attack'], timers: new FakeTimers(), log: () => {},
+      renderImage: async (data: unknown, frame: unknown) => { drawn.push([data, frame]); if (png instanceof Error) throw png; return png; },
+    };
+    const card = new StatusCard(opts);
+    expect(await card.picture()).toEqual({
+      png: new Uint8Array([0x89, 0x50]), alt: expect.stringContaining('Status card. Robin: reach 10 <secret>. Step: fighting chickens.'),
+    });
+    expect(drawn).toEqual([[expect.objectContaining({ state: 'live', by: 'Robin', headline: 'reach 10 <secret>' }), view.frame]]);
+    expect(opts.channel.sent).toEqual([]);
+    png = null;
+    expect(await card.picture()).toBeNull();
+    png = new Error('the browser restarts');
+    expect(await card.picture()).toBeNull();
+    expect(await new StatusCard({ ...opts, renderImage: undefined }).picture()).toBeNull();
   });
 
   test('retries renderImage once on a transient error before falling back to text', async () => {
@@ -1186,6 +1216,44 @@ describe('live_status graphical pinned card mode', () => {
 });
 
 describe('status card: request, goal and deletion', () => {
+  const measured: CardView = {
+    ...view, goal: 'Reach 40 Cooking',
+    goalProgress: { current: 31, target: 40, pct: 40, met: false, etaMs: 3 * 3_600_000, autopilot: false },
+    xpSamples: [
+      { time: 0, skills: { Cooking: { level: 30, xp: 13_363 } } },
+      { time: 120_000, skills: { Cooking: { level: 31, xp: 14_863 } } },
+    ],
+  };
+
+  test('the XP rate and the time left show only while the account works', () => {
+    const working = buildLiveStatusData(measured, []);
+    expect(working.training).toEqual({ name: 'Cooking', level: 31, xpPerHour: 45_000 });
+    expect(working.goal?.eta).toBe('3h');
+    // Between two runs of an autopilot nothing runs for a moment, but the work goes on.
+    const autopilot: CardView = { ...measured, running: false, stateKind: 'idle', goalProgress: { ...measured.goalProgress!, autopilot: true } };
+    expect(buildLiveStatusData(autopilot, []).goal?.eta).toBe('3h');
+    for (const v of [
+      { ...measured, running: false, stateKind: 'idle' },
+      { ...autopilot, stateKind: 'paused' }, { ...autopilot, stateKind: 'resting' }, { ...autopilot, stateKind: 'offline' },
+    ] as CardView[]) {
+      const d = buildLiveStatusData(v, []);
+      expect([v.stateKind, d.training, d.goal?.eta]).toEqual([v.stateKind!, undefined, undefined]);
+      expect(renderCard(v, []).content).not.toMatch(/xp\/h\)|left/);
+    }
+  });
+
+  test('the card names the player whose request runs, in the picture data, the text and the description', () => {
+    const v: CardView = { ...view, by: 'Robin' };
+    expect(buildLiveStatusData(v, []).by).toBe('Robin');
+    expect(renderCard(v, []).content).toContain('▶️ Robin: **reach 10 attack**: fighting chickens');
+    expect(statusAlt(buildLiveStatusData(v, []))).toStartWith('Status card. Robin: reach 10 attack.');
+    expect(buildLiveStatusData({ ...v, running: false }, []).by).toBeUndefined();
+  });
+
+  test('a request that is the goal shows its words once', () => {
+    expect(buildLiveStatusData({ ...view, goal: 'reach 10 attack' }, []).goal).toBeUndefined();
+  });
+
   test('a running request and the goal of the account both show, on the card and in the text', () => {
     const v: CardView = { ...view, goal: 'reach 10 attack', request: 'cook 5 shrimps' };
     const data = buildLiveStatusData(v, []);
@@ -1198,6 +1266,8 @@ describe('status card: request, goal and deletion', () => {
       expect(text).toContain('reach 10 attack');
     }
     expect(statusAlt(data)).toContain('Status card. cook 5 shrimps. Step: fighting chickens. Goal: reach 10 attack.');
+    const queued = buildLiveStatusData({ ...v, queueItems: [{ text: 'cook trout', user: 'Alex' }] }, []);
+    expect(statusAlt(queued)).toContain('Next: Alex: cook trout, and 1 more.');
   });
 
   test('a refused login is the headline, not "Reconnecting"', () => {

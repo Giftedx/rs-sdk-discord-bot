@@ -30,7 +30,7 @@ import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type Qui
 import { lastInstructionText, MAX_PENDING_TIMERS } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
-  bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, slayerLine, statusCardData, tradeData,
+  bankData, bankText, equipmentData, equipmentText, geData, geText, inventoryData, inventoryText, nearbyData, nearbyText, pickInfoCard, prayerData, prayerText, shopData, shopText, skillsData, skillsText, slayerLine, tradeData, tradeText,
   type BankSeen, type GeSeen, type InfoKind, type ShopSeen, type TradeSeen,
 } from './info-cards';
 import { helpEmbed, welcomeText } from './help-text';
@@ -144,6 +144,8 @@ export const NEARBY_BTN_ID = 'nearby';
 export const DIALOGUE_BTN_ID = 'dialogue';
 export const PRAYER_BTN_ID = 'prayer';
 export const HELP_BTN_ID = 'how_to_play';
+/** Opens the cards that have no button of their own on the status card. */
+export const MORE_BTN_ID = 'more';
 /** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
 export const CHECK_BANK_BTN_ID = 'check_bank';
 export const CHECK_BANK_INSTRUCTION = 'walk to the nearest bank and open it';
@@ -433,14 +435,19 @@ export function createGuildRouter(ctx: GuildContext) {
     try { return infoCardOf(kind); } catch (err) { log(`${kind} card data failed: ${errText(err)}`); return null; }
   }
 
+  /** The name of another player of the game, as the cards and the texts may show it. */
+  const playerName = (name: string): string => {
+    const shown = clean(name).slice(0, 40);
+    return hasVisible(shown) ? shown : 'player';
+  };
+
   function infoCardOf(kind: InfoKind): Inspection | null {
     const now = Date.now();
-    const cur = ctx.freshState();
-    if (cur) ctx.rememberSeen(cur);
+    const live = ctx.freshState();
+    if (live) ctx.rememberSeen(live);
+    // Nothing changes the account while it rests, but the characters around it move.
+    const cur = kind === 'nearby' ? live : ctx.restingState();
     const saved = <T,>(key: SeenKey) => db.getSeen<T>(guildCfg.name, key);
-    let req: CardRequest | null = null;
-    let art: Inspection['art'];
-    let facts = '';
     if (kind === 'frame') return null;
     if (kind === 'dialogue') {
       const data = cur && dialogueData(cur, clean);
@@ -474,49 +481,46 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     if (kind === 'bank') {
       const seen = saved<BankSeen>('bank');
-      if (seen) { req = { kind, data: bankData(seen.value, now - seen.time) }; facts = bankText(seen.value, now - seen.time); }
-    } else if (kind === 'ge') {
-      const seen = saved<GeSeen>('ge');
-      if (seen) { req = { kind, data: geData(seen.value, now - seen.time) }; facts = geText(seen.value, now - seen.time); }
-    } else if (kind === 'shop') {
-      const seen = saved<ShopSeen>('shop');
-      if (seen) req = { kind, data: shopData(seen.value, now - seen.time) };
-    } else if (kind === 'trade') {
-      const seen = saved<TradeSeen>('trade');
-      if (seen) {
-        const d = tradeData(seen.value, now - seen.time);
-        const partner = clean(d.partner).slice(0, 40);
-        req = { kind, data: { ...d, partner: hasVisible(partner) ? partner : 'player' } };
-      }
-    } else {
-      if (!cur) return null;
-      if (kind === 'equipment') {
-        const data = equipmentData(cur);
-        req = { kind, data };
-        const gear = cur.equipment.map(({ slot, id }) => ({ slot, id }));
-        if (data.worn.length === gear.length && data.worn.every(it => it.id !== undefined)) art = () => pictures.equipment(gear, data);
-      } else if (kind === 'inventory') req = { kind, data: inventoryData(cur) };
-      else if (kind === 'skills') req = { kind, data: skillsData(cur) };
-      else if (kind === 'nearby') {
-        const { data: d, markers } = nearbyData(cur);
-        if (cur.player) art = pictures.nearby({ x: cur.player.worldX, z: cur.player.worldZ, level: cur.player.level }, markers);
-        req = {
-          kind,
-          data: {
-            ...d,
-            players: d.players.map(p => {
-              const name = clean(p.name).slice(0, 40);
-              return { ...p, name: hasVisible(name) ? name : 'player' };
-            }),
-          },
-        };
-      } else {
-        const p = prayerData(cur);
-        if (p) req = { kind, data: p };
-      }
+      return seen && { req: { kind, data: bankData(seen.value, now - seen.time) }, facts: bankText(seen.value, now - seen.time) };
     }
-    if (!req) return null;
-    return { req, art, facts: facts || `${kind}: ${JSON.stringify(req.data)}` };
+    if (kind === 'ge') {
+      const seen = saved<GeSeen>('ge');
+      return seen && { req: { kind, data: geData(seen.value, now - seen.time) }, facts: geText(seen.value, now - seen.time) };
+    }
+    if (kind === 'shop') {
+      const seen = saved<ShopSeen>('shop');
+      const data = seen && shopData(seen.value, now - seen.time);
+      return data && { req: { kind, data }, facts: shopText(data) };
+    }
+    if (kind === 'trade') {
+      const seen = saved<TradeSeen>('trade');
+      if (!seen) return null;
+      const data = { ...tradeData(seen.value, now - seen.time), partner: playerName(seen.value.partner) };
+      return { req: { kind, data }, facts: tradeText(data) };
+    }
+    if (!cur) return null;
+    if (kind === 'equipment') {
+      const data = equipmentData(cur);
+      const gear = cur.equipment.map(({ slot, id }) => ({ slot, id }));
+      const whole = data.worn.length === gear.length && data.worn.every(it => it.id !== undefined);
+      return { req: { kind, data }, facts: equipmentText(data), ...(whole ? { art: () => pictures.equipment(gear, data) } : {}) };
+    }
+    if (kind === 'inventory') {
+      const data = inventoryData(cur);
+      return { req: { kind, data }, facts: inventoryText(data) };
+    }
+    if (kind === 'skills') {
+      const data = skillsData(cur);
+      return { req: { kind, data }, facts: skillsText(data) };
+    }
+    if (kind === 'nearby') {
+      const { data: near, markers } = nearbyData(cur);
+      const data = { ...near, players: near.players.map(p => ({ ...p, name: playerName(p.name) })) };
+      const at = cur.player;
+      return { req: { kind, data }, facts: nearbyText(data), art: at ? pictures.nearby({ x: at.worldX, z: at.worldZ, level: at.level }, markers) : undefined };
+    }
+    const data = prayerData(cur);
+    return data && { req: { kind, data }, facts: prayerText(data) };
   }
 
   /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
@@ -1090,12 +1094,10 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
-    const s = ctx.freshState();
-    const goal = ctx.getGoal() ?? ctx.current?.row.text ?? 'Waiting for an instruction.';
-    const statusData = cfg.cards && s && buttonLimit(userId ?? 'anon') ? statusCardData(s, clean(goal)) : null;
+    const card = cfg.cards && buttonLimit(userId ?? 'anon') ? ctx.card : null;
     let deferred = false;
     const operator = canOperate(member);
-    if ((statusData || operator) && canDefer) {
+    if ((card || operator) && canDefer) {
       try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         deferred = true;
@@ -1103,14 +1105,9 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
     }
-    const png = statusData
-      ? await ctx.cardSemaphore.acquire(() => link.drawCard('status', statusData)).catch(err => {
-          log(`status card not drawn: ${errText(err)}`);
-          return null;
-        })
-      : null;
+    const picture = card ? await card.picture() : null;
     if (ctx.stopping) return;
-    const files = png ? [pictureFile(png, 'status.png', 'Status card with the skills, Hitpoints and inventory of the account.')] : [];
+    const files = picture ? [pictureFile(picture.png, 'status.png', picture.alt)] : [];
     const panel = statusPanel(operator, userId);
     const paused = db.isPaused(guildCfg.name);
     const payload = { ...panel(paused), ...(files.length > 0 ? { files } : {}) };
@@ -1661,6 +1658,23 @@ export function createGuildRouter(ctx: GuildContext) {
     await interaction.reply({ embeds: [embed], components: watchOnly ? [] : boardRow(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
+  /** The cards without a button on the status card, and the threads. A member without the player role gets the threads. */
+  async function replyMore(interaction: ButtonInteraction, member: RoleCheckMember): Promise<void> {
+    const may = allowed(member) || canOperate(member);
+    const cards = may ? [
+      [EQUIPMENT_BTN_ID, 'Equipment'], [NEARBY_BTN_ID, 'Nearby'], [PRAYER_BTN_ID, 'Prayer'],
+      [DIALOGUE_BTN_ID, 'Dialogue'], [GE_BTN_ID, 'Market (GE)'],
+    ].map(([id, label]) => new ButtonBuilder().setCustomId(id!).setLabel(label!).setStyle(ButtonStyle.Secondary)) : [];
+    const threads = [['Adventure Log', ctx.logThreadInfo?.url], ['Gallery', ctx.galleryThreadInfo?.url]]
+      .flatMap(([label, url]) => url ? [new ButtonBuilder().setURL(url).setLabel(label!).setStyle(ButtonStyle.Link)] : []);
+    const rows = [cards, threads].filter(row => row.length > 0);
+    await interaction.reply({
+      content: rows.length ? 'More to look at:' : 'You do not have the role that can see that.',
+      components: rows.map(row => new ActionRowBuilder<ButtonBuilder>().addComponents(row)),
+      flags: MessageFlags.Ephemeral,
+    }).catch(() => {});
+  }
+
   type Press = ButtonInteraction | ModalSubmitInteraction;
 
   /**
@@ -1805,6 +1819,11 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId === HELP_BTN_ID) {
       await replyHelp(interaction, member);
+      return;
+    }
+
+    if (interaction.customId === MORE_BTN_ID) {
+      await replyMore(interaction, member);
       return;
     }
 

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { CardDataError, cardIconIds, validateCardData } from '../cards/schema';
 import {
-  ago, bankData, bankSeen, bankText, equipmentData, geData, geSeen, inventoryData, nearbyData, npcOpponent, pickInfoCard, prayerData, shopData, shopSeen, showCardKind, skillsData, slayerLine, statusCardData, tradeData, tradeSeen, type InfoState,
+  ago, bankData, bankSeen, bankText, equipmentData, equipmentText, geData, geSeen, inventoryData, inventoryText, nearbyData, nearbyText, npcOpponent, pickInfoCard, prayerData, prayerText, shopData, shopSeen, shopText,
+  showCardKind, skillsData, skillsText, slayerLine, tradeData, tradeSeen, tradeText, type InfoState,
 } from './info-cards';
 
 const state = (over: Partial<InfoState> = {}): InfoState => ({
@@ -70,6 +71,35 @@ test('slayerLine says when the count was seen, and that a finished task is no ta
   expect(slayerLine({ time: now - 300_000, value: { name: '', left: 0 } }, now)).toContain('The last one was finished');
 });
 
+describe('the words of a card', () => {
+  test('say what the card shows, for the picture description and the facts of an answer', () => {
+    const s = state({
+      skills: [{ name: 'Attack', level: 5, baseLevel: 5, experience: 1_234 }, { name: 'Hitpoints', level: 7, baseLevel: 12 }],
+      combatStyle: { currentStyle: 0, known: true, styles: [{ index: 0, name: 'Chop', type: 'Accurate' }] },
+      player: { combatLevel: 21, hp: 7, maxHp: 12 },
+      prayers: { prayerPoints: 3, prayerLevel: 5, activePrayers: [true] },
+      nearbyNpcs: [{ name: 'Banker', combatLevel: 0, healthPercent: null, distance: 1, options: ['Bank'], x: 3200, z: 3201 }, { name: 'Goblin', combatLevel: 2, healthPercent: 40, distance: 3 }],
+      nearbyPlayers: [{ name: 'Sam', combatLevel: 9, distance: 0 }],
+      groundItems: [{ id: 526, name: 'Bones', count: 2, distance: 4 }],
+    });
+    expect(equipmentText(equipmentData(s))).toBe('Worn: Steel axe (weapon), Bronze arrow x150 (ammunition). Combat style: Accurate (Chop). Combat level 21.');
+    expect(inventoryText(inventoryData(s))).toBe('Inventory, 2 of 28 slots: Bronze axe, Coins x120. Health 7 of 12.');
+    expect(skillsText(skillsData(s))).toBe('Skills: Attack 5 (1,234 XP); Hitpoints 12, now 7. Total level 17. Combat level 21.');
+    expect(prayerText(prayerData(s)!)).toBe('Prayer points: 3 of 5. Active: Thick Skin. Our level allows: Thick Skin, Burst of Strength. Next: Clarity of Thought at level 7.');
+    expect(nearbyText(nearbyData(s).data)).toBe('Characters near us: Banker (1 tile away, Bank), Goblin (level 2, 3 tiles away, 40% HP). Other players: Sam (level 9, right here). On the ground: Bones x2 (4 tiles away).');
+    expect(shopText({ title: 'Bob\'s Axes', seen: 'just now', items: [{ name: 'Bronze axe', count: 10, price: 16 }, { name: 'Steel axe', count: 0, price: 200 }] }))
+      .toBe('Bob\'s Axes, seen just now. For sale: Bronze axe (10 in stock, 16 gp), Steel axe (sold out, 200 gp).');
+    expect(tradeText({ partner: 'Sam', seen: '2 minutes ago', screen: 'confirm', mine: [{ name: 'Logs', count: 27 }], theirs: [], myAccepted: true, theirAccepted: false }))
+      .toBe('Trade with Sam, second screen, seen 2 minutes ago. We give: Logs x27. Sam gives: nothing. We accepted.');
+  });
+
+  test('say plainly that there is nothing', () => {
+    expect(equipmentText({ worn: [] })).toBe('Worn: nothing.');
+    expect(inventoryText({ items: [] })).toBe('Inventory, 0 of 28 slots: nothing.');
+    expect(nearbyText({ area: 'Lumbridge', npcs: [], players: [], items: [] } as never)).toBe('Characters near us: none. Other players: none. On the ground: nothing.');
+  });
+});
+
 describe('card data from the state', () => {
   test('equipment maps the wear positions and skips slots that the screen does not show', () => {
     const e = equipmentData(state({ combatStyle: { currentStyle: 1, known: true, styles: [{ index: 0, name: 'Chop', type: 'Accurate' }, { index: 1, name: 'Hack', type: 'Aggressive' }] } }));
@@ -123,12 +153,11 @@ describe('card data from the state', () => {
     expect(() => validateCardData('skills', { skills: [{ ...card.skills[0], xp: -1 }] })).toThrow(CardDataError);
   });
 
-  test('skills and status share the canonical named skills without placeholders or repeated aliases', () => {
+  test('the skills are the canonical named skills, without placeholders or repeated aliases', () => {
     const s = state({ player: { combatLevel: 21, hp: 3, maxHp: 10 }, skills:
       ['Slayer', 'Stat18', 'HP', 'Hitpoints', 'Runecrafting', 'Unknown'].map(name => ({ name, level: 1, baseLevel: 1 })) });
     const expected = ['Slayer', 'Hitpoints', 'Runecraft'];
     expect(skillsData(s).skills.map(k => k.name)).toEqual(expected);
-    expect(statusCardData(s, '')?.skills.map(k => k.name)).toEqual(expected);
   });
 
   test('the skills card includes Slayer only when the client names it', () => {
@@ -350,25 +379,5 @@ describe('shop, prayer, nearby and trade cards', () => {
     expect(trade.mine).toEqual([{ name: 'Logs', count: 2_147_483_647 }]);
     expect(trade.theirs).toEqual([{ id: 995, name: 'Coins', count: 100 }]);
     expect(() => validateCardData('trade', tradeData(trade, 0))).not.toThrow();
-  });
-
-  test('statusCardData builds valid status card data, uses baseLevel on drained skills, or returns null when uninitialized', () => {
-    expect(statusCardData(state({ player: null }), 'chop')).toBeNull();
-    const s = statusCardData({
-      player: { combatLevel: 21, hp: 9, maxHp: 12 },
-      skills: [
-        { name: 'Attack', level: 5, baseLevel: 5, experience: 388 },
-        { name: 'Prayer', level: 1, baseLevel: 50, experience: 101_333 },
-        { name: 'Stat18', level: 1, baseLevel: 1, experience: 0 },
-      ],
-      inventory: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 1 }],
-      equipment: [],
-    }, 'Chop oaks');
-    expect(s).toEqual({
-      hp: 9, maxHp: 12, goal: 'Chop oaks',
-      skills: [{ name: 'Attack', level: 5, xp: 388 }, { name: 'Prayer', level: 50, xp: 101_333 }],
-      items: [{ id: 1351, name: 'Bronze axe', count: 1 }],
-    });
-    expect(() => validateCardData('status', s)).not.toThrow();
   });
 });

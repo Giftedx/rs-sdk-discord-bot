@@ -12,6 +12,7 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
+import { bankSeen, geSeen, INFO_KINDS, shopSeen, tradeSeen } from './info-cards';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
 import { createItemIdBook } from './receipt';
@@ -21,7 +22,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import { linkLeaks } from '../testing/link-leaks';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, MORE_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -152,7 +153,7 @@ function makeRouterFixture(opts: {
         return { id, edit: async () => ({}) };
       },
     } as unknown as TextChannel,
-    card: { update: async () => {}, instructionStarted: async () => {}, instructionEnded: async () => {}, messageDeleted: () => {} } as unknown as GuildContext['card'],
+    card: { update: async () => {}, picture: async () => null, instructionStarted: async () => {}, instructionEnded: async () => {}, messageDeleted: () => {} } as unknown as GuildContext['card'],
     advLog: null,
     gallery: null,
     posts: null,
@@ -302,6 +303,75 @@ describe('createGuildRouter', () => {
     expect(reads).toBe(1);
     expect(await drawInspection(ctx, { ...info, art: async () => { throw new Error('missing sprite'); } })).toEqual(PNG);
     expect(drawnCards).toEqual(['equipment']);
+    db.close();
+  });
+
+  test('every info card has words for its picture description and for an answer, never the raw data', () => {
+    const { ctx, db } = makeRouterFixture();
+    const s = ctx.freshState()!;
+    Object.assign(s, {
+      prayers: { prayerPoints: 3, prayerLevel: 5, activePrayers: [true] },
+      equipment: [{ slot: 3, id: 1353, name: 'Steel axe', count: 1 }],
+      nearbyNpcs: [{ index: 1, name: 'Banker', combatLevel: 0, healthPercent: null, distance: 1, options: ['Bank'] }],
+      recentDialogs: [{ tick: 41, text: ['Guide', 'Hello!'], interfaceId: 4882 }],
+      bank: { isOpen: true, items: [{ slot: 0, id: 1521, name: 'Oak logs', count: 40 }] },
+      ge: { isOpen: true, offers: [{ item: 1521, name: 'Oak logs', side: 'sell', quantity: 40, price: 30, filled: 12, state: 'open' }] },
+      shop: { isOpen: true, title: 'Bob\'s Axes', shopItems: [{ slot: 0, id: 1351, name: 'Bronze axe', count: 10, buyPrice: 16 }] },
+      trade: { isOpen: true, screen: 'offer', partner: 'Sam', myOffer: [], theirOffer: [], myAccepted: false, partnerAccepted: false },
+    });
+    for (const [kind, value] of [['bank', bankSeen(s)], ['ge', geSeen(s)], ['shop', shopSeen(s)], ['trade', tradeSeen(s)]] as const) {
+      expect(value).toBeTruthy();
+      db.setSeen(ctx.guildCfg.name, kind, value, Date.now());
+    }
+    const now = Date.now();
+    db.addSnapshot(ctx.guildCfg.name, { skills: { Mining: { level: 2, xp: 50 } } }, now - 3_600_000);
+    db.addSnapshot(ctx.guildCfg.name, { skills: { Mining: { level: 2, xp: 900 } } }, now - 60_000);
+    for (const kind of INFO_KINDS) {
+      if (kind === 'frame') continue;
+      const facts = ctx.infoCard(kind)?.facts;
+      expect([kind, typeof facts]).toEqual([kind, 'string']);
+      expect([kind, facts!.match(/[{}"\[\]]|undefined|null|NaN/)]).toEqual([kind, null]);
+      expect(facts!.length).toBeGreaterThan(10);
+    }
+    db.close();
+  });
+
+  test('Status answers in private with the picture of the pinned card and its description', async () => {
+    const { ctx, db, router } = makeRouterFixture();
+    const edits: { content?: string; files?: { attachment: unknown; name: string; description: string }[]; components?: unknown[] }[] = [];
+    let flags: number | undefined;
+    const press = () => router.onButton({
+      customId: 'status', member: { roles: [] }, user: { id: `u${edits.length}` },
+      deferReply: async (p: { flags?: number }) => { flags = p.flags; },
+      editReply: async (p: typeof edits[number]) => { edits.push(p); return { id: 'r' }; },
+      reply: async (p: typeof edits[number]) => { edits.push(p); return { id: 'r' }; },
+    } as unknown as ButtonInteraction);
+    ctx.card = { picture: async () => ({ png: PNG, alt: 'Status card. Ready for your next request.' }) } as unknown as GuildContext['card'];
+    await press();
+    expect(flags).toBe(MessageFlags.Ephemeral);
+    expect(edits[0]!.files).toEqual([expect.objectContaining({ name: 'status.png', description: 'Status card. Ready for your next request.' })]);
+    // Without a picture the words still arrive.
+    ctx.card = { picture: async () => null } as unknown as GuildContext['card'];
+    await press();
+    expect(edits[1]!.files ?? []).toEqual([]);
+    expect(edits[1]!.content).toContain('**Queue:** empty');
+    db.close();
+  });
+
+  test('More… shows the other cards in private, and only the threads to a member without the role', async () => {
+    const { ctx, db, router } = makeRouterFixture({ allowedRoleId: '223456789012345678' });
+    type Reply = { content: string; flags?: number; components: { components: { data: { label: string } }[] }[] };
+    const press = async (roles: string[]): Promise<Reply> => {
+      let out: Reply | null = null;
+      await router.onButton({ customId: MORE_BTN_ID, member: { roles }, user: { id: 'u1' }, reply: async (p: Reply) => { out = p; } } as unknown as ButtonInteraction);
+      return out!;
+    };
+    const labels = (r: Reply) => r.components.map(row => row.components.map(b => b.data.label));
+    const refused = await press([]);
+    expect(refused).toMatchObject({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral, components: [] });
+    ctx.logThreadInfo = { id: '2', url: 'https://discord.com/channels/1/2' };
+    expect(labels(await press([]))).toEqual([['Adventure Log']]);
+    expect(labels(await press(['223456789012345678']))).toEqual([['Equipment', 'Nearby', 'Prayer', 'Dialogue', 'Market (GE)'], ['Adventure Log']]);
     db.close();
   });
 

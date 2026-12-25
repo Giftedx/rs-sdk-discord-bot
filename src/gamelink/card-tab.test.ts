@@ -162,7 +162,8 @@ describe('card tab', () => {
     const liveWithout = pngSize(await tab!.draw('live_status', SAMPLE_CARDS.live_status));
     const liveWith = pngSize(await tab!.draw('live_status', SAMPLE_CARDS.live_status, frame));
     expect(liveWith.width).toBe(CARD_SIZES.live_status.width * CARD_DEVICE_SCALE);
-    expect(liveWith.height - liveWithout.height).toBeGreaterThanOrEqual(340 * CARD_DEVICE_SCALE);
+    // Its view is a wide cut of the frame, 288 CSS pixels high.
+    expect(liveWith.height - liveWithout.height).toBe(288 * CARD_DEVICE_SCALE);
     expect(liveWith.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height * CARD_DEVICE_SCALE);
     // A level card has no frame.
     const level = await tab!.draw('level_up', SAMPLE_CARDS.level_up, frame);
@@ -185,30 +186,29 @@ describe('card tab', () => {
       const w = window as unknown as { renderCard(k: string, d: unknown, i: object, v?: string): Promise<number>; clearCard(): void };
       const height = await w.renderCard('live_status', payload, {}, frame);
       const icons = (selector: string) => Array.from(document.querySelectorAll<HTMLImageElement>(selector + ' img'), im => im.alt);
-      const meters = icons('.meters');
-      const tabs = icons('.live-stat');
-      const prayers = icons('.active-prayers');
+      const gauges = icons('.gauge');
+      const facts = icons('.facts');
       const opponent = document.querySelector('.opponent')?.textContent;
-      const warnings = Array.from(document.querySelectorAll('.warning'), t => t.textContent);
+      const warnings = Array.from(document.querySelectorAll('.gauge.warning'), t => t.textContent);
+      const wide = () => Array.from(document.querySelectorAll('.gauge, .facts, .goal .bar, .pill')).some(el => el.scrollWidth > el.clientWidth);
+      const crowded = wide();
       await w.renderCard('live_status', { ...payload, prayer: undefined, runEnergy: undefined, inventory: { used: 6, max: 28 }, queue: [], queueLength: 0 }, {});
       const text = document.querySelector('.live_status')!.textContent;
-      const cropped = Array.from(document.querySelectorAll('.live-stat .l')).some(el => el.scrollWidth > el.clientWidth);
+      const cropped = crowded || wide();
       w.clearCard();
-      return { height, meters, tabs, prayers, warnings, text, cropped, opponent };
+      return { height, gauges, facts, warnings, text, cropped, opponent };
     }, data, 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64'));
     expect(check.height).toBeLessThanOrEqual(CARD_SIZES.live_status.height);
-    expect(check.opponent).toContain('Jungle spider (Lv 44)');
+    expect(check.opponent).toContain('Jungle spider (level 44)');
     expect(check.opponent).toContain('65% HP');
-    expect(check.warnings).toEqual(['Health15/99', 'Run energy0%', '28 / 28Bag full']);
-    expect(check.text).toContain('Bag · 22 free');
-    expect(check.text).toContain('Queue empty');
-    expect(check.text).not.toContain('Rapid Heal');
-    expect(check.text).not.toContain('Run energy');
+    expect(check.warnings.map(w => w!.match(/(15\/99|0%|Full)$/)?.[0])).toEqual(['15/99', '0%', 'Full']);
+    expect(check.text).toContain('22 free');
+    expect(check.text).not.toMatch(/Next|Then|waiting|Rapid Heal|\d%$/);
     expect(check.cropped).toBeFalse();
     if (!existsSync(new URL('../../vendor/rs-sdk/server/content/sprites/sideicons.png', import.meta.url))) return;
-    expect(check.meters).toEqual(['Health', 'Prayer', 'Run energy']);
-    expect(check.tabs).toEqual(['Bag full', 'Quests', 'Total level', 'Combat']);
-    expect(check.prayers).toEqual(data.prayer!.active);
+    expect(check.gauges).toEqual(['Health', 'Prayer', 'Run', 'Bag']);
+    // Two prayers by name, then the number of the others.
+    expect(check.facts.filter(name => data.prayer!.active.includes(name))).toEqual(['Rapid Heal', 'Protect Items']);
   }, T);
 
   browserTest('unlock rows use the spellbook and prayer sheets, and keep the caption when item art is missing', async () => {

@@ -120,32 +120,35 @@ For votes and cancellations, react to the original message or the bot's public q
 ## Read the status card
 
 The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction. If somebody deletes the card, the bot posts a new one.
-**Active** is the request that runs now. **Goal** is the longer goal of the account, when there is one.
-The meters show health, prayer points and run energy. The card highlights health at 25% or less, empty prayer or energy, and a full bag.
-When a prayer is active, its name and icon appear below the meters. The bag shows how many slots are free.
-During a Slayer task, the card shows the monster and the number left.
+The title is the place. The label beside it says how the account is: **Playing**, **Ready**, **Resting**, **Paused** or **Offline**.
+The game view follows. Its lower edge shows health, prayer points, run energy and the free slots of the bag. A number turns red when health is at 25% or less, prayer or energy is empty, or the bag is full.
+The light panel is the conversation of the channel: the player and the request that runs now, its current step, and the next requests with their votes.
+**Goal** is the longer goal of the account, with a progress bar. **Autopilot** replaces that word while autopilot works on it.
+The last line holds the skill that the account trains, the Slayer task, the levels, the quests and up to two active prayers.
 During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
 
 Players and operators can use these buttons for a private reply.
 
-- **Status** shows the same details as `/status`.
+- **Status** shows the same picture and details as `/status`.
 - **What next?** opens the notice board with ideas that fit the account, even while it rests.
 - **Our Story** shows what the channel did with the account: levels, quests and deaths, each with its day. A feat carries the name of the player whose request did it. Autopilot feats and deaths name nobody. The party lists up to six players.
 - **Skills** shows your levels and XP bars. The card highlights the closest level and up to three upcoming unlocks, ranked by XP left. The pictures show what you can do at that level, even if you still need the tools. The button shows the skill with the most XP gained in the last 15 minutes.
 - **Inventory** shows free slots and how much HP the food in your bag can restore. Spellbook icons show how many casts your runes can supply for each teleport. The spells share those runes. Travel restrictions still apply.
-- **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
-- **Dialogue** shows up to six recent pages of NPC and player speech from this game session. The portraits take turns speaking when the game supplies their animations. The card excludes menus and player chat. The completion message can also show new dialogue from that request.
-- **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
-- **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there.
-  - Match the map symbols to the landmarks below the map. Arrows point from your tile toward each entry. **Here** means the same tile. The distance in tiles ignores obstacles.
-  - The red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
 - **Quests** shows the quest journal of the game. The open quests come first, with the finished steps struck out and the next step in dark ink. Each page says when the bot read it. The finished quests follow. A gold mark shows the newest ones.
-- **Bank** and **Market (GE)** show the last bank contents and Grand Exchange offers the bot saw. These can be out of date.
+- **Bank** shows the last bank contents that the bot saw. These can be out of date.
+- **How to Play** opens the beginner guide, the same as `/help`.
+- **More…** opens a private reply with the other cards:
+  - **Equipment** shows a rotating view of the outfit. Open it again after a gear change.
+  - **Nearby** shows up to eight NPCs, eight players and eight items on the ground. Look for **Bank** or **Trade** under a portrait. Fishing spots show the methods available there.
+    Match the map symbols to the landmarks below the map. Arrows point from your tile toward each entry. **Here** means the same tile. The distance in tiles ignores obstacles.
+    The red pin marks your position. Yellow dots mark NPCs, white dots mark players and red dots mark items. A gold line shows recent movement when available. Open the card again to see what moved.
+  - **Prayer** highlights active prayers in gold. Each locked prayer shows the level you need. The button only shows information.
+  - **Dialogue** shows up to six recent pages of NPC and player speech from this game session. The portraits take turns speaking when the game supplies their animations. The card excludes menus and player chat. The completion message can also show new dialogue from that request.
+  - **Market (GE)** shows the last Grand Exchange offers that the bot saw. These can be out of date.
+  - When the threads exist, **Adventure Log** opens the event thread. **Gallery** opens the thread with pictures of milestones and deaths.
 
 If the bot has never seen the bank, **Go check the bank** queues a real trip. It requires player access.
 After the account arrives, choose **Bank** again.
-
-When available, **Adventure Log** opens the event thread. **Gallery** opens the thread with pictures of milestones and deaths.
 
 ## If nothing happens
 
@@ -153,6 +156,6 @@ When available, **Adventure Log** opens the event thread. **Gallery** opens the 
 - **Missed message.** If the bot reads the whole channel, react 🤖 to your own missed message within 10 minutes. The bot can retry it once. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
-- **Logged out (idle).** The next instruction starts login. A status check leaves the account at rest.
+- **Resting.** The account is logged out because nobody played for a while. The next request logs it back in. A status check leaves the account at rest.
 
 See [bot settings](running-the-bot.md#settings-reference) or return to the [documentation index](README.md).

@@ -23,7 +23,7 @@ import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,
   DEFAULT_MAX_QUEUED_PER_USER, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, isCancelEmoji,
-  MAX_INSTRUCTION_CHARS, NEARBY_BTN_ID, PAUSE_BTN_ID, DIALOGUE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, RESUME_BTN_ID, SKILLS_BTN_ID,
+  MAX_INSTRUCTION_CHARS, MORE_BTN_ID, NEARBY_BTN_ID, PAUSE_BTN_ID, DIALOGUE_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, RESUME_BTN_ID, SKILLS_BTN_ID,
 } from './router';
 
 const dirs: string[] = [];
@@ -40,6 +40,21 @@ afterEach(() => {
     } catch { /* best-effort cleanup */ }
   }
 });
+
+/** The custom ids and the link targets of the buttons of a message, row by row. */
+const buttonRows = (msg: { components?: unknown }): (string | undefined)[][] =>
+  (msg.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
+    .map(r => r.components.map(c => c.data.custom_id ?? c.data.url));
+
+/** The private reply to More… on the status card. */
+async function pressMore(guild: { onButton(i: ButtonInteraction): Promise<void> }): Promise<{ components?: unknown }> {
+  let reply: { components?: unknown } = {};
+  await guild.onButton({
+    customId: MORE_BTN_ID, member: { roles: [] }, user: { id: 'u-more' },
+    reply: async (p: { components?: unknown; flags?: number }) => { expect(p.flags).toBe(MessageFlags.Ephemeral); reply = p; },
+  } as unknown as ButtonInteraction);
+  return reply;
+}
 
 const SAMPLE_STATE = {
   tick: 100,
@@ -984,7 +999,7 @@ describe('Wave 2 bot behaviors in guild', () => {
       expect(edits[0]!.files).toHaveLength(1);
     }
     expect(drawn).toContain('live_status');
-    expect(drawn.filter(k => k !== 'live_status')).toEqual(['status', 'skills', 'inventory', 'equipment']);
+    expect(drawn.filter(k => k !== 'live_status')).toEqual(['skills', 'inventory', 'equipment']);
     expect(smallCalls).toBe(0);
 
     await guild.stop();
@@ -1402,16 +1417,12 @@ describe('Wave 2 bot behaviors in guild', () => {
       user: { id: 'u1' },
       reply: async (p: unknown) => { statusReplies.push(p); },
     } as unknown as ButtonInteraction);
-    const statusCardDraw = drawnCards.find(c => c.kind === 'status');
-    expect(statusCardDraw).toBeDefined();
-    expect(String(statusCardDraw!.data.goal)).not.toContain(rotated);
-    expect(String(statusCardDraw!.data.goal)).not.toContain('hero42acct');
-    expect(String(statusCardDraw!.data.goal)).toContain('<secret>');
-    expect(String(statusCardDraw!.data.goal)).toContain('my character');
-    const liveCardDraw = drawnCards.find(c => c.kind === 'live_status');
-    expect(liveCardDraw).toBeDefined();
-    expect(JSON.stringify(liveCardDraw)).not.toContain(rotated);
-    expect(JSON.stringify(liveCardDraw)).not.toContain('hero42acct');
+    expect(JSON.stringify(statusReplies)).not.toContain(rotated);
+    expect(JSON.stringify(statusReplies)).not.toContain('hero42acct');
+    const statusCardDraws = drawnCards.filter(c => c.kind === 'live_status');
+    expect(JSON.stringify(statusCardDraws)).not.toContain(rotated);
+    expect(JSON.stringify(statusCardDraws)).not.toContain('hero42acct');
+    expect((statusCardDraws.at(-1)!.data.goal as { title: string }).title).toBe('train my character with <secret>');
     await guild2.stop();
 
     const guild3 = await startGuild(sh, gCfg);
@@ -1597,7 +1608,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       cards: true, stateSnapshot: { at: Date.now(), state: SAMPLE_STATE },
     });
     const art = new GameArt();
-    const list = ['hitpoints','skills','mining','bank','prayer'].map((key,i) =>
+    const list = ['hitpoints','skills','mining','bank'].map((key,i) =>
       ({name: 'cp_' + key, id: '12345678901234567' + i}));
     await art.sync({ list: async () => list, create: async () => { throw Error('no uploads'); } },
       {get: async () => null}, () => false, () => {});
@@ -1615,7 +1626,6 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       expect(icon(STATUS_ID)).toBe(list[0].id);
       expect(icon(SKILLS_BTN_ID)).toBe(list[2].id);
       expect(icon(BANK_BTN_ID)).toBe(list[3].id);
-      expect(icon(PRAYER_BTN_ID)).toBe(list[4].id);
     } finally {
       await guild.stop();
       db.close();
@@ -1661,15 +1671,15 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
 
-    // Check all three button rows.
+    // The status card has two rows of buttons. More… opens the other cards and the two threads.
     const statusCardSend = channelSent.find(m => m.content.includes('🧭 **Adventurer Status**'));
-    expect(statusCardSend?.components).toHaveLength(3);
-    const allBtnIds = (statusCardSend!.components as { components: { data: { custom_id?: string; url?: string } }[] }[])
-      .flatMap(r => r.components.map(c => c.data.custom_id ?? c.data.url));
-    expect(allBtnIds).toEqual([
-      STATUS_ID, 'board', 'story', SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, BANK_BTN_ID,
-      QUESTS_BTN_ID, GE_BTN_ID, NEARBY_BTN_ID, 'https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal',
-      PRAYER_BTN_ID, DIALOGUE_BTN_ID, HELP_BTN_ID,
+    expect(buttonRows(statusCardSend!)).toEqual([
+      ['board', STATUS_ID, 'story', HELP_BTN_ID],
+      [SKILLS_BTN_ID, INVENTORY_BTN_ID, BANK_BTN_ID, QUESTS_BTN_ID, MORE_BTN_ID],
+    ]);
+    expect(buttonRows(await pressMore(guild))).toEqual([
+      [EQUIPMENT_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, DIALOGUE_BTN_ID, GE_BTN_ID],
+      ['https://discord.com/channels/1/right-log', 'https://discord.com/channels/1/right-gal'],
     ]);
 
     // Inspection cards are private to the member who clicked.
@@ -2903,11 +2913,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     });
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
-    const statusPayload = channelSent[0]!;
-    const labels = (statusPayload.components as { components: { data: { label?: string; url?: string } }[] }[])
-      .flatMap(r => r.components.map(b => b.data));
-    expect(labels.some(b => b.label === 'Adventure Log ↗' && b.url === 'https://discord.com/channels/g/arch-log')).toBe(true);
-    expect(labels.some(b => b.label === 'Gallery ↗' && b.url === 'https://discord.com/channels/g/arch-gal')).toBe(true);
+    expect(buttonRows(await pressMore(guild))[1]).toEqual(['https://discord.com/channels/g/arch-log', 'https://discord.com/channels/g/arch-gal']);
     await guild.stop();
     db.close();
   });
@@ -3519,12 +3525,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     const guild = await startGuild(sh, gCfg);
     await guild.attach(discord, () => {});
-    const statusPayload = channelSent[0]!;
-    const urls = (statusPayload.components as { components: { data: { url?: string } }[] }[])
-      .flatMap(r => r.components.map(b => b.data.url))
-      .filter(Boolean);
-    expect(urls).toContain('https://discord.com/channels/g/p2-log');
-    expect(urls).toContain('https://discord.com/channels/g/p2-gal');
+    expect(buttonRows(await pressMore(guild))[1]).toEqual(['https://discord.com/channels/g/p2-log', 'https://discord.com/channels/g/p2-gal']);
 
     await guild.stop();
     db.close();
@@ -5079,7 +5080,7 @@ describe('idle logout and the login before work', () => {
       customId: STATUS_ID, member: { roles: [] }, user: { id: 'u1' },
       reply: async (p: { content: string }) => { replies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(replies[0]!.content).toContain('**Game:** Logged out (idle).');
+    expect(replies[0]!.content).toContain('**Game:** Resting. Send a request and I log back in.');
     for (const id of [SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, NEARBY_BTN_ID]) {
       await guild.onButton({
         customId: id, member: { roles: [] }, user: { id: `u-${id}` },
@@ -5192,7 +5193,7 @@ describe('idle logout and the login before work', () => {
       expect(liveDraws).toHaveLength(1);
       expect(fx.channelSent).toHaveLength(1);
       expect(fx.channelSent[0]!.content).toStartWith('🧭 **Adventurer Status**');
-      expect(fx.channelSent[0]!.content).not.toContain('\n');
+      expect(fx.channelSent[0]!.content.split('\n')).toHaveLength(2);
       expect((fx.channelSent[0]!.files as { name: string }[])[0]!.name).toBe('status.png');
 
       // Initial idle frame capture populates initialFrame and redraws pinned StatusCard.

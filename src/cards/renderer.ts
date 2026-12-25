@@ -187,7 +187,7 @@ background:var(--s) 0 0,var(--s) 100% 0,var(--s) 0 100%,var(--s) 100% 100%;backg
 .opponent{display:flex;align-items:center;gap:9px;padding:4px 8px;background:#2b251e;border:1px solid #14110d}
 .opponent img{width:44px;height:44px}
 .opponent .target{flex:1;min-width:0}
-.opponent .label{font-size:15px;margin-bottom:4px}
+.opponent .label{font-size:16px;margin-bottom:4px}
 .opponent .v{white-space:nowrap}
 .pt .pn{font-size:12px;color:#ff981f;line-height:1.1;overflow:hidden;min-height:27px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .pt .pl{font-size:11px;color:#c9b98f}
@@ -238,38 +238,46 @@ background:var(--s) 0 0,var(--s) 100% 0,var(--s) 0 100%,var(--s) 100% 100%;backg
 .quest-wins.compact .caption{display:inline;margin-right:8px}
 .quest-wins.compact .title{display:inline;font-size:14px}
 .quest-wins.compact .value{font-size:14px}
-.head-left{display:flex;align-items:center;gap:8px;min-width:0}
-.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid #000;font-size:11px;letter-spacing:.4px;flex:none;text-shadow:none}
-.pdot{width:6px;height:6px;border-radius:50%;flex:none}
-.pill.live{background:#183318;color:#00ff00;border-color:#0b1a0b}.pill.live .pdot{background:#00ff00}
-.pill.idle{background:#2b2418;color:#ff981f;border-color:#14110d}.pill.idle .pdot{background:#ff981f}
-.pill.resting{background:#26221c;color:#c9b98f;border-color:#14110d}.pill.resting .pdot{background:#c9b98f}
-.pill.paused{background:#332b14;color:#ffff00;border-color:#1a1508}.pill.paused .pdot{background:#ffff00}
-.pill.offline{background:#361816;color:#ff5244;border-color:#1a0b0a}.pill.offline .pdot{background:#ff3a2a}
-.meters,.live-stat{display:flex;gap:6px}
-.meters .well,.live-stat .stat{flex:1;min-width:0;padding:6px 8px;gap:5px}
-.meters .label{align-items:center;gap:5px;white-space:nowrap}
-.meters .label .v{margin-left:auto;font-size:14px}
-.meters .bar{height:8px}
-.live-stat .stat{position:relative;justify-content:center}
-.live-stat .stat .v{font-size:16px}
-.live-stat .stat .l{font-size:12px}
-.live-stat .stat:has(img){padding-left:41px}
-.live-stat img{position:absolute;left:6px;width:30px;height:30px}
-.live_status .panel-icon{image-rendering:pixelated;object-fit:contain;filter:drop-shadow(1px 1px 0 #000)}
-.meters .panel-icon{width:22px;height:22px}
-.live_status .warning .v{color:#ff7250}
-.active-prayers{display:flex;align-items:center;gap:8px;padding:0 5px;color:#ff981f;font-size:13px}
-.active-prayers .panel-icon{width:24px;height:24px;vertical-align:middle;margin-right:4px;filter:drop-shadow(0 0 3px #fa4)}
-.active-prayers span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff}
-.train{flex-direction:row;align-items:center;gap:8px;padding:6px 10px}
-.train .tn{flex:1;min-width:0;font-size:13.5px;color:#ffff00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.train .tr{font-size:13.5px;color:#00ff00;white-space:nowrap;flex:none}
-.qlist{display:flex;flex-direction:column;gap:4px}
-.qitem{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
-.qitem .qi{color:#ff981f;flex:none}.qitem .qt-tx{flex:1;min-width:0;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.qitem .qu{color:#c9b98f;font-size:12px;flex:none}.qitem .qv{color:#ffff00;font-size:12px;flex:none}
-.notice{background:#2b251e;border:1px solid #14110d;border-left:3px solid #ff981f;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:6px 10px;font-size:13px;line-height:1.32;color:#f5e6c4}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border:1px solid #000;font-size:16px;line-height:1.2;flex:none;text-shadow:none}
+.pdot{width:9px;height:9px;border-radius:50%;flex:none;background:currentColor}
+.pill.live{background:#183318;color:#3dff3d}.pill.idle{background:#2b2418;color:#ffb340}.pill.resting{background:#26221c;color:#c9b98f}
+.pill.paused{background:#332b14;color:#ffff00}.pill.offline{background:#361816;color:#ff7a6c}
+.live_status{gap:8px}
+.live_status .head{align-items:center;padding:0 3px}
+.live_status .kicker{font-size:30px}
+.live_status .view{line-height:1.2;margin-bottom:3px}
+.live_status .shot{height:288px;object-fit:cover}
+.live_status.resting .shot,.live_status.offline .shot{filter:saturate(.5) brightness(.78)}
+.panel-icon{image-rendering:pixelated;object-fit:contain;flex:none;filter:drop-shadow(1px 1px 0 #000)}
+.hud{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:512px;background:linear-gradient(#352e24,#1f1a14)}
+.gauge{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;height:47px;padding-bottom:7px;border-top:2px solid #000}
+.gauge + .gauge{border-left:2px solid #000}
+.gauge .panel-icon{width:28px;height:28px}
+.gauge .l{font-size:15px;color:#ff981f}
+.gauge .v{font-size:21px;color:#ffff00;white-space:nowrap}
+.gauge.warning .v{color:#ff7250}
+.gauge .bar{position:absolute;left:0;right:0;bottom:0;height:7px;border:0}
+.now{gap:3px;padding:9px 14px 10px}
+.now .ask{font-size:20px;line-height:1.28}
+.now .doing{font-size:17px;line-height:1.3;color:#1c1108;font-weight:500}
+.now .doing .k{font-weight:700}
+.turn{display:flex;align-items:center;gap:9px;font-size:16px;line-height:1.3;min-width:0;color:#3a2710}
+.turn.first{border-top:1px solid #b29e74;margin-top:5px;padding-top:6px}
+.turn .k{flex:none;width:35px;color:#7a1a10;font-weight:500}
+.turn .tx{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.turn .votes{flex:none;display:inline-flex;align-items:center;gap:4px}
+.turn .votes svg{width:16px;height:16px;fill:#7a1a10}
+.goal{gap:6px;padding:7px 10px 9px}
+.goal .name{font-size:17px;line-height:1.25}
+.goal .name .k{color:#ff981f}
+.goal .bar{height:22px}
+.bar>.in{position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 9px;font-size:15px;text-shadow:1px 1px 0 #000,0 0 3px #000}
+.facts{display:flex;flex-wrap:wrap;gap:5px 18px;padding:0 5px 1px;font-size:16px;color:#c9b98f}
+.facts>span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.facts .panel-icon{width:22px;height:22px}
+.facts .v{color:#ffff00}.facts .up{color:#3dff3d}
+.facts .praying{color:#fff}.facts .praying .panel-icon{filter:drop-shadow(0 0 3px #fa4)}
+.notice{background:#2b251e;border:1px solid #14110d;border-left:4px solid #ff981f;box-shadow:inset 1px 1px 0 #000,1px 1px 0 #5c5244;padding:7px 11px;font-size:16px;line-height:1.3;color:#f5e6c4}
 .notice.error{border-left-color:#ff3a2a;color:#ffd4cf}.notice.info{border-left-color:#c9b98f;color:#e6dcc4}
 .story{padding:9px}
 .sheet{position:relative;padding:14px 20px 16px;color:#2b1a0a;text-shadow:none;border:2px solid #000;display:flex;flex-direction:column;gap:12px;
@@ -322,8 +330,6 @@ box-shadow:inset 0 0 0 2px #8a6337,inset 0 0 0 5px #3a2612,inset 0 0 26px rgba(0
 .pin .want{font-size:16px;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
 .pin .why{margin-top:3px;font-weight:500;font-size:13px;line-height:1.25;color:#5a3d1c;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
 .well .hero .hn{color:#fff}.well .hero .hd{color:#c9b98f}
-.foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 4px;font-size:12px;color:#c9b98f}
-.foot .fm{color:#ff981f;white-space:nowrap;flex:none}
 svg text{fill:#ff981f;font-size:11px;font-family:inherit;font-weight:bold}
 `;
 
@@ -759,34 +765,6 @@ export const CARD_PAGE_SCRIPT = `
         more(rs, list.length - MAX);
         p.appendChild(rs); c.appendChild(p);
       }
-    },
-    status: function(c, d, icons){
-      var total = d.skills.reduce(function(a, s){ return a + s.level; }, 0);
-      head(c, 'Status', 'Total level ' + fmt(total));
-      var chat = el('div','chat');
-      chat.appendChild(line('clamp clamp2', [['Goal: ', 'who'], [d.goal, 'said']]));
-      c.appendChild(chat);
-      var hp = css(el('div'), 'display:flex;align-items:center;gap:10px;padding:0 4px');
-      hp.appendChild(badge('Hitpoints', 24));
-      hp.appendChild(bar(d.hp / d.maxHp * 100, '#00b400', 'hp'));
-      hp.appendChild(css(el('span','',d.hp + ' / ' + d.maxHp), 'color:' + (d.hp * 4 <= d.maxHp ? '#ff3a2a' : '#ffff00') + ';min-width:58px;text-align:right'));
-      c.appendChild(hp);
-      var cols = el('div','cols');
-      var ps = well('Skills');
-      var g = el('div','sk');
-      d.skills.forEach(function(s){
-        var t = el('div','skt');
-        t.appendChild(badge(s.name, 22));
-        t.appendChild(el('span','nm',s.name));
-        t.appendChild(el('span','lv',s.level));
-        g.appendChild(t);
-      });
-      ps.appendChild(g); cols.appendChild(ps);
-      var items = d.items || [];
-      var pi = css(well('Inventory', items.length + ' / 28'), 'flex:none');
-      pi.appendChild(slots(items, icons, 4, 28)).classList.add('tight');
-      cols.appendChild(pi);
-      c.appendChild(cols);
     }
   });
 
@@ -1316,74 +1294,53 @@ export const CARD_PAGE_SCRIPT = `
     if (foot.length) c.appendChild(el('div','recorded',foot.join(DOT)));
   };
 
-  var STATE_LABELS = Object.assign(Object.create(null), { live: 'LIVE', idle: 'IDLE', resting: 'RESTING', paused: 'PAUSED', offline: 'OFFLINE' });
+  var STATE_LABELS = Object.assign(Object.create(null), { live: 'Playing', idle: 'Ready', resting: 'Resting', paused: 'Paused', offline: 'Offline' });
+  var THUMB = 'M1 10h5v12H1zM8 10l4.2-8.6c2 .1 3 1.5 2.7 3.3L14.3 9h6.2c1.5 0 2.5 1.3 2.1 2.7l-2.3 8.3c-.3 1.2-1.3 2-2.6 2H8z';
+  function panelIcon(parent, key, name){
+    var src = SKILL_IMG[key];
+    if (!src) return false;
+    var icon = img(src, name);
+    icon.className = 'panel-icon';
+    parent.appendChild(icon);
+    return true;
+  }
+  // Discord shows this card small. So the card has few parts: where we are and what we see, whose
+  // request runs and who is next, the goal, and one line of facts.
   R.live_status = function(c, d, icons, frame){
+    var state = STATE_LABELS[d.state] ? d.state : 'idle';
+    c.classList.add(state);
     var h = el('div','head');
-    var hl = el('div','head-left');
-    var pill = el('span','pill ' + (STATE_LABELS[d.state] ? d.state : 'idle'));
+    h.appendChild(el('div','kicker',d.place || 'Our adventurer'));
+    var pill = el('span','pill ' + state);
     pill.appendChild(el('span','pdot'));
-    pill.appendChild(el('span','',STATE_LABELS[d.state] || 'STATUS'));
-    hl.appendChild(pill);
-    hl.appendChild(el('div','kicker','Adventurer Status'));
-    h.appendChild(hl);
-    if (d.place) h.appendChild(el('div','meta',d.place));
+    pill.appendChild(el('span','',STATE_LABELS[state]));
+    h.appendChild(pill);
     c.appendChild(h);
 
+    var view = el('div','view');
     if (frame) {
-      var vw = el('div','view');
-      vw.appendChild(img(frame, 'Game view'));
-      c.appendChild(vw);
+      var shot = img(frame, 'Game view');
+      shot.className = 'shot';
+      view.appendChild(shot);
     }
-
-    var chat = el('div','chat');
-    if (d.state === 'live') {
-      chat.appendChild(line('clamp clamp2', [['Active: ', 'who'], [d.headline, 'said']]));
-    } else {
-      chat.appendChild(el('div','who clamp clamp2',d.headline));
+    var hud = el('div','hud');
+    // The game icons name the gauges. Without the game files a word does.
+    function gauge(key, name, value, pct, color, warn){
+      var g = el('div', warn ? 'gauge warning' : 'gauge');
+      if (!panelIcon(g, key, name)) g.appendChild(el('span','l',name));
+      g.appendChild(el('span','v',value));
+      g.appendChild(bar(pct, color, key === 'hitpoints' ? 'hp' : ''));
+      hud.appendChild(g);
     }
-    if (d.detail) {
-      var det = el('div','game clamp clamp2');
-      if (d.detailLabel) det.appendChild(css(el('span','',d.detailLabel + ': '), 'font-weight:bold;color:#000'));
-      det.appendChild(document.createTextNode(d.detail));
-      chat.appendChild(det);
+    if (d.hp) gauge('hitpoints', 'Health', d.hp.hp + '/' + d.hp.maxHp, 100 * d.hp.hp / d.hp.maxHp, '#00b400', d.hp.hp * 4 <= d.hp.maxHp);
+    if (d.prayer) gauge('prayer', 'Prayer', d.prayer.points + '/' + d.prayer.level, 100 * d.prayer.points / d.prayer.level, '#5fb0ff', !d.prayer.points);
+    if (d.runEnergy !== undefined) gauge('tab:run', 'Run', d.runEnergy + '%', d.runEnergy, '#f4bc39', !d.runEnergy);
+    if (d.inventory) {
+      var free = d.inventory.max - d.inventory.used;
+      gauge('tab:inventory', 'Bag', free > 0 ? free + ' free' : 'Full', 100 * d.inventory.used / d.inventory.max, '#b98a4a', free <= 0);
     }
-    c.appendChild(chat);
-
-    if (d.goal) {
-      var gp = d.goal;
-      var metaParts = [];
-      if (gp.pct !== undefined) metaParts.push(Math.round(gp.pct) + '%');
-      if (gp.current !== undefined && gp.target !== undefined) metaParts.push(fmt(gp.current) + ' / ' + fmt(gp.target));
-      if (gp.met) metaParts.push('Reached');
-      else if (gp.eta) metaParts.push('~' + gp.eta + ' left');
-      if (gp.autopilot) metaParts.push('Autopilot');
-      var gw = well('Goal: ' + gp.title, metaParts.length ? metaParts.join(DOT) : undefined);
-      if (gp.pct !== undefined) {
-        var barFill = gp.met ? '#00d400' : gp.autopilot ? '#e0a800' : '#00b400';
-        gw.appendChild(bar(gp.pct, barFill, 'thin'));
-      }
-      c.appendChild(gw);
-    }
-
-    function panelIcon(parent, key, name){
-      var src = SKILL_IMG[key];
-      if (!src) return;
-      var icon = img(src, name);
-      icon.className = 'panel-icon';
-      parent.prepend(icon);
-    }
-    var meters = el('div','meters');
-    function meter(key, label, value, max, color, warn){
-      var tile = well(label, key === 'tab:run' ? value + '%' : value + '/' + max);
-      if (warn) tile.classList.add('warning');
-      panelIcon(tile.firstChild, key, label);
-      tile.appendChild(bar(100 * value / max, color, key === 'hitpoints' ? 'hp' : ''));
-      meters.appendChild(tile);
-    }
-    if (d.hp) meter('hitpoints', 'Health', d.hp.hp, d.hp.maxHp, '#00b400', d.hp.hp * 4 <= d.hp.maxHp);
-    if (d.prayer) meter('prayer', 'Prayer', d.prayer.points, d.prayer.level, '#5fb0ff', !d.prayer.points);
-    if (d.runEnergy !== undefined) meter('tab:run', 'Run energy', d.runEnergy, 100, '#f4bc39', !d.runEnergy);
-    if (meters.childElementCount) c.appendChild(meters);
+    if (hud.firstChild) view.appendChild(hud);
+    if (view.firstChild) c.appendChild(view);
 
     if (d.opponent) {
       var npc = d.opponent;
@@ -1392,7 +1349,7 @@ export const CARD_PAGE_SCRIPT = `
       if (face) opponent.appendChild(face);
       var target = el('div','target');
       var title = el('div','label');
-      title.appendChild(el('span','','Opponent' + DOT + npc.name + (npc.level ? ' (Lv ' + npc.level + ')' : '')));
+      title.appendChild(el('span','','Fighting' + DOT + npc.name + (npc.level ? ' (level ' + npc.level + ')' : '')));
       title.appendChild(el('span','v',npc.hpPct + '% HP'));
       target.appendChild(title);
       target.appendChild(bar(npc.hpPct, '#00b400', 'hp thin'));
@@ -1400,80 +1357,77 @@ export const CARD_PAGE_SCRIPT = `
       c.appendChild(opponent);
     }
 
-    if (d.prayer && d.prayer.points && d.prayer.active.length) {
-      var active = el('div','active-prayers','Active');
-      d.prayer.active.slice(0, 3).forEach(function(name){
-        var entry = el('span','',name);
-        panelIcon(entry, 'prayeron:' + skillKey(name), name);
-        active.appendChild(entry);
-      });
-      if (d.prayer.active.length > 3) active.appendChild(el('span','','+' + (d.prayer.active.length - 3)));
-      c.appendChild(active);
-    }
-
-    var grid = el('div','live-stat');
-    function tab(key, value, label, warn){
-      var tile = stat(value, label);
-      panelIcon(tile, 'tab:' + key, label);
-      if (warn) tile.classList.add('warning');
-      grid.appendChild(tile);
-    }
-    if (d.inventory) {
-      var free = d.inventory.max - d.inventory.used;
-      tab('inventory', d.inventory.used + ' / ' + d.inventory.max, free > 0 ? 'Bag' + DOT + free + ' free' : 'Bag full', free <= 0);
-    }
-    if (d.quests) tab('quests', d.quests.total !== undefined ? d.quests.done + ' / ' + d.quests.total : fmt(d.quests.done), 'Quests');
-    if (d.totalLevel !== undefined) tab('skills', fmt(d.totalLevel), 'Total level');
-    if (d.combatLevel !== undefined) tab('combat', fmt(d.combatLevel), 'Combat');
-    if (grid.childElementCount) c.appendChild(grid);
-
-    if (d.training) {
-      var tr = css(well(), 'flex-direction:row;align-items:center;gap:8px;padding:6px 10px');
-      tr.classList.add('train');
-      tr.appendChild(badge(d.training.name, 20));
-      tr.appendChild(el('span','tn',d.training.name + ' ' + d.training.level));
-      tr.appendChild(el('span','tr','+' + fmt(d.training.xpPerHour) + ' xp/h'));
-      c.appendChild(tr);
-    }
-
-    if (d.slayer) {
-      var hunt = well();
-      hunt.classList.add('train');
-      hunt.appendChild(badge('Slayer', 20));
-      hunt.appendChild(el('span','tn','Slayer task' + DOT + d.slayer.name));
-      hunt.appendChild(el('span','tr',fmt(d.slayer.left) + ' left'));
-      c.appendChild(hunt);
-    }
-
-    if (d.queue && d.queue.length) {
-      var qw = well('Up Next', fmt(d.queueLength) + ' waiting');
-      var ql = el('div','qlist');
-      d.queue.slice(0, 3).forEach(function(item, idx){
-        var row = el('div','qitem');
-        row.appendChild(el('span','qi',(idx + 1) + '.'));
-        row.appendChild(el('span','qt-tx',item.text));
-        if (item.user) row.appendChild(el('span','qu','(' + item.user + ')'));
-        if (item.votes && item.votes > 0) row.appendChild(el('span','qv','+' + item.votes));
-        ql.appendChild(row);
-      });
-      qw.appendChild(ql);
-      c.appendChild(qw);
-    }
+    var now = el('div','chat now');
+    now.appendChild(line('ask clamp clamp2', d.by ? [[d.by + ': ', 'who'], [d.headline, 'said']] : [[d.headline, d.state === 'live' ? 'said' : 'who']]));
+    if (d.detail) now.appendChild(line('doing clamp clamp2', (d.detailLabel ? [[d.detailLabel + ': ', 'k']] : []).concat([[d.detail, '']])));
+    (d.queue || []).slice(0, 3).forEach(function(q, i){
+      var turn = el('div', i ? 'turn' : 'turn first');
+      turn.appendChild(el('span','k',i ? 'Then' : 'Next'));
+      turn.appendChild(el('span','tx',(q.user ? q.user + ': ' : '') + q.text));
+      if (q.votes) {
+        var votes = el('span','votes');
+        var thumb = svgEl('svg', { viewBox: '0 0 24 24' });
+        thumb.appendChild(svgEl('path', { d: THUMB }));
+        votes.appendChild(thumb);
+        votes.appendChild(el('span','',fmt(q.votes)));
+        turn.appendChild(votes);
+      }
+      now.appendChild(turn);
+    });
+    var waiting = d.queueLength - (d.queue ? d.queue.length : 0);
+    if (waiting > 0) now.appendChild(el('div','turn', d.queue ? 'and ' + fmt(waiting) + ' more' : fmt(waiting) + ' waiting'));
+    c.appendChild(now);
 
     if (d.note) {
-      var tone = d.noteTone === 'error' || d.noteTone === 'info' ? ' ' + d.noteTone : '';
-      c.appendChild(el('div','notice' + tone + ' clamp clamp3',d.note));
+      var note = el('div','notice' + (d.noteTone === 'error' || d.noteTone === 'info' ? ' ' + d.noteTone : ''));
+      note.appendChild(el('div','clamp clamp3',d.note));
+      c.appendChild(note);
     }
 
-    var footMeta = [];
-    if (!d.queue || !d.queue.length) footMeta.push(d.queueLength ? fmt(d.queueLength) + ' waiting' : 'Queue empty');
-    if (d.spend) footMeta.push('$' + Number(d.spend.usedUsd).toFixed(2) + ' / $' + Number(d.spend.capUsd).toFixed(2));
-    if (d.hint || footMeta.length) {
-      var ft = el('div','foot');
-      ft.appendChild(css(el('span','',d.hint || ''), 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'));
-      if (footMeta.length) ft.appendChild(el('span','fm',footMeta.join(DOT)));
-      c.appendChild(ft);
+    if (d.goal) {
+      var gp = d.goal, goal = well();
+      goal.classList.add('goal');
+      // A request can be the goal itself. Its words are above then.
+      if (gp.title !== d.headline) goal.appendChild(line('name clamp clamp2', [[gp.autopilot ? 'Autopilot: ' : 'Goal: ', 'k'], [gp.title, '']]));
+      if (gp.pct !== undefined) {
+        var track = bar(gp.pct, gp.met ? '#00a51e' : gp.autopilot ? '#b57f00' : '#00882c');
+        var tail = [], inside = el('span','in');
+        if (gp.current !== undefined && gp.target !== undefined) tail.push(fmt(gp.current) + ' / ' + fmt(gp.target));
+        if (gp.met) tail.push('reached');
+        else if (gp.eta) tail.push('about ' + gp.eta + ' left');
+        inside.appendChild(el('span','',Math.floor(gp.pct) + '%'));
+        inside.appendChild(el('span','',tail.join(DOT)));
+        track.appendChild(inside);
+        goal.appendChild(track);
+      }
+      c.appendChild(goal);
     }
+
+    var facts = el('div','facts');
+    function fact(icon, name, value, gain){
+      var f = el('span');
+      if (icon.indexOf('tab:') === 0) panelIcon(f, icon, name); else f.appendChild(badge(icon, 22));
+      f.appendChild(el('span','',name));
+      f.appendChild(el('span','v',value));
+      if (gain) f.appendChild(el('span','up',gain));
+      facts.appendChild(f);
+    }
+    if (d.training) fact(d.training.name, d.training.name, fmt(d.training.level), '+' + fmt(d.training.xpPerHour) + ' xp/h');
+    if (d.slayer) fact('Slayer', d.slayer.name, fmt(d.slayer.left) + ' left');
+    if (d.combatLevel !== undefined) fact('tab:combat', 'Combat', fmt(d.combatLevel));
+    if (d.totalLevel !== undefined) fact('tab:skills', 'Total', fmt(d.totalLevel));
+    if (d.quests) fact('tab:quests', 'Quests', d.quests.total !== undefined ? d.quests.done + '/' + d.quests.total : fmt(d.quests.done));
+    if (d.prayer && d.prayer.points) {
+      d.prayer.active.slice(0, 2).forEach(function(name){
+        var praying = el('span','praying');
+        panelIcon(praying, 'prayeron:' + skillKey(name), name);
+        praying.appendChild(el('span','',name));
+        facts.appendChild(praying);
+      });
+      if (d.prayer.active.length > 2) facts.appendChild(el('span','praying','+' + (d.prayer.active.length - 2)));
+    }
+    if (d.spend) facts.appendChild(el('span','','$' + Number(d.spend.usedUsd).toFixed(2) + ' of $' + Number(d.spend.capUsd).toFixed(2) + ' this month'));
+    if (facts.firstChild) c.appendChild(facts);
   };
 
   // Cut the skill, prayer, equipment and map icons once per card tab. Magenta is transparent.

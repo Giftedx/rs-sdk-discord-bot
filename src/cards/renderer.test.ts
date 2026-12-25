@@ -231,7 +231,7 @@ describe('card renderer', () => {
 
     // live_status: STATE_LABELS lookup safety
     await renderCard('live_status', { state: 'constructor', headline: 'Checking' }, {});
-    expect(collectText(findByClass(root, 'pill')[0]!)).toEqual(['STATUS']);
+    expect(collectText(findByClass(root, 'pill')[0]!)).toEqual(['Ready']);
   });
 
   test('loadSkillIcons drops unused defaultCols parameter', () => {

@@ -262,7 +262,7 @@ Scripts that you run:
 | Script | Purpose | Platform | Arguments | Output |
 |---|---|---|---|---|
 | `scripts/demo.ts` | Shows how the bot checks its own AI, with three invented requests. It needs Bun only. | any | none | Lines on stdout |
-| `scripts/draw-cards.ts` | Draws one PNG for each of the 20 card types from sample data. See [cards.md](cards.md#render-the-cards). | Windows or Linux, with sandboxed Chrome | optional folder | `measurements/cards/*.png` |
+| `scripts/draw-cards.ts` | Draws one PNG for each of the 19 card types from sample data. See [cards.md](cards.md#render-the-cards). | Windows or Linux, with sandboxed Chrome | optional folder | `measurements/cards/*.png` |
 | `scripts/dev-stack.sh` | Starts or stops the local stack. | Linux (WSL2 included) | `start`, `stop` | Logs in `measurements/raw/` |
 | `scripts/proxy-proof.ts` | The proxy proof: runs the template script through the proxy and takes one frame. | Linux (WSL2 included) | `local` or `demo` | One JSON line, `proof-<mode>.json`, `proof-<mode>-child.log`, `proof-<mode>.png` |
 | `scripts/measure.ts` | Measures RAM and CPU of one account. | Linux (WSL2 included) | `local` or `demo`, `--quick` | A table, `measure-<mode>-<date>.json`, `measure-<mode>-<date>-box.log` |

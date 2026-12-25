@@ -3,9 +3,9 @@ import { readChathead, type Chathead } from '../shared/chathead';
 import { xpForLevel } from '../shared/goal';
 import { LANDMARK_RADIUS, MAP_FUNCTIONS, MAX_LANDMARKS, type Landmark } from './route-map';
 
-export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'status' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue' | 'story' | 'board';
+export type CardKind = 'level_up' | 'death' | 'instruction_receipt' | 'daily_recap' | 'live_status' | 'xp_chart' | 'equipment' | 'inventory' | 'bank' | 'skills' | 'ge' | 'shop' | 'prayer' | 'nearby' | 'trade' | 'quests' | 'dialogue' | 'story' | 'board';
 
-export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'status', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue', 'story', 'board'];
+export const CARD_KINDS: readonly CardKind[] = ['level_up', 'death', 'instruction_receipt', 'daily_recap', 'live_status', 'xp_chart', 'equipment', 'inventory', 'bank', 'skills', 'ge', 'shop', 'prayer', 'nearby', 'trade', 'quests', 'dialogue', 'story', 'board'];
 
 /** The wear slots of the 2004 equipment screen. */
 export type EquipSlot = 'head' | 'cape' | 'neck' | 'ammo' | 'weapon' | 'body' | 'shield' | 'legs' | 'hands' | 'feet' | 'ring';
@@ -272,7 +272,10 @@ export interface LiveStatusQueueItem {
 
 export interface LiveStatusCard {
   state: LiveStatusState;
+  /** The name of the area, without coordinates. It is the title of the card. */
   place?: string;
+  /** The player whose request runs. */
+  by?: string;
   headline: string;
   detail?: string;
   detailLabel?: string;
@@ -293,15 +296,6 @@ export interface LiveStatusCard {
   note?: string;
   noteTone?: 'warn' | 'error' | 'info';
   spend?: { usedUsd: number; capUsd: number };
-  hint?: string;
-}
-
-export interface StatusCard {
-  hp: number;
-  maxHp: number;
-  goal: string;
-  skills: { name: string; level: number; xp: number }[];
-  items?: CardItem[];
 }
 
 /** One stored snapshot of the skills. */
@@ -341,7 +335,6 @@ export interface CardDataMap {
   death: DeathCard;
   instruction_receipt: InstructionReceiptCard;
   daily_recap: DailyRecapCard;
-  status: StatusCard;
   live_status: LiveStatusCard;
   xp_chart: XpChartCard;
   equipment: EquipmentCard;
@@ -366,7 +359,6 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   // 548 holds the 512 by 334 game view at its own size, in its frame; 1180 prevents clipping with 6-9 drops + 11-line summary.
   instruction_receipt: { width: 548, height: 1180 },
   daily_recap: { width: 600, height: 680 },
-  status: { width: 720, height: 600 },
   // 548 matches instruction_receipt so the 512x334 game view renders crisp 1:1 inside its frame.
   live_status: { width: 548, height: 1120 },
   xp_chart: { width: 600, height: 400 },
@@ -420,7 +412,6 @@ const LIMITS = {
   summary: 600,
   date: 40,
   deathItems: 28,
-  statusItems: 28,
   skills: 24,
   counts: 8,
   receiptRows: 12,
@@ -674,24 +665,6 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       out = d;
       break;
     }
-    case 'status': {
-      const maxHp = num(o, 'maxHp', w, 1, 10_000);
-      const s: StatusCard = {
-        // Boosted HP (e.g. Saradomin brew / anglerfish) can exceed maxHp up to 255.
-        hp: num(o, 'hp', w, 0, 255),
-        maxHp,
-        goal: str(o, 'goal', LIMITS.goal, w),
-        skills: arr(o, 'skills', LIMITS.skills, w, false)!.map((e, i) => {
-          const k = obj(e, `${w}.skills[${i}]`);
-          const kw = `${w}.skills[${i}]`;
-          return { name: str(k, 'name', LIMITS.name, kw), level: num(k, 'level', kw, 1, 126), xp: num(k, 'xp', kw, 0, 200_000_000) };
-        }),
-      };
-      const it = items(o, LIMITS.statusItems, w);
-      if (it) s.items = it;
-      out = s;
-      break;
-    }
     case 'xp_chart': {
       const labels = arr(o, 'labels', LIMITS.chartPoints, w, false)!.map((v, i) => str({ v }, 'v', LIMITS.chartLabel, `${w}.labels[${i}]`));
       if (labels.length < 2) throw new CardDataError(`${w}.labels: fewer than 2 entries`);
@@ -896,12 +869,12 @@ export function validateCardData<K extends CardKind>(kind: K, data: unknown): Ca
       };
       const place = optStr(o, 'place', 80, w);
       if (place) ls.place = place;
+      const by = optStr(o, 'by', LIMITS.name, w);
+      if (by) ls.by = by;
       const detail = optStr(o, 'detail', 200, w);
       if (detail) ls.detail = detail;
       const detailLabel = optStr(o, 'detailLabel', 24, w);
       if (detailLabel) ls.detailLabel = detailLabel;
-      const hint = optStr(o, 'hint', 140, w);
-      if (hint) ls.hint = hint;
       const note = optStr(o, 'note', 300, w);
       if (note) ls.note = note;
       if (o.noteTone !== undefined) {
@@ -1010,7 +983,7 @@ export function isCardKind(v: unknown): v is CardKind {
 // The item ids whose icons the card shows, without duplicates.
 export function cardIconIds(kind: CardKind, data: CardDataMap[CardKind]): number[] {
   let list: { id?: number }[] = [];
-  if (kind === 'death' || kind === 'status' || kind === 'inventory' || kind === 'bank') list = (data as DeathCard | StatusCard | InventoryCard | BankCard).items ?? [];
+  if (kind === 'death' || kind === 'inventory' || kind === 'bank') list = (data as DeathCard | InventoryCard | BankCard).items ?? [];
   else if (kind === 'instruction_receipt') list = (data as InstructionReceiptCard).inventory ?? [];
   else if (kind === 'equipment') list = (data as EquipmentCard).worn;
   else if (kind === 'ge') list = (data as GeCard).offers;

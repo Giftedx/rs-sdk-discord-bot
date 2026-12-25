@@ -188,6 +188,14 @@ describe('cardChannel', () => {
     expect(rows[0]!.components[0]!.data.style).toBe(ButtonStyle.Secondary);
     expect(rows[0]!.components[1]!.data.style).toBe(ButtonStyle.Danger);
     expect(rows[0]!.components[2]!.data.style).toBe(ButtonStyle.Link);
+
+    // A button can start a new row before the row is full, and one button can stand out.
+    await cc.send({ content: 'two groups', buttons: [
+      { id: 'b1', label: 'What next?', primary: true }, { id: 'b2', label: 'Status' }, { id: 'b3', label: 'Skills', newRow: true }, { id: 'b4', label: 'Bank' },
+    ] });
+    const groups = sent[2]!.components as typeof rows;
+    expect(groups.map(r => r.components.map(b => b.data.label))).toEqual([['What next?', 'Status'], ['Skills', 'Bank']]);
+    expect(groups[0]!.components.map(b => b.data.style)).toEqual([ButtonStyle.Primary, ButtonStyle.Secondary]);
     expect((sent[1]!.files as AttachmentBuilder[])[0]!.name).toBe('status.png');
   });
 

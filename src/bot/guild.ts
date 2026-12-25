@@ -28,7 +28,7 @@ import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator/wakes';
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
-import { formatPlace, nearestBank } from '../shared/regions';
+import { formatPlace, nearestBank, regionName } from '../shared/regions';
 import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalCounters, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
 import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
@@ -47,7 +47,7 @@ import { createQuestBook } from './quests';
 import { featOf, partyData, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
 
 export interface Shared {
@@ -493,26 +493,18 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const gp = ctx.goalProgress();
     const xpSamples = skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now());
     const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
-    // Row 1: [Status] [What next?] [Our Story] [Skills] [Inventory]
-    // Row 2: [Equipment] [Bank] [Quests] [Market (GE)] [Nearby]
-    // Row 3: [Adventure Log ↗] [Gallery ↗] [Prayer] [Dialogue] [How to Play]
+    // Row 1 is for playing together and row 2 for a look at the account. The other cards are behind More….
     const buttons: CardButton[] = [
+      { id: BOARD_BTN_ID, label: 'What next?', primary: true, emojiId: sh.art?.id('map') },
       { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
-      { id: BOARD_BTN_ID, label: 'What next?', emojiId: sh.art?.id('map') },
       { id: STORY_BTN_ID, label: 'Our Story', emojiId: sh.art?.id('quest_complete') ?? sh.art?.id('quests') },
-      { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
+      { id: HELP_BTN_ID, label: 'How to Play' },
+      { id: SKILLS_BTN_ID, label: 'Skills', newRow: true, emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
       { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
-      { id: EQUIPMENT_BTN_ID, label: 'Equipment', emojiId: sh.art?.id('equipment') },
       { id: BANK_BTN_ID, label: 'Bank', emojiId: sh.art?.id('bank') },
       { id: QUESTS_BTN_ID, label: 'Quests', emojiId: sh.art?.id('quests') },
-      { id: GE_BTN_ID, label: 'Market (GE)', emojiId: sh.art?.id('coins') },
-      { id: NEARBY_BTN_ID, label: 'Nearby', emojiId: sh.art?.id('map') },
+      { id: MORE_BTN_ID, label: 'More…' },
     ];
-    if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
-    if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
-    buttons.push({ id: PRAYER_BTN_ID, label: 'Prayer', emojiId: sh.art?.id('prayer') });
-    buttons.push({ id: DIALOGUE_BTN_ID, label: 'Dialogue', emojiId: sh.art?.id('quests') });
-    buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
 
     const queueItems = waiting.slice(0, 3).map(r => ({
       text: clean(r.text),
@@ -528,12 +520,14 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const doneQuests = ctx.quests.view().finished.length;
     const slayer = db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value;
     const frame = ctx.initialFrame ?? link.latestFrame()?.png ?? null;
+    const byPlayer = cur !== null && (cur.row.wake === 'instruction' || cur.row.wake === 'continue');
+    const area = p ? regionName(p.worldX, p.worldZ, p.level) : 'Unknown';
 
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
       goalProgress: gp?.progress ? { ...gp.progress, autopilot: gp.spec.autopilot !== null } : null,
       running: cur ? rowDisplayText(cur.row) : null,
-      request: cur && (cur.row.wake === 'instruction' || cur.row.wake === 'continue') ? rowDisplayText(cur.row) : null,
+      by: byPlayer ? clean(cur.row.user) : null,
       step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       runEnergy: p?.runEnergy,
@@ -548,7 +542,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       }),
       queueItems,
       readAll: cfg.readAll,
-      ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
+      ...(area !== 'Unknown' ? { place: area === 'Underground/Dungeon' ? 'Underground' : area } : {}),
       ...(slayer && slayer.left > 0 ? { slayer: { name: clean(slayer.name), left: slayer.left } } : {}),
       quests: { done: doneQuests, ...(totalQuestsCache !== undefined ? { total: totalQuestsCache } : {}) },
       ...(totalLevel > 0 ? { totalLevel } : {}),
