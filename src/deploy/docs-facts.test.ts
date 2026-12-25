@@ -1085,6 +1085,33 @@ describe('deploy-server.md and the deploy scripts', () => {
     }
   });
 
+  test('update step 6 and restore step 7 clear the count of failed starts before each start of the bot and gamelink', () => {
+    // After 3 failed starts in 10 minutes, systemd refuses the start of the operator too, just when the cause is gone.
+    for (const unit of ['rs-discord-bot', 'rs-discord-bot-single', 'rs-gamelink', 'rs-gamelink@']) {
+      expect(read(`deploy/systemd/${unit}.service`)).toMatch(/^StartLimitIntervalSec=600\nStartLimitBurst=3$/m);
+    }
+    const named = (c: string, verb: string) => [...c.matchAll(new RegExp(`\\bsystemctl ${verb} ([\\w@. -]+)`, 'g'))].flatMap((m) => m[1]!.trim().split(/\s+/)).sort();
+    const starts = (heading: string) => codeBlocks(section(deployServer, heading)).flatMap((b) => commands(b.body))
+      .map((c) => c.replace(/\s+# .*$/, '')).filter((c) => /\bsystemctl (?:re)?start [^;&]*rs-(?:discord-bot|gamelink)/.test(c));
+    const restore = starts('### Restore a backup');
+    for (const cmds of [starts('## Update a running server'), restore]) {
+      expect(cmds.flatMap((c) => named(c, 'reset-failed'))).toContain('rs-discord-bot-single');
+      for (const c of cmds) {
+        // With ";": reset-failed fails for a unit that is not loaded, and the start must still run.
+        expect(c).toMatch(/systemctl reset-failed [\w@. -]+; /);
+        expect({ c, reset: named(c, 'reset-failed') }).toEqual({ c, reset: named(c, '(?:re)?start') });
+      }
+    }
+    // The short form in the header of server-backup.sh has the same commands, but for the per-guild one.
+    const backup = read('scripts/server-backup.sh');
+    const header = backup.slice(backup.indexOf('#   7. Start'), backup.indexOf('#   server-backup.sh restore-gamelink-etc DIR'));
+    const short = header.split('\n').filter((l) => /^# {8}\S/.test(l)).map((l) => l.slice(1).trim());
+    expect(short.filter((c) => c.includes('reset-failed'))).toEqual(restore.filter((c) => !c.includes('@')));
+
+    const row = lineWith(section(running, '## Troubleshooting'), 'Start request repeated too quickly');
+    expect(row).toContain('`sudo systemctl reset-failed <unit>; sudo systemctl start <unit>`');
+  });
+
   test('the header of rsbox-egress.service names every file that its install step in the guide installs with it', () => {
     // Step 3 of "Choose one-process or split mode" also installs the ufw.service drop-in.
     const blocks = codeBlocks(section(deployServer, '## Choose one-process or split mode')).map((b) => blockInstalls(b.body));

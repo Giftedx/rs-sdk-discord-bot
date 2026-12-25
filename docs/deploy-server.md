@@ -517,12 +517,12 @@ On a new server, run the bootstrap first. Create the users and groups for your m
    It knows these names: `account.env` (`rsgame:rsgame` 600), `token` and `guilds.json` (`root:rsgate` 640), and every other `*.env`, such as `gamelink.env` and `<guild>.env` (`root:rsgame` 640). It installs any other regular file as `root:root` 600 and logs `warning: <name> is not a known gamelink file; set its owner by hand`. It skips symbolic links and directories with a warning, so put a subdirectory back by hand. It replaces files of the same name and deletes nothing.
 
 6. Remove the extracted copy: `rm -rf /root/rs-restore /root/rs-restore.tar.gz`.
-7. Start the units of your mode, then the timers:
+7. Start the units of your mode, then the timers. After three failed starts in 10 minutes, systemd refuses your start too (`Start request repeated too quickly`), so clear that count first. For a unit that is not loaded, `reset-failed` prints a harmless error:
 
    ```bash
-   systemctl start rs-gamelink.service rs-discord-bot.service   # split mode
-   systemctl start rs-gamelink@alpha.service rs-discord-bot.service   # per-guild gamelink: every instance
-   systemctl start rs-discord-bot-single.service   # one-process mode
+   systemctl reset-failed rs-gamelink rs-discord-bot; systemctl start rs-gamelink rs-discord-bot   # split mode
+   systemctl reset-failed rs-gamelink@alpha rs-discord-bot; systemctl start rs-gamelink@alpha rs-discord-bot   # per-guild gamelink: every instance
+   systemctl reset-failed rs-discord-bot-single; systemctl start rs-discord-bot-single   # one-process mode
    systemctl start rs-backup.timer rs-revision-check.timer rs-restore-test.timer
    ```
 
@@ -624,22 +624,24 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl restart rs-boxd.service'
    ```
 
+   The start commands clear the count of failed starts first. After three failed starts in 10 minutes, systemd refuses your start too (`Start request repeated too quickly`). For a unit that is not loaded, `reset-failed` prints a harmless error, so a `;` follows it.
+
    For a limited restart with no frame rate change, keep gamelink active and start only the bot:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl start rs-discord-bot'
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-discord-bot; sudo systemctl start rs-discord-bot'
    ```
 
    Otherwise, restart gamelink and start the bot:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-gamelink rs-discord-bot; sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
    ```
 
-   With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, start the only unit:
+   With per-guild gamelink, name each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, start the only unit:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl start rs-discord-bot-single'
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-discord-bot-single; sudo systemctl start rs-discord-bot-single'
    ```
 
 7. Inspect logs and run the drift check:
