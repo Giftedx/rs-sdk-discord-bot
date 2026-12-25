@@ -2163,6 +2163,8 @@ describe('stop and cancel', () => {
       expect(await stop('robin')).toBe('Okay, I removed your request from the queue: fish trout.');
       expect(t.queue()).toEqual(['Sam: chop logs']);
       expect(await stop('robin')).toBe("Nothing runs yet. Sam's request waits: chop logs. Only Sam or an operator can take it out.");
+      t.db.enqueueInstruction(t.guild, 'Sam', 'burn them', 'instruction', { userId: 'sam' });
+      expect(await stop('sam')).toBe('Okay, I removed your request from the queue: burn them. Your other request still waits: chop logs.');
       expect(await stop('sam')).toBe('Okay, I removed your request from the queue: chop logs.');
       expect(await stop('sam')).toBe('I am not doing anything right now.');
       t.db.close();

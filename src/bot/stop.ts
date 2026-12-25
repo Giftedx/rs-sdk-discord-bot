@@ -206,10 +206,10 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (rest) return `Okay, ${rest}`;
     if (unsent) return NOT_STARTED;
     if (target !== null) return answer(null);
+    // A login, an outage or a pause holds the queue back.
     const removed = cancelNewest(who, []);
-    if (removed) return removed;
-    // A login, an outage or a pause can hold back the request of somebody else.
-    const next = db.listQueue(guildCfg.name).find(r => r.status === 'waiting' && isRequest(r));
+    const next = db.listQueue(guildCfg.name).find(r => r.status === 'waiting' && isRequest(r) && (!removed || isOwn(r, who)));
+    if (removed) return next ? `${removed} Your other request still waits: ${words(next)}.` : removed;
     if (!next) return 'I am not doing anything right now.';
     const how = who.operator ? `Use /cancel with the ID ${next.id} to take it out.` : `Only ${nameOf(next)} or an operator can take it out.`;
     return `Nothing runs yet. ${nameOf(next)}'s request waits: ${words(next)}. ${how}`;
