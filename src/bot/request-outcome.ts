@@ -586,6 +586,8 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       const names = gathered(did.gained, verb, item);
       return groupOf(item) || !GATHER_AFFIX[verb] && !quantity(names.map(k => [k, 1]), item) ? names.join(' and ') : item[0]!.toUpperCase() + item.slice(1);
     };
+    // Only a normal tree falls at its first log: ten oak logs can come from one oak.
+    if (!short && min > 1 && (/ trees?$/.test(name) || /^trees?$/.test(name) && quantity(Object.entries(did.gained), 'logs') < min)) f.unchecked.push(plural(min) + ' ' + name);
     if (!short) return yes(items.map((item, i) => shown(item) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
     if (exact && short.n > 0) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');

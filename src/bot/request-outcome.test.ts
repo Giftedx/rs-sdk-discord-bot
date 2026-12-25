@@ -524,6 +524,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop twenty oak logs', 'unverified', ['? I only observed 19 of the requested 20 items gained.'], oak(19)],
       ['chop at least 10 oak logs', 'done', ['+ Oak logs +12'], oak(12)],
       ['chop at least 10 oak logs', 'unverified', ['? I only observed 9 of the requested 10 items gained.'], oak(9)],
+      // Only a normal tree falls at its first log.
+      ['chop 10 trees', 'done', ['+ Logs +10'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
+      ['chop 10 trees', 'done', ['+ Oak logs +10', '? I did not check "10 trees".'], oak(10)],
+      ['cut down 10 oak trees', 'done', ['+ Oak +10', '? I did not check "10 oak trees".'], oak(10)],
+      ['chop an oak tree', 'done', ['+ Oak +3'], oak(3)],
       ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
