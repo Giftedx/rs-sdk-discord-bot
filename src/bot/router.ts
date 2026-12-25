@@ -330,7 +330,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The member as the one who stops or cancels something. */
   function whoIs(member: RoleCheckMember, user: { id: string; username?: string } | undefined): Who {
-    const name = clean((member as { displayName?: string } | null)?.displayName ?? user?.username ?? '');
+    const name = cleanUntrusted((member as { displayName?: string } | null)?.displayName ?? user?.username ?? '');
     return { id: user?.id ?? '', name: visibleName(name), operator: canOperate(member) };
   }
 
@@ -495,7 +495,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   /** The player behind a request or its next step. Work that the bot gave itself has none. */
-  const byPlayer = (r: InstructionRow): string => r.wake === 'instruction' || r.wake === 'continue' ? ` — by ${visibleName(clean(r.user))}` : '';
+  const byPlayer = (r: InstructionRow): string => r.wake === 'instruction' || r.wake === 'continue' ? ` — by ${visibleName(cleanUntrusted(r.user))}` : '';
 
   /** The place, the words and the votes of each row that waits. The caller caps it. */
   const queueLines = (waiting: InstructionRow[]): string[] => waiting.map((w, i) => {
@@ -1268,7 +1268,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const { note, once, ...asks } = wanted;
     const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
-      await refuse(`Already on it: ${already.userId === uid ? 'you' : visibleName(clean(already.user))} asked for the same.`);
+      await refuse(`Already on it: ${already.userId === uid ? 'you' : visibleName(cleanUntrusted(already.user))} asked for the same.`);
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';

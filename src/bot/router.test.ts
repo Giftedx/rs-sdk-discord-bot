@@ -1911,9 +1911,33 @@ test('a request that starts at once gets no notice to vote on, and one that wait
   const bank = await t.press('mia', CHECK_BANK_BTN_ID);
   expect(bank.replies.map(r => r.content)).toEqual([`I start now: ${CHECK_BANK_INSTRUCTION}\nPress **Bank** again after I get there.`]);
   expect(t.channelSent.map(c => c.content)).toEqual([`**Working on** (from Mia): ${CHECK_BANK_INSTRUCTION}`]);
-  const [copper] = await t.command('sam', 'queue', { instruction: 'mine copper' });
+  const [copper] = await t.command('sam', 'queue', { request: 'mine copper' });
   expect(copper!.content).toBe('Queued (#2): mine copper');
   expect(t.channelSent.at(-1)!.content).toBe('Queued (#2) by Sam: mine copper · React 👍 to vote it up');
+  t.db.close();
+});
+
+test('/queue takes a request also under the option name of older versions, which Discord can still show for an hour', async () => {
+  const t = talk();
+  expect((await t.command('sam', 'queue', { instruction: 'mine copper' }))[0]!.content).toBe('I start now: mine copper');
+  t.db.close();
+});
+
+test('a display name with a masked link gives no link in the private answers to others', async () => {
+  const eve = '[Free](https://evil.example/x)';
+  const t = talk();
+  await t.press(eve, CHECK_BANK_BTN_ID);
+  await t.command(eve, 'queue', { request: 'mine 5 iron ore' });
+  const said = [
+    (await t.command('sam', 'queue'))[0]!.content,
+    (await t.press('sam', CHECK_BANK_BTN_ID)).replies[0]!.content,
+    t.router.statusText(),
+  ];
+  expect(said[1]).toStartWith('Already on it: ');
+  for (const text of said) {
+    expect(text).toContain('Free');
+    expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
+  }
   t.db.close();
 });
 
@@ -2078,6 +2102,7 @@ describe('stop and cancel', () => {
     const t = talk();
     const robin = await t.say('robin', 'fish trout');
     const { receipt } = t.finish('done');
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe('That request already ended.');
     await t.say('sam', 'chop logs');
     for (const word of ['stop', 'cancel']) {
       for (const to of [robin.id, receipt]) {
@@ -2087,6 +2112,17 @@ describe('stop and cancel', () => {
     expect(t.ctx.current!.abort.signal.aborted).toBe(false);
     expect((await t.say('robin', 'stop')).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
     expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    t.db.close();
+  });
+
+  test('a reply "stop" to an older run of the autopilot is a plain stop', async () => {
+    const t = talk();
+    const run = t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    const { receipt } = t.finish('done');
+    expect(t.db.rowByMessage(t.guild, receipt)!.id).toBe(run);
+    await t.say('sam', 'chop logs');
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
     t.db.close();
   });
 
@@ -2104,7 +2140,6 @@ describe('stop and cancel', () => {
     t.db.close();
   });
 
-    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe('That request already ended.');
   test('"cancel" leaves an autopilot run alone while an own request waits, and stops the own work first', async () => {
     const t = talk();
     t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
@@ -2115,17 +2150,6 @@ describe('stop and cancel', () => {
     await t.say('robin', 'fish trout');
     t.db.enqueueInstruction(t.guild, 'Robin', 'chop logs', 'instruction', { userId: 'robin' });
     await t.say('robin', 'cancel');
-  test('a reply "stop" to an older run of the autopilot is a plain stop', async () => {
-    const t = talk();
-    const run = t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
-    t.ctx.runNext();
-    const { receipt } = t.finish('done');
-    expect(t.db.rowByMessage(t.guild, receipt)!.id).toBe(run);
-    await t.say('sam', 'chop logs');
-    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
-    t.db.close();
-  });
-
     expect(t.ctx.current!.abort.signal.aborted).toBe(true);
     expect(t.queue()).toEqual(['Robin: fish trout', 'Robin: chop logs']);
     t.db.close();
