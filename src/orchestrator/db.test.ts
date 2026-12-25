@@ -201,7 +201,7 @@ describe('orchestrator db', () => {
     const root = ended('complete 3 quests', 'continuing');
     const step = db.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continue', { userId: 'u1' });
     giveUp(step);
-    expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: step, request: 'complete 3 quests', outcome: 'stopped' }]);
+    expect(db.resumeTarget('g1', step)).toMatchObject({ id: step, request: 'complete 3 quests', outcome: 'stopped' });
     expect(db.resumeTarget('g1', root)).toBeNull();
 
     // Nobody asked for a timer, so it leaves no result.
