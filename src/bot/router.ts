@@ -491,8 +491,11 @@ export function createGuildRouter(ctx: GuildContext) {
     return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${votes > 0 ? ` (👍 ${votes})` : ''}`;
   });
 
-  /** The Status reply text, already cleaned for Discord; also the status facts of a quick answer. */
-  function statusText(includeOperatorInfo = false, paused = db.isPaused(guildCfg.name)): string {
+  /**
+   * The Status reply text, already cleaned for Discord; also the status facts of a quick answer.
+   * `underPicture`: the picture shows the account, so the text says only what the picture has no room for.
+   */
+  function statusText(includeOperatorInfo = false, paused = db.isPaused(guildCfg.name), underPicture = false): string {
     const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
     const timers = db.listTimers(guildCfg.name);
     const b = budget.status();
@@ -533,12 +536,12 @@ export function createGuildRouter(ctx: GuildContext) {
     const slayer = slayerLine(db.getSeen<SlayerTask | null>(guildCfg.name, 'slayer'), Date.now());
     const lastRequest = lastInstructionText(db.lastFinishedInstruction(guildCfg.name));
     const head = clean([
-      `**Now:** ${nowText}${goalText}${pausedText}`,
-      ...(!includeOperatorInfo ? [playerGameLine] : []),
+      ...(underPicture && !current ? [] : [`**Now:** ${nowText}${goalText}${pausedText}`]),
+      ...(!includeOperatorInfo && !underPicture ? [playerGameLine] : []),
       ...(slayer ? [slayer.replace(/^Slayer task:/, '**Slayer task:**')] : []),
       ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest.replace(/^Last instruction:/, '**Last request:**')), 380)] : []),
-      `**Queue:** ${queueText}`,
-      `**Timers:** ${timerText}`,
+      ...(underPicture && !waiting.length ? [] : [`**Queue:** ${queueText}`]),
+      ...(underPicture && !timers.length ? [] : [`**Timers:** ${timerText}`]),
     ].join('\n'));
     const tail = clean([
       ...(scriptLine ? [`**Scripts:** ${scriptLine}`] : []),
@@ -546,7 +549,7 @@ export function createGuildRouter(ctx: GuildContext) {
       // Players see the spend only with DISCORD_SHOW_SPEND; operators always see it.
       ...(includeOperatorInfo || cfg.showSpend ? [`**Spend:** $${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} this period, $${b.todaySpentUsd.toFixed(2)} of $${b.dailyAllowanceUsd.toFixed(2)} today${cfg.guilds.length > 1 ? `, all guilds $${b.globalSpentUsd.toFixed(2)} of $${b.globalCapUsd.toFixed(2)}` : ''}${b.reason ? ` (${b.reason})` : b.routineOnly ? ' (budget low: small model only)' : ''}`] : []),
     ].join('\n'));
-    const out = [head, ...(threads ? [threads] : []), tail].join('\n');
+    const out = [head, threads, tail].filter(Boolean).join('\n');
     if (!includeOperatorInfo) return capDiscordText(out);
     // Reserve space for the pause indicator, closing fence and omission notice. Clean before
     // measuring so a redacted name, a broken mention or an emoji cannot change the cut.
@@ -752,7 +755,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const picture = card ? await card.picture() : null;
     if (ctx.stopping) return;
     const files = picture ? [pictureFile(picture.png, 'status.png', picture.alt)] : [];
-    const panel = statusPanel(operator, userId);
+    const panel = statusPanel(operator, userId, files.length > 0);
     const paused = db.isPaused(guildCfg.name);
     const payload = { ...panel(paused), ...(files.length > 0 ? { files } : {}) };
     if (deferred) {
@@ -763,7 +766,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
   }
 
-  function statusPanel(operator: boolean, userId: string | undefined) {
+  function statusPanel(operator: boolean, userId: string | undefined, underPicture = false) {
     const rowButtons: ButtonBuilder[] = [];
     const waiting = db.listQueue(guildCfg.name)
       .filter(r => r.status === 'waiting' && (r.wake === 'instruction' || r.wake === 'continue' || (operator && r.wake === 'timer')));
@@ -789,7 +792,7 @@ export function createGuildRouter(ctx: GuildContext) {
     // Discord takes at most 5 buttons per row and 5 rows: one control row plus up to two timer rows.
     const timerRows: ButtonBuilder[][] = [];
     for (let i = 0; i < timerButtons.length; i += 5) timerRows.push(timerButtons.slice(i, i + 5));
-    const snapshot = statusText(operator, !operator && db.isPaused(guildCfg.name));
+    const snapshot = statusText(operator, !operator && db.isPaused(guildCfg.name), !operator && underPicture);
     return (paused: boolean) => {
       const actions = operator ? [new ButtonBuilder()
         .setCustomId(paused ? RESUME_BTN_ID : PAUSE_BTN_ID)

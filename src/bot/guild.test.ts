@@ -5082,7 +5082,7 @@ describe('links in AI- and game-derived bot messages', () => {
 
     expect(replies).toHaveLength(2);
     for (const { content } of replies) {
-      expect(content).toContain('\n**Threads:** <#223456789012345678> \u00b7 <#323456789012345678>\n');
+      expect(content).toEndWith('\n**Threads:** <#223456789012345678> \u00b7 <#323456789012345678>');
       expect(content).toContain('(goal: meet in <\u200b#123> and ask <\u200b@123>)');
       expect(content).not.toContain('<#123>');
       expect(content).not.toContain('<@123>');
@@ -5175,7 +5175,7 @@ describe('links in AI- and game-derived bot messages', () => {
     } as unknown as ButtonInteraction);
 
     expect(replies).toHaveLength(1);
-    expect(replies[0]!.content).toContain('\n**Threads:** <#223456789012345678>\n');
+    expect(replies[0]!.content).toEndWith('\n**Threads:** <#223456789012345678>');
     expect(replies[0]!.content).not.toContain('@everyone');
     await guild.stop();
     db.close();
@@ -5668,12 +5668,12 @@ describe('idle logout and the login before work', () => {
     const fx = makeFixture({ ...tab.opts, cards: true, drawCard: async kind => { drawn.push(kind); return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); } });
     const guild = await startGuild(fx.sh, fx.gCfg);
     await guild.attach(fx.discord, () => {});
-    const replies: { content: string }[] = [];
+    const replies: { content: string; files?: { description: string }[] }[] = [];
     await guild.onButton({
       customId: STATUS_ID, member: { roles: [] }, user: { id: 'u1' },
       reply: async (p: { content: string }) => { replies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(replies[0]!.content).toContain('**Game:** Resting. Send a request and I log back in.');
+    expect(replies[0]!.files![0]!.description).toContain('Resting. Send a request and I log back in.');
     for (const id of [SKILLS_BTN_ID, INVENTORY_BTN_ID, EQUIPMENT_BTN_ID, NEARBY_BTN_ID]) {
       await guild.onButton({
         customId: id, member: { roles: [] }, user: { id: `u-${id}` },

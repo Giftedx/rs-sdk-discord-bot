@@ -358,6 +358,15 @@ describe('createGuildRouter', () => {
     await press();
     expect(flags).toBe(MessageFlags.Ephemeral);
     expect(edits[0]!.files).toEqual([expect.objectContaining({ name: 'status.png', description: 'Status card. Ready for your next request.' })]);
+    // The picture shows that nothing runs and nothing waits, so the text does not say it too.
+    expect(edits[0]!.content).toBe('');
+    const done = db.enqueueInstruction(ctx.guildCfg.name, 'Sam', 'chop 2 logs', 'instruction', { userId: 'u9' });
+    db.startInstruction(done);
+    db.finishInstruction(done, 'done', 'I chopped 2 logs.', 0);
+    db.enqueueInstruction(ctx.guildCfg.name, 'Alex', 'fish shrimps', 'instruction', { userId: 'u8' });
+    await press();
+    expect(edits.pop()!.content!.split('\n')).toEqual(['**Last request:** "chop 2 logs" → I chopped 2 logs.', '**Queue:** 1. #2: fish shrimps — by Alex']);
+    db.cancelWaiting(2);
     // Without a picture the words still arrive.
     ctx.card = { picture: async () => null } as unknown as GuildContext['card'];
     await press();
