@@ -75,17 +75,32 @@ export function buttonNow(ctx: Db, row: InstructionRow): ReturnType<typeof resul
   return further ? resultRow(row.id, endOf(ctx, row), false) : [];
 }
 
-/** Brings an older result up to date: it keeps only the button and the promise that fit now. A failure is only logged. */
-export async function refreshResult(ctx: Ctx, id: number | null | undefined): Promise<void> {
+/**
+ * Brings the message of a result up to date: it keeps only the button and the promise that fit now. `why` is the
+ * line for a next step that somebody ended. A failure is only logged.
+ */
+export async function refreshResult(ctx: Ctx, id: number | null | undefined, why?: string): Promise<void> {
   const { db } = ctx;
   try {
     const row = id ? db.getInstruction(id) : null;
     const receipt = row && db.receiptOf(row.id);
-    if (!row || !receipt) return;
-    const outcome = db.requestOutcome(row.id);
-    // A cancelled step makes its request "stopped", and the text can still promise the step.
-    if (outcome === 'continuing' || outcome === 'stopped') await changePromise(ctx, row.id);
-    else await ctx.channel?.messages?.edit(receipt, { components: buttonNow(ctx, row) });
+    const messages = ctx.channel?.messages;
+    if (!receipt || !messages) return;
+    const ended = endOf(ctx, row);
+    // Only a result that promised a step changes its words. A cancelled step makes it "stopped".
+    if (ended !== 'continuing' && ended !== 'stopped') {
+      await messages.edit(receipt, { components: buttonNow(ctx, row) });
+      return;
+    }
+    // The cache can still hold the text from before the result, and that text must not come back.
+    const message = await messages.fetch({ message: receipt, force: true });
+    // The queue is read after the wait: of two changes at once, the older one can get its message last.
+    const lines = message.content.replace(/^\*\*[^*\n]+\*\*/, `**${RECEIPT_LABELS[endOf(ctx, row)]}**`).split('\n');
+    // The promise is under the report, and the report can have such a line too.
+    const at = lines.findLastIndex(l => l.startsWith(PROMISE));
+    const content = at < 0 ? lines.join('\n')
+      : resultText(ctx, lines.slice(0, at).join('\n'), [why ? `-# ${why}` : promiseNow(ctx, row), ...lines.slice(at + 1)].join('\n'));
+    await message.edit({ content, components: buttonNow(ctx, row), allowedMentions: { parse: [] } });
   } catch (err) {
     ctx.log(`the result of instruction ${id} was not changed: ${errText(err)}`);
   }
@@ -112,31 +127,8 @@ export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; req
     if (opts.request !== undefined && step?.rootId !== opts.request) continue;
     if (!db.cancelWaiting(row.id, opts.summary) || !step) continue;
     lost.push({ request: step.rootId, user: row.user, userId: row.userId, text: step.request });
-    void withdrawPromise(ctx, step.rootId, opts.why).catch(err => ctx.log(`the result of request ${step.rootId} was not changed: ${errText(err)}`));
+    void refreshResult(ctx, db.lastResultOf(step.rootId)?.id, opts.why);
   }
   if (lost.length) ctx.log(`${opts.summary} Waiting next step of ${lost.map(l => `request ${l.request}`).join(', ')} cancelled`);
   return lost;
-}
-
-async function withdrawPromise(ctx: Ctx, request: number, why: string): Promise<void> {
-  const last = ctx.db.lastResultOf(request);
-  if (last) await changePromise(ctx, last.id, `-# ${why}`);
-}
-
-/** Brings the label, the line about the next step and the button of a result in line with the queue. `why` is the line for a step that somebody ended. */
-async function changePromise(ctx: Ctx, id: number, why?: string): Promise<void> {
-  const { db } = ctx;
-  const receipt = db.receiptOf(id);
-  // The cache can still hold the text from before the result, and that text must not come back.
-  const message = receipt && await ctx.channel?.messages?.fetch({ message: receipt, force: true });
-  // Read after the wait: of two changes at once, the older one can get its message last.
-  const row = db.getInstruction(id);
-  if (!message || !row) return;
-  const label = RECEIPT_LABELS[db.requestOutcome(id) === 'stopped' ? 'stopped' : 'continuing'];
-  const lines = message.content.replace(/^\*\*[^*\n]+\*\*/, `**${label}**`).split('\n');
-  // The promise is under the report, and the report can have such a line too.
-  const at = lines.findLastIndex(l => l.startsWith(PROMISE));
-  const content = at < 0 ? lines.join('\n')
-    : resultText(ctx, lines.slice(0, at).join('\n'), [why ?? promiseNow(ctx, row), ...lines.slice(at + 1)].join('\n'));
-  await message.edit({ content, components: buttonNow(ctx, row), allowedMentions: { parse: [] } });
 }
