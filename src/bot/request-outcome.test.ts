@@ -524,6 +524,10 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop twenty oak logs', 'unverified', ['? I only observed 19 of the requested 20 items gained.'], oak(19)],
       ['chop at least 10 oak logs', 'done', ['+ Oak logs +12'], oak(12)],
       ['chop at least 10 oak logs', 'unverified', ['? I only observed 9 of the requested 10 items gained.'], oak(9)],
+      // The bot names what did not come, but only when it knows the words: the logs of the third request came.
+      ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }]],
+      ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
+      ['chop 10 oak logs somehow', 'unverified', [], oak(10)],
       // Only a normal tree falls at its first log.
       ['chop 10 trees', 'done', ['+ Logs +10'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
       ['chop 10 trees', 'done', ['+ Oak logs +10', '? I did not check "10 trees".'], oak(10)],

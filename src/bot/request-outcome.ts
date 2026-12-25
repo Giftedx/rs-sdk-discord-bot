@@ -326,7 +326,7 @@ const counted = (n: number, name: string) => plural(n) + ' ' + (n === 1 ? name.r
 
 /** Only the words of the game count: a Slayer Master names a task, and a system message ends it. */
 function slayerTask(text: string, f: Facts): Finding | null {
-  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |ur |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
+  const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
   if (!task || (!task[2] && task[1] !== 'get')) return null;
   // "Get a Slayer task, then finish the Slayer task": the end of an older task proves nothing about the new one.
   const { did: { slayer: seen }, taken } = f;
@@ -591,7 +591,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (!short) return yes(items.map((item, i) => shown(item) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
     if (exact && short.n > 0) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
-    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name)) return unknown('I saw no new ' + name + '.');
+    // "10 oak logs somehow" has an unknown word after an item that came in. "I saw no new oak logs somehow" would be untrue.
+    const came = () => name.split(' ', 6).some((_, n, words) => n > 0 && gathered(did.gained, verb, words.slice(0, n).join(' ')).length > 0);
+    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name) && !came()) return unknown('I saw no new ' + name + '.');
   }
 
   const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:(?:the|your|our|my|their|all|any|some) )?(.+)))?$/.exec(bare(text)) ?? [];
