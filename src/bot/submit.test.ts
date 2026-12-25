@@ -114,6 +114,21 @@ describe('createSubmitter', () => {
     f.db.close();
   });
 
+  test('a Confirm button from before a restart confirms nothing', async () => {
+    const f = fixture({ confirm: true });
+    const ask = (queue: typeof f.queue, text: string) => {
+      const staged = queue.submit({ userId: 'robin', author: 'Robin', text });
+      return JSON.stringify(staged).match(new RegExp(`${CONFIRM_INST_PREFIX}(\\d+)`))![1]!;
+    };
+    const old = ask(f.queue, 'drop the key');
+    await Bun.sleep(2);
+    const restarted = createSubmitter(f.ctx, () => {});
+    const next = ask(restarted, 'sell all my runes');
+    expect(restarted.stagedRequest(old)).toBeNull();
+    expect(restarted.stagedRequest(next)?.text).toBe('sell all my runes');
+    f.db.close();
+  });
+
   test('a player has at most four open confirmations', () => {
     const f = fixture({ confirm: true });
     const ask = (userId: string) => f.queue.submit({ userId, author: userId, text: 'drop all my logs' });

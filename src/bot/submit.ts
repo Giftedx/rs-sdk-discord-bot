@@ -119,7 +119,8 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
   const admit = createAdmission({ max: cfg.queueMax, userCooldownMs: cfg.userCooldownMs });
   // The prompts that wait for Confirm, by the token in their buttons. Never persisted.
   const staged = new Map<string, { request: PlayerRequest; expiresAt: number }>();
-  let lastToken = 0;
+  // Not from 0: after a restart, the button of an old prompt would confirm a newer request.
+  let lastToken = Date.now();
   /** The words of each message that asked for a row. An edit changes the request when they are the text of the row. */
   const asked = new Map<string, string>();
 
