@@ -45,15 +45,35 @@ export function parseQuickAnswer(raw: string): QuickAnswer {
   return parseQuickAnswerRaw(raw).result;
 }
 
+const YES = 'yes|yep|yup|yeah|ya|sure(?: thing)?|ok(?:ay)?|absolutely|definitely';
+const YES_RE = new RegExp(`^(?:${YES})\\b`);
+
 // A qualification like "yes but don't spend coins" must never be lost.
 export function offerReply(text: string): 'accept' | 'clarify' | null {
   const words = text.toLowerCase().replace(/[,!.]+/g, ' ').trim().replace(/\s+/g, ' ');
-  const yes = /^(?:yes|yep|yup|yeah|ya|sure(?: thing)?|ok(?:ay)?|absolutely|definitely)\b/.exec(words);
+  const yes = YES_RE.exec(words);
   const rest = yes ? words.slice(yes[0].length).trim() : words;
   if (yes && /^(?:please|pls|plz|thanks|thank you|thx|ty|mate|dumb ?ass)?$/.test(rest)) return 'accept';
   if (/^(?:please )?(?:go ahead|go for it|(?:do|try) (?:it|that))(?: (?:please|pls|thanks|thank you))?$/.test(rest)) return 'accept';
   if (yes || /^(?:go ahead|go for it|(?:do|try) (?:it|that))\b/.test(rest)) return 'clarify';
   return null;
+}
+
+const RESUME_RE = new RegExp(`^(?:(?:${YES}|please|pls)[\\s,.!]+)*(?:continue|keep going|carry on|go on|(?:(?:try|do) (?:it |that )?)again|retry)(?:\\s+with\\s+(\\S.*)|(?:[\\s,.!]+(?:please|pls|thanks|thank you|thx))*[\\s.!]*)$`, 'is');
+
+/**
+ * "Continue", "yes, try again please" or "go on with the west gate": the player wants an earlier result taken
+ * further. `detail` is what they add to the request. Not "resume": an operator ends the pause with that word.
+ */
+export function resumeReply(text: string): { detail: string | null } | null {
+  const m = RESUME_RE.exec(text.trim());
+  return m && { detail: m[1] ?? null };
+}
+
+/** The question in a text of the bot: the last sentence that ends with "?", else the whole text. On one line. */
+export function askedSentence(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.split(/(?<=[.!?]) /).findLast(s => s.endsWith('?')) ?? flat;
 }
 
 export interface QuestionInput {
@@ -79,12 +99,14 @@ const buildBotGuide = (readAll: boolean): string =>
     'bot_guide',
     [
       'How this Discord bot works:',
-      '- Players can invent a strategy, specify limits and choose when to stop. The AI can write and reuse TypeScript scripts to carry out game instructions. The examples in /help are starting points.',
-      '- A question alone starts no gameplay. Only the player who asked can accept the latest specific offer by replying yes to it within two minutes.',
+      '- Players can invent a strategy, specify limits and choose when to stop. The AI can write and reuse TypeScript scripts to carry out a request. The examples in /help are starting points.',
+      '- A question alone starts no gameplay. Only the player who asked can accept the latest specific offer, within two minutes: with the button Yes, do it under the answer, or by replying yes.',
       `- Channel mode: ${readAll ? 'reads every message in this channel (no @mention needed), or use /queue.' : 'answers @mentions, replies to the bot, or /queue.'}`,
-      '- Slash commands: /help (beginner guide), /status (private stat sheet & queue controls), /queue (view queue or add a request), /cancel (cancel your waiting request, or latest if id omitted), /stop (stop current action), /story (our latest feats and the players whose requests made them; /story forget_me:true takes your name out), /pause (operators only).',
+      '- Slash commands: /help (beginner guide), /status (private stat sheet & queue controls), /queue (what waits, or add a request), /cancel (takes back your newest request that waits or its next step, or the one with the id), /stop (ends the work that runs and every next step that waits, also for other players), /story (our latest feats and the players whose requests made them; /story forget_me:true takes your name out), /pause (operators only).',
       '- Status Card buttons: Status, Our Story (feats and players), Skills, Inventory, Equipment, Bank, Quests (open quests with the next step, and finished quests), Market (GE) (Grand Exchange marketplace), Nearby (area map when available, monsters, players and loot), Adventure Log (event feed thread), Gallery (milestone & death screenshots), Prayer (points, active prayers and unlock levels), How to Play.',
       '- Queue reactions: react 👍 on a queued request message to vote it higher in the queue (you cannot vote on your own request); react ❌ on your own waiting request to cancel it.',
+      '- Replies: "stop" or "cancel" as a reply to a message of a request ends only that request. When a result asks its player something, the reply of that player is the answer. "continue" or "try again" takes your last result further within 24 hours, and so do the buttons under a result.',
+      '- A message to the bot that got no answer, or only ⏱️ because it came too soon: its author can react 🤖 to it within 10 minutes, and the bot takes it.',
       '- Game basics (2004-era RuneScape / rs-sdk, including Members areas and Slayer): shared character with 28 inventory slots, skills (levels 1-99), banks for safe item storage, NPC shops for buying and selling, built-in combat eat/flee protections, and Lumbridge respawn on death. The Grand Exchange may not be reachable on this server.',
       `- Limits: ${BOT_LIMITS}`,
       '- Long tasks: a big goal runs as a series of time-limited jobs (15 minutes each by default); the bot keeps going on its own and shows progress on the status card. Anyone can say "stop" at any time.',
@@ -105,7 +127,7 @@ export function questionParts(q: QuestionInput): { system: string; user: string 
     ...(personality ? ['', 'Your personality (stay in character while keeping facts exact):', personality] : []),
     '',
     'Answer the question below in at most three short, friendly sentences, from the facts here. Do not invent facts or claim that answering starts a game action.',
-    'Return only JSON {"answer":"your answer","action":null}. Only when useful, set action to one specific in-game action like "try the nearby door". I append "Shall I …?" myself. Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can reply yes to request that exact action.',
+    'Return only JSON {"answer":"your answer","action":null}. Only when useful, set action to one specific in-game action like "try the nearby door". I append "Shall I …?" myself. Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can press a button or reply yes to request that exact action.',
     'If they ask for something on the limits list in <bot_guide> (such as trading with or following a player), say kindly that you cannot do it, give the reason in a few words, and offer something close that you can do.',
     'If the person is rude, swears or insults you, stay calm and friendly. Never insult them back and never repeat their words. Accept the complaint in a few light words, then offer a fix: say that they can type "stop", or tell you what they wanted instead.',
     'Explain things simply, for somebody who never played the game, and never talk down to them.',

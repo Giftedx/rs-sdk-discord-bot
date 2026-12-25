@@ -464,6 +464,22 @@ export function openDb(path: string, now: () => number = Date.now) {
     }
     return true;
   };
+
+  /**
+   * The row with the newest result, in any state: of the request that this message belongs to, else of this player
+   * (never by display name). A plain reply is no result of a player.
+   */
+  const newestResult = (guild: string, by: { target: string } | { userId: string }): InstructionRow | null => {
+    // "+guild": without it the planner reads every row of the guild to find the few of one message.
+    const [where, value] = 'target' in by
+      ? [`+i.guild = ?1 AND i.id IN (SELECT instruction_id FROM request_results WHERE root_id IN (
+          SELECT id FROM instructions WHERE message_id = ?2 UNION SELECT root_id FROM request_results WHERE receipt_id = ?2))`, by.target]
+      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND r.outcome <> 'reply'", by.userId];
+    const r = db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+      WHERE ${where} ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, value) as Raw | null;
+    return r ? toInstruction(r) : null;
+  };
+
   chmodDbFiles(path);
 
   let spendVer = 0;
@@ -520,6 +536,13 @@ export function openDb(path: string, now: () => number = Date.now) {
     waitingByMessage(guild: string, messageId: string): number | null {
       const r = db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' AND message_id = ?').get(guild, messageId) as { id: number } | null;
       return r?.id ?? null;
+    },
+    /** The newest row that this Discord message asked for or shows the result of, in any status, or null. */
+    rowByMessage(guild: string, messageId: string): InstructionRow | null {
+      const r = db.query(`SELECT * FROM instructions WHERE +guild = ? AND id IN (
+        SELECT id FROM instructions WHERE message_id = ? UNION SELECT instruction_id FROM request_results WHERE receipt_id = ?
+      ) ORDER BY id DESC LIMIT 1`).get(guild, messageId, messageId) as Raw | null;
+      return r ? toInstruction(r) : null;
     },
     /** The Discord message that asked for this row, or null. */
     messageIdOf(id: number): string | null {
@@ -623,16 +646,11 @@ export function openDb(path: string, now: () => number = Date.now) {
       const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
       return row?.outcome as string ?? null;
     },
-    /**
-     * The results of the last 24 hours that a message can mean: the one it replies to, else the last result
-     * of this player. Never select by display name.
-     */
+    newestResult,
+    /** The newest result as a message can take it further, or nothing. */
     resumeCandidates(guild: string, by: { target: string } | { userId: string }): ResumeTarget[] {
-      const [where, value] = 'target' in by
-        ? ['? IN (step.message_id, root.message_id, r.receipt_id)', by.target]
-        : [`step.id = (SELECT x.instruction_id FROM request_results x JOIN instructions s ON s.id = x.instruction_id
-            WHERE s.guild = step.guild AND s.user_id = ? AND x.outcome <> 'reply' ORDER BY s.ended_at DESC, s.id DESC LIMIT 1)`, by.userId];
-      return db.query(`${RESUME_SQL} AND ${where} ORDER BY step.ended_at DESC, step.id DESC LIMIT 2`).all(guild, now() - DAY_MS, value) as ResumeTarget[];
+      const newest = newestResult(guild, by);
+      return newest ? db.query(`${RESUME_SQL} AND step.id = ?`).all(guild, now() - DAY_MS, newest.id) as ResumeTarget[] : [];
     },
     /** One result by the ID of its step, or null when it is done, too old or already resumed. */
     resumeTarget(guild: string, id: number): ResumeTarget | null {

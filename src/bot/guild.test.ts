@@ -2483,9 +2483,9 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(msgReplies.at(-1)).toBe('I am not doing anything right now.');
 
     await sendChat('m-op-instr', opMember, 'chop oak trees');
-    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
+    expect(msgReplies.at(-1)).toBe('You need the <@&111111111111111111> role to send requests. You can watch the status card, the Adventure Log and the Gallery.');
     await sendChat('m-op-q', opMember, 'what level am I?');
-    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
+    expect(msgReplies.at(-1)).toBe('You need the <@&111111111111111111> role to send requests. You can watch the status card, the Adventure Log and the Gallery.');
     expect(smallCalls).toBe(0);
 
     // F-017: in role-gated channel, outsider cannot click [Stop], while allowed teammate CAN stop an autonomous (userId: null) job.
@@ -2503,7 +2503,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       user: { id: 'outsider' },
       reply: async (p: { content: string }) => { stopBtnReplies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(stopBtnReplies.at(-1)?.content).toBe('You do not have permission to stop that.');
+    expect(stopBtnReplies.at(-1)?.content).toBe('You need the <@&111111111111111111> role to stop that.');
 
     await guild.onButton({
       customId: stopCustomId,
@@ -2568,7 +2568,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     } as unknown as ButtonInteraction);
     expect(rejected).toHaveLength(1);
     expect(rejected[0]!.flags).toBe(MessageFlags.Ephemeral);
-    expect(rejected[0]!.content).toBe('You do not have the role that can see that.');
+    expect(rejected[0]!.content).toBe('You need the <@&111111111111111111> role to see that.');
 
     await guild.stop();
     db.close();
@@ -4128,7 +4128,7 @@ describe('the Stop button of a request in continue mode', () => {
     const replies: string[] = [];
     await guild.onButton(stopButtonFor(root, replies));
     await waitFor(() => db.getInstruction(next)?.status === 'stopped');
-    expect(replies).toEqual(['Stopping what I was doing.']);
+    expect(replies.join('\n')).toStartWith("Stopping alice's request: do 3 quests");
     await guild.stop();
     db.close();
   });
@@ -4160,7 +4160,7 @@ describe('the Stop button of a request in continue mode', () => {
     expect(db.getInstruction(next)?.status).toBe('stopped');
     expect(db.getInstruction(otherNext)?.status).toBe('waiting');
     expect(db.getInstruction(player)?.status).toBe('running');
-    expect(replies).toEqual(['That step already ended. Its next step will not run.']);
+    expect(replies).toEqual(['Okay, I ended the next step of alice: do 3 quests. alice can say continue.']);
     await guild.stop();
     db.close();
   });
@@ -4225,7 +4225,7 @@ describe('a classified chat stop', () => {
     await pending;
 
     expect(h.gateFor('B').aborted).toBe(false);
-    expect(h.replies).toEqual(['That instruction already ended.']);
+    expect(h.replies).toEqual(['That request already ended.']);
     h.gateFor('B').release();
     await waitFor(() => db.getInstruction(idB)?.status !== 'running', 'the next instruction to end');
     expect(db.getInstruction(idB)?.status).toBe('done');
@@ -4267,7 +4267,7 @@ describe('a classified chat stop', () => {
     await pending;
 
     expect(h.gateFor('A').aborted).toBe(true);
-    expect(h.replies).toEqual(['Okay, I am stopping what I was doing.']);
+    expect(h.replies).toEqual(["Okay, I am stopping alice's request: chop oak trees."]);
     await waitFor(() => db.getInstruction(idA)?.status !== 'running', 'the stopped instruction to end');
     expect(db.getInstruction(idA)?.status).toBe('stopped');
     await guild.stop();
@@ -4387,7 +4387,7 @@ describe('operator control of AI timers', () => {
     const removed: Payload[] = [];
     await guild.onButton(buttonClick(dropId, { roles: [OPERATOR_ROLE] }, removed));
     expect(db.listTimers(gCfg.name).map(t => t.id)).toEqual(timers.slice(0, -1).map(t => t.id));
-    expect(removed[0]?.content).toBe(`Removed timer #${last.id}.`);
+    expect(removed[0]?.content).toBe('I removed the timer: check the furnace.');
 
     const again: Payload[] = [];
     await guild.onButton(buttonClick(dropId, { roles: [OPERATOR_ROLE] }, again));
@@ -4444,7 +4444,7 @@ describe('operator control of AI timers', () => {
 
     await guild.onCommand(cancelCmd({ roles: [OPERATOR_ROLE] }));
     expect(db.getInstruction(rowId)?.status).not.toBe('waiting');
-    expect(replies.at(-1)?.content).toBe(`Cancelled queued request #${rowId}.`);
+    expect(replies.at(-1)?.content).toBe('Okay, I removed a timer from the queue: set another 10-minute timer with this same note.');
     await guild.stop();
     db.close();
   });
@@ -4531,7 +4531,7 @@ describe('refusal and limit replies', () => {
     const replies: string[] = [];
     try {
       for (let i = 0; i < 20; i++) await guild.onMessage(outsiderSays('u-out', `m-${i}`, replies), `chop trees ${i}`, true, async () => [], 'bot');
-      expect(replies).toEqual(['You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!']);
+      expect(replies).toEqual([`You need the <@&${ALLOWED_ROLE}> role to send requests. You can watch the status card, the Adventure Log and the Gallery.`]);
       setSystemTime(new Date(Date.now() + 31_000));
       await guild.onMessage(outsiderSays('u-out', 'm-later', replies), 'chop trees later', true, async () => [], 'bot');
       expect(replies).toHaveLength(2);
@@ -5448,7 +5448,7 @@ describe('/goal and the autopilot controls', () => {
   test('/goal shows the goal and the autopilot to allowed members only, ephemerally', async () => {
     const t = await goalFixture();
     await t.guild.onCommand(t.cmd('goal', { roles: [] }));
-    expect(t.replies.at(-1)!.content).toContain('do not have the role');
+    expect(t.replies.at(-1)!.content).toBe('You need the <@&223456789012345678> role to see or stop the goal.');
     await t.guild.onCommand(t.cmd('goal', member));
     const text = t.replies.at(-1)!.content!;
     expect(t.replies.at(-1)!.flags).toBe(MessageFlags.Ephemeral);
@@ -5516,14 +5516,14 @@ describe('/goal and the autopilot controls', () => {
     const a = cont();
     await t.guild.onCommand(t.cmd('stop', member));
     expect(t.db.getInstruction(a)!.status).toBe('stopped');
-    expect(t.replies.at(-1)?.content).toContain('cancelled the waiting continuation');
+    expect(t.replies.at(-1)?.content).toBe('Okay, I stopped the autopilot. I also ended the next step of your request: do 5 quests. You can say continue.');
     const b = cont();
     t.guild.setPaused(true);
     expect(t.db.getInstruction(b)!.status).toBe('stopped');
     const c = cont();
     const cancel = { ...t.cmd('cancel', member), options: { getString: () => null, getBoolean: () => null, getInteger: () => c } } as unknown as ChatInputCommandInteraction;
     await t.guild.onCommand(cancel);
-    expect(t.replies.at(-1)!.content).toBe(`Cancelled queued request #${c}.`);
+    expect(t.replies.at(-1)!.content).toBe('Okay, I ended the next step of your request: do 5 quests. You can say continue.');
     expect(t.db.getInstruction(c)!.status).toBe('stopped');
     await t.guild.stop();
     t.db.close();
@@ -5536,7 +5536,7 @@ describe('/goal and the autopilot controls', () => {
     t.db.enqueueInstruction(t.gCfg.name, 'alice', text, 'continue', { userId: 'u1' });
     await t.guild.onCommand(t.cmd('queue', member));
     const listed = t.replies.at(-1)!.content!;
-    expect(listed).toContain('Continue request #41 (step 2 of 6): do 5 quests');
+    expect(listed).toEndWith(': do 5 quests (step 2 of 6) — by alice');
     expect(listed).not.toContain('$');
     await t.guild.stop();
     t.db.close();

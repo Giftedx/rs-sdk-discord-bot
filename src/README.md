@@ -9,6 +9,9 @@ A player says `Try the west door once, then stop`. A locked door can end that re
 | Question | Read first | Check |
 | --- | --- | --- |
 | Did the bot hear a question or an instruction? | [Router](bot/router.ts) and [answers and offers](bot/answer.ts) | [Router tests](bot/router.test.ts) |
+| Which facts does an answer get? | [Questions](bot/questions.ts) | [Router tests](bot/router.test.ts) |
+| What does each request pass on its way into the queue? | [Submit](bot/submit.ts) | [Submit tests](bot/submit.test.ts) |
+| What does a stop, a cancel or a reply to a request end? | [Stop](bot/stop.ts) | [Router tests](bot/router.test.ts) |
 | Who can change the order? | [Votes](discord/queue-votes.ts) and [SQLite queue](orchestrator/db.ts) | [Queue tests](discord/queue-votes.test.ts) |
 | What runs next? | [Wake rules](orchestrator/wakes.ts), [executor](bot/executor.ts) and [agent loop](agent/loop.ts) | [Guild simulations](bot/guild.test.ts) |
 | How does a job reach the game? | [Job runner](box/job-runner.ts), [proxy](gamelink/proxy.ts) and [action policy](gamelink/policy.ts) | [Local smoke test](../docs/running-the-bot.md#smoke-test-without-discord) |

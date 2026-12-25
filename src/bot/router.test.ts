@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags, PermissionFlagsBits,
+  type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel,
+} from 'discord.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,11 +13,14 @@ import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { continuationText, parseContinuation } from '../shared/continuation';
 import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
 import { bankSeen, geSeen, INFO_KINDS, shopSeen, tradeSeen } from './info-cards';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
+import { rowDisplayText } from './executor';
+import { ANSWER_BTN_PREFIX, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { validateCardData } from '../cards/schema';
@@ -22,7 +28,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import { linkLeaks } from '../testing/link-leaks';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, MORE_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, MORE_BTN_ID, OFFER_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -95,6 +101,7 @@ function makeRouterFixture(opts: {
   const db = openDb(':memory:');
   const channelSent: { id: string; content: string }[] = [];
   const drawnCards: string[] = [];
+  const logs: string[] = [];
   let frameCalls = 0;
   let state: BotWorldState | null = opts.state !== undefined ? opts.state : makeWorldState([
     { name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 },
@@ -169,8 +176,8 @@ function makeRouterFixture(opts: {
     current: null,
     instructionHistory: new Map(),
     clean: (t: string) => t,
-    cleanUntrusted: (t: string) => t,
-    log: () => {},
+    cleanUntrusted: (t: string) => sanitizeDiscordText(t, [], [], 'my character', undefined, true, true),
+    log: (line: string) => { logs.push(line); },
     freshState: () => state,
     restingState: () => state,
     gameState: () => '# World State\nGateway: ws://127.0.0.1:8080\nCoins 500',
@@ -199,6 +206,7 @@ function makeRouterFixture(opts: {
     router,
     channelSent,
     drawnCards,
+    logs,
     getFrameCalls: () => frameCalls,
     setState: (s: BotWorldState | null) => { state = s; },
   };
@@ -668,7 +676,9 @@ describe('createGuildRouter', () => {
     // A second press, by anyone, does not queue the same trip twice.
     await press('u2');
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(1);
-    expect(replies[1]!.content).toContain('Already on it');
+    expect(replies[1]!.content).toBe('Already on it: u1 asked for the same.');
+    await press('u1');
+    expect(replies[2]!.content).toBe('Already on it: you asked for the same.');
     fx.db.close();
   });
 
@@ -800,7 +810,7 @@ describe('createGuildRouter', () => {
       for (const b of ['board', 'answer:' + id, 'next:' + id, 'idea:try:1']) await p.press('u2', b);
       await p.answer('u2', 'answer_form:' + id, 'the west gate');
       expect(p.sent).toHaveLength(5);
-      for (const s of p.sent) expect(s.content).toContain('player role');
+      for (const s of p.sent) expect(s.content).toStartWith('You need the <@&523456789012345678> role to send requests.');
       expect(p.modals).toEqual([]);
       expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
       fx.db.close();
@@ -817,7 +827,7 @@ describe('createGuildRouter', () => {
       member: { displayName: 'u1', roles: [] },
       reply: async (p: { content: string }) => { replies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(replies[0]!.content).toContain('player role');
+    expect(replies[0]!.content).toStartWith(`You need the <@&${ROLE}> role to send requests.`);
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
 
     for (let i = 0; i < fx.ctx.cfg.queueMax; i++) fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'x', `chop ${i}`, 'instruction', { userId: `x${i}` });
@@ -1483,7 +1493,7 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
       expect(replies.at(-1)).toContain('Only the player who sent that request');
       expect(fx.db.getInstruction(id)!.status).toBe('waiting');
       await fx.router.onMessage(mk('m2', 'sam', replies, [], 'sam-1'), 'cancel', true, async () => [], 'rs-bot');
-      expect(replies.at(-1)).toBe(`Okay, I removed request #${id} from the queue.`);
+      expect(replies.at(-1)).toBe('Okay, I removed your request from the queue: fish shrimps.');
       expect(fx.db.getInstruction(id)!.status).toBe('stopped');
       expect(abort.signal.aborted).toBe(false);
       fx.db.close();
@@ -1691,7 +1701,849 @@ describe('/story', () => {
   test('a member without the player role sees no story but can still remove their name', async () => {
     const f = makeRouterFixture({ allowedRoleId: '223456789012345678' });
     f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: 'Robin', userId: 'u1' });
-    expect((await run(f)).content).toBe('You do not have the role that can see that.');
+    expect((await run(f)).content).toBe('You need the <@&223456789012345678> role to see that.');
     expect((await run(f, true)).content).toStartWith('Done.');
+  });
+});
+
+type Shown = { id: string; content: string; components: { custom_id?: string; label?: string }[] };
+
+/**
+ * A channel with several players. `say` scripts how the model sorts the message, `answers` what it answers to a
+ * question, and the queue starts work like the executor does. `finish` ends the work that runs.
+ */
+function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean } = {}) {
+  let sortAs = 'instruction';
+  const script = { answers: async (): Promise<string> => '{"answer":"Fine.","action":null}', sorts: 0, asked: [] as string[] };
+  const fx = makeRouterFixture({
+    ...opts,
+    anthropicCreate: async params => {
+      const { system, messages } = params as { system: string; messages: { content: string }[] };
+      const isQuestion = system.includes('<bot_guide>');
+      if (isQuestion) script.asked.push(messages[0]!.content);
+      else script.sorts++;
+      const text = isQuestion ? await script.answers() : JSON.stringify({ to_bot: sortAs !== 'none', kind: sortAs, card: null });
+      return { content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: fx.ctx.cfg.smallModel };
+    },
+  });
+  const { ctx, db, router } = fx;
+  const guild = ctx.guildCfg.name;
+  if (opts.paused) db.setPaused(guild, true);
+  const lines: { id: string; author: string; isBot: boolean; text: string }[] = [];
+  const shown = new Map<string, Shown>();
+  let n = 0;
+  const nameOf = (uid: string) => uid[0]!.toUpperCase() + uid.slice(1);
+  const buttons = (rows: unknown): Shown['components'] =>
+    ((rows ?? []) as { toJSON(): { components: Shown['components'] } }[]).flatMap(r => r.toJSON().components);
+  const show = (id: string, p: { content?: string; components?: unknown }): Shown => {
+    const s = { id, content: p.content ?? '', components: buttons(p.components) };
+    shown.set(id, s);
+    lines.push({ id, author: 'rs-bot', isBot: true, text: s.content });
+    return s;
+  };
+  Object.assign(ctx.channel!, {
+    send: async (p: { content: string; components?: unknown }) => { const s = show(`bot-${++n}`, p); fx.channelSent.push(s); return { id: s.id, edit: async () => ({}) }; },
+    messages: {
+      fetch: async (q: string | { message: string }) => {
+        const id = typeof q === 'string' ? q : q.message;
+        const s = shown.get(id);
+        if (!s) throw new Error('Unknown Message');
+        return { ...s, components: [{ components: s.components.map(c => ({ customId: c.custom_id })) }], edit: async (p: { content: string; components?: unknown }) => { show(id, p); } };
+      },
+      edit: async (id: string, p: { content?: string; components?: unknown }) => { show(id, { content: shown.get(id)?.content, ...p }); },
+    },
+  });
+  ctx.stopAutopilot = () => false;
+  ctx.runNext = () => {
+    const row = ctx.current || db.isPaused(guild) ? null : db.nextWaiting(guild);
+    if (!row) return;
+    db.startInstruction(row.id);
+    ctx.current = { row: db.getInstruction(row.id)!, abort: new AbortController(), agent: true } as unknown as GuildContext['current'];
+    void ctx.channel!.send({ content: `**Working on** (from ${row.user}): ${row.text}`, components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`${STOP_BTN_PREFIX}${row.id}`).setLabel('Stop').setStyle(ButtonStyle.Danger),
+    )] });
+  };
+  const base = (uid: string, roles: string[]) => ({ user: { id: uid, username: uid }, member: { displayName: nameOf(uid), roles } });
+  /** Ends the work that runs, with a result message. */
+  const finish = (outcome: string, summary = 'Half done.') => {
+    const { row } = ctx.current!;
+    const before = parseContinuation(row.text);
+    const root = before?.rootId ?? row.id;
+    ctx.current = null;
+    db.finishInstruction(row.id, outcome === 'stopped' ? 'stopped' : 'done', summary, 0);
+    db.saveRequestOutcome(row.id, root, outcome);
+    const promise = outcome === 'continuing' ? '\n-# More to do: I go on with the next step.' : '';
+    const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}${promise}` }).id;
+    db.linkReceipt(row.id, receipt);
+    if (outcome === 'continuing') {
+      db.enqueueInstruction(guild, row.user, continuationText({ rootId: root, step: (before?.step ?? 0) + 1, maxSteps: 6, request: before?.request ?? row.text, lastSummary: summary }), 'continue', { userId: row.userId });
+    }
+    return { row: row.id, receipt };
+  };
+  return {
+    ...fx, guild, script, shown, lines, finish,
+    /** A request that ended before this conversation, so that its player need not wait now. */
+    past: (uid: string, text: string, outcome: string) => {
+      db.enqueueInstruction(guild, nameOf(uid), text, 'instruction', { userId: uid });
+      ctx.runNext();
+      return finish(outcome);
+    },
+    /** The requests that wait or run, as "player: text". */
+    queue: () => db.listQueue(guild).map(r => `${r.user}: ${rowDisplayText(r)}`),
+    say: async (uid: string, text: string, o: { kind?: string; to?: string; ambient?: boolean; roles?: string[] } = {}) => {
+      const id = `${uid}-${++n}`;
+      const replies: Shown[] = [], reacts: string[] = [];
+      const message = {
+        id, channel: {}, author: base(uid, []).user, member: base(uid, o.roles ?? []).member,
+        ...(o.to ? { reference: { messageId: o.to } } : {}),
+        react: async (e: string) => { reacts.push(e); },
+        reply: async (p: { content: string; components?: unknown }) => { const s = show(`bot-${++n}`, p); replies.push(s); return { id: s.id, content: s.content }; },
+      } as unknown as Message;
+      sortAs = o.kind ?? 'instruction';
+      const before = lines.slice();
+      lines.push({ id, author: nameOf(uid), isBot: false, text });
+      await router.onMessage(message, text, !o.ambient, async () => before, 'rs-bot');
+      return { id, message, replies, reacts };
+    },
+    press: async (uid: string, customId: string, o: { on?: string; roles?: string[] } = {}) => {
+      const replies: Shown[] = [], updates: Shown[] = [], modals: string[] = [];
+      const on = o.on ? shown.get(o.on) : undefined;
+      await router.onButton({
+        customId, ...base(uid, o.roles ?? []), isButton: () => true, message: on && { id: on.id, content: on.content },
+        reply: async (p: { content: string }) => { replies.push({ id: '', content: p.content, components: [] }); },
+        update: async (p: { content?: string; components?: unknown }) => { updates.push({ id: '', content: p.content ?? '', components: buttons(p.components) }); },
+        showModal: async (m: ModalBuilder) => { modals.push(JSON.stringify(m.toJSON())); },
+      } as unknown as ButtonInteraction);
+      return { replies, updates, modals };
+    },
+    /** The author reacts with the robot on a request. */
+    robot: async (uid: string, messageId: string) => {
+      sortAs = 'instruction';
+      await router.onReaction({ messageId, userId: uid, userIsBot: false, emoji: '🤖' });
+    },
+    /** Sends the form that `customId` names. */
+    submitForm: async (uid: string, customId: string, text: string) => {
+      const replies: Shown[] = [];
+      await router.onModal({
+        customId, ...base(uid, []), isButton: () => false, isFromMessage: () => false, fields: { getTextInputValue: () => text },
+        reply: async (p: { content: string }) => { replies.push({ id: '', content: p.content, components: [] }); },
+      } as unknown as ModalSubmitInteraction);
+      return replies;
+    },
+    command: async (uid: string, name: string, options: Record<string, unknown> = {}, roles: string[] = []) => {
+      const replies: Shown[] = [];
+      const get = (k: string) => options[k] ?? null;
+      await router.onCommand({
+        commandName: name, ...base(uid, roles), options: { getString: get, getInteger: get, getBoolean: get },
+        reply: async (p: { content: string; components?: unknown }) => { replies.push({ id: '', content: p.content, components: buttons(p.components) }); },
+      } as unknown as ChatInputCommandInteraction);
+      return replies;
+    },
+  };
+}
+
+test('a request that starts at once gets no notice to vote on, and one that waits does', async () => {
+  const t = talk();
+  const bank = await t.press('mia', CHECK_BANK_BTN_ID);
+  expect(bank.replies.map(r => r.content)).toEqual([`I start now: ${CHECK_BANK_INSTRUCTION}\nPress **Bank** again after I get there.`]);
+  expect(t.channelSent.map(c => c.content)).toEqual([`**Working on** (from Mia): ${CHECK_BANK_INSTRUCTION}`]);
+  const [copper] = await t.command('sam', 'queue', { instruction: 'mine copper' });
+  expect(copper!.content).toBe('Queued (#2): mine copper');
+  expect(t.channelSent.at(-1)!.content).toBe('Queued (#2) by Sam: mine copper · React 👍 to vote it up');
+  t.db.close();
+});
+
+describe('offers', () => {
+  const offer = async () => '{"answer":"I have an idea.","action":"try the gate"}';
+
+  test('a request ends the offer of its own player and leaves the offers of others open', async () => {
+    const t = talk({ paused: true });
+    t.script.answers = offer;
+    const bob = await t.say('bob', 'any idea how we get in?', { kind: 'question' });
+    expect(bob.replies[0]!.content).toEndWith('Shall I try the gate?');
+    const eve = await t.say('eve', 'any idea how we get in?', { kind: 'question' });
+    // The same offer to two players. Three more ask for something, each in another way.
+    await t.say('alice', 'chop logs');
+    await t.press('mia', CHECK_BANK_BTN_ID);
+    await t.say('eve', 'mine iron');
+    await t.command('sam', 'queue', { instruction: 'mine copper' });
+    await t.say('bob', 'yes', { to: bob.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', `Mia: ${CHECK_BANK_INSTRUCTION}`, 'Eve: mine iron', 'Sam: mine copper', 'Bob: try the gate']);
+    const again = await t.say('eve', 'yes', { to: eve.replies[0]!.id });
+    expect(again.replies[0]!.content).toContain('what you want me to do');
+    t.db.close();
+  });
+
+  test('an offer that is being written holds when others ask for something, and not when its own player does', async () => {
+    const t = talk({ paused: true });
+    t.script.answers = async () => { await t.say('alice', 'chop logs'); return offer(); };
+    const bob = await t.say('bob', 'any idea how we get in?', { kind: 'question' });
+    await t.say('bob', 'yes', { to: bob.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate']);
+    t.script.answers = async () => { await t.say('sam', 'mine copper'); return offer(); };
+    const sam = await t.say('sam', 'any idea how we get in?', { kind: 'question' });
+    await t.say('sam', 'yes', { to: sam.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate', 'Sam: mine copper']);
+    // The question about a way in was answered, with no "Shall I" that nobody can take.
+    expect(sam.replies[0]!.components).toEqual([]);
+    t.db.close();
+  });
+
+  /** Bob asks and gets an offer with a button. */
+  const offered = async (opts: Parameters<typeof talk>[0] = {}, question = 'any idea how we get in?') => {
+    const t = talk(opts);
+    t.script.answers = offer;
+    const [reply] = (await t.say('bob', question, { kind: 'question' })).replies;
+    return { t, on: reply!.id, reply: reply! };
+  };
+
+  test('"Yes, do it" takes the offer as a typed yes does, once', async () => {
+    const { t, on, reply } = await offered({ paused: true });
+    expect(reply.components).toMatchObject([{ custom_id: OFFER_BTN_ID, label: 'Yes, do it' }]);
+    const { replies, updates } = await t.press('bob', OFFER_BTN_ID, { on });
+    // The button goes away, and the channel hears of the request.
+    expect([replies, updates.map(u => u.components)]).toEqual([[], [[]]]);
+    expect(t.channelSent.at(-1)!.content).toContain('by Bob: try the gate');
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.cancelWaiting(t.db.listQueue(t.guild)[0]!.id);
+    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toBe('That offer has ended. You can still ask for it. Send me: “try the gate”.');
+    await t.say('bob', 'yes', { to: on });
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('an answer without an offer has no button', async () => {
+    const t = talk();
+    expect((await t.say('bob', 'how is it going?', { kind: 'question' })).replies[0]!.components).toEqual([]);
+    t.db.close();
+  });
+
+  test('another player learns whose offer it is and how to ask, and the offer stays open', async () => {
+    const { t, on } = await offered();
+    expect((await t.press('sam', OFFER_BTN_ID, { on })).replies[0]!.content).toBe('Only Bob can take that offer. You can still ask for it. Send me: “try the gate”.');
+    expect(t.queue()).toEqual([]);
+    await t.press('bob', OFFER_BTN_ID, { on });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.close();
+  });
+
+  test('an offer ends after two minutes, with a stop, and with a restart of the bot', async () => {
+    const ended = async (t: ReturnType<typeof talk>, on: string) => {
+      const { replies, updates } = await t.press('bob', OFFER_BTN_ID, { on });
+      expect([replies[0]?.content, updates, t.queue()]).toEqual(['That offer has ended. You can still ask for it. Send me: “try the gate”.', [], []]);
+      t.db.close();
+    };
+    const late = await offered();
+    try {
+      setSystemTime(new Date(Date.now() + 119_000));
+      expect((await late.t.press('sam', OFFER_BTN_ID, { on: late.on })).replies[0]!.content).toStartWith('Only Bob');
+      setSystemTime(new Date(Date.now() + 2_000));
+      await ended(late.t, late.on);
+    } finally {
+      setSystemTime();
+    }
+    const stopped = await offered();
+    await stopped.t.say('mia', 'stop');
+    await ended(stopped.t, stopped.on);
+    const before = await offered();
+    const after = talk();
+    after.shown.set(before.on, before.reply);
+    before.t.db.close();
+    await ended(after, before.on);
+  });
+
+  test('a refused press keeps the offer open', async () => {
+    const { t, on } = await offered();
+    t.ctx.budget.overCap = () => true;
+    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toContain('monthly spend cap');
+    t.ctx.budget.overCap = () => false;
+    await t.press('bob', OFFER_BTN_ID, { on });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.close();
+  });
+
+  test('an offer under an old picture can be accepted', async () => {
+    const { t, reply } = await offered({ oldFrameAt: 1_700_000_000_000 }, 'where are you?');
+    expect(reply.content).toBe('My last picture is from <t:1700000000:R>.\nI have an idea.\nShall I try the gate?');
+    await t.say('bob', 'yes', { to: reply.id });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.close();
+  });
+});
+
+describe('stop and cancel', () => {
+  /** Robin's long request waits for its next step, and Sam's request runs. */
+  const twoRequests = async (opts: Parameters<typeof talk>[0] = {}) => {
+    const t = talk(opts);
+    const robin = await t.say('robin', 'train fletching to 40');
+    const sam = await t.say('sam', 'kill 20 cows');
+    const { receipt } = t.finish('continuing');
+    t.ctx.runNext();
+    expect(t.queue()).toEqual(['Sam: kill 20 cows', 'Robin: train fletching to 40 (step 1 of 6)']);
+    return { t, robin, sam, receipt, abort: t.ctx.current!.abort.signal };
+  };
+  const workMessage = (t: ReturnType<typeof talk>) => t.lines.findLast(l => l.text.startsWith('**Working on**'))!.id;
+
+  test('a reply to a Continuing result ends that request and no other work', async () => {
+    for (const word of ['stop', 'cancel']) {
+      const { t, receipt, abort } = await twoRequests();
+      const { replies } = await t.say('robin', word, { to: receipt });
+      expect(replies.map(r => r.content)).toEqual(['Okay, I ended the next step of your request: train fletching to 40. You can say continue.']);
+      expect(t.queue()).toEqual(['Sam: kill 20 cows']);
+      expect(abort.aborted).toBe(false);
+      await Bun.sleep(0);
+      expect(t.shown.get(receipt)!.content).toBe('**Stopped** (from Robin): train fletching to 40\nHalf done.\n-# Stopped by Robin.');
+      t.db.close();
+    }
+  });
+
+  test('a reply to the message of the running request or to the work message stops it, and other requests go on', async () => {
+    const own = await twoRequests();
+    expect((await own.t.say('sam', 'cancel', { to: own.sam.id })).replies[0]!.content).toBe('Okay, I am stopping what I was doing.');
+    expect(own.abort.aborted).toBe(true);
+    expect(own.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    own.t.db.close();
+    const other = await twoRequests();
+    expect((await other.t.say('mia', 'stop', { to: workMessage(other.t) })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: kill 20 cows.");
+    expect(other.t.ctx.current!.stoppedBy).toBe('Mia');
+    expect(other.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    other.t.db.close();
+  });
+
+  test('a reply "cancel" to a request that has ended stops nothing, and "stop" is then a normal stop', async () => {
+    const t = talk();
+    const robin = await t.say('robin', 'fish trout');
+    const { receipt } = t.finish('done');
+    await t.say('sam', 'chop logs');
+    for (const to of [robin.id, receipt]) {
+      expect((await t.say('robin', 'cancel', { to })).replies[0]!.content).toBe('That request already ended.');
+    }
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    t.db.close();
+  });
+
+  test('"cancel" takes back the own waiting request, and the work of somebody else goes on', async () => {
+    const t = talk();
+    await t.say('robin', 'kill the dragon');
+    await t.say('sam', 'walk to Varrock');
+    const { replies } = await t.say('sam', 'cancel');
+    expect(replies[0]!.content).toBe("Okay, I removed your request from the queue: walk to Varrock. Robin's request goes on. Say stop to end it.");
+    expect(t.queue()).toEqual(['Robin: kill the dragon']);
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    // Nothing of Sam waits now, so "cancel" is a stop again.
+    expect((await t.say('sam', 'cancel')).replies[0]!.content).toBe("Okay, I am stopping Robin's request: kill the dragon.");
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    t.db.close();
+  });
+
+  test('"cancel" leaves an autopilot run alone while an own request waits, and stops the own work first', async () => {
+    const t = talk();
+    t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    await t.say('sam', 'walk to Varrock');
+    expect((await t.say('sam', 'cancel')).replies[0]!.content).toBe('Okay, I removed your request from the queue: walk to Varrock. The autopilot goes on. Say stop to end it.');
+    t.finish('stopped');
+    await t.say('robin', 'fish trout');
+    t.db.enqueueInstruction(t.guild, 'Robin', 'chop logs', 'instruction', { userId: 'robin' });
+    await t.say('robin', 'cancel');
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    expect(t.queue()).toEqual(['Robin: fish trout', 'Robin: chop logs']);
+    t.db.close();
+  });
+
+  test('of two own requests "cancel" means the one that waits, and "stop" the one that runs', async () => {
+    const run = async (text: string) => {
+      const t = talk();
+      await t.say('alice', 'fish 100 trout');
+      t.db.enqueueInstruction(t.guild, 'Alice', 'drop everything', 'instruction', { userId: 'alice' });
+      const { replies } = await t.say('alice', text, { kind: 'stop' });
+      const left = { reply: replies[0]!.content, waits: t.queue().includes('Alice: drop everything'), runs: !t.ctx.current!.abort.signal.aborted };
+      t.db.close();
+      return left;
+    };
+    for (const text of ['cancel my waiting request', 'remove my last request', 'stop my last request']) {
+      expect(await run(text)).toEqual({ reply: 'Okay, I removed your request from the queue: drop everything. Your other request goes on. Say stop to end it.', waits: false, runs: true });
+    }
+    expect(await run('stop my request')).toEqual({ reply: 'Okay, I am stopping what I was doing.', waits: true, runs: false });
+  });
+
+  test('a plain stop names the players whose next step it ended', async () => {
+    const { t, receipt } = await twoRequests();
+    const { replies } = await t.say('sam', 'stop');
+    expect(replies[0]!.content).toBe('Okay, I am stopping what I was doing. I also ended the next step of Robin: train fletching to 40. Robin can say continue.');
+    await Bun.sleep(0);
+    expect(t.shown.get(receipt)!.content).toEndWith('-# Stopped by Sam.');
+    t.finish('stopped');
+    for (const [i, name] of ['Sam', 'Alice', 'Bob', 'Cat', 'Dan'].entries()) {
+      t.db.enqueueInstruction(t.guild, name, continuationText({ rootId: 100 + i, step: 1, maxSteps: 6, request: `fish ${i} trout.`, lastSummary: 'Half.' }), 'continue', { userId: name.toLowerCase() });
+    }
+    expect((await t.command('sam', 'stop'))[0]!.content)
+      .toBe('Okay, I ended the next steps of Alice (fish 1 trout), Bob (fish 2 trout) and 3 more. Each player can say continue.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('whoever takes a request or a step out of the queue is not named in its row or in the journal', async () => {
+    const { t } = await twoRequests();
+    await t.say('mia', 'walk to Varrock');
+    await t.command('mia', 'cancel');
+    await t.command('mia', 'stop');
+    const ended = t.db.raw.query("SELECT summary FROM instructions WHERE status = 'stopped' ORDER BY id").values().flat();
+    expect(ended).toEqual(['Stopped by a player.', 'Removed from the queue.']);
+    const journal = t.logs.filter(l => l.startsWith('instruction ') || l.startsWith('Stopped '));
+    expect(journal).toEqual(['instruction 4 cancelled by its player', 'Stopped by a player. Waiting next step of request 1 cancelled']);
+    t.db.close();
+  });
+
+  test('the requester stops their work without a mention, past the limit of the channel and without the model', async () => {
+    const t = talk({ readAll: true });
+    await t.say('robin', 'sell all my runes');
+    for (const uid of ['a1', 'b1', 'c1', 'd1', 'e1', 'f1']) await t.say(uid, 'nice hat', { kind: 'none', ambient: true });
+    const { sorts } = t.script;
+    expect((await t.say('sam', 'stop', { ambient: true })).replies).toEqual([]);
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    expect((await t.say('robin', 'stop', { ambient: true })).replies[0]!.content).toBe('Okay, I am stopping what I was doing.');
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    expect(t.script.sorts).toBe(sorts);
+    t.db.close();
+  });
+
+  test('/cancel, the Status panel and "cancel my request" reach the own next step', async () => {
+    const ended = 'Okay, I ended the next step of your request: train fletching to 40. You can say continue.';
+    const slash = await twoRequests();
+    expect((await slash.t.command('robin', 'cancel'))[0]!.content).toBe(`${ended} Sam's request goes on. Say stop to end it.`);
+    expect(slash.t.queue()).toEqual(['Sam: kill 20 cows']);
+    expect((await slash.t.command('robin', 'cancel'))[0]!.content).toBe('You have no request in the queue. Say stop to end the work that runs now.');
+    slash.t.db.close();
+    const typed = await twoRequests();
+    expect((await typed.t.say('robin', 'cancel my request', { kind: 'stop' })).replies[0]!.content).toBe(`${ended} Sam's request goes on. Say stop to end it.`);
+    typed.t.db.close();
+    const panel = await twoRequests();
+    const [status] = await panel.t.command('robin', 'status');
+    const button = status!.components.find(c => c.label?.startsWith('Cancel: train fletching to 40'))!;
+    expect((await panel.t.press('robin', button.custom_id!)).replies[0]!.content).toBe('Removed from the queue.');
+    expect(panel.t.queue()).toEqual(['Sam: kill 20 cows']);
+    expect((await panel.t.command('mia', 'status'))[0]!.components).toEqual([]);
+    panel.t.db.close();
+  });
+
+  test('each way to stop work leaves the name of the member for the result', async () => {
+    const ways: Record<string, (t: ReturnType<typeof talk>) => Promise<unknown>> = {
+      message: t => t.say('mia', 'please stop now'),
+      sorted: t => t.say('mia', 'stop with the cows', { kind: 'stop' }),
+      '/stop': t => t.command('mia', 'stop'),
+      button: t => t.press('mia', `${STOP_BTN_PREFIX}${t.ctx.current!.row.id}`),
+      reply: t => t.say('mia', 'stop', { to: workMessage(t) }),
+    };
+    for (const [way, stop] of Object.entries(ways)) {
+      const { t, abort } = await twoRequests();
+      await stop(t);
+      expect([way, t.ctx.current!.stoppedBy, abort.reason]).toEqual([way, 'Mia', 'user']);
+      // A second stop does not take the first name away.
+      await t.command('bob', 'stop');
+      expect(t.ctx.current!.stoppedBy).toBe('Mia');
+      t.db.close();
+    }
+    const t = talk();
+    t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    await t.command('mia', 'goal', { clear: true });
+    expect(t.ctx.current!.stoppedBy).toBe('Mia');
+    t.db.close();
+  });
+
+  test('the old Stop button of a request that waits again works for its player only', async () => {
+    const t = talk({ paused: true });
+    const { id } = await t.say('robin', 'chop logs');
+    const button = `${STOP_BTN_PREFIX}${t.db.rowByMessage(t.guild, id)!.id}`;
+    expect((await t.press('mia', button)).replies[0]!.content).toContain('Only the player who sent that request');
+    expect((await t.press('robin', button)).replies[0]!.content).toBe('Okay, I removed your request from the queue: chop logs.');
+    expect((await t.press('robin', button)).replies[0]!.content).toBe('That request already ended.');
+    t.db.close();
+  });
+});
+
+describe('a question of the bot, and "continue"', () => {
+  /** The bot asks Robin something, 12 seconds after the request. */
+  const asked = async (summary = 'The north door is locked. Should I use the west gate?') => {
+    const t = talk();
+    await t.say('robin', 'get inside the castle without fighting');
+    return { t, ...t.finish('blocked', summary) };
+  };
+  const REQUEST = 'Robin: get inside the castle without fighting';
+
+  test('a reply of the player is the answer, at once and with the first request', async () => {
+    for (const [text, kind, answer] of [
+      ['yes', 'question', 'yes'], ['the west gate', 'instruction', 'the west gate'], ['yes, but wait for the guard', 'instruction', 'yes, but wait for the guard'],
+      ['yes, continue', 'question', 'yes, continue'], ['continue with the west gate', 'question', 'the west gate'],
+    ] as const) {
+      const { t, receipt } = await asked();
+      const { replies, reacts } = await t.say('robin', text, { to: receipt, kind });
+      expect([replies, reacts]).toEqual([[], ['\u2705']]);
+      expect(t.queue()).toEqual([`${REQUEST}\nPlayer clarification: ${answer}`]);
+      expect(t.db.resumeCandidates(t.guild, { target: receipt })).toEqual([]);
+      t.db.close();
+    }
+  });
+
+  test('a question about the question gets an answer, and "continue" alone asks for the choice', async () => {
+    const { t, receipt } = await asked();
+    expect((await t.say('robin', 'Why is it locked?', { to: receipt, kind: 'question' })).replies[0]!.content).toBe('Fine.');
+    expect((await t.say('robin', 'try again', { to: receipt })).replies[0]!.content)
+      .toBe('I need your answer first. Press **Answer** under the result, or reply to it with your choice.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('"yes" without a reply answers the question just before it, for the player who was asked', async () => {
+    const { t } = await asked();
+    expect((await t.say('sam', 'yes')).replies[0]!.content).toContain('what you want me to do');
+    expect((await t.say('robin', 'yes')).replies[0]!.content).toContain('what you want me to do');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+    const next = await asked();
+    await next.t.say('robin', 'yes');
+    expect(next.t.queue()).toEqual([`${REQUEST}\nPlayer clarification: yes`]);
+    next.t.db.close();
+  });
+
+  test('an answer that does not fit behind the request says so', async () => {
+    const { t, receipt } = await asked();
+    expect((await t.say('robin', 'x'.repeat(980), { to: receipt })).replies[0]!.content).toContain('too long for an answer');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('each way to say "continue" keeps the words of the request', async () => {
+    for (const [text, kind] of [['try again', 'instruction'], ['continue please', 'question'], ['go on', 'instruction'], ['yes, continue', 'question']] as const) {
+      const t = talk();
+      const { row, receipt } = t.past('robin', 'Kill 5 cows and bank the cowhides', 'unsuccessful');
+      const { replies } = await t.say('robin', text, { kind });
+      expect([text, replies, t.queue()]).toEqual([text, [], ['Robin: Kill 5 cows and bank the cowhides']]);
+      expect(t.db.resumeTarget(t.guild, row)).toBeNull();
+      // The result is taken, so a second "continue" has nothing left.
+      expect((await t.say('sam', text, { kind, to: receipt })).replies[0]!.content).toContain('Which request?');
+      t.db.close();
+    }
+  });
+
+  test('"continue" after a request that is done offers ideas', async () => {
+    const t = talk();
+    await t.say('robin', 'Kill 5 cows.');
+    const { receipt } = t.finish('done');
+    const [own] = (await t.say('robin', 'continue')).replies;
+    expect(own!.content).toBe('Your last request is done: Kill 5 cows. Tell me what to do next, or pick an idea.');
+    expect(own!.components.map(c => c.custom_id)).toEqual([BOARD_BTN_ID]);
+    expect((await t.say('sam', 'go on', { to: receipt })).replies[0]!.content).toBe('That request is done: Kill 5 cows. Tell me what to do next, or pick an idea.');
+    expect((await t.say('mia', 'continue')).replies[0]!.content).toContain('Which request?');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('"continue" to work that goes on says that it goes on', async () => {
+    const t = talk();
+    await t.say('robin', 'fish 100 trout');
+    expect((await t.say('robin', 'continue')).replies[0]!.content).toBe('I am still working on your request: fish 100 trout.');
+    const { receipt } = t.finish('continuing');
+    expect((await t.say('sam', 'continue', { to: receipt })).replies[0]!.content).toBe('I go on with that request by myself: fish 100 trout.');
+    expect(t.queue()).toEqual(['Robin: fish 100 trout (step 1 of 6)']);
+    t.db.close();
+  });
+
+  test('right after an offer, "yes" and "go on" take the offer and not the last result', async () => {
+    for (const text of ['yes', 'go on', 'yes, continue']) {
+      const t = talk();
+      t.past('robin', 'kill 5 cows', 'unsuccessful');
+      t.script.answers = async () => '{"answer":"It is locked.","action":"try the gate"}';
+      await t.say('robin', 'can we get in?', { kind: 'question' });
+      await t.say('robin', text);
+      expect([text, t.queue()]).toEqual([text, ['Robin: try the gate']]);
+      t.db.close();
+    }
+  });
+
+  test('/queue takes "continue" as a typed one', async () => {
+    const t = talk();
+    const { row } = t.past('robin', 'kill 5 cows', 'unsuccessful');
+    expect((await t.command('sam', 'queue', { instruction: 'try again' }))[0]!.content).toContain('Which request?');
+    expect((await t.command('robin', 'queue', { instruction: 'try again' }))[0]!.content).toBe('I start now: kill 5 cows');
+    expect(t.db.resumeTarget(t.guild, row)).toBeNull();
+    t.db.close();
+  });
+
+  test('the Answer form shows the whole question, and opens only when the queue takes an answer', async () => {
+    const question = 'I walked around the castle and looked at both sides of the wall. The north door is locked and guarded.\nShould I use the west gate?';
+    const { t, row } = await asked(question);
+    const button = `${ANSWER_BTN_PREFIX}${row}`;
+    const { modals } = await t.press('robin', button);
+    const form = JSON.parse(modals[0]!) as { components: { type: number; content?: string; component?: { placeholder: string } }[] };
+    expect(form.components[0]).toEqual({ type: ComponentType.TextDisplay, content: question });
+    expect(form.components[1]!.component!.placeholder).toBe('Should I use the west gate?');
+
+    const refused = async () => {
+      const { replies, modals: none } = await t.press('robin', button);
+      expect(none).toEqual([]);
+      return replies[0]!.content;
+    };
+    t.db.setPaused(t.guild, true);
+    for (const text of ['chop', 'fish']) t.db.enqueueInstruction(t.guild, 'Robin', text, 'instruction', { userId: 'robin' });
+    expect(await refused()).toContain('You already have 2 requests waiting');
+    for (const text of ['a', 'b', 'c']) t.db.enqueueInstruction(t.guild, 'Sam', text, 'instruction', { userId: text });
+    expect(await refused()).toBe(ADMIT_TEXT.full);
+    t.ctx.budget.overCap = () => true;
+    expect(await refused()).toContain('monthly spend cap');
+    t.db.close();
+  });
+
+  test('an answer needs no wait, and a refusal gives the typed words back', async () => {
+    const { t, row } = await asked();
+    const form = `${ANSWER_MODAL_PREFIX}${row}`;
+    t.db.setPaused(t.guild, true);
+    for (const uid of ['a', 'b', 'c', 'd', 'e']) t.db.enqueueInstruction(t.guild, uid, `chop ${uid}`, 'instruction', { userId: uid });
+    const [full] = await t.submitForm('robin', form, 'Use the west gate, as in https://example.org/map');
+    expect(full!.content).toBe(`${ADMIT_TEXT.full}\nYour answer was: Use the west gate, as in <https://example.org/map>`);
+    t.db.cancelWaiting(t.db.listQueue(t.guild)[0]!.id);
+    await t.submitForm('robin', form, 'the west gate');
+    expect(t.queue()).toContain(`${REQUEST}\nPlayer clarification: the west gate`);
+    const [late] = await t.submitForm('sam', form, 'the north gate');
+    expect(late!.content).toContain('already picked up');
+    expect(late!.content).toEndWith('Your answer was: the north gate');
+    t.db.close();
+  });
+});
+
+describe('nobody talks to a wall', () => {
+  const ROBOT = '\u{1f916}', STOPWATCH = '\u23f1\ufe0f';
+
+  test('a plain message over the limit gets a robot to press, in a dedicated channel only', async () => {
+    for (const dedicatedChannel of [true, false]) {
+      const t = talk({ dedicatedChannel, paused: true });
+      for (let i = 0; i < 6; i++) expect((await t.say(`p${i}`, 'nice weather', { ambient: true, kind: 'none' })).reacts).toEqual([]);
+      const missed = await t.say('sam', 'chop some logs', { ambient: true });
+      expect([missed.replies, missed.reacts]).toEqual([[], dedicatedChannel ? [ROBOT] : []]);
+      expect(t.script.sorts).toBe(6);
+      // The author presses it, here and in a channel where only the guide names it.
+      await t.robot('sam', missed.id);
+      expect(t.queue()).toEqual(['Sam: chop some logs']);
+      t.db.close();
+    }
+  });
+
+  test('a plain message over the limit of its player, of the sort or of questions gets the robot too', async () => {
+    const t = talk({ dedicatedChannel: true });
+    for (let i = 0; i < 10; i++) await t.say('sam', 'hm', { kind: 'question' });
+    expect((await t.say('sam', 'chop some logs', { ambient: true })).reacts).toEqual([ROBOT]);
+    await t.say('mia', 'what is a gnome?', { ambient: true, kind: 'question' });
+    const second = await t.say('mia', 'and what is an ogre?', { ambient: true, kind: 'question' });
+    expect([second.replies, second.reacts]).toEqual([[], [ROBOT]]);
+    t.db.close();
+    // One sort runs, four wait, and the sixth message finds no room.
+    let release = () => {};
+    const busy = talk({ dedicatedChannel: true });
+    busy.ctx.anthropic.messages.create = (() => new Promise((_, reject) => { release = () => reject(new Error('late')); })) as never;
+    const all = Array.from({ length: 6 }, (_, i) => busy.say(`p${i}`, 'chop some logs', { ambient: true }));
+    expect((await all[5]!).reacts).toEqual([ROBOT]);
+    busy.ctx.stopping = true;
+    for (let i = 0; i < 5; i++) { release(); await all[i]; }
+    busy.db.close();
+  });
+
+  test('a plan in three messages: the text says what to do, the stopwatch says "not yet", and the robot sends each later', async () => {
+    const t = talk({ paused: true });
+    const now = Date.now();
+    try {
+      await t.say('robin', 'chop 20 oak logs');
+      t.db.cancelWaiting(1);
+      const second = await t.say('robin', 'then walk to Falador');
+      expect(second.replies[0]!.content).toMatch(/^Please wait \d+s before sending another request\. Then react 🤖 to your message, and I take it\.$/);
+      const third = await t.say('robin', 'and buy a pickaxe there');
+      expect([third.replies, third.reacts]).toEqual([[], [STOPWATCH]]);
+      expect(t.queue()).toEqual([]);
+      setSystemTime(new Date(now + 31_000));
+      await t.robot('robin', second.id);
+      setSystemTime(new Date(now + 62_000));
+      await t.robot('robin', third.id);
+      expect(t.queue()).toEqual(['Robin: then walk to Falador', 'Robin: and buy a pickaxe there']);
+      expect(third.reacts).toEqual([STOPWATCH, '⏸️']);
+    } finally {
+      setSystemTime();
+    }
+    t.db.close();
+  });
+
+  test('only a player whose request still waits is told to edit it', async () => {
+    const t = talk({ paused: true });
+    await t.say('robin', 'chop 20 oak logs');
+    expect((await t.say('robin', 'then walk to Falador')).replies[0]!.content).toMatch(/^Please wait \d+s before sending another request, or edit your waiting request\.$/);
+    t.db.close();
+  });
+
+  test('a question that comes too soon, and a sort that fails, leave a sign as well', async () => {
+    const t = talk();
+    await t.say('sam', 'what is a gnome?', { kind: 'question' });
+    expect((await t.say('sam', 'what is an ogre?', { kind: 'question' })).replies[0]!.content).toBe('Wait a few seconds before asking another question.');
+    const third = await t.say('sam', 'what is an imp?', { kind: 'question' });
+    expect([third.replies, third.reacts]).toEqual([[], [STOPWATCH]]);
+    t.ctx.anthropic.messages.create = (async () => { throw new Error('500 overloaded'); }) as never;
+    expect((await t.say('mia', 'chop logs')).replies[0]!.content).toContain('Try again in a minute.');
+    expect((await t.say('mia', 'chop logs')).reacts).toEqual([STOPWATCH]);
+    t.db.close();
+  });
+
+  test('the robot sends the words of a missed message as they stand now', async () => {
+    const t = talk({ paused: true });
+    const m = await t.say('sam', 'chop 20 oak logs', { ambient: true, kind: 'none' });
+    await t.router.onMessageEdit(m.message, 'chop 20 willow logs');
+    await t.robot('sam', m.id);
+    expect(t.queue()).toEqual(['Sam: chop 20 willow logs']);
+    t.db.close();
+  });
+
+  test('an edit of a request that runs gets one reply, and none when the words stay', async () => {
+    const t = talk();
+    const m = await t.say('robin', 'Chop 20 oak logs');
+    // Discord reports an edit when it adds the preview of a link.
+    for (const same of ['Chop 20 oak logs', ' chop 20 OAK logs\n']) await t.router.onMessageEdit(m.message, same);
+    expect(m.replies).toEqual([]);
+    for (const text of ['Chop 20 willow logs', 'Chop 30 willow logs']) await t.router.onMessageEdit(m.message, text);
+    expect(m.replies.map(r => r.content)).toEqual(['I already started with the old text. To change it, press **Stop** on my work message and send the new request.']);
+    expect(t.queue()).toEqual(['Robin: Chop 20 oak logs']);
+    t.db.close();
+  });
+
+  test('an edit between two steps gets that reply too, and an edit after the end gets none', async () => {
+    const t = talk();
+    const m = await t.say('robin', 'train fletching to 40');
+    t.finish('continuing');
+    await t.router.onMessageEdit(m.message, 'train fletching to 30');
+    expect(m.replies.map(r => r.content)).toEqual([expect.stringContaining('already started with the old text')]);
+    const ended = await t.say('sam', 'fish trout');
+    t.db.finishInstruction(t.db.rowByMessage(t.guild, ended.id)!.id, 'done', 'Done.', 0);
+    await t.router.onMessageEdit(ended.message, 'fish salmon');
+    expect(ended.replies).toEqual([]);
+    t.db.close();
+  });
+
+  test('an edit counts from the moment that the request waits', async () => {
+    const t = talk({ paused: true });
+    let seen = '';
+    const message = {
+      id: 'sam-1', channel: {}, author: { id: 'sam', username: 'sam' }, member: { displayName: 'Sam', roles: [] },
+      // The edit arrives while Discord still takes the reaction.
+      react: async (e: string) => { if (e === '⏸️') await t.router.onMessageEdit(message, 'chop 10 oak logs'); else seen += e; },
+      reply: async () => ({}),
+    } as unknown as Message;
+    await t.router.onMessage(message, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+    expect(t.queue()).toEqual(['Sam: chop 10 oak logs']);
+    expect(seen).toBe('\u270f\ufe0f');
+    t.db.close();
+  });
+
+  test('while the bot is paused, each "Queued" says why nothing starts', async () => {
+    const PAUSED = 'The bot is paused. This starts when an operator resumes it.';
+    const t = talk({ paused: true, confirmDestructive: true });
+    const [own] = await t.command('sam', 'queue', { instruction: 'mine copper' });
+    expect(own!.content).toBe(`Queued (#1): mine copper\n${PAUSED}`);
+    expect(t.channelSent.at(-1)!.content).toBe(`Queued (#1) by Sam: mine copper · React 👍 to vote it up\n${PAUSED}`);
+    expect((await t.press('mia', CHECK_BANK_BTN_ID)).replies[0]!.content).toEndWith(`\n${PAUSED}`);
+    const [prompt] = await t.command('ann', 'queue', { instruction: 'drop the logs' });
+    expect((await t.press('ann', prompt!.components[0]!.custom_id!)).updates[0]!.content).toBe(`Confirmed and queued: drop the logs\n${PAUSED}`);
+    const [list] = await t.command('joe', 'queue');
+    expect(list!.content).toStartWith(`${PAUSED}\n1. #1: mine copper — by Sam\n`);
+    t.db.setPaused(t.guild, false);
+    expect((await t.command('joe', 'queue'))[0]!.content).toStartWith('1. #1: mine copper — by Sam');
+    t.db.close();
+  });
+
+  test('/queue names the work that runs when nothing waits', async () => {
+    const t = talk();
+    expect((await t.command('joe', 'queue'))[0]!.content).toBe('Queue is empty.');
+    await t.say('robin', 'fish 100 trout.');
+    expect((await t.command('joe', 'queue'))[0]!.content).toBe('Nothing is waiting. I am working on: fish 100 trout — by Robin');
+    t.db.close();
+  });
+
+  test('a typed "yes" to a confirmation names the button that sends the request', async () => {
+    const t = talk({ confirmDestructive: true });
+    expect((await t.say('sam', 'drop the logs')).replies[0]!.content).toStartWith('Confirm potentially destructive request');
+    expect((await t.say('mia', 'yes')).replies[0]!.content).toStartWith('Please tell me what you want');
+    expect((await t.say('sam', 'yes')).replies[0]!.content).toBe('Press **Confirm** under my question to send that request.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('a confirmation that expired says what to do', async () => {
+    const t = talk();
+    expect((await t.press('sam', `${CONFIRM_INST_PREFIX}7`)).replies[0]!.content).toBe('That confirmation expired. Send the request again.');
+    t.db.close();
+  });
+
+  test('a refusal names the role that is missing, and pings nobody', async () => {
+    const ROLE = '523456789012345678';
+    const t = talk({ allowedRoleId: ROLE });
+    // The filter of the bot texts breaks mentions, so this text may not go through it.
+    t.ctx.clean = text => sanitizeDiscordText(text, [], [], 'my character', undefined, true, false);
+    const sent: { content: string; allowedMentions?: unknown }[] = [];
+    const reply = async (p: { content: string }) => { sent.push(p); };
+    const who = { id: 'out', username: 'out' }, member = { displayName: 'Out', roles: [] };
+    await createGuildRouter(t.ctx).onMessage({ id: 'm1', channel: {}, author: who, member, reply, react: async () => {} } as unknown as Message, 'chop logs', true, async () => [], 'rs-bot');
+    for (const customId of [BANK_BTN_ID, BOARD_BTN_ID, CHECK_BANK_BTN_ID, `${STOP_BTN_PREFIX}1`]) {
+      await t.router.onButton({ customId, user: who, member, reply } as unknown as ButtonInteraction);
+    }
+    for (const commandName of ['queue', 'stop', 'goal', 'cancel']) {
+      await t.router.onCommand({ commandName, user: who, member, reply } as unknown as ChatInputCommandInteraction);
+    }
+    const requests = `You need the <@&${ROLE}> role to send requests. You can watch the status card, the Adventure Log and the Gallery.`;
+    expect(sent.map(s => s.content)).toEqual([
+      requests, `You need the <@&${ROLE}> role to see that.`, requests, requests, `You need the <@&${ROLE}> role to stop that.`,
+      requests, `You need the <@&${ROLE}> role to stop me.`, `You need the <@&${ROLE}> role to see or stop the goal.`, `You need the <@&${ROLE}> role to cancel requests.`,
+    ]);
+    for (const s of sent) expect(s.allowedMentions).toMatchObject({ parse: [] });
+    t.db.close();
+  });
+});
+
+describe('texts that a person can read', () => {
+  test('the queue and Status show the words and the name of a player for each step', async () => {
+    const t = talk();
+    await t.say('robin', 'train fletching to 40');
+    await t.say('sam', 'kill 20 cows');
+    t.finish('continuing', 'I cut 40 bows.');
+    t.ctx.runNext();
+    expect((await t.command('mia', 'queue'))[0]!.content).toBe('1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    const status = async () => {
+      const [reply] = await t.command('mia', 'status');
+      expect(reply!.content).not.toMatch(/Continue request|Last step|instruction/i);
+      return reply!.content.split('\n');
+    };
+    expect(await status()).toContain('**Queue:** 1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    expect((await status())[0]).toStartWith('**Now:** kill 20 cows — by Sam');
+    expect(await status()).toContain('**Last request:** "train fletching to 40" → continuing: I cut 40 bows.');
+    t.finish('done');
+    t.ctx.runNext();
+    expect((await status())[0]).toStartWith('**Now:** train fletching to 40 (step 1 of 6) — by Robin');
+    t.db.close();
+  });
+
+  test('the answer to a pause speaks of requests', async () => {
+    const t = talk({ operatorRoleId: '223456789012345678' });
+    expect((await t.command('op', 'pause', { paused: true }, ['223456789012345678']))[0]!.content).toBe('Bot paused. New requests wait until an operator resumes me.');
+    t.db.close();
+  });
+
+  test('"where can I find flax?" gets the field first, and then who drops it', async () => {
+    const t = talk();
+    Object.assign(t.ctx, { worldData: {
+      findNameIn: (kind: string) => (kind === 'item' ? 'flax' : null),
+      findItemSource: () => '=== Flax (id 1779) ===\n- Dropped by: Kurask',
+    } });
+    await t.say('sam', 'where can I find flax?', { kind: 'question' });
+    const [prompt] = t.script.asked;
+    expect(prompt).toContain('- Dropped by: Kurask');
+    expect(prompt!.indexOf('Flax is at (')).toBeGreaterThan(0);
+    expect(prompt!.indexOf('Flax is at (')).toBeLessThan(prompt!.indexOf('Dropped by: Kurask'));
+    t.db.close();
   });
 });

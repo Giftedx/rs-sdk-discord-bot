@@ -32,6 +32,21 @@ describe('orchestrator db', () => {
     d.close();
   });
 
+  test('rowByMessage finds the row of a request message and of a result, in any status', () => {
+    const d = openDb(':memory:');
+    const a = d.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' });
+    d.setMessageId(a, '111');
+    expect(d.rowByMessage('g1', '111')).toMatchObject({ id: a, status: 'waiting', userId: 'u1' });
+    d.startInstruction(a);
+    d.finishInstruction(a, 'done', 'Half done.', 0);
+    d.saveRequestOutcome(a, a, 'continuing');
+    d.linkReceipt(a, '222');
+    expect(['111', '222'].map(id => d.rowByMessage('g1', id)?.id)).toEqual([a, a]);
+    expect(d.rowByMessage('g2', '222')).toBeNull();
+    expect(d.rowByMessage('g1', '333')).toBeNull();
+    d.close();
+  });
+
   test('lastWakeAt gives the newest instruction time of one wake kind and guild', () => {
     let t = 1_000;
     const d = openDb(tmpFile(), () => t);
@@ -142,6 +157,30 @@ describe('orchestrator db', () => {
       expect([b, c].map(id => db.requestOutcome(id))).toEqual(['continuing', 'stopped']);
       expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: c, request: 'complete 3 quests' }]);
     }
+  });
+
+  test('a message of an older step means the newest result of its request', () => {
+    const db = openDb(':memory:');
+    const step = (text: string, outcome: string, root?: number) => {
+      const id = db.enqueueInstruction('g1', 'alice', text, root ? 'continue' : 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Half.', 0);
+      db.saveRequestOutcome(id, root ?? id, outcome);
+      db.linkReceipt(id, `result-${id}`);
+      return id;
+    };
+    const a = step('complete 3 quests', 'continuing');
+    db.setMessageId(a, 'asked');
+    const b = step(`Continue request #${a} (step 1 of 6): complete 3 quests\nLast step: One.`, 'incomplete', a);
+    step('dance', 'done');
+    for (const target of ['asked', `result-${a}`, `result-${b}`]) {
+      expect(db.newestResult('g1', { target })?.id).toBe(b);
+      expect(db.resumeCandidates('g1', { target })).toMatchObject([{ id: b, request: 'complete 3 quests' }]);
+      expect(db.newestResult('g2', { target })).toBeNull();
+    }
+    expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('dance');
+    expect(db.newestResult('g1', { userId: 'u2' })).toBeNull();
+    db.close();
   });
 
   test('the quests of an ended request count for the request that takes it further', () => {
@@ -1204,6 +1243,12 @@ describe('the item ledger and the finished quests', () => {
     expect(planFor(() => d.pruneOldSpend(100), 'DELETE FROM spend')).toContain('instructions_queue');
     expect(planFor(() => d.pruneOldInstructions(100), 'DELETE FROM instructions')).toContain('instructions_queue');
     expect(planFor(() => d.hasInstructionFrom('g1', 'u1'), 'user_id = ?')).toContain('instructions_guild_status_user');
+    expect(planFor(() => d.newestResult('g1', { target: '111' }), 'root_id IN')).toContain('SEARCH i USING INTEGER PRIMARY KEY');
+    expect(planFor(() => d.newestResult('g1', { userId: 'u1' }), "r.outcome <> 'reply'")).toContain('instructions_finished_player');
+    const byMessage = planFor(() => d.rowByMessage('g1', '111'), 'receipt_id = ?');
+    expect(byMessage).toContain('instructions_message');
+    expect(byMessage).toContain('request_receipts');
+    expect(byMessage).toContain('SEARCH instructions USING INTEGER PRIMARY KEY');
     const rqPlan = planFor(() => d.requestQuests('g1', 1, 1), "type = 'quest'");
     expect(rqPlan).toMatch(/events_guild_type_time|events_visible_guild_id/);
 

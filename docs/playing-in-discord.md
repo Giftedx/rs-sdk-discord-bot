@@ -2,7 +2,7 @@
 
 [First request](#try-your-first-request) · [Results](#read-the-result) · [Commands](#commands-and-access) · [Votes](#vote-cancel-or-stop) · [Troubleshooting](#if-nothing-happens)
 
-Everyone in the bot's channel shares one game account. The bot runs one instruction at a time.
+Everyone in the bot's channel shares one game account. The bot works on one request at a time.
 Use the channel that your guild (Discord server) chose for the bot.
 
 **Requests are public.** Keep personal details and secrets out of the channel. Only you see the replies to `/help` and `/status`.
@@ -23,25 +23,25 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 | What you say to the bot | What you ask it to do |
 | --- | --- |
 | `Can we get through that door?` | Answer a question. The question alone gives no permission to act. |
-| `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this instruction. |
+| `Try the door once and stop.` | Make one attempt. A locked door can still satisfy this request. |
 | `Find a way inside.` | Get inside. A single attempt at a locked door falls short. |
 
 You can also ask about the game. Try `where is the nearest anvil?`, `how far is Falador?`, `how strong is a black knight?` or `what level do I need for willow logs?`.
 
-If the bot offers to try the door, use Discord’s **Reply** on that answer. Say `yes` within two minutes.
-Only the player who asked can accept the latest offer, once. To specify a limit, send the full instruction instead.
+The answer can end with an offer, such as “Shall I try the door?”. Choose **Yes, do it** under it, or say `yes`, within two minutes.
+Only the player who asked can accept the latest offer, once. To set a limit, send the full request instead.
 
 ## Read the result
 
 | Message or receipt | What to do next |
 | --- | --- |
-| **Reply** | Read the answer. Send an instruction if you want the bot to act. |
-| **Continuing** | Wait. The next step is already in the queue behind player instructions. |
-| **Needs your input** | Choose **Answer** and type the missing choice. You can also reply `continue with the west gate` to your own result. |
+| **Reply** | Read the answer. Send a request if you want the bot to act. |
+| **Continuing** | Wait. The next step is already in the queue, behind the requests that wait. To end it, reply `stop` to this message. |
+| **Needs your input** | Reply to it with your choice, for example `the west gate`. You can also choose **Answer** and type it there. The bot keeps your first request and its limits. |
 | **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
 | **Unsuccessful** | The bot tried and fell short. Check what happened. Then choose **Try again** or change the plan. |
-| **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. **Continue** sends the whole request again. |
+| **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. The button for this request sends the whole request again. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
 ### What the game shows
@@ -69,28 +69,28 @@ If you collect a log and burn it in the same step, the receipt shows no extra lo
 
 Every player who can send requests can use the buttons under a result.
 
-- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours.
+- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours. The answer to a question needs no wait between requests.
 - An idea button sends that idea as a request. Only the newest result shows ideas. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
 - **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
 
 The usual role, queue and confirmation rules apply. The queue notice names the player who pressed the button.
-You can also reply `continue` to your own result. Without a reply, `continue` means your last result. If the result has expired, send the full instruction again.
+You can also say `continue`, `go on` or `try again`. That means your last result, or the one that you reply to. Add what the bot needs to know: `continue with the west gate`. If the result has expired, send the full request again.
 
 ## Commands and access
 
 Anyone in the channel can watch the public status card.
-If the guild requires a player role, you need it for requests, questions and votes.
+If the guild requires a player role, you need it for requests, questions and votes. A refusal names the role.
 An operator can manage work without that role.
 
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/help` | Anyone | Opens **How to Play** with eight examples. |
 | `/status` | Player or operator | Shows private details, the queue, timers and controls. |
-| `/queue` | Player | Lists the queue with request IDs. Add **instruction** to send a request. |
-| `/cancel` | Player or operator | Removes your last request in queue order. Use `/cancel id:42` to specify a request by ID. |
-| `/stop` | Player or operator | Stops current work and cancels queued continuations, even for other players. |
+| `/queue` | Player | Shows what waits: each request with its ID, its player and its votes. Add **instruction** to send a request. |
+| `/cancel` | Player or operator | Takes back your newest request that waits, or its next step. Use `/cancel id:42` to specify a request by ID. |
+| `/stop` | Player or operator | Stops current work and every next step that waits, even for other players. The reply names them. |
 | `/goal` | Player or operator | Shows the goal that the AI set. For measurable goals, it also shows progress and autopilot status. |
-| `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. An active player instruction can continue. |
+| `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. A player's request that runs can go on. |
 | `/story` | Player or operator | Shows our story: the latest feats and the players whose requests made them. |
 | `/story forget_me:true` | Anyone | Takes your name out of the story. It comes back when a request of yours does something new. |
 | `/pause` | Operator | Switches between pause and resume. Use `/pause paused:true` to pause or `/pause paused:false` to resume. |
@@ -100,22 +100,32 @@ Use `/goal clear:true` to end it.
 Autopilot stops after two failed runs in a row. A run without verified progress toward its target counts as a failure.
 For a level goal, XP in that skill counts even before the next level.
 
-While paused, the bot accepts requests but starts no new work.
-**Pause** also ends autopilot and cancels queued continuations.
-To interrupt the current instruction too, use `/stop`.
+While paused, the bot accepts requests but starts no new work. Each “Queued” notice says so.
+**Pause** also ends autopilot and each next step that waits.
+To end the request that runs too, use `/stop`.
 In **Status**, operators can choose **Pause** or **Resume**. They can remove timers with **Cancel timer** and cancel other players' requests by ID.
 
 ## Vote, cancel or stop
 
-Use `/cancel` for a request that has yet to start. You can also mention the bot and say `cancel my request`, or reply `cancel` to the message of your request.
-If you mention the bot and say only `cancel`, it treats that as `/stop`.
+**Stop** ends work that runs. **Cancel** takes back what is yours. A reply means the request of that message and no other work.
+
+| What you do | What ends |
+| --- | --- |
+| Choose **Stop** on **Working on**, or reply `stop` to any message of a request | That request. Other requests go on. |
+| Reply `cancel` to any message of a request | The same request. If it has already ended, nothing changes. |
+| Use `/cancel` | Your newest request that waits. Work that runs goes on. |
+| Say `cancel` | The same, while the bot works for somebody else. If your own request runs, or none of yours waits, it means `stop`. |
+| Say `cancel my request` | Your newest request that waits, else your request that runs. The work of other players goes on. |
+| Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. |
+
+The messages of a request are your own message, **Working on** and its result. Only you or an operator can take your waiting request out of the queue.
+If the bot reads the whole channel, your own request needs no mention: say `stop` while it runs, or reply `cancel` to your message. Else mention the bot too.
 
 For votes and cancellations, react to the original message or the bot's public queue notice.
 
 - **👍 Vote.** Move another player's request up one place. Votes cannot displace automatic safety checks. Each player gets one vote per request. Votes survive a restart.
 - **❌ or ✖️ Cancel.** Remove your own request before it starts. You can also choose **Cancel** in **Status**.
-- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. After a bot restart, neither changes the request. Use `/cancel` then.
-- **Stop.** Once work starts, choose **Stop** on the **Working on** message to interrupt that request.
+- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. The bot tells you when it keeps the old text. After a bot restart, neither changes the request. Use `/cancel` then.
 
 ## Read the status card
 
@@ -152,8 +162,8 @@ After the account arrives, choose **Bank** again.
 
 ## If nothing happens
 
-- **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused. If your request waits for more than a minute, **Working on** arrives as a reply to your message.
-- **Missed message.** If the bot reads the whole channel, react 🤖 to your own missed message within 10 minutes. The bot can retry it once. A restart clears missed messages.
+- **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused. ⏱️ means that your message came too soon: react 🤖 to it later. If your request waits for more than a minute, **Working on** arrives as a reply to your message.
+- **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. In a channel for the bot alone, the bot puts 🤖 there itself when it has no time for a message. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
 - **Resting.** The account is logged out because nobody played for a while. The next request logs it back in. A status check leaves the account at rest.

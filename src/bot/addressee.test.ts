@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { addresseeParts, addresseePrompt, classifyMessage, classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, parseAddressee, shouldFastSkipAmbient } from './addressee';
+import { addresseeParts, addresseePrompt, classifyMessage, classifyMessageWithSystem, isCancel, isPlainStop, isUnambiguousStop, ownRequestAim, parseAddressee, shouldFastSkipAmbient } from './addressee';
 
 const input = { botName: 'rs-bot', history: [{ author: 'ann', isBot: false, text: 'the bot is slow today' }], author: 'bob', text: 'go chop trees', direct: false };
 
@@ -157,11 +157,15 @@ describe('classifyMessage', () => {
   });
 });
 
-test('"cancel my request" aims at an own request, not at the current work', () => {
-  for (const t of ['cancel my request', 'please remove my last request', 'forget about my fishing one, cancel my queued instruction', 'cancel my turn']) {
-    expect(isOwnRequestCancel(t)).toBe(true);
+test('"cancel my request" aims at an own request, and of two at the one that waits', () => {
+  for (const t of ['cancel my request', 'please remove my last request', 'forget about my fishing one, cancel my queued instruction', 'cancel my turn', 'stop my last request', 'Stop my waiting one']) {
+    expect(ownRequestAim(t)).toBe('waiting');
   }
-  for (const t of ['cancel', 'stop fishing', 'drop my logs', "don't cancel my request", 'cancel the request']) {
-    expect(isOwnRequestCancel(t)).toBe(false);
-  }
+  for (const t of ['stop my request', 'please stop my own request now']) expect(ownRequestAim(t)).toBe('running');
+  for (const t of ['cancel', 'stop fishing', 'drop my logs', "don't cancel my request", 'cancel the request']) expect(ownRequestAim(t)).toBeNull();
+});
+
+test('"cancel" is not "stop"', () => {
+  expect(['cancel', 'Please cancel that!', 'cancel the bank run'].map(isCancel)).toEqual([true, true, true]);
+  expect(['stop', 'halt', 'cancelled?', 'please stop, cancel'].map(isCancel)).toEqual([false, false, false, false]);
 });
