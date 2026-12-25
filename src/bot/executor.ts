@@ -310,6 +310,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     return settling;
   };
 
+  /** Only the stop of the bot cut this run: its row goes back to the queue. */
+  function requeue(cur: RunningInstruction): void {
+    settledByShutdown.add(cur);
+    cur.requeuedByShutdown = true;
+    try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
+  }
+
   /** The name of the member who stopped this work, or null when nobody knows it. */
   function stopper(cur: RunningInstruction): string | null {
     const name = playerName(cur.stoppedBy ?? '', clean);
@@ -716,12 +723,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.script = null;
 
     if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
-    if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
-      settledByShutdown.add(cur);
-      cur.requeuedByShutdown = true;
-      try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
-      return;
-    }
+    if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) return requeue(cur);
     // A productive time-out is a good run: a gather script usually runs until its time limit.
     const outcome = classifyJob(r);
     const ok = outcome === 'ok' || outcome === 'timeout';
@@ -949,13 +951,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (msg) void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
-        if (interruptedOnlyByShutdown(cur)) {
-          if (!cur.requeuedByShutdown) {
-            settledByShutdown.add(cur);
-            cur.requeuedByShutdown = true;
-            try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
-          }
-        } else {
+        if (interruptedOnlyByShutdown(cur)) requeue(cur);
+        else {
           const by = stopper(cur);
           endRun(row, by ? `Stopped by ${by} before I started.` : 'Stopped before start.', 'stopped');
           const receipt = await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log);
@@ -1059,9 +1056,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
       if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
       if ((result.stopReason === 'aborted' || result.stopReason === 'error') && cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
-        settledByShutdown.add(cur);
-        cur.requeuedByShutdown = true;
-        try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
+        requeue(cur);
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
@@ -1300,9 +1295,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       } else if (cur?.agent) {
         log('the instruction did not end in time; it runs again after the restart');
         if (!settledByShutdown.has(cur) && !cur.requeuedByShutdown) {
-          settledByShutdown.add(cur);
-          cur.requeuedByShutdown = true;
-          try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
+          requeue(cur);
           void settle();
         }
       } else {
