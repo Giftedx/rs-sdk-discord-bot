@@ -5,6 +5,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import type { ChannelLine } from './addressee';
 import type { GuildContext } from './guild-context';
+import { rowDisplayText } from './work-message';
 
 /** The longest request text that the queue takes. */
 export const MAX_INSTRUCTION_CHARS = 1_000;
@@ -181,7 +182,7 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
     while (staged.size >= MAX_PENDING_CONFIRMS) staged.delete(staged.keys().next().value as string);
     const token = `${++lastToken}`;
     staged.set(token, { request: { ...req, ...(req.history ? { history: req.history.slice(-6) } : {}) }, expiresAt: now + CONFIRM_TTL_MS });
-    const preview = neutralizeLinks(sliceCodePoints(ctx.cleanUntrusted(req.text), 140));
+    const preview = neutralizeLinks(sliceCodePoints(ctx.cleanUntrusted(rowDisplayText(req)), 140));
     return {
       content: neutralizeLinks(`Confirm potentially destructive request: "${preview}"?`),
       components: [new ActionRowBuilder<ButtonBuilder>().addComponents(

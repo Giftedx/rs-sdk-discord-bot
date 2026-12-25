@@ -9,7 +9,7 @@ import { createStore } from '../agent/store';
 import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
-import type { WakeInput } from '../orchestrator/wakes';
+import { createWakeCoordinator, type WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import type { GoalSpec } from '../shared/goal';
 import { createDeedsWatcher } from './deeds';
@@ -336,6 +336,32 @@ describe('item gains and quest completions for the item ledger and the finished 
     expect(fx.ctx.current?.slayer).toEqual(['assigned', 'done']);
     expect(alerts).toHaveLength(1);
     expect(lines).toEqual(['🗡️ New Slayer task: Bats, 20 to kill.', '🗡️ Slayer task complete: Bats.']);
+    fx.db.close();
+  });
+
+  test('the adventure log tells players that a job was stopped and that our health is low, without the words for the AI', () => {
+    const fx = makePollerFixture();
+    const lines: string[] = [];
+    fx.ctx.advLog = { add: (l: string) => { lines.push(l); } } as unknown as GuildContext['advLog'];
+    fx.ctx.wakes.tick = createWakeCoordinator().tick;
+    (fx.ctx.runner as { isRunning: () => boolean }).isRunning = () => true;
+    fx.setTab('in_game');
+    const at = (x: number, hp: number) => makeWorldState({ player: { ...makeWorldState().player!, worldX: x, hp, maxHp: 10 } } as unknown as Partial<BotWorldState>);
+    // A job walks between two places for three minutes.
+    for (let i = 0; i < 45; i++) {
+      fx.setState(at(3200 + (i % 2) * 6, 10));
+      fx.advance(4_000);
+      fx.poller.tick();
+    }
+    expect(lines.length).toBeGreaterThan(0);
+    expect(new Set(lines)).toEqual(new Set(['🔁 I got nowhere with that, so I stopped it.']));
+    lines.length = 0;
+    (fx.ctx.runner as { isRunning: () => boolean }).isRunning = () => false;
+    fx.db.setPaused(fx.ctx.guildCfg.name, true);
+    fx.setState(at(3200, 1));
+    fx.advance(2_000);
+    fx.poller.tick();
+    expect(lines).toEqual(['❤️ Our health is low.']);
     fx.db.close();
   });
 

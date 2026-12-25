@@ -95,6 +95,14 @@ describe('createSubmitter', () => {
     f.db.close();
   });
 
+  test('the prompt for Confirm shows an answer as an answer', () => {
+    const f = fixture({ confirm: true });
+    const staged = f.queue.submit({ userId: 'robin', author: 'Robin', text: 'drop everything\nPlayer clarification: the bones too' });
+    if (staged.kind !== 'confirm') throw new Error(staged.kind);
+    expect(staged.prompt.content).toContain('"drop everything (answer: the bones too)"');
+    f.db.close();
+  });
+
   test('a dangerous request waits for its player and then goes in as it was sent', () => {
     const f = fixture({ confirm: true });
     const from = f.result();

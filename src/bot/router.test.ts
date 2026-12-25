@@ -790,6 +790,7 @@ describe('createGuildRouter', () => {
       expect(p.sent.at(-1)!.content).toContain('empty');
       await p.answer('u2', 'answer_form:' + id, 'the west\ngate');
       expect(fx.db.listQueue(fx.ctx.guildCfg.name).map(r => r.text)).toEqual(['Find a way inside. Keep the key.\nPlayer clarification: the west gate']);
+      expect(fx.channelSent.at(-1)!.content).toContain('Find a way inside. Keep the key. (answer: the west gate)');
       await p.press('u3', 'answer:' + id);
       expect(p.modals).toHaveLength(1);
       expect(p.sent.at(-1)!.content).toContain('already answered');

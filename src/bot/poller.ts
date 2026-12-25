@@ -7,6 +7,7 @@ import { createPageReader } from '../events/speech';
 import { createSlayerWatcher, nextSlayerTask, type SlayerEvent, type SlayerTask } from '../events/slayer';
 import { goalSummary, goalTarget } from '../shared/goal';
 import { errText } from '../shared/runtime';
+import type { WakeEventKind } from '../orchestrator/wakes';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
 import { isResting } from './idle-logout';
@@ -22,6 +23,12 @@ export const SNAPSHOT_HEARTBEAT_MS = 10 * 60_000;
 export const IDLE_FRAME_REFRESH_MS = 60_000;
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
+
+/** What the adventure log says when a rule of the bot steps in. The full text is for the AI and the operator. */
+const LOG_LINES: Partial<Record<WakeEventKind, string>> = {
+  watchdog: '🔁 I got nowhere with that, so I stopped it.',
+  low_hp: '❤️ Our health is low.',
+};
 
 function hasEdibleFood(s: BotWorldState): boolean | undefined {
   if (s.inventory.length === 0) return false;
@@ -374,7 +381,8 @@ export function createGuildPoller(ctx: GuildContext) {
         // The events diff (src/events/diff.ts) already reports a death: keep one line per death.
         if (a.event !== 'death') {
           db.addEvent(guildName, a.event, a.text);
-          ctx.advLog?.add(a.text);
+          const line = LOG_LINES[a.event];
+          if (line) ctx.advLog?.add(line);
         }
         if (ctx.current && (a.event === 'low_hp' || a.event === 'inventory_full')) {
           ctx.pushAlert(a.text);

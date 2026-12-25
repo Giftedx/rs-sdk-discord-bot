@@ -1207,7 +1207,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     };
     const taken = isConfirm ? submit(pending, true) : null;
-    await clearConfirmButtons(taken?.kind === 'queued' ? cleanUntrusted(`Confirmed and queued: ${taken.text}`) + pausedNote()
+    await clearConfirmButtons(taken?.kind === 'queued' ? cleanUntrusted(`Confirmed and queued: ${rowDisplayText(taken)}`) + pausedNote()
       : taken?.kind === 'refused' ? refusalText(taken.reason, pending.userId)
       : 'Request cancelled.');
   }
@@ -1293,7 +1293,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const { id, started } = taken;
-    const preview = capCodePoints(cleanUntrusted(taken.text).replace(/\s+/g, ' '), 200);
+    const preview = capCodePoints(cleanUntrusted(rowDisplayText(taken)).replace(/\s+/g, ' '), 200);
     // The "Working on" message tells the channel about a request that started at once: nobody can vote on it.
     const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`) + pausedNote(), allowedMentions: { parse: [] } })
       .then(sent => {

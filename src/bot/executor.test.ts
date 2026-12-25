@@ -899,7 +899,7 @@ describe('autopilot runs', () => {
     try {
       await runOneAutopilot(t, executor);
       expect(t.spec()!.autopilot).toBeNull();
-      expect(t.posted).toEqual(['🎉 Goal reached: sharks (30/30 (100%)) after 1 autopilot run.']);
+      expect(t.posted).toEqual(['🎉 Goal reached: sharks, 30 of 30 after 1 autopilot run.']);
       // A later autopilot row finds no autopilot and runs nothing.
       const id = await runOneAutopilot(t, executor);
       expect(t.db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Autopilot not run: no autopilot is set.' });
@@ -1012,6 +1012,25 @@ describe('autopilot runs', () => {
       expect(queued[0]!.text).not.toContain('failed runs in a row');
     } finally {
       await executor.stopRunning();
+    }
+  });
+
+  test('the message of a run says in plain words why it ended, and the journal has the exact reason', async () => {
+    const stopped = (reason: string) => async () => ({ exitCode: -1, output: 'fishing', timedOut: false, aborted: true, stopReason: reason, durationMs: 60_000 });
+    const loop = 'Route watchdog: repeated tiles without progress for at least 60 seconds: (3200,3200) → (3201,3200). Change route or source.';
+    for (const [run, said, why] of [
+      [stopped(loop), 'got nowhere, so I stopped it.', loop],
+      [stopped('HP is low: 4/30.'), 'stopped for our safety.', 'HP is low: 4/30.'],
+      [async () => ({ ...okJob, exitCode: 1, output: 'Error: boom' }), 'did not work.', 'exit code 1'],
+    ] as const) {
+      const t = autopilotContext(run);
+      const executor = createGuildExecutor(t.ctx);
+      try {
+        await runOneAutopilot(t, executor);
+        await until(() => t.sent.some(m => m.includes(said)), 3_000);
+        expect(t.sent.join('\n')).not.toMatch(/watchdog|\(\d{4},\d{4}\)|HP is|exit code|\.\./);
+        expect(t.logs.join('\n')).toContain(`(${why})`);
+      } finally { await executor.stopRunning(); }
     }
   });
 
@@ -2355,7 +2374,7 @@ describe('continue mode', () => {
       executor.runNext();
       await settle(db, ctx);
       expect(posted).toHaveLength(1);
-      expect(posted[0]).toContain('🎉 Goal reached: Complete 2 new quests (2/2 (100%))');
+      expect(posted[0]).toContain('🎉 Goal reached: Complete 2 new quests, 2 of 2.');
       expect(adv.some(l => l.includes('🎉 Goal reached:'))).toBe(true);
 
       // A later instruction while the same goal stays met does not celebrate again.

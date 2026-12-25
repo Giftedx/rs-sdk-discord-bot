@@ -667,7 +667,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   async function celebrate(spec: GoalSpec, p: GoalProgress | null, runs: number): Promise<void> {
     const name = ctx.getGoal() ?? goalTarget(spec);
-    const text = `🎉 Goal reached: ${name} (${goalProgressText(p)})${runs > 0 ? ` after ${runs} autopilot run${runs === 1 ? '' : 's'}` : ''}.`;
+    const count = p ? `, ${p.current.toLocaleString('en-US')} of ${p.target.toLocaleString('en-US')}` : '';
+    const text = `🎉 Goal reached: ${name}${count}${runs > 0 ? ` after ${runs} autopilot run${runs === 1 ? '' : 's'}` : ''}.`;
     ctx.advLog?.add(text);
     await ctx.posts?.announce(text);
   }
@@ -773,7 +774,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
     const elapsed = r.durationMs < 1_000 ? 'under 1 s'
       : r.durationMs < 60_000 ? `${Math.round(r.durationMs / 1_000)} s` : `${Math.round(r.durationMs / 60_000)} min`;
-    const how = userStopped ? `stopped by ${stopper(cur) ?? 'a user'}` : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const how = userStopped ? `stopped by ${stopper(cur) ?? 'a user'}` : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.timedOut ? 'hit its time limit' : safetyStop ? 'stopped for our safety' : r.stopReason ? 'got nowhere, so I stopped it' : 'did not work';
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;
@@ -805,7 +806,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
     finish(status, summary);
     // The journal keeps no name for a stop.
-    log(`instruction ${row.id} ended: autopilot ${userStopped ? 'stopped by a user' : how}`);
+    const cause = userStopped ? null : r.stopReason ?? (outcome === 'fail' ? `exit code ${r.exitCode}` : null);
+    log(`instruction ${row.id} ended: autopilot ${userStopped ? 'stopped by a user' : how}${cause ? ` (${cause})` : ''}`);
     const fresh = ctx.freshState();
     if (fresh) ctx.rememberSeen(fresh);
     const done = { content: cleanUntrusted(`**Autopilot** run ${runNo} (\`${ap0.script}\`): ${how}.\n-# Goal ${goalProgressText(p)}. ${tail}`), components: [], allowedMentions: { parse: [] as [] } };
@@ -910,7 +912,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const requests = ended.filter(r => r.wake === 'instruction');
     if (!requests.length) return;
     log(`waiting instructions ${requests.map(r => r.id).join(', ')} ended: ${reached}`);
-    const list = requests.slice(0, CAP_NOTE_MAX).map(r => `- ${oneLine(clean(r.text), 100)} (${wakeLabel(r.wake, r.user)})`);
+    const list = requests.slice(0, CAP_NOTE_MAX).map(r => `- ${oneLine(clean(rowDisplayText(r)), 100)} (${wakeLabel(r.wake, r.user)})`);
     if (requests.length > CAP_NOTE_MAX) list.push(`- and ${requests.length - CAP_NOTE_MAX} more`);
     const reset = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
     const content = `My monthly spend cap is reached, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nThe cap resets on ${reset}. Please ask me again then.`;
