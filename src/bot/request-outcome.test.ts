@@ -751,6 +751,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs in barbarian village', 'unverified', ['+ Logs +5', '? I did not see the account at work near Barbarian Village.'], [{ bag: axe }, { ...cut, at: [2552, 3566] }]],
       ['go to lumbridge', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
       ['go to the swamp', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
+      // The bot stands in the yard of the castle, and the map knows only its cellar. "The trees" are not the Tree Gnome Village.
+      ...['go to lumbridge castle', 'go to the castle', 'go to the trees'].map((request): Row => [request, 'unverified', [], [{}, { at: [3222, 3218] }]]),
+      ['go to lumbridge castle', 'unverified', ['? The account ended at Varrock West (3185, 3440). That is not the requested place.'], [{}, { at: V }]],
+      ['go to varrock palace', 'unverified', [], [{}, { at: [3212, 3470] }]],
+      ['go to the edgeville dungeon', 'unverified', ['? The account ended at Edgeville (3097, 3468). That is not the requested place.'], [{}, { at: [3097, 3468] }]],
       // These trees grow west of Varrock, near Draynor Manor. That is a place of its own.
       ['chop 5 logs near draynor', 'unverified', ['+ Logs +5', '? I did not see the account at work near Draynor Village.'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
       ['chop 5 logs near draynor manor', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
