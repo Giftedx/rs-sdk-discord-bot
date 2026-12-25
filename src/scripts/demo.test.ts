@@ -7,7 +7,7 @@ test('the demo shows one proven result and two reports of the AI that fall', () 
   const run = Bun.spawnSync([process.execPath, '--no-env-file', demo]);
   expect(run.exitCode).toBe(0);
   const out = run.stdout.toString();
-  expect([...out.matchAll(/^Result\s+(.+)$/gm)].map(m => m[1])).toEqual(['Done', 'Unverified', 'Unsuccessful']);
+  expect([...out.matchAll(/^Result\s+(.+)$/gm)].map(m => m[1])).toEqual(['Proven', 'Unverified', 'Unsuccessful']);
   expect(out).toContain('✓ Oak logs +20');
   expect(out).toContain('12 of the requested 20');
 });
