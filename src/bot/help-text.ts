@@ -77,7 +77,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       name: '💡 Your own idea',
       value: [
         'Name a goal, a limit or a way to do it: "Buy a tinderbox for at most 5 coins, then get 20 oak logs and stop." If I have no script for it, I write a new one.',
-        'If I ask "Shall I try the west door?", answer **yes** within two minutes. Only the person who asked can accept.',
+        'If I ask "Shall I try the west door?", press **Yes, do it** or say "yes" within two minutes. Only the person who asked can accept.',
       ].join('\n'),
     },
     {

@@ -180,7 +180,7 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
 }
 
 export const SLASH_COMMANDS = [
-  new SlashCommandBuilder().setName('status').setDescription('Show a private visual stat sheet, game state, and queue controls'),
+  new SlashCommandBuilder().setName('status').setDescription('See what the character does now, your last request and what waits'),
   new SlashCommandBuilder()
     .setName('queue')
     .setDescription('Show the waiting queue or add a request for the character')
@@ -202,7 +202,7 @@ export const SLASH_COMMANDS = [
     .setName('cancel')
     .setDescription('Cancel a waiting request (defaults to your latest if id is omitted)')
     .addIntegerOption(o => o.setName('id').setDescription('Waiting request ID (optional)').setRequired(false)),
-  new SlashCommandBuilder().setName('help').setDescription('Show a beginner guide: how to play, buttons, and starter ideas'),
+  new SlashCommandBuilder().setName('help').setDescription('How to play: what to say, what a result means and eight examples'),
 ].map(c => c.toJSON());
 
 export interface BotMainDeps {
