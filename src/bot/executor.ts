@@ -161,8 +161,12 @@ export function finishedQuestsLine(names: readonly string[] | undefined): string
   return `Finished quests (${names.length}): ${shown.join(', ')}${more > 0 ? `, +${more} more` : ''}.`;
 }
 
+const RESTARTED_LINE = 'The bot restarted while this request ran, so the request may be partly done. First read the backpack, the coins, the bank and the place, and then do only the rest.';
+
 /** The short context that goes before each wake of the AI. */
 export function wakeContextText(v: {
+  /** This request ran before and a restart cut it. The line goes first, because a long context loses its end. */
+  restarted?: boolean;
   goal: string | null;
   /** The measured goal line (src/shared/goal.ts goalSummary); it replaces the goal text. */
   goalLine?: string | null;
@@ -188,6 +192,7 @@ export function wakeContextText(v: {
 }): string {
   const quests = finishedQuestsLine(v.finishedQuests);
   return [
+    ...(v.restarted ? [RESTARTED_LINE] : []),
     `Goal: ${v.goalLine ?? v.goal ?? 'none set'}.`,
     ...(v.lastInstruction && v.includeQueue !== false ? [`${v.lastInstruction.replace(/\.$/, '')}.`] : []),
     ...(v.includeQueue !== false
@@ -355,11 +360,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
     const gp = ctx.goalProgress();
     const includeQueue = ctxOpts?.includeQueue ?? true;
+    const row = ctx.current?.row;
     return wakeContextText({
+      // The queue gave this row before its start, so a start time in it is from an earlier run.
+      restarted: (row?.wake === 'instruction' || row?.wake === 'continue') && row.startedAt !== null,
       goal: ctx.getGoal(),
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
-      lastInstruction: includeQueue ? lastInstructionText((ctx.current && db.resumedFrom(ctx.current.row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
+      lastInstruction: includeQueue ? lastInstructionText((row && db.resumedFrom(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),

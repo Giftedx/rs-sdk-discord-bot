@@ -11,6 +11,8 @@ import { createStore, type ListedScript } from '../agent/store';
 import { createBudget, periodBounds } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { continuationText } from '../shared/continuation';
+import type { WakeKind } from '../shared/runtime';
 import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
@@ -1052,6 +1054,36 @@ describe('continue mode', () => {
     fixture.ctx.runner.run = async () => ({ exitCode: 0, output: 'Step observed.', timedOut: false, aborted: false, durationMs: 1 });
     return fixture;
   }
+
+  test('the AI hears that a restart cut its request, and only then', async () => {
+    const prompts: string[] = [];
+    const { ctx, db } = makeContext(async p => { prompts.push(firstText(p)); return finishReply({ summary: 'Done.' }); });
+    const executor = createGuildExecutor(ctx);
+    const g = ctx.guildCfg.name;
+    const chain = continuationText({ rootId: 1, step: 1, maxSteps: 6, request: 'buy 100 feathers', lastSummary: 'I have 20.' });
+    /** Runs one row, after a run that a restart cut or for the first time. */
+    const run = async (text: string, wake: WakeKind, cut: ((id: number) => void) | null): Promise<string> => {
+      const id = db.enqueueInstruction(g, 'alice', text, wake, { userId: 'u1' });
+      if (cut) { db.startInstruction(id); cut(id); }
+      executor.runNext();
+      await settle(db, ctx);
+      return prompts.at(-1)!;
+    };
+    const line = 'The bot restarted while this request ran, so the request may be partly done.';
+    try {
+      expect(await run('buy 100 feathers', 'instruction', null)).not.toContain(line);
+      expect(await run(chain, 'continue', null)).not.toContain(line);
+      expect(await run('buy 100 feathers', 'instruction', () => db.recoverAfterRestart())).toContain(`<untrusted_wake_context>\\n${line}`);
+      expect(await run('buy 100 feathers', 'instruction', id => db.requeueAfterShutdown(id))).toContain(line);
+      expect(await run(chain, 'continue', () => db.recoverAfterRestart())).toContain(line);
+      // A timer carries no request of a player.
+      expect(await run('check the furnace', 'timer', () => db.recoverAfterRestart())).not.toContain(line);
+      expect(prompts).toHaveLength(6);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
 
   test('every continuation receives the complete instruction, even past the preview limit', async () => {
     for (const length of [599, 600, 601, 615, 751, 893, 1000]) {
