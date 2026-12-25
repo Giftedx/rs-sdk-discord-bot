@@ -210,6 +210,40 @@ describe('login before work', () => {
     }
   });
 
+  test('the word for work that does not start fits what happened to it, and who asked', () => {
+    const fx = fixture();
+    fx.setStatus('out_of_game');
+    fx.idle.tick();
+    fx.advance(OUT_WAIT_MS);
+    const cut = { ...row(1), startedAt: 5 };
+    for (const r of [row(2), cut, row(3, 'timer')]) expect(fx.idle.hold(r)).toBe(true);
+    const out = 'I have been out of the game for 15 minutes, so';
+    expect(fx.ended).toEqual([
+      { id: 2, text: `${out} this did not start. Ask again when the status card says Ready.` },
+      { id: 1, text: `${out} I could not go on with this. Ask again when the status card says Ready.` },
+      { id: 3, text: `${out} this did not start.` },
+    ]);
+  });
+
+  test('closed() says why no work can start, and nothing while work can still wait', () => {
+    const fx = fixture();
+    expect(fx.idle.closed()).toBeNull();
+    fx.setStatus('out_of_game');
+    expect(fx.idle.closed()).toBeNull();
+    fx.advance(OUT_WAIT_MS - 1);
+    expect(fx.idle.closed()).toBeNull();
+    fx.advance(1);
+    expect(fx.idle.closed()).toStartWith('I have been out of the game for 15 minutes');
+    fx.setStatus('login_refused');
+    expect(fx.idle.closed()).toBe(REFUSED_TEXT);
+    fx.setStatus('in_game');
+    expect(fx.idle.closed()).toBeNull();
+    // A rest is no outage, however long it takes.
+    fx.setStatus('out_of_game', LOGGED_OUT_REASON);
+    fx.advance(10 * OUT_WAIT_MS);
+    expect(fx.idle.closed()).toBeNull();
+  });
+
   test('after OUT_WAIT_MS out of the game the work ends with a message, and later requests end at once', () => {
     const fx = fixture();
     fx.setStatus('out_of_game', 'Connection lost.');

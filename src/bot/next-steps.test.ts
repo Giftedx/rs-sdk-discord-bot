@@ -6,7 +6,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import { REFUSED_SUMMARY } from '../agent/loop';
 import { CONTINUE_BTN_PREFIX, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, linkResult, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
+import { endNextSteps, linkResult, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
 
 function fixture() {
   const db = openDb(':memory:');
@@ -118,6 +118,33 @@ describe('refreshResult', () => {
     f.db.markResumed(fish, f.db.enqueueInstruction('g1', 'Alice', 'fish 100 trout'));
     await refreshResult(f.ctx, fish);
     expect(buttons(f, fish)).toEqual([]);
+  });
+
+  test('a result that Discord did not change gets its change with a later try, unless its message is gone', async () => {
+    const f = fixture();
+    let tries = 0;
+    Object.assign(f.ctx, { retryLater: () => { tries++; } });
+    const fish = f.promise('Alice', 'fish 100 trout');
+    const messages = f.ctx.channel!.messages as unknown as { fetch(q: unknown): Promise<unknown> };
+    const { fetch } = messages;
+    messages.fetch = async () => { throw new Error('500 Internal Server Error'); };
+    endNextSteps(f.ctx, { summary: 'Stopped by a user.', why: 'Sam stopped this request.' });
+    await Bun.sleep(0);
+    expect(tries).toBe(1);
+    messages.fetch = fetch;
+    refreshLate(f.ctx);
+    await Bun.sleep(0);
+    expect(f.shown.get(`msg-${fish}`)).toEqual({ content: '**Stopped** (from Alice): fish 100 trout\n-# The next step was cancelled.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`] });
+
+    f.shown.get(`msg-${fish}`)!.components = [];
+    refreshLate(f.ctx);
+    messages.fetch = async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); };
+    await refreshResult(f.ctx, fish);
+    messages.fetch = fetch;
+    refreshLate(f.ctx);
+    await Bun.sleep(0);
+    expect(tries).toBe(1);
+    expect(f.shown.get(`msg-${fish}`)!.components).toEqual([]);
   });
 
   test('a step that left the queue on its own takes its promise along', async () => {

@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import type { ButtonBuilder } from 'discord.js';
+import type { ButtonBuilder, TextChannel } from 'discord.js';
 import { openDb } from '../orchestrator/db';
 import { FULL_INVENTORY_TEXT, REVIEW_TEXT } from '../orchestrator/wakes';
 import { CLARIFICATION, continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
 import { DISCORD_MAX } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
-import { CALL_AFTER_MS, callLate, callPlayer, keepWorkMessage, keptWorkMessage, rowDisplayText, settleWorkMessage } from './work-message';
+import { CALL_AFTER_MS, callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, keptWorkMessages, resultShown, rowDisplayText, settleWorkMessage } from './work-message';
 
 describe('rowDisplayText', () => {
   const step = continuationText({ rootId: 7, step: 2, maxSteps: 6, request: 'Fish 100 trout.\nThen cook them', lastSummary: 'I caught 40.' });
@@ -66,24 +66,57 @@ describe('callPlayer', () => {
   });
 });
 
+describe('deliverResult', () => {
+  test('a refused picture stays out, and a refused call leaves the result in its message or for a later try', async () => {
+    const done = { content: 'the result', components: [], files: ['card'], allowedMentions: { parse: [] } } as unknown as Parameters<typeof deliverResult>[2];
+    const call = { ...done, content: 'the call' };
+    /** The ways that Discord takes, as "send" or "edit" and "+" for a picture. `gone`: somebody deleted the message. */
+    const tried = async (takes: string[], o: { call?: boolean; msg?: boolean; gone?: boolean }) => {
+      const tries: string[] = [];
+      const way = (kind: string, id: string) => async (p: { content?: unknown; files?: readonly unknown[] }) => {
+        const name = `${kind}${p.files?.length ? '+' : ''}`;
+        tries.push(`${name} ${p.content}`);
+        if (!takes.includes(name)) throw Object.assign(new Error('refused'), o.gone && kind === 'edit' ? { code: 10008 } : {});
+        return { id };
+      };
+      const shown = await deliverResult(o.msg ? { id: 'old', edit: way('edit', 'old') } : null, { send: way('send', 'new') } as unknown as TextChannel, done, () => {}, o.call ? call : null);
+      return [shown, ...tries];
+    };
+    expect(await tried(['send+'], { call: true, msg: true })).toEqual(['new', 'send+ the call']);
+    expect(await tried(['send'], { call: true, msg: true })).toEqual(['new', 'send+ the call', 'send the call']);
+    expect(await tried(['edit'], { call: true, msg: true })).toEqual(['old', 'send+ the call', 'send the call', 'edit+ the result', 'edit the result']);
+    expect(await tried([], { call: true })).toEqual([undefined, 'send+ the call', 'send the call']);
+    expect(await tried(['edit+'], { msg: true })).toEqual(['old', 'edit+ the result']);
+    expect(await tried(['send'], { msg: true })).toEqual(['new', 'edit+ the result', 'edit the result', 'send+ the result', 'send the result']);
+    expect(await tried(['send+'], { msg: true, gone: true })).toEqual(['new', 'edit+ the result', 'send+ the result']);
+    expect(await tried(['send'], {})).toEqual(['new', 'send+ the result', 'send the result']);
+  });
+});
+
 describe('callLate', () => {
-  test('a result that comes late calls its player, but not for a step, and not when the player can have stopped it', () => {
+  test('a result that comes late calls its player, but not for a step, and not after a stop of their own', () => {
     const db = openDb(':memory:');
     const done = { content: 'the result', components: [], files: [], allowedMentions: { parse: [] as [] } };
-    const called = (outcome: string, started: boolean, wake: WakeKind = 'instruction') => {
-      const id = db.enqueueInstruction('main', 'alice', 'chop some trees', wake, { userId: '223456789012345678' });
-      if (started) db.startInstruction(id);
+    const called = (outcome: string, summary = 'I looked.', status: 'done' | 'stopped' = 'done', wake: WakeKind = 'instruction') => {
+      const id = db.enqueueInstruction('main', 'ali*ce', 'chop some trees', wake, { userId: '223456789012345678' });
+      db.startInstruction(id);
+      db.finishInstruction(id, status, summary, 0);
       db.saveRequestOutcome(id, id, outcome);
       db.raw.query('UPDATE instructions SET created_at = ? WHERE id = ?').run(Date.now() - CALL_AFTER_MS, id);
-      return callLate({ db }, db.getInstruction(id)!, done)?.content ?? null;
+      return callLate({ db, clean: s => s }, db.getInstruction(id)!, done)?.content ?? null;
     };
     const call = 'the result\n-# <@223456789012345678>';
-    for (const outcome of ['done', 'blocked', 'failed', 'unverified']) expect([outcome, called(outcome, true)]).toEqual([outcome, call]);
-    expect(called('continuing', true)).toBeNull();
-    expect(called('stopped', true)).toBeNull();
-    // No player ended a request that never started.
-    expect(called('stopped', false)).toBe(call);
-    expect(called('done', true, 'timer')).toBeNull();
+    for (const outcome of ['done', 'blocked', 'failed', 'unverified']) expect([outcome, called(outcome)]).toEqual([outcome, call]);
+    expect(called('continuing')).toBeNull();
+    expect(called('done', undefined, undefined, 'timer')).toBeNull();
+    for (const summary of ['Stopped by bob.', 'Stopped by another alice.', 'Stopped by alicette.', 'I restarted three times during this request, so I stopped it.', 'It took too long.']) {
+      expect([summary, called('stopped', summary, 'stopped')]).toEqual([summary, call]);
+    }
+    for (const summary of ['Stopped by alice.', 'Stopped by alice before I started.', 'I caught 40.\nStopped by alice.']) {
+      expect([summary, called('stopped', summary, 'stopped')]).toEqual([summary, null]);
+    }
+    // Somebody took its next step out of the queue.
+    expect(called('stopped', 'I caught 40.', 'done')).toBeNull();
     db.close();
   });
 });
@@ -111,7 +144,7 @@ describe('settleWorkMessage', () => {
     db.startInstruction(f.id);
     keepWorkMessage(ctx, f.id, 'old');
     const end = (outcome: string) => { db.finishInstruction(f.id, 'done', 'I caught 40.', 0); db.saveRequestOutcome(f.id, f.id, outcome); };
-    return Object.assign(f, { ctx, end, settle: async () => { await settleWorkMessage(ctx, keptWorkMessage(ctx)!); await Bun.sleep(0); } });
+    return Object.assign(f, { ctx, end, settle: async () => { await settleWorkMessage(ctx, keptWorkMessage(ctx)!.message); await Bun.sleep(0); } });
   }
 
   test('a result that had to go into a new message takes the old one away, in this try or in the next one', async () => {
@@ -155,7 +188,7 @@ describe('settleWorkMessage', () => {
       const f = fixture();
       const old = keptWorkMessage(f.ctx)!;
       keepWorkMessage(f.ctx, f.id, 'new');
-      return { ...f, settleOld: () => settleWorkMessage(f.ctx, old) };
+      return { ...f, settleOld: () => settleWorkMessage(f.ctx, old.message) };
     };
     // A second stop puts the request back before the old message is read.
     const f = again();
@@ -174,6 +207,40 @@ describe('settleWorkMessage', () => {
     await g.settle();
     expect(g.shown.get('old')).toBe(below);
     expect(g.shown.get('new')).toBe('**Needs your input** (from alice): fish 100 trout\nI caught 40. [Answer]');
+  });
+
+  test('a message that Discord did not change is kept beside the one of the next row', async () => {
+    const f = fixture();
+    f.end('unsuccessful');
+    f.refuse = 2;
+    Object.assign(f.ctx.channel!, { send: async () => { throw new Error('500'); } });
+    expect(await settleWorkMessage(f.ctx, 'old')).toBe(false);
+    const next = f.db.enqueueInstruction('g1', 'bob', 'mine copper', 'instruction', { userId: 'u2' });
+    f.db.startInstruction(next);
+    keepWorkMessage(f.ctx, next, 'next');
+    expect(keptWorkMessages(f.ctx)).toEqual([{ row: next, message: 'next' }, { row: f.id, message: 'old' }]);
+    f.refuse = 0;
+    expect(await settleWorkMessage(f.ctx, 'old')).toBe(true);
+    expect(f.shown.get('old')).toBe('**Unsuccessful** (from alice): fish 100 trout\nI caught 40. [Try again]');
+    expect(keptWorkMessages(f.ctx)).toEqual([{ row: next, message: 'next' }]);
+    // Discord can be away for hours.
+    for (let n = 0; n < 50; n++) keepWorkMessage(f.ctx, next, `next-${n}`);
+    expect(keptWorkMessages(f.ctx)).toHaveLength(21);
+  });
+
+  test('work that nobody asked for has one message with its end, also when Discord refused the first one', async () => {
+    const f = fixture();
+    const timer = f.db.enqueueInstruction('g1', 'timer', 'Look at the furnace', 'timer');
+    f.db.startInstruction(timer);
+    keepWorkMessage(f.ctx, timer, 'work');
+    f.db.finishInstruction(timer, 'done', 'The furnace is cold.', 0);
+    // The end came in a new message. A timer has no saved result that could tell.
+    resultShown(f.ctx, timer, 'end');
+    f.shown.set('work', '**Working on** (Scheduled check): Look at the furnace []').set('end', '**Done** (Scheduled check): Look at the furnace []');
+    await settleWorkMessage(f.ctx, 'work');
+    expect([...f.shown.keys()]).toEqual(['old', 'end']);
+    expect(f.shown.get('end')).toStartWith('**Done**');
+    expect(keptWorkMessages(f.ctx).map(k => k.message)).toEqual(['old']);
   });
 
   test('an end that this version does not know shows as Unverified, with the button for that', async () => {

@@ -4,6 +4,7 @@
 // The buttons under an older result follow the database too: a promise that ran, or a result that a player took
 // further, has no button left.
 import { REFUSED_SUMMARY } from '../agent/loop';
+import { cardIsGone } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { parseContinuation, type ContinuationChain } from '../shared/continuation';
 import { errText } from '../shared/runtime';
@@ -28,7 +29,7 @@ export interface LostStep {
   text: string;
 }
 
-type Ctx = Pick<GuildContext, 'db' | 'guildCfg' | 'channel' | 'log' | 'cleanUntrusted'>;
+type Ctx = Pick<GuildContext, 'db' | 'guildCfg' | 'channel' | 'log' | 'cleanUntrusted' | 'settle' | 'retryLater'>;
 type Db = Pick<GuildContext, 'db' | 'guildCfg'>;
 
 /** The line about the next step in a result. It keeps its first words, so that a change of plan finds it. */
@@ -67,6 +68,11 @@ export function endOf({ db }: Pick<GuildContext, 'db'>, row: InstructionRow): En
   return row.status === 'stopped' ? 'stopped' : 'unverified';
 }
 
+/** The first word of a result. A request that the game did not let start ends like a failed one. */
+export function labelOf(ctx: Pick<GuildContext, 'db'>, row: InstructionRow): string {
+  return row.status === 'stopped' && row.startedAt === null ? 'Not started' : RECEIPT_LABELS[endOf(ctx, row)];
+}
+
 /** The button for the request of a result as it fits now: a next step, a newer request, a stop or the time can have changed it. */
 export function buttonNow(ctx: Db, row: InstructionRow): ReturnType<typeof resultRow> {
   if (promisedStep(ctx, row)) return resultRow(row.id, 'continuing', false);
@@ -75,9 +81,30 @@ export function buttonNow(ctx: Db, row: InstructionRow): ReturnType<typeof resul
   return further ? resultRow(row.id, endOf(ctx, row), false) : [];
 }
 
+const LATE = 'late_results';
+/** So many results can wait for a change while Discord is away. */
+const LATE_MAX = 20;
+
+/** Tries the results again that Discord did not change. */
+export function refreshLate(ctx: Ctx): void {
+  const { db, guildCfg } = ctx;
+  const ids = db.getSeen<number[]>(guildCfg.name, LATE)?.value ?? [];
+  if (!ids.length) return;
+  db.setSeen(guildCfg.name, LATE, []);
+  for (const id of ids) void refreshResult(ctx, id);
+}
+
+/** Discord did not change this result. The executor tries it again a minute later, and so does the next start. */
+function changeLater(ctx: Ctx, id: number): void {
+  const { db, guildCfg } = ctx;
+  const ids = db.getSeen<number[]>(guildCfg.name, LATE)?.value ?? [];
+  db.setSeen(guildCfg.name, LATE, [...ids.filter(i => i !== id), id].slice(-LATE_MAX));
+  ctx.retryLater?.();
+}
+
 /**
  * Brings the message of a result up to date: it keeps only the button and the promise that fit now. `why` is the
- * line for a next step that somebody ended. A failure is only logged.
+ * line for a next step that somebody ended. A failure is logged, and the change comes with a later try.
  */
 export async function refreshResult(ctx: Ctx, id: number | null | undefined, why?: string): Promise<void> {
   const { db } = ctx;
@@ -95,7 +122,7 @@ export async function refreshResult(ctx: Ctx, id: number | null | undefined, why
     // The cache can still hold the text from before the result, and that text must not come back.
     const message = await messages.fetch({ message: receipt, force: true });
     // The queue is read after the wait: of two changes at once, the older one can get its message last.
-    const lines = message.content.replace(/^\*\*[^*\n]+\*\*/, `**${RECEIPT_LABELS[endOf(ctx, row)]}**`).split('\n');
+    const lines = message.content.replace(/^\*\*[^*\n]+\*\*/, `**${labelOf(ctx, row)}**`).split('\n');
     // The promise is under the report, and the report can have such a line too.
     const at = lines.findLastIndex(l => l.startsWith(PROMISE));
     const content = at < 0 ? lines.join('\n')
@@ -103,6 +130,7 @@ export async function refreshResult(ctx: Ctx, id: number | null | undefined, why
     await message.edit({ content, components: buttonNow(ctx, row), allowedMentions: { parse: [] } });
   } catch (err) {
     ctx.log(`the result of instruction ${id} was not changed: ${errText(err)}`);
+    if (id && !cardIsGone(err)) changeLater(ctx, id);
   }
 }
 
@@ -114,11 +142,15 @@ export function linkResult(ctx: Ctx, id: number, shown: string): void {
   if (db.receiptOf(id)) void refreshResult(ctx, db.resultBefore(guildCfg.name, id));
 }
 
-/** Takes a row out of the queue. The result that it was to take further gets its button back. */
+/**
+ * Takes a row out of the queue. The result that it was to take further gets its button back. The message of a row
+ * that a restart cut says that the work goes on, so that one changes too.
+ */
 export function cancelWaiting(ctx: Ctx, id: number, summary?: string): boolean {
   const before = ctx.db.resumedFrom(id)?.id;
   if (!ctx.db.cancelWaiting(id, summary)) return false;
   void refreshResult(ctx, before);
+  ctx.settle?.();
   return true;
 }
 
@@ -137,6 +169,9 @@ export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; req
     lost.push({ request: step.rootId, user: row.user, userId: row.userId, text: step.request });
     void refreshResult(ctx, db.lastResultOf(step.rootId), opts.why);
   }
-  if (lost.length) ctx.log(`${opts.summary} Waiting next step of ${lost.map(l => `request ${l.request}`).join(', ')} cancelled`);
+  if (lost.length) {
+    ctx.settle?.();
+    ctx.log(`${opts.summary} Waiting next step of ${lost.map(l => `request ${l.request}`).join(', ')} cancelled`);
+  }
   return lost;
 }

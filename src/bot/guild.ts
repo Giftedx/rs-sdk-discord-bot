@@ -51,7 +51,7 @@ import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './r
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
-import { callPlayer, requestHead, rowDisplayText } from './work-message';
+import { callPlayer, keptWorkMessages, requestHead, rowDisplayText } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -359,6 +359,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     stopAutopilot: reason => {
       const spec = ctx.goalSpec;
       const cancelled = db.cancelWaitingWakes(g.name, 'autopilot', `Autopilot stopped: ${reason}.`);
+      if (cancelled) ctx.settle?.();
       if (!spec?.autopilot) return cancelled > 0;
       ctx.saveGoalSpec({ ...spec, autopilot: null });
       log(`autopilot stopped: ${reason}`);
@@ -455,6 +456,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
+  ctx.settle = () => { void executor.settle(); };
+  ctx.retryLater = executor.retryLater;
 
   /** `ended`: the player request that this note ends. */
   const sendNote = (content: string, ended?: { row: number; request: number }) => {
@@ -474,10 +477,12 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
+      if (row.wake === 'instruction') return executor.notStarted(row, text);
       // The result before a next step promised that step.
       const request = requestOf(row);
-      const ended = row.wake !== 'continue' || request === null ? cancelWaiting(ctx, row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
-      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request === null ? undefined : { row: row.id, request });
+      const ended = request === null ? cancelWaiting(ctx, row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      // The message of the bot's own work that a restart cut shows the end itself.
+      if (ended && !(request === null && keptWorkMessages(ctx).some(k => k.row === row.id))) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request === null ? undefined : { row: row.id, request });
     },
     onWait: note => sendNote(note),
     onChange: () => { void ctx.card?.update(); },

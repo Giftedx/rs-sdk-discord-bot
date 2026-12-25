@@ -19,8 +19,9 @@ import { loadBotConfig } from './config';
 import { bankSeen, geSeen, INFO_KINDS, shopSeen, tradeSeen } from './info-cards';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
-import { rowDisplayText } from './work-message';
+import { keepWorkMessage, rowDisplayText } from './work-message';
 import { ANSWER_BTN_PREFIX, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
+import { refreshResult } from './next-steps';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { validateCardData } from '../cards/schema';
@@ -1818,7 +1819,7 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
     ctx.current = { row: db.getInstruction(row.id)!, abort: new AbortController(), agent: true } as unknown as GuildContext['current'];
     void ctx.channel!.send({ content: `**Working on** (from ${row.user}): ${row.text}`, components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`${STOP_BTN_PREFIX}${row.id}`).setLabel('Stop').setStyle(ButtonStyle.Danger),
-    )] });
+    )] }).then(m => keepWorkMessage(ctx, row.id, m.id));
   };
   const base = (uid: string, roles: string[]) => ({ user: { id: uid, username: uid }, member: { displayName: nameOf(uid), roles } });
   /** Ends the work that runs, with a result message. */
@@ -2547,6 +2548,20 @@ describe('a question of the bot, and "continue"', () => {
       expect((await t.say('sam', text, { kind, to: receipt })).replies[0]!.content).toContain('Which request?');
       t.db.close();
     }
+  });
+
+  test('a result that a typed "continue" takes further loses its button at once, also under a newer result', async () => {
+    const t = talk();
+    const gate = t.past('robin', 'open the gate', 'unsuccessful');
+    const door = t.past('sam', 'open the door', 'unsuccessful');
+    await Promise.all([gate, door].map(r => refreshResult(t.ctx, r.row)));
+    const buttons = () => [gate, door].map(r => t.shown.get(r.receipt)!.components.map(c => c.custom_id));
+    expect(buttons()).toEqual([[`next:${gate.row}`], [`next:${door.row}`]]);
+    t.db.setPaused(t.guild, true);
+    await t.say('robin', 'continue');
+    expect(t.queue()).toEqual(['Robin: open the gate']);
+    expect(buttons()).toEqual([[], [`next:${door.row}`]]);
+    t.db.close();
   });
 
   test('"continue" after a request that is done offers ideas', async () => {

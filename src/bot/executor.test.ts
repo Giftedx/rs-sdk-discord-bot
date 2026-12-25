@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import Anthropic, { APIUserAbortError } from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -21,7 +21,7 @@ import { createQuestBook } from './quests';
 import { createDeedsWatcher, noDeeds } from './deeds';
 import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
-import type { GuildContext } from './guild-context';
+import type { GuildContext, RunningInstruction } from './guild-context';
 import { dayName } from './receipt';
 import { endNextSteps } from './next-steps';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -55,7 +55,7 @@ function makeContext(create: (params: unknown, opts: { signal?: AbortSignal; max
   const channel = {
     send: async (p: { content: string }) => {
       channelMessages.push(p.content);
-      return { edit: async (ep: { content: string }) => { channelMessages.push(ep.content); return {}; } };
+      return { id: `m${channelMessages.length}`, edit: async (ep: { content: string }) => { channelMessages.push(ep.content); return {}; } };
     },
   } as unknown as TextChannel;
   const ctx = {
@@ -159,7 +159,7 @@ describe('createGuildExecutor', () => {
     Object.assign(ctx, { art, now: () => now, draw: async () => new Uint8Array([1]),
       channel: { send: async () => {
         sent++;
-        return { edit: async (payload: typeof edits[number]) => { edits.push(payload); } };
+        return { id: `m${sent}`, edit: async (payload: typeof edits[number]) => { edits.push(payload); } };
       } },
     });
     const guild = ctx.guildCfg.name;
@@ -327,7 +327,7 @@ describe('createGuildExecutor', () => {
     ctx.cfg.cards = true;
     ctx.link.drawCard = async (kind, data) => { if (kind === 'dialogue') cards.push(data); return new Uint8Array([1]); };
     const record = async (p: { files?: { name: string }[] }) => { names.push(...(p.files ?? []).map(f => f.name)); };
-    ctx.channel = { send: async (p: Parameters<typeof record>[0]) => { await record(p); return { edit: record }; } } as unknown as TextChannel;
+    ctx.channel = { send: async (p: Parameters<typeof record>[0]) => { await record(p); return { id: 'm1', edit: record }; } } as unknown as TextChannel;
     const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Talk to the guide');
     const executor = createGuildExecutor(ctx);
     try {
@@ -618,6 +618,28 @@ describe('wakeContextText goal and last instruction', () => {
     await executor.stopRunning();
   });
 
+  test('a request that is taken further knows what was done, also when it did not start in between', async () => {
+    const { ctx, db } = makeContext(async () => { throw new Error('unused'); });
+    const g = ctx.guildCfg.name;
+    const first = db.enqueueInstruction(g, 'alice', 'chop 100 logs');
+    db.startInstruction(first);
+    db.finishInstruction(first, 'done', 'I cut 60 logs.', 0);
+    db.saveRequestOutcome(first, first, 'incomplete');
+    // Continue, and then the game was away.
+    const second = db.enqueueInstruction(g, 'alice', 'chop 100 logs');
+    db.markResumed(first, second);
+    const executor = createGuildExecutor(ctx);
+    executor.notStarted(db.getInstruction(second)!, 'I have been out of the game.');
+    const third = db.enqueueInstruction(g, 'alice', 'chop 100 logs');
+    db.markResumed(second, third);
+    db.startInstruction(third);
+    ctx.current = { row: db.getInstruction(third)! } as RunningInstruction;
+    expect(executor.wakeContext()).toContain('Last instruction: "chop 100 logs" → incomplete: I cut 60 logs.');
+    ctx.current = null;
+    await executor.stopRunning();
+    db.close();
+  });
+
   test('a stopped instruction says so, a long outcome is cut, and no row gives no line', () => {
     expect(lastInstructionText({ text: 'mine', summary: null, status: 'stopped' })).toBe('Last instruction: "mine" → stopped: stopped');
     expect(lastInstructionText({ text: 'mine', summary: 'x'.repeat(500), status: 'done' })!.length).toBeLessThan(240);
@@ -838,7 +860,7 @@ describe('autopilot runs', () => {
     const posted: string[] = [];
     const sent: string[] = [];
     const c = ctx as unknown as Record<string, unknown>;
-    c.channel = { send: async (p: { content: string }) => { sent.push(p.content); return { edit: async (q: { content: string }) => { sent.push(q.content); return {}; } }; } };
+    c.channel = { send: async (p: { content: string }) => { sent.push(p.content); return { id: `m${sent.length}`, edit: async (q: { content: string }) => { sent.push(q.content); return {}; } }; } };
     c.runner = { run };
     c.freshState = () => state;
     c.getGoal = () => 'sharks';
@@ -2202,32 +2224,6 @@ describe('continue mode', () => {
     }
   });
 
-  test('a result that a player takes further loses its button when the new request starts, also under a newer result', async () => {
-    const { ctx, db } = stepContext(async () => finishReply({ summary: 'It is locked.', status: 'unsuccessful' }));
-    const { shown } = liveChannel(ctx);
-    const executor = createGuildExecutor(ctx);
-    const run = async (user: string, text: string, resumes?: number) => {
-      const id = db.enqueueInstruction(ctx.guildCfg.name, user, text, 'instruction', { userId: `u-${user}` });
-      if (resumes) db.markResumed(resumes, id);
-      executor.runNext();
-      await settle(db, ctx);
-      await Bun.sleep(5);
-      return id;
-    };
-    const buttons = () => [...shown.values()].map(m => m.buttons[0] ?? '');
-    try {
-      const gate = await run('alice', 'open the gate');
-      await run('bob', 'open the door');
-      expect(buttons()).toEqual(['Try again', 'Try again']);
-      // A typed "continue" presses no button.
-      await run('alice', 'open the gate', gate);
-      expect(buttons()).toEqual(['', 'Try again', 'Try again']);
-    } finally {
-      await executor.stopRunning();
-      db.close();
-    }
-  });
-
   test('the steps of a long request call nobody, and its end calls the player once', async () => {
     let calls = 0;
     const { ctx, db } = stepContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: calls < 3 ? 'more' : 'done' }); });
@@ -2344,6 +2340,32 @@ describe('continue mode', () => {
       expect(channelMessages).toHaveLength(2);
     } finally {
       await executor.stopRunning();
+    }
+  });
+
+  test('when Discord does not take the note at the monthly cap, each request in it gets its own word a minute later', async () => {
+    const { ctx, db } = makeContext(async () => { throw new Error('no model call over the cap'); });
+    const { shown } = liveChannel(ctx);
+    const { send } = ctx.channel!;
+    ctx.channel!.send = (async () => { throw new Error('503 Service Unavailable'); }) as unknown as typeof send;
+    const executor = createGuildExecutor(ctx);
+    for (const text of ['chop a tree', 'sing']) db.enqueueInstruction(ctx.guildCfg.name, 'bob', text, 'instruction', { userId: 'u-bob' });
+    db.recordSpend({ guild: ctx.guildCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
+    try {
+      executor.runNext();
+      await Bun.sleep(5);
+      ctx.channel!.send = send;
+      executor.runNext();
+      await Bun.sleep(5);
+      expect(shown.size).toBe(0);
+      setSystemTime(new Date(Date.now() + 61_000));
+      executor.runNext();
+      await Bun.sleep(5);
+      expect([...shown.values()]).toEqual(['chop a tree', 'sing'].map(text => ({ text: `**Not started** (from bob): ${text}\nStopped: my budget is used up.`, buttons: ['Try again'] })));
+    } finally {
+      setSystemTime();
+      await executor.stopRunning();
+      db.close();
     }
   });
 

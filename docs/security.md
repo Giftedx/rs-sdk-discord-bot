@@ -131,7 +131,7 @@ The bot shows the player's location in the **Working on** message and on its ser
 
 In `seen` the bot keeps the current request's route and the travel since the last banner update. Each trail holds up to 512 positions per guild. The bot also stores the instruction ID, banner and image hashes, upload time and retry times. Set `DISCORD_GAME_BANNER=0` to stop collection and uploads. This leaves the last banner on Discord.
 
-Also in `seen` is the ID of the bot's own message about the current request, until that message shows the result.
+Also in `seen` are the IDs of the bot's own messages about requests, until each of them shows the result.
 
 The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` only). The hourly maintenance of `src/bot/main.ts` deletes old rows (its first run is at the first tick after start):
 

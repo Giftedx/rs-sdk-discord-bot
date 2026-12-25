@@ -152,5 +152,9 @@ export interface GuildContext {
   ideaFacts(): IdeaFacts;
   infoCard(kind: InfoKind): Inspection | null;
   runTick(): void;
+  /** Brings the messages that still promise work in line with their rows (src/bot/work-message.ts). */
+  settle?(): void;
+  /** Discord did not take a change: the executor tries it again a minute later. */
+  retryLater?(): void;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

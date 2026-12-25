@@ -35,18 +35,16 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { cancelWaiting, endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
+import { cancelWaiting, endNextSteps, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
-import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage, type WorkMessage } from './work-message';
+import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, keptWorkMessages, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
 export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
-/** So many messages wait for one more try after an error of Discord. */
-const MAX_UNSETTLED = 20;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const REPAIR_WAIT_MS = 10_000;
@@ -311,16 +309,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** When the results that Discord did not take get the next try. The next request can be hours away. */
   let retryAt = Infinity;
   const retryLater = (): void => { retryAt = Math.min(retryAt, Date.now() + RESULT_RETRY_MS); };
-  /** The messages that Discord did not change. The database keeps only the newest one. */
-  const unsettled = new Map<string, WorkMessage>();
-  // The kept message is read at once, because the next request keeps its own message in the same place.
-  const settle = (work = keptWorkMessage(ctx)): Promise<void> => work ? inTurn(async () => {
-    unsettled.delete(work.message);
-    if (await settleWorkMessage(ctx, work)) return;
-    unsettled.set(work.message, work);
-    if (unsettled.size > MAX_UNSETTLED) unsettled.delete(unsettled.keys().next().value!);
-    retryLater();
-  }) : settling;
+  /** Brings the kept messages in line with their rows. A message that the next row keeps after this call is right. */
+  const settle = (): Promise<void> => {
+    // The oldest goes first: it points to the newer message of the same request.
+    const kept = keptWorkMessages(ctx).reverse();
+    return kept.length ? inTurn(async () => {
+      for (const { message } of kept) if (!await settleWorkMessage(ctx, message)) retryLater();
+    }) : settling;
+  };
 
   /** Posts each result that no message shows: Discord took no message of the request, or the third restart ended it. */
   const showMissing = (): Promise<void> => inTurn(async () => {
@@ -329,14 +325,31 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     // The request that runs now, or ran last, has a message that can still show its result.
     for (const row of db.unshownResults(guildCfg.name, ctx.current?.row.id ?? keptWorkMessage(ctx)?.row ?? null)) {
       const done = savedResult(ctx, row);
-      showed(row, await ch.send(callLate(ctx, row, done) ?? done).then(m => m.id, () => undefined));
+      showed(row, await deliverResult(null, ch, done, log, callLate(ctx, row, done)));
     }
   });
+
+  /** Ends a player request that the game did not let start. It is a result like any other, with a button. */
+  function notStarted(row: InstructionRow, why: string): void {
+    const before = db.resumedFrom(row.id)?.id;
+    const ended = db.raw.transaction(() => {
+      if (!db.cancelWaiting(row.id, why)) return false;
+      // The button moves on to this result.
+      if (before) db.markResumed(before, row.id);
+      db.saveRequestOutcome(row.id, row.id, 'failed');
+      return true;
+    })();
+    if (!ended) return;
+    void refreshResult(ctx, before);
+    void settle();
+    void showMissing();
+  }
 
   /** Discord did not take the note about the end of this waiting row. As a result, it arrives when Discord takes messages again. */
   function lateResult(row: number, request: number): void {
     try {
-      db.saveRequestOutcome(row, request, 'stopped');
+      // "Try again" fits a request that never started, and "Continue" one that lost its next step.
+      db.saveRequestOutcome(row, request, row === request ? 'failed' : 'stopped');
       void showMissing();
     } catch (err) {
       log(`the end of instruction ${row} was not kept: ${errText(err)}`);
@@ -370,7 +383,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** The name of the member who stopped this work, or null when nobody knows it. */
   function stopper(cur: RunningInstruction): string | null {
     const name = playerName(cur.stoppedBy ?? '', clean);
-    return hasVisible(name) ? name : null;
+    if (!hasVisible(name)) return null;
+    // Two members can have one name. The player must not read that they stopped it themselves.
+    const { user, userId } = cur.row;
+    return userId && cur.stoppedById !== userId && name === playerName(user, clean) ? `another ${name}` : name;
   }
   /** The summary of work that a member or the time limit stopped. */
   const stoppedSummary = (cur: RunningInstruction): string =>
@@ -402,6 +418,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     },
   };
 
+  /** The result that this row goes on with. A request that the game did not let start left nothing to go on with. */
+  function workBefore(id: number): ReturnType<typeof db.resumedFrom> {
+    let before = db.resumedFrom(id);
+    while (before && before.startedAt === null) before = db.resumedFrom(before.id);
+    return before;
+  }
+
   function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
     const s = ctx.freshState();
     const p = s?.player;
@@ -429,7 +452,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       goal: ctx.getGoal(),
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
-      lastInstruction: includeQueue ? lastInstructionText((row && db.resumedFrom(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
+      lastInstruction: includeQueue ? lastInstructionText((row && workBefore(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),
@@ -896,9 +919,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     endLostRuns();
     if (Date.now() >= retryAt) {
       retryAt = Infinity;
-      for (const work of unsettled.values()) void settle(work);
-      if (!unsettled.has(keptWorkMessage(ctx)?.message ?? '')) void settle();
+      void settle();
       void showMissing();
+      refreshLate(ctx);
     }
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
     if (overCap) return endQueue(ch);
@@ -1093,8 +1116,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       keepMessage(row, msg?.id);
-      // The result that this row goes on with has a button that no longer fits: Stop is under this message now.
-      void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId) : db.resumedFrom(row.id)?.id);
+      // The result that promised this step says that the step runs, and Stop is under this message now.
+      if (chainIn && validRoot) void refreshResult(ctx, db.lastResultOf(chainIn.rootId));
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) requeue(cur);
@@ -1224,7 +1247,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const rootId = chainIn?.rootId ?? row.id;
     // A player can take an ended request further, and a restart can cut a request. The work from before counts,
     // and when its counts are lost a low count proves nothing.
-    const resumed = chainIn ? null : db.resumedFrom(row.id);
+    const resumed = chainIn ? null : workBefore(row.id);
     const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
       ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
     let proof: Finding[] = [];
@@ -1391,9 +1414,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     await untilStop(run.edits());
     // The player knows of a stop of their own, and a request that goes on is not over.
     const over = played && ended !== 'continuing' && !(row.userId && cur.stoppedById === row.userId);
-    const call = over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null;
-    const called = call && await ch.send(call).then(m => m.id, err => { log(`the player was not called: ${errText(err)}`); });
-    showed(row, called || await deliverResult(msg, ch, done, log));
+    showed(row, await deliverResult(msg, ch, done, log, over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null));
     // A stop or a pause that cancelled the next step while the pictures were drawn found no message to change.
     if (played && db.requestOutcome(row.id) !== ended) await refreshResult(ctx, row.id);
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
@@ -1415,6 +1436,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   function repair(): Promise<void> {
     void showMissing();
     void inTurn(async () => { for (const id of db.brokenPromises(guildCfg.name)) void refreshResult(ctx, id); });
+    refreshLate(ctx);
     return settle();
   }
 
@@ -1450,6 +1472,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     /** Bounded: a slow Discord must not hold back the start of the bot. */
     repair: () => bounded(repair(), REPAIR_WAIT_MS),
     stopRunning,
+    settle,
+    retryLater,
+    notStarted,
     lateResult,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,

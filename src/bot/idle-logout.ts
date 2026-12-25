@@ -53,6 +53,8 @@ export interface IdleLogout {
   tick(now?: number): void;
   /** True when this row does not start now: it waits for the game, or it ended with a message. Asks a resting tab for a login. */
   hold(row: InstructionRow): boolean;
+  /** Why no work can start now, and none waits: the game refuses the login, or the account is out of it for too long. Else null. */
+  closed(now?: number): string | null;
   /** True while the tab rests after an idle logout. */
   resting(): boolean;
 }
@@ -120,6 +122,12 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
       });
   }
 
+  function closed(now = d.now()): string | null {
+    if (look(now) === 'login_refused') return REFUSED_TEXT;
+    return outSince !== null && now - outSince >= OUT_WAIT_MS
+      ? `I have been out of the game for ${Math.round((now - outSince) / 60_000)} minutes, so this did not start. Ask again when the status card says Ready.` : null;
+  }
+
   function hold(row: InstructionRow): boolean {
     // The daily notes review has no game tools (src/orchestrator/wakes.ts REVIEW_TEXT).
     if (row.wake === 'review') return false;
@@ -127,17 +135,16 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
     const now = d.now();
     const status = look(now);
     if (status === 'in_game') return false;
-    const end = (text: string) => {
+    const why = closed(now);
+    if (why) {
       d.log(`instruction ${row.id} did not start: the game tab is ${status}`);
-      d.endRow(row, text);
+      // A restart can cut a row that ran. And nobody asked for a timer or a safety check.
+      const text = row.startedAt === null ? why : why.replace('this did not start', 'I could not go on with this');
+      d.endRow(row, row.wake === 'instruction' || row.wake === 'continue' ? text : text.replace(/ Ask again.*$/, ''));
       d.onChange?.();
       return true;
-    };
-    if (status === 'login_refused') return end(REFUSED_TEXT);
-    outSince ??= now;
-    if (now - outSince >= OUT_WAIT_MS) {
-      return end(`I have been out of the game for ${Math.round((now - outSince) / 60_000)} minutes, so this did not start. Ask again when the status card says Ready.`);
     }
+    outSince ??= now;
     if (!noted && row.wake === 'instruction') {
       noted = true;
       d.onWait?.(resting() ? RESTING_NOTE : status === 'starting' ? STARTING_NOTE : OUT_NOTE);
@@ -154,5 +161,5 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
     return true;
   }
 
-  return { tick, hold, resting };
+  return { tick, hold, closed, resting };
 }

@@ -5,6 +5,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import type { ChannelLine } from './addressee';
 import type { GuildContext } from './guild-context';
+import { refreshResult } from './next-steps';
 import { rowDisplayText } from './work-message';
 
 /** The longest request text that the queue takes. */
@@ -95,8 +96,8 @@ export interface PlayerRequest {
   history?: readonly ChannelLine[];
 }
 
-/** `cap`: the monthly spend cap. `taken`: somebody took the result further before. `confirmations`: too many open prompts. */
-export type RefusalReason = AdmitReason | 'cap' | 'taken' | 'confirmations';
+/** `cap`: the monthly spend cap. `game`: no way into the game. `taken`: somebody took the result further before. `confirmations`: too many open prompts. */
+export type RefusalReason = AdmitReason | 'cap' | 'game' | 'taken' | 'confirmations';
 
 export type Submitted =
   /** `started`: nothing was in its way, and the request runs already. */
@@ -122,6 +123,8 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
   /** Why the queue would not take this request now, or null. Changes nothing. */
   function refusal(req: Pick<PlayerRequest, 'userId' | 'text' | 'resumeId' | 'answer'>): RefusalReason | null {
     if (budget.overCap()) return 'cap';
+    // The queue would end it at once. During a pause it waits, and the game can come back.
+    if (!db.isPaused(guildCfg.name) && ctx.idle?.closed()) return 'game';
     if (req.resumeId && !db.resumeTarget(guildCfg.name, req.resumeId)) return 'taken';
     const admitted = admit.check(req.userId, req.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, req.userId), req.answer);
     return admitted.ok ? null : admitted.reason;
@@ -146,6 +149,8 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
     })();
     remember(id, req);
     forgetOffer(req.userId);
+    // The result that this request takes further needs its button no more.
+    void refreshResult(ctx, req.resumeId);
     void ctx.card?.update();
     const idle = ctx.current === null;
     ctx.runNext();

@@ -1,17 +1,12 @@
 // Who ends what. "Stop" ends the work that runs, "cancel" takes back what is yours, and a reply to a message of a
 // request, or its Stop button, means that request and no other work. Each answer names what ended.
 import type { InstructionRow } from '../orchestrator/db';
-import { bounded } from '../shared/runtime';
+import { errText } from '../shared/runtime';
 import { capCodePoints, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
-import { rowDisplayText } from './work-message';
 import type { GuildContext, RunningInstruction } from './guild-context';
-import { STOP_BTN_PREFIX } from './next-moves';
 import { cancelWaiting, endNextSteps, requestOf, type LostStep } from './next-steps';
-
-/** So long a stop waits for the message that it replies to. */
-const FETCH_MS = 3_000;
-const STOP_BTN_RE = new RegExp(`"${STOP_BTN_PREFIX}(\\d+)"`);
+import { callPlayer, keptWorkMessages, requestHead, rowDisplayText } from './work-message';
 
 /** The member who ends something. */
 export interface Who {
@@ -100,6 +95,20 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (lost.length) return `Okay, ${lostText(lost, who)}`;
     const what = row.wake === 'timer' ? 'a timer' : own ? 'your request' : `${nameOf(row)}'s request`;
     return `Okay, I removed ${what} from the queue: ${words(row)}.`;
+  }
+
+  /**
+   * `removeWaiting` for a reaction, a button or a command. Only the member who used it sees the answer, so the player
+   * of the request gets a message.
+   */
+  function removeQuietly(row: InstructionRow | null, who: Who): string | null {
+    const said = removeWaiting(row, who);
+    if (!said || row?.wake !== 'instruction' || isOwn(row, who)) return said;
+    const note = { content: cleanUntrusted(`${requestHead(ctx, 'Stopped', row)}\nAn operator took this request out of the queue.`), allowedMentions: { parse: [] as [] } };
+    const answers = db.messageIdOf(row.id);
+    const reply = answers ? { reply: { messageReference: answers, failIfNotExists: false } } : {};
+    void ctx.channel?.send(callPlayer(ctx, row.id, note) ?? { ...note, ...reply }).catch(err => log(`send failed: ${errText(err)}`));
+    return said;
   }
 
   /** Takes back what a player just sent and the model still sorts. The bot marks each message with ❌ then. */
@@ -206,21 +215,15 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     return `Nothing runs yet. ${nameOf(next)}'s request waits: ${words(next)}. ${how}`;
   }
 
-  /** The row that a message belongs to: the message of the player, a result or the "Working on" message. */
-  async function rowOfMessage(messageId: string): Promise<number | null> {
-    const known = db.rowByMessage(guildCfg.name, messageId);
-    if (known) return known.id;
-    // The database learns the "Working on" message only when its work has ended, but its Stop button names the row.
-    const message = await bounded(ctx.channel?.messages?.fetch(messageId), FETCH_MS);
-    const row = STOP_BTN_RE.exec(JSON.stringify(message?.components ?? []))?.[1];
-    return row ? Number(row) : null;
-  }
+  /** The row that a message belongs to: the message of the player, a result, or one that says that the work goes on. */
+  const rowOfMessage = (messageId: string): number | null =>
+    db.rowByMessage(guildCfg.name, messageId)?.id ?? keptWorkMessages(ctx).find(k => k.message === messageId)?.row ?? null;
 
   /** The answer to a typed stop or cancel. `target`, `justSent`: see `stopAll`. `repliedTo`: the message that it replies to. */
-  async function byMessage(text: string, who: Who, target: number | null, justSent: readonly string[], repliedTo?: string): Promise<string> {
+  function byMessage(text: string, who: Who, target: number | null, justSent: readonly string[], repliedTo?: string): string {
     const own = ownRequestAim(text);
     if (repliedTo && takeBack(repliedTo, who.id)) return NOT_STARTED;
-    const replied = repliedTo ? await rowOfMessage(repliedTo) : null;
+    const replied = repliedTo ? rowOfMessage(repliedTo) : null;
     if (replied !== null) {
       const ended = endRequest(replied, who);
       if (ended) return answer(ended);
@@ -243,5 +246,5 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     return mine && isOwn(mine, who) ? answer(endRequest(mine.id, who)) : noneWaits();
   }
 
-  return { byMessage, stopAll, endRequest, abortWork, removeWaiting, cancelNewest, noneWaits };
+  return { byMessage, stopAll, endRequest, abortWork, removeWaiting: removeQuietly, cancelNewest, noneWaits };
 }

@@ -270,6 +270,7 @@ export function createGuildRouter(ctx: GuildContext) {
   const { handleQuestion } = createAnswerer(ctx, { small, statusText, infoCard, boardReply, checkBankRow, capReachedMessage });
   const refusalText = (reason: RefusalReason, userId: string): string => {
     if (reason === 'cap') return capReachedMessage();
+    if (reason === 'game') return ctx.idle?.closed() ?? 'I am back in the game. Please ask again.';
     if (reason === 'taken') return 'Somebody already took that further, or it is older than 24 hours.';
     if (reason === 'confirmations') return 'You already have too many pending confirmations. Confirm or cancel one first.';
     if (reason === 'cooldown') return `Please wait ${Math.max(1, Math.ceil(queue.cooldownLeftMs(userId) / 1000))}s before sending another request.`;
@@ -951,7 +952,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const isOperator = canOperate(member);
 
     const stopReply = async (): Promise<void> => {
-      await reply(await stopper.byMessage(text, whoIs(member, message.author), stopTarget, justSent, message.reference?.messageId));
+      await reply(stopper.byMessage(text, whoIs(member, message.author), stopTarget, justSent, message.reference?.messageId));
     };
 
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
@@ -1099,7 +1100,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const taken = submit({ userId: uid, author, messageId: message.id, ...asks });
     if (taken.kind === 'refused') {
       // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
-      await turnDown(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
+      await turnDown(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' || taken.reason === 'game' ? 'refusal' : 'limit');
     } else if (taken.kind === 'confirm') {
       await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     } else {
