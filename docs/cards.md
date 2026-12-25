@@ -3,7 +3,7 @@
 [Play in Discord](playing-in-discord.md) · [Our Story](#remember-who-helped) · [Skills](#check-progress) · [Daily recap](#catch-up-on-the-day) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
 
 These PNGs come from the [card tab](../src/gamelink/card-tab.ts) and [sample data](../src/cards/samples.ts).
-The examples use invented requests, times, costs and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
+The examples use invented requests, times and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
 
 ## Follow a request
 

@@ -1,10 +1,10 @@
-# Channel Plays
+<h1><img src="docs/assets/banner.svg" width="100%" alt="Channel Plays. One channel. One adventurer. The game has the last word."></h1>
 
 **A self-hosted Discord bot that lets a whole channel play one shared game account.** People ask in plain words and vote on what comes next. Claude, an AI, writes and runs the TypeScript that plays on a 2004 RuneScape-style [rs-sdk](https://github.com/MaxBittker/rs-sdk) server. Then the bot checks the result in the game, because an AI can be wrong about its own work.
 
 > **Robin** · Buy a tinderbox for up to 5 coins. Chop 20 oak logs near Draynor, then stop.
 
-<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven. The example shows 14 model turns and $0.37."></a>
+<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven."></a>
 
 The bot answers with a receipt like this one. **The game shows** lists what the bot found in the game, not what the AI said. The red seal means that the game proves every part. The card code is real. The [data](src/cards/samples.ts) is a sample.
 
@@ -16,7 +16,7 @@ The bot answers with a receipt like this one. **The game shows** lists what the 
 
 | Decide together | Remember who helped |
 | :---: | :---: |
-| <a href="docs/assets/card-live-status.png"><img src="docs/assets/card-live-status.png" width="400" alt="Sample status card. The account trains Woodcutting from level 31 toward 40. Two requests wait. Cooking trout leads with two votes."></a> | <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="400" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, most of the latest feats thank a player by name."></a> |
+| <a href="docs/assets/card-live-status.png"><img src="docs/assets/card-live-status.png" width="400" alt="Sample status card in Draynor Village. Robin's request chops willows until 40 Woodcutting. Alex's trout comes next with two votes, and then Sam's quest."></a> | <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="400" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, most of the latest feats thank a player by name."></a> |
 | One queue for everyone. A 👍 moves a waiting request up. | [Our Story](docs/cards.md#remember-who-helped) names the player whose request led to a level or quest. |
 
 - **Ask or instruct.** `Where is the nearest anvil?` gets an answer from the game's own data. `Try the door once and stop` gets one attempt. [See more examples](docs/playing-in-discord.md#ask-before-you-act).
@@ -54,7 +54,7 @@ Result  Unsuccessful
 
 | What you want to see | Start here |
 | --- | --- |
-| 20 sample cards as PNG files | Use the same ZIP on Windows or Linux. [Install the packages and Chrome](docs/cards.md#render-the-cards), then run `bun run cards`. |
+| 19 sample cards as PNG files | Use the same ZIP on Windows or Linux. [Install the packages and Chrome](docs/cards.md#render-the-cards), then run `bun run cards`. |
 | The bot handling requests and restarts | [Clone with the SDK](docs/development.md#game-files) and [run a simulation](docs/development.md#choose-a-check) with fake Discord and gateway endpoints. |
 | Jobs in a local game on Linux or WSL2 | [Run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model uses the game and draws a receipt. |
 

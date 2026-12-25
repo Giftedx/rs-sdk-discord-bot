@@ -164,7 +164,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
 | `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
-| `docs/assets/` | The banner (`banner.svg`), the social preview (`social-preview.png`) that GitHub shows with a shared link, and zero-sprite rendered card samples (`card-*.png`). |
+| `docs/assets/` | The banner of the README (`banner.svg`), the social preview (`social-preview.png`) that GitHub shows with a shared link, and card samples without game art (`card-*.png`, drawn by `bun run cards` in a copy without `vendor/`). |
 | `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |
 
 ## Configuration
