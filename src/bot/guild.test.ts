@@ -3667,7 +3667,7 @@ describe('the Stop button of a request in continue mode', () => {
     const replies: string[] = [];
     await guild.onButton(stopButtonFor(root, replies));
     await waitFor(() => db.getInstruction(next)?.status === 'stopped');
-    expect(replies).toEqual(['Stopping what I was doing.']);
+    expect(replies.join('\n')).toStartWith("Stopping alice's request: do 3 quests");
     await guild.stop();
     db.close();
   });
@@ -3699,7 +3699,7 @@ describe('the Stop button of a request in continue mode', () => {
     expect(db.getInstruction(next)?.status).toBe('stopped');
     expect(db.getInstruction(otherNext)?.status).toBe('waiting');
     expect(db.getInstruction(player)?.status).toBe('running');
-    expect(replies).toEqual(['That step already ended. Its next step will not run.']);
+    expect(replies).toEqual(['Okay, I ended the next step of alice: do 3 quests. alice can say continue.']);
     await guild.stop();
     db.close();
   });
@@ -3764,7 +3764,7 @@ describe('a classified chat stop', () => {
     await pending;
 
     expect(h.gateFor('B').aborted).toBe(false);
-    expect(h.replies).toEqual(['That instruction already ended.']);
+    expect(h.replies).toEqual(['That request already ended.']);
     h.gateFor('B').release();
     await waitFor(() => db.getInstruction(idB)?.status !== 'running', 'the next instruction to end');
     expect(db.getInstruction(idB)?.status).toBe('done');
@@ -3806,7 +3806,7 @@ describe('a classified chat stop', () => {
     await pending;
 
     expect(h.gateFor('A').aborted).toBe(true);
-    expect(h.replies).toEqual(['Okay, I am stopping what I was doing.']);
+    expect(h.replies).toEqual(["Okay, I am stopping alice's request: chop oak trees."]);
     await waitFor(() => db.getInstruction(idA)?.status !== 'running', 'the stopped instruction to end');
     expect(db.getInstruction(idA)?.status).toBe('stopped');
     await guild.stop();
@@ -3983,7 +3983,7 @@ describe('operator control of AI timers', () => {
 
     await guild.onCommand(cancelCmd({ roles: [OPERATOR_ROLE] }));
     expect(db.getInstruction(rowId)?.status).not.toBe('waiting');
-    expect(replies.at(-1)?.content).toBe(`Cancelled queued request #${rowId}.`);
+    expect(replies.at(-1)?.content).toBe('Okay, I removed a timer from the queue: set another 10-minute timer with this same note.');
     await guild.stop();
     db.close();
   });
@@ -4976,14 +4976,14 @@ describe('/goal and the autopilot controls', () => {
     const a = cont();
     await t.guild.onCommand(t.cmd('stop', member));
     expect(t.db.getInstruction(a)!.status).toBe('stopped');
-    expect(t.replies.at(-1)?.content).toContain('cancelled the waiting continuation');
+    expect(t.replies.at(-1)?.content).toBe('Okay, I stopped the autopilot. I also ended the next step of your request: do 5 quests. You can say continue.');
     const b = cont();
     t.guild.setPaused(true);
     expect(t.db.getInstruction(b)!.status).toBe('stopped');
     const c = cont();
     const cancel = { ...t.cmd('cancel', member), options: { getString: () => null, getBoolean: () => null, getInteger: () => c } } as unknown as ChatInputCommandInteraction;
     await t.guild.onCommand(cancel);
-    expect(t.replies.at(-1)!.content).toBe(`Cancelled queued request #${c}.`);
+    expect(t.replies.at(-1)!.content).toBe('Okay, I ended the next step of your request: do 5 quests. You can say continue.');
     expect(t.db.getInstruction(c)!.status).toBe('stopped');
     await t.guild.stop();
     t.db.close();

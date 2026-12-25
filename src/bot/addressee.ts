@@ -25,10 +25,21 @@ export const isPlainStop = (text: string): boolean => /^\s*(?:please\s+)?(stop|c
 export const isUnambiguousStop = (text: string): boolean =>
   /^\s*(?:please\s+)?(stop|cancel|halt)(?:\s+(?:that|it))?(?:\s+now)?(?:,?\s+please)?[!.]*\s*$/i.test(text);
 
-/** "Cancel my request": the sender takes back an own request. Work that runs for another player goes on. */
-export const isOwnRequestCancel = (text: string): boolean =>
-  /\b(?:cancel|remove|delete|drop|scrap|forget|withdraw|stop)\s+(?:about\s+)?my\s+(?:(?:last|latest|waiting|queued|other|own)\s+)*(?:requests?|instructions?|one|turn|place|queue)\b/i.test(text)
-  && !/\b(?:don['’]?t|do not|never)\s+(?:cancel|remove|delete|drop|scrap|forget|withdraw|stop)\b/i.test(text);
+/** The message says cancel, not stop. A player cancels what is their own, and stops what runs. */
+export const isCancel = (text: string): boolean => /^\s*(?:please\s+)?cancel\b/i.test(text);
+
+const OWN_REQUEST_RE = /\b(cancel|remove|delete|drop|scrap|forget|withdraw|stop)\s+(?:about\s+)?my\s+((?:(?:last|latest|waiting|queued|other|own)\s+)*)(?:requests?|instructions?|one|turn|place|queue)\b/i;
+const KEEP_RE = /\b(?:don['’]?t|do not|never)\s+(?:cancel|remove|delete|drop|scrap|forget|withdraw|stop)\b/i;
+
+/**
+ * "Cancel my request": the sender takes back an own request, and work for another player goes on. Of two own
+ * requests it means the one that waits, but "stop my request" means the one that runs. Null: no such message.
+ */
+export function ownRequestAim(text: string): 'waiting' | 'running' | null {
+  const m = KEEP_RE.test(text) ? null : OWN_REQUEST_RE.exec(text);
+  if (!m) return null;
+  return m[1]!.toLowerCase() === 'stop' && !/last|latest|waiting|queued/i.test(m[2]!) ? 'running' : 'waiting';
+}
 
 /** Fast-skip non-direct messages replying to/mentioning others, or pure URL/emoji/punctuation chatter. */
 export function shouldFastSkipAmbient(

@@ -510,6 +510,13 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' AND message_id = ?').get(guild, messageId) as { id: number } | null;
       return r?.id ?? null;
     },
+    /** The newest row that this Discord message asked for or shows the result of, in any status, or null. */
+    rowByMessage(guild: string, messageId: string): InstructionRow | null {
+      const r = db.query(`SELECT * FROM instructions WHERE guild = ? AND id IN (
+        SELECT id FROM instructions WHERE message_id = ? UNION SELECT instruction_id FROM request_results WHERE receipt_id = ?
+      ) ORDER BY id DESC LIMIT 1`).get(guild, messageId, messageId) as Raw | null;
+      return r ? toInstruction(r) : null;
+    },
     /** The Discord message that asked for this row, or null. */
     messageIdOf(id: number): string | null {
       const r = db.query('SELECT message_id FROM instructions WHERE id = ?').get(id) as { message_id: string | null } | null;

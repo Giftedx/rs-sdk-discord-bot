@@ -1421,7 +1421,7 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
       expect(replies.at(-1)).toContain('Only the player who sent that request');
       expect(fx.db.getInstruction(id)!.status).toBe('waiting');
       await fx.router.onMessage(mk('m2', 'sam', replies, [], 'sam-1'), 'cancel', true, async () => [], 'rs-bot');
-      expect(replies.at(-1)).toBe(`Okay, I removed request #${id} from the queue.`);
+      expect(replies.at(-1)).toBe('Okay, I removed your request from the queue: fish shrimps.');
       expect(fx.db.getInstruction(id)!.status).toBe('stopped');
       expect(abort.signal.aborted).toBe(false);
       fx.db.close();
@@ -1736,7 +1736,8 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
       ctx.current = null;
       db.finishInstruction(row.id, outcome === 'stopped' ? 'stopped' : 'done', summary, 0);
       db.saveRequestOutcome(row.id, root, outcome);
-      const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}` }).id;
+      const promise = outcome === 'continuing' ? '\n-# More to do: I go on with the next step.' : '';
+      const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}${promise}` }).id;
       db.linkReceipt(row.id, receipt);
       if (outcome === 'continuing') {
         db.enqueueInstruction(guild, row.user, continuationText({ rootId: root, step: (before?.step ?? 0) + 1, maxSteps: 6, request: before?.request ?? row.text, lastSummary: summary }), 'continue', { userId: row.userId });
@@ -1788,6 +1789,188 @@ describe('offers', () => {
     const sam = await t.say('sam', 'any idea how we get in?', { kind: 'question' });
     await t.say('sam', 'yes', { to: sam.replies[0]!.id });
     expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate', 'Sam: mine copper']);
+    t.db.close();
+  });
+});
+
+describe('stop and cancel', () => {
+  /** Robin's long request waits for its next step, and Sam's request runs. */
+  const twoRequests = async (opts: Parameters<typeof talk>[0] = {}) => {
+    const t = talk(opts);
+    const robin = await t.say('robin', 'train fletching to 40');
+    const sam = await t.say('sam', 'kill 20 cows');
+    const { receipt } = t.finish('continuing');
+    t.ctx.runNext();
+    expect(t.queue()).toEqual(['Sam: kill 20 cows', 'Robin: train fletching to 40 (step 1 of 6)']);
+    return { t, robin, sam, receipt, abort: t.ctx.current!.abort.signal };
+  };
+  const workMessage = (t: ReturnType<typeof talk>) => t.lines.findLast(l => l.text.startsWith('**Working on**'))!.id;
+
+  test('a reply to a Continuing result ends that request and no other work', async () => {
+    for (const word of ['stop', 'cancel']) {
+      const { t, receipt, abort } = await twoRequests();
+      const { replies } = await t.say('robin', word, { to: receipt });
+      expect(replies.map(r => r.content)).toEqual(['Okay, I ended the next step of your request: train fletching to 40. You can say continue.']);
+      expect(t.queue()).toEqual(['Sam: kill 20 cows']);
+      expect(abort.aborted).toBe(false);
+      await Bun.sleep(0);
+      expect(t.shown.get(receipt)!.content).toBe('**Stopped** (from Robin): train fletching to 40\nHalf done.\n-# Stopped by Robin.');
+      t.db.close();
+    }
+  });
+
+  test('a reply to the message of the running request or to the work message stops it, and other requests go on', async () => {
+    const own = await twoRequests();
+    expect((await own.t.say('sam', 'cancel', { to: own.sam.id })).replies[0]!.content).toBe('Okay, I am stopping what I was doing.');
+    expect(own.abort.aborted).toBe(true);
+    expect(own.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    own.t.db.close();
+    const other = await twoRequests();
+    expect((await other.t.say('mia', 'stop', { to: workMessage(other.t) })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: kill 20 cows.");
+    expect(other.t.ctx.current!.stoppedBy).toBe('Mia');
+    expect(other.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    other.t.db.close();
+  });
+
+  test('a reply "cancel" to a request that has ended stops nothing, and "stop" is then a normal stop', async () => {
+    const t = talk();
+    const robin = await t.say('robin', 'fish trout');
+    const { receipt } = t.finish('done');
+    await t.say('sam', 'chop logs');
+    for (const to of [robin.id, receipt]) {
+      expect((await t.say('robin', 'cancel', { to })).replies[0]!.content).toBe('That request already ended.');
+    }
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    t.db.close();
+  });
+
+  test('"cancel" takes back the own waiting request, and the work of somebody else goes on', async () => {
+    const t = talk();
+    await t.say('robin', 'kill the dragon');
+    await t.say('sam', 'walk to Varrock');
+    const { replies } = await t.say('sam', 'cancel');
+    expect(replies[0]!.content).toBe("Okay, I removed your request from the queue: walk to Varrock. Robin's request goes on. Say stop to end it.");
+    expect(t.queue()).toEqual(['Robin: kill the dragon']);
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    // Nothing of Sam waits now, so "cancel" is a stop again.
+    expect((await t.say('sam', 'cancel')).replies[0]!.content).toBe("Okay, I am stopping Robin's request: kill the dragon.");
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    t.db.close();
+  });
+
+  test('"cancel" leaves an autopilot run alone while an own request waits, and stops the own work first', async () => {
+    const t = talk();
+    t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    await t.say('sam', 'walk to Varrock');
+    expect((await t.say('sam', 'cancel')).replies[0]!.content).toBe('Okay, I removed your request from the queue: walk to Varrock. The autopilot goes on. Say stop to end it.');
+    t.finish('stopped');
+    await t.say('robin', 'fish trout');
+    t.db.enqueueInstruction(t.guild, 'Robin', 'chop logs', 'instruction', { userId: 'robin' });
+    await t.say('robin', 'cancel');
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    expect(t.queue()).toEqual(['Robin: fish trout', 'Robin: chop logs']);
+    t.db.close();
+  });
+
+  test('of two own requests "cancel" means the one that waits, and "stop" the one that runs', async () => {
+    const run = async (text: string) => {
+      const t = talk();
+      await t.say('alice', 'fish 100 trout');
+      t.db.enqueueInstruction(t.guild, 'Alice', 'drop everything', 'instruction', { userId: 'alice' });
+      const { replies } = await t.say('alice', text, { kind: 'stop' });
+      const left = { reply: replies[0]!.content, waits: t.queue().includes('Alice: drop everything'), runs: !t.ctx.current!.abort.signal.aborted };
+      t.db.close();
+      return left;
+    };
+    for (const text of ['cancel my waiting request', 'remove my last request', 'stop my last request']) {
+      expect(await run(text)).toEqual({ reply: 'Okay, I removed your request from the queue: drop everything. Your other request goes on. Say stop to end it.', waits: false, runs: true });
+    }
+    expect(await run('stop my request')).toEqual({ reply: 'Okay, I am stopping what I was doing.', waits: true, runs: false });
+  });
+
+  test('a plain stop names the players whose next step it ended', async () => {
+    const { t, receipt } = await twoRequests();
+    const { replies } = await t.say('sam', 'stop');
+    expect(replies[0]!.content).toBe('Okay, I am stopping what I was doing. I also ended the next step of Robin: train fletching to 40. Robin can say continue.');
+    await Bun.sleep(0);
+    expect(t.shown.get(receipt)!.content).toEndWith('-# Stopped by Sam.');
+    t.finish('stopped');
+    for (const [i, name] of ['Sam', 'Alice', 'Bob', 'Cat', 'Dan'].entries()) {
+      t.db.enqueueInstruction(t.guild, name, continuationText({ rootId: 100 + i, step: 1, maxSteps: 6, request: `fish ${i} trout.`, lastSummary: 'Half.' }), 'continue', { userId: name.toLowerCase() });
+    }
+    expect((await t.command('sam', 'stop'))[0]!.content)
+      .toBe('Okay, I ended the next steps of Alice (fish 1 trout), Bob (fish 2 trout) and 3 more. Each player can say continue.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('the requester stops their work without a mention, past the limit of the channel and without the model', async () => {
+    const t = talk({ readAll: true });
+    await t.say('robin', 'sell all my runes');
+    for (const uid of ['a1', 'b1', 'c1', 'd1', 'e1', 'f1']) await t.say(uid, 'nice hat', { kind: 'none', ambient: true });
+    const { sorts } = t.script;
+    expect((await t.say('sam', 'stop', { ambient: true })).replies).toEqual([]);
+    expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+    expect((await t.say('robin', 'stop', { ambient: true })).replies[0]!.content).toBe('Okay, I am stopping what I was doing.');
+    expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+    expect(t.script.sorts).toBe(sorts);
+    t.db.close();
+  });
+
+  test('/cancel, the Status panel and "cancel my request" reach the own next step', async () => {
+    const ended = 'Okay, I ended the next step of your request: train fletching to 40. You can say continue.';
+    const slash = await twoRequests();
+    expect((await slash.t.command('robin', 'cancel'))[0]!.content).toBe(`${ended} Sam's request goes on. Say stop to end it.`);
+    expect(slash.t.queue()).toEqual(['Sam: kill 20 cows']);
+    expect((await slash.t.command('robin', 'cancel'))[0]!.content).toBe('You have no request in the queue. Say stop to end the work that runs now.');
+    slash.t.db.close();
+    const typed = await twoRequests();
+    expect((await typed.t.say('robin', 'cancel my request', { kind: 'stop' })).replies[0]!.content).toBe(`${ended} Sam's request goes on. Say stop to end it.`);
+    typed.t.db.close();
+    const panel = await twoRequests();
+    const [status] = await panel.t.command('robin', 'status');
+    const button = status!.components.find(c => c.label?.startsWith('Cancel: train fletching to 40'))!;
+    expect((await panel.t.press('robin', button.custom_id!)).replies[0]!.content).toBe('Removed from the queue.');
+    expect(panel.t.queue()).toEqual(['Sam: kill 20 cows']);
+    expect((await panel.t.command('mia', 'status'))[0]!.components).toEqual([]);
+    panel.t.db.close();
+  });
+
+  test('each way to stop work leaves the name of the member for the result', async () => {
+    const ways: Record<string, (t: ReturnType<typeof talk>) => Promise<unknown>> = {
+      message: t => t.say('mia', 'please stop now'),
+      sorted: t => t.say('mia', 'stop with the cows', { kind: 'stop' }),
+      '/stop': t => t.command('mia', 'stop'),
+      button: t => t.press('mia', `${STOP_BTN_PREFIX}${t.ctx.current!.row.id}`),
+      reply: t => t.say('mia', 'stop', { to: workMessage(t) }),
+    };
+    for (const [way, stop] of Object.entries(ways)) {
+      const { t, abort } = await twoRequests();
+      await stop(t);
+      expect([way, t.ctx.current!.stoppedBy, abort.reason]).toEqual([way, 'Mia', 'user']);
+      // A second stop does not take the first name away.
+      await t.command('bob', 'stop');
+      expect(t.ctx.current!.stoppedBy).toBe('Mia');
+      t.db.close();
+    }
+    const t = talk();
+    t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    await t.command('mia', 'goal', { clear: true });
+    expect(t.ctx.current!.stoppedBy).toBe('Mia');
+    t.db.close();
+  });
+
+  test('the old Stop button of a request that waits again works for its player only', async () => {
+    const t = talk({ paused: true });
+    const { id } = await t.say('robin', 'chop logs');
+    const button = `${STOP_BTN_PREFIX}${t.db.rowByMessage(t.guild, id)!.id}`;
+    expect((await t.press('mia', button)).replies[0]!.content).toContain('Only the player who sent that request');
+    expect((await t.press('robin', button)).replies[0]!.content).toBe('Okay, I removed your request from the queue: chop logs.');
+    expect((await t.press('robin', button)).replies[0]!.content).toBe('That request already ended.');
     t.db.close();
   });
 });

@@ -25,9 +25,9 @@ import { errText } from '../shared/runtime';
 import { questsData, questsText } from './quests';
 import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
-import { classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
+import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, ownRequestAim, type ChannelLine } from './addressee';
 import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
-import { lastInstructionText, MAX_PENDING_TIMERS } from './executor';
+import { lastInstructionText, MAX_PENDING_TIMERS, rowDisplayText } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, slayerLine, statusCardData, tradeData,
@@ -39,8 +39,9 @@ import { drawInspection, inspectionArt, inspectionFilename } from './inspection-
 import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
-import { endNextSteps, requestOf } from './next-steps';
+import { endNextSteps } from './next-steps';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
+import { createStopper, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
 
 export { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, MAX_INSTRUCTION_CHARS } from './submit';
@@ -219,6 +220,7 @@ export function createGuildRouter(ctx: GuildContext) {
     for (const m of inWork.values()) if (userId === undefined || m.userId === userId) m.noOffer = true;
   }
   const { submit, asked, ...queue } = createSubmitter(ctx, endOffers);
+  const stopper = createStopper(ctx, endOffers);
   const resume = /^(?:continue|keep going|carry on)(?:[.!]| with (.+))?$/i;
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
@@ -291,6 +293,15 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!allowed(member)) return false;
     return hasManagePerms(member);
   }
+
+  /** The member as the one who stops or cancels something. */
+  function whoIs(member: RoleCheckMember, user: { id: string; username?: string } | undefined): Who {
+    const name = clean((member as { displayName?: string } | null)?.displayName ?? user?.username ?? '');
+    return { id: user?.id ?? '', name: hasVisible(name) ? name : 'a player', operator: canOperate(member) };
+  }
+
+  /** The requester, who takes the request back through its message. */
+  const requesterOf = (row: InstructionRow): Who => ({ id: row.userId ?? '', name: clean(row.user), operator: false });
 
   const memberCache = new Map<string, { member: RoleCheckMember; at: number }>();
   const fetchMemberCached = async (userId: string): Promise<RoleCheckMember | undefined> => {
@@ -699,47 +710,9 @@ export function createGuildRouter(ctx: GuildContext) {
     log,
   });
 
-  function tryCancelRow(row: InstructionRow | null, userId: string | undefined, operatorAuthorized: boolean): boolean {
-    if (!row || row.guild !== guildCfg.name || row.status !== 'waiting') return false;
-    // A timer wake has no requester: only an operator may take it out of the queue.
-    if (row.wake === 'timer') return operatorAuthorized && db.cancelWaiting(row.id);
-    // Removing a waiting autopilot run stops the autopilot, so the next tick does not queue it again.
-    if (row.wake === 'autopilot') return ctx.stopAutopilot('cancelled by a user');
-    // A continuation keeps the requester of its player instruction, so the same rule applies.
-    if (row.wake !== 'instruction' && row.wake !== 'continue') return false;
-    const isRequester = Boolean(userId && row.userId !== null && row.userId === userId);
-    if (!isRequester && !operatorAuthorized) return false;
-    const cancelled = db.cancelWaiting(row.id);
-    if (cancelled) ctx.instructionHistory?.delete(row.id);
-    return cancelled;
-  }
-
-  /**
-   * A stop that aims at a waiting request, not at the work that runs now: a reply to the message of
-   * that request, or "cancel my request". Returns the answer, or null when the stop is for the current work.
-   */
-  function cancelByMessage(text: string, userId: string, operatorOk: boolean, repliedTo: string | undefined): string | null {
-    const done = (row: InstructionRow): string => {
-      log(`instruction ${row.id} cancelled by a message`);
-      void ctx.card?.update();
-      return `Okay, I removed request #${row.id} from the queue.`;
-    };
-    const id = repliedTo ? db.waitingByMessage(guildCfg.name, repliedTo) : null;
-    if (id !== null) {
-      const row = db.getInstruction(id);
-      return tryCancelRow(row, userId, operatorOk) ? done(row!) : 'Only the player who sent that request, or an operator, can cancel it.';
-    }
-    if (!isOwnRequestCancel(text)) return null;
-    const mine = db.listQueue(guildCfg.name).filter(r => r.userId === userId && (r.wake === 'instruction' || r.wake === 'continue'));
-    if (mine.some(r => r.status === 'running')) return null;
-    const row = mine.at(-1) ?? null;
-    if (tryCancelRow(row, userId, false)) return done(row!);
-    return ctx.current ? 'You have no request in the queue. To end the work of another player, say stop.' : 'You have no request in the queue.';
-  }
-
   // The newest edit of each message whose role check runs now.
   const editing = new Map<string, string>();
-  const takesBack = (text: string): boolean => isUnambiguousStop(text) || isOwnRequestCancel(text);
+  const takesBack = (text: string): boolean => isUnambiguousStop(text) || ownRequestAim(text) !== null;
 
   /** The author changed the message of a waiting request: the request takes the new text. */
   async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
@@ -763,11 +736,8 @@ export function createGuildRouter(ctx: GuildContext) {
       if (!may || !row || ctx.stopping) return;
     }
     if (next === row.text) return;
-    if (takesBack(next) && db.cancelWaiting(row.id)) {
+    if (takesBack(next) && stopper.removeWaiting(row, requesterOf(row))) {
       asked.delete(message.id);
-      ctx.instructionHistory?.delete(row.id);
-      log(`instruction ${row.id} cancelled by an edit of its message`);
-      void ctx.card?.update();
       await message.react('\u274c').catch(() => {});
       return;
     }
@@ -802,56 +772,8 @@ export function createGuildRouter(ctx: GuildContext) {
     // A cleanup of the bot's own notices takes no request back.
     if (!byPlayer) return;
     const id = db.waitingByMessage(guildCfg.name, messageId);
-    if (id === null || !db.cancelWaiting(id)) return;
-    ctx.instructionHistory?.delete(id);
-    log(`instruction ${id} cancelled: its message was deleted`);
-    void ctx.card?.update();
-  }
-
-  /** True when `running` is a later step (a continuation) of the request of row `target`. */
-  function laterStepOf(running: InstructionRow, target: number): boolean {
-    if (running.wake !== 'continue' || running.id === target) return false;
-    const root = requestOf(running);
-    return root !== null && root === requestOf(db.getInstruction(target));
-  }
-
-  /** Cancels the waiting next step of the request of row `target`. Returns the count. */
-  function cancelNextSteps(target: number): number {
-    const request = requestOf(db.getInstruction(target));
-    return request === null ? 0 : endNextSteps(ctx, { summary: 'Removed from the queue.', why: 'A player stopped this request.', request }).length;
-  }
-
-  /**
-   * Stops the instruction that was running when the stop was sent (`target`, read before any await),
-   * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
-   */
-  function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
-    endOffers();
-    // A stop of an autopilot run, or a stop while nothing else runs, also ends the autopilot. A stop of a
-    // player's request that came between autopilot runs ends only that request.
-    const runningRow = ctx.current?.row ?? null;
-    const autopilotOff = runningRow === null || runningRow.wake === 'autopilot' || runningRow.id !== target
-      ? ctx.stopAutopilot('stopped by a user')
-      : false;
-    // A stop also ends continue mode: the next step of a request that waits in the queue does not run.
-    const continuations = endNextSteps(ctx, { summary: 'Stopped by a user.', why: 'A player stopped this request.' }).length;
-    const apText = autopilotOff ? ' The autopilot is off.' : '';
-    if (target === null) {
-      if (continuations) return { stopped: true, replyText: `I cancelled the waiting continuation steps.${apText}` };
-      return autopilotOff
-        ? { stopped: true, replyText: 'Okay, I stopped the autopilot.' }
-        : { stopped: false, replyText: 'I am not doing anything right now.' };
-    }
-    const cur = ctx.current;
-    // The step that the stop targets can end, and its continuation start, while the stop is sorted.
-    if (!cur || (cur.row.id !== target && !laterStepOf(cur.row, target))) {
-      return { stopped: autopilotOff, replyText: `That instruction already ended.${apText}` };
-    }
-    if (cur.agent) {
-      cur.abort.abort('user');
-      return { stopped: true, replyText: `Okay, I am stopping what I was doing.${apText}` };
-    }
-    return { stopped: true, replyText: `I am wrapping up that instruction right now.${apText}` };
+    const row = id === null ? null : db.getInstruction(id);
+    if (row) stopper.removeWaiting(row, requesterOf(row));
   }
 
   /** The /goal reply: the goal, a progress bar and the autopilot state. Already cleaned for Discord. */
@@ -885,7 +807,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ctx.setGoal('');
       // A running autopilot job stops too; a running instruction of a player goes on.
       const cur = ctx.current;
-      if (cur?.agent && cur.row.wake === 'autopilot') cur.abort.abort('user');
+      if (cur?.agent && cur.row.wake === 'autopilot') stopper.abortWork(cur, whoIs(member, interaction.user));
       log('goal cleared via slash command');
       void ctx.card?.update();
       await interaction.reply({ content: had ? 'Goal cleared. The autopilot is off.' : 'No goal is set.', flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -961,11 +883,11 @@ export function createGuildRouter(ctx: GuildContext) {
   function statusPanel(operator: boolean, userId: string | undefined) {
     const rowButtons: ButtonBuilder[] = [];
     const waiting = db.listQueue(guildCfg.name)
-      .filter(r => r.status === 'waiting' && (r.wake === 'instruction' || (operator && r.wake === 'timer')));
+      .filter(r => r.status === 'waiting' && (r.wake === 'instruction' || r.wake === 'continue' || (operator && r.wake === 'timer')));
     for (const w of waiting) {
       if (rowButtons.length >= (operator ? 4 : 5)) break;
       if (!operator && w.userId !== userId) continue;
-      const label = buttonLabel('Cancel: ', clean(w.text).replace(/\s+/g, ' '));
+      const label = buttonLabel('Cancel: ', clean(rowDisplayText(w)).replace(/\s+/g, ' '));
       rowButtons.push(
         new ButtonBuilder()
           .setCustomId(`${CANCEL_BTN_PREFIX}${w.id}`)
@@ -1103,13 +1025,15 @@ export function createGuildRouter(ctx: GuildContext) {
     const isAllowed = allowed(member);
     const isOperator = canOperate(member);
 
-    const stopReply = (): string =>
-      cancelByMessage(text, message.author.id, isOperator, message.reference?.messageId)
-        ?? stopCurrentWork(stopTarget).replyText;
+    const stopReply = async (): Promise<void> => {
+      await reply(await stopper.byMessage(text, whoIs(member, message.author), stopTarget, message.reference?.messageId));
+    };
 
     // C2: Fast-path unambiguous direct stop phrases before both budget.overCap() and classifyLimit.
-    if (direct && (isAllowed || isOperator) && isUnambiguousStop(text)) {
-      await reply(stopReply());
+    // A plain "stop" of the player whose request runs is clear without a mention too.
+    const isRequester = ctx.current?.row.userId === message.author.id;
+    if ((direct || isRequester) && (isAllowed || isOperator) && isUnambiguousStop(text)) {
+      await stopReply();
       return;
     }
 
@@ -1129,7 +1053,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (budget.overCap()) {
       if (direct && isPlainStop(text)) {
-        await reply(stopReply());
+        await stopReply();
         return;
       }
       if (direct) await refuse(capReachedMessage());
@@ -1144,7 +1068,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!classifyLimit(message.author.id)) {
       if (direct) {
         if (isPlainStop(text)) {
-          await reply(stopReply());
+          await stopReply();
         } else {
           await refuse('Too many requests right now; wait a moment before sending another.');
         }
@@ -1191,7 +1115,7 @@ export function createGuildRouter(ctx: GuildContext) {
       addr.kind = 'stop';
     }
     if (addr.kind === 'stop') {
-      await reply(stopReply());
+      await stopReply();
       return;
     }
 
@@ -1349,18 +1273,9 @@ export function createGuildRouter(ctx: GuildContext) {
       if (id === null) return;
       const row = db.getInstruction(id);
       if (!row || row.status !== 'waiting' || row.wake !== 'instruction') return;
-      const isRequester = Boolean(row.userId && row.userId === input.userId);
-      let operatorOk = false;
-      if (isRequester) {
-        if (guildCfg.allowedRoleId !== null && !(await mayTalk(input.userId))) return;
-      } else {
-        operatorOk = await mayOperate(input.userId);
-        if (!operatorOk) return;
-      }
-      if (tryCancelRow(row, input.userId, operatorOk)) {
-        log(`instruction ${row.id} cancelled via reaction`);
-        void ctx.card?.update();
-      }
+      const isRequester = row.userId !== null && row.userId === input.userId;
+      if (!(isRequester ? await mayTalk(input.userId) : await mayOperate(input.userId))) return;
+      stopper.removeWaiting(row, isRequester ? requesterOf(row) : { id: input.userId, name: 'an operator', operator: true });
     }
   }
 
@@ -1661,23 +1576,9 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       const rowId = Number(interaction.customId.slice(STOP_BTN_PREFIX.length));
-      const cur = ctx.current;
-      // A step of a request in continue mode: the button also stops the later steps of that request.
-      const target = cur && (cur.row.id === rowId || laterStepOf(cur.row, rowId)) ? cur : null;
-      if (!target || !target.agent) {
-        const cancelled = cancelNextSteps(rowId) > 0;
-        if (cancelled) endOffers();
-        const content = cancelled
-          ? 'That step already ended. Its next step will not run.'
-          : 'That instruction is no longer running.';
-        await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
-        return;
-      }
-      endOffers();
-      target.abort.abort('user');
-      // The Stop button of an autopilot run ends the autopilot; on a player's request it ends only that request.
-      const apOff = target.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
-      await interaction.reply({ content: `Stopping what I was doing.${apOff ? ' The autopilot is off.' : ''}`, flags: MessageFlags.Ephemeral }).catch(() => {});
+      const ended = stopper.endRequest(rowId, whoIs(member, interaction.user));
+      const content = !ended ? 'That request already ended.' : 'stopping' in ended ? `Stopping ${ended.stopping}` : ended.said;
+      await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     }
 
@@ -1688,9 +1589,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
       const id = Number(interaction.customId.slice(CANCEL_BTN_PREFIX.length));
       const row = Number.isInteger(id) && id > 0 ? db.getInstruction(id) : null;
-      if (tryCancelRow(row, userId, canOperate(member))) {
-        log(`instruction ${id} cancelled via button`);
-        void ctx.card?.update();
+      if (stopper.removeWaiting(row, whoIs(member, interaction.user))) {
         await interaction.reply({ content: 'Removed from the queue.', flags: MessageFlags.Ephemeral }).catch(() => {});
       } else {
         await interaction.reply({ content: 'That request is no longer waiting or cannot be cancelled by you.', flags: MessageFlags.Ephemeral }).catch(() => {});
@@ -1781,7 +1680,8 @@ export function createGuildRouter(ctx: GuildContext) {
           await interaction.reply({ content: 'You do not have the role that can stop me.', flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
-        await interaction.reply({ content: clean(stopCurrentWork(ctx.current?.row.id ?? null).replyText), flags: MessageFlags.Ephemeral }).catch(() => {});
+        const content = clean(stopper.stopAll(whoIs(member, interaction.user), ctx.current?.row.id ?? null));
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
       case 'story': {
@@ -1816,22 +1716,11 @@ export function createGuildRouter(ctx: GuildContext) {
           await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
           return;
         }
-        const optId = interaction.options?.getInteger?.('id') ?? null;
-        const operatorOk = canOperate(member);
-        let row: InstructionRow | null = null;
-        if (optId !== null) {
-          row = optId > 0 ? db.getInstruction(optId) : null;
-        } else if (userId) {
-          const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'instruction' && r.userId === userId);
-          row = waiting.at(-1) ?? null;
-        }
-        if (tryCancelRow(row, userId, operatorOk)) {
-          log(`instruction ${row!.id} cancelled via slash command`);
-          void ctx.card?.update();
-          await interaction.reply({ content: `Cancelled queued request #${row!.id}.`, flags: MessageFlags.Ephemeral }).catch(() => {});
-        } else {
-          await interaction.reply({ content: 'No matching waiting request could be cancelled.', flags: MessageFlags.Ephemeral }).catch(() => {});
-        }
+        const id = interaction.options?.getInteger?.('id') ?? null;
+        const who = whoIs(member, interaction.user);
+        const content = id === null ? stopper.cancelNewest(who) ?? stopper.noneWaits()
+          : stopper.removeWaiting(id > 0 ? db.getInstruction(id) : null, who) ?? 'No matching waiting request could be cancelled.';
+        await interaction.reply({ content: clean(content), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
     }

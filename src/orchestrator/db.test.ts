@@ -32,6 +32,21 @@ describe('orchestrator db', () => {
     d.close();
   });
 
+  test('rowByMessage finds the row of a request message and of a result, in any status', () => {
+    const d = openDb(':memory:');
+    const a = d.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' });
+    d.setMessageId(a, '111');
+    expect(d.rowByMessage('g1', '111')).toMatchObject({ id: a, status: 'waiting', userId: 'u1' });
+    d.startInstruction(a);
+    d.finishInstruction(a, 'done', 'Half done.', 0);
+    d.saveRequestOutcome(a, a, 'continuing');
+    d.linkReceipt(a, '222');
+    expect(['111', '222'].map(id => d.rowByMessage('g1', id)?.id)).toEqual([a, a]);
+    expect(d.rowByMessage('g2', '222')).toBeNull();
+    expect(d.rowByMessage('g1', '333')).toBeNull();
+    d.close();
+  });
+
   test('lastWakeAt gives the newest instruction time of one wake kind and guild', () => {
     let t = 1_000;
     const d = openDb(tmpFile(), () => t);
@@ -1153,6 +1168,10 @@ describe('the item ledger and the finished quests', () => {
     expect(planFor(() => d.pruneOldSpend(100), 'DELETE FROM spend')).toContain('instructions_queue');
     expect(planFor(() => d.pruneOldInstructions(100), 'DELETE FROM instructions')).toContain('instructions_queue');
     expect(planFor(() => d.hasInstructionFrom('g1', 'u1'), 'user_id = ?')).toContain('instructions_guild_status_user');
+    const byMessage = planFor(() => d.rowByMessage('g1', '111'), 'receipt_id = ?');
+    expect(byMessage).toContain('instructions_message');
+    expect(byMessage).toContain('request_receipts');
+    expect(byMessage).not.toContain('SCAN instructions');
     const rqPlan = planFor(() => d.requestQuests('g1', 1, 1), "type = 'quest'");
     expect(rqPlan).toMatch(/events_guild_type_time|events_visible_guild_id/);
 

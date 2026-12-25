@@ -87,8 +87,8 @@ An operator can manage work without that role.
 | `/help` | Anyone | Opens **How to Play** with eight examples. |
 | `/status` | Player or operator | Shows private details, the queue, timers and controls. |
 | `/queue` | Player | Lists the queue with request IDs. Add **instruction** to send a request. |
-| `/cancel` | Player or operator | Removes your last request in queue order. Use `/cancel id:42` to specify a request by ID. |
-| `/stop` | Player or operator | Stops current work and cancels queued continuations, even for other players. |
+| `/cancel` | Player or operator | Takes back your newest request that waits, or its next step. Use `/cancel id:42` to specify a request by ID. |
+| `/stop` | Player or operator | Stops current work and every next step that waits, even for other players. The reply names them. |
 | `/goal` | Player or operator | Shows the goal that the AI set. For measurable goals, it also shows progress and autopilot status. |
 | `/goal clear:true` | Player or operator | Clears the shared goal and stops autopilot. An active player instruction can continue. |
 | `/story` | Player or operator | Shows our story: the latest feats and the players whose requests made them. |
@@ -107,15 +107,25 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 
 ## Vote, cancel or stop
 
-Use `/cancel` for a request that has yet to start. You can also mention the bot and say `cancel my request`, or reply `cancel` to the message of your request.
-If you mention the bot and say only `cancel`, it treats that as `/stop`.
+**Stop** ends work that runs. **Cancel** takes back what is yours. A reply means the request of that message and no other work.
+
+| What you do | What ends |
+| --- | --- |
+| Choose **Stop** on **Working on**, or reply `stop` to any message of a request | That request. Other requests go on. |
+| Reply `cancel` to any message of a request | The same request. If it has already ended, nothing changes. |
+| Use `/cancel` | Your newest request that waits. Work that runs goes on. |
+| Say `cancel` | The same, while the bot works for somebody else. If your own request runs, or none of yours waits, it means `stop`. |
+| Say `cancel my request` | Your newest request that waits, else your request that runs. The work of other players goes on. |
+| Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. |
+
+The messages of a request are your own message, **Working on** and its result. Only you or an operator can take your waiting request out of the queue.
+If the bot reads the whole channel, you can say `stop` to your own running request without a mention.
 
 For votes and cancellations, react to the original message or the bot's public queue notice.
 
 - **👍 Vote.** Move another player's request up one place. Votes cannot displace automatic safety checks. Each player gets one vote per request. Votes survive a restart.
 - **❌ or ✖️ Cancel.** Remove your own request before it starts. You can also choose **Cancel** in **Status**.
 - **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. After a bot restart, neither changes the request. Use `/cancel` then.
-- **Stop.** Once work starts, choose **Stop** on the **Working on** message to interrupt that request.
 
 ## Read the status card
 
