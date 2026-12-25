@@ -1045,7 +1045,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const line = target ? history.find(l => l.id === target) : history.at(-1);
     const matches = offer && line?.isBot &&
       line.id === offer.messageId && line.text === offer.content;
-    if (matches && /^(?:no|nope|no thanks|decline)[.!]?$/i.test(text.trim())) {
+    if (matches && /^(?:no|nope|nah|decline)\b[\s,]*(?:thanks|thank you)?[\s.!]*$/i.test(text.trim())) {
       offers.delete(uid);
       return;
     }
@@ -1319,27 +1319,29 @@ export function createGuildRouter(ctx: GuildContext) {
     const approval = offerReply(text);
     const about = target ?? (approval && !again ? line : undefined);
     if (!again && !about) return null;
-    const by = about ? { target: about } : { userId: uid };
-    const [found] = db.resumeCandidates(guildCfg.name, by);
-    const own = found?.userId === uid ? found : null;
-    // "Continue" alone answers no question. "Yes, continue" does, and so do free words.
-    const answer = own?.outcome === 'blocked' && (approval || (isRequest && !again)) ? text : undefined;
+    const newest = db.newestResult(guildCfg.name, about ? { target: about } : { userId: uid });
+    const outcome = newest && db.requestOutcome(newest.id);
+    // A plain reply of the bot is no result that can go further.
+    const last = outcome === 'reply' ? null : newest;
+    const own = last?.userId === uid ? last : null;
+    // "Continue" alone answers no question. "Yes, continue" does, and so do free words. "OK, but why?" asks one back.
+    const answers = approval ? isRequest || !/\?\s*$/.test(text) : isRequest && !again;
+    const answer = own && outcome === 'blocked' && answers ? text : undefined;
     if (!again && !answer) return null;
-    return own ? furtherRequest(own.id, again?.detail ?? answer) : nothingFurther(uid, by);
-  }
+    if (own && db.resumeTarget(guildCfg.name, own.id)) return furtherRequest(own.id, again?.detail ?? answer);
 
-  /** The answer to a "continue" that finds nothing of the player to take further. */
-  function nothingFurther(uid: string, by: { target: string } | { userId: string }): { refuse: string; board?: true } {
     const cur = ctx.current?.row;
-    if ('userId' in by && cur?.userId === uid) return { refuse: `I am still working on your request: ${requestWords(ctx, cur)}.` };
-    const last = db.newestResult(guildCfg.name, by);
-    const outcome = last && db.requestOutcome(last.id);
+    if (!about && cur?.userId === uid) return { refuse: `I am still working on your request: ${requestWords(ctx, cur)}.` };
     const request = last && db.getInstruction(requestOf(last) ?? last.id);
     if (request && outcome === 'done') {
-      return { refuse: `${'userId' in by ? 'Your last' : 'That'} request is done: ${requestWords(ctx, request)}. Tell me what to do next, or pick an idea.`, board: true };
+      return { refuse: `${about ? 'That' : 'Your last'} request is done: ${requestWords(ctx, request)}. Tell me what to do next, or pick an idea.`, board: true };
     }
     if (request && outcome === 'continuing') return { refuse: `I go on with that request by myself: ${requestWords(ctx, request)}.` };
-    return { refuse: 'Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.' };
+    // "Go on" can also mean "tell me more": then the sort calls it a question.
+    if (!isRequest && !(target && last)) return null;
+    // Without its request, an answer would start work that knows none of the limits.
+    return { refuse: own ? 'Somebody already took that further, or it is older than 24 hours. To ask again, send me the whole request with its limits in a new message.'
+      : 'Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.' };
   }
 
   async function openAnswerForm(interaction: ButtonInteraction, member: RoleCheckMember): Promise<void> {

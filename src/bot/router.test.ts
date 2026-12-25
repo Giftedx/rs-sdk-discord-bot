@@ -2271,13 +2271,29 @@ describe('a question of the bot, and "continue"', () => {
     }
   });
 
+  test('an answer that comes too late says so, and never loses the first request', async () => {
+    const LATE = 'Somebody already took that further, or it is older than 24 hours. To ask again, send me the whole request with its limits in a new message.';
+    for (const late of ['answered', 'old']) {
+      for (const [text, kind] of [['the west gate', 'instruction'], ['yes', 'question'], ['continue with the west gate', 'instruction'], ['try again', 'instruction']] as const) {
+        const { t, row, receipt } = await asked();
+        if (late === 'old') t.db.raw.query('UPDATE instructions SET ended_at = ended_at - 86400001 WHERE id = ?').run(row);
+        else t.db.markResumed(row, 999);
+        const { replies } = await t.say('robin', text, { to: receipt, kind });
+        expect([late, text, replies.map(r => r.content), t.queue()]).toEqual([late, text, [LATE], []]);
+        t.db.close();
+      }
+    }
+  });
+
   test('a question about the question gets an answer, and "continue" alone asks for the choice', async () => {
-    const { t, receipt } = await asked();
-    expect((await t.say('robin', 'Why is it locked?', { to: receipt, kind: 'question' })).replies[0]!.content).toBe('Fine.');
-    expect((await t.say('robin', 'try again', { to: receipt })).replies[0]!.content)
-      .toBe('I need your answer first. Press **Answer** under the result, or reply to it with your choice.');
-    expect(t.queue()).toEqual([]);
-    t.db.close();
+    for (const text of ['Why is it locked?', 'ok, why is it locked?', 'yes but how do I know which one?']) {
+      const { t, receipt } = await asked();
+      expect([text, (await t.say('robin', text, { to: receipt, kind: 'question' })).replies[0]!.content]).toEqual([text, 'Fine.']);
+      expect((await t.say('robin', 'try again', { to: receipt })).replies[0]!.content)
+        .toBe('I need your answer first. Press **Answer** under the result, or reply to it with your choice.');
+      expect(t.queue()).toEqual([]);
+      t.db.close();
+    }
   });
 
   test('"yes" without a reply answers the question just before it, for the player who was asked', async () => {
@@ -2343,6 +2359,31 @@ describe('a question of the bot, and "continue"', () => {
       await t.say('robin', 'can we get in?', { kind: 'question' });
       await t.say('robin', text);
       expect([text, t.queue()]).toEqual([text, ['Robin: try the gate']]);
+      t.db.close();
+    }
+  });
+
+  test('"go on" after words of the bot asks for more of them', async () => {
+    const t = talk();
+    await t.say('robin', 'tell us about that castle');
+    const { receipt } = t.finish('reply', 'It is an old castle.');
+    const { replies: [answer] } = await t.say('sam', 'who built it?', { kind: 'question' });
+    for (const [uid, to] of [['robin', receipt], ['mia', answer!.id], ['ann', undefined]] as const) {
+      expect([uid, (await t.say(uid, 'go on', { to, kind: 'question' })).replies.map(r => r.content)]).toEqual([uid, ['Fine.']]);
+    }
+    // Sorted as a request, the bot has to know which one.
+    expect((await t.say('robin', 'continue', { to: receipt })).replies[0]!.content).toStartWith('Which request?');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('"no, thanks" turns an offer down', async () => {
+    for (const no of ['no', 'no, thanks', 'No thank you.', 'Nah.']) {
+      const t = talk();
+      t.script.answers = async () => '{"answer":"It is locked.","action":"try the gate"}';
+      const { replies: [offer] } = await t.say('robin', 'can we get in?', { kind: 'question' });
+      expect((await t.say('robin', no, { kind: 'question' })).replies).toEqual([]);
+      expect((await t.press('robin', OFFER_BTN_ID, { on: offer!.id })).replies[0]!.content).toStartWith('That offer has ended.');
       t.db.close();
     }
   });
