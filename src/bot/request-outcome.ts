@@ -393,7 +393,7 @@ function questsByName(text: string, f: Facts): Finding | null {
 const PRONOUN = /^(?:them|those|it|these|loot)$/;
 /** "Chop 10 more" after another request, "5 eggs and milk", "5 cows or goblins" and "10 to 15 logs": the bot does not know what to count. */
 const NO_NAME = /[^a-z' -]|\b(?:more|them|those|these|it|and|or|to|for|near|at|in|on|by|with|that|if|then|but)\b/;
-/** "10 oak logs somehow" has an unknown word after an item that came in, so "I saw no new oak logs somehow" would be untrue. */
+/** "10 oak logs somehow" and "ned and aggie" go on after a name that the bot saw, so "I saw no new oak logs somehow" would be untrue. */
 const startsKnown = (name: string, known: (words: string) => boolean): boolean => name.split(' ', 6).some((_, n, words) => n > 0 && known(words.slice(0, n).join(' ')));
 const EVERYTHING = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv)?$/;
 /** Does another step of the request move the same items the other way? The bank count then shows only the difference. */
@@ -571,7 +571,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   const talk = TALK.exec(text);
   if (talk) {
     const who = speaker(text, did);
-    if (!who) return unknown('I saw no words from "' + talk[1] + '".');
+    if (!who) return startsKnown(talk[1]!, words => did.deeds.talked.some(npc => sameNpc(normalize(npc), words))) ? null : unknown('I saw no words from "' + talk[1] + '".');
     // The bot knows who spoke, and not how often.
     return parts.slice(0, i).some(p => speaker(p, did) === who) ? unknown('I could not check that ' + who + ' spoke with us one more time.') : yes(who + ' spoke with us');
   }

@@ -753,6 +753,10 @@ describe('a request as players type it, and what the bot saw', () => {
       // A name that the map does not have can be anywhere. The receipt gets no seal then.
       ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
+      // The bot sees who spoke, and not about what. It never says that a person who spoke said nothing.
+      ['talk to ned in draynor about ropes', 'done', ['+ Ned spoke with us', '? I did not check "about ropes".'], [{ at: D }], { talked: ['Ned'] }],
+      ['talk to aggie about ropes', 'unverified', ['? I saw no words from "aggie about ropes".'], [{ at: D }], { talked: ['Ned'] }],
+      ['go to draynor, then talk to ned and aggie', 'unverified', ['+ At Draynor Village', '? I could not check "talk to ned and aggie" in the game.'], [{ at: D }], { talked: ['Ned'] }],
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20'], [{}, { bag: { Feather: 20 } }], { felled: { Chicken: 4 } }],
       ['get 20 feathers from chickens', 'done', ['+ Feathers +20', '? I did not check "from chickens".'], [{}, { bag: { Feather: 20 } }]],
       ['kill 5 goblins in a safe way', 'done', ['+ 5 goblins fell', '? I did not check "in a safe way".'], [{}], { felled: { Goblin: 5 } }],
