@@ -38,7 +38,7 @@ function fixture() {
     db.finishInstruction(id, 'done', 'Half done.', 0);
     db.saveRequestOutcome(id, id, 'continuing');
     db.linkReceipt(id, `msg-${id}`);
-    shown.set(`msg-${id}`, { content: `**Continuing** (from ${user}): ${text}\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.\n🏆 +3 levels`, components: [] });
+    shown.set(`msg-${id}`, { content: `**Continuing** (from ${user}): ${text}\n-# More to do: I go on with step 2 next. Press **Stop** to end this request.\n🏆 +3 levels`, components: [] });
     db.enqueueInstruction('g1', user, continuationText({ rootId: id, step: 1, maxSteps: 6, request: text, lastSummary: 'Half done.' }), 'continue', { userId: `u-${user}` });
     return id;
   };
@@ -85,7 +85,7 @@ describe('refreshResult', () => {
     const fish = f.promise('Alice', 'fish 100 trout');
     await refreshResult(f.ctx, fish);
     expect(f.shown.get(`msg-${fish}`)).toEqual({
-      content: '**Continuing** (from Alice): fish 100 trout\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.\n🏆 +3 levels',
+      content: '**Continuing** (from Alice): fish 100 trout\n-# More to do: I go on with step 2 next. Press **Stop** to end this request.\n🏆 +3 levels',
       components: [`${STOP_BTN_PREFIX}${fish}`],
     });
 
@@ -99,7 +99,7 @@ describe('refreshResult', () => {
     f.db.finishInstruction(step.id, 'done', 'More done.', 0);
     f.db.saveRequestOutcome(step.id, fish, 'continuing');
     f.db.linkReceipt(step.id, 'msg-step');
-    f.shown.set('msg-step', { content: '**Continuing** (continuing for Alice): fish 100 trout (step 1 of 6)', components: [] });
+    f.shown.set('msg-step', { content: '**Continuing** (from Alice): fish 100 trout (step 2)', components: [] });
     f.db.enqueueInstruction('g1', 'Alice', continuationText({ rootId: fish, step: 2, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'More done.' }), 'continue', { userId: 'u-Alice' });
     await refreshResult(f.ctx, fish);
     await refreshResult(f.ctx, step.id);
@@ -151,7 +151,7 @@ describe('refreshResult', () => {
     const f = fixture();
     const fish = f.promise('Alice', 'fish 100 trout');
     const report = `**Continuing** (from Alice): fish 100 trout\n-# More to do: as the AI wrote it.\n${'I caught a trout. '.repeat(200)}`;
-    f.shown.get(`msg-${fish}`)!.content = resultText(f.ctx, report, promiseLine({ step: 1, maxSteps: 6 }));
+    f.shown.get(`msg-${fish}`)!.content = resultText(f.ctx, report, promiseLine({ step: 1 }));
     const why = 'The game did not log in within 60 s, so this did not start. Please try again in a few minutes, or ask an operator to look at the game.';
     endNextSteps(f.ctx, { summary: 'Not started.', why });
     await Bun.sleep(0);
@@ -209,7 +209,7 @@ describe('resultText', () => {
   const ctx = { cleanUntrusted: (t: string) => sanitizeDiscordText(t, [], [], undefined, undefined, false, true) };
 
   test('a long report loses its end, and the lines under it stay', () => {
-    const under = `-# 3 turns, $0.01\n${promiseLine({ step: 2, maxSteps: 6 })}`;
+    const under = `-# 3 turns, $0.01\n${promiseLine({ step: 2 })}`;
     // Each length puts the cut on another character of a link.
     for (let n = 1_700; n < 1_990; n += 7) {
       const text = resultText(ctx, `${'x'.repeat(n)} https://example.com/${'a'.repeat(400)} @everyone`, under);

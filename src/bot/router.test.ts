@@ -271,6 +271,24 @@ describe('createGuildRouter', () => {
     } finally { db.close(); }
   });
 
+  test('a card that needs the game says why it is empty', async () => {
+    const { ctx, db, router } = makeRouterFixture({ state: null });
+    const press = async (customId: string) => {
+      const replies: { content: string }[] = [];
+      await router.onButton({ customId, member: { roles: [] }, user: { id: `reader-${customId}` },
+        reply: async (p: typeof replies[number]) => { replies.push(p); },
+      } as unknown as ButtonInteraction);
+      return replies[0]!.content;
+    };
+    ctx.link.tabStatus = () => 'login_refused';
+    for (const card of ['skills', 'prayer', 'nearby']) expect(await press(card)).toBe('The game refused my login. An operator needs to check the account.');
+    ctx.link.tabStatus = () => 'in_game';
+    expect(await press('skills')).toBe("I'm still connecting to the game. Try again in a moment.");
+    // The sort takes "check the GE" for a question about this card, so the text gives words that start a walk.
+    expect(await press('ge')).toContain('go to the Grand Exchange and open it');
+    db.close();
+  });
+
   test('equipment checks the whole visible outfit and shares renders across repeated requests', async () => {
     const { ctx, db } = makeRouterFixture();
     const outfit = { gender: 0, parts: [0,0,0,0,274,0,282,292,263,290,298,268],
@@ -365,7 +383,7 @@ describe('createGuildRouter', () => {
     db.finishInstruction(done, 'done', 'I chopped 2 logs.', 0);
     db.enqueueInstruction(ctx.guildCfg.name, 'Alex', 'fish shrimps', 'instruction', { userId: 'u8' });
     await press();
-    expect(edits.pop()!.content!.split('\n')).toEqual(['**Last request:** "chop 2 logs" → I chopped 2 logs.', '**Queue:** 1. #2: fish shrimps — by Alex']);
+    expect(edits.pop()!.content!.split('\n')).toEqual(['**Last request** (from Sam): "chop 2 logs" → I chopped 2 logs.', '**Queue:** 1. #2: fish shrimps — by Alex']);
     db.cancelWaiting(2);
     // Without a picture the words still arrive.
     ctx.card = { picture: async () => null } as unknown as GuildContext['card'];
@@ -393,7 +411,7 @@ describe('createGuildRouter', () => {
     const { db, router } = makeRouterFixture();
     const answers: { content: string; flags?: number }[] = [];
     await router.onButton({ customId, member: { roles: [] }, user: { id: 'u1' }, reply: async (p: typeof answers[number]) => { answers.push(p); } } as unknown as ButtonInteraction);
-    expect(answers).toEqual([expect.objectContaining({ content: expect.stringContaining('This button works no more.'), flags: MessageFlags.Ephemeral })]);
+    expect(answers).toEqual([expect.objectContaining({ content: expect.stringContaining('This button no longer works.'), flags: MessageFlags.Ephemeral })]);
     db.close();
   });
 
@@ -432,7 +450,7 @@ describe('createGuildRouter', () => {
     expect(help.description).toContain('One channel, **one adventurer**');
     expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '💡 Your own idea', '✅ When I finish', '🤝 One adventurer for all of us', '👀 Look around', '🚫 What I will not do']);
     expect(text(help)).toContain('Kill chickens in Lumbridge');
-    expect(text(help)).toContain('steps of up to 15 minutes');
+    expect(text(help)).toContain('I go on by myself');
     expect(embedLength(help)).toBeLessThanOrEqual(EMBED_LIMITS.total);
     for (const f of help.fields) expect(f.value.length).toBeLessThanOrEqual(EMBED_LIMITS.fieldValue);
 
@@ -545,7 +563,7 @@ describe('createGuildRouter', () => {
     // True destructive action still prompts confirmation.
     await fx.router.onMessage(mkMsg('m3', 'u3'), 'clear my inventory', true, async () => [], 'bot');
     expect(replies).toHaveLength(1);
-    expect(replies[0]!.content).toContain('Confirm potentially destructive request');
+    expect(replies[0]!.content).toContain('This can cost us items or progress');
     expect(replies[0]!.components?.length).toBeGreaterThan(0);
 
     // Unseen Bank button reply uses beginner-friendly copy.
@@ -2001,7 +2019,7 @@ describe('offers', () => {
   test('a refused press keeps the offer open', async () => {
     const { t, on } = await offered();
     t.ctx.budget.overCap = () => true;
-    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toContain('monthly spend cap');
+    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toContain('My budget is used up');
     t.ctx.budget.overCap = () => false;
     await t.press('bob', OFFER_BTN_ID, { on });
     expect(t.queue()).toEqual(['Bob: try the gate']);
@@ -2025,7 +2043,7 @@ describe('stop and cancel', () => {
     const sam = await t.say('sam', 'kill 20 cows');
     const { receipt } = t.finish('continuing');
     t.ctx.runNext();
-    expect(t.queue()).toEqual(['Sam: kill 20 cows', 'Robin: train fletching to 40 (step 1 of 6)']);
+    expect(t.queue()).toEqual(['Sam: kill 20 cows', 'Robin: train fletching to 40 (step 2)']);
     return { t, robin, sam, receipt, abort: t.ctx.current!.abort.signal };
   };
   const workMessage = (t: ReturnType<typeof talk>) => t.lines.findLast(l => l.text.startsWith('**Working on**'))!.id;
@@ -2047,12 +2065,12 @@ describe('stop and cancel', () => {
     const own = await twoRequests();
     expect((await own.t.say('sam', 'cancel', { to: own.sam.id })).replies[0]!.content).toBe('Okay, I am stopping what I was doing.');
     expect(own.abort.aborted).toBe(true);
-    expect(own.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    expect(own.t.queue()).toContain('Robin: train fletching to 40 (step 2)');
     own.t.db.close();
     const other = await twoRequests();
     expect((await other.t.say('mia', 'stop', { to: workMessage(other.t) })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: kill 20 cows.");
     expect(other.t.ctx.current!.stoppedBy).toBe('Mia');
-    expect(other.t.queue()).toContain('Robin: train fletching to 40 (step 1 of 6)');
+    expect(other.t.queue()).toContain('Robin: train fletching to 40 (step 2)');
     other.t.db.close();
   });
 
@@ -2451,7 +2469,7 @@ describe('a question of the bot, and "continue"', () => {
     expect((await t.say('robin', 'continue')).replies[0]!.content).toBe('I am still working on your request: fish 100 trout.');
     const { receipt } = t.finish('continuing');
     expect((await t.say('sam', 'continue', { to: receipt })).replies[0]!.content).toBe('I go on with that request by myself: fish 100 trout.');
-    expect(t.queue()).toEqual(['Robin: fish 100 trout (step 1 of 6)']);
+    expect(t.queue()).toEqual(['Robin: fish 100 trout (step 2)']);
     t.db.close();
   });
 
@@ -2534,7 +2552,7 @@ describe('a question of the bot, and "continue"', () => {
     for (const text of ['a', 'b', 'c']) t.db.enqueueInstruction(t.guild, 'Sam', text, 'instruction', { userId: text });
     expect(await refused()).toBe(ADMIT_TEXT.full);
     t.ctx.budget.overCap = () => true;
-    expect(await refused()).toContain('monthly spend cap');
+    expect(await refused()).toContain('My budget is used up');
     t.db.close();
   });
 
@@ -2680,7 +2698,7 @@ describe('nobody talks to a wall', () => {
     for (const same of ['Chop 20 oak logs', ' chop 20 OAK logs\n']) await t.router.onMessageEdit(m.message, same);
     expect(m.replies).toEqual([]);
     for (const text of ['Chop 20 willow logs', 'Chop 30 willow logs']) await t.router.onMessageEdit(m.message, text);
-    expect(m.replies.map(r => r.content)).toEqual(['I already started with the old text. To change it, press **Stop** on my work message and send the new request.']);
+    expect(m.replies.map(r => r.content)).toEqual(['I already started with the old text. To change it, press **Stop** on my **Working on** message and send the new request.']);
     expect(t.queue()).toEqual(['Robin: Chop 20 oak logs']);
     t.db.close();
   });
@@ -2766,7 +2784,7 @@ describe('nobody talks to a wall', () => {
   });
 
   test('while the bot is paused, each "Queued" says why nothing starts', async () => {
-    const PAUSED = 'The bot is paused. This starts when an operator resumes it.';
+    const PAUSED = 'The bot is paused. Requests start when an operator resumes it.';
     const t = talk({ paused: true, confirmDestructive: true });
     const [own] = await t.command('sam', 'queue', { instruction: 'mine copper' });
     expect(own!.content).toBe(`Queued (#1): mine copper\n${PAUSED}`);
@@ -2791,7 +2809,7 @@ describe('nobody talks to a wall', () => {
 
   test('a typed "yes" to a confirmation names the button that sends the request', async () => {
     const t = talk({ confirmDestructive: true });
-    expect((await t.say('sam', 'drop the logs')).replies[0]!.content).toStartWith('Confirm potentially destructive request');
+    expect((await t.say('sam', 'drop the logs')).replies[0]!.content).toStartWith('This can cost us items or progress');
     expect((await t.say('mia', 'yes')).replies[0]!.content).toStartWith('Please tell me what you want');
     expect((await t.say('sam', 'yes')).replies[0]!.content).toBe('Press **Confirm** under my question to send that request.');
     expect(t.queue()).toEqual([]);
@@ -2836,18 +2854,18 @@ describe('texts that a person can read', () => {
     await t.say('sam', 'kill 20 cows');
     t.finish('continuing', 'I cut 40 bows.');
     t.ctx.runNext();
-    expect((await t.command('mia', 'queue'))[0]!.content).toBe('1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    expect((await t.command('mia', 'queue'))[0]!.content).toBe('1. #3: train fletching to 40 (step 2) — by Robin');
     const status = async () => {
       const [reply] = await t.command('mia', 'status');
       expect(reply!.content).not.toMatch(/Continue request|Last step|instruction/i);
       return reply!.content.split('\n');
     };
-    expect(await status()).toContain('**Queue:** 1. #3: train fletching to 40 (step 1 of 6) — by Robin');
+    expect(await status()).toContain('**Queue:** 1. #3: train fletching to 40 (step 2) — by Robin');
     expect((await status())[0]).toStartWith('**Now:** kill 20 cows — by Sam');
-    expect(await status()).toContain('**Last request:** "train fletching to 40" → Continuing: I cut 40 bows.');
+    expect(await status()).toContain('**Last request** (from Robin): "train fletching to 40" → Continuing: I cut 40 bows.');
     t.finish('done');
     t.ctx.runNext();
-    expect((await status())[0]).toStartWith('**Now:** train fletching to 40 (step 1 of 6) — by Robin');
+    expect((await status())[0]).toStartWith('**Now:** train fletching to 40 (step 2) — by Robin');
     t.db.close();
   });
 

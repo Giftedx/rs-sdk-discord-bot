@@ -84,7 +84,7 @@ const ENDINGS: Record<string, string> = {
   unverified: '❔ I could not verify {r}.',
   unsuccessful: '📝 I tried {r}, without success.',
   incomplete: '📝 I did not finish {r}.',
-  turn_cap: '📝 I stopped {r} at the turn limit.',
+  turn_cap: '📝 I ran out of moves on {r}.',
   spend_cap: '📝 I stopped {r} at its budget limit.',
   time_cap: '📝 I stopped {r} at the time limit.',
   month_cap: '📝 I stopped {r} at the monthly budget limit.',

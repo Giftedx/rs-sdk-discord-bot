@@ -359,7 +359,7 @@ describe('logLine', () => {
     expect(end('unverified: I could not check this in the game.')).toBe('❔ I could not verify "chop oaks". I could not check this in the game.');
     expect(end('unsuccessful: No axe.')).toBe('📝 I tried "chop oaks", without success. No axe.');
     expect(end('incomplete: Limit reached.')).toBe('📝 I did not finish "chop oaks". Limit reached.');
-    expect(end('turn_cap: Ran out of turns.', 'Sam')).toBe('📝 I stopped "chop oaks" for Sam at the turn limit. Ran out of turns.');
+    expect(end('turn_cap: Ran out of turns.', 'Sam')).toBe('📝 I ran out of moves on "chop oaks" for Sam. Ran out of turns.');
     expect(end('time_cap')).toBe('📝 I stopped "chop oaks" at the time limit.');
     expect(end('aborted')).toBe('📝 I stopped "chop oaks".');
     expect(end('error: The game window closed.')).toBe('📝 I could not finish "chop oaks". The game window closed.');

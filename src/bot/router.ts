@@ -37,7 +37,7 @@ import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
 import { endNextSteps, requestOf } from './next-steps';
-import { friendlyTabNote, RECEIPT_LABELS, restingCardNote, type CardRequest, type Ended } from './receipt';
+import { dayName, friendlyTabNote, RECEIPT_LABELS, restingCardNote, type CardRequest, type Ended } from './receipt';
 import { createAnswerer } from './questions';
 import { createStopper, requestWords, visibleName, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
@@ -127,15 +127,14 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   DIALOGUE_BTN_ID,
 ]);
 
-const PAUSED_NOTE = 'The bot is paused. This starts when an operator resumes it.';
+const PAUSED_NOTE = 'The bot is paused. Requests start when an operator resumes it.';
 /** The reaction of an author that sends a missed message to the bot. The bot shows it where a press helps. */
 const PROMOTE_EMOJI = '\u{1f916}';
 
 const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
   dialogue: 'No recent dialogue yet. This card shows the last six spoken pages from conversations with NPCs.',
-  prayer: 'I need current prayer data to show this card.',
   bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank**, and I'll walk to the nearest one and open it.",
-  ge: "I haven't opened the Grand Exchange yet. Tell me to check the GE, and I'll walk over and take a look.",
+  ge: 'I haven\'t opened the Grand Exchange yet. Tell me "go to the Grand Exchange and open it", and I take a look.',
   shop: "I haven't opened a shop yet. Tell me to visit one, and I'll check its stock.",
   trade: "I haven't had a trade screen open recently.",
 };
@@ -267,8 +266,7 @@ export function createGuildRouter(ctx: GuildContext) {
   const mayReplyRefusal = (userId: string, kind: 'refusal' | 'limit' = 'refusal'): boolean =>
     (kind === 'limit' ? limitReplyUserLimit : refusalUserLimit)(userId) && refusalGuildLimit(guildCfg.name);
   const capReachedMessage = (): string => {
-    const resetDate = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
-    return `My monthly spend cap is reached, so I cannot take new requests until it resets on ${resetDate}.`;
+    return `My budget is used up, so I cannot take new requests. I play again from ${dayName(periodBounds(new Date(), cfg.spendResetDay).end)}.`;
   };
   const { handleQuestion } = createAnswerer(ctx, { small, statusText, infoCard, boardReply, checkBankRow, capReachedMessage });
   const refusalText = (reason: RefusalReason, userId: string): string => {
@@ -556,7 +554,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ...(underPicture && !current ? [] : [`**Now:** ${nowText}${goalText}${pausedText}`]),
       ...(!includeOperatorInfo && !underPicture ? [playerGameLine] : []),
       ...(slayer ? [slayer.replace(/^Slayer task:/, '**Slayer task:**')] : []),
-      ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest.replace(/^Last instruction:/, '**Last request:**')), 380)] : []),
+      ...(lastRequest ? [capUntrusted(cleanUntrusted(lastRequest.replace(/^Last instruction:/, () => `**Last request** (from ${visibleName(clean(lastRow!.user))}):`)), 380)] : []),
       ...(underPicture && !waiting.length ? [] : [`**Queue:** ${queueText}`]),
       ...(underPicture && !timers.length ? [] : [`**Timers:** ${timerText}`]),
     ].join('\n'));
@@ -634,7 +632,7 @@ export function createGuildRouter(ctx: GuildContext) {
       asked.delete(message.id);
       if (step) {
         await message.reply({
-          content: 'I already started with the old text. To change it, press **Stop** on my work message and send the new request.',
+          content: 'I already started with the old text. To change it, press **Stop** on my **Working on** message and send the new request.',
           allowedMentions: { parse: [], repliedUser: false },
         }).catch(() => {});
       }
@@ -702,7 +700,7 @@ export function createGuildRouter(ctx: GuildContext) {
       const p = gp.progress;
       lines.push(p
         ? `${progressBar(p.pct)} · ${p.current.toLocaleString('en-US')}/${p.target.toLocaleString('en-US')}${p.met ? ' · reached' : p.etaMs !== undefined ? ` · about ${shortDuration(p.etaMs)} left` : ''}`
-        : `Progress: unknown until the game state is fresh (target ${goalTarget(gp.spec)}).`);
+        : `I can tell the progress when I am back in the game (target ${goalTarget(gp.spec)}).`);
       const ap = gp.spec.autopilot;
       lines.push(ap
         ? `**Autopilot:** on. It repeats \`${clean(ap.script)}\`: ${ap.runs} run${ap.runs === 1 ? '' : 's'} done, ${ap.failures} failed in a row. It stops <t:${Math.floor((ap.startedAt + ap.maxHours * 3_600_000) / 1000)}:R> at the latest.`
@@ -945,7 +943,7 @@ export function createGuildRouter(ctx: GuildContext) {
     };
 
     if (!ctx.channel) {
-      if (direct) await refuse('I am not ready in this channel. The server log has the reason.');
+      if (direct) await refuse('I cannot play in this channel yet. An operator finds the reason in my log.');
       return;
     }
     const member = (memberOverride !== undefined ? memberOverride : message.member) as RoleCheckMember;
@@ -1148,7 +1146,8 @@ export function createGuildRouter(ctx: GuildContext) {
     const info = infoCard(cardKind);
     if (!info) {
       await interaction.reply({
-        content: UNSEEN_CARD_MSG[cardKind] ?? restingCardNote(link.tabStatus(), link.tabReason()) ?? "I'm still connecting to the game. Try again in a moment.",
+        content: UNSEEN_CARD_MSG[cardKind] ?? restingCardNote(link.tabStatus(), link.tabReason())
+          ?? friendlyTabNote(link.tabStatus(), link.tabReason()) ?? "I'm still connecting to the game. Try again in a moment.",
         ...(cardKind === 'bank' ? { components: [checkBankRow()] } : {}),
         flags: MessageFlags.Ephemeral,
       }).catch(() => {});
@@ -1217,7 +1216,7 @@ export function createGuildRouter(ctx: GuildContext) {
     member: RoleCheckMember,
   ): Promise<void> {
     const watchOnly = Boolean(guildCfg.allowedRoleId) && !allowed(member) && !canOperate(member);
-    const raw = helpEmbed({ readAll: cfg.readAll, state: ctx.restingState(), jobMinutes: cfg.maxJobMin, watchOnly });
+    const raw = helpEmbed({ readAll: cfg.readAll, state: ctx.restingState(), watchOnly });
     const embed = {
       ...raw,
       description: clean(raw.description),
@@ -1545,7 +1544,7 @@ export function createGuildRouter(ctx: GuildContext) {
         void ctx.card?.update();
         await privately(interaction, `I removed the timer: ${requestWords(ctx, { wake: 'timer', text: timer.note })}.`);
       } else {
-        await interaction.reply({ content: 'That timer is no longer pending.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        await interaction.reply({ content: 'That timer is already over.', flags: MessageFlags.Ephemeral }).catch(() => {});
       }
       return;
     }
@@ -1555,7 +1554,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     // A message from another version of the bot. Without an answer, Discord says that the application did not respond.
-    await privately(interaction, 'This button works no more. Press **Status** on the pinned card, or tell me in a message what you want.');
+    await privately(interaction, 'This button no longer works. Press **Status** on the pinned card, or tell me in a message what you want.');
   }
 
   async function handleQueueCommand(
@@ -1568,7 +1567,8 @@ export function createGuildRouter(ctx: GuildContext) {
       await privately(interaction, requestsNeedRole);
       return;
     }
-    const raw = interaction.options?.getString?.('instruction') ?? null;
+    // After an update, Discord can offer the old name of this option for a while.
+    const raw = interaction.options?.getString?.('request') ?? interaction.options?.getString?.('instruction') ?? null;
     if (raw === null || raw.trim() === '') {
       const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
       // A fired timer waits as a queue row whose text is the AI's timer note, so each row has its
@@ -1658,7 +1658,7 @@ export function createGuildRouter(ctx: GuildContext) {
         const id = interaction.options?.getInteger?.('id') ?? null;
         const who = whoIs(member, interaction.user);
         const content = id === null ? stopper.cancelNewest(who, inWorkOf(userId)) ?? stopper.noneWaits()
-          : stopper.removeWaiting(id > 0 ? db.getInstruction(id) : null, who) ?? 'No matching waiting request could be cancelled.';
+          : stopper.removeWaiting(id > 0 ? db.getInstruction(id) : null, who) ?? 'I found no waiting request to cancel.';
         await interaction.reply({ content: clean(content), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }

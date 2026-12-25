@@ -5,7 +5,7 @@ export const TRANSIENT_BASE_MS = 500;
 export const MAX_RETRY_AFTER_MS = 30_000;
 /** Retries after a model call hit the per-turn time limit: each try can use the whole limit (minutes). */
 export const MAX_TURN_TIMEOUT_RETRIES = 1;
-export const MONTH_CAP_SUMMARY = 'The monthly spend cap is reached. I stopped.';
+export const MONTH_CAP_SUMMARY = 'My budget is used up, so I stopped.';
 
 /** A model call ran past the per-turn time limit of its caller. The instruction itself was not stopped. */
 export class TurnTimeoutError extends Error {

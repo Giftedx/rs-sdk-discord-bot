@@ -38,7 +38,7 @@ import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
 import { endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
+  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
 import { callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
@@ -657,7 +657,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (!ap) return 'no autopilot is set';
     if (p?.met) return 'goal reached';
     if (now - ap.startedAt >= ap.maxHours * 3_600_000) return `it ran for its ${ap.maxHours} hour limit`;
-    if (budget.overCap()) return 'the monthly spend cap is reached';
+    if (budget.overCap()) return 'my budget is used up';
     return null;
   }
 
@@ -902,9 +902,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
    * account in the game, stops the timers and the review, and runs weeks after anybody wanted it.
    */
   function endQueue(ch: TextChannel): void {
-    const reached = 'the monthly spend cap is reached';
+    const reached = 'my budget is used up';
     if (ctx.getGoalSpec()?.autopilot) ctx.stopAutopilot(reached);
-    const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'The monthly spend cap is reached, so I stopped here.' });
+    const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'My budget is used up, so I stopped here.' });
     const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && db.cancelWaiting(r.id, `Stopped: ${reached}.`));
     if (!lost.length && !ended.length) return;
     void settle();
@@ -914,8 +914,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     log(`waiting instructions ${requests.map(r => r.id).join(', ')} ended: ${reached}`);
     const list = requests.slice(0, CAP_NOTE_MAX).map(r => `- ${oneLine(clean(rowDisplayText(r)), 100)} (${wakeLabel(r.wake, r.user)})`);
     if (requests.length > CAP_NOTE_MAX) list.push(`- and ${requests.length - CAP_NOTE_MAX} more`);
-    const reset = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
-    const content = `My monthly spend cap is reached, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nThe cap resets on ${reset}. Please ask me again then.`;
+    const reset = dayName(periodBounds(new Date(), cfg.spendResetDay).end);
+    const content = `My budget is used up, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nI play again from ${reset}. Please ask me again then.`;
     void ch.send({ content: cleanUntrusted(content), allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
   }
 

@@ -107,11 +107,12 @@ export function continuationDecision(i: ContinueInput): ContinueDecision {
   if (!prev || i.stopReason !== 'finished' || i.status !== 'more') return { next: null, why: null };
   if (i.limits.maxSteps <= 0) return { next: null, why: 'continuing is off' };
   const step = prev.step + 1;
-  if (step > i.limits.maxSteps) return { next: null, why: `the limit of ${i.limits.maxSteps} steps for one request is reached` };
+  // The players count the request itself as step 1.
+  if (step > i.limits.maxSteps) return { next: null, why: `the limit of ${i.limits.maxSteps + 1} steps for one request is reached` };
   // The reason names no amount: the receipt line is public, and the spend follows DISCORD_SHOW_SPEND.
   if (!(i.limits.maxUsd - i.usedUsd >= CONTINUE_MIN_STEP_USD)) return { next: null, why: 'the request used its spend limit' };
   if (i.paused) return { next: null, why: 'the bot is paused' };
-  if (i.overCap) return { next: null, why: 'the monthly spend cap is reached' };
+  if (i.overCap) return { next: null, why: 'my budget is used up' };
   return {
     next: {
       rootId: prev.rootId, step, maxSteps: i.limits.maxSteps,

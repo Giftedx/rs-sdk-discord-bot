@@ -63,8 +63,6 @@ const talkLine = (readAll: boolean): string => readAll
 export interface HelpInput {
   readAll: boolean;
   state: InfoState | null;
-  /** The longest job in minutes (AI_MAX_JOB_MIN). */
-  jobMinutes: number;
   /** Set when the member cannot give instructions (the player role is missing). */
   watchOnly?: boolean;
 }
@@ -85,7 +83,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       value: [
         'You can leave while I play. If it takes two minutes or more, I call you when it is over.',
         '**Proven**: the game shows every part of your request. Without this seal, I could not check it all.',
-        `**Continuing**: the next step is queued. A big goal runs in steps of up to ${h.jobMinutes} minutes.`,
+        '**Continuing**: more is left, and I go on by myself. The next step waits behind the requests in the queue.',
         '**Unfinished**: I stopped with work left. Press **Continue**, or reply "continue" within 24 hours.',
         '**Needs your input**: the next move is yours. Press **Answer**, or reply with your choice.',
       ].join('\n'),

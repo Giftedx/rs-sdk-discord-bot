@@ -5,7 +5,7 @@
 Everyone in the bot's channel shares one game account. The bot works on one request at a time.
 Use the channel that your guild (Discord server) chose for the bot.
 
-**Requests are public.** Keep personal details and secrets out of the channel. Only you see the replies to `/help` and `/status`.
+**Requests are public.** Keep personal details and secrets out of the channel. Only you see the replies to slash commands.
 
 If your guild needs the bot, ask the person who runs it to [review the hosting requirements](running-the-bot.md#what-you-need).
 
@@ -89,7 +89,7 @@ Discord offers the commands in every channel of the server. Use them in the chan
 | --- | --- | --- |
 | `/help` | Anyone | Opens **How to Play** with eight examples. |
 | `/status` | Player or operator | Shows private details, the queue, timers and controls. |
-| `/queue` | Player | Shows what waits: each request with its ID, its player and its votes. Add **instruction** to send a request. |
+| `/queue` | Player | Shows what waits: each request with its ID, its player and its votes. Add **request** to send one. |
 | `/cancel` | Player or operator | Takes back your newest request that waits, or its next step. Use `/cancel id:42` to specify a request by ID. |
 | `/stop` | Player or operator | Stops current work and every next step that waits, even for other players. The reply names them. |
 | `/goal` | Player or operator | Shows the goal that the AI set. For measurable goals, it also shows progress and autopilot status. |
@@ -133,7 +133,7 @@ For votes and cancellations, react to the original message or the bot's public q
 
 ## Read the status card
 
-The bot normally pins the public status card. It checks for changes every 15 seconds during an instruction. If somebody deletes the card, the bot posts a new one.
+The bot normally pins the public status card. It checks for changes every 15 seconds while a request runs. If somebody deletes the card, the bot posts a new one.
 The title is the place. The label beside it says how the account is: **Playing**, **Ready**, **Resting**, **Paused** or **Offline**.
 The game view follows. Its lower edge shows health, prayer points, run energy and the free slots of the bag. A number turns red when health is at 25% or less, prayer or energy is empty, or the bag is full.
 The light panel is the conversation of the channel: the player and the request that runs now, its current step, and the next requests with their votes.

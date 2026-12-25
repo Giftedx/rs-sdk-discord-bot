@@ -81,7 +81,7 @@ describe('cardView', () => {
   test('the reason of the tab, the inventory, xp samples, the last event and the script', () => {
     const samples = [{ time: 0, skills: {} }, { time: 60_000, skills: {} }];
     const v = cardView({ ...base, running: 'chop', tabStatus: 'login_refused', tabReason: 'Invalid username or password.', inventory: { used: 3, max: 28 }, xpSamples: samples, lastEvent: 'Got 1 x Logs.', script: 'chop-trees', readAll: true, place: 'Lumbridge (3222, 3218)', queueItems: [{ text: 'chop oaks', user: 'sam', votes: 2 }] });
-    expect(v.note).toBe('Game login refused — an operator needs to check the account.');
+    expect(v.note).toBe('The game refused my login. An operator needs to check the account.');
     expect(v.readAll).toBe(true);
     expect(v.place).toBe('Lumbridge (3222, 3218)');
     expect(v.queueItems).toEqual([{ text: 'chop oaks', user: 'sam', votes: 2 }]);
@@ -133,12 +133,12 @@ describe('receiptChanges', () => {
     expect(wakeLabel('trigger')).toBe('Auto-check');
     expect(wakeLabel('timer')).toBe('Scheduled check');
     expect(wakeLabel('review')).toBe('Daily notes tidy');
-    expect(wakeLabel('continue', 'sam')).toBe('continuing for sam');
+    expect(wakeLabel('continue', 'sam')).toBe('from sam');
     expect(wakeLabel('continue')).toBe('Continuing');
     expect(friendlyTabNote('in_game')).toBeUndefined();
     expect(friendlyTabNote('starting')).toBe('Logging in to the game...');
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
-    expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
+    expect(friendlyTabNote('login_refused', 'bad pass')).toBe('The game refused my login. An operator needs to check the account.');
     // After an idle logout the account rests: no error, and the next request logs it in.
     expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Resting. Send a request and I log back in.');
     expect(restingCardNote('out_of_game', LOGGED_OUT_REASON)).toBe(RESTING_CARD_NOTE);

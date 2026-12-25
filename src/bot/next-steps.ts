@@ -33,8 +33,8 @@ type Db = Pick<GuildContext, 'db' | 'guildCfg'>;
 
 /** The line about the next step in a result. It keeps its first words, so that a change of plan finds it. */
 const PROMISE = '-# More to do: ';
-export const promiseLine = (next: Pick<ContinuationChain, 'step' | 'maxSteps'>): string =>
-  `${PROMISE}I go on with step ${next.step} of ${next.maxSteps} next. Press **Stop** to end this request.`;
+export const promiseLine = (next: Pick<ContinuationChain, 'step'>): string =>
+  `${PROMISE}I go on with step ${next.step + 1} next. Press **Stop** to end this request.`;
 
 /** The text of a result. A long report loses its end, and never the lines under it: they explain the button. */
 export function resultText(ctx: Pick<Ctx, 'cleanUntrusted'>, report: string, under: string): string {

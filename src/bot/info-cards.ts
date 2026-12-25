@@ -179,7 +179,7 @@ export function slayerLine(seen: { time: number; value: SlayerTask | null } | nu
   if (!seen || !task) return null;
   const when = ago(now - seen.time);
   return task.left > 0
-    ? `Slayer task: ${task.name}, ${task.left} to kill when the game last said it, ${when}. The enchanted gem gives the count now.`
+    ? `Slayer task: ${task.name}, ${task.left} to kill when the game last said it, ${when}. The enchanted gem tells how many are left now.`
     : `Slayer task: none. The last one${task.name ? ` (${task.name})` : ''} was finished ${when}.`;
 }
 

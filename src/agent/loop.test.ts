@@ -1508,7 +1508,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rSleep = await runInstruction(dSleep, 'x', 'alice', new AbortController().signal);
     expect(rSleep.stopReason).toBe('month_cap');
-    expect(rSleep.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rSleep.summary).toBe('My budget is used up, so I stopped.');
     expect(sleepCalls).toBe(1);
 
     // 2. overCap() flips true inside callModel when a non-transient error is thrown.
@@ -1528,7 +1528,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rCall = await runInstruction(dCall, 'x', 'alice', new AbortController().signal);
     expect(rCall.stopReason).toBe('month_cap');
-    expect(rCall.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rCall.summary).toBe('My budget is used up, so I stopped.');
 
     // 3. Concurrent budget.reserve() returns null and callModel throws 'monthly spend cap reached' while overCap() is still false.
     const { d: dReserve } = deps([], {
@@ -1539,7 +1539,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rReserve = await runInstruction(dReserve, 'x', 'alice', new AbortController().signal);
     expect(rReserve.stopReason).toBe('month_cap');
-    expect(rReserve.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rReserve.summary).toBe('My budget is used up, so I stopped.');
   });
 
   test('F-013: wrapXmlData escapes closing tags with attributes or extra chars before > in tool outputs and instructions', async () => {

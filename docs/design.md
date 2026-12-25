@@ -268,7 +268,7 @@ Tools of the AI:
 | `look` | Get the newest frame as picture input. |
 | `game_state` | Read the current game state. |
 | `post`, `set_goal` | Write to the adventure log, and set the persisted goal of the status card (text capped at 200 characters, with optional metric, key, target and autopilot). Empty text clears the goal and stops the autopilot. |
-| `set_timer`, `list_timers`, `cancel_timer`, `finish`, `escalate` | Schedule, list, or cancel pending wakes (up to 10 timers per guild), finish an instruction (with status `done`, `more` or `blocked`, see continue mode), and request a stronger model. |
+| `set_timer`, `list_timers`, `cancel_timer`, `finish`, `escalate` | Schedule, list, or cancel pending wakes (up to 10 timers per guild), finish an instruction (with a status, see continue mode), and request a stronger model. |
 
 The item ledger and the finished quests (`src/orchestrator/db.ts`, `src/bot/guild.ts`, `src/bot/poller.ts`):
 

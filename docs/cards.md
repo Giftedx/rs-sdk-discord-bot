@@ -11,7 +11,7 @@ The examples use invented requests, times and XP. They omit game frames and spri
 
 <a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status card in Draynor Village. Robin's request chops willows until 40 Woodcutting. Next: Alex's trout with two votes, then Sam's quest. The goal bar shows 31 of 40, about 18 minutes left."></a>
 
-**When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
+**When a request ends**, read the receipt. It takes the place of **Working on**, or it comes as a reply to you after two minutes or more. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
 
 <a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP. Two facts have check marks, and a red seal says Proven."></a>
 

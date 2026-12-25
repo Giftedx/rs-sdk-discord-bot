@@ -179,7 +179,7 @@ export async function runInstruction(
     if (signal.aborted) return stopped();
     const limitHit = checkLimits();
     if (limitHit) return limitHit;
-    if (turns >= deps.maxTurns) return done('I ran out of steps before finishing. Please try again with a smaller step!', 'turn_cap');
+    if (turns >= deps.maxTurns) return done('I ran out of moves before I finished. Ask me for a smaller part of it.', 'turn_cap');
     turns++;
     // The final turn keeps the same `tools` (an edit of the tool set invalidates every earlier thinking block);
     // the budget warning tells the model, and the tool loop below runs only FINAL_TURN_TOOLS.

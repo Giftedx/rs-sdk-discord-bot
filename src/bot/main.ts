@@ -180,11 +180,11 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
 }
 
 export const SLASH_COMMANDS = [
-  new SlashCommandBuilder().setName('status').setDescription('See what the character does now, your last request and what waits'),
+  new SlashCommandBuilder().setName('status').setDescription('See what the character does now, the last request and what waits'),
   new SlashCommandBuilder()
     .setName('queue')
     .setDescription('Show the waiting queue or add a request for the character')
-    .addStringOption(o => o.setName('instruction').setDescription('What you want the character to do in-game').setRequired(false)),
+    .addStringOption(o => o.setName('request').setDescription('What you want the character to do').setRequired(false)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
     .setName('story')

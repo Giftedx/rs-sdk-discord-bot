@@ -25,7 +25,8 @@ const HEADER_TEXT_MAX = 250;
  */
 export function rowDisplayText(row: { wake?: string; text: string }): string {
   const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
-  if (c) return `${asSaid(c.request)} (step ${c.step} of ${c.maxSteps})`;
+  // The request itself was step 1.
+  if (c) return `${asSaid(c.request)} (step ${c.step + 1})`;
   return row.wake === undefined || row.wake === 'instruction' ? asSaid(row.text) : row.text.split('\n', 1)[0]!;
 }
 

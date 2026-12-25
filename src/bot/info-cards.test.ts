@@ -65,7 +65,7 @@ test('slayerLine says when the count was seen, and that a finished task is no ta
   expect(slayerLine(null, now)).toBeNull();
   expect(slayerLine({ time: 0, value: null }, now)).toBeNull();
   expect(slayerLine({ time: now - 7_200_000, value: { name: 'Bats', left: 20 } }, now))
-    .toBe('Slayer task: Bats, 20 to kill when the game last said it, 2 hours ago. The enchanted gem gives the count now.');
+    .toBe('Slayer task: Bats, 20 to kill when the game last said it, 2 hours ago. The enchanted gem tells how many are left now.');
   expect(slayerLine({ time: now - 300_000, value: { name: 'Bats', left: 0 } }, now))
     .toBe('Slayer task: none. The last one (Bats) was finished 5 minutes ago.');
   expect(slayerLine({ time: now - 300_000, value: { name: '', left: 0 } }, now)).toContain('The last one was finished');

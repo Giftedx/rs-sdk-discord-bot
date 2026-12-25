@@ -516,7 +516,7 @@ describe('the message of a request across stops and restarts', () => {
     a.db.recordSpend({ guild: a.guildName, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 2 });
     const guild = await a.start();
     await waitFor(() => a.said.length > 0, 'the end of the request');
-    expect(a.said).toEqual([{ id: 'old', text: '**Stopped** (from sam): chop 20 oak logs\nStopped: the monthly spend cap is reached.', buttons: [] }]);
+    expect(a.said).toEqual([{ id: 'old', text: '**Stopped** (from sam): chop 20 oak logs\nStopped: my budget is used up.', buttons: [] }]);
     await guild.stop();
     a.db.close();
   });
@@ -1314,7 +1314,7 @@ describe('Wave 2 bot behaviors in guild', () => {
         if (action.startsWith('drop')) await send('u1', 'yes please', 'r1');
         else await send('u1', 'yes', undefined, false);
         if (action.startsWith('drop')) {
-          expect(replies.at(-1)).toContain('Confirm potentially destructive request: "drop the logs"');
+          expect(replies.at(-1)).toContain('This can cost us items or progress. Shall I really do this: "drop the logs"');
           expect(instructions).toHaveLength(0);
         } else {
           await waitFor(() => instructions.length > 0, 'accepted offer reached gameplay');
@@ -1828,7 +1828,7 @@ describe('Wave 2 bot behaviors in guild', () => {
       reply: async (p: { content: string }) => { replies.push(p.content); },
     } as unknown as Parameters<typeof guild.onMessage>[0], 'chop oaks', true, async () => [], 'bot');
     expect(db.countWaiting(gCfg.name)).toBe(0);
-    expect(replies.at(-1)).toContain('monthly spend cap');
+    expect(replies.at(-1)).toContain('My budget is used up');
 
     await guild.stop();
     db.close();
@@ -2373,7 +2373,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       react: async () => {},
       reply: async (p: { content: string; components?: unknown[] }) => { replies.push(p); },
     } as unknown as Parameters<typeof guild.onMessage>[0], 'drop everything', true, async () => [], 'bot');
-    expect(replies.at(-1)!.content).toContain('Confirm potentially destructive request');
+    expect(replies.at(-1)!.content).toContain('This can cost us items or progress');
     expect(replies.at(-1)!.components).toHaveLength(1);
     db.cancelWaiting(db.listQueue(gCfg.name)[0]!.id);
     guild.setPaused(false);
@@ -2435,7 +2435,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     guild.tick();
     await new Promise(r => setTimeout(r, 20));
     expect(betaCalls).toBe(1);
-    expect(db.getInstruction(id2)).toMatchObject({ status: 'stopped', startedAt: null, summary: 'Stopped: the monthly spend cap is reached.' });
+    expect(db.getInstruction(id2)).toMatchObject({ status: 'stopped', startedAt: null, summary: 'Stopped: my budget is used up.' });
 
     await guild.stop();
     db.close();
@@ -2463,7 +2463,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(db.countWaiting(gCfg.name)).toBe(0);
     const firstReply = cmdReplies.at(-1)!;
     expect(firstReply.flags).toBe(MessageFlags.Ephemeral);
-    expect(firstReply.content).toContain('Confirm potentially destructive request');
+    expect(firstReply.content).toContain('This can cost us items or progress');
     const confirmId1 = firstReply.components![0]!.components.find(c => c.data.custom_id?.startsWith(CONFIRM_INST_PREFIX))!.data.custom_id!;
     expect(firstReply.components![0]!.components.some(c => c.data.custom_id?.startsWith(CANCEL_INST_PREFIX))).toBe(true);
 
@@ -2898,7 +2898,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     } as unknown as Parameters<typeof guild.onMessage>[0], destructivePrompt, true, async () => [], 'bot');
     expect(confirmReplies).toHaveLength(1);
     const confirmText = confirmReplies[0]!.content;
-    expect(confirmText).toContain('Confirm potentially destructive request:');
+    expect(confirmText).toContain('This can cost us items or progress.');
     expect(confirmText.isWellFormed()).toBe(true);
     expect(confirmText).not.toContain('sk-secret');
     expect(confirmText).not.toContain('hero42');
@@ -2955,7 +2955,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     const next = () => [...fx.channelSent, ...fx.channelEdits].flatMap(m => m.content.split('\n')).filter(l => l.startsWith('↳ Next:')).at(-1);
     await waitFor(() => next() !== undefined, 'the queue on the status card');
     expect(next()!.replace('↳ Next: ', '').split(' · ').sort()).toEqual([
-      'Our backpack is full. I make room.', 'Our goal: 500 sharks', 'do 5 quests (step 2 of 6) (alice)',
+      'Our backpack is full. I make room.', 'Our goal: 500 sharks', 'do 5 quests (step 3) (alice)',
     ]);
     await guild.stop();
     fx.db.close();
@@ -3435,7 +3435,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     });
     await guild.onButton(mkBtn(tokens[257]!, 'u-257'));
     expect(updates.at(-1)?.components).toEqual([]);
-    expect(updates.at(-1)?.content).toContain('monthly spend cap');
+    expect(updates.at(-1)?.content).toContain('My budget is used up');
 
     await guild.stop();
     db.close();
@@ -3757,7 +3757,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     // Broadened regex triggers confirm for discard and sell my gear.
     await guild.onMessage(mkMsg('m1'), 'discard bronze axe', true, async () => [], 'bot');
-    expect(msgReplies.at(-1)?.content).toContain('Confirm potentially destructive request');
+    expect(msgReplies.at(-1)?.content).toContain('This can cost us items or progress');
     const cancelId1 = msgReplies.at(-1)!.components![0]!.components[1]!.data.custom_id!;
 
     const updates: { content?: string; components?: unknown[]; allowedMentions?: unknown }[] = [];
@@ -3782,7 +3782,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     }) as unknown as ChatInputCommandInteraction;
 
     await guild.onCommand(mkQueueCmd('sell my gear'));
-    expect(cmdReplies.at(-1)?.content).toContain('Confirm potentially destructive request');
+    expect(cmdReplies.at(-1)?.content).toContain('This can cost us items or progress');
     expect(cmdReplies.at(-1)?.allowedMentions).toEqual({ parse: [] });
     const confirmId = cmdReplies.at(-1)!.components![0]!.components[0]!.data.custom_id!;
 
@@ -4008,7 +4008,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
         options: { getString: () => phrase },
         reply: async (p: { content: string }) => { replies.push(p); },
       } as unknown as ChatInputCommandInteraction);
-      expect(replies.at(-1)?.content).toContain('Confirm potentially destructive request');
+      expect(replies.at(-1)?.content).toContain('This can cost us items or progress');
     }
 
     await guild.stop();
@@ -4499,7 +4499,7 @@ describe('operator control of AI timers', () => {
 
     const again: Payload[] = [];
     await guild.onButton(buttonClick(dropId, { roles: [OPERATOR_ROLE] }, again));
-    expect(again[0]?.content).toBe('That timer is no longer pending.');
+    expect(again[0]?.content).toBe('That timer is already over.');
     await guild.stop();
     db.close();
   });
@@ -4548,7 +4548,7 @@ describe('operator control of AI timers', () => {
 
     await guild.onCommand(cancelCmd({ roles: [] }));
     expect(db.getInstruction(rowId)?.status).toBe('waiting');
-    expect(replies.at(-1)?.content).toBe('No matching waiting request could be cancelled.');
+    expect(replies.at(-1)?.content).toBe('I found no waiting request to cancel.');
 
     await guild.onCommand(cancelCmd({ roles: [OPERATOR_ROLE] }));
     expect(db.getInstruction(rowId)?.status).not.toBe('waiting');
@@ -4721,7 +4721,7 @@ describe('refusal replies after the message sort', () => {
     const capped: string[] = [];
     for (let i = 0; i < 3; i++) await guild.onMessage(says('u3', `m-mine-${i}`, capped), `mine iron ${i}`, true, async () => [], 'bot');
     expect(capped).toHaveLength(1);
-    expect(capped[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
+    expect(capped[0]).toMatch(/^My budget is used up, so I cannot take new requests\. I play again from \d{1,2} [A-Z][a-z]+\.$/);
     expect(db.countWaiting(guildName)).toBe(0);
     await guild.stop();
     db.close();
@@ -4751,7 +4751,7 @@ describe('refusal replies after the message sort', () => {
     // One member stages four destructive instructions; the further ones each hit the confirmation limit.
     const u1: string[] = [];
     for (let i = 0; i < 8; i++) await guild.onMessage(says('u1', `m-drop-${i}`, u1), `drop all items ${i}`, true, async () => [], 'bot');
-    expect(u1.filter(r => r.startsWith('Confirm potentially destructive request'))).toHaveLength(4);
+    expect(u1.filter(r => r.startsWith('This can cost us items or progress'))).toHaveLength(4);
     expect(u1.slice(4)).toEqual([CONFIRM_LIMIT]);
 
     // With the queue full, one member sending several instructions gets one notice.
@@ -4802,7 +4802,7 @@ describe('the monthly spend cap in the router', () => {
     await guild.onMessage(says('u1', 'm1', replies), 'chop some trees', true, async () => [], 'bot');
     expect(small.calls.n).toBe(0);
     expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
+    expect(replies[0]).toMatch(/^My budget is used up, so I cannot take new requests\. I play again from \d{1,2} [A-Z][a-z]+\.$/);
     expect(db.countWaiting(gCfg.name)).toBe(0);
     await guild.stop();
     db.close();
@@ -4832,7 +4832,7 @@ describe('the monthly spend cap in the router', () => {
     await guild.onMessage(says('u1', 'm1', replies), 'how much does a lobster heal?', true, async () => [], 'bot');
     expect(small.calls.n).toBe(0);
     expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
+    expect(replies[0]).toMatch(/^My budget is used up, so I cannot take new requests\. I play again from \d{1,2} [A-Z][a-z]+\.$/);
     await guild.stop();
     db.close();
   });
@@ -4860,7 +4860,7 @@ describe('the monthly spend cap in the router', () => {
     expect(calls).toBe(1);
     expect(typing).toBe(0);
     expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatch(/^My monthly spend cap is reached, so I cannot take new requests until it resets on \d{4}-\d{2}-\d{2}\.$/);
+    expect(replies[0]).toMatch(/^My budget is used up, so I cannot take new requests\. I play again from \d{1,2} [A-Z][a-z]+\.$/);
     await guild.stop();
     db.close();
   });
@@ -5644,7 +5644,7 @@ describe('/goal and the autopilot controls', () => {
     t.db.enqueueInstruction(t.gCfg.name, 'alice', text, 'continue', { userId: 'u1' });
     await t.guild.onCommand(t.cmd('queue', member));
     const listed = t.replies.at(-1)!.content!;
-    expect(listed).toEndWith(': do 5 quests (step 2 of 6) — by alice');
+    expect(listed).toEndWith(': do 5 quests (step 3) — by alice');
     expect(listed).not.toContain('$');
     await t.guild.stop();
     t.db.close();
@@ -5745,7 +5745,7 @@ describe('idle logout and the login before work', () => {
     fx.db.linkReceipt(root, 'result-1');
     const edits: { content: string; components: { components: { toJSON(): { label?: string } }[] }[] }[] = [];
     Object.assign(fx.channel.messages, { fetch: async (q: { message?: string }) => (q.message === 'result-1' ? {
-      content: '**Continuing** (from alice): chop 100 oak logs\nHalf done.\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.',
+      content: '**Continuing** (from alice): chop 100 oak logs\nHalf done.\n-# More to do: I go on with step 2 next. Press **Stop** to end this request.',
       edit: async (p: (typeof edits)[number]) => { edits.push(p); },
     } : new Map()) });
     const step = fx.db.enqueueInstruction(name, 'alice', continuationText({ rootId: root, step: 1, maxSteps: 6, request: 'chop 100 oak logs', lastSummary: 'Half done.' }), 'continue', { userId: 'u1' });
@@ -5762,7 +5762,7 @@ describe('idle logout and the login before work', () => {
     }
     const why = 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.';
     expect(fx.channelSent.filter(m => m.content.startsWith('**Not started**')).map(m => m.content))
-      .toEqual([`**Not started** (continuing for alice): chop 100 oak logs (step 1 of 6)\n${why}`]);
+      .toEqual([`**Not started** (from alice): chop 100 oak logs (step 2)\n${why}`]);
     expect(edits.map(e => e.content)).toEqual([`**Stopped** (from alice): chop 100 oak logs\nHalf done.\n-# ${why}`]);
     expect(edits[0]!.components.flatMap(r => r.components.map(b => b.toJSON().label))).toEqual(['Continue']);
     expect(fx.db.requestOutcome(root)).toBe('stopped');

@@ -81,7 +81,7 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
 export const ADMIT_TEXT: Record<AdmitReason, string> = {
   full: 'The queue is full. Try again later.',
   cooldown: 'Wait a little before your next request.',
-  empty: 'Tell me what to do, or ask a question. For example: "chop some oak trees" or "what\'s in your bank?". Run /help or click **How to Play** for more ideas.',
+  empty: 'Tell me what to do, or ask a question. For example: "chop some oak trees" or "what\'s in your bank?". Run /help or press **How to Play** for more ideas.',
   too_long: `That request is too long (max ${MAX_INSTRUCTION_CHARS.toLocaleString('en-US')} characters). Please shorten it a bit.`,
   user_limit: `You already have ${DEFAULT_MAX_QUEUED_PER_USER} requests waiting in the queue — use /cancel (or react ❌) to cancel one first.`,
 };
@@ -184,7 +184,7 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
     staged.set(token, { request: { ...req, ...(req.history ? { history: req.history.slice(-6) } : {}) }, expiresAt: now + CONFIRM_TTL_MS });
     const preview = neutralizeLinks(sliceCodePoints(ctx.cleanUntrusted(rowDisplayText(req)), 140));
     return {
-      content: neutralizeLinks(`Confirm potentially destructive request: "${preview}"?`),
+      content: neutralizeLinks(`This can cost us items or progress. Shall I really do this: "${preview}"?`),
       components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),

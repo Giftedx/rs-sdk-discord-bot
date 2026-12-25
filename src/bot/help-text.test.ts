@@ -31,7 +31,7 @@ describe('starterIdeas and tryExamples', () => {
 
 describe('helpEmbed', () => {
   test('has the beginner sections and keeps to Discord embed limits', () => {
-    const e = helpEmbed({ readAll: true, state: null, jobMinutes: 15 });
+    const e = helpEmbed({ readAll: true, state: null });
     expect(e.title.length).toBeLessThanOrEqual(EMBED_LIMITS.title);
     expect(e.description.length).toBeLessThanOrEqual(EMBED_LIMITS.description);
     expect(e.fields.length).toBeLessThanOrEqual(EMBED_LIMITS.fields);
@@ -45,7 +45,7 @@ describe('helpEmbed', () => {
     expect(e.description).toContain('If I did not answer a message of yours, react 🤖 to it within 10 minutes and I take it as if you had mentioned me.');
     expect(e.description).toContain('One channel, **one adventurer**');
     for (const fact of [
-      'steps of up to 15 minutes', 'I write a new one', 'and stop.', 'within two minutes', 'within 24 hours',
+      'I go on by myself', 'I write a new one', 'and stop.', 'within two minutes', 'within 24 hours',
       'Trade with, follow or fight other players', 'Wilderness', 'gamble',
     ]) expect(all).toContain(fact);
     // Every result word and every button of the status card that a player meets.
@@ -56,11 +56,10 @@ describe('helpEmbed', () => {
     expect(embedLength(e)).toBeLessThan(2_900);
   });
 
-  test('names the mention rule without read-all, the configured job length, and the watch-only note', () => {
-    const e = helpEmbed({ readAll: false, state: null, jobMinutes: 30, watchOnly: true });
+  test('names the mention rule without read-all, and the watch-only note', () => {
+    const e = helpEmbed({ readAll: false, state: null, watchOnly: true });
     expect(e.description).toContain('@mention me');
     expect(e.description).not.toContain('🤖');
-    expect(e.fields.map(f => f.value).join('\n')).toContain('steps of up to 30 minutes');
     expect(e.fields.at(-1)!.name).toBe('👀 Watching only');
   });
 });

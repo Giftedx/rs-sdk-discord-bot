@@ -12,7 +12,7 @@ describe('rowDisplayText', () => {
 
   test('players read their own words, and the step of a request that goes on', () => {
     expect(rowDisplayText({ wake: 'instruction', text: 'Fish 100 trout.\nThen cook them' })).toBe('Fish 100 trout.\nThen cook them');
-    expect(rowDisplayText({ wake: 'continue', text: step })).toBe('Fish 100 trout.\nThen cook them (step 2 of 6)');
+    expect(rowDisplayText({ wake: 'continue', text: step })).toBe('Fish 100 trout.\nThen cook them (step 3)');
     expect(rowDisplayText({ wake: 'instruction', text: `get inside${CLARIFICATION}the west gate${CLARIFICATION}yes` })).toBe('get inside (answer: the west gate) (answer: yes)');
   });
 
@@ -89,7 +89,7 @@ describe('settleWorkMessage', () => {
     f.db.enqueueInstruction('g1', 'alice', continuationText({ rootId: f.id, step: 1, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'I caught 40.' }), 'continue', { userId: 'u1' });
     f.refuse = 1;
     await f.settle();
-    const result = '**Continuing** (from alice): fish 100 trout\nI caught 40.\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request. [Stop]';
+    const result = '**Continuing** (from alice): fish 100 trout\nI caught 40.\n-# More to do: I go on with step 2 next. Press **Stop** to end this request. [Stop]';
     expect([...f.shown]).toEqual([['old', '**Working on** (from alice): fish 100 trout [Stop]'], ['new-1', result]]);
     await f.settle();
     expect([...f.shown]).toEqual([['new-1', result]]);

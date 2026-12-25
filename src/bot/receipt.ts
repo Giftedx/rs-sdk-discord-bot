@@ -20,10 +20,9 @@ export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
 };
 
 export function wakeLabel(wake: WakeKind, user?: string): string {
-  if (wake === 'instruction') return user ? `from ${user}` : 'Request';
-  // A continuation row keeps the name of the player who asked for the request.
-  if (wake === 'continue') return user ? `continuing for ${user}` : WAKE_LABELS.continue;
-  return WAKE_LABELS[wake];
+  // A next step still belongs to the player who asked for the request.
+  if (user && (wake === 'instruction' || wake === 'continue')) return `from ${user}`;
+  return wake === 'instruction' ? 'Request' : WAKE_LABELS[wake];
 }
 
 export interface ViewInput {
@@ -84,18 +83,16 @@ export function restingCardNote(status: string, reason: string | null | undefine
 export function friendlyTabNote(status: string, reason?: string | null): string | undefined {
   if (status === 'in_game') return undefined;
   if (isResting(status, reason)) return 'Resting. Send a request and I log back in.';
-  if (status === 'login_refused') {
-    return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
-  }
+  if (status === 'login_refused') return 'The game refused my login. An operator needs to check the account.';
   return status === 'starting' ? 'Logging in to the game...' : 'Reconnecting to the game...';
 }
 
+/** A day in the words of the players, for example "1 January". */
+export const dayName = (at: number): string => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+
 /** What the budget means for the players, without amounts: the card is public. */
 function budgetNote(b: NonNullable<ViewInput['budget']>): string | undefined {
-  if (b.blocked === 'month_cap') {
-    const day = new Date(b.resetsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
-    return `My budget is used up. I play again from ${day}.`;
-  }
+  if (b.blocked === 'month_cap') return `My budget is used up. I play again from ${dayName(b.resetsAt)}.`;
   if (b.blocked === 'day_allowance') return 'I save my budget for the rest of the day and make no checks of my own. Your requests still work.';
   return b.routineOnly ? 'My budget runs low, so I play with my smaller model.' : undefined;
 }

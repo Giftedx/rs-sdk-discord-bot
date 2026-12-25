@@ -21,6 +21,7 @@ import { createDeedsWatcher, noDeeds } from './deeds';
 import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
+import { dayName } from './receipt';
 import { endNextSteps } from './next-steps';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 
@@ -621,7 +622,7 @@ describe('wakeContextText goal and last instruction', () => {
     expect(lastInstructionText(null)).toBeNull();
     // A continuation shows its request and step, not the chain text with the AI's last summary.
     expect(lastInstructionText({ wake: 'continue', text: 'Continue request #7 (step 1 of 6): do 3 quests\nLast step: Quest 1 done.', summary: 'Quest 2 done.', status: 'done' }))
-      .toBe('Last instruction: "do 3 quests (step 1 of 6)" → Quest 2 done.');
+      .toBe('Last instruction: "do 3 quests (step 2)" → Quest 2 done.');
     expect(wakeContextText({ ...base, goal: null })).toStartWith('Goal: none set. Queue: empty.');
   });
 });
@@ -1901,11 +1902,11 @@ describe('continue mode', () => {
       expect(prompts[1]).toContain('complete 3 quests');
       expect(prompts[1]).toContain('Finished quest 1.');
       // The Working on header of a continuation shows no spend.
-      const working = channelMessages.filter(m => m.startsWith('**Working on** (continuing for alice):'));
+      const working = channelMessages.filter(m => m.startsWith('**Working on** (from alice):'));
       expect(working.length).toBeGreaterThan(0);
       for (const m of working) expect(m).not.toContain('$');
       // Players see the request and the step, not the chain text.
-      expect(working.some(m => m.startsWith('**Working on** (continuing for alice): complete 3 quests (step 1 of 6)'))).toBe(true);
+      expect(working.some(m => m.startsWith('**Working on** (from alice): complete 3 quests (step 2)'))).toBe(true);
       for (const m of channelMessages) {
         expect(m).not.toContain('Continue request #');
         expect(m).not.toContain('Last step:');
@@ -1997,7 +1998,7 @@ describe('continue mode', () => {
       expect(alice!.text).toEndWith('\n-# More to do: this request goes on below.');
       expect(alice!.buttons).toEqual([]);
       expect(bob).toMatchObject({ text: expect.stringContaining('**Unverified** (from bob): open the gate'), buttons: ['Do it again'] });
-      expect(step!.text).toStartWith('**Unsuccessful** (continuing for alice): do 9 quests (step 1 of 6)');
+      expect(step!.text).toStartWith('**Unsuccessful** (from alice): do 9 quests (step 2)');
       // Only the newest result offers ideas.
       expect(step!.buttons).toEqual(['Try again', expect.any(String), expect.any(String), 'What next?']);
     } finally {
@@ -2044,7 +2045,7 @@ describe('continue mode', () => {
     try {
       executor.runNext();
       await settle(db, ctx);
-      expect(shown.get('m1')).toEqual({ text: expect.stringContaining('I go on with step 1 of 6 next'), buttons: ['Stop'] });
+      expect(shown.get('m1')).toEqual({ text: expect.stringContaining('I go on with step 2 next'), buttons: ['Stop'] });
       expect(db.requestOutcome(id)).toBe('stopped');
       await executor.stopRunning();
 
@@ -2117,7 +2118,7 @@ describe('continue mode', () => {
       await Bun.sleep(5);
       const texts = [...shown.values()].map(m => m.text);
       expect(texts[0]).toEndWith('\n[... cut ...]\n-# More to do: this request goes on below.');
-      expect(texts.at(-1)).toEndWith('\n[... cut ...]\n-# More is left, but I stop here: the limit of 2 steps for one request is reached. Say "continue" to go on.');
+      expect(texts.at(-1)).toEndWith('\n[... cut ...]\n-# More is left, but I stop here: the limit of 3 steps for one request is reached. Say "continue" to go on.');
     } finally {
       await executor.stopRunning();
       db.close();
@@ -2185,7 +2186,7 @@ describe('continue mode', () => {
       executor.runNext();
       await settle(db, ctx);
       expect(calls).toBe(3);
-      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 2 steps for one request is reached. Say "continue" to go on.');
+      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 3 steps for one request is reached. Say "continue" to go on.');
       expect(channelMessages.at(-1)).toStartWith('**Unfinished**');
       expect(ctx.lastReceipt?.ended).toBe('incomplete');
     } finally {
@@ -2252,14 +2253,14 @@ describe('continue mode', () => {
       db.enqueueInstruction(g, 'autopilot', 'Autopilot run.', 'autopilot'), db.enqueueInstruction(g, 'review', 'Tidy the notes.', 'review'),
     ];
     db.recordSpend({ guild: g, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 150 });
-    const reset = new Date(periodBounds(new Date(), ctx.cfg.spendResetDay).end).toISOString().slice(0, 10);
+    const reset = dayName(periodBounds(new Date(), ctx.cfg.spendResetDay).end);
     try {
       executor.runNext();
-      for (const id of [cont, ...others]) expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped: the monthly spend cap is reached.' });
+      for (const id of [cont, ...others]) expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped: my budget is used up.' });
       expect(spec!.autopilot).toBeNull();
       // The timer, the trigger and the bot's own rows are not news for the players.
       expect(channelMessages).toEqual([
-        `My monthly spend cap is reached, so I took these requests out of the queue:\n- chop a tree (from bob)\n- sing ${'la '.repeat(31)}l… (from carol)\nThe cap resets on ${reset}. Please ask me again then.`,
+        `My budget is used up, so I took these requests out of the queue:\n- chop a tree (from bob)\n- sing ${'la '.repeat(31)}l… (from carol)\nI play again from ${reset}. Please ask me again then.`,
       ]);
       executor.runNext();
       expect(channelMessages).toHaveLength(1);
@@ -2346,7 +2347,7 @@ describe('continue mode', () => {
       executor.runNext();
       await settle(db, ctx);
       expect(channelMessages.at(-1)).toStartWith('**Unfinished**');
-      expect(channelMessages.at(-1)!.trim()).toEndWith('\n-# More is left, but I stop here: the monthly spend cap is reached.');
+      expect(channelMessages.at(-1)!.trim()).toEndWith('\n-# More is left, but I stop here: my budget is used up.');
     } finally {
       await executor.stopRunning();
     }

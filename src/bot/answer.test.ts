@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { SLASH_COMMANDS } from './main';
 import { askedSentence, BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, questionPrompt, resumeReply } from './answer';
 
 test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
@@ -63,6 +64,7 @@ describe('questionPrompt', () => {
     expect(system).toContain('Never insult them back and never repeat their words.');
     expect(system).toContain('offer a fix');
     expect(system).toContain('time-limited jobs');
+    for (const { name } of SLASH_COMMANDS) expect(system).toContain(`/${name} (`);
   });
 
   const base = { status: '**Now:** nothing\n```\nSkills: Attack 36\n```', knowledge: '[knowledge/axes.md]\nNo axe needs a Woodcutting level.', history: [], author: 'alice', text: 'best axe?' };
