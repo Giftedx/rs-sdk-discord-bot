@@ -138,6 +138,8 @@ ssh <user>@<server> "sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && BOX_US
 
 The check prints one JSON line. Exit code 0 means the job ran as `rsbox` and could read the code. It could not read `secrets/` or the bot’s environment. It left no process behind.
 
+At each start the bot itself runs Bun once as every box user, with the command of a job. When that fails, the log and an alert in `ALERT_CHANNEL_ID` name the user and the reason. When no guild can run a job, the bot refuses to start.
+
 ## Deploy scripts
 
 Root units never execute scripts from `/opt/rs-discord-bot` because `rsbot` owns that directory. Install root-owned copies of `rs-server-firewall`, `rs-server-backup` and `rs-server-restore-test` in `/usr/local/sbin`. [Socket-activated rs-boxd](#optional-socket-activated-rs-boxd) uses its own root-owned copy under `/usr/local/lib/rs-boxd`.

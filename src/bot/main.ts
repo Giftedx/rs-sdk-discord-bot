@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
-import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
+import { createLockoutCoordinator, probeBoxUser, type LockoutCoordinator } from '../box/job-runner';
 import { reactionInput } from '../discord/adapters';
 import { GameArt } from '../discord/game-art';
 import { missingPermissions, type ChannelWithPermissions } from '../discord/permissions';
@@ -220,6 +220,7 @@ export interface BotMainDeps {
   readApiReference?: (rootDir: string) => string;
   createClient?: (content: boolean) => Client;
   startGuild?: typeof startGuild;
+  probeBoxUser?: typeof probeBoxUser;
   notify?: (state: string) => boolean;
   startWatchdog?: (onTick: () => boolean) => WatchdogHandle | null;
   exit?: (code: number) => void;
@@ -676,6 +677,23 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   // operator has them.
   const setupNotices = new Map<string, string>();
 
+  // With a box user that cannot run a job, a request fails only after the model calls are paid.
+  const checkBoxUsers = async (): Promise<void> => {
+    const broken: GuildConfig[] = [];
+    const byBox = Map.groupBy(cfg.guilds.filter(g => g.boxUser), g => boxLockKey(cfg.boxdSocket, g));
+    await Promise.all([...byBox].map(async ([key, sharing]) => {
+      const boxUser = sharing[0]!.boxUser!;
+      const reason = await (deps.probeBoxUser ?? probeBoxUser)({
+        rootDir: root, boxUser, bunPath: cfg.boxBunPath, boxdSocket: cfg.boxdSocket ?? undefined, inCgroup: cgroup !== null,
+      });
+      if (reason === null) return;
+      broken.push(...sharing);
+      const guide = `docs/deploy-server.md#${cfg.boxdSocket ? 'optional-socket-activated-rs-boxd' : 'the-box-user'}`;
+      setupNotices.set(key, `[${sharing.map(g => g.name).join(', ')}] No job can run as BOX_USER ${boxUser} (${reason}). Check the steps of ${guide}, then restart the bot.`);
+    }));
+    if (broken.length === cfg.guilds.length) throw new StartRefused([...setupNotices.values()].join(' '));
+  };
+
   // On a full disk the database saves nothing: no request ends, and no new one is taken.
   let diskFull = false;
   const reportDisk = (full: boolean) => {
@@ -965,6 +983,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     const settingsList = join(root, '.env.example');
     if (existsSync(settingsList)) unknownSettings(env, readFileSync(settingsList, 'utf8')).forEach(log);
     await lifecycle.trackStartup((async () => {
+      await checkBoxUsers();
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       if (cfg.gamelink) {
         if (straySplitPasswords.names.length > 0) {
           log(`WARNING: split mode, but ${straySplitPasswords.names.join(', ')} set in the environment of the bot. Do not load game passwords in the bot.`);

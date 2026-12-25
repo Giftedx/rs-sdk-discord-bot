@@ -174,6 +174,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
     createKnowledgePack: () => ({ learnings: [], wiki: [], bodyReady: Promise.resolve(0) }) as never,
     readApiReference: () => '',
     startGuild: async () => fakeGuild,
+    probeBoxUser: async () => null,
     createClient: content => {
       const c = new FakeDiscordClient(content, over.loginFn ?? (async cl => { cl.emit(Events.ClientReady, cl); }));
       clients.push(c);
@@ -1322,6 +1323,48 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctx.logs).toHaveLength(1);
     expect(ctx.logs[0]).toContain('start refused: ');
     expect(ctx.logs[0]).toContain(join(file, 'data'));
+  });
+
+  test.each([
+    ['sudo', null, 'sudo: a password is required', '#the-box-user'],
+    ['rs-boxd', '/run/rs-boxd/boxd.sock', 'connect ENOENT /run/rs-boxd/boxd.sock', '#optional-socket-activated-rs-boxd'],
+  ])('with %s, a start where no guild can run a job is refused in one line, before the login', async (_mode, boxdSocket, reason, section) => {
+    const probes: unknown[] = [];
+    let logins = 0;
+    const ctx = makeDeps({
+      probeBoxUser: async o => { probes.push([o.boxUser, o.bunPath, o.boxdSocket ?? null, o.inCgroup]); return reason; },
+      loginFn: async () => { logins++; },
+    });
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => {
+      const cfg = config(e, r);
+      return { ...cfg, boxdSocket, guilds: ['g1', 'g2'].map(name => ({ ...cfg.guilds[0]!, name, boxUser: 'rsbox' })) };
+    };
+    await runBot(ctx.deps);
+    expect({ exits: ctx.exits, logins, probes }).toEqual({ exits: [2], logins: 0, probes: [['rsbox', '/usr/local/bin/bun', boxdSocket, false]] });
+    expect(ctx.logs.filter(l => l.includes('No job can run'))).toEqual([
+      expect.stringContaining(`start refused: [g1, g2] No job can run as BOX_USER rsbox (${reason}). Check the steps of docs/deploy-server.md${section}, then restart the bot.`),
+    ]);
+  });
+
+  test('one box user that cannot run a job sends one alert with its guilds, and the bot starts for the others', async () => {
+    const probes: string[] = [];
+    const ctx = withAlerts({
+      probeBoxUser: async o => { probes.push(o.boxUser); return o.boxUser === 'rsbox1' ? 'sudo: unknown user rsbox1' : null; },
+    });
+    const config = ctx.deps.loadConfig!;
+    const users = { g1: 'rsbox1', g2: 'rsbox2', g3: 'rsbox1', g4: null };
+    ctx.deps.loadConfig = (e, r) => {
+      const cfg = config(e, r);
+      return { ...cfg, guilds: Object.entries(users).map(([name, boxUser], i) => ({ ...cfg.guilds[0]!, name, channelId: `${i + 1}`.repeat(18), boxUser })) };
+    };
+    const handle = await runBot(ctx.deps);
+    for (let i = 0; i < 3; i++) { handle.tick(); await Bun.sleep(1); }
+    expect({ exits: ctx.exits, probes, guilds: handle.guilds.length }).toEqual({ exits: [], probes: ['rsbox1', 'rsbox2'], guilds: 4 });
+    const text = '[g1, g3] No job can run as BOX_USER rsbox1 (sudo: unknown user rsbox1). Check the steps of docs/deploy-server.md#the-box-user, then restart the bot.';
+    expect(ctx.alerts).toEqual([`⚠️ ${text}`]);
+    expect(ctx.logs.filter(l => l.includes('No job can run'))).toEqual([expect.stringContaining(`ALERT ${text}`)]);
+    await handle.shutdown(0);
   });
 
   test('the bot holds DATA_DIR/bot.lock while it runs, removes it at shutdown, and takes over a stale lock', async () => {

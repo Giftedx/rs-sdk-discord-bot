@@ -1,11 +1,11 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, jest, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redactSecrets } from '../shared/sanitize';
 import { boxChildEnv } from '../shared/script-secrets';
 import { BOXD_MAX_FILE_BLOCKS, DEFAULT_MAX_JOB_MS, jobLimitMs, MAX_JOB_MS } from './boxd';
-import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, rewriteJobStackLines, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
+import { boxCleanupCommand, boxKillCommand, createJobRunner, createLockoutCoordinator, jobCommand, probeBoxUser, rewriteJobStackLines, stripRunnerWarnings, tail, wrapJobCode } from './job-runner';
 import { readTail, SHUTDOWN_GRACE_MS } from './supervise';
 
 describe('job runner helpers', () => {
@@ -85,6 +85,105 @@ describe('job runner helpers', () => {
     expect(cmd.slice(-4)).toEqual(['/usr/local/bin/bun', '--smol', '--no-env-file', '/j.ts']);
     // Without a box user (a development run) the command stays the bare Bun child.
     expect(jobCommand({}, '/j.ts')).toEqual([process.execPath, '--smol', '--no-env-file', '/j.ts']);
+  });
+
+  describe('probeBoxUser', () => {
+    const box = { rootDir: tmpdir(), boxUser: 'rsbox', bunPath: '/usr/local/bin/bun', inCgroup: false };
+    const fakeSpawn = (exited: Promise<number>, stderr = '') => {
+      const calls: { cmd: string[]; env: unknown }[] = [];
+      const spawn = ((cmd: string[], o: { env: unknown }) => {
+        calls.push({ cmd, env: o.env });
+        return { exited, stderr: new Response(stderr).body };
+      }) as unknown as typeof Bun.spawn;
+      return { calls, spawn };
+    };
+
+    test('runs Bun with the command of a job, in the form of the mode in use', async () => {
+      const { calls, spawn } = fakeSpawn(Promise.resolve(0), 'sudo: unable to resolve host box1\n');
+      expect(await probeBoxUser({ ...box, spawn })).toBeNull();
+      expect(await probeBoxUser({ ...box, inCgroup: true, spawn })).toBeNull();
+      expect(calls.map(c => c.cmd)).toEqual([
+        jobCommand({ boxUser: 'rsbox', tmpDir: '/tmp' }, '--version'),
+        jobCommand({ boxUser: 'rsbox', tmpDir: '/tmp', cgroupProcsPath: '/dev/null' }, '--version'),
+      ]);
+      expect(calls[0]!.env).toEqual({ PATH: '/usr/bin:/bin' });
+    });
+
+    test.each([
+      [1, 'sudo: unable to resolve host box1\nsudo: a password is required\n', 'sudo: unable to resolve host box1; sudo: a password is required'],
+      [1, '', 'exit 1'],
+      [1, `error: ${'x'.repeat(900)}`, `error: ${'x'.repeat(293)}`],
+    ])('gives the reason when the box user cannot run Bun (exit %d, stderr %j)', async (code, stderr, reason) => {
+      expect(await probeBoxUser({ ...box, spawn: fakeSpawn(Promise.resolve(code), stderr).spawn })).toBe(reason);
+    });
+
+    test('gives a reason without sudo, and when sudo never ends', async () => {
+      const noSudo = (() => { throw new Error('ENOENT: no such file or directory, posix_spawn \'/usr/bin/sudo\''); }) as unknown as typeof Bun.spawn;
+      expect(await probeBoxUser({ ...box, spawn: noSudo })).toContain("posix_spawn '/usr/bin/sudo'");
+      jest.useFakeTimers();
+      try {
+        const reason = probeBoxUser({ ...box, spawn: fakeSpawn(new Promise(() => {})).spawn });
+        jest.advanceTimersByTime(30_000);
+        expect(await reason).toBe('no answer in 30 s');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test.skipIf(process.platform === 'win32')('works with a real shell and Bun behind sudo, and names a Bun path that does not exist', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'probe-'));
+      const sudoPath = join(dir, 'sudo');
+      writeFileSync(sudoPath, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+      try {
+        for (const inCgroup of [false, true]) {
+          expect(await probeBoxUser({ ...box, sudoPath, bunPath: process.execPath, inCgroup })).toBeNull();
+          expect(await probeBoxUser({ ...box, sudoPath, bunPath: join(dir, 'no-bun'), inCgroup })).toContain(join(dir, 'no-bun'));
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('with rs-boxd, sends one small job through the socket', async () => {
+      const { createBoxdServer } = await import('./boxd');
+      const rootDir = mkdtempSync(join(tmpdir(), 'probe-boxd-'));
+      const boxdSocket = join(rootDir, 'boxd.sock');
+      const spawn = (() => { throw new Error('sudo must not run'); }) as unknown as typeof Bun.spawn;
+      mkdirSync(join(rootDir, 'src', 'box'), { recursive: true });
+      copyFileSync(join(import.meta.dir, 'protections.ts'), join(rootDir, 'src', 'box', 'protections.ts'));
+      const probe = (over = {}) => probeBoxUser({ ...box, rootDir, boxdSocket, spawn, ...over });
+      const paths = { socketPath: boxdSocket, tmpBaseDir: join(rootDir, 'boxd-tmp'), allowedRoot: rootDir };
+      try {
+        expect(await probe()).not.toBeNull(); // nothing listens yet
+        const srv = createBoxdServer(paths);
+        await srv.start();
+        try {
+          expect(await probe()).toBeNull();
+          expect(await probe({ rootDir: join(import.meta.dir, '..', '..') })).toContain('escapes allowed root');
+        } finally {
+          await srv.stop();
+        }
+        // While a job runs, rs-boxd refuses the next one. That is no fault of the box user.
+        const starts: number[] = [];
+        const busy = createBoxdServer({
+          ...paths, boxUser: 'rsbox', boxUid: 2_147_483_000, boxGid: 2_147_483_000, chown: () => {},
+          spawn: (() => {
+            starts.push(1);
+            return { pid: 4444, exitCode: 0, exited: Bun.sleep(100).then(() => 0), stdout: new Response('').body, stderr: new Response('').body, kill: () => {} };
+          }) as unknown as typeof Bun.spawn,
+          spawnSync: (() => ({ exitCode: 1, stderr: Buffer.from('') })) as unknown as typeof Bun.spawnSync,
+        });
+        await busy.start();
+        try {
+          expect(await Promise.all([probe(), probe()])).toEqual([null, null]);
+          expect(starts).toEqual([1]);
+        } finally {
+          await busy.stop();
+        }
+      } finally {
+        rmSync(rootDir, { recursive: true, force: true });
+      }
+    });
   });
 
   test('redactSecrets and tail', () => {

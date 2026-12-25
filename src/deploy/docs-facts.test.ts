@@ -790,6 +790,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['scripts/server-deploy-check.sh', 'the timer is not active'],
     ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
     ['src/bot/main.ts', 'start refused: cannot open the database '],
+    ['src/bot/main.ts', 'No job can run as BOX_USER '],
     ['src/bot/main.ts', 'Discord login failed ('],
     ['src/bot/guild.ts', 'the bot lacks permissions in the channel'],
     ['src/bot/main.ts', 'the bot cannot post in the channel of ALERT_CHANNEL_ID'],
