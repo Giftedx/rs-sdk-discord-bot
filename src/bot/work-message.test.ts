@@ -30,7 +30,7 @@ describe('rowDisplayText', () => {
 });
 
 describe('settleWorkMessage', () => {
-  /** A request of Alice whose "Working on" message is `old`. */
+  /** A request of Alice whose "Working on" message is `old`. `refuse` is the number of edits that Discord refuses. */
   function fixture() {
     const db = openDb(':memory:');
     const shown = new Map([['old', '**Working on** (from alice): fish 100 trout [Stop]']]);
@@ -38,11 +38,12 @@ describe('settleWorkMessage', () => {
       shown.set(id, `${p.content} [${p.components.flatMap(r => r.components.map(b => (b.toJSON() as { label: string }).label)).join()}]`);
       return { id };
     };
-    const f = { db, shown, id: db.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' }) };
+    const f = { db, shown, refuse: 0, id: db.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' }) };
     const ctx = {
       db, guildCfg: { name: 'g1' }, budget: { overCap: () => false }, stopping: false, log: () => {}, clean: (s: string) => s, cleanUntrusted: (s: string) => s,
       channel: {
-        messages: { edit: async (id: string, p: Parameters<typeof note>[1]) => note(id, p) },
+        send: async (p: Parameters<typeof note>[1]) => note(`new-${shown.size}`, p),
+        messages: { edit: async (id: string, p: Parameters<typeof note>[1]) => { if (f.refuse-- > 0) throw new Error('500'); return note(id, p); } },
       },
     } as unknown as GuildContext;
     db.startInstruction(f.id);
@@ -50,6 +51,58 @@ describe('settleWorkMessage', () => {
     const end = (outcome: string) => { db.finishInstruction(f.id, 'done', 'I caught 40.', 0); db.saveRequestOutcome(f.id, f.id, outcome); };
     return Object.assign(f, { ctx, end, settle: async () => { await settleWorkMessage(ctx, keptWorkMessage(ctx)!); await Bun.sleep(0); } });
   }
+
+  test('a result that had to go into a new message: the next try takes the Stop button off the old one', async () => {
+    const f = fixture();
+    f.end('continuing');
+    f.db.enqueueInstruction('g1', 'alice', continuationText({ rootId: f.id, step: 1, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'I caught 40.' }), 'continue', { userId: 'u1' });
+    f.refuse = 1;
+    await f.settle();
+    const result = '**Continuing** (from alice): fish 100 trout\nI caught 40.\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request. [Stop]';
+    expect([...f.shown]).toEqual([['old', '**Working on** (from alice): fish 100 trout [Stop]'], ['new-1', result]]);
+    await f.settle();
+    // Only the message with the button follows the next step, so the old one does not promise it.
+    expect([...f.shown]).toEqual([['old', '**Continuing** (from alice): fish 100 trout\nI caught 40. []'], ['new-1', result]]);
+    expect(keptWorkMessage(f.ctx)).toBeNull();
+  });
+
+  test('a request that waits after a restart and ends without a run shows that it ended', async () => {
+    const f = fixture();
+    f.db.recoverAfterRestart();
+    await f.settle();
+    expect(f.shown.get('old')).toBe('**Restarted** (from alice): fish 100 trout\nI go on with this request below. []');
+    f.db.cancelWaiting(f.id);
+    await f.settle();
+    expect(f.shown.get('old')).toBe('**Stopped** (from alice): fish 100 trout\nRemoved from the queue. []');
+    expect(keptWorkMessage(f.ctx)).toBeNull();
+  });
+
+  test('an older message of a request points to the newer one, whatever happens there', async () => {
+    const below = '**Restarted** (from alice): fish 100 trout\nI go on with this request below. []';
+    const again = () => {
+      const f = fixture();
+      const old = keptWorkMessage(f.ctx)!;
+      keepWorkMessage(f.ctx, f.id, 'new');
+      return { ...f, settleOld: () => settleWorkMessage(f.ctx, old) };
+    };
+    // A second stop puts the request back before the old message is read.
+    const f = again();
+    f.db.requeueAfterShutdown(f.id);
+    Object.assign(f.ctx, { stopping: true });
+    await f.settleOld();
+    await f.settle();
+    expect(f.shown.get('old')).toBe(below);
+    expect(f.shown.get('new')).toBe('**Restarting** (from alice): fish 100 trout\nI go on with this request right after. []');
+    expect(keptWorkMessage(f.ctx)).toEqual({ row: f.id, message: 'new' });
+
+    // The request ends first. Its result and the button belong into the newer message.
+    const g = again();
+    g.end('blocked');
+    await g.settleOld();
+    await g.settle();
+    expect(g.shown.get('old')).toBe(below);
+    expect(g.shown.get('new')).toBe('**Needs your input** (from alice): fish 100 trout\nI caught 40. [Answer]');
+  });
 
   test('an end that this version does not know shows as Unverified, with the button for that', async () => {
     for (const outcome of ['paused', 'constructor']) {

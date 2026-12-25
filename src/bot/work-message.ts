@@ -93,12 +93,15 @@ export function resultShown(ctx: Ctx, row: number, shown: string): void {
   if (kept?.row === row && kept.message === shown) ctx.db.setSeen(ctx.guildCfg.name, KEY, null);
 }
 
-/** The result of an ended row as plain text, from what the database keeps. */
-export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
+/**
+ * The result of an ended row as plain text, from what the database keeps. A `copy` stands beside the message that
+ * has the result, and only that message follows the queue: a copy promises no next step.
+ */
+export function savedResult(ctx: Ctx, row: InstructionRow, copy = false): ResultMessage {
   const ended = endOf(ctx, row);
   const report = [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n');
   return {
-    content: resultText(ctx, report, ended === 'continuing' ? promiseNow(ctx, row) : ''),
+    content: resultText(ctx, report, ended === 'continuing' && !copy ? promiseNow(ctx, row) : ''),
     components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },
@@ -119,28 +122,35 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
     const say = (content: string) => message.edit({ content, components: [], files: [], attachments: [], allowedMentions: { parse: [] } })
       .catch(err => { if (!cardIsGone(err)) throw err; });
     const row = db.getInstruction(work.row);
-    if (row?.status === 'running' || row?.status === 'waiting') {
-      const waits = row.status === 'waiting';
-      // At the monthly cap the queue ends a row that waits, and then the message can say so. The newest message of
-      // a row that runs is right. An older one is from before the restart.
-      if (waits ? ctx.budget.overCap() : keptWorkMessage(ctx)?.message === work.message) return;
-      const paused = waits && db.isPaused(ctx.guildCfg.name);
-      const stopping = waits && ctx.stopping;
+    const newest = keptWorkMessage(ctx);
+    const kept = newest?.message === work.message;
+    const active = row?.status === 'running' || row?.status === 'waiting';
+    // A request that ran again after a restart has a newer message, and the result belongs there.
+    const older = !kept && newest?.row === work.row;
+    if (row && (active || older)) {
+      // The message of a row that runs is right. At the monthly cap the queue ends a row that waits, and then the
+      // message can say so.
+      if (kept && (row.status === 'running' || ctx.budget.overCap())) return;
+      // Nobody comes back to a message that is not kept, so it says only what stays true.
+      const paused = kept && db.isPaused(ctx.guildCfg.name);
+      const stopping = kept && ctx.stopping;
       const next = paused ? 'I am paused. This request goes on when an operator resumes me.'
         : stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
       await say(ctx.cleanUntrusted(`${requestHead(ctx, stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));
-      // This is not the last word: the next start says where the work goes on, and a pause can end without it.
-      if (stopping || paused) return;
-    } else if (row) {
-      const done = savedResult(ctx, row);
+      // This is not the last word: somebody can still take the request out of the queue.
+      return;
+    }
+    if (row) {
       const receipt = db.receiptOf(row.id);
       if (!receipt && db.requestOutcome(row.id)) {
-        const shown = await deliverResult(message, ch, done, ctx.log);
+        const shown = await deliverResult(message, ch, savedResult(ctx, row), ctx.log);
         if (!shown) return;
         linkResult(ctx, row.id, shown);
+        // Discord refused the edit, and this message still says that the work goes on.
+        if (shown !== work.message) return;
       } else if (receipt !== work.message) {
         // Another message shows this result and has the button, or nobody asked for this work.
-        await say(done.content);
+        await say(savedResult(ctx, row, true).content);
       }
     }
     // The next row can have its own message by now.
