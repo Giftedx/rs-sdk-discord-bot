@@ -162,7 +162,7 @@ See [Play in Discord](playing-in-discord.md) for a first request, commands, vote
 - **Login before work.** A status check leaves the account at rest. The next instruction, timer, trigger or autopilot run waits up to 90 seconds for login. The daily notes review needs no login. A gateway disconnect raises no alert during rest. A logout and a login create no death event.
 - **Crash recovery.** SQLite preserves the queue. After a clean stop (`SIGTERM` or `SIGINT`), the current instruction can resume at startup. Three unclean restarts on the same instruction stop it.
 - **Job protections.** By default [protections](../src/box/protections.ts) try to eat at or below 40% health. Recent damage or low absolute health can trigger an earlier attempt. At 25% or less under threat, they can try to flee if food fails. A job can disable these checks with `protections.off()`. The [progress watchdog](#settings-reference) can stop a job that stalls.
-- **Saved scripts.** At startup the bot adds missing [seed scripts](../seed/). It updates an existing seed only when it matches the last version the bot installed. The AI can search the [knowledge pack](../knowledge/) and game data.
+- **Saved scripts.** At startup the bot adds each [seed script](../seed/) that it has not installed before. A seed that the AI archived or deleted stays away, unless no saved script is left. The bot updates an existing seed only when it matches the last version the bot installed. The AI can search the [knowledge pack](../knowledge/) and game data.
 
 ## Settings reference
 
