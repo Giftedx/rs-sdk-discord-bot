@@ -51,7 +51,7 @@ import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './r
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
-import { requestHead } from './work-message';
+import { callPlayer, requestHead } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -456,8 +456,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
 
-  const sendNote = (content: string) => {
-    void ctx.channel?.send({ content, allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+  const sendNote = (content: string, request: number | null = null) => {
+    const note = { content, allowedMentions: { parse: [] } };
+    void ctx.channel?.send((request !== null && callPlayer(ctx, request, note)) || note).catch(err => log(`send failed: ${errText(err)}`));
   };
   ctx.idle = createIdleLogout({
     idleMs: cfg.idleLogoutMs,
@@ -469,11 +470,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     now: () => Date.now(),
     endRow: (row, text) => {
       // The result before a next step promised that step.
-      const request = row.wake === 'continue' ? requestOf(row) : null;
-      const ended = request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
-      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
+      const request = requestOf(row);
+      const ended = row.wake !== 'continue' || request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request);
     },
-    onWait: sendNote,
+    onWait: note => sendNote(note),
     onChange: () => { void ctx.card?.update(); },
   });
 

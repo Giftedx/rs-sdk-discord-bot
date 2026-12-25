@@ -33,6 +33,8 @@ Only the player who asked can accept the latest offer, once. To set a limit, sen
 
 ## Read the result
 
+A short request turns **Working on** into the result. When the end comes two minutes or more after you asked, the result is a new message that replies to you, and Discord notifies you. So you can leave the channel while the bot plays.
+
 | Message or receipt | What to do next |
 | --- | --- |
 | **Reply** | Read the answer. Send a request if you want the bot to act. |

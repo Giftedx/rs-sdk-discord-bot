@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { FULL_INVENTORY_TEXT, REVIEW_TEXT } from '../orchestrator/wakes';
 import { continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
-import { rowDisplayText } from './work-message';
+import { openDb } from '../orchestrator/db';
+import { CALL_AFTER_MS, callPlayer, rowDisplayText } from './work-message';
 
 describe('rowDisplayText', () => {
   const step = continuationText({ rootId: 7, step: 2, maxSteps: 6, request: 'Fish 100 trout.\nThen cook them', lastSummary: 'I caught 40.' });
@@ -23,5 +24,32 @@ describe('rowDisplayText', () => {
       ['continue', 'Continue the last request\nLast step: I caught 40.', 'Continue the last request'],
     ];
     for (const [wake, text, shown] of rows) expect(rowDisplayText({ wake, text })).toBe(shown);
+  });
+});
+
+describe('callPlayer', () => {
+  const message = { content: '**Done** (from alice): chop some trees\nHello <\u200b@999999999999999999>', allowedMentions: { parse: [] } };
+  const asked = (o: { ago?: number; userId?: string; messageId?: string }) => {
+    const db = openDb(':memory:');
+    const id = db.enqueueInstruction('main', 'alice', 'chop some trees', 'instruction', o.userId ? { userId: o.userId } : {});
+    if (o.messageId) db.setMessageId(id, o.messageId);
+    db.raw.query('UPDATE instructions SET created_at = ? WHERE id = ?').run(Date.now() - (o.ago ?? CALL_AFTER_MS), id);
+    const call = callPlayer({ db }, id, message);
+    db.close();
+    return call;
+  };
+  const user = '223456789012345678';
+
+  test('answers the message of the player, and calls nobody else', () => {
+    expect(asked({ userId: user, messageId: 'm1' })).toEqual({ ...message, reply: { messageReference: 'm1', failIfNotExists: false }, allowedMentions: { parse: [], repliedUser: true } });
+  });
+
+  test('names the player of a request that has no message, by the ID that Discord gave', () => {
+    expect(asked({ userId: user })).toEqual({ content: `${message.content}\n-# <@${user}>`, allowedMentions: { users: [user] } });
+    for (const userId of [undefined, 'u1', '1> <@&5']) expect(asked({ userId })).toBeNull();
+  });
+
+  test('calls nobody while the player can still look at "Working on"', () => {
+    expect(asked({ ago: CALL_AFTER_MS - 5_000, userId: user, messageId: 'm1' })).toBeNull();
   });
 });

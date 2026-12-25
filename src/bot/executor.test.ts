@@ -18,6 +18,7 @@ import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
 import { createDeedsWatcher, noDeeds } from './deeds';
+import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
@@ -1982,6 +1983,31 @@ describe('continue mode', () => {
       // A typed "continue" presses no button.
       await run('alice', 'open the gate', gate);
       expect(buttons()).toEqual(['', 'Try again', 'Try again']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('the steps of a long request call nobody, and its end calls the player once', async () => {
+    let calls = 0;
+    const { ctx, db } = stepContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: calls < 3 ? 'more' : 'done' }); });
+    const sent: { id: string; content: string; reply?: { messageReference: string }; allowedMentions?: { repliedUser?: boolean } }[] = [];
+    Object.assign(ctx, { channel: { send: async (p: (typeof sent)[number]) => {
+      const id = `m${sent.length + 1}`;
+      sent.push({ ...p, id });
+      return { id, edit: async () => {} };
+    } } });
+    const executor = createGuildExecutor(ctx);
+    const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'collect 60 logs', 'instruction', { userId: '111111111111111111' });
+    db.setMessageId(root, 'the-request');
+    db.raw.query('UPDATE instructions SET created_at = ? WHERE id = ?').run(Date.now() - CALL_AFTER_MS, root);
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(sent.map(p => p.content.split(' (')[0])).toEqual(['**Working on**', '**Working on**', '**Working on**', '**Unverified**']);
+      expect(sent.map(p => p.allowedMentions?.repliedUser)).toEqual([false, false, false, true]);
+      expect(sent[3]!.reply?.messageReference).toBe('the-request');
     } finally {
       await executor.stopRunning();
       db.close();

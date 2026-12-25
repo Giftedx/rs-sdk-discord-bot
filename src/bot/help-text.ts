@@ -83,6 +83,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
     {
       name: '✅ When I finish',
       value: [
+        'You can leave while I play. If it takes two minutes or more, I call you when it is over.',
         '**Proven**: the game shows every part of your request. Without this seal, I could not check it all.',
         `**Continuing**: the next step is queued. A big goal runs in steps of up to ${h.jobMinutes} minutes.`,
         '**Unfinished**: I stopped with work left. Press **Continue**, or reply "continue" within 24 hours.',

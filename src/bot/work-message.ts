@@ -2,9 +2,10 @@
 // So the database keeps the ID of that message (seen, key "working") until the message shows how the work ended.
 // Whoever finds the ID after that (a stop, the next start, a run that lost its end) brings the message in line
 // with its row here.
-import type { AttachmentBuilder, TextChannel } from 'discord.js';
+import type { AttachmentBuilder, MessageCreateOptions, TextChannel } from 'discord.js';
 import { cardIsGone } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
+import { SNOWFLAKE } from '../shared/config';
 import { parseContinuation } from '../shared/continuation';
 import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
@@ -63,6 +64,24 @@ export async function deliverResult(msg: EditableMessage | null, ch: TextChannel
   });
 }
 
+/** A player who asked this long ago can be in another channel, or in another app. */
+export const CALL_AFTER_MS = 2 * 60_000;
+
+/**
+ * This message as one that calls the player of a request: an edit notifies nobody, and after a while "Working on"
+ * is far up in the channel. Null when they asked less than CALL_AFTER_MS ago. Only the ID that Discord gave with
+ * the request decides who is called, never a text.
+ */
+export function callPlayer(ctx: Pick<Ctx, 'db'>, request: number, message: MessageCreateOptions & { content: string }): MessageCreateOptions | null {
+  const asked = ctx.db.getInstruction(request);
+  if (!asked || Date.now() - asked.createdAt < CALL_AFTER_MS) return null;
+  const answers = ctx.db.messageIdOf(request);
+  if (answers) return { ...message, reply: { messageReference: answers, failIfNotExists: false }, allowedMentions: { parse: [], repliedUser: true } };
+  // A command or a button leaves no message to reply to.
+  const user = asked.userId;
+  return user && SNOWFLAKE.test(user) ? { ...message, content: `${message.content}\n-# <@${user}>`, allowedMentions: { users: [user] } } : null;
+}
+
 const KEY = 'working';
 export interface WorkMessage { row: number; message: string }
 
@@ -89,7 +108,7 @@ export function keepWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: 
 export function resultShown(ctx: Ctx, row: number, shown: string): void {
   linkResult(ctx, row, shown);
   const kept = keptWorkMessage(ctx);
-  // When Discord refused the edit, `shown` is a new message, and the first one still says that the work goes on.
+  // When `shown` is a new message, the first one still says that the work goes on.
   if (kept?.row === row && kept.message === shown) ctx.db.setSeen(ctx.guildCfg.name, KEY, null);
 }
 
@@ -108,7 +127,8 @@ export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
 
 /**
  * Brings the message in line with its row: a row that a restart cut goes on, and a row that ended shows its
- * result. Failures are only logged. The ID stays then, so the next stop, start or request tries again.
+ * result. When another message has the result, this one goes away. Failures are only logged. The ID stays then,
+ * so the next stop, start or request tries again.
  */
 export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<void> {
   const { db } = ctx;
@@ -117,8 +137,8 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
     if (!ch?.messages) return;
     const message: EditableMessage = { id: work.message, edit: payload => ch.messages.edit(work.message, payload) };
     // A message that somebody deleted promises nothing.
-    const say = (content: string) => message.edit({ content, components: [], files: [], attachments: [], allowedMentions: { parse: [] } })
-      .catch(err => { if (!cardIsGone(err)) throw err; });
+    const orGone = (err: unknown) => { if (!cardIsGone(err)) throw err; };
+    const say = (content: string) => message.edit({ content, components: [], files: [], attachments: [], allowedMentions: { parse: [] } }).catch(orGone);
     const row = db.getInstruction(work.row);
     if (row?.status === 'running' || row?.status === 'waiting') {
       const waits = row.status === 'waiting';
@@ -139,10 +159,10 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
         const shown = await deliverResult(message, ch, done, ctx.log);
         if (!shown) return;
         linkResult(ctx, row.id, shown);
-      } else if (receipt !== work.message) {
-        // Another message shows this result and has the button, or nobody asked for this work.
+      } else if (!receipt) {
+        // Nobody asked for this work.
         await say(done.content);
-      }
+      } else if (receipt !== work.message) await ch.messages.delete(work.message).catch(orGone);
     }
     // The next row can have its own message by now.
     if (keptWorkMessage(ctx)?.message === work.message) db.setSeen(ctx.guildCfg.name, KEY, null);

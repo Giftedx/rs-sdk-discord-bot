@@ -40,7 +40,7 @@ import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgre
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
-import { deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
+import { callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
 export { rowDisplayText };
 export type { RunningInstruction };
@@ -1320,7 +1320,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       components, files, allowedMentions: { parse: [] as [] },
     };
     await untilStop(run.edits());
-    showed(row, await deliverResult(msg, ch, done, log));
+    // The player knows of a stop of their own, and a request that goes on is not over.
+    const over = played && ended !== 'continuing' && stopper(cur) !== playerName(row.user, clean);
+    const call = over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null;
+    const called = call && await ch.send(call).then(m => m.id, err => { log(`the player was not called: ${errText(err)}`); });
+    showed(row, called || await deliverResult(msg, ch, done, log));
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (

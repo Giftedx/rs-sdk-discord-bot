@@ -19,6 +19,7 @@ import { jobSignal, wakeContextText } from './executor';
 import { isPermanentDiscordError, itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
 import { isResting, OUT_WAIT_MS, RESTING_NOTE, STARTING_NOTE } from './idle-logout';
+import { CALL_AFTER_MS } from './work-message';
 import { BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { RESTING_CARD_NOTE } from './receipt';
 import {
@@ -323,17 +324,21 @@ describe('the message of a request across stops and restarts', () => {
   function boot(dbPath: string, process: string, opts: Parameters<typeof makeFixture>[0] = {}) {
     const fx = makeFixture({ dbPath, ...opts });
     const said: { id: string; text: string; buttons: string[] }[] = [];
+    const deleted: string[] = [];
+    /** What each new message says about the person that it calls. */
+    const calls: { id: string; reply?: unknown; allowedMentions?: unknown }[] = [];
     const note = (id: string, p: { content?: string; components?: unknown[] }) => {
       if (p.content !== undefined && RESULT.test(p.content)) said.push({ id, text: p.content.trim(), buttons: labels(p.components) });
     };
     let n = 0;
-    Object.assign(fx.channel, { send: async (p: { content?: string }) => {
+    Object.assign(fx.channel, { send: async (p: { content?: string; reply?: unknown; allowedMentions?: unknown }) => {
       const id = `${process}-${++n}`;
       note(id, p);
+      calls.push({ id, reply: p.reply, allowedMentions: p.allowedMentions });
       return { id, edit: async (q: { content?: string }) => note(id, q) };
     } });
-    Object.assign(fx.channel.messages, { edit: async (id: string, p: { content?: string }) => note(id, p) });
-    return { ...fx, said, guildName: fx.gCfg.name, start: async () => {
+    Object.assign(fx.channel.messages, { edit: async (id: string, p: { content?: string }) => note(id, p), delete: async (id: string) => { deleted.push(id); } });
+    return { ...fx, said, deleted, calls, guildName: fx.gCfg.name, start: async () => {
       const guild = await startGuild(fx.sh, fx.gCfg);
       await guild.attach(fx.discord, () => {});
       return guild;
@@ -477,7 +482,7 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
-  test('the third restart in one request ends it with a note that has the button', async () => {
+  test('the third restart in one request ends it with one note that has the button', async () => {
     const dbPath = join(makeTmp(), 'bot.sqlite');
     const a = boot(dbPath, 'a');
     const id = ask(a.db, a.guildName);
@@ -488,7 +493,8 @@ describe('the message of a request across stops and restarts', () => {
     }
     const text = '**Stopped** (from sam): chop 20 oak logs\nI restarted three times during this request, so I stopped it.';
     const first = await a.start();
-    expect(a.said).toEqual([{ id: expect.stringMatching(/^a-/), text, buttons: ['Continue'] }, { id: 'old-2', text, buttons: [] }]);
+    expect(a.said).toEqual([{ id: expect.stringMatching(/^a-/), text, buttons: ['Continue'] }]);
+    expect(a.deleted).toEqual(['old-2']);
     expect(a.db.receiptOf(id)).toBe(a.said[0]!.id);
     await first.stop();
     a.db.close();
@@ -632,7 +638,7 @@ describe('the message of a request across stops and restarts', () => {
     b.db.close();
   });
 
-  test('a result that arrives in a new message also ends the first one', async () => {
+  test('a result that arrives in a new message takes the first one away', async () => {
     const { discord, ...a } = failingDiscord();
     const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>;
     Object.assign(a.channel, { send: async (p: unknown) => {
@@ -641,15 +647,57 @@ describe('the message of a request across stops and restarts', () => {
     } });
     const id = ask(a.db, a.guildName);
     const guild = await a.start();
-    await waitFor(() => a.said.length === 3, 'both messages');
+    await waitFor(() => a.deleted.length === 1, 'the end of the first message');
+    expect(a.said).toHaveLength(2);
     expect(a.said[1]!.id).not.toBe(a.said[0]!.id);
     expect(a.said[1]!.text).toStartWith(result);
     expect(a.said[1]!.buttons[0]).toBe('Try again');
-    expect(a.said[2]).toEqual({ id: a.said[0]!.id, text: result, buttons: [] });
+    expect(a.deleted).toEqual([a.said[0]!.id]);
     expect(a.db.receiptOf(id)).toBe(a.said[1]!.id);
-    await waitFor(() => working(a.db, a.guildName) === null, 'the end of the first message');
+    await waitFor(() => working(a.db, a.guildName) === null, 'the forgotten first message');
     await guild.stop();
     a.db.close();
+  });
+
+  const longAgo = (db: ReturnType<typeof openDb>, id: number) => db.raw.query('UPDATE instructions SET created_at = ? WHERE id = ?').run(Date.now() - CALL_AFTER_MS, id);
+  const finish = (status: string, summary: string) => async () => ({
+    content: [{ type: 'tool_use', id: 't1', name: 'finish', input: { status, summary } }],
+    usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5',
+  });
+
+  test('a result calls the player who asked a while ago, in a new message in place of "Working on"', async () => {
+    const a = boot(':memory:', 'a', { betaCreate: finish('unsuccessful', 'My axe broke.') });
+    const id = ask(a.db, a.guildName);
+    a.db.setMessageId(id, 'the-request');
+    longAgo(a.db, id);
+    const guild = await a.start();
+    await waitFor(() => a.deleted.length === 1, 'the result');
+    expect(a.said.map(m => m.text.split('\n')[0])).toEqual(['**Working on** (from sam): chop 20 oak logs', '**Unsuccessful** (from sam): chop 20 oak logs']);
+    expect(a.calls.filter(c => a.said.some(m => m.id === c.id))).toEqual([
+      { id: a.said[0]!.id, reply: { messageReference: 'the-request', failIfNotExists: false }, allowedMentions: { parse: [], repliedUser: false } },
+      { id: a.said[1]!.id, reply: { messageReference: 'the-request', failIfNotExists: false }, allowedMentions: { parse: [], repliedUser: true } },
+    ]);
+    expect(a.deleted).toEqual([a.said[0]!.id]);
+    expect(a.db.receiptOf(id)).toBe(a.said[1]!.id);
+    await guild.stop();
+    a.db.close();
+  });
+
+  test('a stop calls the player of the request, unless they stopped it themselves', async () => {
+    for (const by of ['sam', 'kim']) {
+      const a = boot(':memory:', 'a', { betaCreate: endless });
+      const id = ask(a.db, a.guildName);
+      a.db.setMessageId(id, 'the-request');
+      longAgo(a.db, id);
+      const guild = await a.start();
+      await waitFor(() => a.said.length === 1, 'the work message');
+      await guild.onMessage({ author: { id: `u-${by}`, username: by }, member: { displayName: by, roles: [] }, reply: async () => {} } as unknown as Message, 'stop', true, async () => [], 'bot');
+      await waitFor(() => a.db.receiptOf(id) !== null, 'the result');
+      expect(a.db.receiptOf(id) === a.said[0]!.id).toBe(by === 'sam');
+      expect(a.calls.filter(c => (c.allowedMentions as { repliedUser?: boolean } | undefined)?.repliedUser)).toHaveLength(by === 'sam' ? 0 : 1);
+      await guild.stop();
+      a.db.close();
+    }
   });
 
   test('a Discord error during the repair is only logged, and the request goes on', async () => {
@@ -5608,7 +5656,7 @@ describe('idle logout and the login before work', () => {
     const fx = makeFixture(tab.opts);
     const guild = await startGuild(fx.sh, fx.gCfg);
     await guild.attach(fx.discord, () => {});
-    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees', 'instruction', { userId: '223456789012345678' });
     try {
       guild.tick();
       await waitFor(() => tab.calls.length > 0, 'the login request');
@@ -5621,7 +5669,7 @@ describe('idle logout and the login before work', () => {
     const text = 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.';
     expect(fx.db.getInstruction(id)!.summary).toBe(text);
     await waitFor(() => fx.channelSent.some(m => m.content.includes(text)), 'the channel message');
-    expect(fx.channelSent.find(m => m.content.includes(text))!.content).toContain('**Not started** (from alice): chop some trees');
+    expect(fx.channelSent.find(m => m.content.includes(text))!.content).toBe(`**Not started** (from alice): chop some trees\n${text}\n-# <@223456789012345678>`);
     await guild.stop();
     fx.db.close();
   });
