@@ -670,8 +670,17 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     await ctx.posts?.announce(text);
   }
 
-  /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. Players read its first line. */
-  function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): void {
+  /**
+   * Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. Players read its first
+   * line. The wake costs money and nobody asked for it, so it meets the limits of the other wakes: else a script that
+   * never works pays for a new run of the AI every few minutes, up to the monthly cap. Returns what players read when
+   * no wake is left.
+   */
+  function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): string {
+    if (!budget.status().canWake || !ctx.wakes.takeWake(guildCfg.name, Date.now(), !!safetyStop)) {
+      db.addEvent(guildCfg.name, 'wake_skipped', 'No wake for the autopilot: the wakes of this hour or the allowance of this day are used up.');
+      return ' I look into it when somebody asks me.';
+    }
     const trimmed = capCodePoints(output.replace(/\n── State ──[\s\S]*$/, '').trim(), 1_200);
     const goal = oneLine(ctx.getGoal() ?? goalTarget(spec), 200);
     const text = (safetyStop ? [
@@ -705,6 +714,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (before?.progress?.met) await celebrate(spec0, before.progress, ap0.runs);
       }
       finish('stopped', `Autopilot not run: ${endWhy ?? 'no autopilot is set'}.`);
+    return '';
       return;
     }
     let body: string;
@@ -712,8 +722,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       body = ctx.store.readScript(ap0.script);
     } catch (err) {
       ctx.stopAutopilot(`the script ${ap0.script} cannot be read`);
-      handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
-      finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).`);
+      const later = handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
+      finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).${later}`);
       return;
     }
 
@@ -793,8 +803,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         tail = `The autopilot is off: ${why}.`;
         if (userStopped) status = 'stopped';
         if (p?.met) await celebrate(spec1, p, next.runs);
-        else if (safetyStop) handBack(spec1, ap1.script, r.output, safetyStop);
-        else if (next.failures >= AUTOPILOT_MAX_FAILURES) handBack(spec1, ap1.script, r.output);
+        else if (safetyStop) tail += handBack(spec1, ap1.script, r.output, safetyStop);
+        // The output of a script that works says nothing about a goal that does not move, for example "Oak log" for "Oak logs".
+        else if (next.failures >= AUTOPILOT_MAX_FAILURES) tail += handBack(spec1, ap1.script, (noProgress ? `The script ran, but the goal did not move: ${goalProgressText(p)}. Check the key of the goal.\n` : '') + r.output);
       } else {
         ctx.saveGoalSpec({ ...spec1, autopilot: next });
         tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'The next run follows when the queue is empty.';

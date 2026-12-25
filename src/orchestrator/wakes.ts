@@ -299,6 +299,16 @@ export function createWakeCoordinator(options: WakeOptions = {}) {
 
   return {
     options: o,
+    /**
+     * Takes one wake of the hourly limit for work that the bot gives itself outside tick(). False when none is left.
+     * `safety`: a death or low HP is behind it, so it counts with those wakes.
+     */
+    takeWake(guild: string, now: number, safety = false): boolean {
+      const g = get(guild, now);
+      if (!(safety ? canRateSafetyWake(g, now) : canRateWake(g, now))) return false;
+      (safety ? g.safetyWakes : g.wakes).push(now);
+      return true;
+    },
     /** Clears per-session snapshot/combat state on an explicit logout/relogin reset (never on transient null ticks). */
     resetSession(guild: string): void {
       const g = guilds.get(guild);

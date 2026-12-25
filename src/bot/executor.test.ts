@@ -10,6 +10,7 @@ import { MAX_TURN_TIMEOUT_RETRIES } from '../agent/api-errors';
 import { createStore, type ListedScript } from '../agent/store';
 import { createBudget, periodBounds } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
+import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
 import { continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
@@ -64,6 +65,7 @@ function makeContext(create: (params: unknown, opts: { signal?: AbortSignal; max
     db,
     // Each model call is spent on the running instruction, as in guild.ts.
     budget: createBudget(db, 100, { guild: guildCfg.name, context: () => ({ guild: guildCfg.name, instructionId: ctx.current?.row.id ?? null }) }),
+    wakes: createWakeCoordinator(),
     runner: { run: async () => { throw new Error('this test runs no jobs'); } },
     link: {
       tabStatus: () => 'out_of_game',
@@ -948,10 +950,44 @@ describe('autopilot runs', () => {
       expect(t.spec()!.autopilot).toBeNull();
       const queued = t.db.raw.query("SELECT text FROM instructions WHERE wake = 'trigger'").all() as { text: string }[];
       expect(queued.length).toBe(1);
-      expect(queued[0]!.text).toContain('no harpoon');
+      // The script works, so only the goal can be wrong. The AI reads that first.
+      expect(queued[0]!.text).toContain('Output of the last run:\nThe script ran, but the goal did not move: 10/30 (33%). Check the key of the goal.\nno harpoon');
     } finally {
       await executor.stopRunning();
     }
+  });
+
+  /** Runs the autopilot until it ends. Returns the wakes for the AI so far, and the last message in the channel. */
+  async function untilStuck(t: ReturnType<typeof autopilotContext>, executor: ReturnType<typeof createGuildExecutor>, goal: GoalSpec) {
+    t.ctx.saveGoalSpec(goal);
+    await runOneAutopilot(t, executor);
+    const last = await runOneAutopilot(t, executor);
+    await until(() => t.ctx.current === null && !t.db.raw.query("SELECT 1 FROM instructions WHERE status IN ('waiting', 'running')").get(), 3_000);
+    expect(t.spec()!.autopilot).toBeNull();
+    const { n } = t.db.raw.query("SELECT COUNT(*) AS n FROM instructions WHERE wake = 'trigger'").get() as { n: number };
+    return { wakes: n, said: t.sent.findLast(m => m.startsWith('**Autopilot** run 2'))!, summary: t.db.getInstruction(last)!.summary };
+  }
+  const later = 'The autopilot is off: 2 failed runs in a row. I look into it when somebody asks me.';
+
+  test('an autopilot that never works wakes the AI at most six times in an hour', async () => {
+    const t = autopilotContext(async () => ({ ...okJob, durationMs: 1_000 }));
+    const executor = createGuildExecutor(t.ctx);
+    const goal = structuredClone(t.spec()!);
+    try {
+      for (let i = 1; i <= 6; i++) expect(await untilStuck(t, executor, structuredClone(goal))).toMatchObject({ wakes: i, said: expect.not.stringContaining('when somebody asks') });
+      expect(await untilStuck(t, executor, structuredClone(goal))).toMatchObject({ wakes: 6, said: expect.stringContaining(later), summary: expect.stringContaining(later) });
+      expect(t.db.recentEvents(1, t.ctx.guildCfg.name)).toMatchObject([{ type: 'wake_skipped' }]);
+    } finally { await executor.stopRunning(); t.db.close(); }
+  });
+
+  test('an autopilot that fails after the daily allowance does not wake the AI', async () => {
+    const t = autopilotContext(async () => ({ ...okJob, exitCode: 1, output: 'Error: boom' }));
+    const status = t.ctx.budget.status();
+    Object.assign(t.ctx, { budget: { ...t.ctx.budget, status: () => ({ ...status, canWake: false }) } });
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      expect(await untilStuck(t, executor, t.spec()!)).toMatchObject({ wakes: 0, said: expect.stringContaining(later) });
+    } finally { await executor.stopRunning(); t.db.close(); }
   });
 
   test('unrelated logs, XP and shrinking stocks cannot keep a shark autopilot running', async () => {
