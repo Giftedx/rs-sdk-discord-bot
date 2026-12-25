@@ -123,7 +123,7 @@ function listed(step: string): string[] {
 /** "Kill 5 cows, then kill 5 more" and "then kill another": more of the same. */
 function moreOfThat(step: string, before: string[]): string {
   const [, verb, more] = /^([a-z]+) ((?:\d[\d,]*|some|a few) more|another)(?: one)?$/.exec(step) ?? [];
-  const name = verb && before.findLast(s => s.startsWith(verb + ' '))?.replace(/^[a-z]+ (?:(?:\d[\d,]*|an?|the|some|another) )?(?:more )?/, '');
+  const name = verb && before.findLast(s => s.startsWith(verb + ' '))?.replace(/^[a-z]+ (?:(?:\d[\d,]*|an?|the|some|another) )?(?:more )?/, '').replace(UNSEEN, '').trimEnd();
   return name ? verb + ' ' + more + ' ' + name : step;
 }
 

@@ -117,8 +117,8 @@ interface Facts {
   bankSeenTwice: boolean;
   questCompletions: readonly string[];
   changedBy: string | undefined;
-  /** What the steps before this one already took from the counts, by name. */
-  taken: Record<'gained' | 'felled' | 'banked' | 'quests', Map<string, number>>;
+  /** What the steps before this one already took from the counts, by name, and from the list of Slayer tasks. */
+  taken: Record<'gained' | 'felled' | 'banked' | 'quests', Map<string, number>> & { slayer: number };
   /** The words of the request that the bot could not look up: "in full rune". */
   unchecked: string[];
 }
@@ -217,9 +217,12 @@ const USE_ALL = /^(cook|burn|bury|fletch|spin) (?:(?:all|both) (?:of )?)?(?:them
 /** The items of the request that a player can mean with these words. */
 const seenLike = ({ before, after, did }: Facts, words: string): string[] =>
   Object.keys({ ...before?.inventory, ...did.gained, ...did.banked, ...after?.inventory }).filter(name => itemsLike([[name, 1]], words).length > 0);
-/** Can the XP stand for these words? A named item must be one that the bot saw. A meal keeps its name, so the gains show it. */
+/** Are there fewer of them now than came in? The XP can be from other items. */
+const used = ({ before, after, did }: Facts, name: string): boolean => !before || !after ||
+  (before.inventory[name] ?? 0) + (did.gained[name] ?? 0) - (did.banked[name] ?? 0) > (after.inventory[name] ?? 0);
+/** Can the XP stand for these words? A named item must be one that the work used. A meal keeps its name, so the gains show it. */
 const xpShows = (verb: string, words: string | undefined, f: Facts): boolean => !words || /^(?:raw )?(?:food|meat|fish|catch|rest|fires?)$/.test(words) ||
-  verb !== 'cook' && words.split(/, | and /).every(item => seenLike(f, item).length > 0);
+  verb !== 'cook' && words.split(/, | and /).every(item => seenLike(f, item).some(name => used(f, name)));
 /** What such a step left in the backpack. */
 function unused(parts: string[], i: number, f: Facts): string[] {
   const [, verb, what] = USE_ALL.exec(bare(parts[i]!)) ?? [];
@@ -325,10 +328,14 @@ const counted = (n: number, name: string) => plural(n) + ' ' + (n === 1 ? name.r
 function slayerTask(text: string, f: Facts): Finding | null {
   const task = /^(?:go )?(?:and )?(get|finish|complete|do)(?: me| us)? (?:an? |the |your |ur |my |our |this |another )?(?:new |next |current )?(slayer )?(?:task|assignment)( and (?:then )?(?:complete|finish|do) it)?$/.exec(text);
   if (!task || (!task[2] && task[1] !== 'get')) return null;
-  const seen = f.did.slayer;
-  const got = seen.indexOf('assigned');
-  const ok = task[1] !== 'get' ? seen.includes('done') : got >= 0 && (!task[3] || seen.indexOf('done', got) >= 0);
-  if (ok) return yes(task[1] !== 'get' || task[3] ? 'The game ended the Slayer task' : 'A Slayer Master gave a new task');
+  // "Get a Slayer task, then finish the Slayer task": the end of an older task proves nothing about the new one.
+  const { did: { slayer: seen }, taken } = f;
+  const got = task[1] === 'get' ? seen.indexOf('assigned', taken.slayer) : taken.slayer;
+  const at = got < 0 || task[1] === 'get' && !task[3] ? got : seen.indexOf('done', got);
+  if (at >= 0) {
+    taken.slayer = at + 1;
+    return yes(task[1] !== 'get' || task[3] ? 'The game ended the Slayer task' : 'A Slayer Master gave a new task');
+  }
   return unknown(task[1] === 'get' && got < 0
     ? 'I did not see a Slayer Master give a new task.' : 'I did not see the game message that ends a Slayer task.');
 }
@@ -556,7 +563,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
   const gather = gatherStep(text);
   if (gather) {
-    const { verb, min, name, exact, items } = gather;
+    const { verb, name, exact, items } = gather;
+    // "Until the bag is full, bank them, then 10 more": the first step takes a whole bag from the count.
+    const min = !last && text.endsWith(FILLED) ? BAG : gather.min;
     if (/^(?:coins?|gp|cash|money)$/.test(name) || /^(?:make|earn|get)$/.test(verb) && /^gold(?: coins| pieces)?$/.test(name)) return income(min);
     if (items.some(item => INPUT[verb]?.test(item)) && xpShows(verb, name, f)) {
       const xp = did.xp[VERB_SKILL[verb]!];
@@ -583,7 +592,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name)) return unknown('I saw no new ' + name + '.');
   }
 
-  const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|their|all|any) (.+)))?$/.exec(bare(text)) ?? [];
+  const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:(?:the|your|our|my|their|all|any|some) )?(.+)))?$/.exec(bare(text)) ?? [];
   const workSkill = job && Object.hasOwn(VERB_SKILL, job) ? VERB_SKILL[job]! : null;
   if (workSkill && did.xp[workSkill] && xpShows(job!, what, f)) return yes(xpLine(workSkill, did.xp[workSkill]!));
 
@@ -708,7 +717,7 @@ export function judgeRequest(
       coinsNow: coins ? coins.bag + (coins.bank ?? 0) : 0,
       bankSeen: cur.bank?.opened === true, bankSeenTwice: !!first && !!last && first !== last,
       questCompletions: cur.questCompletions ?? [], changedBy: result.changedBy,
-      taken: { gained: new Map(), felled: new Map(), banked: new Map(), quests: new Map() }, unchecked,
+      taken: { gained: new Map(), felled: new Map(), banked: new Map(), quests: new Map(), slayer: 0 }, unchecked,
     });
   const proof = answer ? findings.map(p => (p.state === 'no' ? unknown(p.text) : p)) : findings;
   const bad = proof.find(p => p.state === 'no') ?? proof.find(p => p.state === 'unknown');

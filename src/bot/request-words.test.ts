@@ -61,6 +61,7 @@ describe('the words of a request', () => {
       ['i need 20 logs', 'get 20 logs'],
       ['fill the bag with iron ore', 'get iron ore until the bag is full'],
       ['chop a full bag of oak logs', 'chop oak logs until the bag is full'],
+      ['chop oak logs until ur bag is full, bank them, then chop 10 more', 'chop oak logs until the bag is full', 'bank them', 'chop 10 more oak logs'],
       ['go fishing at draynor until lvl 40', 'get fishing to 40 at draynor'],
       ['train attack on goblins until level 20', 'get attack to 20', 'fight goblins'],
       ['train woodcutting on oaks', 'train woodcutting for oaks'],

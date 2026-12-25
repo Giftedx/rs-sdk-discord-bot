@@ -152,6 +152,9 @@ describe('checkCompletion proves the short requests that players write', () => {
     const earlier = addStepProgress(undefined, { slayer: ['assigned'] });
     expect(run('get a new task and complete it', { slayer: ['done'] }, null, 0, earlier)).toBeNull();
     expect(run('finish the task', { slayer: ['done'] }, null)?.finishStatus).toBe('unverified');
+    expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned', 'done'] }, null)).toBeNull();
+    // The task that ended was the old one.
+    expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned'] }, null)?.finishStatus).toBe('unverified');
   });
 
   test('"more", "another" and "the" quest use the quest messages of the request', () => {
@@ -399,10 +402,14 @@ describe('a request as players type it, and what the bot saw', () => {
 
   test('a count proves one step, and the next step needs its own', () => {
     const chop = { bag: { ...axe, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
+    const bag = { bag: { ...axe, 'Oak logs': 27 }, xp: { Woodcutting: 1012 } };
     const bank = { bag: axe, bank: { 'Oak logs': 10 }, at: V };
     check([
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'done', ['+ Oak logs +20', '+ Bank: Oak logs +10', '+ Oak logs +20'], [{ bag: axe }, chop, bank, chop]],
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I only observed 10 of the requested 20 items gained.'], [{ bag: axe }, chop, bank]],
+      ['chop oak logs until the bag is full, bank them, then chop 10 more', 'done', ['+ Oak logs +37', '+ Bank: Oak logs +27', '+ Oak logs +37'], [{ bag: axe }, bag, { bag: axe, bank: { 'Oak logs': 27 }, at: V }, chop]],
+      ['chop oak logs until the bag is full, bank them, then chop 10 more', 'unverified', ['+ Oak logs +27', '+ Bank: Oak logs +27', '? I only observed 27 of the requested 30 items gained.'], [{ bag: axe }, bag, { bag: axe, bank: { 'Oak logs': 27 }, at: V }]],
+      ['chop oak logs until the bag is full, bank them, then chop 10 more', 'unverified', ['? I could not check "chop oak logs until the bag is full" in the game.', '+ Bank: Oak logs +10', '+ Oak logs +10'], [{ bag: axe }, chop, bank]],
       ['kill 5 cows, bank everything, then kill 5 more cows', 'done', ['+ 10 cows fell', '+ Bank: Logs +1', '+ 10 cows fell'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 10 } }],
       ['kill 5 cows, bank everything, then kill 5 more cows', 'unverified', ['+ 5 cows fell', '+ Bank: Logs +1', '? I saw 5 of 10 cows fall.'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 5 } }],
       ['kill a rat then kill a giant rat', 'done', ['+ 2 rats fell', '+ 1 giant rat fell'], [{}], { felled: { Rat: 1, 'Giant rat': 1 } }],
@@ -479,6 +486,9 @@ describe('a request as players type it, and what the bot saw', () => {
       ['burn all the logs', 'unverified', ['? The backpack still holds 4 Logs.'], [{ bag: { Logs: 5 } }, { bag: { Logs: 4 }, xp: { Firemaking: 40 } }]],
       // The shrimps at the end are the next catch.
       ['cook the shrimps, then catch 5 more shrimps', 'done', ['+ Shrimps +5', '+ Shrimps +5'], [caught, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5, 'Raw shrimps': 5 }, xp: { Fishing: 100 } }]],
+      // The fire burned the other logs. The walk after it hides the backpack of that time, so the count must show it.
+      ['burn the oak logs, then walk to falador', 'done', ['+ Firemaking +120 xp', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { Logs: 2 }, xp: { Firemaking: 120 } }, { at: [2965, 3380] }]],
+      ['burn the oak logs, then walk to falador', 'unverified', ['? I could not check "burn the oak logs" in the game.', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }, { at: [2965, 3380] }]],
     ]);
   });
 
@@ -640,6 +650,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop', 'oak logs', [{ bag: axe }, { bag: { ...axe, 'Oak logs': 9 }, xp: { Woodcutting: 337 } }]],
       ['mine', 'iron', [{ bag: pick }, { bag: { ...pick, 'Iron ore': 9 }, xp: { Mining: 315 } }]],
       ['kill', 'cows', [{}, { xp: { Attack: 300 } }], { felled: { Cow: 9 } }],
+      ['bury', 'bones', [{ bag: { Bones: 9 } }, { bag: {}, xp: { Prayer: 40 } }]],
       ['cook', 'shrimps', [{ bag: { 'Raw shrimps': 9 } }, { bag: { Shrimps: 9 }, xp: { Cooking: 270 } }]],
       ['bank', 'coal', [{ bag: { Coal: 9 } }, { bag: {}, bank: { Coal: 9 }, at: V }]],
     ];
