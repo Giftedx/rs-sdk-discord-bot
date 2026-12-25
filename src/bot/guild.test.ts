@@ -441,6 +441,33 @@ describe('the message of a request across stops and restarts', () => {
     b.db.close();
   });
 
+  test('a request whose end cannot be saved ends when the disk has room again', async () => {
+    const a = boot(':memory:', 'a');
+    const finish = a.db.finishInstruction.bind(a.db);
+    let full = true;
+    Object.assign(a.db, { finishInstruction: (...args: Parameters<typeof finish>) => {
+      if (full) throw new Error('database or disk is full');
+      return finish(...args);
+    } });
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    await waitFor(() => a.logs.some(l => l.includes('failed: database or disk is full')), 'the failed end');
+    guild.tick();
+    expect(a.db.getInstruction(id)!.status).toBe('running');
+    expect(a.said).toHaveLength(1);
+
+    full = false;
+    const next = ask(a.db, a.guildName, 'mine copper');
+    guild.tick();
+    expect(a.db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'I ran into a hiccup trying that — feel free to try again.' });
+    await waitFor(() => a.db.getInstruction(next)!.status === 'done' && a.db.receiptOf(id) !== null, 'both results');
+    expect(a.said.filter(m => m.id === a.said[0]!.id).slice(1)).toEqual([{
+      id: a.said[0]!.id, text: '**Failed** (from sam): chop 20 oak logs\nI ran into a hiccup trying that — feel free to try again.', buttons: ['Try again'],
+    }]);
+    await guild.stop();
+    a.db.close();
+  });
+
   test('a Discord error during the repair is only logged, and the request goes on', async () => {
     const a = boot(':memory:', 'a', { betaCreate: endless });
     const id = ask(a.db, a.guildName);

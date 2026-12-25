@@ -796,6 +796,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
+    if (!ctx.stopping && !ctx.current && ch) endLostRuns();
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
     const isPaused = paused ?? db.isPaused(guildCfg.name);
     if (overCap) {
@@ -820,13 +821,29 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     inFlight = p;
   }
 
-  /** Ends a run that has no result of its own. A player request keeps the outcome, so a button can take it further. */
-  function endRun(row: InstructionRow, summary: string, outcome: Ended): void {
-    db.raw.transaction(() => {
-      if (!db.finishInstruction(row.id, 'stopped', summary, 0)) return;
+  /**
+   * Ends a run that has no result of its own. A player request keeps the outcome, so a button can take it further.
+   * Returns false when the row does not run.
+   */
+  function endRun(row: InstructionRow, summary: string, outcome: Ended): boolean {
+    return db.raw.transaction(() => {
+      if (!db.finishInstruction(row.id, 'stopped', summary, 0)) return false;
       const request = requestOf(row);
       if (request !== null) db.saveRequestOutcome(row.id, request, outcome);
+      return true;
     })();
+  }
+
+  /** Ends the rows that say that they run while nothing runs: their end was not saved, because the disk was full. */
+  function endLostRuns(): void {
+    try {
+      let row = db.runningInstruction(guildCfg.name);
+      while (row && endRun(row, FRIENDLY_ERROR_SUMMARY, 'failed')) {
+        log(`instruction ${row.id} had no saved end: stopped`);
+        void settle();
+        row = db.runningInstruction(guildCfg.name);
+      }
+    } catch { /* The next tick tries again. */ }
   }
 
   async function runOne(row: InstructionRow, ch: TextChannel): Promise<void> {
