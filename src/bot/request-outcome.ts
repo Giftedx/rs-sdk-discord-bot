@@ -290,12 +290,39 @@ const namedBanks = (place: string) => {
 type Spot = { x: number; z: number; plane: number };
 const near = (a: { x: number; z: number }, b: { x: number; z: number }, tiles: number) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z)) <= tiles;
 const underground = (s: Spot) => s.z >= 6400;
-/** Every name of a tile: the region that the cards show and the named areas around it. */
-const namesAt = (s: Spot): string[] => [
-  regionName(s.x, s.z, s.plane),
-  ...worldKnowledge().areas().filter(a => a.rects.some(([x1, z1, x2, z2]) => s.x >= x1 && s.x <= x2 && s.z >= z1 && s.z <= z2)).map(a => a.name),
-];
-const nameFor = (s: Spot, words: string[]) => namesAt(s).find(name => { const have = stems(name); return words.every(w => have.includes(w)); });
+type Rect = readonly [x1: number, z1: number, x2: number, z2: number];
+/** A dungeon lies below the place with its name. */
+const up = (z: number) => (z >= 6400 ? z - 6400 : z);
+const inRects = (s: Spot, rects: readonly Rect[], tiles: number): boolean =>
+  rects.some(([x1, z1, x2, z2]) => s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles);
+/** The most tiles outside a named place that still count as near it: the size of one map square. */
+const NEAR_PLACE_TILES = 64;
+
+const fits = (name: string, words: string[]): boolean => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
+const isExactly = (name: string, words: string[]): boolean => fits(name, words) && stems(name).length === words.length;
+/**
+ * The areas that a player can mean. When the map has exactly the asked name, only that one counts: the Barbarian Outpost
+ * is not Barbarian Village. "Ardougne" gives East and West Ardougne, and "the swamp" can be any swamp of the map.
+ */
+function areasNamed(words: string[]) {
+  const all = worldKnowledge().areas().filter(a => fits(a.name, words));
+  const exact = all.filter(a => isExactly(a.name, words));
+  return exact.length && !/^(?:swamp|temple|ruin)$/.test(words.join(' ')) ? exact : all;
+}
+/** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
+const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
+/** The name on the map for exactly these words. Only then the bot can say that the account was elsewhere: "the trees" can be anywhere. */
+const nameOnMap = (areas: readonly { name: string }[], words: string[]) => areas.flatMap(a => [a.name, ...shortNames(a.name)]).find(name => isExactly(name, words));
+/** Gives the name of a tile that fits the asked place: its region on the cards, or a named area around it. */
+function namesFor(words: string[]): (s: Spot) => string | undefined {
+  const areas = areasNamed(words);
+  return s => {
+    const names = [regionName(s.x, s.z, s.plane), ...worldKnowledge().areas().filter(a => a.rects.some(([x1, z1, x2, z2]) => s.x >= x1 && s.x <= x2 && s.z >= z1 && s.z <= z2)).map(a => a.name)]
+      .filter(name => fits(name, words));
+    // "Varrock West" is a part of Varrock, but the Barbarian Outpost lies 500 tiles from Barbarian Village.
+    return !areas.length || areas.some(a => inRects(s, a.rects, NEAR_PLACE_TILES)) || names.some(name => isExactly(name, words)) ? names[0] : undefined;
+  };
+}
 
 /** Was the account at such a spot? The last part of a request needs it now. An earlier part needs it once. */
 function stood(f: Facts, last: boolean, at: (s: Spot) => boolean): Spot | null {
@@ -323,10 +350,13 @@ function visit(target: string, f: Facts, last: boolean): Finding | null {
   }
   const words = stems(name);
   if (!words.length) return null;
-  const spot = stood(f, last, s => !!nameFor(s, words));
-  if (spot) return yes('At ' + nameFor(spot, words));
-  const known = worldKnowledge().areas().some(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
-  return known ? unknown('The account ended at ' + where + ', not at the place you asked for.') : null;
+  const nameOf = namesFor(words);
+  const spot = stood(f, last, s => !!nameOf(s));
+  if (spot) return yes('At ' + nameOf(spot));
+  // The map has a small place as a square of 24 tiles around its label, and of "Lumbridge castle" only the cellar. Right beside one, the bot cannot tell.
+  const areas = areasNamed(words);
+  const edge = stood(f, last, s => areas.some(a => inRects(s, a.rects.filter(([x1, , x2]) => x2 - x1 < 24), AT_BANK_TILES)));
+  return nameOnMap(areas, words) && !edge ? unknown('The account ended at ' + where + ', not at the place you asked for.') : null;
 }
 
 const CAVE = '(?:dungeon|caves?|cellar|basement|sewers?|crypt|tunnels?|underground)';
@@ -339,8 +369,9 @@ function side(text: string, f: Facts, last: boolean): Finding | null {
   const into = out ? null : ENTER.exec(text);
   if (!out && !into || !f.after) return null;
   const words = stems((out ?? into)![1]!);
-  const spot = stood(f, last, s => underground(s) === !!into && (!into || !words.length || !!nameFor(s, words)));
-  if (spot) return yes(into ? 'Underground' + (words.length ? ': ' + nameFor(spot, words) : '') : 'On the surface: ' + formatPlace(spot.x, spot.z, spot.plane));
+  const nameOf = namesFor(words);
+  const spot = stood(f, last, s => underground(s) === !!into && (!into || !words.length || !!nameOf(s)));
+  if (spot) return yes(into ? 'Underground' + (words.length ? ': ' + nameOf(spot) : '') : 'On the surface: ' + formatPlace(spot.x, spot.z, spot.plane));
   if (!last) return unknown('I did not see the account ' + (into ? 'go underground.' : 'come back to the surface.'));
   return into && words.length ? null : no('The account is ' + (underground(f.after) ? 'still underground.' : 'on the surface.'));
 }
@@ -480,7 +511,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   }
 
   // The bank shows its counts only while it is open.
-  if (/^open (?:up )?(?:(?:the|our|your|my|nearest|closest) )*bank$/.test(text)) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
+  if (OPEN_BANK.test(bare(text))) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
 
   const move = bankMove(text);
   // "Withdraw some lobsters" has no number, and one is enough. For "withdraw all lobsters" it is not.
@@ -719,19 +750,15 @@ function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
   return names.reduce((n, name) => n + did.gained[name]!, 0) >= BAG ? [] : [unknown('I could not check "' + FILLED + '".')];
 }
 
-/** The most tiles outside a named place that still count as near it: the size of one map square. */
-const NEAR_PLACE_TILES = 64;
-/** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
-const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
-type Rect = readonly [x1: number, z1: number, x2: number, z2: number];
-/** A dungeon lies below the place with its name. */
-const up = (z: number) => (z >= 6400 ? z - 6400 : z);
 /** "South-east of Varrock" and "outside Varrock": beyond an edge of the town, and on that side of its middle. */
 function beside(s: Spot, [x1, z1, x2, z2]: Rect, way: string): boolean {
   const east = (2 * s.x - x1 - x2) / (x2 - x1), north = (2 * up(s.z) - up(z1) - up(z2)) / (z2 - z1);
   const sides = (way.match(/north|south|east|west/g) ?? []).map(side => ({ north, south: -north, east, west: -east })[side]!);
   return sides.length ? sides.every(n => n > 0) && sides.some(n => n > 1) : Math.max(Math.abs(east), Math.abs(north)) > 1;
 }
+const OPEN_BANK = /^open (?:up )?(?:(?:the|our|your|my|an?|nearest|closest) )*bank$/;
+/** A step that the account does at a bank. */
+const atBank = (part: string): boolean => bankMove(part) !== null || OPEN_BANK.test(bare(part));
 const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
 /** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
 const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
@@ -748,9 +775,12 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
   const { trail: walked, felled, talked } = f.did.deeds;
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
   if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
-  const move = bankMove(part);
+  const move = atBank(part);
   const work = WORK.test(part);
-  const trail = walked.filter(s => (move ? s.banked : !work || s.worked));
+  // "Buy a pot" and "get 5 feathers" show where they came in, and "get a slayer task" does not.
+  const step = move || work ? null : gatherStep(part);
+  const item = /^buy /.test(part) || !!step?.items.some(name => gathered(f.did.gained, step.verb, name).length);
+  const trail = walked.filter(s => (move ? s.banked : work ? s.worked : !item || s.got));
   return [...new Set(placesIn(part))].flatMap(phrase => {
     if (phrase.startsWith('for ')) {
       // forItems() looked at the cowhides of "kill cows for cowhides". A quest or a skill is only the reason for the work.
@@ -764,28 +794,24 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
     if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
     const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
-    const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
-    const same = (name: string) => has(name) && stems(name).length === words.length;
     // "Bank them in Varrock" needs a bank there. The account can start in Varrock and use the bank of Draynor.
-    const named = x && !ofTrip ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
-      : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
-    // Draynor Manor lies far north of Draynor. But the map has only an East and a West Ardougne.
-    const areas = named.some(a => same(a.name)) ? named.filter(a => same(a.name)) : named;
-    const within = (tiles: number) => trail.filter(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
-      s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
+    const areas = x && !ofTrip ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)] as const] }]
+      : move ? BANKS.filter(b => fits(b.name, words)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z] as const] })) : areasNamed(words);
+    const within = (tiles: number) => trail.filter(s => areas.some(a => inRects(s, a.rects, tiles)));
     const close = within(NEAR_PLACE_TILES);
+    const nameOf = namesFor(words);
     // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
     const way = /^(?:outside|(?:north|south|east|west)[a-z -]* of) /.exec(phrase)?.[0];
     const there = move ? within(BANKED_TILES).length > 0
-      : way ? close.some(s => areas.some(a => same(a.name) && a.rects.every(r => beside(s, r, way))))
+      : way ? close.some(s => areas.some(a => isExactly(a.name, words) && a.rects.every(r => beside(s, r, way))))
       : x || /^(?:near|by|around|close to|next to) /.test(phrase) ? close.length > 0
-      : within(AT_BANK_TILES).length > 0 || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));
+      : within(AT_BANK_TILES).length > 0 || trail.some(s => nameOf(s) || nameOf({ ...s, z: up(s.z) }));
     // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
     const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
     if (!stock && there) return [];
-    const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || same(name));
+    const place = x ? areas[0]?.name : nameOnMap(areas, words);
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ') + place + '.')];
+    if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown((item ? 'I did not see it happen near ' : 'I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ')) + place + '.')];
     if (!ofTrip) f.unchecked.push(phrase);
     return [];
   });
@@ -806,8 +832,9 @@ function findingsFor(text: string, f: Facts): Finding[] {
     // The time of a timer is what the timer itself knows.
     const unseen = /\b(?:timers?|remind)\b/.test(part) ? undefined : UNSEEN.exec(part)?.[0];
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
-    // "Go to Varrock and chop 5 logs" and "and bank them" mean logs and a bank of Varrock, if it has one.
-    const trip = (bankMove(part) || WORK.test(part)) && !placesIn(part).length ? TRIP.exec(parts[i - 1] ?? '')?.[1] : undefined;
+    // "Go to Varrock and chop 5 logs" and "and bank them" mean logs and a bank of Varrock, if it has one. No tree grows at a bank.
+    const to = placesIn(part).length ? undefined : TRIP.exec(parts[i - 1] ?? '')?.[1];
+    const trip = atBank(part) || (WORK.test(part) || gatherStep(part)) && !/\bbank\b/.test(to ?? '') ? to : undefined;
     return [found, ...rest, ...(!found.text ? [] : trip ? checkPlaces(part + ' at ' + trip, f, true) : checkPlaces(part, f))];
   }) : [unknown(NOT_CHECKED)];
 }

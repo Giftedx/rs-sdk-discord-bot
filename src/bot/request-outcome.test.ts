@@ -398,11 +398,12 @@ describe('a request as players type it, and what the bot saw', () => {
       const state = { x, z, plane: 0, bankOpen: open, inventory: now.bag, equipment: now.worn, slots: slots(now.bag).length, skills } as unknown as CompactState;
       // A bank always holds something here: an empty list means that the bot does not know the bank yet.
       observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
-      for (const e of diffStates(last, state)) if (e.kind === 'item_gain') for (const { name, count } of e.items) cur.gainedItems[name] = (cur.gainedItems[name] ?? 0) + count;
+      const gains = diffStates(last, state).flatMap(e => (e.kind === 'item_gain' ? e.items : []));
+      for (const { name, count } of gains) cur.gainedItems[name] = (cur.gainedItems[name] ?? 0) + count;
       // A story about a fight has no XP in it. The fight is then at each of its tiles.
       const xpOf = (s: CompactState | null) => Object.values(s?.skills ?? {}).reduce((n, k) => n + k.xp, 0);
       const worked = last && xpOf(state) > xpOf(last) || Object.keys(felled).length > 0 && !looks.some(l => l.xp);
-      cur.deeds.trail.push({ x, z, plane: 0, ...(worked ? { worked: true } : {}), ...(open ? { banked: true } : {}) });
+      cur.deeds.trail.push({ x, z, plane: 0, ...(worked ? { worked: true } : {}), ...(open ? { banked: true } : {}), ...(gains.length ? { got: true } : {}) });
       before ??= state;
       last = state;
     };
@@ -768,7 +769,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account at work near Varrock.'], [{ bag: axe, at: V }, { ...cut, at: L }]],
       ['kill 5 cows near falador', 'unverified', ['+ 5 cows fell', '? I did not see the account at work near Falador.'], [{ at: F }, { at: L, xp: { Attack: 150 } }], { felled: { Cow: 5 } }],
       ['chop 5 logs in varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe, at: V }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
-      ['get 5 feathers in varrock', 'done', ['+ Feathers +5'], [{ at: V }, { bag: { Feather: 5 }, at: L }]],
+      ['get 5 feathers in varrock', 'done', ['+ Feathers +5'], [{ at: V }, { bag: { Feather: 5 } }, { at: L }]],
+      ...['get 5 feathers in varrock', 'pick up 5 feathers near varrock'].map((request): Row => [request, 'unverified', ['+ Feathers +5', '? I did not see it happen near Varrock.'], [{ at: V }, { bag: { Feather: 5 }, at: L }]]),
+      ['buy a pot in varrock', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 } }, { bag: { Coins: 8, Pot: 1 }, at: V }, { at: L }]],
+      ['buy a pot in varrock', 'unverified', ['+ Pot +1', '? I did not see it happen near Varrock.'], [{ bag: { Coins: 9 }, at: V }, { bag: { Coins: 8, Pot: 1 }, at: D }]],
+      ['buy a pot in varrock', 'done', ['+ Pot +1', '? I did not check "in varrock".'], [{ bag: { Coins: 9 } }, { bag: { Coins: 8, Pot: 1 }, at: [3130, 3420] }]],
       // The furnace of Al Kharid is near Lumbridge and not in it. The map says so, and the bot does not call it a failure.
       ['smelt 5 bronze bars in al kharid', 'done', ['+ Bronze bars +5'], smelted],
       ['smelt 5 bronze bars in lumbridge', 'done', ['+ Bronze bars +5', '? I did not check "in lumbridge".'], smelted],
@@ -777,6 +782,18 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account at work near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218), not at the place you asked for.'], [{ at: F }, { at: L }]],
+      // Another place far away has the same word in its name. A part of the place counts, and "the swamp" can be any swamp.
+      ['go to barbarian village', 'unverified', ['? The account ended at Unknown (2552, 3566), not at the place you asked for.'], [{}, { at: [2552, 3566] }]],
+      ["go to the wizards' tower", 'unverified', ['? The account ended at Unknown (2907, 3335), not at the place you asked for.'], [{}, { at: [2907, 3335] }]],
+      ["go to the dark wizards' tower", 'done', ["+ At Dark Wizards' Tower"], [{}, { at: [2907, 3335] }]],
+      ['chop 5 logs in barbarian village', 'unverified', ['+ Logs +5', '? I did not see the account at work near Barbarian Village.'], [{ bag: axe }, { ...cut, at: [2552, 3566] }]],
+      ['go to lumbridge', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
+      ['go to the swamp', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
+      // The bot stands in the yard of the castle, and the map knows only its cellar. "The trees" are not the Tree Gnome Village.
+      ...['go to lumbridge castle', 'go to the castle', 'go to the trees'].map((request): Row => [request, 'unverified', [], [{}, { at: [3222, 3218] }]]),
+      ['go to lumbridge castle', 'unverified', ['? The account ended at Varrock West (3185, 3440), not at the place you asked for.'], [{}, { at: V }]],
+      ['go to varrock palace', 'unverified', [], [{}, { at: [3212, 3470] }]],
+      ['go to the edgeville dungeon', 'unverified', ['? The account ended at Edgeville (3097, 3468), not at the place you asked for.'], [{}, { at: [3097, 3468] }]],
       // These trees grow west of Varrock, near Draynor Manor. That is a place of its own.
       ['chop 5 logs near draynor', 'unverified', ['+ Logs +5', '? I did not see the account at work near Draynor Village.'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
       ['chop 5 logs near draynor manor', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
@@ -796,9 +813,18 @@ describe('a request as players type it, and what the bot saw', () => {
       ['go to varrock and chop 5 logs', 'done', ['+ At Varrock West', '+ Logs +5'], [{ bag: axe }, { ...cut, at: V }]],
       ['go to varrock and chop 5 logs', 'unverified', ['+ At Varrock West', '+ Logs +5', '? I did not see the account at work near Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }]],
       ['go to varrock and chop 5 logs near draynor', 'done', ['+ At Varrock West', '+ Logs +5'], [{ bag: axe, at: V }, { ...cut, at: D }]],
+      ['go to varrock and buy a pot', 'done', ['+ At Varrock West', '+ Pot +1'], [{ bag: { Coins: 9 } }, { at: V }, { bag: { Coins: 8, Pot: 1 } }]],
+      ['go to varrock and buy a pot', 'unverified', ['+ At Varrock West', '+ Pot +1', '? I did not see it happen near Varrock.'], [{ bag: { Coins: 9 }, at: V }, { bag: { Coins: 8, Pot: 1 }, at: D }]],
+      ['go to varrock and buy a pot for 5 gp', 'unverified', ['+ At Varrock West', '+ Bought: pot for at most 1 gp', '? I did not see it happen near Varrock.'], [{ bag: { Coins: 9 }, at: V }, { bag: { Coins: 8, Pot: 1 }, at: D }]],
+      ...['go to the bank in varrock, then chop 5 logs', 'walk to varrock west bank and chop 5 logs'].map((request): Row => [request, 'done', ['+ At the bank: Varrock West', '+ Logs +5'], [{ bag: axe }, { at: V }, { ...cut, at: D }]]),
       // The bank after a trip is the one at its end. Lumbridge has none, so there the nearest one will do.
       ['chop 5 logs, go to varrock and bank them', 'done', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs, go to varrock and bank them', 'unverified', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ...['open the bank in varrock', 'open a bank near varrock'].flatMap((request): Row[] => [
+        [request, 'done', ['+ The bank was open'], [{}, { bank: {}, at: V }, { at: D }]],
+        [request, 'unverified', ['+ The bank was open', '? I did not see the account at the bank: Varrock.'], [{ at: V }, { bank: {}, at: D }]],
+      ]),
+      ['go to varrock and open the bank', 'unverified', ['+ At Varrock West', '+ The bank was open', '? I did not see the account at the bank: Varrock.'], [{ at: V }, { bank: {}, at: D }]],
       ['go to lumbridge and bank everything', 'done', ['+ At Lumbridge', '+ Bank: Logs +5'], [{ bag: { Logs: 5 }, at: F }, { at: L }, { bag: {}, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],

@@ -312,6 +312,25 @@ describe('item gains and quest completions for the item ledger and the finished 
     fx.db.close();
   });
 
+  test('a request keeps the tile where an item came in', () => {
+    const fx = makePollerFixture();
+    fx.ctx.emit = () => {};
+    fx.setTab('in_game');
+    fx.ctx.current = { agent: true, row: { id: 4 } } as unknown as GuildContext['current'];
+    const look = (worldX: number, ...names: string[]) => {
+      fx.setState(makeWorldState({
+        player: { ...makeWorldState().player!, worldX, worldZ: 3431, level: 0 },
+        inventory: names.map((name, slot) => ({ slot, id: slot + 1, name, count: 1 })),
+      } as unknown as Partial<BotWorldState>));
+      fx.poller.tick();
+    };
+    look(2800, 'Coins');
+    look(2820, 'Coins', 'Pot');
+    look(2840, 'Coins', 'Pot');
+    expect(fx.ctx.current!.deeds!.trail).toEqual([{ x: 2800, z: 3431, plane: 0 }, { x: 2820, z: 3431, plane: 0, got: true }, { x: 2840, z: 3431, plane: 0 }]);
+    fx.db.close();
+  });
+
   test('a Slayer task is saved, noted on the instruction and told to the AI when it ends', () => {
     const fx = makePollerFixture();
     const alerts: string[] = [];
