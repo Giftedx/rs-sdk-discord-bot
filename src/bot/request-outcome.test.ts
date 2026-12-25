@@ -444,6 +444,8 @@ describe('a request as players type it, and what the bot saw', () => {
     const start = { bag: { ...axe, Shrimps: 3 } };
     const chopped = { bag: { ...axe, Shrimps: 3, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
     const caught = { bag: { ...axe, 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    const logs = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
+    const banked = { bag: axe, bank: { Logs: 5 }, at: V };
     check([
       ['chop 10 oak logs, then bank them', 'done', ['+ Oak logs +10', '+ Bank: Oak logs +10'], [start, chopped, { ...start, bank: { 'Oak logs': 10 } }]],
       ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? I did not see the oak logs go into the bank.'], [start, chopped, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 3 } }]],
@@ -453,6 +455,13 @@ describe('a request as players type it, and what the bot saw', () => {
       // A cooked item has another name, so the bot asks only that this request brought it.
       ['catch 5 shrimps, cook them, then bank them', 'done', ['+ Shrimps +5', '+ Cooking +150 xp', '+ Bank: Shrimps +5'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: axe, bank: { Shrimps: 5 } }]],
       ['catch 5 shrimps, cook them, then bank them', 'unverified', ['+ Shrimps +5', '+ Cooking +150 xp', '? The bank got nothing that this request brought.'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5 }, bank: axe }]],
+      // The oak logs came in after the visit to the bank, because the last step asks for them.
+      ...['chop 5 logs, bank them, then chop 5 oak logs', 'chop some logs, bank them, then chop 5 oak logs'].map((request): Row => [request, 'done', ['+ Logs and Oak logs +10', '+ Bank: Logs +5', '+ Oak logs +5'], [{ bag: axe }, logs, banked, { bag: { ...axe, 'Oak logs': 5 }, xp: { Woodcutting: 313 } }]]),
+      ['chop 5 logs, bank them, then chop 5 oak logs', 'unverified', ['+ Logs and Oak logs +12', '? I did not see the oak logs go into the bank.', '+ Oak logs +7'], [{ bag: axe }, logs, banked, { bag: { ...axe, 'Oak logs': 7 }, xp: { Woodcutting: 388 } }]],
+      ['chop 5 logs, bank them, then chop 5 oak logs', 'unverified', ['+ Logs and Oak logs +10', '? I did not see the logs go into the bank.', '+ Oak logs +5'], [{ bag: axe }, logs, { bank: { Coins: 5 }, at: V }, { bag: { ...axe, Logs: 5, 'Oak logs': 5 }, xp: { Woodcutting: 313 } }]],
+      // A level is no item, so nobody misses it in the bank.
+      ['get 10 attack, chop 5 logs, then bank them', 'done', ['+ Attack is level 10', '+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...logs, level: { Attack: 10 } }, banked]],
+      ['get 10 attack, chop 5 logs, then bank them', 'unverified', ['+ Attack is level 10', '+ Logs +5', '? The bank got 4 of them.'], [{ bag: axe }, { ...logs, level: { Attack: 10 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 4 } }]],
       // The backpack was empty at the bank once, but that was before the work.
       ['bank everything, chop 10 oak logs, bank everything, then chop 10 more oak logs', 'unverified', ['+ Bank: Shrimps +3', '+ Oak logs +20', '? I did not see the oak logs go into the bank.', '+ Oak logs +20'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 } }, { bag: { 'Oak logs': 20 }, xp: { Woodcutting: 750 } }]],
     ]);

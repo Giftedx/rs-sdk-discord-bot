@@ -208,13 +208,21 @@ function brought(parts: string[], i: number, did: Facts['did']): { names: string
   for (const part of parts.slice(0, i).filter(p => !KEEPS_ITEMS.test(p)).reverse()) {
     const step = gatherStep(part);
     if (!step || PRONOUN.test(step.name)) break;
-    names.push(...step.items.flatMap(item => gathered(did.gained, step.verb, item)));
-    min += step.min;
+    const own = step.items.flatMap(item => gathered(did.gained, step.verb, item));
+    names.push(...own);
+    // "Get 40 attack" and "get a slayer task" bring no items.
+    if (own.length) min += step.min;
     // Bars and meals used up what came before them.
     if (INPUT[step.verb]) break;
   }
   return { names: [...new Set(names)], min: min || 1 };
 }
+
+/** How many of these the steps after this one ask for. They can come in after a visit to the bank. */
+const askedLater = (parts: string[], i: number, name: string): number => parts.slice(i + 1).reduce((n, part) => {
+  const step = gatherStep(part);
+  return n + (step?.items.some(item => gathered({ [name]: 1 }, step.verb, item).length) ? step.min : 0);
+}, 0);
 
 /** "Cook them", "smith the bars": the work uses up what the step names, so none of it stays when the step is done. */
 const USE_ALL = new RegExp(`^(${Object.keys(INPUT).join('|')}) (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|their|all) (.+))$`);
@@ -504,7 +512,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const moved = Object.entries(did.banked).filter(([, n]) => n > 0);
     // What the step before brought must be in the bank: other items prove nothing about it.
     const { names: own, min: ownMin } = vague ? brought(parts, i, did) : { names: [], min: 1 };
-    const missing = own.filter(name => !moved.some(([item]) => item === name));
+    const missing = own.filter(name => !moved.some(([item]) => item === name) && did.gained[name]! > askedLater(parts, i, name));
     if (missing.length) return unknown('I did not see the ' + missing.join(' and the ').toLowerCase() + ' go into the bank.');
     // The next steps can fill the backpack again, so an earlier step needs what stayed in it at the bank.
     const then = last ? [] : did.deposits.filter(d => !own.length || own.some(name => Object.hasOwn(d.held, name)));
