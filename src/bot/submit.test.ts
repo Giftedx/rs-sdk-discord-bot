@@ -80,18 +80,18 @@ describe('createSubmitter', () => {
     const f = fixture();
     const from = f.result('stopped');
     const history = Array.from({ length: 9 }, (_, i) => ({ author: 'Mia', isBot: false, text: `line ${i}` }));
-    const { id, text, started } = f.queued(f.queue.submit({ userId: 'robin', author: 'Robin', text: '  get inside the castle ', messageId: 'm1', editable: true, resumeId: from, history }));
+    const { id, text, started } = f.queued(f.queue.submit({ userId: 'robin', author: 'Robin', text: '  get inside the castle ', messageId: 'm1', resumeId: from, history }));
     expect([text, started]).toEqual(['get inside the castle', true]);
     expect(f.db.getInstruction(id)).toMatchObject({ user: 'Robin', userId: 'robin', text: 'get inside the castle', wake: 'instruction' });
     expect(f.db.messageIdOf(id)).toBe('m1');
     expect(f.db.resumedFrom(id)?.id).toBe(from);
     expect(f.ctx.instructionHistory!.get(id)!.map(l => l.text)).toEqual(['line 3', 'line 4', 'line 5', 'line 6', 'line 7', 'line 8']);
-    expect(f.queue.asked.get('m1')).toBe(true);
+    expect(f.queue.asked.get('m1')).toBe('get inside the castle');
     expect(f.forgotten).toEqual(['robin']);
     expect(f.order).toEqual(['offer', 'card', 'run']);
     // The next request waits behind it.
-    expect(f.queued(f.queue.submit({ userId: 'sam', author: 'Sam', text: 'fish shrimps', messageId: 'm2' })).started).toBe(false);
-    expect(f.queue.asked.get('m2')).toBe(false);
+    expect(f.queued(f.queue.submit({ userId: 'sam', author: 'Sam', text: 'fish shrimps', messageId: 'm2', said: 'yes' })).started).toBe(false);
+    expect(f.queue.asked.get('m2')).toBe('yes');
     f.db.close();
   });
 
@@ -111,6 +111,21 @@ describe('createSubmitter', () => {
     expect(f.db.resumedFrom(id)?.id).toBe(from);
     // The limits of the moment of the press count.
     expect(f.queue.submit({ ...request, answer: false }, true)).toEqual({ kind: 'refused', reason: 'taken' });
+    f.db.close();
+  });
+
+  test('a Confirm button from before a restart confirms nothing', async () => {
+    const f = fixture({ confirm: true });
+    const ask = (queue: typeof f.queue, text: string) => {
+      const staged = queue.submit({ userId: 'robin', author: 'Robin', text });
+      return JSON.stringify(staged).match(new RegExp(`${CONFIRM_INST_PREFIX}(\\d+)`))![1]!;
+    };
+    const old = ask(f.queue, 'drop the key');
+    await Bun.sleep(2);
+    const restarted = createSubmitter(f.ctx, () => {});
+    const next = ask(restarted, 'sell all my runes');
+    expect(restarted.stagedRequest(old)).toBeNull();
+    expect(restarted.stagedRequest(next)?.text).toBe('sell all my runes');
     f.db.close();
   });
 

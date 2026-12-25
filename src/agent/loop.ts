@@ -78,10 +78,12 @@ export async function runInstruction(
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
   const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
-  const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request, deps.interactionState()?.bank?.isOpen === true) : null;
+  // A fixed plan does the whole request, so it would do a part that is done a second time.
+  const planned = wake === 'instruction' && !options.restarted;
+  const steps = planned && !route && deps.interactionState && deps.playerPos ? requestedSteps(request, deps.interactionState()?.bank?.isOpen === true) : null;
   const itinerary = route && route.steps.length > 1;
   const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
-  const canOrder = wake === 'instruction' && !route && !steps && !walkOnly &&
+  const canOrder = planned && !route && !steps && !walkOnly &&
     deps.interactionState && deps.playerPos && deps.worldData?.shopCatalog;
   const shopping = canOrder && directShopping(request);
   let order: ShopStep[] | null = null;

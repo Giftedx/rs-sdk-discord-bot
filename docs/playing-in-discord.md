@@ -122,13 +122,14 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 | Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. |
 
 The messages of a request are your own message, **Working on** and its result. Only you or an operator can take your waiting request out of the queue.
+`stop` and `cancel` also take back what you sent a moment before, while the bot still reads it. That message gets ❌. `cancel` takes back a request that waits for **Confirm** too.
 If the bot reads the whole channel, your own request needs no mention: say `stop` while it runs, or reply `cancel` to your message. Else mention the bot too.
 
 For votes and cancellations, react to the original message or the bot's public queue notice.
 
 - **👍 Vote.** Move another player's request up one place. Votes cannot displace automatic safety checks. Each player gets one vote per request. Votes survive a restart.
 - **❌ or ✖️ Cancel.** Remove your own request before it starts. You can also choose **Cancel** in **Status**.
-- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. The bot tells you when it keeps the old text. After a bot restart, neither changes the request. Use `/cancel` then.
+- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started, nor one that you sent as an answer, `yes` or `continue`. The bot tells you when it keeps the old text. After a bot restart, neither changes the request. Use `/cancel` then.
 
 ## Read the status card
 
@@ -166,7 +167,7 @@ After the account arrives, choose **Bank** again.
 ## If nothing happens
 
 - **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused. ⏱️ means that your message came too soon: react 🤖 to it later. If your request waits for more than a minute, **Working on** arrives as a reply to your message.
-- **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. In a channel for the bot alone, the bot puts 🤖 there itself when it has no time for a message. A restart clears missed messages.
+- **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. In a channel for the bot alone, the bot puts 🤖 there itself when it could not read a message. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
 - **Resting.** The account is logged out because nobody played for a while. The next request logs it back in. A status check leaves the account at rest.

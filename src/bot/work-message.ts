@@ -145,13 +145,18 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<bo
     const orGone = (err: unknown) => { if (!cardIsGone(err)) throw err; };
     const say = (content: string) => message.edit({ content, components: [], files: [], attachments: [], allowedMentions: { parse: [] } }).catch(orGone);
     const row = db.getInstruction(work.row);
-    if (row?.status === 'running' || row?.status === 'waiting') {
-      const waits = row.status === 'waiting';
-      // At the monthly cap the queue ends a row that waits, and then the message can say so. The newest message of
-      // a row that runs is right. An older one is from before the restart.
-      if (waits ? ctx.budget.overCap() : keptWorkMessage(ctx)?.message === work.message) return true;
-      const paused = waits && db.isPaused(ctx.guildCfg.name);
-      const stopping = waits && ctx.stopping;
+    const newest = keptWorkMessage(ctx);
+    const kept = newest?.message === work.message;
+    const active = row?.status === 'running' || row?.status === 'waiting';
+    // A request that ran again after a restart has a newer message, and the result belongs there.
+    const older = !kept && newest?.row === work.row;
+    if (row && (active || older)) {
+      // The message of a row that runs is right. At the monthly cap the queue ends a row that waits, and then the
+      // message can say so.
+      if (kept && (row.status === 'running' || ctx.budget.overCap())) return true;
+      // Nobody comes back to a message that is not kept, so it says only what stays true.
+      const paused = kept && db.isPaused(ctx.guildCfg.name);
+      const stopping = kept && ctx.stopping;
       const next = paused ? 'I am paused. This request goes on when an operator resumes me.'
         : stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
       await say(ctx.cleanUntrusted(`${requestHead(ctx, stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));

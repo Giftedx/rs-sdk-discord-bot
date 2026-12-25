@@ -83,12 +83,6 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     return isRequest(cur.row) && !isOwn(cur.row, who) ? `${nameOf(cur.row)}'s request: ${words(cur.row)}` : 'what I was doing';
   }
 
-  /** The answer to a stop after the last step of the AI. A next step that is not in the queue yet must not follow. */
-  function wrapUp(cur: RunningInstruction, who: Who): string {
-    cur.stoppedBy ??= who.name;
-    return 'I am wrapping up that request right now.';
-  }
-
   /** Takes a row out of the queue. Returns the answer, or null when it does not wait or is not theirs to take. */
   function removeWaiting(row: InstructionRow | null, who: Who): string | null {
     if (!row || row.guild !== guildCfg.name || row.status !== 'waiting') return null;
@@ -164,7 +158,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
       endOffers();
       return { said: `Okay, ${lostText(lost, who)}` };
     }
-    if (cur) return { said: wrapUp(cur, who) };
+    if (cur) return { said: 'I am wrapping up that request right now.' };
     if (row.status !== 'waiting') return null;
     return { said: removeWaiting(row, who) ?? 'Only the player who sent that request, or an operator, can cancel it.' };
   }
@@ -186,7 +180,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     const rest = [steps, endRowsOf(justSent, who)].filter(Boolean).join(' ');
     const also = rest && ` ${rest}`;
     if (cur) {
-      const now = cur.agent ? `Okay, I am stopping ${abortWork(cur, who)}.` : wrapUp(cur, who);
+      const now = cur.agent ? `Okay, I am stopping ${abortWork(cur, who)}.` : 'I am wrapping up that request right now.';
       return `${now}${autopilotOff ? ' The autopilot is off.' : ''}${also}`;
     }
     if (autopilotOff) return `Okay, I stopped the autopilot.${also}`;

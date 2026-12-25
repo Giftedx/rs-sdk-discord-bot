@@ -40,8 +40,10 @@ const AFTER = "(?:then|after that|afterwards|also|finally|lastly|later|followed 
 const NEXT = new RegExp(`\\s*(?:[;.]\\s+(?:(?:and|${AFTER}),? )*|,?\\s*\\b(?:and )?${AFTER}\\b,?\\s+|,\\s*(?:and )?(?=(?:${VERBS})\\b)|\\s+(?:and|than)\\s+(?=(?:${VERBS})\\b))`);
 // "Go kill 5 cows" and "and please go and bank": the walk is not a step of its own, and polite words are none.
 const GO = new RegExp(`(^|[,;.] |\\b(?:and|then),? )(?:(?:${ASK}|go|come|i|you|u|we),? )+(?=(?:${VERBS})\\b)`, 'g');
-// "Chop and bank logs" has two verbs for the logs. "Bank and go to Falador" has not, and in "go to the bank and look around" the first word is a place.
-const TWO_VERBS = new RegExp(`(?<=^|[,;.] |\\b(?:and|then) )(${VERBS}) and (?!prep|(?:walk|go|run|head|travel|return|teleport|visit|climb|come)\\b)(${VERBS}) (?!to\\b)((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
+// "Fight and kill 5 cows" and "mine and collect 5 ore": one step, because both verbs count the same thing.
+const ONE_STEP = /\b(?:find|hunt|fight|attack) and (?=(?:kill|slay|defeat)\b)|(?<=\b(?:mine|chop|cut|catch|pick|fish)(?: down| up)?) and (?:collect|gather)\b/g;
+// "Chop and bank logs" has two verbs for the logs. "Bank and collect logs" has not: the bank comes first. In "go to the bank and look around" the first word is a place.
+const TWO_VERBS = new RegExp(`(?<=^|[,;.] |\\b(?:and|then) )(?!(?:bank|deposit|store) )(${VERBS}) and (?!prep|(?:walk|go|run|head|travel|return|teleport|visit|climb|come)\\b)(${VERBS}) (?!to\\b)((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
 
 const LIMIT = /\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|keep|no (?!one\b)\w+)\b/;
 const NO_LIMIT = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)|(?:don't|dont) forget/g;
@@ -50,7 +52,7 @@ export const hasLimit = (text: string): boolean => LIMIT.test(text.replace(NO_LI
 
 /** "chop oak logs, then bank them" gives two parts. "Chop and bank oak logs" also does. */
 export function requestParts(text: string): string[] {
-  const parts = text.replace(GO, '$1').replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.trim()).filter(Boolean);
+  const parts = text.replace(GO, '$1').replace(ONE_STEP, '').replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.trim()).filter(Boolean);
   // "Bank and prepare, then get a task": the step that needed the preparation proves it.
   return parts.flatMap((p, i) => {
     const prep = /^(?:prep|prepare|get ready)\b(?: (?:to|for)(?: us| me)? (.+))?/.exec(p);
@@ -88,6 +90,7 @@ const SAME_STEP: [RegExp, string][] = [
   [TAIL, ''],
   [/^((?!(?:talk|speak|do|finish|complete|start|begin)\b).+) again$/, '$1'],
   [/^visit /, 'go to '],
+  [/^cook (?:all|both) (?:of )?(?:(?:the|your|our|my|their) )?(?!(?:of )?(?:them|it|those|these)\b)/, 'cook the '],
   [/^(?:i|we)(?: need| want|(?: would|'d) like) (?=(?:\d+|an?|some|more) )/, 'get '],
   [/^((?:make|earn|get)(?: us| me)? \d{3,})$/, '$1 coins'],
   [new RegExp(`(?:until|till) (?:(?:the |our |your |my )?${BACKPACK}(?:'s| is| gets)? )?full(?: ${BACKPACK})?$`), FILLED],
@@ -98,6 +101,7 @@ const SAME_STEP: [RegExp, string][] = [
   [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME})$`), 'bank $1 in $2'],
   [/^(?:chop|cut)(?: down)? (?=(?:.+ )?(?:logs?|trees?|wood|oaks?|willows?|maples?|yews?)\b)/, 'chop '],
   [/^(?:light|make|build|start) (?:an?|the|some) (?:camp)?fires?$/, 'light the fire'],
+  [/^light (?=(?:(?:all|both) (?:of )?)?(?:them|it|those|these)$|.*\blogs?$)/, 'burn '],
   [new RegExp(`^(fish|mine|chop|train [a-z]+) (?=${TIME}$)`), '$1 for '],
   // "Train woodcutting on oaks" asks for oak logs.
   [new RegExp(`^((?:train|practi[cs]e|level|work on)(?: up| our| your| my| the)* (?!${COMBAT})[a-z]+) on (?!${ON_PLACE}$)`), '$1 for '],
@@ -107,6 +111,7 @@ const SAME_STEP: [RegExp, string][] = [
   [new RegExp('^chop' + WHERE_OR_WHEN), 'train woodcutting'],
 ];
 
+export const TRIP = /^(?:go|walk|run|head|travel|return|get|come|teleport|tele)(?: back)?(?: over)? to (.+)$/;
 const LISTED = new RegExp(`^(${GATHER_VERBS}|kill|slay|defeat|bank|deposit|store|withdraw|bury|burn|reach)\\b`);
 const NEXT_COUNT = /(?:, and|,| and) (?=(?:\d[\d,]*|an?|some|the|another) (?!(?:half|sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?|days?|levels?|[hms])\b)[a-z])/;
 const TRAIN_ON = new RegExp(`^((?:train|practi[cs]e|work on|level)(?: up| our| your| my| the)* (?:${COMBAT})\\b.*?) on (.+?)( (?:until|till) .+)?$`);
@@ -117,7 +122,9 @@ function listed(step: string): string[] {
   const verb = LISTED.exec(step)?.[1];
   if (!verb || /\b(?:except|but|not|without)\b/.test(step)) return [step];
   const names = step.slice(verb.length + 1).split(/^(?:kill|slay|defeat)$/.test(verb) && !/\d| for /.test(step) ? /, | and / : NEXT_COUNT);
-  return names.map(name => (verb + ' ' + name).trim());
+  // No monster has the name "bring me the hide".
+  const action = /^(?!(?:all|both|half|some|any)\b)[a-z]+ (?:me|us|it|them|the|an?|my|your|our|some|all)\b/;
+  return names.map((name, i) => (i && action.test(name) ? name : (verb + ' ' + name).trim()));
 }
 
 /** "Kill 5 cows, then kill 5 more" and "then kill another": more of the same. */
@@ -130,10 +137,12 @@ function moreOfThat(step: string, before: string[]): string {
 /** The steps of a request, in the words that the rules know. */
 export function requestSteps(text: string): string[] {
   const steps: string[] = [];
-  for (const part of requestParts(text)) {
+  for (const words of requestParts(text)) {
     const before = steps.at(-1) ?? '';
+    // "Go to Varrock and chop 5 logs there": the rule for the trip looks at the place.
+    const part = steps.some(step => TRIP.test(step)) ? words.replace(/^(?!(?:go|walk|run|head|travel|stay|wait|stop)\b)(.+) there$/, '$1') : words;
     // "Then 5 goblins" after "kill 5 cows" has the same verb. "10 oak logs pls" has none and means "get".
-    const verb = /^(?:\d|(?:some|another)\b)/.test(part) && (before ? LISTED.exec(before)?.[1] : 'get');
+    const verb = /^(?:\d|(?:some|another|a few|several)\b)/.test(part) && (before ? LISTED.exec(before)?.[1] : 'get');
     // "Open it" after a walk to the bank means the bank.
     const whole = verb ? verb + ' ' + part : part === 'open it' && /\bbank$/.test(before) ? 'open the bank' : part;
     for (const step of listed(SAME_STEP.reduce((s, [words, known]) => s.replace(words, known), whole))) steps.push(levelGoal(moreOfThat(step, steps)));
@@ -155,28 +164,32 @@ const TILE = / (?:near|at|by|around) \(?\d{4}, ?\d{4,5}\)?$/;
 /** Twice, for "at Draynor next to the river". */
 const withoutPlace = (item: string, cut = (_words: string) => ''): string => item.replace(TILE, cut).replace(PLACE_WORDS, cut).replace(PLACE_WORDS, cut);
 const PURPOSE = new RegExp(` for ${PLAIN}$`);
+const FOR_NOTHING = new RegExp(`^for ${NO_ITEM}`);
 /** A step without its time, its place and its purpose ("for Doric's quest"). A rule must know each word that is left. */
 export const bare = (step: string): string => withoutPlace(step.replace(UNSEEN, '').trimEnd()).replace(PURPOSE, '');
-/** The words that bare() takes for a place, for the check of the place: "near draynor", and also "in full rune". */
+/** The words that bare() leaves out, for the check of the place: "near draynor", and also "in full rune" and "for bob". */
 export function placesIn(step: string): string[] {
   const places: string[] = [];
-  withoutPlace(step.replace(UNSEEN, '').trimEnd(), words => {
-    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on) )/));
+  const cut = (words: string) => {
+    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on|for) )/));
     return '';
-  });
-  return places;
+  };
+  // "Fish for shrimps" names the items. "For xp" and "for the quest" ask for nothing more.
+  withoutPlace(step.replace(UNSEEN, '').trimEnd().replace(/^([a-z]+) for /, '$1 '), cut).replace(PURPOSE, cut);
+  return places.filter(words => !FOR_NOTHING.test(words));
 }
 const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest) )*bank$/;
 
 /** The least number of items that counts as "one bag of": 28 slots without the tools. */
 export const BAG = 20;
-/** "20 oak logs", "a bag of oak logs", "some oak logs" and "oak logs": the least number, and the name. */
+/** "20 oak logs", "a bag of oak logs", "a few oak logs" and "oak logs": the least number, and the name. */
 export function amount(raw: string): { min: number; name: string; exact: boolean } {
   const bag = /^(?:(\d+)|an?|one|the|our|your)?\s*(?:full )?(?:bag|bagful|inventory|inventorie|inv|load)s? (?:full )?of (.+)$/.exec(raw);
   if (bag) return { min: BAG * Number(bag[1] ?? 1), name: amount(bag[2]!).name, exact: true };
   const n = /^(?:(?:all|the|my|your|our|these|those|next|another) )*([\d,]+) (?:more )?(.+)$/.exec(raw);
-  const name = (n?.[2] ?? raw.replace(/^(?:a few|a lot|lots|several|another|an?|one|some|more|any)(?: more)? /, '')).replace(/^(?:of )?(?:(?:the|my|your|our|their|its|these|those) )?/, '');
-  return n ? { min: Number(n[1]!.replaceAll(',', '')), name, exact: true } : { min: 1, name, exact: false };
+  // Nobody can say how many "a lot" is, so those words stay in the name, and no rule knows them.
+  const name = (n?.[2] ?? raw.replace(/^(?:a few|several|another|an?|one|some|more|any)(?: more)? /, '')).replace(/^(?:of )?(?:(?:the|my|your|our|their|its|these|those) )?/, '');
+  return n ? { min: Number(n[1]!.replaceAll(',', '')), name, exact: true } : { min: /^(?:a few|several) /.test(raw) ? 3 : 1, name, exact: false };
 }
 
 const GATHER = new RegExp(`^(${GATHER_VERBS})(?: for)?(?: us| me)? (.+)$`);
@@ -188,8 +201,9 @@ export function gatherStep(text: string): { verb: string; min: number; name: str
   const { min, name, exact } = amount(m[1] === 'buy' ? withoutPlace(m[2]!) : bare(' ' + m[2]).trim());
   // "Chop trees" and "chop willow trees" ask for logs, and "mine iron rocks" asks for ore.
   const plain = name.replace(/^(?:trees?|wood)$/, 'logs').replace(/ (?:trees?|rocks?)$/, '');
-  // "Cook 5 raw lobsters" gives lobsters.
-  return { verb: m[1]!, min, name, exact, items: (exact ? [plain] : plain.split(/, | and /)).map(item => (m[1] === 'cook' ? item.replace(/^raw /, '') : item)) };
+  // "Cook 5 raw lobsters" gives lobsters, and "cook the beef" gives cooked meat.
+  const meal = (item: string) => item.replace(/^raw /, '').replace(/^(?:beef|(?:rat|bear) meat)$/, 'cooked meat');
+  return { verb: m[1]!, min, name, exact, items: (exact ? [plain] : plain.split(/, | and /)).map(item => (m[1] === 'cook' ? meal(item) : item)) };
 }
 
 /** A step that moves items into the bank or out of it: the direction, the count and the words for the items. */

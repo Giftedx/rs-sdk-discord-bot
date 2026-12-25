@@ -474,10 +474,14 @@ export function openDb(path: string, now: () => number = Date.now) {
     const [where, value] = 'target' in by
       ? [`+i.guild = ?1 AND i.id IN (SELECT instruction_id FROM request_results WHERE root_id IN (
           SELECT id FROM instructions WHERE message_id = ?2 UNION SELECT root_id FROM request_results WHERE receipt_id = ?2))`, by.target]
-      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND r.outcome <> 'reply'", by.userId];
-    const r = db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND (r.outcome <> 'reply' OR (r.outcome IS NULL AND i.wake = 'continue'))", by.userId];
+    const r = db.query(`SELECT i.*, r.root_id AS root FROM instructions i LEFT JOIN request_results r ON r.instruction_id = i.id
       WHERE ${where} ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, value) as Raw | null;
-    return r ? toInstruction(r) : null;
+    // A next step that was cancelled while it waited has no result, but it ended its request.
+    const root = r && r.root === null ? parseContinuation(r.text as string)?.rootId : undefined;
+    const before = root === undefined ? null
+      : db.query('SELECT * FROM instructions WHERE id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)').get(root) as Raw | null;
+    return r && toInstruction(before ?? r);
   };
 
   chmodDbFiles(path);
@@ -809,6 +813,15 @@ export function openDb(path: string, now: () => number = Date.now) {
       return (db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
         WHERE i.guild = ? AND i.ended_at >= ? AND r.receipt_id IS NULL AND (i.id IS NOT ? OR i.restarts >= ?) ORDER BY i.id`)
         .all(guild, now() - DAY_MS, other, MAX_RESTARTS) as Raw[]).map(toInstruction);
+    },
+    /**
+     * The newest results of the last day that promised a next step which somebody cancelled: their row is done, and
+     * their outcome is stopped. The bot can stop before their message says so.
+     */
+    brokenPromises(guild: string): number[] {
+      return (db.query(`SELECT i.id FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+        WHERE i.guild = ? AND i.ended_at >= ? AND i.status = 'done' AND r.outcome = 'stopped' AND r.resumed_by IS NULL ORDER BY i.id DESC LIMIT 5`)
+        .all(guild, now() - DAY_MS) as { id: number }[]).map(r => r.id);
     },
 
     // Spend.

@@ -18,7 +18,6 @@ import { loadBotConfig } from './config';
 import { goalProgress, type GoalSpec } from '../shared/goal';
 import { createQuestBook } from './quests';
 import { createDeedsWatcher, noDeeds } from './deeds';
-import { createStopper } from './stop';
 import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
@@ -1218,6 +1217,29 @@ describe('continue mode', () => {
     }
   });
 
+  test('a request that a restart cut gets no fixed plan, because that plan crafts all of it again', async () => {
+    const planned: boolean[] = [];
+    const { ctx, db } = makeContext(async p => {
+      planned.push((p as { tools: { name: string }[] }).tools.some(t => t.name === 'run_steps'));
+      return finishReply({ summary: 'Done.' });
+    });
+    const executor = createGuildExecutor(ctx);
+    const text = 'craft 2 leather gloves';
+    try {
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', text);
+      executor.runNext();
+      await settle(db, ctx);
+      db.startInstruction(db.enqueueInstruction(ctx.guildCfg.name, 'alice', text));
+      db.recoverAfterRestart();
+      executor.runNext();
+      await settle(db, ctx);
+      expect(planned).toEqual([true, false]);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('every continuation receives the complete instruction, even past the preview limit', async () => {
     for (const length of [599, 600, 601, 615, 751, 893, 1000]) {
       const text = 'Collect logs. '.padEnd(length - 15, 'x') + ' Stop after 10.';
@@ -1965,6 +1987,88 @@ describe('continue mode', () => {
     }
   });
 
+  test('a result loses its Stop button when the next step starts, also when Discord refuses the message of that step', async () => {
+    const running = Promise.withResolvers<void>();
+    const end = Promise.withResolvers<void>();
+    let calls = 0;
+    const { ctx, db } = stepContext(async () => {
+      if (++calls === 2) { running.resolve(); await end.promise; }
+      return finishReply({ summary: 'I cut 40 logs.', status: calls === 1 ? 'more' : 'blocked' });
+    });
+    const { shown } = liveChannel(ctx);
+    const { send } = ctx.channel!;
+    ctx.channel!.send = (p => shown.size === 1 ? Promise.reject(new Error('500 Internal Server Error')) : send(p)) as typeof send;
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await running.promise;
+      await Bun.sleep(5);
+      expect([...shown.values()]).toEqual([{ text: '**Continuing** (from alice): cut 100 logs\nI cut 40 logs.\n-# More to do: this request goes on below.', buttons: [] }]);
+    } finally {
+      end.resolve();
+      await settle(db, ctx);
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a start takes back the promise of a step that somebody cancelled just before the bot stopped', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
+    const { shown } = liveChannel(ctx);
+    // The process ends before Discord answers.
+    const { fetch } = ctx.channel!.messages;
+    ctx.channel!.messages.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    ctx.runTick = () => { endNextSteps(ctx, { summary: 'Stopped by a player.', why: 'Stopped by Sam.' }); };
+    const executor = createGuildExecutor(ctx);
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(shown.get('m1')).toEqual({ text: expect.stringContaining('I go on with step 1 of 6 next'), buttons: ['Stop'] });
+      expect(db.requestOutcome(id)).toBe('stopped');
+      await executor.stopRunning();
+
+      ctx.channel!.messages.fetch = fetch;
+      await createGuildExecutor(ctx).repair();
+      await Bun.sleep(5);
+      expect(shown.get('m1')).toEqual({ text: '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\n-# The next step was cancelled.', buttons: ['Continue'] });
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a stop after the last answer of the AI ends the request, and the report stays', async () => {
+    for (const [status, text, button] of [
+      ['more', '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\nStopped by Sam.', 'Continue'],
+      // This request already ended, and the question of the AI is worth more than the stop.
+      ['blocked', '**Needs your input** (from alice): cut 100 logs\nI cut 40 logs.', 'Answer'],
+    ] as const) {
+      const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status }));
+      const { shown } = liveChannel(ctx);
+      // The executor reads the quest list before the work and after it. A stop aborts only while `agent` is set.
+      let reads = 0;
+      ctx.quests.sync = async () => {
+        if (++reads === 2 && ctx.current!.agent) { ctx.current!.stoppedBy = 'Sam'; ctx.current!.abort.abort('user'); }
+        return null;
+      };
+      const executor = createGuildExecutor(ctx);
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+      try {
+        executor.runNext();
+        await settle(db, ctx);
+        const [result] = [...shown.values()];
+        expect(result!.text).toBe(text);
+        expect(result!.buttons[0]).toBe(button);
+        expect(rowCount(db)).toBe(1);
+      } finally {
+        await executor.stopRunning();
+        db.close();
+      }
+    }
+  });
+
   test('a next step that is cancelled while the pictures are drawn leaves no promise in the result', async () => {
     const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
     const { shown } = liveChannel(ctx);
@@ -2024,38 +2128,6 @@ describe('continue mode', () => {
     } finally {
       await executor.stopRunning();
       db.close();
-    }
-  });
-
-  test('a stop after the last turn of the AI ends the request, before its next step is queued and while its card is drawn', async () => {
-    for (const late of ['save', 'draw']) {
-      const { ctx, db } = stepContext(async () => finishReply({ summary: 'I have 8 logs so far.', status: 'more' }));
-      const { shown } = liveChannel(ctx);
-      const { endRequest } = createStopper(ctx, { endOffers: () => {}, takeBack: () => false, dropConfirm: () => null });
-      const executor = createGuildExecutor(ctx);
-      const root = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'collect 60 logs', 'instruction', { userId: 'u-alice' });
-      const said: unknown[] = [];
-      const stop = async () => { if (!said.length && ctx.current && !ctx.current.agent) said.push(endRequest(root, { id: 'u-alice', name: 'alice', operator: false })); };
-      if (late === 'save') ctx.quests.sync = async () => { await stop(); return null; };
-      else Object.assign(ctx, { draw: async () => { await stop(); return null; } });
-      ctx.cfg.cards = late === 'draw';
-      try {
-        executor.runNext();
-        await settle(db, ctx);
-        await Bun.sleep(5);
-        expect(said).toEqual([{ said: late === 'save' ? 'I am wrapping up that request right now.'
-          : 'Okay, I ended the next step of your request: collect 60 logs. You can say continue.' }]);
-        expect(db.requestOutcome(root)).toBe('stopped');
-        expect([...shown.values()]).toHaveLength(1);
-        const [result] = [...shown.values()];
-        expect(result!.text).toStartWith('**Stopped** (from alice): collect 60 logs');
-        expect(result!.text).toContain('I have 8 logs so far.');
-        expect(result!.text).not.toContain('I go on with step');
-        expect(result!.buttons[0]).toBe('Continue');
-      } finally {
-        await executor.stopRunning();
-        db.close();
-      }
     }
   });
 

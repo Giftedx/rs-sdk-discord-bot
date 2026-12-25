@@ -107,6 +107,33 @@ describe('settleWorkMessage', () => {
     expect(keptWorkMessage(f.ctx)).toBeNull();
   });
 
+  test('an older message of a request points to the newer one, whatever happens there', async () => {
+    const below = '**Restarted** (from alice): fish 100 trout\nI go on with this request below. []';
+    const again = () => {
+      const f = fixture();
+      const old = keptWorkMessage(f.ctx)!;
+      keepWorkMessage(f.ctx, f.id, 'new');
+      return { ...f, settleOld: () => settleWorkMessage(f.ctx, old) };
+    };
+    // A second stop puts the request back before the old message is read.
+    const f = again();
+    f.db.requeueAfterShutdown(f.id);
+    Object.assign(f.ctx, { stopping: true });
+    await f.settleOld();
+    await f.settle();
+    expect(f.shown.get('old')).toBe(below);
+    expect(f.shown.get('new')).toBe('**Restarting** (from alice): fish 100 trout\nI go on with this request right after. []');
+    expect(keptWorkMessage(f.ctx)).toEqual({ row: f.id, message: 'new' });
+
+    // The request ends first. Its result and the button belong into the newer message.
+    const g = again();
+    g.end('blocked');
+    await g.settleOld();
+    await g.settle();
+    expect(g.shown.get('old')).toBe(below);
+    expect(g.shown.get('new')).toBe('**Needs your input** (from alice): fish 100 trout\nI caught 40. [Answer]');
+  });
+
   test('an end that this version does not know shows as Unverified, with the button for that', async () => {
     for (const outcome of ['paused', 'constructor']) {
       const f = fixture();

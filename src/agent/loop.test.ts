@@ -301,6 +301,30 @@ describe('runInstruction', () => {
 });
 
 describe('optional tools and wake kinds', () => {
+  test('a request that may be partly done gets no plan that can only do all of it', async () => {
+    const tools = async (request: string, restarted: boolean) => {
+      const { d, calls } = deps([reply([{ type: 'tool_use', id: 'a', name: 'finish', input: { summary: 'Done.' } }])], {
+        playerPos: () => ({ x: 3012, z: 3225 }),
+        interactionState: () => ({ bank: { isOpen: true } }) as never,
+        worldData: { shopCatalog: () => [] } as never,
+      });
+      await runInstruction(d, request, 'alice', new AbortController().signal, 'instruction', { restarted });
+      const { tools, messages } = calls[0] as { tools: { name: string }[]; messages: unknown };
+      return { names: tools.map(t => t.name), plan: JSON.stringify(messages).includes('Available run_steps plan') };
+    };
+    for (const [request, tool] of [['Buy 100 feathers in Port Sarim', 'shop_order'], ['Deposit 1 coin, then withdraw 1 coin, then close the bank', 'run_steps']] as const) {
+      const first = await tools(request, false);
+      expect(first.names).toContain(tool);
+      expect(first.names).not.toContain('run_code');
+      expect(first.plan).toBe(tool === 'run_steps');
+      const again = await tools(request, true);
+      expect(again.names).toContain('run_code');
+      expect(again.names).not.toContain('shop_order');
+      expect(again.names).not.toContain('run_steps');
+      expect(again.plan).toBe(false);
+    }
+  });
+
   const names = (c: unknown) => (c as { tools: { name: string }[] }).tools.map(t => t.name);
 
   test('optional tools are offered only when deps support them', async () => {

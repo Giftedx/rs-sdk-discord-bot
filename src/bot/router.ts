@@ -281,7 +281,7 @@ export function createGuildRouter(ctx: GuildContext) {
   /** The cooldown text for a typed message: it need not be typed again. */
   function typedTooSoon(userId: string): string {
     const text = refusalText('cooldown', userId);
-    const editable = db.listQueue(guildCfg.name).some(r => r.userId === userId && r.status === 'waiting' && asked.get(db.messageIdOf(r.id) ?? '') === true);
+    const editable = db.listQueue(guildCfg.name).some(r => r.userId === userId && r.status === 'waiting' && asked.get(db.messageIdOf(r.id) ?? '') === r.text);
     return editable ? text.replace(/\.$/, ', or edit your waiting request.') : `${text} Then react ${PROMOTE_EMOJI} to your message, and I take it.`;
   }
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
@@ -610,25 +610,29 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The author changed the message of a waiting request: the request takes the new text. */
   async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
+    const next = text.trim();
     const early = inWork.get(message.id);
-    if (early) { early.text = text.trim(); return; }
+    if (early) {
+      if (takesBack(next)) early.takenBack = true;
+      else early.text = next;
+      return;
+    }
     const missed = promotable.get(message.id);
-    if (missed) missed.text = text.trim();
-    if (ctx.stopping || asked.get(message.id) !== true) return;
+    if (missed) missed.text = next;
+    const said = asked.get(message.id);
+    // Discord also calls it an edit when it adds the preview of a link.
+    if (ctx.stopping || said === undefined || next === said) return;
     const requested = () => {
       const id = db.waitingByMessage(guildCfg.name, message.id);
       return id === null ? null : db.getInstruction(id);
     };
     let row = requested();
-    const next = text.trim();
     if (!row) {
       // The request, or its next step, is under way with the words from before.
       const step = db.listQueue(guildCfg.name).find(r => db.messageIdOf(requestOf(r) ?? r.id) === message.id);
-      const old = step && db.getInstruction(requestOf(step) ?? step.id);
-      // Discord also calls it an edit when it adds the preview of a link.
-      if (old && (next.toLowerCase() === old.text.toLowerCase() || !mayReplyRefusal(old.userId ?? message.id, 'limit'))) return;
+      if (step && (next.toLowerCase() === said.toLowerCase() || !mayReplyRefusal(step.userId ?? message.id, 'limit'))) return;
       asked.delete(message.id);
-      if (old) {
+      if (step) {
         await message.reply({
           content: 'I already started with the old text. To change it, press **Stop** on my work message and send the new request.',
           allowedMentions: { parse: [], repliedUser: false },
@@ -645,13 +649,13 @@ export function createGuildRouter(ctx: GuildContext) {
       row = requested();
       if (!may || !row || ctx.stopping) return;
     }
-    if (next === row.text) return;
     if (takesBack(next) && stopper.removeWaiting(row, requesterOf(row))) {
       asked.delete(message.id);
       await message.react('\u274c').catch(() => {});
       return;
     }
-    const keep = next === '' ? 'the new text is empty'
+    const keep = said !== row.text ? 'your message is not the whole request'
+      : next === '' ? 'the new text is empty'
       : next.length > MAX_INSTRUCTION_CHARS ? 'the new text is too long'
       : db.countQueueVotes(row.id) > 0 ? 'other players voted for it'
       : queue.needsConfirm(next) ? 'the new text needs a confirmation'
@@ -666,6 +670,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (!db.updateWaitingText(row.id, next)) return;
+    asked.set(message.id, next);
     ctx.instructionHistory?.delete(row.id);
     log(`instruction ${row.id} changed by an edit of its message`);
     void ctx.card?.update();
@@ -933,10 +938,10 @@ export function createGuildRouter(ctx: GuildContext) {
       remember();
       if (dedicatedChannel) await message.react(PROMOTE_EMOJI).catch(() => {});
     };
-    // It comes too soon. With no words left for it, a stopwatch says so. Only after the sort, which bounds it.
-    const tooSoon = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
+    // With no words left for a refusal, a stopwatch says "not yet". Only after the sort, which bounds it.
+    const turnDown = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = []) => {
       remember();
-      if (!await refuse(content, kind)) await message.react('\u23f1\ufe0f').catch(() => {});
+      if (!await refuse(content, kind, components)) await message.react('\u23f1\ufe0f').catch(() => {});
     };
 
     if (!ctx.channel) {
@@ -1023,7 +1028,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
-      remember();
+      if (addr.failed) await miss();
+      else remember();
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
       if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(addr.needsOperator ? SORT_NEEDS_OPERATOR_NOTICE : SORT_FAILED_NOTICE);
       return;
@@ -1033,7 +1039,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await tooSoon(`Sorry, I cannot understand messages right now. ${addr.needsOperator ? 'The operator has to fix my AI access first.' : 'Try again in a minute.'}`);
+        await turnDown(`Sorry, I cannot understand messages right now. ${addr.needsOperator ? 'The operator has to fix my AI access first.' : 'Try again in a minute.'}`);
         return;
       }
       addr.kind = 'stop';
@@ -1044,6 +1050,8 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     const uid = message.author.id;
+    // The player can change the words while the model sorts them.
+    const words = inHand?.text ?? text;
     if ((offers.get(uid)?.expiresAt ?? 0) <= Date.now()) offers.delete(uid);
     const offer = offers.get(uid);
     const target = message.reference?.messageId;
@@ -1051,51 +1059,41 @@ export function createGuildRouter(ctx: GuildContext) {
     const line = target ? history.find(l => l.id === target) : history.at(-1);
     const matches = offer && line?.isBot &&
       line.id === offer.messageId && line.text === offer.content;
-    if (matches && /^(?:no|nope|no thanks|decline)[.!]?$/i.test(text.trim())) {
+    if (matches && /^(?:no|nope|nah|decline)\b[\s,]*(?:thanks|thank you)?[\s.!]*$/i.test(words.trim())) {
       offers.delete(uid);
       return;
     }
     const isRequest = addr.kind === 'instruction';
     // Right after an offer, "go on" takes the offer.
-    const approval = matches && resumeReply(text)?.detail === null ? 'accept' : offerReply(text);
+    const approval = matches && resumeReply(words)?.detail === null ? 'accept' : offerReply(words);
     const further = (matches && approval) || !(direct || isRequest) ? null
-      : furtherByWords(uid, text, isRequest, target, line?.isBot ? line.id : undefined);
-    let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'>;
+      : furtherByWords(uid, words, isRequest, target, line?.isBot ? line.id : undefined);
+    let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'> | { refuse: string; board?: true };
     if (further) {
-      if ('refuse' in further) {
-        await refuse(further.refuse, 'refusal', further.board ? boardRow() : []);
-        return;
-      }
-      asks = { ...further, history };
+      asks = 'refuse' in further ? further : { ...further, said: words, history };
     } else if (approval === 'accept' || (approval === 'clarify' && isRequest)) {
       // An acknowledgement in ambient conversation is not permission to play.
-      if (!direct && !isRequest) return;
-      if (approval !== 'accept' || !offer || !matches) {
-        await refuse(approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
-          : 'Please tell me what you want me to do in the game, including any limits.');
-        return;
-      }
-      asks = { text: offer.action };
+      if (!direct && !isRequest) { remember(); return; }
+      asks = approval === 'accept' && offer && matches ? { text: offer.action, said: words }
+        : { refuse: approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
+          : 'Please tell me what you want me to do in the game, including any limits.' };
     } else if (isRequest) {
-      asks = { text, editable: true, history };
+      asks = { text: words, history };
     } else {
       if (inHand) inHand.question = true;
-      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? tooSoon(content) : miss());
+      await handleQuestion(message, words, author, history, direct, addr.card, reply, refuse, content => direct ? turnDown(content) : miss());
       return;
     }
 
-    // The player changed, took back or deleted the message while the model sorted it.
+    // The player deleted the message or took it back while the model sorted it.
     if (inHand?.deleted) return;
     if (inHand?.takenBack) {
       await message.react('\u274c').catch(() => {});
       return;
     }
-    if (inHand?.text && asks.editable) {
-      if (takesBack(inHand.text)) {
-        await message.react('\u274c').catch(() => {});
-        return;
-      }
-      asks.text = inHand.text;
+    if ('refuse' in asks) {
+      await turnDown(asks.refuse, 'refusal', asks.board ? boardRow() : []);
+      return;
     }
 
     // From here on, the row holds the words: an edit goes there, also while Discord takes the reaction.
@@ -1103,7 +1101,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const taken = submit({ userId: uid, author, messageId: message.id, ...asks });
     if (taken.kind === 'refused') {
       // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
-      await tooSoon(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
+      await turnDown(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
     } else if (taken.kind === 'confirm') {
       await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     } else {
@@ -1342,27 +1340,29 @@ export function createGuildRouter(ctx: GuildContext) {
     const approval = offerReply(text);
     const about = target ?? (approval && !again ? line : undefined);
     if (!again && !about) return null;
-    const by = about ? { target: about } : { userId: uid };
-    const [found] = db.resumeCandidates(guildCfg.name, by);
-    const own = found?.userId === uid ? found : null;
-    // "Continue" alone answers no question. "Yes, continue" does, and so do free words.
-    const answer = own?.outcome === 'blocked' && (approval || (isRequest && !again)) ? text : undefined;
+    const newest = db.newestResult(guildCfg.name, about ? { target: about } : { userId: uid });
+    const outcome = newest && db.requestOutcome(newest.id);
+    // A plain reply of the bot is no result that can go further.
+    const last = outcome === 'reply' ? null : newest;
+    const own = last?.userId === uid ? last : null;
+    // "Continue" alone answers no question. "Yes, continue" does, and so do free words. "OK, but why?" asks one back.
+    const answers = approval ? isRequest || !/\?\s*$/.test(text) : isRequest && !again;
+    const answer = own && outcome === 'blocked' && answers ? text : undefined;
     if (!again && !answer) return null;
-    return own ? furtherRequest(own.id, again?.detail ?? answer) : nothingFurther(uid, by);
-  }
+    if (own && db.resumeTarget(guildCfg.name, own.id)) return furtherRequest(own.id, again?.detail ?? answer);
 
-  /** The answer to a "continue" that finds nothing of the player to take further. */
-  function nothingFurther(uid: string, by: { target: string } | { userId: string }): { refuse: string; board?: true } {
     const cur = ctx.current?.row;
-    if ('userId' in by && cur?.userId === uid) return { refuse: `I am still working on your request: ${requestWords(ctx, cur)}.` };
-    const last = db.newestResult(guildCfg.name, by);
-    const outcome = last && db.requestOutcome(last.id);
+    if (!about && cur?.userId === uid) return { refuse: `I am still working on your request: ${requestWords(ctx, cur)}.` };
     const request = last && db.getInstruction(requestOf(last) ?? last.id);
     if (request && outcome === 'done') {
-      return { refuse: `${'userId' in by ? 'Your last' : 'That'} request is done: ${requestWords(ctx, request)}. Tell me what to do next, or pick an idea.`, board: true };
+      return { refuse: `${about ? 'That' : 'Your last'} request is done: ${requestWords(ctx, request)}. Tell me what to do next, or pick an idea.`, board: true };
     }
     if (request && outcome === 'continuing') return { refuse: `I go on with that request by myself: ${requestWords(ctx, request)}.` };
-    return { refuse: 'Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.' };
+    // "Go on" can also mean "tell me more": then the sort calls it a question.
+    if (!isRequest && !(target && last)) return null;
+    // Without its request, an answer would start work that knows none of the limits.
+    return { refuse: own ? 'Somebody already took that further, or it is older than 24 hours. To ask again, send me the whole request with its limits in a new message.'
+      : 'Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.' };
   }
 
   async function openAnswerForm(interaction: ButtonInteraction, member: RoleCheckMember): Promise<void> {

@@ -304,6 +304,11 @@ describe('checkCompletion proves the short requests that players write', () => {
     // After a login the bot does not know the bank. 500 coins come out of it, 400 go into a shop and 300 come back.
     const trade = looks([false, {}, {}], [false, { Coins: 90 }, { Coins: 500 }], [false, { Coins: 90 }, { Coins: 100 }], [false, { Coins: 90 }, { Coins: 400 }]);
     expect(run('make money', { gainedItems: { Coins: 800 }, bank: trade }, at(0, 0, { Coins: 400 }))?.summary).toContain('from 590 to 490');
+    // After a restart the bot knows only the coins since then, and they went down. The price of a purchase needs all of them.
+    const lost = { gained: {}, banked: {}, partial: true };
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: buy }, at(0, 0, { Coins: 100 }), 0, lost)?.summary).toContain('from 1,000 to 100');
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: sell }, at(0, 0, { Coins: 105 }), 0, lost)).toBeNull();
+    expect(run('buy a pot for 900 gp', { gainedItems: { Pot: 1 }, bank: buy }, at(0, 0, { Coins: 100, Pot: 1 }), 0, lost)?.summary).toContain('I could not check the items and the coins.');
     // What a later step spends was income first.
     const spent = looks([false, {}, {}], [false, {}, { Coins: 300 }], [false, {}, { Coins: 20 }]);
     expect(proofOf('make some money, then buy a bronze axe', { gainedItems: { Coins: 300, 'Bronze axe': 1 }, bank: spent }, at(0, 0, { Coins: 20, 'Bronze axe': 1 })))
@@ -375,7 +380,7 @@ describe('a request as players type it, and what the bot saw', () => {
     const look = (seen: Look, open: boolean) => {
       now = { ...now, ...seen, xp: { ...now.xp, ...seen.xp } };
       const [x, z] = now.at;
-      const skills = Object.fromEntries(['Attack', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
+      const skills = Object.fromEntries(['Attack', 'Strength', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Smithing', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
       const state = { x, z, plane: 0, bankOpen: open, inventory: now.bag, equipment: now.worn, slots: slots(now.bag).length, skills } as unknown as CompactState;
       // A bank always holds something here: an empty list means that the bot does not know the bank yet.
       observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
@@ -485,6 +490,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
       ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
       ['put my logs in the bank', 'unverified', ['? The bank holds more now, but the backpack still holds 1 of them.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
+      ['bank some logs', 'done', ['+ Bank: logs +2'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
+      ['bank a few logs', 'unverified', ['? The bank got 2 of them. You asked for a few.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank at varrock', 'done', ['+ Bank: Shrimps +3'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 }, at: V }]],
       // The bed of trees is near a bank. That is no withdrawal.
       ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
@@ -514,14 +521,53 @@ describe('a request as players type it, and what the bot saw', () => {
       // The account cannot cook the shark yet, and nobody asked for it.
       ['cook the lobsters', 'done', ['+ Lobsters +3'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
       ['cook all the food', 'unverified', ['? The backpack still holds 1 Raw shark.'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
+      ['cook all the lobsters', 'done', ['+ Lobsters +3'], [{ bag: { 'Raw lobster': 3 } }, { bag: { Lobster: 3 }, xp: { Cooking: 360 } }]],
+      ['cook all my raw lobsters', 'unverified', ['? The backpack still holds 2 Raw lobster.'], [{ bag: { 'Raw lobster': 3 } }, { bag: { 'Raw lobster': 2, Lobster: 1 }, xp: { Cooking: 120 } }]],
+      ['kill 5 cows and cook the beef', 'done', ['+ 5 cows fell', '+ Cooked meat +5'], [{}, { bag: { 'Raw beef': 5 } }, { bag: { 'Cooked meat': 5 }, xp: { Cooking: 150 } }], { felled: { Cow: 5 } }],
+      ['kill 5 cows and cook the beef', 'unverified', ['+ 5 cows fell', '? The backpack still holds 4 Raw beef.'], [{}, { bag: { 'Raw beef': 5 } }, { bag: { 'Raw beef': 4, 'Cooked meat': 1 }, xp: { Cooking: 30 } }], { felled: { Cow: 5 } }],
       ['bury the bones', 'done', ['+ Prayer +22 xp'], [{ bag: { Bones: 5 } }, { bag: {}, xp: { Prayer: 22 } }]],
       ['bury the bones', 'unverified', ['? The backpack still holds 4 Bones.'], [{ bag: { Bones: 5 } }, { bag: { Bones: 4 }, xp: { Prayer: 4 } }]],
       ['burn all the logs', 'unverified', ['? The backpack still holds 4 Logs.'], [{ bag: { Logs: 5 } }, { bag: { Logs: 4 }, xp: { Firemaking: 40 } }]],
       // The shrimps at the end are the next catch.
       ['cook the shrimps, then catch 5 more shrimps', 'done', ['+ Shrimps +5', '+ Shrimps +5'], [caught, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5, 'Raw shrimps': 5 }, xp: { Fishing: 100 } }]],
-      // The fire burned the other logs. The walk after it hides the backpack of that time, so the count must show it.
+      // The fire burned the other logs.
       ['burn the oak logs, then walk to falador', 'done', ['+ Firemaking +120 xp', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { Logs: 2 }, xp: { Firemaking: 120 } }, { at: [2965, 3380] }]],
-      ['burn the oak logs, then walk to falador', 'unverified', ['? I could not check "burn the oak logs" in the game.', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }, { at: [2965, 3380] }]],
+      ['burn the oak logs, then walk to falador', 'unverified', ['? The backpack still holds 3 Oak logs.', '+ At Falador'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }, { at: [2965, 3380] }]],
+      // The next catch or a fight can bring more of them, so there the count of the used logs must show it.
+      ['burn the oak logs, then kill 5 cows', 'unverified', ['? I could not check "burn the oak logs" in the game.', '+ 5 cows fell'], [{ bag: { 'Oak logs': 3, Logs: 2 } }, { bag: { 'Oak logs': 3 }, xp: { Firemaking: 80 } }], { felled: { Cow: 5 } }],
+    ]);
+  });
+
+  test('"them" is used up when the step ends, also when the next step takes the rest to the bank', () => {
+    const tools = { Hammer: 1, Tinderbox: 1 };
+    const [ore, bars] = [{ bag: { ...pick, ...tools, 'Iron ore': 10 }, xp: { Mining: 350 } }, { bag: { ...tools, 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
+    const smelt: Look = { bag: { ...tools, 'Copper ore': 5, 'Tin ore': 5 } };
+    const caught = { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    check([
+      ['mine 10 iron ore, then smelt them', 'done', ['+ Iron ore +10', '+ Smithing +63 xp'], [{ bag: { ...pick, ...tools } }, ore, { bag: { ...pick, ...tools, 'Iron bar': 5 }, xp: { Smithing: 63 } }]],
+      ['mine 10 iron ore, then smelt them', 'unverified', ['+ Iron ore +10', '? The backpack still holds 9 Iron ore.'], [{ bag: { ...pick, ...tools } }, ore, { bag: { ...pick, ...tools, 'Iron ore': 9, 'Iron bar': 1 }, xp: { Smithing: 13 } }]],
+      // The furnace gives Smithing XP too. That is no proof of the anvil.
+      ['smelt 5 bronze bars, then smith them', 'done', ['+ Bronze bars +5', '+ Smithing +93 xp'], [smelt, bars, { bag: { ...tools, 'Bronze dagger': 5 }, xp: { Smithing: 93 } }]],
+      ['smelt 5 bronze bars, then smith them', 'unverified', ['+ Bronze bars +5', '? The backpack still holds 5 Bronze bar.'], [smelt, bars]],
+      ['smelt 5 bronze bars, smith them, then walk to falador', 'unverified', ['+ Bronze bars +5', '? The backpack still holds 5 Bronze bar.', '+ At Falador'], [smelt, bars, { at: [2965, 3380] }]],
+      ['chop 5 logs and light them', 'done', ['+ Logs +5', '+ Firemaking +200 xp'], [{ bag: tools }, { bag: { ...tools, Logs: 5 }, xp: { Woodcutting: 125 } }, { bag: tools, xp: { Firemaking: 200 } }]],
+      ['chop 5 logs and light them', 'unverified', ['+ Logs +5', '? The backpack still holds 4 Logs.'], [{ bag: tools }, { bag: { ...tools, Logs: 5 }, xp: { Woodcutting: 125 } }, { bag: { ...tools, Logs: 4 }, xp: { Firemaking: 40 } }]],
+      ['catch 5 shrimps, cook them and bank them', 'unverified', ['+ Shrimps +5', '? The bank got 4 Raw shrimps.', '+ Bank: 2 kinds of items added'], [{}, caught, { bag: { 'Raw shrimps': 4, Shrimps: 1 }, xp: { Cooking: 30 } }, { bag: {}, bank: { 'Raw shrimps': 4, Shrimps: 1 } }]],
+      ['cook the shrimps, then bank them', 'done', ['+ Shrimps +5', '+ Bank: Shrimps +5'], [{ bag: { 'Raw shrimps': 5 } }, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: {}, bank: { Shrimps: 5 } }]],
+      ['cook the shrimps, then bank them', 'unverified', ['? The bank got 4 Raw shrimps.', '+ Bank: Shrimps +1'], [{ bag: { 'Raw shrimps': 5 } }, { bag: { 'Raw shrimps': 4, Shrimps: 1 }, xp: { Cooking: 30 } }, { bag: {}, bank: { 'Raw shrimps': 4, Shrimps: 1 } }]],
+    ]);
+  });
+
+  test('the XP of one step is no proof of the next step in the same skill', () => {
+    const D: [number, number] = [3092, 3243];
+    const caught = { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } };
+    const more = (skill: string) => '? I could not check that this step gave more ' + skill + ' XP.';
+    check([
+      ['fish at draynor, bank everything, then fish again', 'unverified', ['+ Fishing +50 xp', '+ Bank: Raw shrimps +5', more('Fishing')], [{ at: D }, caught, { bag: {}, bank: { 'Raw shrimps': 5 } }]],
+      ['chop 5 logs, then train woodcutting', 'unverified', ['+ Logs +5', more('Woodcutting')], [{ bag: axe }, { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } }]],
+      ['light a fire, then light a fire', 'unverified', ['+ Firemaking +40 xp', more('Firemaking')], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp: { Firemaking: 40 } }]],
+      ['train attack, then train strength', 'done', ['+ Attack +40 xp', '+ Strength +40 xp'], [{}, { xp: { Attack: 40, Strength: 40 } }]],
+      ['train attack, then train combat', 'unverified', ['+ Attack +40 xp', more('Attack')], [{}, { xp: { Attack: 40 } }]],
     ]);
   });
 
@@ -571,6 +617,12 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
       ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
       ['go kill a couple of goblins', 'unverified', ['? I saw 1 of 2 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
+      // "A few" is no single one, and nobody can say how many "a lot" is.
+      ['kill a few goblins', 'done', ['+ 3 goblins fell'], [{}], { felled: { Goblin: 3 } }],
+      ['kill a few goblins', 'unverified', ['? I saw 1 of 3 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
+      ['chop several logs', 'unverified', [], [{ bag: axe }, { bag: { ...axe, Logs: 1 }, xp: { Woodcutting: 25 } }]],
+      ['kill a lot of goblins', 'unverified', [], [{}], { felled: { Goblin: 1 } }],
+      ['kill 5 cows, then a few goblins', 'unverified', ['+ 5 cows fell', '? I saw 2 of 3 goblins fall.'], [{}], { felled: { Cow: 5, Goblin: 2 } }],
       ['make 10k', 'done', ['+ Coins +10,400'], [{ bag: { Coins: 5 } }, { bag: { Coins: 10_405 } }]],
       ['make 10k', 'unverified', ['? I saw 400 of 10,000 new coins.'], [{ bag: { Coins: 5 } }, { bag: { Coins: 405 } }]],
       ['mine 5 copper and 5 tin', 'done', ['+ Copper +5', '+ Tin +5'], mined(5, 5)],
@@ -586,6 +638,25 @@ describe('a request as players type it, and what the bot saw', () => {
       // The bot does not know what "more" is here, so it counts nothing.
       ['kill 5 more', 'unverified', [], [{}], { felled: { Cow: 5 } }],
       ['kill 5 cows or goblins', 'unverified', [], [{}], { felled: { Goblin: 5 } }],
+    ]);
+  });
+
+  test('two verbs for one thing are one step, and "there" is the place of the trip', () => {
+    const goblins = { felled: { Goblin: 5 } };
+    const iron = (n: number): Look[] => [{ bag: pick }, { bag: { ...pick, 'Iron ore': n }, xp: { Mining: n * 35 } }];
+    check([
+      ['go fight and kill 5 goblins', 'done', ['+ 5 goblins fell'], [{}], goblins],
+      ['find and kill 5 goblins', 'done', ['+ 5 goblins fell'], [{}], goblins],
+      ['mine and collect 10 iron ore', 'done', ['+ Iron ore +10'], iron(10)],
+      ['mine and collect 10 iron ore', 'unverified', ['? I saw 5 of 10 new iron ore.'], iron(5)],
+      // Nobody banks the bones before the account has them.
+      ['go bank and collect 5 bones', 'done', ['+ Bank: Logs +1', '+ Bones +5'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 }, at: V }, { bag: { Bones: 5 } }]],
+      ['go to lumbridge and kill 5 goblins there', 'done', ['+ At Lumbridge', '+ 5 goblins fell'], [{}], goblins],
+      ['go to draynor and fish there', 'done', ['+ At Draynor Village', '+ Fishing +40 xp'], [{}, { at: [3092, 3243], xp: { Fishing: 40 } }]],
+      ['go to falador and kill 5 goblins there', 'unverified', ['? The account ended at Lumbridge (3222, 3218), not at the place you asked for.', '+ 5 goblins fell'], [{}], goblins],
+      // Five goblins fell, so "I saw 0 of 5" would be untrue.
+      ['kill 5 goblins there', 'unverified', [], [{}], goblins],
+      ['kill a goblin and bring me the bones', 'unverified', ['+ 5 goblins fell', '? I could not check "bring me the bones" in the game.'], [{}], goblins],
     ]);
   });
 
@@ -663,6 +734,13 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
       ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
       ['buy a pot from the general store', 'done', ['+ Pot +1', '? I did not check "from the general store".'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
+      // Nobody saw if Bob got them, or what they cost. The XP of the work and a quest are only reasons for it.
+      ['get 5 logs for bob', 'done', ['+ Logs +5', '? I did not check "for bob".'], [{ bag: axe }, cut]],
+      ['chop 5 logs near lumbridge for bob', 'done', ['+ Logs +5', '? I did not check "for bob".'], [{ bag: axe }, cut]],
+      ['get a bronze axe for free', 'done', ['+ Bronze axe +1', '? I did not check "for free".'], [{ bag: { Coins: 90 } }, { bag: { ...axe, Coins: 74 } }]],
+      ['chop 5 logs for xp', 'done', ['+ Logs +5'], [{ bag: axe }, cut]],
+      ['chop 5 logs for firemaking', 'done', ['+ Logs +5'], [{ bag: axe }, cut]],
+      ["get 5 logs for doric's quest", 'done', ['+ Logs +5'], [{ bag: axe }, cut], { list: { "doric's quest": 'started' } }],
       ['chop 5 logs in 5 minutes', 'unverified', ['+ Logs +5', '? I could not check "in 5 minutes".'], [{ bag: axe }, cut]],
       ['chop 5 logs in one trip', 'unverified', ['+ Logs +5', '? I could not check "in one trip".'], [{ bag: axe }, cut]],
       ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
@@ -711,7 +789,7 @@ describe('a request as players type it, and what the bot saw', () => {
         for (const next of ['kill 5 chickens', 'sell them', 'go to falador', 'smith a sword', 'dance', 'do it again', 'use the furnace']) ask(verb + ' ' + what + join + next, looks, rest);
       }
       // The bot cannot see any of this.
-      for (const way of ['in full rune', 'by hand', 'with magic', 'at full health', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'at the old farm', 'and stay there']) {
+      for (const way of ['in full rune', 'by hand', 'with magic', 'at full health', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'at the old farm', 'for bob', 'for free', 'and stay there']) {
         ask(verb + ' ' + what + ' ' + way, looks, rest);
       }
     }

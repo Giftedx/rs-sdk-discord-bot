@@ -924,6 +924,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       while (row && endRun(row, FRIENDLY_ERROR_SUMMARY, 'failed')) {
         log(`instruction ${row.id} had no saved end: stopped`);
         void settle();
+        void showMissing();
         row = db.runningInstruction(guildCfg.name);
       }
     } catch { /* The next tick tries again. */ }
@@ -948,7 +949,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     startGoal: ReturnType<typeof ctx.goalProgress>;
     startGoalMet: boolean;
   }
-  type End = Awaited<ReturnType<typeof saveResult>>;
+  type End = ReturnType<typeof saveResult>;
 
   /** Keeps a map of the walk on the "Working on" message until stop(). `edit` is its last change. */
   function showRoute(msg: Message, cur: RunningInstruction): { edit: Promise<unknown>; stop: () => void } {
@@ -1052,7 +1053,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       keepMessage(row, msg?.id);
       // The result that this row goes on with has a button that no longer fits: Stop is under this message now.
-      if (msg) void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
+      void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) requeue(cur);
@@ -1110,30 +1111,39 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.instructionHistory?.delete(row.id);
       const result: InstructionResult = wake === 'continue' && !validRoot
         ? { summary: 'I cannot recover the original limits. Please send the full request again.', turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'finished', finishStatus: 'blocked', lastFrame: null }
-        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', ...(recentChat?.length ? { recentChat } : {}) })
+        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', restarted: row.startedAt !== null, ...(recentChat?.length ? { recentChat } : {}) })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
         });
 
-      cur.agent = false;
       clearTimeout(backstop);
       ctx.script = null;
       if (editTimer) clearTimeout(editTimer);
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
+      // Only the stop of the bot ended this run.
+      const cut = (result.stopReason === 'aborted' || result.stopReason === 'error') && abort.signal.aborted && interruptedOnlyByShutdown(cur);
+      // The quest list goes first: it records a quest that the last action finished. A stop still counts until then.
+      const questList = isReview || cut ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
+      cur.agent = false;
       if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
-      if ((result.stopReason === 'aborted' || result.stopReason === 'error') && cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
+      if (cut) {
         requeue(cur);
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
       if (result.stopReason === 'aborted') result.summary = stoppedSummary(cur);
+      else if (result.finishStatus === 'more' && abort.signal.reason === 'user') {
+        // The AI had its last word before the stop. Its report stays, and the request ends here.
+        result.stopReason = 'aborted';
+        result.summary += `\n${stoppedSummary(cur)}`;
+      }
       const run: Run = {
         row, ch, cur, wake, chainIn, played, msg, edits: () => Promise.allSettled([pendingEdit, map?.edit]),
         startState, dialogueStart, startGoal, startGoalMet,
       };
-      const end = await saveResult(run, result);
+      const end = saveResult(run, result, !!questList);
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${end.ended}): ${snippet || 'Done.'}`);
@@ -1161,11 +1171,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
-  /** Judges a result by what the game shows, and saves it together with its next step. */
-  async function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult) {
+  /** Judges a result by what the game shows, and saves it together with its next step. `questsRead`: the quest list is fresh. */
+  function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult, questsRead: boolean) {
     const isReview = wake === 'review';
-    // The quest list goes first: it records a quest that the last action finished.
-    const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
     // One observation for the persisted outcome, channel reply, receipt and event.
     const fresh = !isReview ? ctx.freshState() : null;
     const endState = fresh ? eventState(fresh) : null;
@@ -1183,7 +1191,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
         {
           count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
-          state: name => ctx.quests.state(name, !!questList),
+          state: name => ctx.quests.state(name, questsRead),
         },
         result, earlier);
       proof = verdict.proof;
@@ -1194,8 +1202,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       chainProgress.set(rootId, addStepProgress(earlier, cur));
       if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
     }
-    // The step had ended when this stop came, so the stop ends what is left of the request.
-    if (cur.stoppedBy && result.finishStatus === 'more') result.stopReason = 'aborted';
     // A crash must not leave a finished step without its promised next step.
     const { cont, outcome, ended } = db.raw.transaction(() => {
       db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
@@ -1362,6 +1368,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** The first thing after a start: what the last process left open in the channel gets its end. */
   function repair(): Promise<void> {
     void showMissing();
+    void inTurn(async () => { for (const id of db.brokenPromises(guildCfg.name)) void refreshResult(ctx, id); });
     return settle();
   }
 
